@@ -442,6 +442,14 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Left tool palette layout (sidebar-layout ABI 1): JSON request -> JSON reply,
+ * two-call sizing like narwhal_ui_content_read. Status 0 ok, 1 bad pointer,
+ * 2 malformed request, 3 size limit. */
+uint32_t narwhal_ui_sidebar_layout_abi(void);
+uint32_t narwhal_ui_sidebar_layout_query(
+    uint32_t op, const uint8_t *input, size_t input_len,
+    uint8_t *output, size_t capacity, size_t *required);
+
 #ifdef __cplusplus
 }
 #endif

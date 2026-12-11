@@ -75,26 +75,52 @@ def _decode(value):
     return result
 
 
-def read(op, **arguments):
+def _query(function, op, arguments, what):
     payload = json.dumps(arguments, ensure_ascii=True, allow_nan=False,
                          separators=(',', ':')).encode('utf-8')
     if not 0 < len(payload) <= _LIMIT:
-        raise ValueError('UI content input exceeds transport budget')
-    _lib, function = _binding()
+        raise ValueError(f'{what} input exceeds transport budget')
     source = C.create_string_buffer(payload)
     needed = C.c_size_t()
     status = function(op, source, len(payload), None, 0, C.byref(needed))
     if status or not 0 < needed.value <= _LIMIT:
-        raise RuntimeError(f'native UI content sizing failed: status {status}')
+        raise RuntimeError(f'{what} sizing failed: status {status}')
     capacity = needed.value
     output = C.create_string_buffer(capacity)
     status = function(op, source, len(payload), output, capacity, C.byref(needed))
     if status or needed.value != capacity:
-        raise RuntimeError(f'native UI content read failed: status {status}')
+        raise RuntimeError(f'{what} read failed: status {status}')
+    return json.loads(output.raw.decode('utf-8'))
+
+
+def read(op, **arguments):
+    raw = _query(_binding()[1], op, arguments, 'native UI content')
     try:
-        return _decode(json.loads(output.raw.decode('utf-8')))
+        return _decode(raw)
     except (ValueError, TypeError, RecursionError) as error:
         raise RuntimeError('native UI content returned a malformed typed tree') from error
+
+
+@lru_cache(maxsize=1)
+def _sidebar_function():
+    lib = _binding()[0]
+    try:
+        abi = lib.narwhal_ui_sidebar_layout_abi
+        abi.argtypes, abi.restype = [], C.c_uint32
+        if abi() != 1:
+            raise RuntimeError('sidebar-layout ABI mismatch')
+        function = lib.narwhal_ui_sidebar_layout_query
+    except (AttributeError, RuntimeError) as error:
+        raise RuntimeError('required native sidebar-layout ABI 1 is unavailable') from error
+    function.argtypes = [C.c_uint32, C.c_void_p, C.c_size_t,
+                         C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)]
+    function.restype = C.c_uint32
+    return function
+
+
+def sidebar_layout(op, **arguments):
+    """Left tool palette layout and hit tests; the decisions live in ui_core."""
+    return _query(_sidebar_function(), op, arguments, 'native sidebar layout')
 
 
 def resource(name):

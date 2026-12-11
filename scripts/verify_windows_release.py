@@ -456,6 +456,7 @@ def verify_ui_core_identity(path: Path) -> dict[str, object]:
         "narwhal_ui_cmdbar_abi": 1, "narwhal_ui_completion_abi": 1,
         "narwhal_ui_content_abi": 1, "narwhal_ui_keymap_policy_abi": 1,
         "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_grid_render_abi": 1,
+        "narwhal_ui_sidebar_layout_abi": 1,
         "narwhal_ui_text_layout_abi": 1,
         "narwhal_ui_theme_abi": 1,
     })
