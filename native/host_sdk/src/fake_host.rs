@@ -459,7 +459,9 @@ unsafe impl HostBackend for FakeHost {
             let Some(generation) = r.generation() else {
                 return CAPACITY;
             };
-            let s = r.session(session).unwrap();
+            let Some(s) = r.session(session) else {
+                return STALE;
+            };
             let Some(slot) = insert(
                 &mut s.tasks,
                 max_tasks,
@@ -596,7 +598,17 @@ unsafe impl HostBackend for FakeHost {
                         })
                         .min_by_key(|(_, generation)| *generation);
                     if let Some((slot, generation)) = next {
-                        let task = &mut s.tasks[slot].as_mut().unwrap().value;
+                        let Some(task) = s
+                            .tasks
+                            .get_mut(slot)
+                            .and_then(Option::as_mut)
+                            .map(|e| &mut e.value)
+                        else {
+                            return PumpResult {
+                                status: FAILED,
+                                completed,
+                            };
+                        };
                         task.state = RUNNING;
                         picked = Some((slot, generation, task.event));
                         for cb in s.callbacks.iter().flatten() {
@@ -625,10 +637,14 @@ unsafe impl HostBackend for FakeHost {
             let done_status = match self.state.lock() {
                 Ok(mut r) => match r.session(session) {
                     Some(s) => {
-                        let task = get(&mut s.tasks, slot as u32 + 1, generation).unwrap();
-                        task.state = COMPLETED;
                         s.in_flight = false;
-                        OK
+                        match get(&mut s.tasks, slot as u32 + 1, generation) {
+                            Some(task) => {
+                                task.state = COMPLETED;
+                                OK
+                            }
+                            None => FAILED,
+                        }
                     }
                     None => STALE,
                 },
@@ -665,7 +681,9 @@ unsafe impl HostBackend for FakeHost {
             let Some(generation) = r.generation() else {
                 return CAPACITY;
             };
-            let s = r.session(session).unwrap();
+            let Some(s) = r.session(session) else {
+                return STALE;
+            };
             let Some(slot) = insert(
                 &mut s.objects,
                 max_objects,
@@ -703,7 +721,9 @@ unsafe impl HostBackend for FakeHost {
             let Some(generation) = r.generation() else {
                 return CAPACITY;
             };
-            let s = r.session(session).unwrap();
+            let Some(s) = r.session(session) else {
+                return STALE;
+            };
             let Some(slot) = insert(
                 &mut s.objects,
                 max_objects,
@@ -1268,6 +1288,256 @@ pub fn run_conformance_suite<B: HostBackend>(
             check: "close_and_destroy_other",
             detail: e.to_string(),
         })?;
+    checks_passed += 1;
+
+    // 8. Reentrant pump watermark barrier and BUSY drain fence.
+    {
+        struct PumpReentryCtx<'a, B: HostBackend> {
+            backend: &'a B,
+            session: SessionHandle,
+            object: ObjectHandle,
+            task: TaskHandle,
+            followup_event: Event,
+            statuses: [i32; 7],
+            polled_state: u32,
+            followup: TaskHandle,
+            entered: bool,
+        }
+        unsafe extern "C" fn pump_reentry_cb<B: HostBackend>(userdata: usize, _event: Event) {
+            let ctx = unsafe { &mut *(userdata as *mut PumpReentryCtx<'_, B>) };
+            if ctx.entered {
+                return;
+            }
+            ctx.entered = true;
+            let poll = ctx.backend.task_poll(ctx.session, ctx.task);
+            ctx.polled_state = poll.state;
+            let submitted = ctx.backend.task_submit(ctx.session, ctx.followup_event);
+            ctx.followup = submitted.handle;
+            ctx.statuses = [
+                poll.status,
+                ctx.backend.task_cancel(ctx.session, ctx.task),
+                ctx.backend.task_release(ctx.session, ctx.task),
+                ctx.backend.tasks_close(ctx.session),
+                ctx.backend.object_invalidate(ctx.session, ctx.object),
+                ctx.backend.tasks_pump(ctx.session, 1).status,
+                submitted.status,
+            ];
+        }
+
+        let s = HostSession::open(backend).map_err(|e| ConformanceFailure {
+            check: "reentry_open_session",
+            detail: e.to_string(),
+        })?;
+        let obj = s.create_object().map_err(|e| ConformanceFailure {
+            check: "reentry_create_object",
+            detail: e.to_string(),
+        })?;
+        let first_ev = abi_event(obj, 101, 1).map_err(|e| ConformanceFailure {
+            check: "reentry_first_event",
+            detail: e.to_string(),
+        })?;
+        let followup_ev = abi_event(obj, 101, 2).map_err(|e| ConformanceFailure {
+            check: "reentry_followup_event",
+            detail: e.to_string(),
+        })?;
+        let t = s.submit_raw(first_ev).map_err(|e| ConformanceFailure {
+            check: "reentry_submit_first",
+            detail: e.to_string(),
+        })?;
+        let mut ctx = PumpReentryCtx {
+            backend,
+            session: s.handle(),
+            object: obj,
+            task: t,
+            followup_event: followup_ev,
+            statuses: [0; 7],
+            polled_state: 0,
+            followup: TaskHandle::default(),
+            entered: false,
+        };
+        let cb = unsafe {
+            backend.callback_register(
+                s.handle(),
+                Some(pump_reentry_cb::<B>),
+                (&mut ctx as *mut PumpReentryCtx<'_, B>) as usize,
+            )
+        };
+        expect_eq("reentry_cb_register", cb.status, OK)?;
+        // Pump with budget 64: follow-up submitted during delivery MUST wait for next pump.
+        expect_eq("reentry_pump_watermark", s.pump_tasks(64), Ok(1))?;
+        expect_eq("reentry_polled_running", ctx.polled_state, RUNNING)?;
+        expect_eq(
+            "reentry_busy_fence_and_submit",
+            ctx.statuses,
+            [OK, BUSY, BUSY, BUSY, BUSY, BUSY, OK],
+        )?;
+        expect_eq(
+            "reentry_followup_still_queued",
+            s.poll_task(ctx.followup),
+            Ok(TaskState::Queued),
+        )?;
+        expect_eq("reentry_pump_followup", s.pump_tasks(1), Ok(1))?;
+        expect_eq(
+            "reentry_followup_completed",
+            s.poll_task(ctx.followup),
+            Ok(TaskState::Completed),
+        )?;
+        expect_eq(
+            "reentry_cb_unregister",
+            backend.callback_unregister(s.handle(), cb.handle),
+            OK,
+        )?;
+        expect_eq("reentry_release_first", s.release_task(t), Ok(()))?;
+        expect_eq(
+            "reentry_release_followup",
+            s.release_task(ctx.followup),
+            Ok(()),
+        )?;
+        s.close_and_destroy().map_err(|(_, e)| ConformanceFailure {
+            check: "reentry_close_and_destroy",
+            detail: e.to_string(),
+        })?;
+    }
+    checks_passed += 1;
+
+    // 9. Redraw resubmission during delivery and BUSY fence enforcement.
+    {
+        let s = HostSession::open(backend).map_err(|e| ConformanceFailure {
+            check: "redraw_reentry_open",
+            detail: e.to_string(),
+        })?;
+        let doc = s.create_document().map_err(|e| ConformanceFailure {
+            check: "redraw_reentry_doc",
+            detail: e.to_string(),
+        })?;
+        let win = s.create_window(doc).map_err(|e| ConformanceFailure {
+            check: "redraw_reentry_win",
+            detail: e.to_string(),
+        })?;
+        expect_eq("redraw_reentry_req_initial", s.request_redraw(win), Ok(()))?;
+        let mut busy_checks = Vec::new();
+        let delivered = s.dispatch_redraw(win, |w| {
+            busy_checks.push(s.invalidate_window(w));
+            busy_checks.push(s.invalidate_document(doc));
+            busy_checks.push(s.close_tasks());
+            busy_checks.push(s.dispatch_redraw(w, |_| Ok(())).map(|_| ()));
+            // New redraw request accepted during delivery survives into next dispatch.
+            s.request_redraw(w)
+        });
+        expect_eq("redraw_reentry_first_delivered", delivered, Ok(true))?;
+        expect_eq(
+            "redraw_reentry_busy_checks",
+            busy_checks,
+            vec![
+                Err(SdkError::Busy),
+                Err(SdkError::Busy),
+                Err(SdkError::Busy),
+                Err(SdkError::Busy),
+            ],
+        )?;
+        expect_eq(
+            "redraw_reentry_resubmitted_delivered",
+            s.dispatch_redraw(win, |_| Ok(())),
+            Ok(true),
+        )?;
+        expect_eq(
+            "redraw_reentry_drained",
+            s.dispatch_redraw(win, |_| Ok(())),
+            Ok(false),
+        )?;
+        s.close_and_destroy().map_err(|(_, e)| ConformanceFailure {
+            check: "redraw_reentry_close_and_destroy",
+            detail: e.to_string(),
+        })?;
+    }
+    checks_passed += 1;
+
+    // 10. Primary-window close / teardown lifecycle & post-teardown isolation.
+    {
+        let s = HostSession::open(backend).map_err(|e| ConformanceFailure {
+            check: "teardown_open",
+            detail: e.to_string(),
+        })?;
+        let raw_session = s.handle();
+        let obj = s.create_object().map_err(|e| ConformanceFailure {
+            check: "teardown_obj",
+            detail: e.to_string(),
+        })?;
+        let doc = s.create_document().map_err(|e| ConformanceFailure {
+            check: "teardown_doc",
+            detail: e.to_string(),
+        })?;
+        let win_a = s.create_window(doc).map_err(|e| ConformanceFailure {
+            check: "teardown_win_a",
+            detail: e.to_string(),
+        })?;
+        let win_b = s.create_window(doc).map_err(|e| ConformanceFailure {
+            check: "teardown_win_b",
+            detail: e.to_string(),
+        })?;
+        expect_eq("teardown_req_a", s.request_redraw(win_a), Ok(()))?;
+        expect_eq("teardown_req_b", s.request_redraw(win_b), Ok(()))?;
+        // Invalidating win_a leaves sibling win_b and its pending redraw intact.
+        expect_eq("teardown_invalidate_a", s.invalidate_window(win_a), Ok(()))?;
+        expect_eq(
+            "teardown_win_a_stale",
+            s.request_redraw(win_a),
+            Err(SdkError::Stale),
+        )?;
+        expect_eq(
+            "teardown_win_b_still_live",
+            s.dispatch_redraw(win_b, |_| Ok(())),
+            Ok(true),
+        )?;
+        // Queue a task and pending redraw, then close via invalidation + close_tasks.
+        let queued = s.submit_input(obj, tick1).map_err(|e| ConformanceFailure {
+            check: "teardown_submit_queued",
+            detail: e.to_string(),
+        })?;
+        expect_eq("teardown_req_b_again", s.request_redraw(win_b), Ok(()))?;
+        expect_eq("teardown_invalidate_obj", s.invalidate_object(obj), Ok(()))?;
+        expect_eq(
+            "teardown_task_cancelled_in_close",
+            s.poll_task(queued),
+            Ok(TaskState::Cancelled),
+        )?;
+        expect_eq(
+            "teardown_invalidate_doc",
+            s.invalidate_document(doc),
+            Ok(()),
+        )?;
+        expect_eq(
+            "teardown_win_b_cascaded",
+            s.dispatch_redraw(win_b, |_| Ok(())),
+            Err(SdkError::Stale),
+        )?;
+        expect_eq("teardown_close_first", s.close_tasks(), Ok(()))?;
+        expect_eq("teardown_close_idempotent", s.close_tasks(), Ok(()))?;
+        expect_eq(
+            "teardown_closed_doc_create",
+            s.create_document(),
+            Err(SdkError::Closed),
+        )?;
+        s.close_and_destroy().map_err(|(_, e)| ConformanceFailure {
+            check: "teardown_close_and_destroy",
+            detail: e.to_string(),
+        })?;
+        expect_eq(
+            "teardown_post_destroy_poll_stale",
+            backend.task_poll(raw_session, queued).status,
+            STALE,
+        )?;
+        expect_eq(
+            "teardown_post_destroy_pump_stale",
+            backend.tasks_pump(raw_session, 1).status,
+            STALE,
+        )?;
+        expect_eq(
+            "teardown_post_destroy_redraw_stale",
+            backend.redraw_request(raw_session, win_b),
+            STALE,
+        )?;
+    }
     checks_passed += 1;
 
     Ok(ConformanceReport { checks_passed })

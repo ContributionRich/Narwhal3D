@@ -4,6 +4,7 @@ use std::sync::{
     Mutex,
 };
 
+static SERIAL: Mutex<()> = Mutex::new(());
 static EVENTS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static ENTERED: AtomicBool = AtomicBool::new(false);
 static RELEASE: AtomicBool = AtomicBool::new(false);
@@ -58,6 +59,7 @@ fn session() -> SessionHandle {
 }
 #[test]
 fn queue_lifetime_budget_reentry_and_concurrency_contract() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let h = session();
     let other = session();
     let object = nh_object_create(h).handle;
@@ -172,4 +174,50 @@ fn queue_lifetime_budget_reentry_and_concurrency_contract() {
     assert_eq!(nh_task_poll(h, pending).status, STALE);
     assert_eq!(nh_tasks_pump(h, 1).status, STALE);
     assert_eq!(nh_session_destroy(other), OK);
+}
+
+#[test]
+fn primary_window_close_and_post_teardown_isolation() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    use std::sync::atomic::AtomicUsize;
+    static POST_CLOSE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn count_cb(_: usize, _: Event) {
+        POST_CLOSE_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let h = session();
+    let obj = nh_object_create(h);
+    assert_eq!(obj.status, OK);
+    let cb = unsafe { nh_callback_register(h, Some(count_cb), 0) };
+    assert_eq!(cb.status, OK);
+    let t1 = nh_task_submit(h, make_event(obj.handle, 10));
+    let t2 = nh_task_submit(h, make_event(obj.handle, 20));
+    assert_eq!((t1.status, t2.status), (OK, OK));
+
+    // Invalidate object inside primary-window close: both queued tasks cancel immediately.
+    assert_eq!(nh_object_invalidate(h, obj.handle), OK);
+    assert_eq!(nh_task_poll(h, t1.handle).state, CANCELLED);
+    assert_eq!(nh_task_poll(h, t2.handle).state, CANCELLED);
+    assert_eq!(nh_tasks_pump(h, 4).completed, 0);
+    assert_eq!(POST_CLOSE_CALLS.load(Ordering::SeqCst), 0);
+
+    // Close is idempotent and permanently blocks new submissions.
+    assert_eq!(nh_tasks_close(h), OK);
+    assert_eq!(nh_tasks_close(h), OK);
+    let obj2 = nh_object_create(h);
+    assert_eq!(obj2.status, OK);
+    assert_eq!(
+        nh_task_submit(h, make_event(obj2.handle, 30)).status,
+        CLOSED
+    );
+
+    // Destroy tears down the session; all subsequent scheduler calls report STALE.
+    assert_eq!(nh_session_destroy(h), OK);
+    assert_eq!(nh_task_poll(h, t1.handle).status, STALE);
+    assert_eq!(nh_task_cancel(h, t1.handle), STALE);
+    assert_eq!(nh_task_release(h, t1.handle), STALE);
+    assert_eq!(nh_tasks_close(h), STALE);
+    assert_eq!(nh_tasks_pump(h, 1).status, STALE);
+    assert_eq!(nh_task_submit(h, make_event(obj2.handle, 40)).status, STALE);
+    assert_eq!(POST_CLOSE_CALLS.load(Ordering::SeqCst), 0);
 }

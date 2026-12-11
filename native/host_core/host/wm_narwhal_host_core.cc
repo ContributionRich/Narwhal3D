@@ -60,6 +60,9 @@ struct Pilot {
 };
 Pilot pilot;
 bool pilot_enabled() noexcept;
+namespace input {
+void reset() noexcept;
+}
 void marker(const char *phase, int status, uint64_t value) noexcept
 {
   // Diagnostics belong to the qualification probe only; the default session is silent.
@@ -213,6 +216,7 @@ bool teardown() noexcept
     pilot.document = {};
     pilot.window = {};
     pilot.callback = {};
+    input::reset();
   }
   return status == NH_OK;
 }
@@ -232,6 +236,17 @@ struct State {
   bool unscoped_reported = false;
 };
 State state;
+void reset() noexcept
+{
+  state.observer = {};
+  state.receiver = {};
+  state.captured = {};
+  state.scope = {};
+  state.capture_requested = false;
+  state.release_requested = false;
+  state.focus_known = false;
+  state.last_active = 0;
+}
 bool enabled() noexcept;
 void emit(const char *phase, int status, const NhInputEvent &e, uint32_t handled) noexcept
 {
