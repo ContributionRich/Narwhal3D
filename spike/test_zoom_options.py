@@ -81,24 +81,29 @@ class FakeRegion:
 
 
 class FakeRegion3D:
-    def __init__(self, perspective="ORTHO", distance=31.494):
+    def __init__(self, perspective="ORTHO", distance=31.494,
+                 location=(0.0, 0.0, 0.0), rotation=(1.0, 0.0, 0.0, 0.0)):
         self.view_perspective = perspective
         self.is_perspective = (perspective == "PERSP")
         self.view_distance = distance
+        self.view_location = location
+        self.view_rotation = rotation
 
 
 class FakeSpace:
-    def __init__(self, perspective="ORTHO", distance=31.494, lens=50.0):
-        self.region_3d = FakeRegion3D(perspective, distance)
+    def __init__(self, perspective="ORTHO", distance=31.494, lens=50.0,
+                 location=(0.0, 0.0, 0.0), rotation=(1.0, 0.0, 0.0, 0.0)):
+        self.region_3d = FakeRegion3D(perspective, distance, location, rotation)
         self.lens = lens
 
 
 class FakeArea:
-    def __init__(self, width=1920, height=1000, perspective="ORTHO", distance=31.494, lens=50.0):
+    def __init__(self, width=1920, height=1000, perspective="ORTHO", distance=31.494,
+                 lens=50.0, location=(0.0, 0.0, 0.0), rotation=(1.0, 0.0, 0.0, 0.0)):
         self.type = "VIEW_3D"
         self.redraws = 0
         self.regions = [FakeRegion(width, height)]
-        sp = FakeSpace(perspective, distance, lens)
+        sp = FakeSpace(perspective, distance, lens, location, rotation)
         self.spaces = types.SimpleNamespace(active=sp)
 
     def tag_redraw(self):
@@ -128,28 +133,135 @@ def _():
     assert commands_mod.ZoomCmd.records_undo is False
 
 
-@check("ZoomCmd description documents that 1to1 is implemented")
+@check("ZoomCmd description documents that 1to1 and Dynamic are implemented")
 def _():
     desc = commands_mod.ZoomCmd.description
-    assert "1to1 implemented" in desc, desc
+    assert "1to1" in desc and "Dynamic implemented" in desc, desc
 
 
-# --- Dynamic option checks ------------------------------------------------
-@check("Zoom Dynamic explicitly refuses by name without modifying view distance")
+# --- Dynamic option checks (#471) -----------------------------------------
+@check("Zoom Dynamic +100 px drag in Perspective shrinks distance by Rust factor within 1e-9, preserves target, and pushes one view-undo entry")
 def _():
-    area = FakeArea(1920, 1080, "ORTHO", 31.494)
+    views_mod.clear_view_undo()
+    start_dist = 146.058
+    start_target = (10.0, -5.0, 2.5)
+    start_rot = views_mod.VIEW_PERSP
+    area = FakeArea(1920, 1080, "PERSP", start_dist, location=start_target, rotation=start_rot)
     fake_bpy = FakeBpy([area])
     sys.modules["bpy"] = fake_bpy
     try:
         cmd = commands_mod.ZoomCmd()
         ctx = FakeContext("Millimeters")
         msg, done = cmd.on_mode("Dynamic", ctx)
-        assert done is True
-        assert "Dynamic option is not implemented yet" in msg, msg
-        # View distance must remain unchanged
+        assert done is False, (msg, done)
+        assert cmd.is_dynamic_active()
+        assert "Zoom Dynamic" in cmd.prompt
+
+        # Scripted press at y=400, intermediate move to y=440, final move to y=500 (+100 px up)
+        assert cmd.on_dynamic_press(400.0, area=area) is True
+        cmd.on_dynamic_drag(440.0)
+        new_dist, factor, out_target = cmd.on_dynamic_drag(500.0)
+
+        rust_factor = views_mod.zoom_dynamic_factor(100.0)
+        assert rust_factor > 1.0, rust_factor
+        assert abs(factor - rust_factor) < 1e-12
+        expected_dist = start_dist / rust_factor
+        r3d = area.spaces.active.region_3d
+        assert abs(r3d.view_distance - expected_dist) < 1e-9, (r3d.view_distance, expected_dist)
+        assert abs(new_dist - expected_dist) < 1e-9
+        assert tuple(r3d.view_location) == start_target, r3d.view_location
+        assert out_target == start_target
+
+        # Commit on release -> exactly ONE view-undo entry despite multiple drag updates
+        rel_msg, rel_done = cmd.on_dynamic_release()
+        assert rel_done is True and "complete" in rel_msg, (rel_msg, rel_done)
+        assert not cmd.is_dynamic_active()
+        stack = views_mod.view_undo_stack("Perspective")
+        assert len(stack) == 1, stack
+        assert abs(stack[0]["distance"] - start_dist) < 1e-12
+        assert stack[0]["location"] == start_target
+        assert stack[0]["perspective"] == "PERSP"
+    finally:
+        views_mod.clear_view_undo()
+        sys.modules.pop("bpy", None)
+
+
+@check("Zoom Dynamic -100 px drag uses reciprocal factor and grows distance")
+def _():
+    f_pos = views_mod.zoom_dynamic_factor(100.0)
+    f_neg = views_mod.zoom_dynamic_factor(-100.0)
+    assert f_pos > 1.0 and 0.0 < f_neg < 1.0
+    assert abs(f_pos * f_neg - 1.0) < 1e-12, (f_pos, f_neg)
+
+    views_mod.clear_view_undo()
+    start_dist = 100.0
+    area = FakeArea(1920, 1080, "PERSP", start_dist, location=(1.0, 2.0, 3.0))
+    sys.modules["bpy"] = FakeBpy([area])
+    try:
+        cmd = commands_mod.ZoomCmd()
+        cmd.on_mode("Dynamic", FakeContext("Millimeters"))
+        cmd.on_dynamic_press(500.0, area=area)
+        cmd.on_dynamic_drag(400.0)  # -100 px down -> zoom out
+        expected_dist = start_dist / f_neg
+        assert abs(area.spaces.active.region_3d.view_distance - expected_dist) < 1e-9
+        assert tuple(area.spaces.active.region_3d.view_location) == (1.0, 2.0, 3.0)
+    finally:
+        views_mod.clear_view_undo()
+        sys.modules.pop("bpy", None)
+
+
+@check("Zoom Dynamic Esc restores the starting view and does not push a view-undo entry")
+def _():
+    views_mod.clear_view_undo()
+    start_dist = 146.058
+    start_target = (3.0, -7.0, 1.5)
+    start_rot = views_mod.VIEW_PERSP
+    area = FakeArea(1920, 1080, "PERSP", start_dist, location=start_target, rotation=start_rot)
+    sys.modules["bpy"] = FakeBpy([area])
+    try:
+        cmd = commands_mod.ZoomCmd()
+        cmd.on_mode("Dynamic", FakeContext("Millimeters"))
+        cmd.on_dynamic_press(300.0, area=area)
+        cmd.on_dynamic_drag(450.0)  # +150 px zoom in
+        r3d = area.spaces.active.region_3d
+        assert r3d.view_distance < start_dist
+
+        # Esc triggers AppState.cancel() -> cmd.on_cancel()
+        cmd.on_cancel()
+        assert not cmd.is_dynamic_active()
+        assert abs(r3d.view_distance - start_dist) < 1e-12, r3d.view_distance
+        assert tuple(r3d.view_location) == start_target
+        assert tuple(r3d.view_rotation) == start_rot
+        assert r3d.view_perspective == "PERSP"
+        assert len(views_mod.view_undo_stack("Perspective")) == 0
+    finally:
+        views_mod.clear_view_undo()
+        sys.modules.pop("bpy", None)
+
+
+@check("Zoom Dynamic refuses camera views without modifying view state")
+def _():
+    area = FakeArea(1920, 1080, "CAMERA", 31.494)
+    sys.modules["bpy"] = FakeBpy([area])
+    try:
+        cmd = commands_mod.ZoomCmd()
+        msg, done = cmd.on_mode("Dynamic", FakeContext("Millimeters"))
+        assert done is True and "camera views are not implemented yet" in msg, (msg, done)
+        assert not cmd.is_dynamic_active()
         assert abs(area.spaces.active.region_3d.view_distance - 31.494) < 1e-9
+        assert area.redraws == 0
     finally:
         sys.modules.pop("bpy", None)
+
+
+@check("Zoom Dynamic rejects non-finite pixel deltas via Rust")
+def _():
+    for bad in (float("nan"), float("inf"), -float("inf")):
+        try:
+            views_mod.zoom_dynamic_factor(bad)
+            raise AssertionError(f"expected ValueError for {bad}")
+        except ValueError:
+            pass
 
 
 # --- 1to1 option checks ---------------------------------------------------

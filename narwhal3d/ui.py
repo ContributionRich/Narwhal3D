@@ -10041,6 +10041,21 @@ class NARWHAL_OT_command_input(Operator):
                 _tag_redraw_viewports()
                 return {"RUNNING_MODAL"}
 
+        # Interactive Zoom Dynamic (#471) owns pointer motion and left-button
+        # release while a drag is in progress; Esc is handled above via _escape_command.
+        _dyn_cmd = st.active_command
+        if (_dyn_cmd is not None
+                and callable(getattr(_dyn_cmd, "is_dynamic_dragging", None))
+                and _dyn_cmd.is_dynamic_dragging()):
+            if event.type == "MOUSEMOVE":
+                _dyn_cmd.on_dynamic_drag(event.mouse_y)
+                return {"RUNNING_MODAL"}
+            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+                _dyn_cmd.on_dynamic_release()
+                st.feed_line("")
+                self._redraw()
+                return {"RUNNING_MODAL"}
+
         # A MENU armed by a left PRESS opens on the RELEASE. See `_defer_menu` for
         # why it cannot open on the press itself. Placed after every drag branch
         # above (each of which is gated on its own in-progress state, so none can be
@@ -10232,6 +10247,12 @@ class NARWHAL_OT_command_input(Operator):
             # command is running, so the highlight always tracks where you work.
             if set_active_pane(area):
                 _tag_redraw_viewports()
+            if (cmd is not None
+                    and callable(getattr(cmd, "is_dynamic_active", None))
+                    and cmd.is_dynamic_active()):
+                if cmd.on_dynamic_press(event.mouse_y, area=area):
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
             if cmd is not None and _wants_point(cmd):
                 if region is not None:
                     rx = event.mouse_x - region.x
