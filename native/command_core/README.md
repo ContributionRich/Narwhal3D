@@ -153,12 +153,16 @@ the modes `Normal Angled Vertical FourPoint Bisector Perpendicular Tangent Exten
 | input | result |
 |---|---|
 | two points (typed, relative, CPlane, or picks) | `Effect CREATE_LINE` start -> end |
-| `BothSides` on | first prompt "Middle of line:"; the start is mirrored, `2 * p1 - p2` |
-| end equal to start | re-prompts "End of line" with no message |
+| `BothSides` on (plain line) | first prompt "Middle of line:"; the start is mirrored, `2 * p1 - p2` |
+| `Vertical` before the start | "Line: Vertical mode -- pick the start, then the end or a length."; start point, then typed length or point projected onto the active CPlane normal (`BothSides` mirrors across start) |
+| `Angled` before the start | base start, base end, `Pivot angle:` (degrees about the CPlane normal), then typed length or point projected onto the rotated direction |
+| `FourPoint` before the start | base start, base end, `Start of line:`, then typed length or point projected onto the base direction |
+| `Bisector` before the start | `Start of bisector line:`, `Start of angle to bisect:`, `End of angle to bisect:`, then typed length or point projected onto the angle bisector |
+| zero-length end (plain or any native mode) | re-prompts "End of line" with no message |
+| degenerate base / zero arm / 180-degree bisector | `Cancelled`, Python's exact refusal ("Line: the base line has no length", "Line: an arm of the angle has no length", "Line: a straight (180 degree) angle has no single bisector") |
 | Enter / Esc | `Cancelled`, "Line cancelled" |
-| Vertical/Angled/FourPoint/Bisector/Perpendicular/Tangent before the start | `NC_UNSUPPORTED`, nothing changed: the host runs the Python compatibility path |
-| the same modes after the start | "Line: <mode> is chosen before the start point" |
-| Normal / Extension | "Line: the <mode> option is not implemented yet" (as in Python) |
+| Normal/Perpendicular/Tangent/Extension before the start | `NC_UNSUPPORTED`, nothing changed: the host runs the Python compatibility path (curve/surface queries) |
+| any mode after the start | "Line: <mode> is chosen before the start point" |
 | outcome APPLIED(label) | `Done`, "Created <label>" (the revision must advance) |
 
 The two ends are read with `nc_session_effect_points` (read-only, CAPACITY retry, refused

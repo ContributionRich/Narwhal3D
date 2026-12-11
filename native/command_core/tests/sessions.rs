@@ -1391,17 +1391,11 @@ fn line_enter_and_escape_cancel_and_typos_re_prompt() {
 
 #[test]
 fn line_modes_the_host_performs_are_unsupported_before_the_start() {
-    // Normal, Vertical, Angled, FourPoint, Bisector, Perpendicular, Tangent and Extension
-    // are the host's compatibility path: refused unchanged, so the host can hand the line over.
+    // Normal, Perpendicular, Tangent and Extension need a host curve/surface query:
+    // refused unchanged before the start point so the host can run its compatibility path.
     for typed in [
         "Normal",
         "n",
-        "Vertical",
-        "v",
-        "Angled",
-        "a",
-        "FourPoint",
-        "Bisector",
         "Perpendicular",
         "p",
         "Tangent",
@@ -1420,7 +1414,8 @@ fn line_modes_the_host_performs_are_unsupported_before_the_start() {
         assert_eq!(start.prompt, LINE_END, "{typed}");
         nc_session_destroy(s);
     }
-    // After the start point Python answers instead of switching (MEASURED on_mode).
+    // After the start point Python answers instead of switching (MEASURED on_mode),
+    // for both host modes and native modes.
     let s = line(0);
     feed(s, &text(1, 0, "0,0,0")).unwrap();
     for (request, mode) in (2..).zip([
@@ -1443,6 +1438,322 @@ fn line_modes_the_host_performs_are_unsupported_before_the_start() {
             )
         );
     }
+    nc_session_destroy(s);
+}
+
+const LINE_OPTS_NO: &str = "( BothSides=No  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+const LINE_OPTS_YES: &str = "( BothSides=Yes  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+
+fn approx_eq3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol && (a[2] - b[2]).abs() <= tol
+}
+
+#[test]
+fn line_vertical_uses_cplane_normal_typed_or_picked_and_both_sides() {
+    // MEASURED Python LineCmd Vertical:
+    // - announces Vertical mode, keeps "Start of line" (even when BothSides=Yes),
+    // - typed length or picked point projects onto the active CPlane normal,
+    // - zero projection re-prompts "End of line" silently,
+    // - typos re-prompt with the parser's message, Enter/Esc cancels.
+    let s = line(0);
+    let m = feed(s, &text(1, 0, "Vertical")).unwrap();
+    assert_eq!(
+        (m.transition, m.message.as_str(), m.prompt.as_str()),
+        (
+            1,
+            "Line: Vertical mode -- pick the start, then the end or a length.",
+            LINE_START
+        )
+    );
+    let typo = feed(s, &text(2, 0, "not_a_pt")).unwrap();
+    assert_eq!(
+        (typo.transition, typo.prompt.as_str()),
+        (1, LINE_START),
+        "invalid start re-prompts"
+    );
+    assert!(typo.message.contains("not a number"));
+    let start = feed(s, &text(3, 0, "1,2,0")).unwrap();
+    assert_eq!((start.transition, start.prompt.as_str()), (1, LINE_END));
+    // Zero-length typed and zero-projection pick both re-prompt silently.
+    let z0 = feed(s, &text(4, 0, "0")).unwrap();
+    assert_eq!(
+        (z0.transition, z0.prompt.as_str(), z0.message.as_str()),
+        (1, LINE_END, "")
+    );
+    let z1 = feed(s, &point(5, 0, [9.0, 9.0, 0.0])).unwrap();
+    assert_eq!(
+        (z1.transition, z1.prompt.as_str(), z1.message.as_str()),
+        (1, LINE_END, "")
+    );
+    let bad_end = feed(s, &text(6, 0, "bad")).unwrap();
+    assert_eq!((bad_end.transition, bad_end.prompt.as_str()), (1, LINE_END));
+    assert!(bad_end.message.contains("not a number"));
+    // Picked point projects onto World Top normal (0,0,1).
+    let e = feed(s, &point(7, 0, [5.0, -3.0, 4.5])).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    assert_eq!(
+        effect_points(s, 7, e.effect).unwrap(),
+        [[1.0, 2.0, 0.0], [1.0, 2.0, 4.5]]
+    );
+    let done = resolve(s, &outcome(7, e.effect, 1, OUTCOME_APPLIED, "Line1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Line1")
+    );
+    nc_session_destroy(s);
+
+    // Front CPlane (normal = (0,-1,0)), BothSides=Yes before Vertical:
+    // BothSides does NOT keep "Middle of line" once Vertical is active; typed length 3 mirrors.
+    let ctx = front("Millimeters", &[]);
+    let s = line(0);
+    let bs = feed(s, &with_context(text(1, 0, "b=yes"), &ctx)).unwrap();
+    assert_eq!(bs.prompt, LINE_MIDDLE);
+    let v = feed(s, &with_context(text(2, 0, "v"), &ctx)).unwrap();
+    assert_eq!(
+        v.prompt,
+        format!("Start of line {LINE_OPTS_YES}"),
+        "Vertical resets step 0 prompt from Middle of line to Start of line"
+    );
+    feed(s, &with_context(text(3, 0, "w0,4,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 0, "3"), &ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 4, e.effect).unwrap(),
+        [[0.0, 7.0, 0.0], [0.0, 1.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // Enter cancels cleanly in Vertical mode.
+    let s = line(0);
+    feed(s, &text(1, 0, "v")).unwrap();
+    let c = feed(s, &input(2, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((c.transition, c.message.as_str()), (4, "Line cancelled"));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_angled_rotates_base_about_cplane_normal_and_projects_end() {
+    // MEASURED spike/test_line_modes.py: Angled 45 deg in Front CPlane,
+    // base w0,0,0 -> w4,0,0, end w2,0,0 -> (0,0,0)-(1,0,1), length sqrt(2).
+    let ctx = front("Millimeters", &[]);
+    let s = line(0);
+    let p0 = feed(s, &with_context(text(1, 0, "Angled"), &ctx)).unwrap();
+    assert_eq!(
+        (p0.transition, p0.message.as_str(), p0.prompt.as_str()),
+        (1, "", format!("Start of base line {LINE_OPTS_NO}").as_str())
+    );
+    let p1 = feed(s, &with_context(text(2, 0, "w0,0,0"), &ctx)).unwrap();
+    assert_eq!(p1.prompt, format!("End of base line {LINE_OPTS_NO}"));
+    // Switching mode after first point is refused in place.
+    let late = feed(s, &with_context(text(3, 0, "Vertical"), &ctx)).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str(), late.prompt.as_str()),
+        (
+            1,
+            "Line: Vertical is chosen before the start point",
+            format!("End of base line {LINE_OPTS_NO}").as_str()
+        )
+    );
+    let p2 = feed(s, &with_context(text(4, 0, "w4,0,0"), &ctx)).unwrap();
+    assert_eq!(p2.prompt, format!("Pivot angle {LINE_OPTS_NO}"));
+    // Invalid angle re-prompts Pivot angle; a pick at Pivot angle is UNSUPPORTED (unchanged).
+    let bad = feed(s, &with_context(text(5, 0, "oops"), &ctx)).unwrap();
+    assert_eq!(bad.prompt, format!("Pivot angle {LINE_OPTS_NO}"));
+    assert!(bad.message.contains("not a number"));
+    assert_eq!(
+        feed(s, &point(6, 0, [1.0, 0.0, 0.0])).err(),
+        Some(UNSUPPORTED)
+    );
+    let p3 = feed(s, &with_context(text(6, 0, "45"), &ctx)).unwrap();
+    assert_eq!(p3.prompt, LINE_END);
+    let e = feed(s, &with_context(text(7, 0, "w2,0,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    let pts = effect_points(s, 7, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [0.0, 0.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [1.0, 0.0, 1.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // MEASURED: Angled 90 in Top with typed length 3 and BothSides=Yes -> (0,-3,0)-(0,3,0);
+    // also tests switching from Vertical to Angled before the start point.
+    let s = line(0);
+    feed(s, &text(1, 0, "v")).unwrap();
+    let sw = feed(s, &text(2, 0, "a")).unwrap();
+    assert_eq!(
+        (sw.transition, sw.message.as_str(), sw.prompt.as_str()),
+        (1, "", format!("Start of base line {LINE_OPTS_NO}").as_str())
+    );
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "4,0,0")).unwrap();
+    feed(s, &text(5, 0, "90")).unwrap();
+    feed(s, &text(6, 0, "b=yes")).unwrap();
+    // Zero-length end re-prompts silently.
+    let z = feed(s, &text(7, 0, "0")).unwrap();
+    assert_eq!(
+        (z.transition, z.message.as_str(), z.prompt.as_str()),
+        (1, "", LINE_END_BOTH)
+    );
+    let e = feed(s, &text(8, 0, "3")).unwrap();
+    let pts = effect_points(s, 8, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [0.0, -3.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [0.0, 3.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Degenerate base line finishes with Python's exact refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "Angled")).unwrap();
+    feed(s, &text(2, 0, "1,1,0")).unwrap();
+    feed(s, &text(3, 0, "1,1,0")).unwrap();
+    feed(s, &text(4, 0, "45")).unwrap();
+    let r = feed(s, &text(5, 0, "3")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Line: the base line has no length")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_four_point_projects_onto_base_direction_from_third_point() {
+    // MEASURED spike/test_line_modes.py:
+    // FourPoint: base (0,0,0)-(4,0,0), start (1,2,0), end (7,5,0) -> (1,2,0)-(7,2,0).
+    let s = line(0);
+    let p0 = feed(s, &text(1, 0, "FourPoint")).unwrap();
+    assert_eq!(
+        (p0.transition, p0.message.as_str(), p0.prompt.as_str()),
+        (1, "", format!("Start of base line {LINE_OPTS_NO}").as_str())
+    );
+    let p1 = feed(s, &text(2, 0, "0,0,0")).unwrap();
+    assert_eq!(p1.prompt, format!("End of base line {LINE_OPTS_NO}"));
+    let p2 = feed(s, &text(3, 0, "4,0,0")).unwrap();
+    assert_eq!(p2.prompt, LINE_START);
+    let bad = feed(s, &text(4, 0, "xyz")).unwrap();
+    assert_eq!((bad.transition, bad.prompt.as_str()), (1, LINE_START));
+    assert!(bad.message.contains("not a number"));
+    let p3 = feed(s, &text(5, 0, "1,2,0")).unwrap();
+    assert_eq!(p3.prompt, LINE_END);
+    // Point perpendicular to base direction from (1,2,0) has zero projection -> re-prompts silently.
+    let z = feed(s, &text(6, 0, "1,9,0")).unwrap();
+    assert_eq!(
+        (z.transition, z.message.as_str(), z.prompt.as_str()),
+        (1, "", LINE_END)
+    );
+    let e = feed(s, &text(7, 0, "7,5,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    let pts = effect_points(s, 7, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [1.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [7.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Typed length with BothSides=Yes and abbreviation "f".
+    let s = line(0);
+    feed(s, &text(1, 0, "f")).unwrap();
+    feed(s, &text(2, 0, "b=yes")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "4,0,0")).unwrap();
+    feed(s, &text(5, 0, "1,2,0")).unwrap();
+    let e = feed(s, &text(6, 0, "5")).unwrap();
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [-4.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [6.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Degenerate base line finishes with Python's exact refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "f")).unwrap();
+    feed(s, &text(2, 0, "2,2,0")).unwrap();
+    feed(s, &text(3, 0, "2,2,0")).unwrap();
+    feed(s, &text(4, 0, "1,0,0")).unwrap();
+    let r = feed(s, &text(5, 0, "5")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Line: the base line has no length")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_bisector_bisects_angle_and_refuses_degenerate_arms_or_straight_angle() {
+    // MEASURED spike/test_line_modes.py:
+    // Bisector: (0,0,0), (2,0,0), (0,2,0), end (3,3,0) -> (0,0,0)-(3,3,0).
+    let s = line(0);
+    let p0 = feed(s, &text(1, 0, "Bisector")).unwrap();
+    assert_eq!(
+        (p0.transition, p0.message.as_str(), p0.prompt.as_str()),
+        (
+            1,
+            "",
+            format!("Start of bisector line {LINE_OPTS_NO}").as_str()
+        )
+    );
+    let p1 = feed(s, &text(2, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        p1.prompt,
+        format!("Start of angle to bisect {LINE_OPTS_NO}")
+    );
+    let bad = feed(s, &text(3, 0, "bad")).unwrap();
+    assert_eq!(
+        bad.prompt,
+        format!("Start of angle to bisect {LINE_OPTS_NO}")
+    );
+    assert!(bad.message.contains("not a number"));
+    let p2 = feed(s, &text(4, 0, "2,0,0")).unwrap();
+    assert_eq!(p2.prompt, format!("End of angle to bisect {LINE_OPTS_NO}"));
+    let p3 = feed(s, &text(5, 0, "0,2,0")).unwrap();
+    assert_eq!(p3.prompt, LINE_END);
+    // Zero-length projection onto (1,1,0) re-prompts silently.
+    let z = feed(s, &text(6, 0, "2,-2,0")).unwrap();
+    assert_eq!(
+        (z.transition, z.message.as_str(), z.prompt.as_str()),
+        (1, "", LINE_END)
+    );
+    let e = feed(s, &text(7, 0, "3,3,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    let pts = effect_points(s, 7, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [0.0, 0.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [3.0, 3.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Abbreviation "bi" + typed length + BothSides=Yes.
+    let s = line(0);
+    feed(s, &text(1, 0, "bi")).unwrap();
+    feed(s, &text(2, 0, "b=yes")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "1,0,0")).unwrap();
+    feed(s, &text(5, 0, "0,1,0")).unwrap();
+    let e = feed(s, &text(6, 0, "2")).unwrap();
+    let s2 = 2.0_f64.sqrt();
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [-s2, -s2, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [s2, s2, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Zero-length arm refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "bi")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "0,2,0")).unwrap();
+    let r = feed(s, &text(5, 0, "3")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Line: an arm of the angle has no length")
+    );
+    nc_session_destroy(s);
+
+    // Straight (180 degree) angle refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "bi")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "2,0,0")).unwrap();
+    feed(s, &text(4, 0, "-2,0,0")).unwrap();
+    let r = feed(s, &text(5, 0, "3")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (
+            4,
+            0,
+            "Line: a straight (180 degree) angle has no single bisector"
+        )
+    );
     nc_session_destroy(s);
 }
 
