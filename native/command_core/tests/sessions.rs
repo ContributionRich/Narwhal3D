@@ -2585,43 +2585,46 @@ fn fillet_edge_lifecycle_emits_typed_effect_and_acknowledges_applied() {
     let ok_h = feed(s, &with_context(point(15, 10, [1.0, 4.0, 1.25]), &box_ctx)).unwrap();
     assert_eq!(ok_h.message, "FilletEdge: radius 1.25");
 
-    // SelectEdges returns to SELECT_EDGES, then Enter returns to EDIT_HANDLES.
+    // SelectEdges returns to SELECT_EDGES; scalar edit + pair restore (ops 5/6) keeps (0.5, 1.25).
     let back = feed(s, &text(16, 10, "SelectEdges")).unwrap();
     assert_eq!(back.message, "Select more edges. Press Enter when done.");
     assert!(back.prompt.starts_with("Select edges to fillet."));
-    feed(s, &input(17, 10, INPUT_ENTER)).unwrap();
+    feed(s, &with_context(point(17, 10, [1.0, 2.0, 0.9]), &box_ctx)).unwrap();
+    feed(s, &with_context(point(18, 10, [1.0, 5.0, 0.5]), &box_ctx)).unwrap();
+    feed(s, &with_context(point(19, 10, [1.0, 6.0, 1.25]), &box_ctx)).unwrap();
+    feed(s, &input(20, 10, INPUT_ENTER)).unwrap();
 
     // Second Enter emits NC_EFFECT_FILLET_EDGES (13).
-    let eff = feed(s, &input(18, 10, INPUT_ENTER)).unwrap();
+    let eff = feed(s, &input(21, 10, INPUT_ENTER)).unwrap();
     assert_eq!((eff.transition, eff.effect_kind), (2, 13));
     assert_eq!(eff.effect_revision, 10);
     assert_eq!(eff.point, [0.5, 1.0, 2.0]);
-    assert_eq!(effect_names(s, 18, eff.effect).unwrap(), ["Box"]);
+    assert_eq!(effect_names(s, 21, eff.effect).unwrap(), ["Box"]);
     assert_eq!(
-        effect_points(s, 18, eff.effect).unwrap(),
+        effect_points(s, 21, eff.effect).unwrap(),
         [[0.5, 1.0, 2.0], [1.0, 0.5, 1.25], [3.0, 0.5, 0.5]]
     );
 
-    let claimed = claim(s, 18, eff.effect, 10).unwrap();
+    let claimed = claim(s, 21, eff.effect, 10).unwrap();
     assert_eq!((claimed.effect_kind, claimed.point), (13, [0.5, 1.0, 2.0]));
-    assert_eq!(claim(s, 18, eff.effect, 10).err(), Some(DUPLICATE));
+    assert_eq!(claim(s, 21, eff.effect, 10).err(), Some(DUPLICATE));
 
     // APPLIED must advance revision and provide a non-empty display name.
     assert_eq!(
         resolve(
             s,
-            &outcome(18, eff.effect, 10, OUTCOME_APPLIED, "Filleted_1")
+            &outcome(21, eff.effect, 10, OUTCOME_APPLIED, "Filleted_1")
         )
         .unwrap_err(),
         MALFORMED
     );
     assert_eq!(
-        resolve(s, &outcome(18, eff.effect, 11, OUTCOME_APPLIED, "")).unwrap_err(),
+        resolve(s, &outcome(21, eff.effect, 11, OUTCOME_APPLIED, "")).unwrap_err(),
         MALFORMED
     );
     let done = resolve(
         s,
-        &outcome(18, eff.effect, 11, OUTCOME_APPLIED, "Filleted_1"),
+        &outcome(21, eff.effect, 11, OUTCOME_APPLIED, "Filleted_1"),
     )
     .unwrap();
     assert_eq!(

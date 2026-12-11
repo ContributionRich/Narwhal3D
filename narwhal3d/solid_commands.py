@@ -298,8 +298,11 @@ class _EdgeBevelCmd(Command):
         if self._native is not None:
             owner, edge_id, endpoint = session["id"]
             r0, r1 = session["pair"]
-            if endpoint is None:
+            if endpoint is None and r0 == r1:
                 self._native_point(edge_id, 2.0, r0, owner, ctx)
+            elif endpoint is None:
+                self._native_point(edge_id, 5.0, r0, owner, ctx)
+                self._native_point(edge_id, 6.0, r1, owner, ctx)
             else:
                 self._native_point(edge_id, 3.0 if endpoint == 0 else 4.0,
                                    r0 if endpoint == 0 else r1, owner, ctx)
@@ -770,13 +773,16 @@ class _EdgeBevelCmd(Command):
                     f"belongs to {self._owner_name}"), False
         if type(edge_id) is not int:
             return f"{self.name}: edge id must be an integer", False
+        if self._owner_name is not None and not self._owner_is_current(ctx):
+            self._invalidate_candidate()
+            self._clear_sections()
+            self._close_native()
+            return f"{self.name}: the source document object changed. Nothing was changed.", True
         if mode == "ctrl":
-            if self._native is not None:
-                reply = self._native_point(edge_id, -1.0, 0.0, name, ctx)
-                if self._owner_name is None or edge_id not in self._edge_points:
-                    return reply.message, False
-            elif self._owner_name is None or edge_id not in self._edge_points:
+            if self._owner_name is None or edge_id not in self._edge_points:
                 return "that edge is not selected", False
+            if self._session(ctx) is not None and isinstance(name, str) and name and edge_id >= 1:
+                self._native_point(edge_id, -1.0, 0.0, name, ctx)
             del self._edge_points[edge_id]
             del self._edge_radii[edge_id]
             del self._edge_endpoints[edge_id]
@@ -792,7 +798,7 @@ class _EdgeBevelCmd(Command):
             except (LookupError, ValueError, RuntimeError) as e:
                 return f"{self.name}: {e}. Nothing was changed.", isinstance(e, LookupError)
             for picked, handle, anchors in picks:
-                if self._native is not None:
+                if self._session(ctx) is not None:
                     self._native_point(picked, 1.0, 0.0, name, ctx)
                 self._edge_points[picked] = handle
                 self._edge_endpoints.setdefault(picked, tuple(tuple(p) for p in anchors))
@@ -1085,6 +1091,11 @@ class _EdgeBevelCmd(Command):
             if self._candidate is not None:
                 self.finish_handle_input()
             return result
+        if self._owner_name is not None and not self._owner_is_current(ctx):
+            self._invalidate_candidate()
+            self._clear_sections()
+            self._close_native()
+            return f"{self.name}: the source document object changed. Nothing was changed.", True
         if self._session(ctx) is not None:
             kind = native_command.INPUT_TEXT if raw else native_command.INPUT_ENTER
             try:

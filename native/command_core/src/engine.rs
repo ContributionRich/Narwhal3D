@@ -1444,7 +1444,7 @@ impl Session {
                         clear_selection: false,
                     });
                 }
-                if op_f == 2.0 || op_f == 3.0 || op_f == 4.0 {
+                if op_f == 2.0 || op_f == 3.0 || op_f == 4.0 || op_f == 5.0 || op_f == 6.0 {
                     let owner_matches = bevel.owner.as_deref() == Some(incoming_owner.as_str());
                     let Some(entry) = bevel.edges.iter_mut().find(|(id, _, _)| *id == edge_id)
                     else {
@@ -1484,7 +1484,7 @@ impl Session {
                     if op_f == 2.0 {
                         entry.1 = val;
                         entry.2 = val;
-                    } else if op_f == 3.0 {
+                    } else if op_f == 3.0 || op_f == 5.0 {
                         entry.1 = val;
                     } else {
                         entry.2 = val;
