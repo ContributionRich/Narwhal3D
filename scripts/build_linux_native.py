@@ -133,6 +133,7 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
     "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
+    "narwhal_ui_object_properties_abi", "narwhal_ui_object_properties_call",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
@@ -160,6 +161,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
     'src/curve_pass.rs', 'src/curve_pass_ffi.rs', 'src/curve_pass_tests.rs',
+    'src/object_properties.rs', 'src/object_properties_ffi.rs', 'src/object_properties_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
@@ -356,6 +358,10 @@ lib.narwhal_ui_curve_pass_abi.argtypes = []
 lib.narwhal_ui_curve_pass_abi.restype = c.c_uint32
 if lib.narwhal_ui_curve_pass_abi() != 1:
     raise RuntimeError("ui-core curve_pass ABI mismatch")
+lib.narwhal_ui_object_properties_abi.argtypes = []
+lib.narwhal_ui_object_properties_abi.restype = c.c_uint32
+if lib.narwhal_ui_object_properties_abi() != 1:
+    raise RuntimeError("ui-core object_properties ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:

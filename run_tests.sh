@@ -849,6 +849,7 @@ PURE_SUITES=(
     spike/test_zoom_options.py
     spike/test_menubar_resource.py
     spike/test_rightpanel.py
+    spike/test_object_properties_native.py
     spike/test_linetype_lifetime.py
     spike/test_library_store.py
     spike/test_colordialog.py

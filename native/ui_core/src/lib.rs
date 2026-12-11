@@ -31,6 +31,10 @@ mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;
 mod modal_ffi;
+pub mod object_properties;
+mod object_properties_ffi;
+#[cfg(test)]
+mod object_properties_tests;
 mod popup;
 mod popup_ffi;
 #[cfg(test)]

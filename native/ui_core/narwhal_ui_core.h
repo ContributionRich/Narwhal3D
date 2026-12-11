@@ -442,6 +442,16 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Object Properties ABI 1 (#524): stateless validation, capability lookup,
+ * and multi-selection aggregation over UTF-8 JSON buffers. Buffers are
+ * caller-owned, valid, aligned, and pairwise non-overlapping. Status 0 OK,
+ * 1 invalid argument/pointer/overlap/UTF-8/JSON/op, 3 output too short
+ * (writes required byte count to *out_len). */
+uint32_t narwhal_ui_object_properties_abi(void);
+uint32_t narwhal_ui_object_properties_call(uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *out_json,
+    size_t out_capacity, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif
