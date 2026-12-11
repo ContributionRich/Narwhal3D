@@ -5,6 +5,7 @@ pub mod clipboard_envelope;
 pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
 mod group_restore;
 mod history;
+mod isolate_state;
 mod load_jobs;
 pub mod master_store;
 mod object_registry;
@@ -304,16 +305,36 @@ pub unsafe extern "C" fn narwhal_history_restore_masters_v1(
 
 static OBJECT_REGISTRY: OnceLock<Mutex<object_registry::Registry>> = OnceLock::new();
 
-fn dispatch_objects(input: &[u8], registry: &Mutex<object_registry::Registry>) -> Vec<u8> {
+fn dispatch_objects(
+    input: &[u8],
+    capacity: usize,
+    registry: &Mutex<object_registry::Registry>,
+) -> Vec<u8> {
     let request = match serde_json::from_slice::<object_registry::Request>(input) {
         Ok(request) => request,
         Err(e) => return error(wire::error_code(&e)),
     };
     let mut bytes = Vec::with_capacity(MIN_OUTPUT_CAPACITY);
-    let reply = match registry.lock() {
-        Ok(mut registry) => registry.execute(request),
+    let mut guard = match registry.lock() {
+        Ok(registry) => registry,
         Err(_) => return error("registry_poisoned"),
     };
+    // `isolate_pop` returns a variable-length UUID list; serialize first and
+    // commit the destructive pop only when the reply fits in `capacity`, so
+    // caller buffer-size negotiation never drops the remembered set.
+    if let object_registry::Request::IsolatePop { owner } = request {
+        let mut value = match guard.isolate_peek_value(owner) {
+            Ok(value) => value,
+            Err(code) => return error(code),
+        };
+        value["status"] = serde_json::Value::from("ok");
+        serde_json::to_writer(&mut bytes, &value).expect("closed registry reply");
+        if bytes.len() <= capacity {
+            guard.isolate_pop_commit(owner);
+        }
+        return bytes;
+    }
+    let reply = guard.execute(request);
     match reply {
         Ok(mut value) => {
             value["status"] = serde_json::Value::from("ok");
@@ -359,6 +380,7 @@ pub unsafe extern "C" fn narwhal_object_registry_json(
         let input = unsafe { std::slice::from_raw_parts(input, length) };
         dispatch_objects(
             input,
+            capacity,
             OBJECT_REGISTRY.get_or_init(|| Mutex::new(Default::default())),
         )
     });

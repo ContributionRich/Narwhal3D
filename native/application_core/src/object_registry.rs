@@ -11,12 +11,14 @@ use std::{
     },
 };
 
-type Result<T> = std::result::Result<T, &'static str>;
+use crate::isolate_state::IsolateState;
+
+pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 #[path = "object_witness.rs"]
 mod object_witness;
 use object_witness::Witness;
 pub(crate) const MAX_REQUEST: usize = 32 * 1024 * 1024;
-const MAX_ROWS: usize = 100_000;
+pub(crate) const MAX_ROWS: usize = 100_000;
 const MAX_PAGE: usize = 1024;
 const MAX_TEXT: usize = 4096;
 const MAX_STATE: usize = 64 * 1024 * 1024;
@@ -170,6 +172,17 @@ pub(crate) enum Request {
         ticket: u64,
     },
     Invalidate {
+        owner: u64,
+    },
+    IsolateRemember {
+        owner: u64,
+        #[serde(deserialize_with = "bounded_items")]
+        ids: Vec<String>,
+    },
+    IsolatePeek {
+        owner: u64,
+    },
+    IsolatePop {
         owner: u64,
     },
 }
@@ -364,9 +377,15 @@ fn observation_matches(before: &Witness, after: &[u8]) -> Result<bool> {
     before.matches(after)
 }
 
+#[derive(Clone)]
+struct SnapshotEntry {
+    state: Arc<State>,
+    isolate: IsolateState,
+}
 struct Ticket {
     id: u64,
     state: Arc<State>,
+    restore_isolate: Option<IsolateState>,
     needs_confirmation: bool,
     applying: bool,
     rebuild: bool,
@@ -382,8 +401,9 @@ struct Owner {
     revision: u64,
     valid: bool,
     state: Arc<State>,
+    isolate: IsolateState,
     ticket: Option<Ticket>,
-    snapshots: HashMap<u64, Arc<State>>,
+    snapshots: HashMap<u64, SnapshotEntry>,
 }
 impl Owner {
     fn info(&self) -> Value {
@@ -438,11 +458,21 @@ impl Registry {
         self.owners.get_mut(&id).ok_or("invalid_owner")
     }
     fn prepare(&mut self, owner: u64, state: Arc<State>, rebuild: bool) -> Result<Value> {
+        self.prepare_with_isolate(owner, state, rebuild, None)
+    }
+    fn prepare_with_isolate(
+        &mut self,
+        owner: u64,
+        state: Arc<State>,
+        rebuild: bool,
+        restore_isolate: Option<IsolateState>,
+    ) -> Result<Value> {
         let ticket = self.allocate()?;
         self.owner_mut(owner)?.ticket = Some(Ticket {
             id: ticket,
             needs_confirmation: state.observation.is_some(),
             state,
+            restore_isolate,
             applying: false,
             rebuild,
         });
@@ -668,6 +698,7 @@ impl Registry {
                         revision: 0,
                         valid: true,
                         state,
+                        isolate: IsolateState::default(),
                         ticket: None,
                         snapshots: HashMap::new(),
                     },
@@ -778,7 +809,13 @@ impl Registry {
                 }
                 let snapshot = self.allocate()?;
                 let o = self.owner_mut(owner)?;
-                o.snapshots.insert(snapshot, o.state.clone());
+                o.snapshots.insert(
+                    snapshot,
+                    SnapshotEntry {
+                        state: o.state.clone(),
+                        isolate: o.isolate.clone(),
+                    },
+                );
                 Ok(json!({"snapshot":snapshot,"revision":o.revision}))
             }
             Request::ReleaseSnapshot { owner, snapshot } => {
@@ -822,15 +859,15 @@ impl Registry {
             } => {
                 let o = self.owner(owner)?;
                 o.admit(revision, false)?;
-                let state = o
+                let entry = o
                     .snapshots
                     .get(&snapshot)
                     .ok_or("invalid_snapshot")?
                     .clone();
-                if o.state.observation.is_some() && state.observation.is_none() {
+                if o.state.observation.is_some() && entry.state.observation.is_none() {
                     return Err("observation_required");
                 }
-                self.prepare(owner, state, false)
+                self.prepare_with_isolate(owner, entry.state, false, Some(entry.isolate))
             }
             Request::BeginApply { owner, ticket } => {
                 let o = self.owner_mut(owner)?;
@@ -870,6 +907,9 @@ impl Registry {
                 if changed || o.state.observation != t.state.observation {
                     o.state = t.state;
                 }
+                if let Some(isolate) = t.restore_isolate {
+                    o.isolate = isolate;
+                }
                 if o.state.observation.is_some() {
                     o.baseline = Some(o.state.clone());
                     o.dirty.clear();
@@ -904,6 +944,32 @@ impl Registry {
                 o.ticket = None;
                 Ok(o.info())
             }
+            Request::IsolateRemember { owner, ids } => {
+                let count = self.owner_mut(owner)?.isolate.remember(ids)?;
+                Ok(json!({"count": count}))
+            }
+            Request::IsolatePeek { owner } => self.isolate_peek_value(owner),
+            Request::IsolatePop { owner } => {
+                let popped = self.owner_mut(owner)?.isolate.pop();
+                Ok(json!({
+                    "has_record": popped.is_some(),
+                    "ids": popped.unwrap_or_default(),
+                }))
+            }
+        }
+    }
+
+    pub(crate) fn isolate_peek_value(&self, owner: u64) -> Result<Value> {
+        let o = self.owner(owner)?;
+        Ok(json!({
+            "has_record": o.isolate.has_record(),
+            "ids": o.isolate.peek(),
+        }))
+    }
+
+    pub(crate) fn isolate_pop_commit(&mut self, owner: u64) {
+        if let Ok(o) = self.owner_mut(owner) {
+            let _ = o.isolate.pop();
         }
     }
 }

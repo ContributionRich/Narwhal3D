@@ -2952,6 +2952,39 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "isolate-remembered-set",
+      "python_file": "narwhal3d/isolate_state.py",
+      "symbols": [
+        "_state",
+        "remember",
+        "pop",
+        "peek",
+        "clear_all"
+      ],
+      "bytes": 2385,
+      "native_adapter": "narwhal3d/native_object_registry.py",
+      "native_replacement": "native/application_core/src/isolate_state.rs IsolateState via native/application_core/src/object_registry.rs isolate_remember/isolate_peek/isolate_pop",
+      "status": "retired",
+      "reachable": "none: IsolateCmd and UnisolateCmd route through NarwhalModel.{remember_isolated,peek_isolated,pop_isolated} into the native application_core object_registry owner (keyed by object UUID, snapshotted with Undo/Redo, not persisted across save/reload)",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/isolate_state.rs",
+          "native/application_core/tests/object_registry_protocol.rs::isolate_remember_peek_pop_and_second_unisolate_over_abi",
+          "native/application_core/tests/object_registry_protocol.rs::isolate_pop_capacity_negotiation_preserves_state_until_reply_fits",
+          "native/application_core/tests/object_registry_protocol.rs::isolate_nested_unions_and_renaming_object_preserves_uuid",
+          "native/application_core/tests/object_registry_protocol.rs::isolate_undo_and_redo_restore_remembered_set",
+          "native/application_core/tests/object_registry_protocol.rs::isolate_ffi_maybe_uninit_overlap_and_invalid_args",
+          "spike/test_isolate.py"
+        ],
+        "mutants": [
+          "native/application_core/src/isolate_state.rs IsolateState::pop keeps self.hidden instead of take(): isolate_then_unisolate_restores_exact_set_and_consumes_record, nested_isolate_unions_remembered_sets, and isolate_remember_peek_pop_and_second_unisolate_over_abi RED",
+          "narwhal3d/commands.py IsolateCmd.execute drops Mode != Hidden guard: spike/test_isolate.py 'Hide C, Isolate A, Unisolate leaves pre-hidden C hidden' RED",
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": 523
     }
   ]
 }

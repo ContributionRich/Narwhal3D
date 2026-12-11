@@ -71,9 +71,6 @@ from . import extend
 # The pure Named CPlane model stores `cplane.CPlane` values and has no bpy or
 # rhino3dm dependency.
 from . import named_cplanes
-# the set of names `Isolate` hid, so `Unisolate` can show exactly that
-# set again. Pure, with no bpy or rhino3dm dependency.
-from . import isolate_state
 # SelLast/SelPrev state -- the set of objects the app created and the
 # previous selection set, keyed by model identity. Pure, with no bpy or rhino3dm
 # dependency.
@@ -14406,17 +14403,16 @@ class IsolateCmd(Command):
         "The Isolate command hides all objects except the currently selected and
         locked objects."
 
-    So the target set is every object in the document that is NOT in the
+    So the target set is every visible object in the document that is NOT in the
     selection and NOT locked. Those are set to `ObjectMode.Hidden`. The set of
-    names hidden is recorded in `isolate_state` (keyed by the model) so that
-    `Unisolate` can show EXACTLY that set again -- the document alone cannot
+    object UUIDs hidden is recorded in the Rust document session (`application_core`)
+    so that `Unisolate` can show EXACTLY that set again -- the document alone cannot
     distinguish Isolate-hidden objects from manually-hidden ones (both carry
     `ObjectMode.Hidden`).
 
-    `Mode` is in `model._SNAPSHOT_ATTRS`, so the hide is undoable via the
-    snapshot the usual way; the isolate bookkeeping (which set) is separate and
-    is NOT undone (undoing the hide does not un-hide the record, which is what
-    lets a second `Unisolate` after a manual `Undo` still restore the right set).
+    `Mode` is in `model._SNAPSHOT_ATTRS`, and the remembered UUID set is snapshotted
+    with the native object registry, so Undo of `Isolate` restores both the pre-isolate
+    Modes and the pre-isolate remembered set (leaving no stale record).
     """
 
     name = "Isolate"
@@ -14446,25 +14442,30 @@ class IsolateCmd(Command):
         if not sel:
             return "Isolate cancelled", True
 
-        keep = set(sel)   # locked objects stay visible
+        # Note: OBJECTS_MULTI / ctx.selected_objects() currently identify selected
+        # objects by display name (host-layer API); locked objects are skipped
+        # directly by Mode without adding their names to `sel`, and the remembered
+        # hidden set is keyed by canonical document UUID.
         to_hide = []
         for fobj in ctx.model.file.Objects:
-            nm = (fobj.Attributes.Name or "")
             if fobj.Attributes.Mode == r3.ObjectMode.Locked:
-                keep.add(nm.lower())          # locked objects stay visible
-            elif nm.lower() not in keep:
-                to_hide.append(nm)
+                continue                      # locked objects stay visible
+            if fobj.Attributes.Mode != r3.ObjectMode.Hidden:
+                nm = (fobj.Attributes.Name or "").lower()
+                if nm not in sel:
+                    to_hide.append(str(fobj.Attributes.Id))
 
         if not to_hide:
             return "Isolate: nothing to hide", True
 
         ctx.note_change(self.name)
-        for nm in to_hide:
-            for fobj in _objects_named(ctx, nm):
+        for oid in to_hide:
+            fobj = ctx.model.file.Objects.FindId(oid)
+            if fobj is not None:
                 fobj.Attributes.Mode = r3.ObjectMode.Hidden
 
-        # Remember the exact set Isolate hid, so Unisolate can restore it.
-        isolate_state.remember(ctx.model, set(to_hide))
+        # Remember the exact UUID set Isolate hid, so Unisolate can restore it.
+        ctx.model.remember_isolated(to_hide)
         return f"Isolated -- hid {len(to_hide)} object(s)", True
 
 
@@ -14477,9 +14478,9 @@ class UnisolateCmd(Command):
         "The Unisolate command shows all objects hidden by the Isolate command."
 
     That is NOT "show all hidden objects" (that is `Show` / `ShowSelected`).
-    It restores EXACTLY the names `Isolate` recorded, from `isolate_state`
-    (keyed by the model). If `Isolate` never ran there is no record, and the
-    command REFUSES by name (the explicit-refusal policy) rather than silently showing everything.
+    It restores EXACTLY the object UUIDs `Isolate` recorded in the Rust document
+    session. If `Isolate` never ran there is no record, and the command REFUSES
+    by name (the explicit-refusal policy) rather than silently showing everything.
     """
 
     name = "Unisolate"
@@ -14488,17 +14489,17 @@ class UnisolateCmd(Command):
     records_undo = True        # a Mode change is a document change
 
     def execute(self, ctx: NarwhalContext):
-        names = isolate_state.pop(ctx.model)
-        if names is None or not names:
+        if not ctx.model.peek_isolated():
             return "Unisolate: Isolate was not run first (nothing to restore)", True
 
         ctx.note_change(self.name)
+        ids = ctx.model.pop_isolated() or ()
         restored = 0
-        for nm in sorted(names):
-            for fobj in _objects_named(ctx, nm):
-                if fobj.Attributes.Mode == r3.ObjectMode.Hidden:
-                    fobj.Attributes.Mode = r3.ObjectMode.Normal
-                    restored += 1
+        for oid in ids:
+            fobj = ctx.model.file.Objects.FindId(oid)
+            if fobj is not None and fobj.Attributes.Mode == r3.ObjectMode.Hidden:
+                fobj.Attributes.Mode = r3.ObjectMode.Normal
+                restored += 1
         # MEASURED (research_all_13 #179): the Show wording.
         return _counted_message("Showing", restored, "hidden object"), True
 
