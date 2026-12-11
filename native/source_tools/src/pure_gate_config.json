@@ -131,6 +131,7 @@
       "options29_prompt",
       "options29_prompt_ffi",
       "options29_registration",
+      "options_coerce_prompt",
       "pickconstraint_host_cases",
       "nearest_host_cases",
       "curvex_host_cases",
@@ -406,6 +407,7 @@
       "native/pure_core/tests/options29_prompt.rs",
       "native/pure_core/tests/options29_prompt_ffi.rs",
       "native/pure_core/tests/options29_registration.rs",
+      "native/pure_core/tests/options_coerce_prompt.rs",
       "native/pure_core/tests/pickconstraint_host_cases.rs",
       "native/pure_core/tests/fixtures/pickconstraint_host_cases.tsv",
       "native/pure_core/tests/fixtures/pickconstraint_host_cases.provenance.json",
@@ -424,6 +426,7 @@
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
       "native/pure_core/src/options_prompt.rs",
+      "native/pure_core/src/options_coerce.rs",
       "native/pure_core/src/coords_message.rs"
     ]
   },

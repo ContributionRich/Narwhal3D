@@ -316,6 +316,32 @@ def _():
         if got is not None:
             assert "".join(got) == text, (text, got)
 
+
+@check("Rust parse_bool, format_bool, coerce (units/enum/refusals) and format_option")
+def _():
+    for truthy in ("yes", "YES", "On", "true", "Y", "1", "  Yes "):
+        assert opts.parse_bool(truthy) is True, truthy
+    for falsy in ("no", "NO", "Off", "OFF", "false", "N", "0", "  Off "):
+        assert opts.parse_bool(falsy) is False, falsy
+    assert opts.parse_bool("maybe") is None
+    assert opts.format_bool(True) == "Yes"
+    assert opts.format_bool(False) == "No"
+    assert opts.coerce(CIRCLE_OPTS[0], "Off") == (False, None)
+    assert opts.coerce(CIRCLE_OPTS[0], "maybe") == (None, "Deformable expects Yes or No (got 'maybe')")
+    assert opts.coerce(SCALE_OPTION, "3d") == ("3D", None)
+    assert opts.coerce(SCALE_OPTION, "bad") == (None, "Scale must be one of No, 1D, 3D (got 'bad')")
+    assert opts.coerce(VALUE_OPTION, "2.5cm") == (25.0, None)
+    assert opts.coerce(VALUE_OPTION, "1in") == (25.4, None)
+    assert opts.coerce(VALUE_OPTION, "250mm", model_unit="Meters") == (0.25, None)
+    assert opts.coerce(VALUE_OPTION, "nope") == (None, "Distance expects a number (got 'nope')")
+    assert opts.format_option(VALUE_OPTION, {"Distance": 1e-5}) == "Distance=1e-05"
+    assert opts.format_option(VALUE_OPTION, {"Distance": 1.0}) == "Distance=1"
+    assert opts.format_option(VALUE_OPTION, {"Distance": 10**20}) == f"Distance={10**20}"
+    assert opts.format_option(CIRCLE_OPTS[0], {"Deformable": []}) == "Deformable=No"
+    assert opts.format_option(CIRCLE_OPTS[1]) == "2Point"
+    custom_opt = opts.Option("Label", opts.VALUE, value_kind="string")
+    assert opts.coerce(custom_opt, "  hello  ") == ("hello", None)
+
 # ---------------------------------------------------------------------------
 failed = 0
 for name, status, detail in results:

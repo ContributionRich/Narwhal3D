@@ -2952,6 +2952,60 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "options-python-coerce-helpers",
+      "python_file": "narwhal3d/options.py",
+      "symbols": [
+        "_TRUE",
+        "_FALSE",
+        "_coerce"
+      ],
+      "bytes": 751,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/options_coerce.rs + native/pure_core/src/options_ffi.rs narwhal_pure_core_options_{parse_bool,format_bool,coerce,format_option,key_split}",
+      "status": "retired",
+      "reachable": "none: _TRUE, _FALSE, and _coerce are deleted; narwhal3d/options.py delegates all coercion and formatting to narwhal_pure_core",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/options_coerce_prompt.rs",
+          "spike/test_cmdbar_hits.py"
+        ],
+        "mutants": [
+          "options_coerce.rs parse_bool treats \"off\" as true: options_coerce_prompt RED (3 failed: parse_bool_accepts_all_case_variants_and_rejects_unknown, coerce_toggle_enum_value_units_bounds_and_mode, ffi_maybe_uninit_roundtrips) and spike/test_cmdbar_hits.py RED",
+          "retired symbol _TRUE/_FALSE/_coerce reintroduced in narwhal3d/options.py: ledger check RED"
+        ]
+      },
+      "issue": 479,
+      "note": "20 representative command prompt goldens captured from unmodified options.py at dbd19c2e before deletion; bytes = 751 net shrink of narwhal3d/options.py."
+    },
+    {
+      "id": "options-python-coerce-prompt-inline",
+      "python_file": "narwhal3d/options.py",
+      "symbols": [
+        "parse_bool",
+        "format_bool",
+        "coerce",
+        "format_option",
+        "key_split"
+      ],
+      "bytes": 0,
+      "inline": true,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/options_coerce.rs + native/pure_core/src/options_ffi.rs narwhal_pure_core_options_{parse_bool,format_bool,coerce,format_option,key_split}",
+      "status": "retired",
+      "reachable": "none: public host wrappers retain only fail-closed ctypes marshalling to narwhal_pure_core",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/options_coerce_prompt.rs",
+          "spike/test_cmdbar_hits.py"
+        ],
+        "mutants": [
+          "options_coerce.rs parse_bool treats \"off\" as true: options_coerce_prompt RED (3 failed) and spike/test_cmdbar_hits.py RED"
+        ]
+      },
+      "issue": 479,
+      "note": "Deleted Python bool parsing/formatting, value coercion, %g option formatting, and key_split bodies inside these public host functions (bytes counted in options-python-coerce-helpers)."
     }
   ]
 }

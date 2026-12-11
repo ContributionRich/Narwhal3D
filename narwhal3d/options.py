@@ -1,17 +1,21 @@
-"""Command options: required Rust name/key resolution, host values and prompts.
+"""Command options: required Rust resolution, value coercion and prompt formatting.
 
-Rust owns ordered key assignment and exact/key/prefix/enum resolution. Python
-retains command-owned Option/Match objects, Unicode object-protocol conversion,
-value coercion and prompt presentation; these are not alternative resolvers.
+Rust (`narwhal_pure_core`) owns key assignment, exact/key/prefix/enum resolution,
+boolean/enum/numeric-with-unit coercion, option value formatting, prompt assembly,
+and activation-key splitting. Python retains only thin Option/Match holders and
+fail-closed ctypes marshalling (no Python fallback).
 """
 from __future__ import annotations
 
 import array
 import ctypes
 from functools import lru_cache
+import json
 import os
 from pathlib import Path
 import sys
+
+_KIND_IDS = {'mode': 0, 'toggle': 1, 'enum': 2, 'value': 3}
 
 
 @lru_cache(maxsize=4)
@@ -22,23 +26,60 @@ def _resolver(path):
               'libnarwhal_pure_core.so')
     library_path = Path(path).expanduser() if path else Path(__file__).parent / 'native' / suffix
     try:
-        library = ctypes.CDLL(str(library_path))
-        abi = library.narwhal_pure_core_options_abi
+        lib = ctypes.CDLL(str(library_path))
+        abi = lib.narwhal_pure_core_options_abi
         abi.argtypes, abi.restype = [], ctypes.c_uint32
-        core = library.narwhal_pure_core_abi_version
+        core = lib.narwhal_pure_core_abi_version
         core.argtypes, core.restype = [], ctypes.c_uint32
         if core() != 1 or abi() != 1:
             raise RuntimeError('Required Rust option resolver ABI is stale; not replayed')
-        call = library.narwhal_pure_core_options_resolve
-        point = ctypes.POINTER(ctypes.c_uint32)
-        call.argtypes = [point, ctypes.c_size_t, ctypes.c_uint32, point,
-                         ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
-        call.restype = ctypes.c_int32
-        prompt = library.narwhal_pure_core_options_prompt
-        prompt.argtypes, prompt.restype = call.argtypes, ctypes.c_int32
-        return call, prompt
+        u32p = ctypes.POINTER(ctypes.c_uint32)
+        szp = ctypes.POINTER(ctypes.c_size_t)
+        i32p = ctypes.POINTER(ctypes.c_int32)
+        resolve = lib.narwhal_pure_core_options_resolve
+        resolve.argtypes = [u32p, ctypes.c_size_t, ctypes.c_uint32, u32p, ctypes.c_size_t, szp]
+        resolve.restype = ctypes.c_int32
+        prompt = lib.narwhal_pure_core_options_prompt
+        prompt.argtypes, prompt.restype = resolve.argtypes, ctypes.c_int32
+        pbool = lib.narwhal_pure_core_options_parse_bool
+        pbool.argtypes, pbool.restype = [ctypes.c_char_p, ctypes.c_size_t, i32p], ctypes.c_int32
+        fbool = lib.narwhal_pure_core_options_format_bool
+        fbool.argtypes = [ctypes.c_int32, ctypes.c_void_p, ctypes.c_size_t, szp]
+        fbool.restype = ctypes.c_int32
+        ksplit = lib.narwhal_pure_core_options_key_split
+        ksplit.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                           szp, szp, i32p]
+        ksplit.restype = ctypes.c_int32
+        fopt = lib.narwhal_pure_core_options_format_option
+        fopt.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                         ctypes.c_int64, ctypes.c_double, ctypes.c_char_p, ctypes.c_size_t,
+                         ctypes.c_void_p, ctypes.c_size_t, szp]
+        fopt.restype = ctypes.c_int32
+        rcoerce = lib.narwhal_pure_core_options_coerce
+        rcoerce.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, szp]
+        rcoerce.restype = ctypes.c_int32
+        return resolve, prompt, pbool, fbool, ksplit, fopt, rcoerce
     except (OSError, AttributeError) as error:
         raise RuntimeError('Required Rust option resolver unavailable; not replayed') from error
+
+
+def _api():
+    return _resolver(os.environ.get('NARWHAL_PURE_CORE'))
+
+
+def _call_utf8(fn, *args, initial=256):
+    cap = initial
+    while cap <= 262144:
+        buf = ctypes.create_string_buffer(cap)
+        out_len = ctypes.c_size_t(0)
+        rc = fn(*args, buf, cap, ctypes.byref(out_len))
+        if rc == 0 and out_len.value <= cap:
+            return buf.raw[:out_len.value].decode('utf-8')
+        if rc == -3:
+            cap *= 4
+            continue
+        raise RuntimeError(f'Invalid Rust option reply ({rc}); not replayed')
+    raise RuntimeError('Rust option output exceeds limit; not replayed')
 
 
 def _name_words(names):
@@ -64,7 +105,6 @@ def _resolve_names(names, text='', operation=1):
     names = tuple(names)
     if len(names) > 65536 or len(text) > 4096:
         raise RuntimeError('Rust option input exceeds limit; not replayed')
-    # Keep the descriptor cache bounded independently of the transport ceiling.
     pack = _cached_names if len(names) <= 256 and sum(map(len, names)) <= 2048 else _name_words
     folded = text.lower()
     words = array.array('I', pack(names))
@@ -74,8 +114,7 @@ def _resolve_names(names, text='', operation=1):
     source = (ctypes.c_uint32 * len(words)).from_buffer(words)
     output = (ctypes.c_uint32 * len(names))()
     count = ctypes.c_size_t(len(names) + 1)
-    rc = _resolver(os.environ.get('NARWHAL_PURE_CORE'))[0](
-        source, len(words), operation, output, len(names), ctypes.byref(count))
+    rc = _api()[0](source, len(words), operation, output, len(names), ctypes.byref(count))
     if rc or count.value > len(names):
         raise RuntimeError(f'Invalid Rust option reply ({rc}); not replayed')
     result = list(output[:count.value])
@@ -89,54 +128,35 @@ def _resolve_names(names, text='', operation=1):
     return result
 
 
-# ---------------------------------------------------------------------------
 # option kinds
-# ---------------------------------------------------------------------------
-
 MODE = "mode"
 TOGGLE = "toggle"
 ENUM = "enum"
 VALUE = "value"
-
 KINDS = (MODE, TOGGLE, ENUM, VALUE)
 
-# ---------------------------------------------------------------------------
 # match outcomes
-# ---------------------------------------------------------------------------
-
-#: the text did not look like any option -- treat it as a normal step argument
 NONE = "none"
-#: a prefix that fits more than one option; the reference CAD application reports rather than guesses
 AMBIGUOUS = "ambiguous"
-#: matched and a value was applied (inline form, or a toggle flip)
 SET = "set"
-#: matched a MODE option; the command must branch
 BRANCH = "branch"
-#: matched, but a value is still required -- the command should prompt for it
 NEEDS_VALUE = "needs_value"
-#: matched, but the supplied value was not acceptable
 INVALID = "invalid"
 
 
 class Option:
-    """One command-line option.
-
-    `default` is the starting value for TOGGLE/ENUM/VALUE options (MODE options
-    hold no value). `choices` lists the permitted values for an ENUM.
-    `value_kind` ("number" or "text") says how to read a VALUE option.
-    """
+    """One command-line option holder (`MODE`, `TOGGLE`, `ENUM`, or `VALUE`)."""
 
     __slots__ = ("name", "kind", "default", "choices", "value_kind", "help")
 
     def __init__(self, name, kind, default=None, choices=(), value_kind="number",
-                 help=""):  # noqa: A002 - "help" mirrors the the reference CAD application docs wording
+                 help=""):  # noqa: A002
         if kind not in KINDS:
             raise ValueError(f"unknown option kind {kind!r} (expected one of {KINDS})")
         if kind == ENUM and not choices:
             raise ValueError(f"ENUM option {name!r} needs choices")
         if kind == ENUM and default is not None and default not in choices:
-            raise ValueError(
-                f"ENUM option {name!r} default {default!r} is not in {choices}")
+            raise ValueError(f"ENUM option {name!r} default {default!r} is not in {choices}")
         if kind == TOGGLE and default is not None and not isinstance(default, bool):
             raise ValueError(f"TOGGLE option {name!r} default must be bool")
         self.name = name
@@ -166,146 +186,101 @@ class Match:
         return f"Match({self.status!r}, {name!r}, value={self.value!r})"
 
 
-# ---------------------------------------------------------------------------
-# value parsing
-# ---------------------------------------------------------------------------
-
-_TRUE = ("yes", "y", "on", "true", "1")
-_FALSE = ("no", "n", "off", "false", "0")
-
+# value parsing & coercion (owned by Rust options_coerce)
 
 def parse_bool(text):
-    """the reference CAD application accepts Yes/No, On/Off, True/False and 1/0. None if unrecognised."""
-    t = str(text).strip().lower()
-    if t in _TRUE:
-        return True
-    if t in _FALSE:
-        return False
-    return None
+    """Parse Yes/No, On/Off, True/False, Y/N, 1/0 via Rust. None if unrecognised."""
+    raw = str(text).encode('utf-8')
+    out = ctypes.c_int32(-2)
+    rc = _api()[2](raw, len(raw), ctypes.byref(out))
+    if rc or out.value not in (-1, 0, 1):
+        raise RuntimeError(f'Invalid Rust parse_bool reply ({rc}); not replayed')
+    return None if out.value < 0 else bool(out.value)
 
 
 def format_bool(value):
-    """Render a toggle the way the reference CAD application prints it."""
-    return "Yes" if value else "No"
+    """Render a toggle ('Yes' / 'No') via Rust."""
+    return _call_utf8(_api()[3], 1 if value else 0, initial=16)
 
 
-def _coerce(option, raw):
-    """Turn typed text into the option's value. Returns (value, error_or_None)."""
-    text = str(raw).strip()
-    if option.kind == TOGGLE:
-        val = parse_bool(text)
-        if val is None:
-            return None, f"{option.name} expects Yes or No (got {text!r})"
-        return val, None
-    if option.kind == ENUM:
-        indices = _resolve_names(option.choices, text, 2)
-        hits = [option.choices[i] for i in indices]
-        if len(hits) == 1:
-            return hits[0], None
-        if len(hits) > 1:
-            return None, (f"{option.name}={text!r} is ambiguous "
-                          f"({', '.join(hits)})")
-        return None, (f"{option.name} must be one of "
-                      f"{', '.join(option.choices)} (got {text!r})")
-    if option.kind == VALUE:
-        if option.value_kind == "number":
-            try:
-                return float(text), None
-            except ValueError:
-                return None, f"{option.name} expects a number (got {text!r})"
-        return text, None
-    return None, f"{option.name} takes no value"
+def coerce(option, raw, *, model_unit=None):
+    """Coerce typed text into the option's value via Rust. Returns (value, error_or_None)."""
+    payload = json.dumps({
+        'name': str(option.name),
+        'kind': option.kind,
+        'value_kind': option.value_kind if option.value_kind in ('number', 'int') else 'text',
+        'choices': [str(c) for c in option.choices],
+        'raw': str(raw),
+        'model_unit': model_unit,
+    }).encode('utf-8')
+    reply = json.loads(_call_utf8(_api()[6], payload, len(payload),
+                                  initial=max(256, len(payload) * 2)))
+    if not reply['ok']:
+        return None, reply['error']
+    if reply['kind'] == 'enum':
+        return option.choices[reply['index']], None
+    return reply['value'], None
 
 
-def coerce(option, raw):
-    """Turn typed text into the option's value. Returns (value, error_or_None).
-
-    Public because a command needs it when the user typed a bare ENUM/VALUE
-    option name and then supplied the value on the following line.
-    """
-    return _coerce(option, raw)
-
-
-# ---------------------------------------------------------------------------
 # matching
-# ---------------------------------------------------------------------------
 
 def match(text, options, values=None):
-    """Match one line of typed input against `options`.
-
-    Returns a :class:`Match`. ``status == NONE`` means "this is not an option",
-    which is the signal to treat the text as a normal step argument -- so a
-    command with options can still take ordinary input like ``5`` or ``0,0,0``.
-
-    `values` is the command's current option values, needed to flip a TOGGLE.
-    """
+    """Match one line of typed input against `options`."""
     if not options:
         return Match(NONE)
     raw = str(text).strip()
     if not raw:
         return Match(NONE)
-
-    # inline form: Name=Value
     name_part, sep, value_part = raw.partition("=")
     name_part = name_part.strip()
     value_part = value_part.strip()
     if not name_part:
         return Match(NONE)
-
-    hits = [options[i] for i in _resolve_names(
-        (o.name for o in options), name_part)]
+    hits = [options[i] for i in _resolve_names((o.name for o in options), name_part)]
     if not hits:
         return Match(NONE)
     if len(hits) > 1:
         names = ", ".join(o.name for o in hits)
         return Match(AMBIGUOUS, message=f"{name_part!r} is ambiguous ({names})")
-
     option = hits[0]
-
     if option.kind == MODE:
         if sep:
-            return Match(INVALID, option,
-                         message=f"{option.name} does not take a value")
+            return Match(INVALID, option, message=f"{option.name} does not take a value")
         return Match(BRANCH, option)
-
     if sep:
-        value, err = _coerce(option, value_part)
+        value, err = coerce(option, value_part)
         if err:
             return Match(INVALID, option, message=err)
         return Match(SET, option, value)
-
-    # bare name
     if option.kind == TOGGLE:
         current = (values or {}).get(option.name, option.default)
         return Match(SET, option, not bool(current))
-    # ENUM / VALUE need a value, so the caller should prompt for one
     return Match(NEEDS_VALUE, option)
 
 
-# ---------------------------------------------------------------------------
-# prompt rendering
-# ---------------------------------------------------------------------------
+# prompt rendering (owned by Rust options_coerce + options_prompt)
 
 def format_option(option, values=None):
-    """One option as it appears in the prompt.
-
-    MODE options print bare (``Diagonal``); the others print ``Name=Value``,
-    which is how the reference CAD application shows their current setting.
-    """
-    if option.kind == MODE:
-        return option.name
-    value = (values or {}).get(option.name, option.default)
-    if value is None:
-        return option.name
-    if option.kind == TOGGLE:
-        return f"{option.name}={format_bool(value)}"
-    if isinstance(value, float):
-        return f"{option.name}={value:g}"
-    return f"{option.name}={value}"
+    """Render one option (`Name` or `Name=Value`) via Rust."""
+    name_b = str(option.name).encode('utf-8')
+    val = (values or {}).get(option.name, option.default)
+    tag, iv, fv, tb = 0, 0, 0.0, b''
+    if val is not None:
+        if option.kind == TOGGLE:
+            tag, iv = 1, int(bool(val))
+        elif isinstance(val, bool):
+            tag, iv = 1, int(val)
+        elif isinstance(val, int) and -(1 << 63) <= val < (1 << 63):
+            tag, iv = 2, val
+        elif isinstance(val, float):
+            tag, fv = 3, val
+        else:
+            tag, tb = 4, str(val).encode('utf-8')
+    return _call_utf8(_api()[5], _KIND_IDS[option.kind], name_b, len(name_b),
+                      tag, iv, fv, tb, len(tb), initial=max(128, len(name_b) + len(tb) + 32))
 
 
 def _prompt_segments(base, fields, labels, mode=0):
-    # Host marshalling only: native owns whitespace, punctuation and field order.
     base = base or ''
     fields = tuple(fields)
     if len(base) > 4096 or len(fields) > 65536:
@@ -320,8 +295,7 @@ def _prompt_segments(base, fields, labels, mode=0):
     source = (ctypes.c_uint32 * len(words)).from_buffer(words)
     output = (ctypes.c_uint32 * (len(words) + 6 * len(fields) + 32))()
     count = ctypes.c_size_t(len(output) + 1)
-    rc = _resolver(os.environ.get('NARWHAL_PURE_CORE'))[1](
-        source, len(words), mode, output, len(output), ctypes.byref(count))
+    rc = _api()[1](source, len(words), mode, output, len(output), ctypes.byref(count))
     if rc or not 1 <= count.value <= len(output) or output[0] > 2 * len(fields) + 1:
         raise RuntimeError(f'Invalid Rust option prompt reply ({rc}); not replayed')
     segments, seen, pos = [], [], 1
@@ -366,29 +340,22 @@ def assign_keys(options):
 
 
 def key_split(text, key):
-    """Split a segment's text at its activation letter: ``(before, letter, after)``.
-
-    The split lands on the FIRST case-insensitive occurrence of ``key`` in
-    ``text`` -- for a first-letter key that is position 0, for a claimed-later
-    key (the O in "3Point") it is mid-word. The renderer draws ``letter`` in
-    the accent colour and ``before``/``after`` in the ordinary option colour;
-    the three parts always join back to ``text`` byte-for-byte.
-
-    Returns ``None`` when ``key`` is empty or absent from ``text`` (the
-    degenerate all-letters-claimed case): the caller then draws the whole
-    segment in the ordinary colour.
-    """
+    """Split `text` at the first case-insensitive occurrence of `key` via Rust."""
     text = str(text)
-    if not key:
+    tb = text.encode('utf-8')
+    kb = ('' if not key else str(key)).encode('utf-8')
+    start, end, found = ctypes.c_size_t(0), ctypes.c_size_t(0), ctypes.c_int32(0)
+    rc = _api()[4](tb, len(tb), kb, len(kb), ctypes.byref(start), ctypes.byref(end),
+                   ctypes.byref(found))
+    if rc or found.value not in (0, 1):
+        raise RuntimeError(f'Invalid Rust key_split reply ({rc}); not replayed')
+    if not found.value:
         return None
-    i = text.lower().find(str(key).lower())
-    if i < 0:
-        return None
-    return (text[:i], text[i], text[i + 1:])
+    return (text[:start.value], text[start.value:end.value], text[end.value:])
 
 
 def value_prompt(option):
-    """Host name presentation; ENUM punctuation/order is assembled natively."""
+    """Native-assembled value prompt for `option`."""
     return ''.join(text for text, _ in value_prompt_segments(option))
 
 

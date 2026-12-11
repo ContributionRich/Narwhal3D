@@ -94,6 +94,11 @@ REQUIRED_PURE_EXPORTS.update({
     'narwhal_pure_core_options_abi': 'options',
     'narwhal_pure_core_options_resolve': 'options',
     'narwhal_pure_core_options_prompt': 'options',
+    'narwhal_pure_core_options_parse_bool': 'options',
+    'narwhal_pure_core_options_format_bool': 'options',
+    'narwhal_pure_core_options_key_split': 'options',
+    'narwhal_pure_core_options_format_option': 'options',
+    'narwhal_pure_core_options_coerce': 'options',
 })
 PROTOCOL_EXPORTS.update({name: owner for name, owner in REQUIRED_PURE_EXPORTS.items()
                          if owner == 'options' and not name.endswith('_abi')})
