@@ -262,6 +262,8 @@ pub struct Protocol {
     pending_multi: Vec<String>,
     /// The last step's kind after an implemented mode switch.
     last_step_kind: Option<StepKind>,
+    /// Dynamic step override (e.g. `Move Normal` replacing the tail steps).
+    steps_override: Option<Vec<(String, StepKind)>>,
 }
 
 /// Python `str.strip()` whitespace: Unicode White_Space plus U+001C..U+001F.
@@ -333,11 +335,24 @@ impl Protocol {
             mode: None,
             pending_multi: Vec::new(),
             last_step_kind: None,
+            steps_override: None,
         }
     }
 
     pub fn descriptor(&self) -> &Descriptor {
         &self.desc
+    }
+
+    pub fn steps(&self) -> &[(String, StepKind)] {
+        self.steps_override.as_deref().unwrap_or(&self.desc.steps)
+    }
+
+    /// Replace steps from `from` onward (e.g. `Move Normal` replacing `steps[1:]`).
+    pub fn replace_steps_from(&mut self, from: usize, tail: Vec<(String, StepKind)>) {
+        let mut steps = self.steps().to_vec();
+        steps.truncate(from);
+        steps.extend(tail);
+        self.steps_override = Some(steps);
     }
 
     pub fn option_value(&self, name: &str) -> Option<&Value> {
@@ -397,7 +412,7 @@ impl Protocol {
             base.to_owned()
         } else if self.desc.variable_points {
             format!("{} Point {}:", self.desc.name, self.args.len() + 1)
-        } else if let Some((prompt, _)) = self.desc.steps.get(self.step_index) {
+        } else if let Some((prompt, _)) = self.steps().get(self.step_index) {
             prompt.clone()
         } else {
             return String::new();
@@ -413,9 +428,10 @@ impl Protocol {
     }
 
     fn kind(&self) -> Option<StepKind> {
-        let kind = self.desc.steps.get(self.step_index).map(|s| s.1)?;
+        let steps = self.steps();
+        let kind = steps.get(self.step_index).map(|s| s.1)?;
         Some(match self.last_step_kind {
-            Some(k) if self.step_index + 1 == self.desc.steps.len() => k,
+            Some(k) if self.step_index + 1 == steps.len() => k,
             _ => kind,
         })
     }
@@ -666,7 +682,7 @@ impl Protocol {
     fn advance(&mut self, arg: Arg) -> Step {
         self.args.push(arg);
         self.step_index += 1;
-        if self.step_index >= self.desc.steps.len() {
+        if self.step_index >= self.steps().len() {
             Step::execute()
         } else {
             Step::stay(None)
@@ -675,12 +691,12 @@ impl Protocol {
 
     /// `Command.begin` (selection-state bookkeeping and curve sub-objects excluded).
     pub fn begin(&mut self, ctx: &Context) -> Step {
-        if self.desc.steps.is_empty() && !self.desc.variable_points {
+        if self.steps().is_empty() && !self.desc.variable_points {
             return Step::execute();
         }
         let mut clear = self.take_preselection(ctx);
         clear |= self.take_objects_selection(ctx);
-        if self.step_index >= self.desc.steps.len() && !self.desc.variable_points {
+        if self.step_index >= self.steps().len() && !self.desc.variable_points {
             return Step {
                 clear_selection: clear,
                 ..Step::execute()
@@ -768,23 +784,24 @@ impl Protocol {
         step
     }
 
-    /// `Command._feed` for one typed line.
-    pub fn feed_text(&mut self, line: &str, ctx: &Context) -> Step {
+    /// If `line` is handled by option matching (pending option value, toggle/value set,
+    /// mode branch, ambiguity, or option error), apply it and return `Some(step)`.
+    pub fn try_feed_option(&mut self, line: &str, ctx: &Context) -> Option<Step> {
         let text = strip(line);
         if let Some(i) = self.pending_option {
             let name = self.desc.options[i].name.clone();
             if text.is_empty() {
                 self.pending_option = None;
-                return Step::stay(Some(format!("{name} unchanged")));
+                return Some(Step::stay(Some(format!("{name} unchanged"))));
             }
-            return match self.coerce(i, text) {
+            return Some(match self.coerce(i, text) {
                 Err(e) => Step::stay(Some(e)),
                 Ok(v) => {
                     self.values[i] = Some(v);
                     self.pending_option = None;
                     Step::stay(Some(self.format_option(i)))
                 }
-            };
+            });
         }
         if !self.desc.options.is_empty() && !text.is_empty() && !self.numeric_input_wins(text, ctx)
         {
@@ -793,9 +810,18 @@ impl Protocol {
                 if let Match::Branch(i) = m {
                     let _ = i; // base on_mode refuses; `_note_mode` records nothing
                 }
-                return self.apply_option(m);
+                return Some(self.apply_option(m));
             }
         }
+        None
+    }
+
+    /// `Command._feed` for one typed line.
+    pub fn feed_text(&mut self, line: &str, ctx: &Context) -> Step {
+        if let Some(step) = self.try_feed_option(line, ctx) {
+            return step;
+        }
+        let text = strip(line);
         if self.desc.variable_points {
             if text.is_empty() {
                 return Step::execute();
@@ -808,7 +834,7 @@ impl Protocol {
                 Err(e) => Step::stay(Some(e)),
             };
         }
-        if self.desc.steps.is_empty() {
+        if self.steps().is_empty() {
             if text.is_empty() {
                 return Step::execute();
             }

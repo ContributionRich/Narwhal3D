@@ -175,9 +175,7 @@ impl CommandId {
             Self::Show => SHOW.get_or_init(|| all("Show")).clone(),
             Self::Unlock => UNLOCK.get_or_init(|| all("Unlock")).clone(),
             // MEASURED: commands.py MoveCmd (_FromToTransformCmd: preselect 1,
-            // cancel_on_empty_set). Vertical is implemented natively (on_mode); Normal is
-            // handed to the host (`Unsupported`); SubCrv is declared only, so the base
-            // refusal answers it.
+            // cancel_on_empty_set). Vertical, Normal and SubCrv refusal are all native.
             Self::Move => MOVE
                 .get_or_init(|| {
                     let mode = |name: &str| OptionSpec {
@@ -358,7 +356,8 @@ impl CommandId {
                 .clone(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
-            // copy_to`). Every option is the host's compatibility path (`Unsupported`).
+            // copy_to`). All options (Vertical, InPlace, FromLastPoint, UseLastDistance,
+            // UseLastDirection) are implemented natively.
             Self::Copy => COPY
                 .get_or_init(|| {
                     let option = |name: &str, kind: OptionKind| OptionSpec {
@@ -575,9 +574,16 @@ pub struct Session {
     /// The active CPlane's normal at the latest input (MEASURED: `_plane`, captured by
     /// the transforms' `begin`/`feed`).
     normal: [f64; 3],
-    /// Copy: the collected copy vectors (to - from) and the last TO point.
+    /// Move Normal: active flag and the surface unit normal captured at step 2.
+    move_normal: bool,
+    move_normal_dir: Option<[f64; 3]>,
+    /// Copy: the collected copy vectors, last destination point, last copy vector,
+    /// and mode flags (Vertical, InPlace).
     copies: Vec<[f64; 3]>,
     copy_last: Option<[f64; 3]>,
+    copy_last_vector: Option<[f64; 3]>,
+    copy_vertical: bool,
+    copy_in_place: bool,
     /// Rotate/Scale: the "Second reference point" step was added (MEASURED `_next_step`).
     second: Option<Arg>,
     awaiting_second: bool,
@@ -620,8 +626,13 @@ impl Session {
             last_effect: 0,
             claimed: false,
             normal: ctx.cplane.z,
+            move_normal: false,
+            move_normal_dir: None,
             copies: Vec::new(),
             copy_last: None,
+            copy_last_vector: None,
+            copy_vertical: false,
+            copy_in_place: false,
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
@@ -799,9 +810,28 @@ impl Session {
         (self, reply)
     }
 
-    /// MEASURED `_FromToTransformCmd._delta_of`: `to - from`, or under Vertical the
-    /// CPlane normal times a typed distance or the picked point's normal component.
+    /// MEASURED `_FromToTransformCmd._delta_of` and `MoveCmd._delta_of`: `to - from`,
+    /// under Vertical the CPlane normal times a typed distance or projected point, and
+    /// under Normal the captured surface normal via `narwhal_pure_core::transform_normal`.
     fn move_vector(&self) -> Option<[f64; 3]> {
+        if self.move_normal {
+            let origin = match self.protocol.args.get(2) {
+                Some(Arg::Point(p)) => *p,
+                _ => return None,
+            };
+            let n = self.move_normal_dir?;
+            return match self.protocol.args.get(3) {
+                Some(Arg::Number(d)) => {
+                    narwhal_pure_core::transform_normal::normal_displacement_distance(n, *d)
+                }
+                Some(Arg::Point(to)) => {
+                    narwhal_pure_core::transform_normal::normal_displacement_to_point(
+                        origin, *to, n,
+                    )
+                }
+                _ => None,
+            };
+        }
         let from = match self.protocol.args.get(1) {
             Some(Arg::Point(p)) => *p,
             _ => return None,
@@ -1021,14 +1051,67 @@ impl Session {
                 }
             }
         };
-        let vector = [point[0] - from[0], point[1] - from[1], point[2] - from[2]];
-        let message = if vector.iter().all(|v| v.is_finite()) {
-            self.copies.push(vector);
-            self.copy_last = Some(point);
-            "pick another point to copy to, or Enter to end"
+        let from_last = matches!(
+            self.protocol.option_value("FromLastPoint"),
+            Some(Value::Bool(true))
+        );
+        let base = if from_last {
+            self.copy_last.unwrap_or(from)
         } else {
-            "Copy: the copy is not a finite vector" // OURS: never a non-finite copy
+            from
         };
+        let raw = sub(point, base);
+        let mut vector = if self.copy_vertical {
+            let n = self.normal;
+            let scalar = dot(raw, n);
+            [n[0] * scalar, n[1] * scalar, n[2] * scalar]
+        } else {
+            raw
+        };
+        if let Some(previous) = self.copy_last_vector {
+            if matches!(
+                self.protocol.option_value("UseLastDistance"),
+                Some(Value::Bool(true))
+            ) {
+                let length = dot(vector, vector).sqrt();
+                let old_length = dot(previous, previous).sqrt();
+                if length > 1e-12 && old_length > 1e-12 {
+                    vector = [
+                        vector[0] * old_length / length,
+                        vector[1] * old_length / length,
+                        vector[2] * old_length / length,
+                    ];
+                }
+            }
+            if matches!(
+                self.protocol.option_value("UseLastDirection"),
+                Some(Value::Bool(true))
+            ) {
+                let length = dot(vector, vector).sqrt();
+                let old_length = dot(previous, previous).sqrt();
+                if length > 1e-12 && old_length > 1e-12 {
+                    vector = [
+                        previous[0] * length / old_length,
+                        previous[1] * length / old_length,
+                        previous[2] * length / old_length,
+                    ];
+                }
+            }
+        }
+        let destination = [
+            base[0] + vector[0],
+            base[1] + vector[1],
+            base[2] + vector[2],
+        ];
+        let message =
+            if vector.iter().all(|v| v.is_finite()) && destination.iter().all(|v| v.is_finite()) {
+                self.copies.push(vector);
+                self.copy_last = Some(destination);
+                self.copy_last_vector = Some(vector);
+                "pick another point to copy to, or Enter to end"
+            } else {
+                "Copy: the copy is not a finite vector" // OURS: never a non-finite copy
+            };
         Step {
             message: Some(message.into()),
             next: Next::Continue,
@@ -1189,14 +1272,112 @@ impl Session {
                 return Err(Error::Unsupported);
             }
         }
-        if self.command == Some(CommandId::Copy)
-            && self.protocol.step_index == 2
-            && input != Input::Cancel
-        {
-            let step = next.copy_to(input, ctx);
-            return Ok(next.after(request, step));
+        if self.command == Some(CommandId::Move) {
+            if let Input::Text(t) = input {
+                if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                    if mode == "SubCrv" {
+                        let step = Step {
+                            message: Some(
+                                "Move: SubCrv is not implemented yet (Move transforms document objects rather than an ephemeral sub-curve)"
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if mode == "Vertical" && self.move_normal {
+                        let step = Step {
+                            message: Some("Move: Vertical cannot be combined with Normal".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if mode == "Normal" {
+                        let message = if self.protocol.active_mode() == Some("Vertical") {
+                            "Move: Normal cannot be combined with Vertical"
+                        } else if self.protocol.args.is_empty() {
+                            "Move: select the objects before Normal"
+                        } else if self.protocol.step_index > 1 || self.protocol.args.len() > 1 {
+                            "Move: Normal is chosen before the point to move from"
+                        } else {
+                            next.move_normal = true;
+                            next.protocol.replace_steps_from(
+                                1,
+                                vec![
+                                    (
+                                        "Select surface for normal direction:".into(),
+                                        StepKind::Objects,
+                                    ),
+                                    (
+                                        "Point on surface for normal direction:".into(),
+                                        StepKind::Point,
+                                    ),
+                                    ("Point to move to:".into(), StepKind::DistanceOrPoint),
+                                ],
+                            );
+                            "Move: Normal -- select a surface and point to define the normal direction"
+                        };
+                        let step = Step {
+                            message: Some(message.into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                }
+            }
         }
-        let step = match input {
+        if self.command == Some(CommandId::Copy) {
+            if let Input::Text(t) = input {
+                if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                    if mode == "Vertical" {
+                        next.copy_vertical = true;
+                        next.copy_in_place = false;
+                        let step = Step {
+                            message: Some(
+                                "Copy: Vertical -- copies are constrained along the CPlane normal"
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if mode == "InPlace" {
+                        next.copy_in_place = true;
+                        if self.protocol.step_index >= 1 && !self.protocol.args.is_empty() {
+                            next.copies = vec![[0.0, 0.0, 0.0]];
+                            let step = Step {
+                                message: None,
+                                next: Next::Execute,
+                                clear_selection: false,
+                            };
+                            return Ok(next.after(request, step));
+                        }
+                        let step = Step {
+                            message: Some(
+                                "Copy: InPlace -- duplicate at the original location".into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                }
+            }
+            if self.protocol.step_index == 2 && input != Input::Cancel {
+                if let Input::Text(t) = input {
+                    if let Some(step) = next.protocol.try_feed_option(t, ctx) {
+                        return Ok(next.after(request, step));
+                    }
+                }
+                let step = next.copy_to(input, ctx);
+                return Ok(next.after(request, step));
+            }
+        }
+        let mut step = match input {
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
                 next: Next::Finish,
@@ -1217,20 +1398,29 @@ impl Session {
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Move)
+            && self.move_normal
+            && self.protocol.step_index == 2
+            && next.protocol.step_index == 3
+        {
+            next.move_normal_dir = Some(ctx.cplane.z);
+        }
+        if self.command == Some(CommandId::Copy)
+            && self.copy_in_place
+            && self.protocol.step_index == 0
+            && step.next == Next::Continue
+            && next.protocol.step_index == 1
+        {
+            next.copies = vec![[0.0, 0.0, 0.0]];
+            step.next = Next::Execute;
+            step.message = None;
+        }
         Ok(next.after(request, step))
     }
 
     /// The options the host performs (`Unsupported`, nothing changed), per command.
     fn host_options(&self) -> Option<&'static [&'static str]> {
         Some(match self.command? {
-            CommandId::Move => &["Normal"],
-            CommandId::Copy => &[
-                "Vertical",
-                "InPlace",
-                "FromLastPoint",
-                "UseLastDistance",
-                "UseLastDirection",
-            ],
             CommandId::Rotate => &["Copy", "UseLastCenter"],
             CommandId::Scale => &["Copy", "Rigid"],
             CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],

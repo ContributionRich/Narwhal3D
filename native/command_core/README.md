@@ -133,7 +133,14 @@ MEASURED from `commands.py` `MoveCmd` / `_FromToTransformCmd`:
   to `DistanceOrPoint`: a typed signed distance, or a point whose component along the
   CPlane normal is used. The normal comes from the latest input's CPlane, like Python's
   `_plane`.
-- `Normal` and `SubCrv` are declared only, so the base refusal answers them.
+- `Normal` replaces steps 1.. with "Select surface for normal direction:" (`Objects`),
+  "Point on surface for normal direction:" (`Point`), and "Point to move to:"
+  (`DistanceOrPoint`). Precondition refusals (before objects selected, after the from point,
+  combined with `Vertical`) answer natively. At the surface-point step, the host supplies
+  the resolved surface foot point (`INPUT_POINT`) and unit normal (`cplane.zaxis`), and
+  displacement is computed via `narwhal_pure_core::transform_normal`.
+- `SubCrv` is declared only and refuses with `MoveCmd.subcrv_refusal`
+  ("Move: SubCrv is not implemented yet (Move transforms document objects rather than an ephemeral sub-curve)").
 - The effect is `TRANSLATE_OBJECTS`. Its names are the set, and the vector (to - from, or
   the normal component) is carried in the reply/claim `point`. APPLIED(count) reports
   "Moved <n> object(s)".
@@ -179,7 +186,9 @@ FromLastPoint UseLastDistance UseLastDirection`.
 | Enter at the TO step | `Effect COPY_OBJECTS`: the set's names x the collected vectors (`nc_session_effect_points`) |
 | Enter with no TO point | `Cancelled`, "Copy: no destination point given" |
 | Esc | `Cancelled`, "Copy cancelled" (nothing was created) |
-| any option | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python Copy |
+| `Vertical` | constrains copy vectors to the active CPlane normal component ("Copy: Vertical -- copies are constrained along the CPlane normal"); clears `InPlace` |
+| `InPlace` | with objects selected, immediately emits `COPY_OBJECTS` with `[0, 0, 0]`; before selection, arms in-place mode and executes as soon as selection completes |
+| `FromLastPoint` / `UseLastDistance` / `UseLastDirection` | toggles applied at collection time in `CopyCmd._normalised_destination`'s exact float evaluation order |
 | outcome APPLIED(names) | `Done`, "Created <n> copy(ies): <names>"; the text is the display names joined by ", " |
 
 The host supplies the FROM Enter default (the selection's bounding-box centre) as a
