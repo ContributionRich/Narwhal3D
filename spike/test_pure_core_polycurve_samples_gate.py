@@ -77,17 +77,13 @@ if sys.platform == "linux" and LIBM:
 else:
     print("  skip libm negative (not Linux, or no libm found)")
 
-print("\n-- native_nearest: the polycurve sample route is live only where qualified --")
+print("\n-- native_nearest: the polycurve route is required (no platform gate or PointAt fallback) --")
 if not LIBRARY:
     check(False, "NARWHAL_PURE_CORE names the library for the routing checks")
 else:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
     load("nurbs_data")
     native = load("native_nearest")
-    here = (sys.platform, platform.machine())
-    check(native.POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS
-          == gate.PURE_CORE_POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS,
-          "the runtime platform set equals the qualification record in check_pure_core")
     # A line (its domain [0, 4], its length) joined to a polyline on [0, 2]: m_t is 0, 4, 6,
     # and T0 + 6 * i / 6 gives points along the line and the polyline's vertices, exact
     # either way.
@@ -96,33 +92,27 @@ else:
     joined.Append(r3.PolylineCurve([r3.Point3d(*p) for p in ((4, 0, 0), (4, 2, 0), (0, 2, 0))]))
     expected = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0),
                 (4.0, 0.0, 0.0), (4.0, 2.0, 0.0), (0.0, 2.0, 0.0)]
-
-    native._polycurve_sample_state = None
-    if here in native.POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS:
-        check(native.polycurve_sample_capability() == "qualified",
-              f"{here} is qualified and its library carries the export")
-        before = native._native_polycurve_sample_calls
-        check(native.sample(joined, 6) == expected
-              and native._native_polycurve_sample_calls == before + 1,
-              f"{here} samples a joined curve through the export")
-    else:
-        check(native.polycurve_sample_capability().startswith("not qualified"),
-              f"{here} is not qualified, so the export is reported off")
-    real_platform, real_machine = sys.platform, platform.machine
+    before = native._native_polycurve_sample_calls
+    check(native.sample(joined, 6) == expected
+          and native._native_polycurve_sample_calls == before + 1,
+          "native_nearest.sample routes PolyCurve through the required Rust export")
     try:
-        for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-            sys.platform, platform.machine = plat, (lambda m=machine: m)
-            native._polycurve_sample_state = None
-            check(native.polycurve_sample_capability().startswith(f"not qualified on {plat}/{machine}")
-                  and native.sample(joined, 6) is None
-                  and point_at_samples(joined, 6) == expected,
-                  f"{plat}/{machine} keeps PointAt, with the same samples")
+        os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "no-such-library.so")
+        raised = False
+        try:
+            native.sample(joined, 6)
+        except native.NativeNearestError:
+            raised = True
+        check(raised, "missing library raises NativeNearestError (no PointAt fallback)")
     finally:
-        sys.platform, platform.machine = real_platform, real_machine
-        native._polycurve_sample_state = None
+        os.environ["NARWHAL_PURE_CORE"] = LIBRARY
     check(not any(hasattr(native, name) for name in
-                  ("_point_at_samples", "_polycurve_sample_witnesses", "_polycurve_sample_parity")),
-          "the runtime SDK witness parity is retired (frozen in sample_witnesses.rs)")
+                  ("POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS", "POLYCURVE_SAMPLES_PER_SPAN",
+                   "polycurve_sample_capability", "_polycurve_sample_state",
+                   "_point_at_samples", "_polycurve_sample_witnesses",
+                   "_polycurve_sample_parity"))
+          and not hasattr(gate, "PURE_CORE_POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS"),
+          "platform gate, span cap, capability, and runtime witness symbols are retired")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

@@ -31,14 +31,11 @@ def sample_curve(curve, n: int = 64):
 def sample_curve_xyz(curve, n: int = 64):
     """`sample_curve` as ``(x, y, z)`` tuples, the form previews and wireframes draw.
 
-    With the pure-core library loaded a `NurbsCurve` is sampled in Rust
-    (`native_nearest.sample`), bit-identical to `PointAt`. MEASURED (i7-9700K): one
-    `PointAt` costs about 9 us, so a 10-point InterpCrv preview's 217 samples took
-    1.9 ms per redraw, 0.17 ms through Rust. So is a `LineCurve` where the loaded
-    rhino3dm passes the line parity check (`native_nearest.line_capability`), a
-    `PolylineCurve` where it passes the polyline one (`polyline_sample_capability`), and a
-    `PolyCurve` where it passes the polycurve one (`polycurve_sample_capability`). Other
-    curves keep `sample_curve`.
+    `LineCurve`, `PolylineCurve`, and `PolyCurve` are always sampled in Rust
+    (`native_nearest.sample`, display-only samples; never document geometry), with no
+    Python `PointAt` fallback (a missing library raises `NativeNearestError`). With the
+    pure-core library loaded a `NurbsCurve` is also sampled in Rust. Other curves keep
+    `sample_curve`.
     """
     try:
         from . import native_nearest

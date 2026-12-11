@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""LineCurve samples without `PointAt`: the same bits, on the platforms measured.
+"""Required native LineCurve display samples (narwhal_pure_core_line_samples).
 
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_line_samples.py
 
 `native_nearest.sample` hands a LineCurve's ends and domain to Rust
 (native/pure_core/src/line_samples.rs), which repeats openNURBS's `ON_LineCurve::Evaluate`
-and `ON_Line::PointAt` (eb92af3) at the parameters `curve_snap_target` and
-`bridge.sample_curve` use, `T0 + span * i / n`. Parity is checked on the packed bytes of
-every coordinate, so a -0.0 counts. The route needs a platform in
-`native_nearest.LINE_QUALIFIED_PLATFORMS` (Linux x86-64, where this suite measures it);
-otherwise lines keep `PointAt`. The witness lines' SDK bits are frozen in
-native/pure_core/tests/sample_witnesses.rs. Malformed calls go to the export in a child process, so an abort fails a check.
+and `ON_Line::PointAt` (eb92af3) at `T0 + span * i / n`. These samples are display-only
+(never document geometry). The witness lines' SDK bits are frozen in
+native/pure_core/tests/sample_witnesses.rs. There is no platform gate and no Python
+PointAt fallback: a missing library raises NativeNearestError and invalid input raises
+NearestInputError. Malformed calls go to the export in a child process.
 """
 import importlib.util
 import json
@@ -69,46 +68,43 @@ def packed(points):
 
 
 here = (sys.platform, platform.machine())
-qualified = (here in native_nearest.LINE_QUALIFIED_PLATFORMS
-             and native_nearest.line_capability() == "qualified")
-print(f"platform {here}: {'qualified' if qualified else 'NOT qualified (parity skipped)'}")
+print(f"platform {here}: required native line samples")
 
-if qualified:
-    print("\n-- the Rust evaluation gives PointAt's bits --")
-    rng = random.Random(20261114)
-    lines = total = differ = 0
-    for _ in range(4000):
-        scale = rng.choice((1.0, 1e-9, 1e-3, 1e3, 1e9, 1e15))
-        ends = [[rng.uniform(-1, 1) * scale for _ in range(3)] for _ in range(2)]
-        for end in ends:                          # shared and signed-zero coordinates
-            for k in range(3):
-                if rng.random() < 0.1:
-                    end[k] = rng.choice((0.0, -0.0))
-        if rng.random() < 0.15:
-            k = rng.randrange(3)
-            ends[1][k] = ends[0][k]
-        curve = r3.LineCurve(r3.Point3d(*ends[0]), r3.Point3d(*ends[1]))
-        if rng.random() < 0.6:
-            t0 = rng.choice((0.0, -0.0, rng.uniform(-1e4, 1e4)))
-            curve.Domain = r3.Interval(t0, t0 + rng.choice((1.0, 3.0, rng.uniform(1e-6, 1e6))))
-        n = rng.choice((1, 2, 3, 7, 64, 128, 255, 1000))
-        got, want = native_nearest.sample(curve, n), point_at_samples(curve, n)
-        lines += 1
-        total += len(want)
-        differ += got is None or packed(got) != packed(want)
-    check(differ == 0 and total > 400_000,
-          f"{total} points on {lines} lines (scales 1e-9..1e15, -0.0, shared coordinates, "
-          f"shifted domains): {differ} lines differ")
-    # T0 + span * 3 / 3 rounds one ulp past T1, so s > 1 and (1 - s) * 0.0 is -0.0: the
-    # last point keeps the end's -0.0, which `PointAtEnd` (+0.0) would have lost
-    neg = r3.LineCurve(r3.Point3d(21746754.257355727, 0.0, 568173071.4154744),
-                       r3.Point3d(953038915.070224, -0.0, 468194674.0347103))
-    neg.Domain = r3.Interval(0.0, 936643351.9404957)
-    check(packed(native_nearest.sample(neg, 3)) == packed(point_at_samples(neg, 3))
-          and math.copysign(1.0, native_nearest.sample(neg, 3)[3][1]) == -1.0,
-          "a -0.0 end coordinate past T1 by one ulp: PointAt's -0.0, read from curve.Line")
+print("\n-- the Rust evaluation gives PointAt's bits --")
+rng = random.Random(20261114)
+lines = total = differ = 0
+for _ in range(4000):
+    scale = rng.choice((1.0, 1e-9, 1e-3, 1e3, 1e9, 1e15))
+    ends = [[rng.uniform(-1, 1) * scale for _ in range(3)] for _ in range(2)]
+    for end in ends:                          # shared and signed-zero coordinates
+        for k in range(3):
+            if rng.random() < 0.1:
+                end[k] = rng.choice((0.0, -0.0))
+    if rng.random() < 0.15:
+        k = rng.randrange(3)
+        ends[1][k] = ends[0][k]
+    curve = r3.LineCurve(r3.Point3d(*ends[0]), r3.Point3d(*ends[1]))
+    if rng.random() < 0.6:
+        t0 = rng.choice((0.0, -0.0, rng.uniform(-1e4, 1e4)))
+        curve.Domain = r3.Interval(t0, t0 + rng.choice((1.0, 3.0, rng.uniform(1e-6, 1e6))))
+    n = rng.choice((1, 2, 3, 7, 64, 128, 255, 1000))
+    got, want = native_nearest.sample(curve, n), point_at_samples(curve, n)
+    lines += 1
+    total += len(want)
+    differ += got is None or packed(got) != packed(want)
+check(differ == 0 and total > 400_000,
+      f"{total} points on {lines} lines (scales 1e-9..1e15, -0.0, shared coordinates, "
+      f"shifted domains): {differ} lines differ")
+# T0 + span * 3 / 3 rounds one ulp past T1, so s > 1 and (1 - s) * 0.0 is -0.0: the
+# last point keeps the end's -0.0, which `PointAtEnd` (+0.0) would have lost
+neg = r3.LineCurve(r3.Point3d(21746754.257355727, 0.0, 568173071.4154744),
+                   r3.Point3d(953038915.070224, -0.0, 468194674.0347103))
+neg.Domain = r3.Interval(0.0, 936643351.9404957)
+check(packed(native_nearest.sample(neg, 3)) == packed(point_at_samples(neg, 3))
+      and math.copysign(1.0, native_nearest.sample(neg, 3)[3][1]) == -1.0,
+      "a -0.0 end coordinate past T1 by one ulp: PointAt's -0.0, read from curve.Line")
 
-print("\n-- only LineCurve takes the route --")
+print("\n-- only LineCurve takes the route; invalid counts raise NearestInputError --")
 others = {
     "degree-1 NurbsCurve": r3.NurbsCurve.Create(False, 1, [r3.Point3d(0, 0, 0), r3.Point3d(1, 1, 0)]),
     "PolylineCurve": r3.PolylineCurve([r3.Point3d(0, 0, 0), r3.Point3d(1, 0, 0), r3.Point3d(1, 1, 0)]),
@@ -120,81 +116,56 @@ for c in others.values():
 check(native_nearest._native_line_calls == before,
       f"{', '.join(others)}: never the line route (their own evaluation)")
 line = r3.LineCurve(r3.Point3d(1, 2, 3), r3.Point3d(-4, 5, 0.5))
-check(native_nearest.sample(line, 0) is None and native_nearest.sample(line, -3) is None,
-      "a sample count below 1: None")
-
-print("\n-- curve_snap_target samples a line with it, the same target --")
 
 
-def fields(target):
-    return (packed(target.points), packed(target.vertices), target.knots, target.center,
-            target.closed, target.name)
-
-
-real = native_nearest._line_samples
-calls = {"n": 0}
-
-
-def counting(curve, n):
-    calls["n"] += 1
-    got = real(curve, n)
-    calls["routed"] = got is not None
-    return got
-
-
-def point_at_target(curve):
-    native_nearest._line_samples = lambda curve, n: None
+def raises(exc_type, fn):
     try:
-        return bridge.curve_snap_target(curve, name="l")
-    finally:
-        native_nearest._line_samples = counting
+        fn()
+    except exc_type:
+        return True
+    return False
 
 
-native_nearest._line_samples = counting
+check(raises(native_nearest.NearestInputError, lambda: native_nearest.sample(line, 0))
+      and raises(native_nearest.NearestInputError, lambda: native_nearest.sample(line, -3)),
+      "a sample count below 1 raises NearestInputError (no Python fallback)")
+
+print("\n-- curve_snap_target samples a line with Rust --")
+before = native_nearest._native_line_calls
+target = bridge.curve_snap_target(line, name="l")
+check(native_nearest._native_line_calls == before + 1
+      and packed(target.points) == packed(point_at_samples(line, 128)),
+      "curve_snap_target routes through required native line samples")
+
+print("\n-- missing library raises NativeNearestError (no PointAt fallback) --")
+saved_env = os.environ.get("NARWHAL_PURE_CORE")
 try:
-    target = bridge.curve_snap_target(line, name="l")
-    check(calls["n"] == 1 and calls.get("routed") == qualified
-          and fields(target) == fields(point_at_target(line)),
-          f"the line's target equals the PointAt target ({'routed' if qualified else 'not routed'})")
+    os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-pure-core.lib")
+    check(raises(native_nearest.NativeNearestError, lambda: native_nearest.sample(line, 4))
+          and raises(native_nearest.NativeNearestError, lambda: bridge.sample_curve_xyz(line, 4)),
+          "missing library raises NativeNearestError instead of falling back to PointAt")
 finally:
-    native_nearest._line_samples = real
+    if saved_env is None:
+        os.environ.pop("NARWHAL_PURE_CORE", None)
+    else:
+        os.environ["NARWHAL_PURE_CORE"] = saved_env
 
-print("\n-- unqualified platforms keep PointAt --")
-real_platform, real_machine = sys.platform, platform.machine
-try:
-    verdicts = {}
-    for plat, machine in (("linux", "x86_64"), ("linux", "aarch64"), ("darwin", "arm64"),
-                          ("darwin", "x86_64"), ("win32", "AMD64")):
-        sys.platform, platform.machine = plat, (lambda m=machine: m)
-        native_nearest._line_state = None
-        verdicts[(plat, machine)] = native_nearest.line_capability() == "qualified"
-        if plat == "linux" and machine == "aarch64":
-            off = (native_nearest.sample(line, 128) is None
-                   and fields(bridge.curve_snap_target(line, name="l")) == fields(point_at_target(line)))
-finally:
-    sys.platform, platform.machine = real_platform, real_machine
-    native_nearest._line_state = None
-check(off, "on Linux aarch64 samples answers None, even with the export present, and the "
-      "target is unchanged")
-check(verdicts == {("linux", "x86_64"): True, ("linux", "aarch64"): False,
-                   ("darwin", "arm64"): False, ("darwin", "x86_64"): False,
-                   ("win32", "AMD64"): False},
-      f"the gate qualifies only Linux x86-64: {verdicts}")
-
-print("\n-- the runtime SDK witness parity is retired --")
+print("\n-- platform gate and runtime SDK witness parity are retired --")
 check(not any(hasattr(native_nearest, name) for name in
-              ("_point_at_samples", "_line_witness_curves", "_line_parity", "_LINE_WITNESSES")),
-      "witness lines and their SDK PointAt bits are frozen in sample_witnesses.rs")
+              ("_point_at_samples", "_line_witness_curves", "_line_parity", "_LINE_WITNESSES",
+               "LINE_QUALIFIED_PLATFORMS", "line_capability", "_line_state")),
+      "platform gate, capability, and witness parity symbols are retired")
 
-print("\n-- finite overflow keeps the actual SDK compatibility route --")
+print("\n-- finite overflow raises NearestInputError (no Python fallback) --")
 for t0, t1 in ((-1e308, 1e308), (0.0, 1e308)):
     overflow_line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(2, 4, 8))
     overflow_line.Domain = r3.Interval(t0, t1)
     check(overflow_line.Domain.T0 == t0 and overflow_line.Domain.T1 == t1
-          and native_nearest.sample(overflow_line, 4) is None
-          and packed(bridge.sample_curve_xyz(overflow_line, 4))
-              == packed(point_at_samples(overflow_line, 4)),
-          f"finite domain {t0}, {t1} refuses native arithmetic and preserves SDK bits")
+          and raises(native_nearest.NearestInputError,
+                     lambda c=overflow_line: native_nearest.sample(c, 4))
+          and raises(native_nearest.NearestInputError,
+                     lambda c=overflow_line: bridge.sample_curve_xyz(c, 4)),
+          f"finite domain {t0}, {t1} raises NearestInputError instead of falling back")
 
 print("\n-- malformed calls to the export are refused, writing nothing (child process) --")
 PROBE = r"""
@@ -230,21 +201,22 @@ check(child.returncode == 0 and result.get("statuses") == want and result.get("u
       f"{len(want)} malformed calls refused with their statuses, nothing written "
       f"(exit {child.returncode}: {result.get('statuses')})")
 
-if qualified:
-    print("\n-- cost of 129 samples (best of 5) --")
+print("\n-- cost of 129 samples (best of 5) --")
 
-    def best(fn, reps):
-        out = math.inf
-        for _ in range(5):
-            start = time.perf_counter()
-            for _ in range(reps):
-                fn()
-            out = min(out, (time.perf_counter() - start) / reps)
-        return out
 
-    slow = best(lambda: point_at_samples(line, 128), 50)
-    fast = best(lambda: native_nearest.sample(line, 128), 200)
-    print(f"  PointAt {slow * 1e6:7.1f} us, Rust {fast * 1e6:6.1f} us ({slow / fast:.1f}x)")
+def best(fn, reps):
+    out = math.inf
+    for _ in range(5):
+        start = time.perf_counter()
+        for _ in range(reps):
+            fn()
+        out = min(out, (time.perf_counter() - start) / reps)
+    return out
+
+
+slow = best(lambda: point_at_samples(line, 128), 50)
+fast = best(lambda: native_nearest.sample(line, 128), 200)
+print(f"  PointAt {slow * 1e6:7.1f} us, Rust {fast * 1e6:6.1f} us ({slow / fast:.1f}x)")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

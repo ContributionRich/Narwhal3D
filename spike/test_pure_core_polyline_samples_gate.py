@@ -77,50 +77,39 @@ if sys.platform == "linux" and LIBM:
 else:
     print("  skip libm negative (not Linux, or no libm found)")
 
-print("\n-- native_nearest: the polyline sample route is live only where qualified --")
+print("\n-- native_nearest: the polyline route is required (no platform gate or PointAt fallback) --")
 if not LIBRARY:
     check(False, "NARWHAL_PURE_CORE names the library for the routing checks")
 else:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
     load("nurbs_data")
     native = load("native_nearest")
-    here = (sys.platform, platform.machine())
-    check(native.POLYLINE_SAMPLES_QUALIFIED_PLATFORMS
-          == gate.PURE_CORE_POLYLINE_SAMPLES_QUALIFIED_PLATFORMS,
-          "the runtime platform set equals the qualification record in check_pure_core")
     rect = r3.PolylineCurve([r3.Point3d(*p) for p in
                              ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, 0, 0))])
     # T0 + 4 * i / 8 on [0, 4]: the corners and the edge midpoints, exact either way
     expected = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 1.0, 0.0),
                 (4.0, 2.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0), (0.0, 1.0, 0.0),
                 (0.0, 0.0, 0.0)]
-
-    native._polyline_sample_state = None
-    if here in native.POLYLINE_SAMPLES_QUALIFIED_PLATFORMS:
-        check(native.polyline_sample_capability() == "qualified",
-              f"{here} is qualified and its library carries the export")
-        before = native._native_polyline_sample_calls
-        check(native.sample(rect, 8) == expected
-              and native._native_polyline_sample_calls == before + 1,
-              f"{here} samples a Rectangle through the export")
-    else:
-        check(native.polyline_sample_capability().startswith("not qualified"),
-              f"{here} is not qualified, so the export is reported off")
-    real_platform, real_machine = sys.platform, platform.machine
+    before = native._native_polyline_sample_calls
+    check(native.sample(rect, 8) == expected
+          and native._native_polyline_sample_calls == before + 1,
+          "native_nearest.sample routes PolylineCurve through the required Rust export")
     try:
-        for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-            sys.platform, platform.machine = plat, (lambda m=machine: m)
-            native._polyline_sample_state = None
-            check(native.polyline_sample_capability().startswith(f"not qualified on {plat}/{machine}")
-                  and native.sample(rect, 8) is None
-                  and point_at_samples(rect, 8) == expected,
-                  f"{plat}/{machine} keeps PointAt, with the same samples")
+        os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "no-such-library.so")
+        raised = False
+        try:
+            native.sample(rect, 8)
+        except native.NativeNearestError:
+            raised = True
+        check(raised, "missing library raises NativeNearestError (no PointAt fallback)")
     finally:
-        sys.platform, platform.machine = real_platform, real_machine
-        native._polyline_sample_state = None
+        os.environ["NARWHAL_PURE_CORE"] = LIBRARY
     check(not any(hasattr(native, name) for name in
-                  ("_point_at_samples", "_polyline_sample_witnesses", "_polyline_sample_parity")),
-          "the runtime SDK witness parity is retired (frozen in sample_witnesses.rs)")
+                  ("POLYLINE_SAMPLES_QUALIFIED_PLATFORMS", "POLYLINE_SAMPLES_POINTS_PER_SAMPLE",
+                   "polyline_sample_capability", "_polyline_sample_state",
+                   "_point_at_samples", "_polyline_sample_witnesses", "_polyline_sample_parity"))
+          and not hasattr(gate, "PURE_CORE_POLYLINE_SAMPLES_QUALIFIED_PLATFORMS"),
+          "platform gate, length cap, capability, and runtime witness symbols are retired")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

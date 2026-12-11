@@ -69,37 +69,33 @@ if sys.platform == "linux" and LIBM:
 else:
     print("  skip libm negative (not Linux, or no libm found)")
 
-print("\n-- native_nearest: the line route is live only on a qualified platform --")
+print("\n-- native_nearest: the line route is required (no platform gate or PointAt fallback) --")
 if not LIBRARY:
     check(False, "NARWHAL_PURE_CORE names the library for the routing checks")
 else:
     native = load_native_nearest()
-    here = (sys.platform, platform.machine())
-    check(native.LINE_QUALIFIED_PLATFORMS == gate.PURE_CORE_LINE_SAMPLES_QUALIFIED_PLATFORMS,
-          "the runtime platform set equals the qualification record in check_pure_core")
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
-    native._line_state = None
     line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(2, 4, 8))
-    if here in native.LINE_QUALIFIED_PLATFORMS:
-        check(native.line_capability() == "qualified",
-              f"{here} is qualified and its library carries the export")
-        check(native.sample(line, 4) == [(0.0, 0.0, 0.0), (0.5, 1.0, 2.0), (1.0, 2.0, 4.0),
-                                          (1.5, 3.0, 6.0), (2.0, 4.0, 8.0)],
-              f"{here} answers through the export")
-    else:
-        check(native.line_capability().startswith("not qualified"),
-              f"{here} is not qualified, so the export is reported off")
-    real_platform, real_machine = sys.platform, platform.machine
+    before = native._native_line_calls
+    check(native.sample(line, 4) == [(0.0, 0.0, 0.0), (0.5, 1.0, 2.0), (1.0, 2.0, 4.0),
+                                      (1.5, 3.0, 6.0), (2.0, 4.0, 8.0)]
+          and native._native_line_calls == before + 1,
+          "native_nearest.sample routes LineCurve through the required Rust export")
     try:
-        for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-            sys.platform, platform.machine = plat, (lambda m=machine: m)
-            native._line_state = None
-            check(native.line_capability().startswith(f"not qualified on {plat}/{machine}")
-                  and native.sample(line, 4) is None,
-                  f"{plat}/{machine} keeps PointAt even with the export present")
+        os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "no-such-library.so")
+        raised = False
+        try:
+            native.sample(line, 4)
+        except native.NativeNearestError:
+            raised = True
+        check(raised, "missing library raises NativeNearestError (no PointAt fallback)")
     finally:
-        sys.platform, platform.machine = real_platform, real_machine
-        native._line_state = None
+        os.environ["NARWHAL_PURE_CORE"] = LIBRARY
+    check(not any(hasattr(native, name) for name in
+                  ("LINE_QUALIFIED_PLATFORMS", "line_capability", "_line_state",
+                   "_point_at_samples", "_line_witness_curves", "_line_parity"))
+          and not hasattr(gate, "PURE_CORE_LINE_SAMPLES_QUALIFIED_PLATFORMS"),
+          "platform gate, capability, and runtime witness symbols are retired")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

@@ -266,6 +266,49 @@
       "note": "22 witness rows (8 lines incl. 4 seeded, 4 polylines and 3 polycurves at n=128 and 7) frozen as inputs plus the SDK PointAt bits, captured on rhino3dm 8.35.0 Linux x86_64 (run twice, byte-identical; every export equal). The FMA discrimination the Python suites modelled is kept in Rust: sample_witnesses a_fused_multiply_add_misses_the_line_witnesses and line_samples' fused polyline/map unit tests. Generators backed up locally."
     },
     {
+      "id": "curve-display-samples-required",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "LINE_QUALIFIED_PLATFORMS",
+        "line_capability",
+        "_line_state",
+        "_line_call",
+        "POLYLINE_SAMPLES_QUALIFIED_PLATFORMS",
+        "POLYLINE_SAMPLES_POINTS_PER_SAMPLE",
+        "polyline_sample_capability",
+        "_polyline_sample_state",
+        "_polyline_sample_call",
+        "POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS",
+        "POLYCURVE_SAMPLES_PER_SPAN",
+        "polycurve_sample_capability",
+        "_polycurve_sample_state",
+        "_polycurve_sample_call"
+      ],
+      "bytes": 6211,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/line_samples.rs narwhal_pure_core_line_samples, narwhal_pure_core_polyline_samples, narwhal_pure_core_polycurve_samples",
+      "status": "retired",
+      "reachable": "none: native_nearest.sample routes LineCurve, PolylineCurve, and PolyCurve unconditionally to Rust (including ArcCurve segments inside PolyCurve); missing library raises NativeNearestError and invalid/overflowing input raises NearestInputError with no Python PointAt fallback. Standalone top-level ArcCurves are outside this entry and remain covered by curve-sampling-fallback.",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/sample_witnesses.rs",
+          "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
+          "spike/test_line_samples.py",
+          "spike/test_polyline_samples.py",
+          "spike/test_polycurve_samples.py",
+          "spike/test_pure_core_line_samples_gate.py",
+          "spike/test_pure_core_polyline_samples_gate.py",
+          "spike/test_pure_core_polycurve_samples_gate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/line_samples.rs line_point to[k] -> (to[k] + 0.0) losing -0.0 end sign: sample_witnesses RED on witness 3 (line, n=3)",
+          "narwhal3d/native_nearest.py _sample_export returning None on OSError instead of raising NativeNearestError: spike/test_line_samples.py RED"
+        ]
+      },
+      "issue": 312,
+      "note": "Display-sample policy: these samples are display-only (viewport previews, wireframes, snap targets; never document geometry) and governed by frozen Rust golden tests (sample_witnesses.rs) rather than runtime SDK parity checks. Qualified on Windows MSVC (x86_64-pc-windows-msvc) with rhino3dm 8.35.0: 0 differences across 759,348 line points, 400,000 polyline points, 400,011 polycurve points, and all 22 frozen witnesses. Removed PURE_CORE_{LINE,POLYLINE,POLYCURVE}_SAMPLES_QUALIFIED_PLATFORMS from pure_gate_config.json."
+    },
+    {
       "id": "offset-compact-fit",
       "python_file": "narwhal3d/offset.py",
       "symbols": [
@@ -2940,7 +2983,7 @@
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/nearest.rs narwhal_pure_core_sample_nurbs + narwhal_pure_core_line_samples + narwhal_pure_core_polyline_samples + narwhal_pure_core_polycurve_samples",
       "status": "twin",
-      "reachable": "native_nearest.sample returns None, and bridge.sample_curve_xyz / intersect._samples / bridge.py:9390 fall back to PointAt sampling, for: every ArcCurve (no Rust sample route reads an arc record); a PolyCurve whose SpanCount * POLYCURVE_SAMPLES_PER_SPAN exceeds n + 1, or whose export declines; any curve class other than Line/Polyline/Poly/NurbsCurve; a missing library or unqualified line/polyline/polycurve route; an export error. MEASURED 2026-12-11 at the gate29 candidate over the 21 local sample .3dm files (object curves and brep edges, n=64): ArcCurve 17/17 None; PolyCurve 1,169 None of 4,736; LineCurve 16, NurbsCurve 168, PolylineCurve 653 all native",
+      "reachable": "native_nearest.sample returns None, and bridge.sample_curve_xyz / intersect._samples / bridge.py:9390 fall back to PointAt sampling, for: standalone top-level ArcCurve (no Rust sample route reads a standalone arc record; ArcCurve segments inside PolyCurve are now sampled in Rust); any curve class other than LineCurve/PolylineCurve/PolyCurve/NurbsCurve; or NurbsCurve when the native library is missing or its export returns an error. LineCurve, PolylineCurve, and PolyCurve (including PolyCurves over the former span budget) no longer fall back to PointAt (retired by curve-display-samples-required). MEASURED 2026-12-11 at the gate29 candidate over the 21 local sample .3dm files (object curves and brep edges, n=64): standalone ArcCurve 17/17 None; LineCurve 16, NurbsCurve 168, PolylineCurve 653 all native (the 1,169/4,736 PolyCurves that previously fell back on span budget are now routed unconditionally to Rust).",
       "evidence": {
         "tests": [
           "spike/test_native_curve_samples.py",
@@ -2951,7 +2994,7 @@
         "mutants": []
       },
       "issue": 312,
-      "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+      "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Narrowed by #312 (curve-display-samples-required): PolyCurves over the former span budget and Line/Polyline/PolyCurve platform gates no longer fall back to PointAt. Only standalone top-level ArcCurves (plus non-Line/Polyline/Poly/NurbsCurve classes and NurbsCurve fallback) remain on PointAt; closing this entry needs a small top-level ArcCurve sample route in a follow-up."
     }
   ]
 }
