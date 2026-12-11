@@ -18552,10 +18552,15 @@ class IntersectCmd(Command):
     Curve x curve uses `intersect.curve_curve` (Newton-refined to ~1e-12); an overlap is
     the exact sub-curve of the first curve (`Trim`). Curve x surface is EXACT in OCCT on
     the surface's own shape (`occt_backend.curve_shape_intersection`, trims honoured).
+    Surface x surface and solid x solid use OCCT `BRepAlgoAPI_Section` on exact analytic
+    masters (or single planar faces converted via `bridge.planar_face_shape`), with pair
+    scheduling, anti-polyline admission, and canonical edge ordering in Rust
+    (`native_intersect.plan_surface_pairs` / `order_section_edges`); display proxies
+    without an exact master are refused by name and never sectioned.
     `InfinitePlane=Yes` intersects curves with the UNBOUNDED plane of each selected
     planar surface instead, so hits beyond the surface's boundary count; any other
-    object is then refused by name. Not implemented, and said so: surface x surface, a
-    curve lying IN a face, surfaces with no exact shape, `SubCrv`.
+    object is then refused by name. Not implemented, and said so: a curve lying IN a
+    face, surfaces with no exact shape, `SubCrv`.
     """
 
     name = "Intersect"
@@ -18584,8 +18589,54 @@ class IntersectCmd(Command):
                           "implemented yet")
         return points, None
 
+    @staticmethod
+    def _surface_surface_curves(shape_a, shape_b):
+        from . import native_intersect
+        from .kernel import occt_backend as ob
+        try:
+            recipes = ob.shape_section(shape_a, shape_b)
+        except Exception as exc:  # noqa: BLE001
+            return None, str(exc)
+        if not recipes:
+            return [], None
+        try:
+            ordered = native_intersect.order_section_edges(recipes)
+        except Exception as exc:  # noqa: BLE001
+            return None, str(exc)
+        out = []
+        for rec in ordered:
+            try:
+                crv = bridge.curve_from_recipe(rec)
+            except Exception as exc:  # noqa: BLE001
+                return None, f"could not build exact intersection curve ({exc})"
+            if crv is None:
+                return None, "could not build exact intersection curve"
+            out.append(crv)
+        return out, None
+
+    @staticmethod
+    def _resolve_exact_surface(nm, g):
+        """Return ``(shape, None)`` for an exact surface/solid, or ``(None, reason)``.
+
+        Never sections a display proxy or mesh-derived brep: a proxy-only brep with no
+        registered master is refused by name.
+        """
+        from . import analysis, kernel
+        shape = analysis.occt_shape_of(g)
+        if shape is not None:
+            return shape, None
+        if (analysis.is_proxy(g)
+                or kernel.representation_of(g) == kernel.MESH_DERIVED
+                or kernel.looks_tessellated(g)):
+            return None, f"{nm} (proxy-only brep has no exact master)"
+        if bridge.is_planar_surface(g):
+            face = bridge.planar_face_shape(g)
+            if face is not None:
+                return face, None
+        return None, f"{nm} (no exact surface)"
+
     def execute(self, ctx: NarwhalContext):
-        from . import analysis, intersect
+        from . import intersect, native_intersect
 
         names = self.args[0]
         infinite = bool(self.opt.get("InfinitePlane"))
@@ -18606,9 +18657,9 @@ class IntersectCmd(Command):
                 surfaces.append((nm, ob._downcast(ob.from_recipe(
                     {"kind": "infinite_plane", "a": ob.native_master_recipe(face)}))))
             elif g is not None:
-                shape = analysis.occt_shape_of(g)
+                shape, why = self._resolve_exact_surface(nm, g)
                 if shape is None:
-                    skipped.append(f"{nm} (no exact surface)")
+                    skipped.append(why)
                 else:
                     surfaces.append((nm, shape))
         if len(curves) + len(surfaces) < 2:
@@ -18639,7 +18690,17 @@ class IntersectCmd(Command):
                 else:
                     points.extend(hits)
         if len(surfaces) > 1:
-            notes.append("surface x surface intersection is not implemented yet")
+            if infinite:
+                notes.append("InfinitePlane with multiple surfaces is not implemented yet")
+            else:
+                for i, j in native_intersect.plan_surface_pairs(len(surfaces)):
+                    sname_a, shape_a = surfaces[i]
+                    sname_b, shape_b = surfaces[j]
+                    sec_curves, why = self._surface_surface_curves(shape_a, shape_b)
+                    if sec_curves is None:
+                        notes.append(f"{sname_a} x {sname_b}: {why}")
+                    else:
+                        overlaps.extend(sec_curves)
         first = (curves or surfaces)[0][0]
         layer = _layer_index_of(ctx, first)
         for p in points:
@@ -18647,7 +18708,10 @@ class IntersectCmd(Command):
         for piece in overlaps:
             ctx.add_geometry(piece, "Intersect", layer)
         n = len(points) + len(overlaps)
-        msg = f"Found {n} intersection{'' if n == 1 else 's'}."
+        if n == 0 and len(surfaces) > 1 and not curves and not notes:
+            msg = "Found 0 intersections (no intersection)."
+        else:
+            msg = f"Found {n} intersection{'' if n == 1 else 's'}."
         if skipped:
             notes.append(f"skipped {', '.join(skipped)}")
         if notes:

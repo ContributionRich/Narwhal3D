@@ -2224,6 +2224,54 @@ def curve_shape_intersection(profile, shape, tol=1e-7):
     return [tuple(points[3 * k:3 * k + 3]) for k in range(count)], int(edges.value)
 
 
+def shape_section(shape_a, shape_b):
+    """Exact intersection edge curves between two OCCT shapes via ``BRepAlgoAPI_Section``.
+
+    Returns a list of serialized curve recipe dicts (from :func:`_edge_recipe`: exact
+    ``line``, exact ``arc`` / full circle, or exact Euclidean ``nurbs``). Returns ``[]``
+    when the two shapes are disjoint or produce no intersection edges.
+
+    Uses ``Approximation(True)`` so non-analytic space intersections (e.g. perpendicular
+    cylinders) are emitted as exact high-order B-splines (degree >= 2) rather than
+    degree-1 polylines, while analytic intersections (e.g. cylinder x plane -> circle,
+    plane x plane -> line) retain their exact analytic curve type.
+    """
+    _need()
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+    from OCP.BRepLib import BRepLib
+    from OCP.TopAbs import TopAbs_ShapeEnum
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.collections import (
+        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
+
+    if shape_a is None or shape_b is None:
+        raise KernelError("shape_section requires two exact OCCT shapes")
+    try:
+        section = BRepAlgoAPI_Section(shape_a, shape_b, False)
+        section.ComputePCurveOn1(True)
+        section.Approximation(True)
+        section.Build()
+    except Exception as exc:  # noqa: BLE001
+        raise KernelError(f"surface/surface section failed: {exc}") from exc
+    if not section.IsDone():
+        raise KernelError("surface/surface section did not converge")
+    result = section.Shape()
+    if result.IsNull():
+        return []
+    BRepLib.BuildCurves3d_s(result)
+    emap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(result, TopAbs_ShapeEnum.TopAbs_EDGE, emap)
+    curves = []
+    for idx in range(1, emap.Extent() + 1):
+        edge = TopoDS.Edge(emap.FindKey(idx))
+        if BRep_Tool.Degenerated_s(edge):
+            continue
+        curves.append(_edge_recipe(edge))
+    return curves
+
+
 def planar_polyhedron(shape):
     """Return `shape` as ``(vertices, faces, edges)``, or raise KernelError.
 
