@@ -14,13 +14,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, TryLockError};
 
 use crate::abi::{
-    abi_config, abi_event, Callback, CallbackHandle, CallbackResult, Config, DocumentHandle,
-    DocumentResult, Event, HostBackend, ObjectHandle, ObjectResult, PumpResult, RedrawCallback,
-    RedrawResult, SdkError, SessionHandle, SessionResult, TaskHandle, TaskReceipt, TaskResult,
-    TaskState, WindowHandle, WindowResult, BUSY, CANCELLED, CAPACITY, CLOSED, COMPLETED, FAILED,
-    MALFORMED, OK, QUEUED, RUNNING, STALE, TASK_LIMIT, VERSION, VERSION_MISMATCH,
+    abi_config, abi_event, abi_input_key, input_abi, Callback, CallbackHandle, CallbackResult,
+    Config, DocumentHandle, DocumentResult, Event, HostBackend, InputCallback, InputEvent,
+    InputResult, ObjectHandle, ObjectResult, PumpResult, RedrawCallback, RedrawResult, SdkError,
+    SessionHandle, SessionResult, TaskHandle, TaskReceipt, TaskResult, TaskState, WindowHandle,
+    WindowResult, BUSY, CANCELLED, CAPACITY, CLOSED, COMPLETED, FAILED, MALFORMED, OK, QUEUED,
+    RUNNING, STALE, TASK_LIMIT, VERSION, VERSION_MISMATCH,
 };
-use crate::facade::{EventHandler, HostSession};
+use crate::facade::{EventHandler, HostSession, InputDisposition, InputHandler};
 use crate::input::{NormalizedInput, MOD_CTRL, MOD_SHIFT};
 
 /// Operations recorded by `FakeHost` for teardown and lifecycle ordering checks.
@@ -45,6 +46,11 @@ pub enum TraceOp {
     WindowInvalidate,
     RedrawRequest,
     RedrawDispatch,
+    InputRegister,
+    InputUnregister,
+    InputCapture,
+    InputRelease,
+    InputDispatch,
 }
 
 /// Single recorded host ABI invocation in `FakeHost`.
@@ -106,12 +112,43 @@ struct FakeTask {
     state: u32,
 }
 
+struct FakeCapture {
+    window: WindowHandle,
+    stack: Vec<CallbackHandle>,
+}
+
 struct FakeSession {
     objects: Vec<Option<Entry<FakeObject>>>,
     callbacks: Vec<Option<Entry<(Callback, usize)>>>,
     in_flight: bool,
     tasks: Vec<Option<Entry<FakeTask>>>,
     accepting_tasks: bool,
+    input_callbacks: Vec<Option<Entry<(InputCallback, usize)>>>,
+    captures: Vec<FakeCapture>,
+    focus: Option<WindowHandle>,
+}
+
+fn live_window(s: &mut FakeSession, w: WindowHandle) -> bool {
+    matches!(
+        get(&mut s.objects, w.slot, w.generation),
+        Some(FakeObject::Window { .. })
+    )
+}
+
+fn live_input_callback(s: &mut FakeSession, c: CallbackHandle) -> bool {
+    get(&mut s.input_callbacks, c.slot, c.generation).is_some()
+}
+
+fn prune_captures(s: &mut FakeSession) {
+    let mut captures = std::mem::take(&mut s.captures);
+    captures.retain_mut(|c| {
+        if !live_window(s, c.window) {
+            return false;
+        }
+        c.stack.retain(|&h| live_input_callback(s, h));
+        !c.stack.is_empty()
+    });
+    s.captures = captures;
 }
 
 /// Process-wide monotonic generation allocator shared across all `FakeHost`
@@ -279,6 +316,9 @@ unsafe impl HostBackend for FakeHost {
                 in_flight: false,
                 tasks: Vec::new(),
                 accepting_tasks: true,
+                input_callbacks: Vec::new(),
+                captures: Vec::new(),
+                focus: None,
             };
             let Some(slot) = insert(&mut r.sessions, max_sessions, generation, s) else {
                 return CAPACITY;
@@ -867,6 +907,258 @@ unsafe impl HostBackend for FakeHost {
             delivered: u32::from(final_status == OK),
         }
     }
+
+    unsafe fn input_register(
+        &self,
+        session: SessionHandle,
+        callback: Option<InputCallback>,
+        userdata: usize,
+    ) -> CallbackResult {
+        let mut handle = CallbackHandle::default();
+        let status = self.locked(TraceOp::InputRegister, |r| {
+            let Some(callback) = callback else {
+                return MALFORMED;
+            };
+            let max_callbacks = r.policy.max_callbacks;
+            let Some(generation) = r.generation() else {
+                return CAPACITY;
+            };
+            let s = match r.idle_session(session) {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
+            let Some(slot) = insert(
+                &mut s.input_callbacks,
+                max_callbacks,
+                generation,
+                (callback, userdata),
+            ) else {
+                return CAPACITY;
+            };
+            handle = CallbackHandle { slot, generation };
+            OK
+        });
+        CallbackResult { status, handle }
+    }
+
+    fn input_unregister(&self, session: SessionHandle, callback: CallbackHandle) -> i32 {
+        self.locked(TraceOp::InputUnregister, |r| {
+            if r.policy.force_busy_on_unregister {
+                return BUSY;
+            }
+            let s = match r.idle_session(session) {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
+            if !live_input_callback(s, callback) {
+                return STALE;
+            }
+            if let Some(slot) = callback
+                .slot
+                .checked_sub(1)
+                .and_then(|i| s.input_callbacks.get_mut(i as usize))
+            {
+                *slot = None;
+            }
+            prune_captures(s);
+            OK
+        })
+    }
+
+    fn input_capture(
+        &self,
+        session: SessionHandle,
+        window: WindowHandle,
+        callback: CallbackHandle,
+    ) -> i32 {
+        self.locked(TraceOp::InputCapture, |r| {
+            let s = match r.idle_session(session) {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
+            if !s.accepting_tasks {
+                return CLOSED;
+            }
+            if !live_window(s, window) || !live_input_callback(s, callback) {
+                return STALE;
+            }
+            prune_captures(s);
+            let index = match s.captures.iter().position(|c| c.window == window) {
+                Some(i) => i,
+                None => {
+                    s.captures.push(FakeCapture {
+                        window,
+                        stack: Vec::new(),
+                    });
+                    s.captures.len() - 1
+                }
+            };
+            let stack = &mut s.captures[index].stack;
+            if stack.contains(&callback) {
+                return MALFORMED;
+            }
+            if stack.len() == input_abi::CAPTURE_DEPTH {
+                return CAPACITY;
+            }
+            stack.push(callback);
+            OK
+        })
+    }
+
+    fn input_release(
+        &self,
+        session: SessionHandle,
+        window: WindowHandle,
+        callback: CallbackHandle,
+    ) -> i32 {
+        self.locked(TraceOp::InputRelease, |r| {
+            let s = match r.idle_session(session) {
+                Ok(s) => s,
+                Err(e) => return e,
+            };
+            prune_captures(s);
+            let Some(c) = s.captures.iter_mut().find(|c| c.window == window) else {
+                return STALE;
+            };
+            let Some(i) = c.stack.iter().position(|&x| x == callback) else {
+                return STALE;
+            };
+            c.stack.remove(i);
+            prune_captures(s);
+            OK
+        })
+    }
+
+    fn input_dispatch(&self, session: SessionHandle, event: InputEvent) -> InputResult {
+        let mut chain: Vec<(InputCallback, usize, bool)> = Vec::new();
+        let mut delivered_event = event;
+        let status = match self.state.try_lock() {
+            Ok(mut r) => {
+                let s = if r.policy.force_failed_poison {
+                    FAILED
+                } else {
+                    let v = input_abi::validate(&event);
+                    if v != OK {
+                        v
+                    } else {
+                        match r.idle_session(session) {
+                            Ok(s) => {
+                                if !s.accepting_tasks {
+                                    CLOSED
+                                } else if !live_window(s, event.window) {
+                                    STALE
+                                } else {
+                                    if event.kind == input_abi::KIND_FOCUS {
+                                        if event.value == input_abi::VALUE_PRESS {
+                                            s.focus = Some(event.window);
+                                        } else if s.focus == Some(event.window) {
+                                            s.focus = None;
+                                        }
+                                    }
+                                    if s.focus == Some(event.window) {
+                                        delivered_event.flags |= input_abi::FLAG_FOCUSED;
+                                    }
+                                    prune_captures(s);
+                                    let mut seen = Vec::new();
+                                    if let Some(c) =
+                                        s.captures.iter().find(|c| c.window == event.window)
+                                    {
+                                        for &cb in c.stack.iter().rev() {
+                                            let Some(slot) =
+                                                cb.slot.checked_sub(1).map(|i| i as usize)
+                                            else {
+                                                continue;
+                                            };
+                                            let Some(e) = s
+                                                .input_callbacks
+                                                .get(slot)
+                                                .and_then(Option::as_ref)
+                                            else {
+                                                continue;
+                                            };
+                                            seen.push(cb);
+                                            chain.push((e.value.0, e.value.1, true));
+                                        }
+                                    }
+                                    for (i, entry) in s.input_callbacks.iter().enumerate() {
+                                        if let Some(e) = entry {
+                                            let handle = CallbackHandle {
+                                                slot: i as u32 + 1,
+                                                generation: e.generation,
+                                            };
+                                            if !seen.contains(&handle) {
+                                                chain.push((e.value.0, e.value.1, false));
+                                            }
+                                        }
+                                    }
+                                    s.in_flight = true;
+                                    OK
+                                }
+                            }
+                            Err(e) => e,
+                        }
+                    }
+                };
+                if s != OK {
+                    r.record(TraceOp::InputDispatch, s)
+                } else {
+                    s
+                }
+            }
+            Err(TryLockError::WouldBlock) => BUSY,
+            Err(TryLockError::Poisoned(_)) => FAILED,
+        };
+        if status != OK {
+            return InputResult {
+                status,
+                handled: 0,
+                delivered: 0,
+            };
+        }
+        let (mut handled, mut delivered, mut failed) = (0u32, 0u32, false);
+        for (callback, userdata, captured) in chain {
+            let mut e = delivered_event;
+            if captured {
+                e.flags |= input_abi::FLAG_CAPTURED;
+            }
+            // SAFETY: In-flight fence protects callbacks outside the lock.
+            let answer = unsafe { callback(userdata, e) };
+            delivered += 1;
+            match answer {
+                input_abi::PASS => {}
+                input_abi::HANDLED => {
+                    handled = 1;
+                    break;
+                }
+                _ => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        let final_status = match self.state.lock() {
+            Ok(mut r) => {
+                let out = match r.session(session) {
+                    Some(s) => {
+                        s.in_flight = false;
+                        if failed {
+                            FAILED
+                        } else {
+                            OK
+                        }
+                    }
+                    None => STALE,
+                };
+                r.record(TraceOp::InputDispatch, out)
+            }
+            Err(_) => FAILED,
+        };
+        InputResult {
+            status: final_status,
+            handled,
+            delivered,
+        }
+    }
 }
 
 /// Summary produced by [`run_conformance_suite`].
@@ -1244,7 +1536,103 @@ pub fn run_conformance_suite<B: HostBackend>(
     )?;
     checks_passed += 1;
 
-    // 7. Ordered teardown: unregister -> close_tasks -> destroy.
+    // 7. Native input registration, capture, panic containment, re-registration, teardown.
+    #[derive(Clone)]
+    struct ConsoleInputHandler {
+        seen: Vec<(u32, u32)>,
+        panic_on_code: u32,
+        consume_code: u32,
+    }
+    impl InputHandler for ConsoleInputHandler {
+        fn on_input(&mut self, event: InputEvent) -> InputDisposition {
+            self.seen.push((event.code, event.flags));
+            if event.code == self.panic_on_code {
+                panic!("simulated native input handler panic");
+            }
+            if event.code == self.consume_code {
+                InputDisposition::Handled
+            } else {
+                InputDisposition::Pass
+            }
+        }
+    }
+    let input_doc = session.create_document().map_err(|e| ConformanceFailure {
+        check: "input_create_doc",
+        detail: e.to_string(),
+    })?;
+    let input_win = session
+        .create_window(input_doc)
+        .map_err(|e| ConformanceFailure {
+            check: "input_create_window",
+            detail: e.to_string(),
+        })?;
+    let input_reg = session
+        .register_input_handler(ConsoleInputHandler {
+            seen: Vec::new(),
+            panic_on_code: input_abi::KEY_F24,
+            consume_code: input_abi::KEY_ENTER,
+        })
+        .map_err(|e| ConformanceFailure {
+            check: "input_register_handler",
+            detail: e.to_string(),
+        })?;
+    expect_eq("input_capture", input_reg.capture(input_win), Ok(()))?;
+    let enter_ev = abi_input_key(
+        input_win,
+        input_abi::VALUE_PRESS,
+        input_abi::KEY_ENTER,
+        input_abi::MOD_SHIFT,
+        "",
+    )
+    .map_err(|e| ConformanceFailure {
+        check: "abi_input_key_enter",
+        detail: e.to_string(),
+    })?;
+    let enter_res = session
+        .dispatch_native_input(enter_ev)
+        .map_err(|e| ConformanceFailure {
+            check: "dispatch_native_input_enter",
+            detail: e.to_string(),
+        })?;
+    expect_eq(
+        "native_input_handled",
+        (enter_res.handled, enter_res.delivered),
+        (1, 1),
+    )?;
+    let panic_ev = abi_input_key(input_win, input_abi::VALUE_PRESS, input_abi::KEY_F24, 0, "")
+        .map_err(|e| ConformanceFailure {
+            check: "abi_input_key_panic",
+            detail: e.to_string(),
+        })?;
+    let panic_res = session
+        .dispatch_native_input(panic_ev)
+        .map_err(|e| ConformanceFailure {
+            check: "dispatch_native_input_panic",
+            detail: e.to_string(),
+        })?;
+    expect_eq("native_input_panic_not_consumed", panic_res.handled, 0)?;
+    expect_eq("native_input_panic_counted", input_reg.caught_panics(), 1)?;
+    let old_input_handle = input_reg.handle();
+    let recovered_input = input_reg
+        .unregister()
+        .map_err(|(_, e)| ConformanceFailure {
+            check: "unregister_input_handler",
+            detail: e.to_string(),
+        })?;
+    expect_eq("recovered_input_seen", recovered_input.seen.len(), 2)?;
+    expect_eq(
+        "double_input_unregister_stale",
+        backend.input_unregister(session.handle(), old_input_handle),
+        STALE,
+    )?;
+    expect_eq(
+        "invalidate_input_doc",
+        session.invalidate_document(input_doc),
+        Ok(()),
+    )?;
+    checks_passed += 1;
+
+    // 8. Ordered teardown: unregister -> close_tasks -> destroy.
     let recovered = reg.unregister().map_err(|(_, e)| ConformanceFailure {
         check: "unregister_handler",
         detail: e.to_string(),

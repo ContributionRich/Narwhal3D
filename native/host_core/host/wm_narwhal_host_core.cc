@@ -730,6 +730,11 @@ extern "C" {
 NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_register(NhCallback, uintptr_t,
                                                                     NhCallbackHandle *) noexcept;
 NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_unregister(NhCallbackHandle) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_register(NhInputCallback, uintptr_t,
+                                                                  NhCallbackHandle *) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_unregister(NhCallbackHandle) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_capture(NhCallbackHandle) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_release(NhCallbackHandle) noexcept;
 }
 extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_register(
     NhCallback callback, uintptr_t userdata, NhCallbackHandle *out) noexcept
@@ -780,6 +785,106 @@ extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_unregister
       return NH_CLOSED;
     }
     return nh_callback_unregister(pilot.session, handle);
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+// #216 native input registration and teardown exports (OURS). Registers one native
+// input callback on the default host-core session; WM_narwhal_host_core_input
+// delivers normalized key/modifier/UTF-8/pointer events under the session fence.
+// Main thread only, refused during shutdown and guarded replacement.
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_register(
+    NhInputCallback callback, uintptr_t userdata, NhCallbackHandle *out) noexcept
+{
+  using namespace blender;
+  try {
+    if (!out) {
+      return NH_MALFORMED;
+    }
+    *out = {};
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    if (!callback) {
+      return NH_MALFORMED;
+    }
+    if (pilot.stopped) {
+      return NH_CLOSED;
+    }
+    if (pilot.invalidation_depth != 0) {
+      return NH_BUSY;
+    }
+    const int status = ensure_session();
+    if (status != NH_OK) {
+      return status;
+    }
+    const NhCallbackResult r = nh_input_register(pilot.session, callback, userdata);
+    if (r.status == NH_OK) {
+      *out = r.handle;
+      marker("input_register", NH_OK, r.handle.slot);
+    }
+    return r.status;
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_unregister(
+    NhCallbackHandle handle) noexcept
+{
+  using namespace blender;
+  try {
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    if (!pilot.active) {
+      return NH_CLOSED;
+    }
+    return nh_input_unregister(pilot.session, handle);
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_capture(
+    NhCallbackHandle handle) noexcept
+{
+  using namespace blender;
+  try {
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    if (pilot.stopped) {
+      return NH_CLOSED;
+    }
+    if (pilot.invalidation_depth != 0) {
+      return NH_BUSY;
+    }
+    if (!pilot.active || pilot.window.slot == 0) {
+      return NH_STALE;
+    }
+    return nh_input_capture(pilot.session, pilot.window, handle);
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_release(
+    NhCallbackHandle handle) noexcept
+{
+  using namespace blender;
+  try {
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    if (!pilot.active) {
+      return NH_CLOSED;
+    }
+    if (pilot.window.slot == 0) {
+      return NH_STALE;
+    }
+    return nh_input_release(pilot.session, pilot.window, handle);
   }
   catch (...) {
     return NH_FAILED;

@@ -75,18 +75,25 @@ const INPUT_CALL: &str = "WM_narwhal_host_core_input(";
 fn input_hook() -> String {
     "      CTX_wm_window_set(C, &win);\n\n      if (WM_narwhal_host_core_input(C, &win, event)) {\n        BLI_remlink(&win.runtime->event_queue, event);\n        wm_event_free_last_handled(&win, event);\n        continue;\n      }\n\n#ifdef WITH_XR_OPENXR\n      if (event->type == EVT_XR_ACTION) {".into()
 }
-// A7 native servicing registration: the only two host-core entry points exported
-// from the executable (exact names, never a wildcard). Unix version script only.
+// A7 native servicing & #216 native input registration: exact host-core entry points
+// exported from the executable (exact names, never a wildcard). Unix version script only.
 // Shares SYMBOLS with the scene export above; the two anchors are disjoint.
 const SERVICE_SYMBOLS_ANCHOR: &str = "global:\n  /* Essential symbols for the program to start and exit. */";
-const SERVICE_EXPORTS: [&str; 2] = [
+const SERVICE_EXPORTS: [&str; 6] = [
     "narwhal_host_core_service_register",
     "narwhal_host_core_service_unregister",
+    "narwhal_host_core_input_register",
+    "narwhal_host_core_input_unregister",
+    "narwhal_host_core_input_capture",
+    "narwhal_host_core_input_release",
 ];
 fn symbols_export() -> String {
+    let entries: String = SERVICE_EXPORTS
+        .iter()
+        .map(|name| format!("  {name};\n"))
+        .collect();
     format!(
-        "global:\n  /* NARWHAL_HOST_CORE_SERVICE_V1: native automation servicing registration. */\n  {};\n  {};\n  /* Essential symbols for the program to start and exit. */",
-        SERVICE_EXPORTS[0], SERVICE_EXPORTS[1]
+        "global:\n  /* NARWHAL_HOST_CORE_SERVICE_V1: native servicing and input registration. */\n{entries}  /* Essential symbols for the program to start and exit. */"
     )
 }
 fn edits() -> Vec<(&'static str, &'static str, String)> {
@@ -321,11 +328,15 @@ mod tests {
             // version script cannot name it.
             let definition = format!("extern \"C\" NARWHAL_HOST_CORE_EXPORT int32_t {name}(");
             assert_eq!(SHIM.matches(&definition).count(), 1, "{name} definition");
-            let block = SHIM.find("extern \"C\" {\n").expect("C declaration block");
+            let block = SHIM
+                .find("extern \"C\" {\n")
+                .or_else(|| SHIM.find("extern \"C\" {\r\n"))
+                .expect("C declaration block");
             let declared = SHIM[block..].find(&format!("NARWHAL_HOST_CORE_EXPORT int32_t {name}("));
             assert!(declared.is_some_and(|d| block + d < SHIM.find(&definition).unwrap()), "{name}");
         }
         assert!(!map.contains("narwhal_host_core_service_*"), "never a wildcard export");
+        assert!(!map.contains("narwhal_host_core_input_*"), "never a wildcard export");
         apply(&f.0, true).unwrap();
         // A changed anchor is refused before any write.
         let g = Fixture::new();
