@@ -7416,19 +7416,25 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
             self._native.close()
             self._native = None
             self._reset_for_python_replay(ctx)
-            for prev in self._typed:
+            preselected = self.step_index > 0
+            for prev, advanced_select in self._typed:
+                if advanced_select and preselected:
+                    continue
                 super().feed(prev, ctx)
             return super().feed(text, ctx)
-        self._typed.append(text)
+        was_step0 = self.step_index == 0
         self._native_prompt = reply.prompt
         if reply.transition == native_command.PROMPT:
-            if self.step_index == 0 and reply.prompt.startswith(self.STICKY_LABEL[:-1]):
+            advanced_select = was_step0 and reply.prompt.startswith(self.STICKY_LABEL[:-1])
+            self._typed.append((text, advanced_select))
+            if advanced_select:
                 stripped = (text or "").strip()
                 self.args = [[stripped]] if stripped else [list(sel)]
                 self.step_index = 1
             elif reply.message in ("BothSides=Yes", "BothSides=No"):
                 self.opt["BothSides"] = (reply.message == "BothSides=Yes")
             return reply.message, False
+        self._typed.append((text, False))
         if reply.transition != native_command.EFFECT:
             self._native.close()
             self._native = None
@@ -7549,6 +7555,8 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
                 session.close()
                 self._native = None
                 return done.message, True
+            if hasattr(ctx, "note_change"):
+                ctx.note_change(self.name)
             if delete_input:
                 self._delete_profiles(ctx, names)
             made = [ctx.add_geometry(result, "Extrusion")[1] for result in results]

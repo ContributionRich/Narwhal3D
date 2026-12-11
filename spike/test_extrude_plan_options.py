@@ -627,15 +627,20 @@ def _run_native_extrude_session_tests():
 
             def begin_undo(self, label=""):
                 self.undo.recording = True
-                self.undo._open = types.SimpleNamespace(
-                    label=label, before=(dict(self.model.objs), list(self.added), self.model.rev)
-                )
+                self.undo.captured = False
+                self.undo._open = types.SimpleNamespace(label=label, before=None)
+
+            def note_change(self, label=None):
+                rec = self.undo._open
+                if self.undo.recording and rec is not None and rec.before is None:
+                    rec.before = (dict(self.model.objs), list(self.added), self.model.rev)
+                    self.undo.captured = True
 
             def end_undo(self):
                 rec = self.undo._open
                 self.undo.recording = False
                 self.undo._open = None
-                if rec is not None:
+                if rec is not None and rec.before is not None:
                     self.undo.stack.append((rec.label, rec.before, (dict(self.model.objs), list(self.added), self.model.rev)))
                     self.undo.redo_stack.clear()
 
@@ -665,6 +670,7 @@ def _run_native_extrude_session_tests():
                 return None
 
             def add_geometry(self, geom, base_name, layer_index=None):
+                self.note_change(base_name)
                 nm = f"{base_name}_{len(self.added) + 1}"
                 self.model.objs[nm] = geom
                 self.model.rev += 1
@@ -676,9 +682,6 @@ def _run_native_extrude_session_tests():
 
             def active_cplane(self):
                 return None
-
-            def note_change(self, label=None):
-                pass
 
         crv = _StubCurve(start=(0, 0, 0), closed=True, planar=True)
         bnd = _StubBrep(origin=(0, 0, 7))
@@ -750,6 +753,34 @@ def _run_native_extrude_session_tests():
         check(
             done_tb and len(calls) == 1 and calls[0][0] == "extrude_curve_to_boundary",
             f"replayed ToBoundary completes cleanly ({msg_tb!r})",
+        )
+
+        # 5. R1 regression: empty preselection -> BothSides=Yes -> viewport select -> Enter -> Direction
+        #    with non-zero sticky distance must not replay Enter at step 1 or lose BothSides=Yes.
+        calls.clear()
+        commands._StickyDistanceMixin._sticky_values["ExtrudeCrv"] = 5.0
+        ctx_dir = _NativeCtx({"Prof": crv}, selected=[])
+        cmd_dir = commands.ExtrudeCmd()
+        cmd_dir.begin(ctx_dir)
+        cmd_dir.feed("BothSides=Yes", ctx_dir)
+        ctx_dir._selected = ["Prof"]
+        cmd_dir.feed("", ctx_dir)
+        m_dir, d_dir = cmd_dir.feed("Direction", ctx_dir)
+        check(
+            not d_dir and cmd_dir._native is None and "pick the extrusion direction" in (m_dir or "")
+            and len(calls) == 0,
+            f"post-begin viewport selection + Direction handoff does not fire sticky distance ({m_dir!r})",
+        )
+        cmd_dir.feed("0,0,0", ctx_dir)
+        cmd_dir.feed("1,0,1", ctx_dir)
+        m_fin, d_fin = cmd_dir.feed("4", ctx_dir)
+        d_vec = calls[0][2].get("direction") if calls else None
+        check(
+            d_fin and len(calls) == 1 and calls[0][0] == "extrude_curve"
+            and calls[0][2].get("both") is True and calls[0][1][1] == 4.0
+            and d_vec is not None and abs(d_vec[0] - inv_sqrt2) < 1e-12
+            and abs(d_vec[2] - inv_sqrt2) < 1e-12,
+            f"replayed Direction preserves BothSides=Yes and oblique axis ({calls}; {m_fin!r})",
         )
     finally:
         for full_name, old in saved_sys.items():
