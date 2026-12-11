@@ -938,6 +938,9 @@ pub fn resolve_output_dir(output: &Path) -> Result<(PathBuf, PathBuf), String> {
     for component in absolute.components() {
         match component {
             Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
             other => normalized.push(other.as_os_str()),
         }
     }

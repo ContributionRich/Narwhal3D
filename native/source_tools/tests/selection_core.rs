@@ -506,6 +506,19 @@ fn relative_output_dir_and_cargo_target_dir_resolve_cleanly() {
     assert_eq!(resolved_cur, cwd);
     assert_eq!(parent_cur, cwd.parent().unwrap());
 
+    if let Some(cwd_parent) = cwd.parent() {
+        let (parent_up_child, resolved_up_child) =
+            resolve_output_dir(Path::new("../rel-selcore-out")).unwrap();
+        assert_eq!(parent_up_child, cwd_parent);
+        assert_eq!(resolved_up_child, cwd_parent.join("rel-selcore-out"));
+
+        if let Some(grandparent) = cwd_parent.parent() {
+            let (parent_up, resolved_up) = resolve_output_dir(Path::new("..")).unwrap();
+            assert_eq!(resolved_up, cwd_parent);
+            assert_eq!(parent_up, grandparent);
+        }
+    }
+
     // Relative CARGO_TARGET_DIR resolves against crate_dir (matching Cargo's current_dir),
     // while absolute CARGO_TARGET_DIR is preserved verbatim.
     let crate_path = crate_dir();
