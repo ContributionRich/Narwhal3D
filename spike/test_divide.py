@@ -85,6 +85,10 @@ class DivideNativeAdapterTests(unittest.TestCase):
             divide.by_count(zero, 2)
         with self.assertRaisesRegex(ValueError, "cannot be placed"):
             divide.by_chord(square, 15.0)
+        for huge_n in (1_000_000, 10**30):
+            with self.assertRaisesRegex(ValueError, "maximum point limit") as ctx:
+                divide.by_count(line, huge_n)
+            self.assertNotIsInstance(ctx.exception, divide.NativeDivideError)
 
     def test_missing_or_empty_library_fails_closed(self):
         line = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)]

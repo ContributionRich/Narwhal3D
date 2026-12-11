@@ -53,8 +53,6 @@ class NativeDivideError(RuntimeError):
 def _library_name():
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
     return "libnarwhal_pure_core.so"
 
 
@@ -170,6 +168,8 @@ def _call_native(points, mode, *, count=0, step=0.0, step_label="length"):
     global _native_calls
     fn = _bindings()
     flat, n_points, dim = _pack_points(points)
+    if mode == _MODE_COUNT and count + 1 > _MAX_OUTPUT_POINTS:
+        raise ValueError("divide output exceeds maximum point limit")
     in_view = (ctypes.c_double * len(flat)).from_buffer(flat)
     needed = ctypes.c_size_t(_SENTINEL_LEN)
     try:
