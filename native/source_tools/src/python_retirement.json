@@ -401,16 +401,28 @@
       "bytes": 1025,
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/dxf_approx.rs",
-      "status": "twin",
-      "reachable": "linux-x86_64 plus a runtime parity check, or any decline",
+      "status": "retired",
+      "reachable": "none: export_commands._approx_points calls only the Rust export, which reads every class that reaches it (NurbsCurve, ArcCurve, zero-length LineCurve, with or without user data); a curve Rust cannot read or evaluate (a 2-D curve, a one-point PolylineCurve) or whose points or chords are not finite is refused by name and the rest of the export is written, a missing library raises, and the platform gate and runtime parity witnesses are gone",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/dxf_approx_frozen.rs",
+          "native/pure_core/tests/fixtures/dxf_approx_frozen_linux.txt",
+          "native/pure_core/tests/dxf_host_cases.rs",
           "spike/test_dxf_approx.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/nearest_record.rs ON_ArcCurve cos/sin snapping removed: frozen arc rows RED",
+          "native/pure_core/src/nearest_record.rs arc point summed as origin + (c*x + s*y): frozen arc rows RED",
+          "native/pure_core/src/dxf_approx.rs ArcCurve records not read: frozen arc rows RED (status 1)",
+          "native/pure_core/src/dxf_approx.rs user data chunks not skipped: frozen user-data rows RED (status 1)",
+          "native/pure_core/src/nearest_record.rs ON_Line::PointAt always from `from`: line_point_is_on_line_point_at_bit_for_bit RED",
+          "narwhal3d/native_nearest.py NOT_RECOGNISED mapped to no points: spike/test_dxf_approx.py named-refusal and export checks RED",
+          "narwhal3d/native_nearest.py ROOM refetch removed: spike/test_dxf_approx.py RED (protocol error)",
+          "narwhal3d/export_commands.py refusal not caught per object: spike/test_dxf_approx.py RED (export raises)"
+        ]
       },
       "issue": 327,
-      "note": "No dedicated retirement issue; tracked under the exchange-format test move."
+      "note": "The retired route's answers on 536 curves are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical), all 536 reproduced bit for bit: the 4 runtime witnesses, the parity suite's 120 random NURBS curves (seed 20261125) and a 16385-point circle, 400 ArcCurves (tilted arcs and circles; odd, reversed, trimmed and sub-interval domains; radii 1e-6 to 1e8; polycurve arc segments; arcs read back from a .3dm), 4 curves with a user string, 6 zero-length LineCurves, and the overflowing chord (status 2, where the Python route raised OverflowError). A DXF export of arcs, circles, NURBS curves and polycurves is byte-identical before and after. Also retired in narwhal3d/native_nearest.py: _dxf_approx_call, _dxf_approx_witnesses, _dxf_approx_parity, _dxf_approx_binding's parity gate, dxf_approx_capability, DXF_APPROX_QUALIFIED_PLATFORMS (and its pure-gate config key). Generators backed up locally."
     },
     {
       "id": "planar-area-centroid",

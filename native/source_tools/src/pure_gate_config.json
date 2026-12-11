@@ -153,8 +153,10 @@
       "native/pure_core/tests/surface_offset_host_cases.rs",
       "native/pure_core/tests/surface_display_host_cases.rs",
       "native/pure_core/tests/planar_area_host_cases.rs",
+      "native/pure_core/tests/dxf_approx_frozen.rs",
       "native/pure_core/tests/fixtures/offset_fit_witnesses.txt",
       "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
+      "native/pure_core/tests/fixtures/dxf_approx_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_offset_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
@@ -813,16 +815,6 @@
     "documents_sha256": "4e117558b35790976103f235f7c5d12a141b1c4e190ee12f45001f283f250c97"
   },
   "PURE_CORE_DXF_APPROX_EXPORT": "narwhal_pure_core_dxf_approx_points",
-  "PURE_CORE_DXF_APPROX_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_DXF_APPROX_IDENTITY": {
     "export": "narwhal_pure_core_dxf_approx_points",
     "unrecognised_record_status": 1,
