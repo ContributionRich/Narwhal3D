@@ -544,6 +544,30 @@ try:
               "Rotate: UseLastCenter will answer with this centre", commands._AngleCmd._last_axis_points)
         edit("Rotate by reference points", "Rotate", ["1,1,0", "2,1,0", "1,3,0"], "Rotated 1 object(s)",
              undo="Rotate", expect=lambda: {"Line2": xf("Line2", rot90)})
+        rot45 = commands._affine(commands._rotation_m3((0.0, 0.0, 1.0), math.radians(45.0)), (1.0, 1.0, 0.0))
+        edit("Rotate Copy (native)", "Rotate", ["c", "1,1,0", "45"], "Rotated 1 copy(ies): Rotate1",
+             undo="Rotate", inserts=1, expect=lambda: {"Rotate1": xf("Line2", rot45)})
+        edit("Rotate UseLastCenter (native)", "Rotate", ["u", "30"], "Rotated 1 object(s)",
+             undo="Rotate", expect=lambda: {"Line2": xf("Line2", rot30)})
+        edit("Rotate Copy + UseLastCenter (native)", "Rotate", ["Copy=Yes", "UseLastCenter", "45"],
+             "Rotated 1 copy(ies): Rotate2", undo="Rotate", inserts=1,
+             expect=lambda: {"Rotate2": xf("Line2", rot45)})
+        st.start_command("Rotate")
+        st.feed_line("1,1,0")
+        st.feed_line("u")
+        check("Rotate: UseLastCenter answers the center of rotation prompt" in st.log[-1],
+              "Rotate UseLastCenter at angle prompt refused natively", st.log[-1])
+        st.cancel()
+        saved_center = commands._AngleCmd._last_axis_points.pop("Rotate", None)
+        try:
+            st.start_command("Rotate")
+            st.feed_line("u")
+            check("Rotate: there is no previous center of rotation yet" in st.log[-1],
+                  "Rotate UseLastCenter without history refused natively", st.log[-1])
+            st.cancel()
+        finally:
+            if saved_center is not None:
+                commands._AngleCmd._last_axis_points["Rotate"] = saved_center
         edit("Scale", "Scale", ["1,2,0", "2.5"], "Scaled 1 object(s)", undo="Scale",
              expect=lambda: {"Line2": xf("Line2", scale)})
         st.start_command("Scale")
@@ -592,8 +616,6 @@ try:
     unchanged("Scale by zero", "Line", lambda: run("Scale", "1,2,0", "0"),
               "Scale: a scale factor of 0 would collapse the objects to a point")
     check(commands._ScaleBase._sticky_factor.get("Scale") == 0.0, "Scale: the zero factor is remembered as Python does")
-    edit("Rotate Copy (handed to Python)", "Rotate", ["c", "1,1,0", "45"], "Rotated 1 copy(ies): Rotate1",
-         undo="Rotate", handed=True)
     ctx.select_by_names(["Line1"])                       # tagged: Python-owned
     edit("tagged Rotate (NotNative, Python path)", "Rotate", ["0,0,0", "90"], "Rotated 1 object(s)",
          undo="Rotate", python=True)
