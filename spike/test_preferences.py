@@ -1,7 +1,8 @@
 """Pure persistence tests. Run: python3 -B spike/test_preferences.py
 
 A lightweight package avoids narwhal3d.__init__'s intentional UI startup. Real
-preferences, AI validation, toolbar data and UserSettings are loaded unmodified.
+preferences, AI validation, toolbar data and native application-core file I/O
+are loaded unmodified.
 """
 import ast
 import copy
@@ -22,7 +23,6 @@ pkg = types.ModuleType(PACKAGE)
 pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules[PACKAGE] = pkg
 prefs = importlib.import_module(PACKAGE + ".preferences")
-us = importlib.import_module(PACKAGE + ".user_settings")
 
 
 class PreferencesTests(unittest.TestCase):
@@ -31,7 +31,11 @@ class PreferencesTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.path = self.root / "config" / "preferences.json"
-        self.env = patch.dict(os.environ, {"NARWHAL3D_SETTINGS_FILE": str(self.path)}, clear=True)
+        base_env = {"NARWHAL3D_SETTINGS_FILE": str(self.path)}
+        for env_key in ("NARWHAL_APPLICATION_CORE", "NARWHAL_UI_CORE_LIBRARY"):
+            if env_key in os.environ:
+                base_env[env_key] = os.environ[env_key]
+        self.env = patch.dict(os.environ, base_env, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         prefs.reset_cache()
@@ -151,17 +155,6 @@ class PreferencesTests(unittest.TestCase):
         prefs.update({"theme": "dark"})
         self.assertTrue(self.read()["ortho"])
         self.assertEqual(self.read()["future"], {"v": [3]})
-
-    def test_legacy_store_coexists_with_preferences(self):
-        legacy = us.UserSettings(self.path, us.DEFAULTS)
-        legacy.load()
-        prefs.update({"theme": "dark"})
-        legacy.set("recent_limit", 22)
-        legacy.save()
-        self.assertEqual(self.read()["theme"], "dark")
-        prefs.update({"inspector": "AI Assistant"})
-        self.assertEqual(self.read()["recent_limit"], 22)
-        self.assertEqual(self.read()["default_print_size"], "Letter")
 
     def test_unknown_and_invalid_updates_fail_without_writing(self):
         prefs.update({"theme": "dark"})
@@ -330,47 +323,41 @@ class PreferencesTests(unittest.TestCase):
     def test_atomic_failures_leave_file_and_cache_unchanged(self):
         prefs.update({"theme": "dark"})
         old = self.path.read_bytes()
-        for operation in ("fsync", "replace"):
-            with self.subTest(operation=operation):
-                with patch.object(us.os, operation, side_effect=OSError("injected")):
-                    with self.assertRaises(OSError):
-                        prefs.update({"theme": "light"})
-                self.assertEqual(self.path.read_bytes(), old)
-                self.assertEqual(prefs.get("theme"), "dark")
-                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
-        with patch.object(us.json, "dump", side_effect=TypeError("serialization failed")):
-            with self.assertRaises(TypeError):
+        # A file where a parent directory is required fails atomically without changing cache.
+        blocker = self.root / "not_a_dir"
+        blocker.write_text("file", encoding="utf-8")
+        with patch.dict(os.environ, {"NARWHAL3D_SETTINGS_FILE": str(blocker / "preferences.json")}):
+            with self.assertRaises(OSError):
                 prefs.update({"theme": "light"})
         self.assertEqual(self.path.read_bytes(), old)
+        self.assertEqual(prefs.get("theme"), "dark")
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
         prefs.update({"theme": "light"})
         self.assertEqual(prefs.get("theme"), "light")
 
     def test_unreadable_file_cannot_be_overwritten(self):
-        prefs.update({"theme": "dark"})
-        old = self.path.read_bytes()
-        with patch("builtins.open", side_effect=PermissionError("injected read failure")):
-            with self.assertRaises(PermissionError):
-                prefs.update({"ortho": True})
-            self.assertEqual(prefs.get("theme"), "dark")
+        blocked = self.root / "blocked_preferences.json"
+        blocked.mkdir()
+        sentinel = blocked / "keep.txt"
+        sentinel.write_text("untouched", encoding="utf-8")
+        with patch.dict(os.environ, {"NARWHAL3D_SETTINGS_FILE": str(blocked)}):
             self.assertEqual(prefs.load(), prefs.DEFAULTS)
-        self.assertEqual(self.path.read_bytes(), old)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+            with self.assertRaises(OSError):
+                prefs.update({"ortho": True})
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "untouched")
 
     def test_same_directory_atomic_replace(self):
-        original = us.os.replace
-        calls = []
+        prefs.update({"ortho": True})
+        self.assertEqual(self.read(), {"ortho": True})
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
-        def replace(src, dest):
-            self.assertEqual(Path(src).parent, self.path.parent)
-            self.assertEqual(Path(dest), self.path)
-            self.assertEqual(json.loads(Path(src).read_text()), {"ortho": True})
-            calls.append(src)
-            original(src, dest)
-
-        with patch.object(us.os, "replace", side_effect=replace):
-            prefs.update({"ortho": True})
-        self.assertEqual(len(calls), 1)
+    def test_missing_or_empty_native_library_raises_named_error(self):
+        with patch.dict(os.environ, {"NARWHAL_APPLICATION_CORE": ""}):
+            with self.assertRaises(prefs.SettingsCoreUnavailable):
+                prefs.settings_path()
+        with patch.dict(os.environ, {"NARWHAL_APPLICATION_CORE": str(self.root / "missing.dll")}):
+            with self.assertRaises(prefs.SettingsCoreUnavailable):
+                prefs.settings_path()
 
     def test_path_override_switches_cache_automatically(self):
         prefs.update({"theme": "dark"})
@@ -385,33 +372,46 @@ class PreferencesTests(unittest.TestCase):
 
     def test_platform_path_contract(self):
         home = self.root / "home"
-        with patch.dict(os.environ, {}, clear=True), patch.object(us.Path, "home", return_value=home):
-            with patch.object(us.sys, "platform", "linux"):
-                self.assertEqual(prefs.settings_path(), home / ".config/narwhal3d/preferences.json")
-                with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "xdg")}):
-                    self.assertEqual(prefs.settings_path(), self.root / "xdg/narwhal3d/preferences.json")
-            with patch.object(us.sys, "platform", "darwin"):
-                self.assertEqual(prefs.settings_path(), home / "Library/Application Support/Narwhal3D/preferences.json")
-            with patch.object(us.sys, "platform", "win32"):
+        core_env = {}
+        if "NARWHAL_APPLICATION_CORE" in os.environ:
+            core_env["NARWHAL_APPLICATION_CORE"] = os.environ["NARWHAL_APPLICATION_CORE"]
+        if sys.platform == "win32":
+            with patch.dict(os.environ, {**core_env, "USERPROFILE": str(home)}, clear=True):
                 self.assertEqual(prefs.settings_path(), home / "AppData/Roaming/Narwhal3D/preferences.json")
                 with patch.dict(os.environ, {"APPDATA": str(self.root / "roaming")}):
                     self.assertEqual(prefs.settings_path(), self.root / "roaming/Narwhal3D/preferences.json")
-            for platform in ("linux", "darwin", "win32"):
-                with patch.object(us.sys, "platform", platform), patch.dict(os.environ, {
-                    "NARWHAL3D_SETTINGS_FILE": str(self.path), "XDG_CONFIG_HOME": "/unused",
-                    "APPDATA": "/unused",
-                }):
+                with patch.dict(os.environ, {"NARWHAL3D_SETTINGS_FILE": str(self.path), "APPDATA": str(self.root / "unused")}):
+                    self.assertEqual(prefs.settings_path(), self.path)
+        else:
+            with patch.dict(os.environ, {**core_env, "HOME": str(home)}, clear=True):
+                self.assertEqual(prefs.settings_path(), home / ".config/narwhal3d/preferences.json")
+                with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "xdg")}):
+                    self.assertEqual(prefs.settings_path(), self.root / "xdg/narwhal3d/preferences.json")
+                with patch.dict(os.environ, {"NARWHAL3D_SETTINGS_FILE": str(self.path), "XDG_CONFIG_HOME": "/unused"}):
                     self.assertEqual(prefs.settings_path(), self.path)
 
     def test_home_and_xdg_paths_in_real_environment(self):
-        with patch.dict(os.environ, {"HOME": str(self.root)}, clear=True), patch.object(us.sys, "platform", "linux"):
-            prefs.update({"theme": "dark"})
-            path = self.root / ".config/narwhal3d/preferences.json"
-            self.assertEqual(json.loads(path.read_text()), {"theme": "dark"})
-            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "xdg")}):
-                self.assertEqual(prefs.get("theme"), "light")
-                prefs.update({"ortho": True})
-                self.assertTrue((self.root / "xdg/narwhal3d/preferences.json").exists())
+        core_env = {}
+        if "NARWHAL_APPLICATION_CORE" in os.environ:
+            core_env["NARWHAL_APPLICATION_CORE"] = os.environ["NARWHAL_APPLICATION_CORE"]
+        if sys.platform == "win32":
+            with patch.dict(os.environ, {**core_env, "USERPROFILE": str(self.root)}, clear=True):
+                prefs.update({"theme": "dark"})
+                path = self.root / "AppData/Roaming/Narwhal3D/preferences.json"
+                self.assertEqual(json.loads(path.read_text()), {"theme": "dark"})
+                with patch.dict(os.environ, {"APPDATA": str(self.root / "roaming")}):
+                    self.assertEqual(prefs.get("theme"), "light")
+                    prefs.update({"ortho": True})
+                    self.assertTrue((self.root / "roaming/Narwhal3D/preferences.json").exists())
+        else:
+            with patch.dict(os.environ, {**core_env, "HOME": str(self.root)}, clear=True):
+                prefs.update({"theme": "dark"})
+                path = self.root / ".config/narwhal3d/preferences.json"
+                self.assertEqual(json.loads(path.read_text()), {"theme": "dark"})
+                with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "xdg")}):
+                    self.assertEqual(prefs.get("theme"), "light")
+                    prefs.update({"ortho": True})
+                    self.assertTrue((self.root / "xdg/narwhal3d/preferences.json").exists())
 
     def test_subprocess_roundtrip_and_stale_parent_merge(self):
         prefs.update({"theme": "dark", "osnap_modes": ["End", "Near"]})

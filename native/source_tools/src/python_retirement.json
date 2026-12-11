@@ -2648,6 +2648,35 @@
       "issue": 315,
       "note": "Inline retirement: pure-Python rational NURBS evaluation, uniform sampling, polyline segment-distance loop, ranking sort, and on-edge/ambiguity-ratio decision bodies inside these boundary wrappers were deleted; thin ctypes C ABI marshaling and EdgePickError formatting remain.",
       "inline": true
+    },
+    {
+      "id": "user-settings-file-io",
+      "python_file": "narwhal3d/user_settings.py",
+      "symbols": [
+        "DEFAULTS",
+        "settings_path",
+        "_read_json",
+        "_atomic_write",
+        "UserSettings"
+      ],
+      "bytes": 5950,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/user_settings.rs narwhal_user_settings_abi and narwhal_user_settings_json",
+      "status": "retired",
+      "reachable": "none: narwhal3d/user_settings.py and spike/test_user_settings.py are deleted; narwhal3d/preferences.py calls narwhal_user_settings_json in narwhal_application_core with no Python fallback and raises SettingsCoreUnavailable when missing or stale",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/user_settings.rs",
+          "native/application_core/tests/user_settings_protocol.rs",
+          "spike/test_preferences.py"
+        ],
+        "mutants": [
+          "native/application_core/src/user_settings.rs atomic_write_bytes mutated to write directly in place with File::create(path): atomic_write_failures_leave_original_intact_and_clean_sibling_temps RED (target truncated to 17 bytes on MidWrite)",
+          "retired symbol reintroduced in narwhal3d/user_settings.py: ledger check RED"
+        ]
+      },
+      "issue": 520,
+      "note": "Retired settings_path, _read_json (preserving exact for_write refusal on non-NotFound OS errors), and _atomic_write (same-directory sibling temp + fsync + MoveFileExW/rename) into native/application_core, and deleted the unused UserSettings class."
     }
   ]
 }

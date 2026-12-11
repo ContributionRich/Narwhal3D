@@ -832,7 +832,6 @@ PURE_SUITES=(
     spike/test_ui_v44_panels.py
     spike/test_theme_bindings.py
     spike/test_preferences.py
-    spike/test_user_settings.py
     spike/test_grid_render.py
     spike/test_shell_popup.py
     spike/test_selection_menu.py

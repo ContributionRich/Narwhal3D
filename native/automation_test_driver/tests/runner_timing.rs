@@ -327,6 +327,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
 // and the ExtrudeCrv options suite (spike/test_extrude_options.py), never registered before.
+// and user_settings (#520) retirement into application_core.
 const REVIEWED_DISPATCH_SHA: &str =
     "51bb80d681cf4ce1e2e552002df48b834d62c88cf2fffe6577d0b81f38394bce";
 const REVIEWED_ADDITIONS: [&str; 77] = [
@@ -551,7 +552,12 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 19] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+    // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
+    (
+        "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
+        "    spike/test_preferences.py\n    spike/test_user_settings.py\n    spike/test_grid_render.py\n",
+    ),
     // #518: the document user-text panel model and its import probe were deleted with the
     // dead models; the live user-text command suites remain.
     (
