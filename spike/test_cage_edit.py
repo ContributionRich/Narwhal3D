@@ -10,6 +10,7 @@ import importlib.util
 import math
 import os
 import sys
+import tempfile
 import types
 
 import rhino3dm as r3
@@ -316,6 +317,33 @@ line3d_ok = all(
 check(line3d_ok and moved_line3d.Degree == curve3d.Degree
       and [moved_line3d.Knots[i] for i in range(len(moved_line3d.Knots))] == knots3d,
       "Line controller deforms 3D curve preserving exact perpendicular Y/Z offsets and knots")
+
+# Save/reload round-trip for the 1D Line cage with [0, 0, 0] perpendicular axes and 3D captive.
+with tempfile.TemporaryDirectory() as tmpdir:
+    save_path = os.path.join(tmpdir, "line_1d_cage.3dm")
+    check(ctx.model.save(save_path), "1D Line cage model saves to .3dm")
+    reloaded_ctx = Ctx()
+    reloaded_ctx.model = model.NarwhalModel.load(save_path)
+    reloaded_binding = cage.binding_of(reloaded_ctx.geom_by_name("Cage_1"))
+    check(reloaded_binding is not None
+          and reloaded_binding["axes"][1] == [0.0, 0.0, 0.0]
+          and reloaded_binding["axes"][2] == [0.0, 0.0, 0.0]
+          and reloaded_binding["counts"] == [2, 1, 1]
+          and reloaded_binding["degrees"] == [1, 0, 0],
+          "reloaded 1D Line cage preserves [0,0,0] perpendicular axes and 2x1x1 shape")
+    # Cage_1 was saved with q[1] offset by (0, +2, +4); move by (0, +1, -2) -> net (0, +3, +2).
+    reloaded_n = edit_cage(reloaded_ctx, "Cage_1", {1: (0.0, 1.0, -2.0)})
+    reloaded_line3d = reloaded_ctx.geom_by_name("crv3d")
+    reloaded_line3d_ok = all(
+        abs(x - x0) < 1e-12
+        and abs(y - (y0 + 3.0 * (x0 - 1.0) / 8.0)) < 1e-12
+        and abs(z - (z0 + 2.0 * (x0 - 1.0) / 8.0)) < 1e-12
+        for (x, y, z, _w), (x0, y0, z0, _w0) in zip(euclid(reloaded_line3d), euclid(curve3d))
+    )
+    check(reloaded_n == 1 and reloaded_line3d_ok
+          and reloaded_line3d.Degree == curve3d.Degree
+          and [reloaded_line3d.Knots[i] for i in range(len(reloaded_line3d.Knots))] == knots3d,
+          "reloaded 1D Line cage still deforms 3D captive off the line accurately")
 
 # Rectangle controller around a genuinely 3D NURBS curve: true 2D 2x2x1 cage (4 points),
 # exact rest identity, closed-form displacement preserving Z offsets, one Undo/Redo.
