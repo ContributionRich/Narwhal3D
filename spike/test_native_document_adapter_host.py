@@ -555,15 +555,15 @@ try:
         st.start_command("Rotate")
         st.feed_line("1,1,0")
         st.feed_line("u")
-        check("Rotate: UseLastCenter answers the center of rotation prompt" in st.log[-1],
-              "Rotate UseLastCenter at angle prompt refused natively", st.log[-1])
+        check("Rotate: UseLastCenter answers the center of rotation prompt" in st.history[-1],
+              "Rotate UseLastCenter at angle prompt refused natively", st.history[-1])
         st.cancel()
         saved_center = commands._AngleCmd._last_axis_points.pop("Rotate", None)
         try:
             st.start_command("Rotate")
             st.feed_line("u")
-            check("Rotate: there is no previous center of rotation yet" in st.log[-1],
-                  "Rotate UseLastCenter without history refused natively", st.log[-1])
+            check("Rotate: there is no previous center of rotation yet" in st.history[-1],
+                  "Rotate UseLastCenter without history refused natively", st.history[-1])
             st.cancel()
         finally:
             if saved_center is not None:

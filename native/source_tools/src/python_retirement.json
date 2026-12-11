@@ -2952,6 +2952,29 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "rotate-native-options-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RotateCmd"
+      ],
+      "bytes": 2189,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs Rotate Copy and UseLastCenter session policy",
+      "status": "twin",
+      "reachable": "NARWHAL_DOCUMENT_ADAPTER is opt-in; without it RotateCmd retains Python command policy. Tagged/grouped/master-bearing operands use the explicit NotNative host compatibility route. UseLastCenter history remains host-owned.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_native_document_adapter_host.py"
+        ],
+        "mutants": [
+          "Copy option forced false in Session::after: rotate_copy_toggles_across_all_steps_and_emits_copy_transformed assertion RED; restored GREEN"
+        ]
+      },
+      "issue": 225,
+      "note": "Bounded native-option qualification, not Python retirement or default activation. Python remains for legacy compatibility, SDK marshalling, display and one Undo history."
     }
   ]
 }
