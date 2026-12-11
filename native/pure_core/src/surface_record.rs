@@ -384,12 +384,12 @@ fn is_right_hand_frame(x: P3, y: P3, z: P3) -> bool {
 }
 
 /// An `ON_Plane`'s origin, axes and `plane_equation`.
-struct Plane {
-    origin: P3,
-    xaxis: P3,
-    yaxis: P3,
-    zaxis: P3,
-    equation: [f64; 4],
+pub(crate) struct Plane {
+    pub(crate) origin: P3,
+    pub(crate) xaxis: P3,
+    pub(crate) yaxis: P3,
+    pub(crate) zaxis: P3,
+    pub(crate) equation: [f64; 4],
 }
 
 impl Plane {
@@ -411,7 +411,7 @@ impl Plane {
     }
 
     /// `ON_Plane::IsValid()`.
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         let [ex, ey, ez, ed] = self.equation;
         if !self.equation.iter().all(|&v| on_is_valid(v)) {
             return false;
@@ -1367,6 +1367,9 @@ impl RevSurface {
                 origin,
                 xaxis,
                 yaxis,
+                zaxis,
+                // Only the evaluator reads this arc, and it never reads the equation.
+                equation: [0.0; 4],
                 radius,
                 angle,
                 t: self.t,

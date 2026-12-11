@@ -18398,7 +18398,11 @@ class SplitCmd(Command):
                 report.append(f"{nm} -> {len(new)} pieces")
                 continue
             mine = [c for n, c in cut_geoms if n.lower() != nm.lower()]
-            pieces = bridge.split_curve(g, mine) if mine else [g]
+            try:
+                pieces = bridge.split_curve(g, mine) if mine else [g]
+            except ValueError as e:     # a curve pair the intersection refuses, by name
+                report.append(f"{nm}: {e}")
+                continue
             if len(pieces) < 2:
                 untouched.append(nm)
                 continue
@@ -18522,7 +18526,10 @@ class TrimCmd(Command):
         if not mine:
             return f"Trim: {name} is the only cutting object -- it cannot cut itself", False
         # One split: bridge.trim_curve would intersect the curve with the cutters a second time.
-        split = bridge.split_curve(geom, mine)
+        try:
+            split = bridge.split_curve(geom, mine)
+        except ValueError as e:         # a curve pair the intersection refuses, by name
+            return f"Trim: {name}: {e}", False
         if len(split) < 2:
             return f"Trim: the cutting objects do not cross {name}", False
         # only the picked piece goes; the rest stays whole, so later picks still cross (#128)
@@ -18620,7 +18627,12 @@ class IntersectCmd(Command):
         for i in range(len(curves)):
             for j in range(i + 1, len(curves)):
                 a = curves[i][1]
-                for x in intersect.curve_curve(a, curves[j][1]):
+                try:
+                    found = intersect.curve_curve(a, curves[j][1])
+                except ValueError as e:     # a pair the intersection refuses, by name
+                    notes.append(f"{curves[i][0]} x {curves[j][0]}: {e}")
+                    continue
+                for x in found:
                     if not x.overlap:
                         points.append(tuple(x.point))
                         continue

@@ -155,22 +155,46 @@
         "_newton",
         "_solve2",
         "_boxes_overlap",
-        "_segment_closest"
+        "_segment_closest",
+        "_native_point_hits",
+        "_split_mid",
+        "_velocity",
+        "_dedupe",
+        "_is_linear_enough",
+        "_point_line_dist",
+        "_in01",
+        "_clamp"
       ],
-      "bytes": 4795,
+      "bytes": 7150,
       "native_adapter": "narwhal3d/native_intersect.py",
-      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_hits",
-      "status": "twin",
-      "reachable": "ArcCurve and other unsupported classes always run Python; NURBS is native only on Linux, polylines only on linux-x86_64 after a runtime parity check; a missing library or any exception replays Python",
+      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_hits and narwhal_pure_core_curve_curve_record_hits",
+      "status": "retired",
+      "reachable": "none: intersect._point_hits calls only native_intersect.point_hits, which sends two NurbsCurves to the arrays export and any pair with an ArcCurve, LineCurve, PolylineCurve or PolyCurve (nested, arcs included) to the record export on every platform; a curve Rust does not read (a BrepEdge, an invalid NURBS curve or arc, a declined record) or malformed arguments raise native_intersect.CurveIntersectRefused by name, Split, Trim and Intersect report it, a missing library raises NativeIntersectError, and the platform gates are gone",
       "evidence": {
         "tests": [
-          "spike/test_native_intersect.py",
-          "native/pure_core/tests/curvex_host_cases.rs"
+          "native/pure_core/tests/curvex_arc_frozen.rs",
+          "native/pure_core/tests/fixtures/curvex_arc_frozen_linux.tsv",
+          "native/pure_core/tests/fixtures/curvex_arc_parts_linux.tsv",
+          "native/pure_core/tests/curvex_record_witnesses.rs",
+          "native/pure_core/tests/curvex_host_cases.rs",
+          "spike/test_native_intersect.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/curvex.rs ArcDeFuzz disabled: arc_bbox_and_split_match_the_sdk_bit_for_bit RED",
+          "native/pure_core/src/curvex.rs NurbsCurveArc span threshold without ON_SQRT_EPSILON: arc parts fixture RED",
+          "native/pure_core/src/curvex.rs ON_ArcCurve::Trim coincident-ends check dropped: arc parts fixture RED",
+          "native/pure_core/src/curvex.rs Split angle mapping skipped: arc parts and arc pairs fixtures RED",
+          "native/pure_core/src/curvex.rs arc box of the end points only: arc parts and arc pairs fixtures RED",
+          "native/pure_core/src/curvex.rs record user data kept: arc pairs fixture RED",
+          "native/pure_core/src/curvex.rs ON_ArcCurve::IsValid circle test inverted: arc pairs fixture RED",
+          "narwhal3d/native_intersect.py ArcCurve dropped from the record classes: spike/test_native_intersect.py RED",
+          "narwhal3d/native_intersect.py PolyCurve segment-validity exemption dropped: spike/test_native_intersect.py RED",
+          "narwhal3d/native_intersect.py IsValid check dropped: spike/test_native_intersect.py two named-refusal checks RED",
+          "narwhal3d/native_intersect.py two NurbsCurves sent to the record export: spike/test_native_intersect.py routing check RED"
+        ]
       },
       "issue": 306,
-      "note": "Evidence is mostly native-versus-Python parity; frozen Rust goldens are required before retirement."
+      "note": "The retired recursion's answers on 245 arc pairs (seed 20261213: arcs and circles, radii 1e-3 to 1e3, re-domained, reversed and trimmed; polycurves of arcs and lines; against lines, cubics, polylines, arcs, circles, polycurves and rational NURBS circles; tangent, touching, nested, user-string and .3dm-read cases) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical), with 4,462 SDK ArcCurve GetBoundingBox/Split rows. A local check of all 19,735 overlapping curve pairs in the owner's sample files against the retired recursion: 0 declines on the production routes, 0 mismatches. A polycurve whose IsValid fails only for its layout (a closed segment) is answered: its segments must be valid. Generators backed up locally."
     },
     {
       "id": "intersect-polyline-parity-witnesses",
@@ -396,22 +420,37 @@
       "id": "display-samples-nurbs",
       "python_file": "narwhal3d/bridge.py",
       "symbols": [
-        "_python_display_samples"
+        "_python_display_samples",
+        "_need_spaced",
+        "_knot_groups",
+        "PROBE_PER_SPAN",
+        "PROBE_ARC",
+        "PROBE_MAX",
+        "REFINE_ROUNDS"
       ],
       "bytes": 2599,
       "native_adapter": "narwhal3d/native_display.py",
-      "native_replacement": "native/pure_core/src/display.rs",
-      "status": "twin",
-      "reachable": "native only for NurbsCurve on Linux/glibc with the library present; it is also the normal path for other curve classes",
+      "native_replacement": "native/pure_core/src/display.rs narwhal_pure_core_curve_display_samples, narwhal_pure_core_curve_display_samples_record",
+      "status": "retired",
+      "reachable": "none: bridge._display_samples calls only native_display, which passes a NurbsCurve as arrays and every other curve class as its Encode() record; a curve Rust does not read (another class, a 2-D record, one openNURBS cannot evaluate, a NaN tolerance) is refused by name (native_display.DisplaySamplesRefused), the display draws nothing for it and logs why, a missing library raises NativeDisplayError, and the Linux/glibc platform gate is gone",
       "evidence": {
         "tests": [
-          "spike/test_native_display_samples.py",
-          "native/pure_core/tests/nurbs_golden.rs"
+          "native/pure_core/tests/display_record_frozen.rs",
+          "native/pure_core/tests/fixtures/display_record_frozen_linux.txt",
+          "native/pure_core/tests/nurbs_golden.rs",
+          "spike/test_native_display_samples.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/display.rs PROBE_ARC 8 -> 9: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/display.rs record user data not skipped: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/display.rs an ArcCurve probed as a curve with no knots (24, not 8): retired_route_answers_match_bit_for_bit RED",
+          "narwhal3d/bridge.py refusal not logged: spike/test_native_display_samples.py logged-by-name check RED",
+          "narwhal3d/native_display.py ROOM refetch removed: spike/test_native_display_samples.py RED (big NurbsCurve refused)",
+          "narwhal3d/native_display.py record route only for PolyCurve: spike/test_native_display_samples.py RED (ArcCurve refused)"
+        ]
       },
       "issue": 312,
-      "note": "bridge.py was out of scope this round."
+      "note": "The retired route's answers on 285 curves (seed 20261211: 122 ArcCurves, arcs and circles with odd, reversed and trimmed domains and radii 1e-6 to 1e8; 26 LineCurves, zero length too; 38 PolylineCurves; 83 PolyCurves of arcs, lines, NURBS and polylines, nested, reversed and re-domained; each class read back from a .3dm and carrying a user string; the app's joined curve and its exploded segments; 16 NURBS curves through the record) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): all equal bit for bit. A local re-probe of every curve the app's producers and the owner's sample files send to the display (37,548 NurbsCurves, 4,748 PolyCurves, 1,253 ArcCurves, 657 PolylineCurves, 17 LineCurves) declined none and matched the retired route bit for bit. Also retired: native_display.QUALIFIED_RUNTIME and tessellate.need_positions, point_segment_distance and align_count, which only the retired route called. Generators backed up locally."
     },
     {
       "id": "loft-section-alignment",
@@ -504,22 +543,31 @@
       "id": "arclength-inversion",
       "python_file": "narwhal3d/arclength.py",
       "symbols": [
-        "_invert"
+        "_invert",
+        "_length_to"
       ],
       "bytes": 1043,
       "native_adapter": "narwhal3d/native_arclength.py",
-      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths",
-      "status": "twin",
-      "reachable": "every non-NurbsCurve, every length Rust marks PYTHON, a missing library or any exception",
+      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths_record",
+      "status": "retired",
+      "reachable": "none: PreparedLength.parameters_at calls only the Rust record export for every curve class (NurbsCurve, ArcCurve, LineCurve, PolylineCurve, PolyCurve), which answers the table's end branch itself; a length outside the curve is refused by name (ValueError), a curve Rust does not read by native_arclength.ArcLengthRefused, and a missing library raises NativeArcLengthError",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/arclength_record_frozen.rs",
+          "native/pure_core/tests/fixtures/arclength_record_frozen_linux.txt",
+          "native/pure_core/tests/arclength_golden.rs",
           "spike/test_native_arclength.py",
-          "native/pure_core/tests/arclength_golden.rs"
+          "spike/test_rebuild_performance.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/arclength.rs record export hands the end branch back: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/arclength.rs analytic total ignored in length_of: retired_route_answers_match_bit_for_bit RED",
+          "narwhal3d/arclength.py outside length not refused: spike/test_native_arclength.py three checks RED",
+          "narwhal3d/native_arclength.py unread record not named: spike/test_native_arclength.py 2-D curve check RED"
+        ]
       },
       "issue": 331,
-      "note": "Shared with the normal path for non-NURBS curves; retirement needs native coverage of those classes first."
+      "note": "The retired route's answers on 254 rows (127 curves at tolerances 1e-3 and 1e-7, seed 20261212: 84 ArcCurve, 26 LineCurve, 34 PolylineCurve, 84 PolyCurve and 26 NurbsCurve rows, with user strings and read from a .3dm; 20 lengths each including the ends, lengths within the tolerance of them and just outside: 5,080 lengths, 510 outside) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): all equal bit for bit. A local re-check of every curve in the owner's sample files and their polycurve segments (600,516 lengths: 454,527 NurbsCurve, 61,758 PolylineCurve, 42,624 PolyCurve, 30,501 LineCurve, 11,106 ArcCurve) matched the retired route bit for bit with no refusal. Generators backed up locally."
     },
     {
       "id": "command-search-matching",
