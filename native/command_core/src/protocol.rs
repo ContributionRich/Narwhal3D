@@ -628,6 +628,11 @@ impl Protocol {
         self.step_index = self.args.len();
     }
 
+    /// Override the last step's kind for a command family flow switch (e.g. `Arc`).
+    pub(crate) fn set_last_step_kind(&mut self, kind: Option<StepKind>) {
+        self.last_step_kind = kind;
+    }
+
     /// The option `line` would select in `feed_text` (a mode branch, a value set, or a
     /// value sub-prompt), without feeding it. Ambiguity and errors are not selections.
     pub fn peek_option(&self, line: &str, ctx: &Context) -> Option<&str> {

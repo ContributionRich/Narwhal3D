@@ -41,6 +41,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Arc = 14,
 }
 
 impl CommandId {
@@ -59,6 +60,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::Arc),
             _ => None,
         }
     }
@@ -393,6 +395,7 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            Self::Arc => crate::arc::descriptor(),
         }
     }
 }
@@ -458,6 +461,9 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// One exact rational arc (#322): `nc_session_effect_points` gives `[start, on_arc, end]`
+    /// in world coordinates; the reply/claim `point` is `start`.
+    CreateArc = 13,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -478,6 +484,8 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Start, interior point on arc, and end in world coordinates.
+    CreateArc([f64; 3], [f64; 3], [f64; 3]),
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +515,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::CreateArc(..) => EffectKind::CreateArc,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -584,6 +593,8 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// Active `Arc` native construction flow (#322).
+    arc_flow: crate::arc::ArcFlow,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -625,6 +636,7 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            arc_flow: crate::arc::ArcFlow::Center,
         };
         session.after(0, step)
     }
@@ -752,6 +764,25 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Arc) => {
+                        match crate::arc::compute_arc(
+                            self.arc_flow,
+                            &self.protocol.args,
+                            self.normal,
+                        ) {
+                            Ok([start, on_arc, end]) => Payload::CreateArc(start, on_arc, end),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) if c == CommandId::Mirror => {
@@ -834,6 +865,9 @@ impl Session {
             // MEASURED `CopyCmd.prompt`: after a placed copy the TO step says when to stop.
             return (self.protocol.step_index == 2 && !self.copies.is_empty())
                 .then_some("Point to copy to. Press Enter when done:");
+        }
+        if self.command == Some(CommandId::Arc) {
+            return crate::arc::step_prompt(self.arc_flow, self.protocol.step_index);
         }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
@@ -1196,7 +1230,16 @@ impl Session {
             let step = next.copy_to(input, ctx);
             return Ok(next.after(request, step));
         }
-        let step = match input {
+        if self.command == Some(CommandId::Arc) {
+            if let Input::Text(t) = input {
+                if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                    let step =
+                        crate::arc::handle_mode(&mut next.arc_flow, &mut next.protocol, mode)?;
+                    return Ok(next.after(request, step));
+                }
+            }
+        }
+        let mut step = match input {
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
                 next: Next::Finish,
@@ -1217,6 +1260,13 @@ impl Session {
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Arc) && step.next == Next::Execute {
+            if let Some(reprompt) =
+                crate::arc::validate_angle_step(next.arc_flow, &mut next.protocol)
+            {
+                step = reprompt;
+            }
+        }
         Ok(next.after(request, step))
     }
 
@@ -1332,8 +1382,25 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::CreateArc(start, on_arc, end) => vec![start, on_arc, end],
             _ => Vec::new(),
         })
+    }
+
+    /// The world points collected so far in this session (read-only, for host preview).
+    pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        Ok(self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect())
     }
 
     /// Accept the host's outcome for the pending effect.
@@ -1361,7 +1428,10 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreateArc
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }

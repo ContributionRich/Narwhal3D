@@ -17,12 +17,14 @@ ABI = 1
 COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
 COMMAND_CIRCLE = 13
+COMMAND_ARC = 14
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT = 1, 2, 3, 4
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
 EFFECT_TRANSLATE_OBJECTS, EFFECT_CREATE_LINE, EFFECT_COPY_OBJECTS = 7, 8, 9
 EFFECT_TRANSFORM_OBJECTS, EFFECT_COPY_TRANSFORMED, EFFECT_CREATE_CIRCLE = 10, 11, 12
+EFFECT_CREATE_ARC = 13
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
@@ -124,6 +126,8 @@ def _lib():
             lib.nc_session_effect_names.restype = ctypes.c_int32
             lib.nc_session_effect_points.argtypes = [_Session, ctypes.POINTER(_Points)]
             lib.nc_session_effect_points.restype = ctypes.c_int32
+            lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
+            lib.nc_session_preview_points.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -236,19 +240,28 @@ class Session:
 
     def effect_points(self, effect):
         """The points an effect carries: COPY_OBJECTS's copy vectors, for instance (#224)."""
+        return self._read_points(_lib().nc_session_effect_points, effect.request, effect.effect,
+                                 "nc_session_effect_points")
+
+    def preview_points(self):
+        """The world points collected so far in this session (read-only, for host preview, #322)."""
+        return self._read_points(_lib().nc_session_preview_points, 0, 0,
+                                 "nc_session_preview_points")
+
+    def _read_points(self, fn, request, effect, label):
         capacity = 16
         for _attempt in range(2):
             buffer = ((ctypes.c_double * 3) * max(capacity, 1))()
-            record = _Points(ABI, ctypes.sizeof(_Points), effect.request, effect.effect, 0, 0,
+            record = _Points(ABI, ctypes.sizeof(_Points), request, effect, 0, 0,
                              ctypes.cast(buffer, ctypes.POINTER(ctypes.c_double * 3)), capacity)
-            status = _lib().nc_session_effect_points(self._handle, ctypes.byref(record))
+            status = fn(self._handle, ctypes.byref(record))
             if status == CAPACITY:
                 capacity = record.count
                 continue
             if status:
-                raise CommandError(f"nc_session_effect_points failed ({status})")
+                raise CommandError(f"{label} failed ({status})")
             return [tuple(buffer[i]) for i in range(record.count)]
-        raise CommandError("effect points exceeded their reported size")
+        raise CommandError(f"{label} exceeded its reported size")
 
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""
