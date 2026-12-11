@@ -2505,3 +2505,323 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+// --- #222 Cylinder: base, radius/size, height in the active CPlane -----------
+
+const CYLINDER_OPTIONS: &str =
+    "( Diameter  Circumference  Area  Vertical  AroundCurve  ProjectOsnap  2Point  3Point  Tangent  FitPoints )";
+const CYLINDER_DIAMETER_OPTIONS: &str =
+    "( Radius  Circumference  Area  Vertical  AroundCurve  ProjectOsnap  2Point  3Point  Tangent  FitPoints )";
+
+fn cylinder_prompt(base: &str, diameter_mode: bool) -> String {
+    let opts = if diameter_mode {
+        CYLINDER_DIAMETER_OPTIONS
+    } else {
+        CYLINDER_OPTIONS
+    };
+    format!("{base} {opts}:")
+}
+
+fn cylinder(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(14, revision, ptr::null());
+    assert_eq!(
+        (
+            first.transition,
+            first.prompt.as_str(),
+            first.message.as_str()
+        ),
+        (1, cylinder_prompt("Base of cylinder", false).as_str(), "")
+    );
+    s
+}
+
+#[test]
+fn cylinder_creates_one_exact_cylinder_through_an_acknowledged_effect() {
+    let s = cylinder(10);
+    let r1 = feed(s, &text(1, 10, "w1,2,3")).unwrap();
+    assert_eq!(
+        (r1.transition, r1.prompt.as_str(), r1.message.as_str()),
+        (1, cylinder_prompt("Radius", false).as_str(), "")
+    );
+    let r2 = feed(s, &text(2, 10, "2.5")).unwrap();
+    assert_eq!(
+        (r2.transition, r2.prompt.as_str(), r2.message.as_str()),
+        (1, cylinder_prompt("End of cylinder", false).as_str(), "")
+    );
+    let effect = feed(s, &text(3, 10, "7")).unwrap();
+    assert_eq!(
+        (
+            effect.transition,
+            effect.effect_kind,
+            effect.effect_revision,
+            effect.point,
+            effect.prompt.as_str(),
+            effect.message.as_str()
+        ),
+        (2, 13, 10, [1.0, 2.0, 3.0], "", "")
+    );
+    assert_eq!(
+        effect_points(s, 3, effect.effect),
+        Ok(vec![
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [2.5, 7.0, 0.0],
+        ])
+    );
+    // Unadvanced revision or empty label is malformed.
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(3, effect.effect, 10, OUTCOME_APPLIED, "Cylinder1")
+        )
+        .unwrap_err(),
+        MALFORMED
+    );
+    assert_eq!(
+        resolve(s, &outcome(3, effect.effect, 11, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(
+        s,
+        &outcome(3, effect.effect, 11, OUTCOME_APPLIED, "Cylinder1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.revision, done.message.as_str()),
+        (3, 11, "Created Cylinder1")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_size_modes_toggle_prompt_and_compute_exact_radius() {
+    let pi = std::f64::consts::PI;
+    // Diameter -> swaps option 0 to Radius and step 1 prompt to "Diameter:", then toggles back.
+    let s = cylinder(0);
+    let r = feed(s, &text(1, 0, "Diameter")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (
+            1,
+            cylinder_prompt("Base of cylinder", true).as_str(),
+            "Cylinder: size mode is now diameter -- type a diameter value at the next prompt."
+        )
+    );
+    let r = feed(s, &text(2, 0, "0,0,0")).unwrap();
+    assert_eq!(r.prompt, cylinder_prompt("Diameter", true));
+    // Toggle back to Radius via abbreviation "r".
+    let r = feed(s, &text(3, 0, "r")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (
+            1,
+            cylinder_prompt("Radius", false).as_str(),
+            "Cylinder: size mode is now radius -- type a radius value at the next prompt."
+        )
+    );
+    // Switch back to Diameter via "d", enter diameter 6 -> radius 3, height 4.
+    let r = feed(s, &text(4, 0, "d")).unwrap();
+    assert_eq!(r.prompt, cylinder_prompt("Diameter", true));
+    feed(s, &text(5, 0, "6")).unwrap();
+    let eff = feed(s, &text(6, 0, "4")).unwrap();
+    assert_eq!(eff.transition, 2);
+    assert_eq!(effect_points(s, 6, eff.effect).unwrap()[4], [3.0, 4.0, 0.0]);
+    nc_session_destroy(s);
+
+    // Circumference and Area modes.
+    for (mode_input, mode_label, step_label, typed, expected_r) in [
+        (
+            "Circumference",
+            "circumference",
+            "Circumference",
+            "12.566370614359172",
+            12.566370614359172 / (2.0 * pi),
+        ),
+        (
+            "Area",
+            "area",
+            "Area",
+            "12.566370614359172",
+            (12.566370614359172 / pi).sqrt(),
+        ),
+    ] {
+        let s = cylinder(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        let r = feed(s, &text(2, 0, mode_input)).unwrap();
+        assert_eq!(
+            (r.prompt.as_str(), r.message.as_str()),
+            (
+                cylinder_prompt(step_label, false).as_str(),
+                format!(
+                    "Cylinder: size mode is now {mode_label} -- type a {mode_label} value at the next prompt."
+                )
+                .as_str()
+            )
+        );
+        feed(s, &text(3, 0, typed)).unwrap();
+        let eff = feed(s, &text(4, 0, "5")).unwrap();
+        assert_eq!(eff.transition, 2);
+        let dims = effect_points(s, 4, eff.effect).unwrap()[4];
+        assert!(
+            (dims[0] - expected_r).abs() < 1e-12,
+            "{mode_input}: got {}",
+            dims[0]
+        );
+        assert_eq!(dims[1], 5.0);
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn cylinder_lies_in_the_active_cplane_and_measures_picked_distances() {
+    let ctx = tilted();
+    let s = cylinder(0);
+    let mut base = text(1, 0, "3,4");
+    base.context = &ctx;
+    feed(s, &base).unwrap();
+    // Picked point for radius: 3 units along +X from base in world -> radius 3.
+    let mut rad = text(2, 0, "r3,0,0");
+    rad.context = &ctx;
+    feed(s, &rad).unwrap();
+    let mut h = text(3, 0, "8");
+    h.context = &ctx;
+    let eff = feed(s, &h).unwrap();
+    assert_eq!(eff.transition, 2);
+    let pts = effect_points(s, 3, eff.effect).unwrap();
+    assert_eq!(pts[1], ctx.xaxis);
+    assert_eq!(pts[2], ctx.yaxis);
+    assert_eq!(pts[3], ctx.zaxis);
+    assert!((pts[4][0] - 3.0).abs() < 1e-12);
+    assert_eq!(pts[4][1], 8.0);
+    nc_session_destroy(s);
+
+    // Numeric "2" at radius and height steps wins over 2Point.
+    let s = cylinder(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "2")).unwrap();
+    let eff = feed(s, &text(3, 0, "2")).unwrap();
+    assert_eq!(eff.transition, 2);
+    assert_eq!(effect_points(s, 3, eff.effect).unwrap()[4], [2.0, 2.0, 0.0]);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_invalid_inputs_cancel_and_non_finite_refusal() {
+    // Non-positive radius or height ends with "Radius and height must be positive".
+    for (r_in, h_in) in [("0", "5"), ("-2", "5"), ("2", "0"), ("2", "-3")] {
+        let s = cylinder(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        feed(s, &text(2, 0, r_in)).unwrap();
+        let done = feed(s, &text(3, 0, h_in)).unwrap();
+        assert_eq!(
+            (done.transition, done.message.as_str()),
+            (4, "Radius and height must be positive")
+        );
+        nc_session_destroy(s);
+    }
+
+    // Typo re-prompts; Enter and Escape cancel without an effect.
+    let s = cylinder(0);
+    let typo = feed(s, &text(1, 0, "not_a_pt")).unwrap();
+    assert_eq!(typo.transition, 1);
+    assert_eq!(
+        typo.message,
+        "'not_a_pt' is not a number (unknown name: not_a_pt)"
+    );
+    let cancelled = feed(s, &input(2, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "Cylinder cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Overflowing distance is refused as non-finite.
+    let s = cylinder(0);
+    feed(s, &text(1, 0, "-1e308,0,0")).unwrap();
+    feed(s, &text(2, 0, "1e308,0,0")).unwrap();
+    let done = feed(s, &text(3, 0, "5")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (4, "Cylinder: the cylinder is not finite")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_host_modes_hand_off_before_base_and_refuse_after_base() {
+    // Before base point: Vertical, AroundCurve, 2Point, 3Point, FitPoints return UNSUPPORTED
+    // without mutating session state (same request id is accepted afterwards).
+    let s = cylinder(0);
+    for mode in [
+        "Vertical",
+        "AroundCurve",
+        "2Point",
+        "3Point",
+        "FitPoints",
+        "2p",
+        "3p",
+        "ver",
+        "aro",
+        "fit",
+    ] {
+        assert_eq!(
+            feed(s, &text(1, 0, mode)).err(),
+            Some(UNSUPPORTED),
+            "{mode} before base hands off"
+        );
+    }
+    // Unimplemented modes refuse natively without leaving the session.
+    let r = feed(s, &text(1, 0, "ProjectOsnap")).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (
+            1,
+            "Cylinder: the ProjectOsnap option is not implemented yet"
+        )
+    );
+    let r = feed(s, &text(2, 0, "Tangent")).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Cylinder: the Tangent option is not implemented yet")
+    );
+    nc_session_destroy(s);
+
+    // After base point: host modes refuse natively with "chosen before the first point".
+    let s = cylinder(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    for (i, mode) in ["Vertical", "AroundCurve", "2Point", "3Point", "FitPoints"]
+        .into_iter()
+        .enumerate()
+    {
+        let r = feed(s, &text(i as u64 + 2, 0, mode)).unwrap();
+        assert_eq!(
+            (r.transition, r.message.as_str()),
+            (
+                1,
+                format!("Cylinder: {mode} is chosen before the first point").as_str()
+            )
+        );
+    }
+    let r = feed(s, &text(7, 0, "Tangent")).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Cylinder: the Tangent option is not implemented yet")
+    );
+    let r = feed(s, &text(8, 0, "ProjectOsnap")).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (
+            1,
+            "Cylinder: the ProjectOsnap option is not implemented yet"
+        )
+    );
+    // Ambiguous "ar" (2-char prefix of Area and AroundCurve) answers natively.
+    let r = feed(s, &text(9, 0, "ar")).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "'ar' is ambiguous (Area, AroundCurve)")
+    );
+    nc_session_destroy(s);
+}

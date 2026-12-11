@@ -391,6 +391,56 @@ real.redo_last()
 check(len(objects()) == 1 and open_truncated_cone_problem(objects()[0], 3.0, 1.0, 4.0) is None,
       "one Redo brings back the same open truncated cone")
 
+print("\n-- #222 native Cylinder: active CPlane, SizeStepMixin, Undo/Redo, cancel, .3dm --")
+cyl_ctx = HeadlessContext(model.NarwhalModel())
+cyl_ctx.selected_objects = lambda: []
+cyl_ctx.rebuild_display = lambda: None
+cyl_ctx.select_by_names = lambda names: None
+cyl_ctx.active_cplane = lambda: FRONT
+cyl_objs = lambda: [o.Geometry for o in cyl_ctx.model.file.Objects]
+saved_py_feed = commands.Command._feed
+def _no_py_feed(*_a, **_kw):
+    raise AssertionError("Cylinder must not use Python Command._feed")
+commands.Command._feed = _no_py_feed
+try:
+    cc = type(commands.COMMANDS["cylinder"])()
+    cc.begin(cyl_ctx)
+    check(cc.axis_constraint(FRONT) is None, "native Cylinder: no axis_constraint at step 0")
+    cc.feed("Diameter", cyl_ctx)
+    cc.feed("w1,2,3", cyl_ctx)
+    check(cc.axis_constraint(FRONT) is None, "native Cylinder: no axis_constraint at step 1")
+    cc.feed("6", cyl_ctx)
+    check(cc.axis_constraint(FRONT) == ((1.0, 2.0, 3.0), tuple(float(c) for c in FRONT.zaxis)),
+          f"native Cylinder: axis_constraint at height step ({cc.axis_constraint(FRONT)})")
+    msg, done = cc.feed("4", cyl_ctx)
+    check(done and msg == "Created Cylinder1" and len(cyl_objs()) == 1,
+          f"native Cylinder Diameter in FRONT CPlane ({msg!r})")
+    m_cyl = solid(cyl_objs()[0], {"CYLINDER": 1, "PLANE": 2}, math.pi * 9.0 * 4.0,
+                  label="native Cylinder r3 h4")
+    check(m_cyl is not None and bb(m_cyl) == (-2.0, -2.0, 0.0, 4.0, 2.0, 6.0),
+          f"...height runs along Front normal (-Y) ({m_cyl is not None and bb(m_cyl)})")
+    # Cancel without document mutation
+    cc_cancel = type(commands.COMMANDS["cylinder"])()
+    cc_cancel.begin(cyl_ctx)
+    c_msg, c_done = cc_cancel.feed("", cyl_ctx)
+    check(c_done and c_msg == "Cylinder cancelled" and len(cyl_objs()) == 1,
+          f"native Cylinder cancel mutates nothing ({c_msg!r})")
+finally:
+    commands.Command._feed = saved_py_feed
+cyl_ctx.undo_last()
+check(len(cyl_objs()) == 0, "native Cylinder: one Undo removes it")
+cyl_ctx.redo_last()
+check(len(cyl_objs()) == 1 and ob.face_types(kernel.master_of(cyl_objs()[0])) == {"CYLINDER": 1, "PLANE": 2},
+      "native Cylinder: one Redo restores exact solid")
+cyl_path = os.path.join(tempfile.mkdtemp(prefix="cyl222_"), "cyl.3dm")
+cyl_ctx.model.save(cyl_path)
+kernel.forget_masters()
+cyl_back = [o.Geometry for o in r3.File3dm.Read(cyl_path).Objects]
+r_cnt, l_cnt = bridge.rehydrate_document(cyl_back)
+check(r_cnt == 1 and l_cnt == 0 and ob.is_airtight(kernel.master_of(cyl_back[0]))
+      and ob.face_types(kernel.master_of(cyl_back[0])) == {"CYLINDER": 1, "PLANE": 2},
+      f"native Cylinder survives .3dm save/reload ({r_cnt}/{l_cnt})")
+
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
     for f_ in failures:

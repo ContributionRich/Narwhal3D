@@ -340,6 +340,12 @@ impl Protocol {
         &self.desc
     }
 
+    /// Replace the active descriptor with one of the same shape (e.g. `SizeStepMixin`
+    /// swapping `Diameter` <-> `Radius` in option slot 0).
+    pub fn set_descriptor(&mut self, desc: Arc<Descriptor>) {
+        self.desc = desc;
+    }
+
     pub fn option_value(&self, name: &str) -> Option<&Value> {
         let i = self.desc.options.iter().position(|o| o.name == name)?;
         self.values[i].as_ref()

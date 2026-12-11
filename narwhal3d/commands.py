@@ -4853,6 +4853,183 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                           "control points, or mesh vertices.")),
     )
 
+    _native = None
+    _publication = None
+    _typed = None
+    _native_base = None
+    _synthetic_rev = 0
+
+    def _revision(self, ctx):
+        if getattr(getattr(ctx, "model", None), "object_registry_revision", None) is not None:
+            return _registry_revision(ctx)
+        return self._synthetic_rev
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._typed = []
+        self._native_base = None
+        self._synthetic_rev = 0
+        self._native = native_command.Session(
+            native_command.COMMAND_CYLINDER, self._revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._native_prompt = self._native.first.prompt
+        return None, False
+
+    @property
+    def prompt(self) -> str:
+        if self._native is None:
+            return super().prompt
+        base = self._native_prompt
+        for idx, label in ((1, "Radius"), (2, "End of cylinder")):
+            if base.startswith(label + " ") or base.startswith(label + ":"):
+                return f"{label} <{self._sticky_store()[idx]:.3f}>" + base[len(label):]
+        return base
+
+    def axis_constraint(self, plane, resolve=None):
+        if self._native is None:
+            return super().axis_constraint(plane, resolve)
+        if (self._native_base is None or plane is None
+                or not self._native_prompt.startswith("End of cylinder")):
+            return None
+        return (self._native_base, tuple(float(c) for c in plane.zaxis))
+
+    def feed(self, text: str, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        line = text
+        if not (text or "").strip():
+            for idx, label in ((1, "Radius"), (2, "End of cylinder")):
+                if (self._native_prompt.startswith(label + " ")
+                        or self._native_prompt.startswith(label + ":")):
+                    line = repr(float(self._sticky_store()[idx]))
+                    break
+        has_begin = getattr(ctx, "begin_undo", None) is not None
+        has_full_undo = has_begin and hasattr(getattr(ctx, "undo", None), "recording")
+        if has_full_undo:
+            owns = not ctx.undo.recording
+            ctx.begin_undo(self.name)
+            self._publication = None
+            try:
+                result = self._feed_native(line, text, ctx)
+                ctx.end_undo()
+            except native_command.Unsupported:
+                if ctx.undo.recording:
+                    ctx.undo.abandon() if owns else ctx.end_undo()
+                return self._replay_host(text, ctx)
+            except BaseException:
+                self._unwind(ctx, owns)
+                raise
+            self._publication = None
+            return result
+        if has_begin:
+            ctx.begin_undo(self.name)
+            try:
+                result = self._feed_native(line, text, ctx)
+            except native_command.Unsupported:
+                if hasattr(getattr(ctx, "undo", None), "abandon"):
+                    ctx.undo.abandon()
+                return self._replay_host(text, ctx)
+            except BaseException:
+                if hasattr(getattr(ctx, "undo", None), "abandon"):
+                    ctx.undo.abandon()
+                if self._native is not None:
+                    self._native.close()
+                    self._native = None
+                raise
+            ctx.end_undo()
+            return result
+        try:
+            return self._feed_native(line, text, ctx)
+        except native_command.Unsupported:
+            return self._replay_host(text, ctx)
+        except BaseException:
+            if self._native is not None:
+                self._native.close()
+                self._native = None
+            raise
+
+    def _replay_host(self, text, ctx):
+        if self._native is not None:
+            self._native.close()
+            self._native = None
+        self._native_base = None
+        typed = list(self._typed or ())
+        super().begin(ctx)
+        for prev in typed:
+            super().feed(prev, ctx)
+        return super().feed(text, ctx)
+
+    def _feed_native(self, line, raw_text, ctx):
+        session = self._native
+        was_base_step = self._native_prompt.startswith("Base of cylinder")
+        active_plane = self._active_cplane(ctx)
+        reply = session.feed(native_command.INPUT_TEXT, line, self._revision(ctx),
+                             active_plane, coords.MODEL_UNIT)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            if was_base_step and not reply.prompt.startswith("Base of cylinder"):
+                try:
+                    pt = parse_point(line, active_plane)
+                    self._native_base = tuple(float(c) for c in pt)
+                except ValueError:
+                    self._native_base = None
+            self._typed.append(raw_text)
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            session.close()
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_CYLINDER:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        center, xaxis, yaxis, _zaxis, (radius, height, _unused) = session.effect_points(reply)
+        if hasattr(getattr(ctx, "undo", None), "recording"):
+            self._publication = {
+                "baseline": ctx.model.snapshot(),
+                "record": ctx.undo._open,
+                "captured": ctx.undo.captured,
+                "counter": ctx.counters.get("Cylinder"),
+                "created": selection_state.snapshot_created(ctx.model),
+            }
+        plane = cplane.CPlane(center, xaxis, yaxis)
+        geom = bridge.make_cylinder(center, radius, height, plane)
+        _, display_name = ctx.add_geometry(geom, "Cylinder")
+        if getattr(getattr(ctx, "model", None), "object_registry_revision", None) is None:
+            self._synthetic_rev += 1
+        done = session.resolve(reply, native_command.APPLIED, self._revision(ctx), display_name)
+        self._sticky_store()[1] = abs(float(radius))
+        self._sticky_store()[2] = abs(float(height))
+        session.close()
+        self._native = None
+        return done.message, True
+
+    def _unwind(self, ctx, owns):
+        publication, self._publication = self._publication, None
+        stack = ctx.undo
+        try:
+            if publication is not None and stack._open is publication["record"]:
+                baseline = publication["baseline"]
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline)
+                if not publication["captured"]:
+                    publication["record"].before = None
+                if publication["counter"] is None:
+                    ctx.counters.pop("Cylinder", None)
+                else:
+                    ctx.counters["Cylinder"] = publication["counter"]
+                if publication["created"] is not None:
+                    selection_state.restore_created(ctx.model, publication["created"])
+        finally:
+            try:
+                if stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                if self._native is not None:
+                    self._native.close()
+                    self._native = None
+
     def execute(self, ctx: NarwhalContext):
         if getattr(self, "_mode", None) is not None:
             try:
@@ -4864,19 +5041,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             geom = bridge.make_cylinder(frame.center, frame.radius, height, frame.to_cplane())
             _, display_name = ctx.add_geometry(geom, "Cylinder")
             return f"Created {display_name}", True
-        center, typed, height = self.args
-        if typed <= 0 or height <= 0:
-            return "Radius and height must be positive", True
-        # the typed radius value means whatever `size_mode` says.
-        radius = self.radius_from(typed, self.size_mode)
-        # build in the ACTIVE CPlane -- base disc in the plane, height along
-        # its normal. The centre is already a world point; the CPlane
-        # supplies the orientation, which used to be hard-coded to world XY and
-        # the base to z=0 (the picked centre's z was discarded).
-        geom = bridge.make_cylinder(center, radius, height,
-                                    self._active_cplane(ctx))
-        _, display_name = ctx.add_geometry(geom, "Cylinder")
-        return f"Created {display_name}", True
+        raise native_command.CommandError("Cylinder executes through its native session")
 
 
 class ConeCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):

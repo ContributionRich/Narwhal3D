@@ -242,6 +242,32 @@ session cancels. Measured parity of option resolution: `opts.match("o")` branche
 `"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
 overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
 
+## `Cylinder` (#222)
+
+MEASURED from `commands.py` `CylinderCmd` (`_StickySizeMixin`, `HeightAxisMixin`,
+`SizeStepMixin`): steps "Base of cylinder:" (point), "Radius:" (distance), "End of
+cylinder:" (distance), options `Diameter Circumference Area Vertical AroundCurve
+ProjectOsnap 2Point 3Point Tangent FitPoints`.
+
+| input | result |
+|---|---|
+| base, radius, height (typed, picked, relative, or CPlane) | `Effect CREATE_CYLINDER` (13) in the CPlane of the height input |
+| `Diameter` / `Radius` / `Circumference` / `Area` | updates size mode, rewrites step-1 label (`Diameter:`/`Circumference:`/`Area:`/`Radius:`), swaps option 0 between `Diameter` and `Radius` |
+| "2" at the radius or height step | the number 2, never a prefix of `2Point`; at the base step it is the distance-constraint refusal |
+| radius <= 0 or height <= 0 | finishes "Radius and height must be positive", nothing created |
+| Enter at base / Esc | `Cancelled`, "Cylinder cancelled" |
+| `Vertical`, `AroundCurve`, `2Point`, `3Point`, `FitPoints` before the base | `NC_UNSUPPORTED`, nothing changed: the host replays into Python `_PrimitiveModesMixin` |
+| the same modes after the base | "Cylinder: <mode> is chosen before the first point" |
+| `ProjectOsnap`, `Tangent` | "Cylinder: the <mode> option is not implemented yet" |
+| outcome APPLIED(label) | `Done`, "Created <label>" (the revision must advance) |
+
+`nc_session_effect_points` gives `{center, frame x, frame y, frame z, {radius, height, 0}}`;
+the reply/claim `point` is `center`. The host performs `CREATE_CYLINDER` with
+`bridge.make_cylinder` inside one Undo record (never routed through `document_adapter`,
+so the result remains a recipe-carrying OCCT solid). Sticky `<r>` / `<h>` defaults are
+host state fed on Enter. OURS: a non-finite cylinder is refused ("Cylinder: the cylinder
+is not finite").
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python
