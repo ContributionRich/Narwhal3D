@@ -331,7 +331,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 const REVIEWED_DISPATCH_SHA: &str =
-    "51bb80d681cf4ce1e2e552002df48b834d62c88cf2fffe6577d0b81f38394bce";
+    "371bb61ad3b279aa1b669739d7ce9a5341126c9840c00685fd9595482f1bad72";
 const REVIEWED_ADDITIONS: [&str; 80] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
