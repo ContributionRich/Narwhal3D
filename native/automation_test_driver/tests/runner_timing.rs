@@ -332,9 +332,16 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and #236 (native/runtime_packaging provenance and installed-candidate smoke contracts).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "00511b7876e38931e2c96c0f537b28c9991dbd319de0c9a069766e464e9431f2";
+const REVIEWED_ADDITIONS: [&str; 82] = [
+    r#"RUNTIME_PACKAGING_TEST_DIR="$PRECLOSE_TEST_DIR/runtime-packaging"
+mkdir -p "$RUNTIME_PACKAGING_TEST_DIR"
+run "Rust runtime-packaging format" cargo +1.95.0 fmt --manifest-path native/runtime_packaging/Cargo.toml --check
+run "Rust runtime-packaging Clippy" cargo +1.95.0 clippy --manifest-path native/runtime_packaging/Cargo.toml --target-dir "$RUNTIME_PACKAGING_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust runtime-packaging contracts" cargo +1.95.0 test --manifest-path native/runtime_packaging/Cargo.toml --target-dir "$RUNTIME_PACKAGING_TEST_DIR/target" --offline --locked
+"#,
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.

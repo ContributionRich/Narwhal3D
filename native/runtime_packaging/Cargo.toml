@@ -1,0 +1,16 @@
+[package]
+name = "narwhal_runtime_packaging"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Reproducible Linux host-bridge provenance verification and isolated installed-candidate smoke qualification (#236)"
+
+[[bin]]
+name = "narwhal-runtime-packaging"
+path = "src/main.rs"
+
+[dependencies]
+narwhal_host_core = { path = "../host_core" }
+
+[workspace]
