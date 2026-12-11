@@ -403,5 +403,145 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
         self.assertEqual(len(ctx.model.file.Objects), 1)
 
 
+class TightCurveAndMasterBoundingBoxTests(unittest.TestCase):
+    """Python-to-DLL integration for native_pure.curve_bounding_box and analysis.bounding_box."""
+
+    def setUp(self):
+        self.native_pure = _load_pkg_module("native_pure", "narwhal3d/native_pure.py")
+        self.nurbs_data = _load_pkg_module("nurbs_data", "narwhal3d/nurbs_data.py")
+        if _HAVE_RHINO3DM:
+            self.analysis = _load_pkg_module("analysis", "narwhal3d/analysis.py")
+        else:
+            stub_r3 = types.ModuleType("rhino3dm")
+            with patch.dict(sys.modules, {"rhino3dm": stub_r3}):
+                self.analysis = _load_pkg_module("analysis", "narwhal3d/analysis.py")
+        self.native_pure._reset_for_tests()
+
+    def test_python_curve_bounding_box_is_deleted(self):
+        self.assertFalse(hasattr(self.analysis, "curve_bounding_box"))
+
+    def test_native_pure_curve_bounding_box_cubic_wave_circle_and_kink(self):
+        # 1. Degree-3 wave: control hull y in [-4, 6], curve y in [-0.97455.., 1.97010..].
+        knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+        cvs = [
+            0.0, 0.0, 0.0, 1.0,
+            2.0, 6.0, 0.0, 1.0,
+            5.0, -4.0, 0.0, 1.0,
+            8.0, 0.0, 0.0, 1.0,
+        ]
+        before = self.native_pure._native_curve_bbox_calls
+        lo, hi = self.native_pure.curve_bounding_box(4, knots, cvs, False)
+        self.assertEqual(self.native_pure._native_curve_bbox_calls, before + 1)
+        s19 = math.sqrt(19.0)
+        eval_y = lambda t: 18.0 * t - 48.0 * t * t + 30.0 * t * t * t
+        want_ymin = eval_y((8.0 + s19) / 15.0)
+        want_ymax = eval_y((8.0 - s19) / 15.0)
+        self.assertAlmostEqual(lo[0], 0.0, places=12)
+        self.assertAlmostEqual(hi[0], 8.0, places=12)
+        self.assertAlmostEqual(lo[1], want_ymin, places=12)
+        self.assertAlmostEqual(hi[1], want_ymax, places=12)
+        self.assertAlmostEqual(lo[2], 0.0, places=12)
+        self.assertAlmostEqual(hi[2], 0.0, places=12)
+
+        # 2. Rational quadratic circle r=5 rotated by 25 deg -> exact [-5, 5]^2.
+        r = 5.0
+        w = math.sqrt(0.5)
+        cknots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]
+        raw = [
+            (r, 0.0, 1.0), (r, r, w), (0.0, r, 1.0), (-r, r, w),
+            (-r, 0.0, 1.0), (-r, -r, w), (0.0, -r, 1.0), (r, -r, w), (r, 0.0, 1.0),
+        ]
+        ca, sa = math.cos(math.radians(25.0)), math.sin(math.radians(25.0))
+        ccvs = []
+        for x, y, wt in raw:
+            rx = x * ca - y * sa
+            ry = x * sa + y * ca
+            ccvs.extend((rx * wt, ry * wt, 0.0, wt))
+        lo_c, hi_c = self.native_pure.curve_bounding_box(3, cknots, ccvs, True)
+        for got, want in zip((*lo_c, *hi_c), (-5.0, -5.0, 0.0, 5.0, 5.0, 0.0)):
+            self.assertAlmostEqual(got, want, places=12)
+
+        # 3. C0 kinked polycurve (multiplicity-3 interior knot at t=1.0).
+        kknots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0]
+        kcvs = [
+            0.0, 0.0, 0.0, 1.0,
+            0.5, 1.5, 0.3, 1.0,
+            1.2, 3.2, 0.7, 1.0,
+            2.0, 5.0, 1.0, 1.0,
+            2.8, 3.0, 0.6, 1.0,
+            3.5, 1.2, 0.2, 1.0,
+            4.0, 0.0, 0.0, 1.0,
+        ]
+        lo_k, hi_k = self.native_pure.curve_bounding_box(4, kknots, kcvs, False)
+        for got, want in zip((*lo_k, *hi_k), (0.0, 0.0, 0.0, 4.0, 5.0, 1.0)):
+            self.assertAlmostEqual(got, want, places=12)
+
+    def test_native_pure_curve_bounding_box_refuses_missing_library_and_bad_input(self):
+        knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+        cvs = [0.0, 0.0, 0.0, 1.0, 2.0, 6.0, 0.0, 1.0, 5.0, -4.0, 0.0, 1.0, 8.0, 0.0, 0.0, 1.0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, NARWHAL_PURE_CORE=str(Path(tmp) / "missing_lib")):
+                self.native_pure._reset_for_tests()
+                with self.assertRaises(self.native_pure.NativePureError):
+                    self.native_pure.curve_bounding_box(4, knots, cvs, False)
+
+        self.native_pure._reset_for_tests()
+        with self.assertRaises(ValueError):
+            self.native_pure.curve_bounding_box(4, knots, [0.0, 1.0, 2.0], False)
+        with self.assertRaises(ValueError):
+            self.native_pure.curve_bounding_box(1, knots, cvs, False)
+
+    def test_analysis_bounding_box_raises_named_error_on_master_tight_bbox_failure(self):
+        class FakePoint3d:
+            def __init__(self, x, y, z):
+                self.X, self.Y, self.Z = x, y, z
+
+        class FakeCurve:
+            def __init__(self):
+                self.Order = 4
+                self.IsRational = False
+                self.Knots = types.SimpleNamespace(ToList=lambda: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+                self.Points = [
+                    types.SimpleNamespace(X=0.0, Y=0.0, Z=0.0, W=1.0),
+                    types.SimpleNamespace(X=2.0, Y=6.0, Z=0.0, W=1.0),
+                    types.SimpleNamespace(X=5.0, Y=-4.0, Z=0.0, W=1.0),
+                    types.SimpleNamespace(X=8.0, Y=0.0, Z=0.0, W=1.0),
+                ]
+
+        class FakeBrep:
+            def GetBoundingBox(self):
+                raise AssertionError("proxy GetBoundingBox must not be called when master tight_bbox fails")
+
+        fake_r3 = types.ModuleType("rhino3dm")
+        fake_r3.Point3d = FakePoint3d
+        fake_r3.Curve = FakeCurve
+        fake_r3.Brep = FakeBrep
+
+        class FailingBackend:
+            @staticmethod
+            def tight_bbox(_shape):
+                raise RuntimeError("simulated OCCT tight_bbox failure")
+
+        with patch.dict(sys.modules, {"rhino3dm": fake_r3}):
+            # Master Brep whose tight_bbox raises MUST raise TightBoundingBoxError, never proxy box.
+            with patch.object(self.analysis, "occt_shape_of", return_value=object()), \
+                    patch.object(self.analysis, "_kernel_mods", return_value=(object(), FailingBackend)):
+                with self.assertRaisesRegex(
+                    self.analysis.TightBoundingBoxError,
+                    "simulated OCCT tight_bbox failure",
+                ):
+                    self.analysis.bounding_box(FakeBrep())
+
+            # Curve routes directly through analysis.bounding_box -> native_pure.curve_bounding_box.
+            before = self.native_pure._native_curve_bbox_calls
+            lo, hi = self.analysis.bounding_box(FakeCurve())
+            self.assertEqual(self.native_pure._native_curve_bbox_calls, before + 1)
+            self.assertAlmostEqual(lo.X, 0.0, places=12)
+            self.assertAlmostEqual(hi.X, 8.0, places=12)
+            self.assertGreater(lo.Y, -1.0)
+            self.assertLess(hi.Y, 2.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

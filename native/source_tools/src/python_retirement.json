@@ -2569,6 +2569,32 @@
       },
       "issue": 494,
       "note": "Inline retirement: Python quantization dict/loop and degenerate-triangle filter inside _weld_with_remap were deleted; thin wrapper remains to delegate to required narwhal3d/native_pure.py weld_with_remap."
+    },
+    {
+      "id": "analysis-curve-bounding-box",
+      "python_file": "narwhal3d/analysis.py",
+      "symbols": [
+        "curve_bounding_box"
+      ],
+      "bytes": 1779,
+      "native_adapter": "narwhal3d/native_pure.py",
+      "native_replacement": "native/pure_core/src/bounding_box.rs narwhal_pure_core_bounding_box_nurbs_curve_v1 via narwhal3d/native_pure.py",
+      "status": "retired",
+      "reachable": "none: analysis.bounding_box routes curves directly to required narwhal3d/native_pure.py curve_bounding_box with no Python fallback; master Brep tight_bbox failures raise TightBoundingBoxError instead of falling back to the display proxy",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/bounding_box.rs",
+          "spike/test_bounding_box_command.py",
+          "spike/test_measure.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/bounding_box.rs skipping interior knot candidates in nurbs_curve_bounding_box: nurbs_curve_tight_bbox_c0_kinked_polycurve_extremum_at_interior_knot RED",
+          "narwhal3d/analysis.py bounding_box catching tight_bbox failure with silent pass instead of TightBoundingBoxError: test_analysis_bounding_box_raises_named_error_on_master_tight_bbox_failure RED",
+          "def curve_bounding_box reintroduced in narwhal3d/analysis.py: ledger check RED"
+        ]
+      },
+      "issue": 475,
+      "note": "Retired in #475: tight NURBS curve bounding box (derivative root bracketing + bisection + knot/endpoint evaluation) moved into native/pure_core/src/bounding_box.rs and exposed via required narwhal3d/native_pure.py.curve_bounding_box."
     }
   ]
 }
