@@ -5463,42 +5463,15 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
 
 
 class EllipseCmd(Command):
-    # `Ellipse` -- center, end of first axis, end of second axis
-    # (the command behavior, "Default" steps). Built in the active CPlane: the
-    # centre is a world point and the two axes are the world vectors from the
-    # centre to each picked end, so the ellipse is fully 3D and correct in every
-    # viewport. rhino3dm has no Ellipse constructor, so the bridge
-    # maps a unit circle affinely -- see bridge.make_ellipse.
+    # `Ellipse` (#323): Default, Corner, Diameter, Vertical, FromFoci (+ MarkFoci,
+    # Deformable) run natively in `native/command_core` (`src/ellipse.rs`); Python
+    # performs only the acknowledged CREATE_ELLIPSE effect via `bridge.make_ellipse`
+    # / `bridge.make_point` and the `AroundCurve` compatibility path.
     name = "Ellipse"
     description = ("Draw an ellipse. Pick the center, then the end of the first "
                    "axis, then the end of the second axis.")
-    # The two axis ends are LOCATIONS, not distances: the reference CAD application's "end of the first
-    # axis" is a picked point (the command behavior: "Pick the end of the first
-    # axis."), and the ellipse's size is the distance from the centre to that
-    # location. They are therefore POINT steps, exactly as Line's two ends --
-    # the centre and the two ends are three world points that fully define the
-    # ellipse.
-    # MEASURED (research_preview_14 P14): "Ellipse center", "End of first axis", "End of
-    # second axis"; the live ellipse's axes are perpendicular. DERIVED: the second semi-axis
-    # is the cursor's offset from the first axis (every probe cursor was on the
-    # perpendicular, where that equals the centre distance). The old build used the raw
-    # centre->pick vector, which skews the curve so its picked "axes" are not its axes.
     steps = [("Ellipse center:", POINT), ("End of first axis:", POINT),
              ("End of second axis:", POINT)]
-
-    @staticmethod
-    def second_axis_end(center, a1, a2):
-        """The second axis end: `a2`'s offset from the first axis, perpendicular to it."""
-        u = tuple(a1[i] - center[i] for i in range(3))
-        w = tuple(a2[i] - center[i] for i in range(3))
-        uu = cplane.dot(u, u)
-        k = cplane.dot(w, u) / uu if uu > 1e-24 else 0.0
-        return tuple(center[i] + w[i] - k * u[i] for i in range(3))
-    # the top-level options the the reference CAD application 8 help documents for Ellipse
-    # (the command behavior). Sub-options that appear only after a top-level
-    # option is chosen (PointCount under Deformable, etc.) are NOT declared --
-    # they belong to a sub-command we do not implement. Declared-but-unimplemented
-    # options are answered honestly by the framework's default on_mode.
     options = (
         opts.Option("Deformable", opts.TOGGLE, default=False,
                     help=("NURBS approximation of the curve with the degree and "
@@ -5517,56 +5490,149 @@ class EllipseCmd(Command):
         opts.Option("AroundCurve", opts.MODE,
                     help="Draws the ellipse around a curve."),
     )
+    _native = None
+    _native_prompt = None
+    _publication = None
+
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_ELLIPSE, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            self._native_prompt = self._native.first.prompt
+            self._flow, self._corner = None, False
+        return self._native
+
+    def begin(self, ctx):
+        if getattr(ctx, "model", None) is not None:
+            selection_state.begin_command(ctx.model)
+        self._session(ctx)
+        self.args, self.step_index = [], 0
+        return None, False
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None and self._native_prompt is not None else super().prompt
 
     def permits_ortho(self):
-        """Corner mode: no Ortho for the other corner of the enclosing rectangle, which on
-        an ortho line has no area. OURS, as `RectangleCmd.permits_ortho` (report #152)."""
         return not (getattr(self, "_corner", False) and self.step_index == 1)
 
+    def _sync_native_preview(self, session, reply):
+        pts = session.collected_points()
+        self.args, self.step_index = list(pts), len(pts)
+        if not pts:
+            p = reply.prompt or ""
+            if p.startswith("First corner"):
+                self._corner, self._flow = True, None
+            elif p.startswith("Start of first axis"):
+                self._corner, self._flow = False, "Diameter"
+            elif p.startswith("First focus"):
+                self._corner, self._flow = False, "FromFoci"
+            elif (reply.message or "").startswith("Ellipse: Vertical mode"):
+                self._corner, self._flow = False, "Vertical"
+
+    def feed(self, text: str, ctx):
+        if self._native is None and getattr(self, "_flow", None) == "AroundCurve":
+            return super().feed(text, ctx)
+        if not (hasattr(ctx, "begin_undo") and hasattr(ctx, "undo")):
+            return self._feed_native(text, ctx)
+        owns = not ctx.undo.recording
+        ctx.begin_undo(self.name)
+        self._publication = None
+        try:
+            result = self._feed_native(text, ctx)
+            ctx.end_undo()
+        except BaseException:
+            self._unwind_native(ctx, owns)
+            raise
+        self._publication = None
+        return result
+
+    def _feed_native(self, text: str, ctx):
+        session = self._session(ctx)
+        try:
+            reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
+                                 self._active_cplane(ctx), coords.MODEL_UNIT)
+        except native_command.Unsupported:
+            session.close()
+            self._native = self._native_prompt = None
+            return self._enter_around_curve()
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            self._sync_native_preview(session, reply)
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            session.close()
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_ELLIPSE:
+            session.close()
+            self._native = None
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        pts = session.effect_points(reply)
+        if len(pts) not in (3, 5):
+            session.close()
+            self._native = None
+            raise native_command.CommandError(f"unexpected ellipse point count {len(pts)}")
+        center, a1, a2 = pts[0], pts[1], pts[2]
+        self.args, self.step_index = [center, a1, a2], 3
+        if hasattr(ctx, "undo") and getattr(ctx.undo, "_open", None) is not None:
+            counters = getattr(ctx, "counters", None)
+            self._publication = (
+                ctx.model.snapshot(), ctx.undo._open, ctx.undo.captured,
+                None if counters is None else (counters.get("Ellipse"), counters.get("Point")),
+                selection_state.snapshot_created(ctx.model),
+            )
+        for focus in (pts[3], pts[4]) if len(pts) == 5 else ():
+            ctx.add_geometry(bridge.make_point(focus), "Point")
+        _, display_name = ctx.add_geometry(bridge.make_ellipse(center, a1, a2), "Ellipse")
+        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx), display_name)
+        session.close()
+        self._native = None
+        return done.message, True
+
+    def _unwind_native(self, ctx, owns):
+        pub, self._publication = self._publication, None
+        stack = ctx.undo
+        try:
+            if pub is not None and stack._open is pub[1]:
+                baseline, rec, captured, saved_counters, created = pub
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline)
+                if not captured:
+                    rec.before = None
+                if saved_counters is not None:
+                    for k, v in zip(("Ellipse", "Point"), saved_counters):
+                        ctx.counters.pop(k, None) if v is None else ctx.counters.__setitem__(k, v)
+                if created is not None:
+                    selection_state.restore_created(ctx.model, created)
+        finally:
+            try:
+                if stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                if self._native is not None:
+                    self._native.close()
+                    self._native = None
+
+    # -- AroundCurve host compatibility path (reuses native/pure_core/src/ellipse_around_curve.rs) --
+
+    def _enter_around_curve(self):
+        self._flow, self._corner = "AroundCurve", False
+        self.steps = [("Select curve:", OBJECTS), ("Ellipse center:", POINT),
+                      ("End of first axis:", POINT), ("End of second axis:", DISTANCE)]
+        self.step_index, self.args = 0, []
+        return "Ellipse: AroundCurve mode -- select a curve", False
+
     def on_mode(self, name, ctx):
-        """`Corner` ("Draws the ellipse from the corners of an enclosing
-        rectangle") is built; prompts "First corner" / "Other corner" in the command UI.
-        MEASURED (research_preview_14 R10): `Diameter` -- "Start of first axis", "End of first
-        axis", "End of second axis" (the first axis is a whole diameter); `FromFoci` -- "First
-        focus", "Second focus", "Point on ellipse"."""
-        if name in ("Diameter", "FromFoci"):
+        if name == "AroundCurve":
+            return ("Ellipse: AroundCurve is chosen before the first point", False) if self.args else self._enter_around_curve()
+        if name in ("Corner", "Diameter", "FromFoci", "Vertical"):
             if self.args:
                 return f"Ellipse: {name} is chosen before the first point", False
-            self._flow = name
-            self._corner = False
-            self.steps = ([("Start of first axis:", POINT), ("End of first axis:", POINT),
-                           ("End of second axis:", POINT)] if name == "Diameter" else
-                          [("First focus:", POINT), ("Second focus:", POINT),
-                           ("Point on ellipse:", POINT)])
-            return None, False
-        if name == "Vertical":
-            if self.args:
-                return "Ellipse: Vertical is chosen before the first point", False
-            self._flow = name
-            self._corner = False
-            self.steps = list(type(self).steps)
-            return "Ellipse: Vertical mode -- the ellipse stands on the construction plane", False
-        if name == "AroundCurve":
-            if self.args:
-                return "Ellipse: AroundCurve is chosen before the first point", False
-            self._flow = name
-            self._corner = False
-            # OURS (#37): AroundCurve selects a target curve, picks center on/near
-            # the curve, picks first axis endpoint (projected onto the perpendicular
-            # plane), and picks second axis point or typed distance.
-            self.steps = [("Select curve:", OBJECTS),
-                          ("Ellipse center:", POINT),
-                          ("End of first axis:", POINT),
-                          ("End of second axis:", DISTANCE)]
-            self.step_index = 0
-            return "Ellipse: AroundCurve mode -- select a curve", False
-        if name == "Corner":
-            if self.args:
-                return "Ellipse: Corner is chosen before the first point", False
-            self.steps = [("First corner:", POINT), ("Other corner:", POINT)]
-            self._flow = None
-            self._corner = True
-            return "Ellipse: Corner mode -- pick two opposite corners", False
+            self.steps, self._flow, self._corner, self.step_index = list(type(self).steps), None, False, 0
+            return self._feed_native(name, ctx)
         return super().on_mode(name, ctx)
 
     def _distance_base(self):
@@ -5647,74 +5713,16 @@ class EllipseCmd(Command):
         return None
 
     def execute(self, ctx: NarwhalContext):
-        if getattr(self, "_corner", False):
-            # the rectangle's sides run along the CPlane axes (as Rectangle's do); the
-            # ellipse is inscribed in it: centre the middle, semi-axes half the sides
-            c1, c2 = self.args
-            p = self._active_cplane(ctx)
-            u1, v1, w1 = p.from_world(c1)
-            u2, v2, _w2 = p.from_world(c2)
-            if abs(u2 - u1) <= 1e-12 or abs(v2 - v1) <= 1e-12:
-                return "Ellipse: the two corners must differ in both directions", True
-            cu, cv = (u1 + u2) / 2, (v1 + v2) / 2
-            self.args = [p.to_world(cu, cv, w1), p.to_world(max(u1, u2), cv, w1),
-                         p.to_world(cu, max(v1, v2), w1)]
-        flow = getattr(self, "_flow", None)
-        if flow == "Diameter":
-            s0, s1, a2 = self.args
-            center = tuple((s0[i] + s1[i]) / 2 for i in range(3))
-            self.args = [center, tuple(s1), a2]
-        elif flow == "Vertical":
-            # OURS (#37), after Circle Vertical: the ellipse stands in the vertical plane
-            # through the centre that contains the CPlane normal and the direction to the
-            # first pick. The first semi-axis is the distance to that pick, along its
-            # direction in the CPlane; the second runs along the normal, as long as the
-            # second pick's offset from the first axis (the default flow's rule).
-            center, p1, p2 = self.args
-            n = tuple(self._active_cplane(ctx).zaxis)
-            d = _sub3(p1, center)
-            u = cplane.normalize(tuple(d[i] - cplane.dot(d, n) * n[i] for i in range(3)))
-            if u is None:
-                return ("Ellipse: pick the first axis away from the centre along the "
-                        "construction plane"), True
-            w = _sub3(p2, center)
-            off = tuple(w[i] - cplane.dot(w, u) * u[i] for i in range(3))
-            a, b = math.dist(center, p1), math.sqrt(cplane.dot(off, off))
-            self.args = [center, tuple(center[i] + a * u[i] for i in range(3)),
-                         tuple(center[i] + b * n[i] for i in range(3))]
-        elif flow == "FromFoci":
-            f1, f2, on = self.args
-            center = tuple((f1[i] + f2[i]) / 2 for i in range(3))
-            c = math.dist(f1, f2) / 2
-            a = (math.dist(on, f1) + math.dist(on, f2)) / 2
-            u = cplane.normalize(_sub3(f2, f1))
-            if u is None or not a > c:
-                return "Ellipse: the foci must differ and the point lie off the focal segment", True
-            n = cplane.normalize(cplane.cross(_sub3(f2, f1), _sub3(on, f1))) or \
-                tuple(self._active_cplane(ctx).zaxis)
-            v = cplane.cross(n, u)
-            b = math.sqrt(a * a - c * c)
-            self.args = [center, tuple(center[i] + a * u[i] for i in range(3)),
-                         tuple(center[i] + b * v[i] for i in range(3))]
-            if self.opt.get("MarkFoci"):
-                for f in (f1, f2):
-                    ctx.add_geometry(bridge.make_point(f), "Point")
-        elif flow == "AroundCurve":
-            curve_ref, center_pick, p1, p2 = self.args
-            try:
-                sol = self._around_curve_solve(ctx, curve_ref, center_pick, p1, p2)
-            except (ValueError, RuntimeError) as exc:
-                return str(exc), True
-            self.args = [sol.center, sol.axis1, sol.axis2]
-        center, a1, a2 = self.args
-        a2 = self.second_axis_end(center, a1, a2)
-        la = math.dist(center, a1)
-        lb = math.dist(center, a2)
-        if la < 1e-9 or lb < 1e-9:
-            return "Ellipse: both axes must have non-zero length", True
-        geom = bridge.make_ellipse(center, a1, a2)
+        """Host compatibility execution for `AroundCurve` only (all other modes run in
+        `native/command_core`)."""
+        curve_ref, center_pick, p1, p2 = self.args
+        try:
+            sol = self._around_curve_solve(ctx, curve_ref, center_pick, p1, p2)
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
+        geom = bridge.make_ellipse(sol.center, sol.axis1, sol.axis2)
         _, display_name = ctx.add_geometry(geom, "Ellipse")
-        return f"Created {display_name} (a={la:g}, b={lb:g})", True
+        return f"Created {display_name} (a={sol.semi_a:g}, b={sol.semi_b:g})", True
 
 
 class PolygonCmd(Command):

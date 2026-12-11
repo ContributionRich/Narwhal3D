@@ -17,9 +17,10 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::ellipse;
 use crate::protocol::{
-    Arg, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step, StepKind,
-    Value,
+    Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step,
+    StepKind, Value,
 };
 use crate::text;
 use std::sync::{Arc, OnceLock};
@@ -41,6 +42,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Ellipse = 14,
 }
 
 impl CommandId {
@@ -59,6 +61,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::Ellipse),
             _ => None,
         }
     }
@@ -356,6 +359,7 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            Self::Ellipse => ellipse::descriptor(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -458,6 +462,10 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// One exact rational ellipse (#323): `nc_session_effect_points` gives
+    /// `[center, axis1, axis2]` (or `[center, axis1, axis2, focus1, focus2]` when
+    /// `FromFoci` + `MarkFoci=Yes`); the reply/claim `point` is `center`.
+    CreateEllipse = 13,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -478,6 +486,8 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Exact world-space ellipse (center, axis1, axis2) and optional focus markers.
+    CreateEllipse(ellipse::EllipseGeometry),
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +517,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -584,6 +595,10 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// The full active CPlane at the latest input (used by `Ellipse` Corner/Vertical/FromFoci).
+    cplane: CPlane,
+    /// Active construction mode for `Ellipse` (#323).
+    ellipse_mode: ellipse::Mode,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -625,6 +640,8 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
+            ellipse_mode: ellipse::Mode::Default,
         };
         session.after(0, step)
     }
@@ -752,6 +769,30 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Ellipse) => {
+                        let mark_foci = matches!(
+                            self.protocol.option_value("MarkFoci"),
+                            Some(Value::Bool(true))
+                        );
+                        match ellipse::build(
+                            self.ellipse_mode,
+                            &self.protocol.args,
+                            &self.cplane,
+                            mark_foci,
+                        ) {
+                            Ok(geom) => Payload::CreateEllipse(geom),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) if c == CommandId::Mirror => {
@@ -834,6 +875,9 @@ impl Session {
             // MEASURED `CopyCmd.prompt`: after a placed copy the TO step says when to stop.
             return (self.protocol.step_index == 2 && !self.copies.is_empty())
                 .then_some("Point to copy to. Press Enter when done:");
+        }
+        if self.command == Some(CommandId::Ellipse) {
+            return ellipse::step_prompt(self.ellipse_mode, self.protocol.step_index);
         }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
@@ -1141,8 +1185,26 @@ impl Session {
             revision,
             normal: ctx.cplane.z,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
             ..self.clone()
         };
+        if self.command == Some(CommandId::Ellipse) {
+            if let Input::Text(t) = input {
+                if let Some(mode_name) = self.protocol.peek_mode(t, ctx) {
+                    let (new_mode, message) =
+                        ellipse::handle_mode(mode_name, !self.protocol.args.is_empty())?;
+                    if let Some(m) = new_mode {
+                        next.ellipse_mode = m;
+                    }
+                    let step = Step {
+                        message,
+                        next: Next::Continue,
+                        clear_selection: false,
+                    };
+                    return Ok(next.after(request, step));
+                }
+            }
+        }
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
                 // MEASURED `CircleCmd._feed`: a bare "diameter"/"radius" sets the size mode
@@ -1196,7 +1258,7 @@ impl Session {
             let step = next.copy_to(input, ctx);
             return Ok(next.after(request, step));
         }
-        let step = match input {
+        let mut step = match input {
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
                 next: Next::Finish,
@@ -1217,6 +1279,12 @@ impl Session {
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Ellipse)
+            && step.next == Next::Continue
+            && next.protocol.args.len() >= ellipse::step_count(next.ellipse_mode)
+        {
+            step.next = Next::Execute;
+        }
         Ok(next.after(request, step))
     }
 
@@ -1332,8 +1400,24 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::CreateEllipse(geom) => match geom.foci {
+                Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
+                None => vec![geom.center, geom.axis1, geom.axis2],
+            },
             _ => Vec::new(),
         })
+    }
+
+    /// World points collected so far in this session (read-only, for live host preview).
+    pub fn collected_points(&self) -> Vec<[f64; 3]> {
+        self.protocol
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Accept the host's outcome for the pending effect.
@@ -1361,7 +1445,10 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreateEllipse
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }
@@ -1455,6 +1542,15 @@ impl Session {
                 let message = if let Payload::CreateCircle(_, radius, _) = pending.payload {
                     // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
                     format!("Created {text} (r={})", text::format_g(radius))
+                } else if let Payload::CreateEllipse(geom) = pending.payload {
+                    // MEASURED `EllipseCmd.execute`: f"Created {display_name} (a={la:g}, b={lb:g})".
+                    let la = text::dist(geom.center, geom.axis1);
+                    let lb = text::dist(geom.center, geom.axis2);
+                    format!(
+                        "Created {text} (a={}, b={})",
+                        text::format_g(la),
+                        text::format_g(lb)
+                    )
                 } else if creates {
                     format!("Created {text}")
                 } else {

@@ -47,6 +47,7 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_ELLIPSE 14u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,10 +77,14 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* One exact rational ellipse (#323): nc_session_effect_points gives {centre, axis1, axis2}
+ * (or {centre, axis1, axis2, focus1, focus2} when FromFoci + MarkFoci=Yes); point[] = centre.
+ * APPLIED as CREATE_POINT; the message adds " (a=<%g>, b=<%g>)". */
+#define NC_EFFECT_CREATE_ELLIPSE 13u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_ELLIPSE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).
@@ -208,6 +213,9 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+/* Read-only (#323): points collected so far in an active session (for live host preview).
+ * In: request=0, effect=0, points_capacity. Out: count (and points on NC_OK). */
+int32_t nc_session_collected_points(NcSession session, NcEffectPoints *points);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

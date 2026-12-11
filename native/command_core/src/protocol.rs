@@ -177,6 +177,17 @@ impl CPlane {
         ]
     }
 
+    /// `cplane.CPlane.from_world`: world point -> CPlane `(u, v, w)`.
+    pub fn from_world(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = [
+            p[0] - self.origin[0],
+            p[1] - self.origin[1],
+            p[2] - self.origin[2],
+        ];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
+
     /// `cplane.CPlane.vector_to_world`.
     pub fn vector_to_world(&self, u: f64, v: f64, w: f64) -> [f64; 3] {
         let (x, y, z) = (self.x, self.y, self.z);

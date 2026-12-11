@@ -2716,6 +2716,29 @@
       "issue": 522,
       "note": "Inline retirement: Python WeakKeyDictionary dict state machine (_state, _entry, batch/created/previous/current lists) was deleted; thin wrappers remain to adapt weak per-model handles to narwhal_selection_state_json in native/application_core.",
       "inline": true
+    },
+    {
+      "id": "ellipse-command-family-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "EllipseCmd.second_axis_end"
+      ],
+      "bytes": 4950,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/ellipse.rs CommandId::Ellipse (NC_COMMAND_ELLIPSE / NC_EFFECT_CREATE_ELLIPSE) via narwhal3d/native_command.py",
+      "status": "retired",
+      "reachable": "none: Default, Corner, Diameter, Vertical, and FromFoci (+ MarkFoci, Deformable) execute natively in command_core with no Python fallback; AroundCurve remains an explicitly labelled compatibility path reusing native/pure_core/src/ellipse_around_curve.rs",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_ellipse_native.py"
+        ],
+        "mutants": [
+          "native/command_core/src/ellipse.rs Corner mode drops CPlane transform (uses raw world coordinates instead of cplane.from_world/to_world): ellipse_corner_mode_on_non_world_cplane_and_refusals and spike/test_ellipse_native.py RED"
+        ]
+      },
+      "issue": 323,
+      "note": "Retired EllipseCmd.second_axis_end and the Python Default/Corner/Diameter/Vertical/FromFoci step/option policy and axis math into native/command_core/src/ellipse.rs."
     }
   ]
 }
