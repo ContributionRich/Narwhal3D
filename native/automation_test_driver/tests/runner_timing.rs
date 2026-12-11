@@ -325,10 +325,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
-// and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
+// and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 const REVIEWED_DISPATCH_SHA: &str =
-    "921eec937e10c8f8629c98b526cf14f6d55bdb95e5008613991dc0e25c90821c";
-const REVIEWED_ADDITIONS: [&str; 76] = [
+    "c13f8eadf10d4e7671f212ef40525c92365decc9faac3a6e178f81586b918bca";
+const REVIEWED_ADDITIONS: [&str; 77] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -476,6 +476,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offset_shell.py
 "#,
     r#"    spike/test_transform_normal_options.py
+"#,
+    r#"    spike/test_array_linear_spacing.py
 "#,
     r#"    spike/test_display_modes_ghosted_xray.py
 "#,
