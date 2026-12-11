@@ -881,6 +881,7 @@
       "spike/test_snap_source_memo.py",
       "spike/test_solid_previews.py",
       "spike/test_spiral.py",
+      "spike/test_split_isocurve_pick_gui.py",
       "spike/test_split_isocurve_shrink.py",
       "spike/test_subcrv_input.py",
       "spike/test_surface_display_params.py",
