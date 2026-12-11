@@ -184,16 +184,23 @@
       "bytes": 5444,
       "native_adapter": "narwhal3d/native_intersect.py",
       "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_record_hits",
-      "status": "twin",
-      "reachable": "runtime parity witnesses re-run the Python recursion before the native polyline route activates",
+      "status": "retired",
+      "reachable": "none: the polyline record route no longer re-runs the Python recursion against the SDK at load; on a qualified platform the record export answers directly",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/curvex_record_witnesses.rs",
+          "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv",
           "spike/test_native_intersect.py",
           "native/pure_core/tests/curvex_host_cases.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/curvex.rs line_point_at always takes the from-side branch (t < 0.5 -> t < 2.0): curvex_record_witnesses RED, curvex_host_cases stays green",
+          "native/pure_core/src/curvex.rs Polyline::parameter_search snap tolerance zeroed (ON_SQRT_EPSILON * 0.0): curvex_record_witnesses RED, curvex_host_cases stays green",
+          "narwhal3d/native_intersect.py _python_hits redefined: test_native_intersect retirement check RED"
+        ]
       },
-      "issue": 306
+      "issue": 306,
+      "note": "The 13 runtime witness pairs (seed 20261121) are frozen as Encode() records plus the SDK recursion's hits, bit for bit, captured on rhino3dm 8.35.0 Linux x86_64 (capture run twice, byte-identical; Rust export equal on every pair). Generator backed up locally."
     },
     {
       "id": "offset-compact-fit",
