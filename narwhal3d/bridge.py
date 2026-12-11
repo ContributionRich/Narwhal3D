@@ -5560,7 +5560,10 @@ def _curve_details(geom, measure=True):
     if not measure:
         return rows
     an = _analysis()
-    rows.append(("Length", _num(an.curve_length(geom))))
+    try:
+        rows.append(("Length", _num(an.curve_length(geom))))
+    except an.CurveLengthError as err:
+        rows.append(("Length", f"cannot be measured exactly ({err.reason})"))
     if closed:
         got = an.planar_curve_area_centroid(geom)
         if got is not None:

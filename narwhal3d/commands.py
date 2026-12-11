@@ -15563,11 +15563,21 @@ class LengthCmd(Command):
         return super()._feed_objects_step(text, ctx)
 
     def execute(self, ctx: NarwhalContext):
+        from . import analysis
+
         name = self.args[0]
         geom = ctx.geom_by_name(name)
         if not isinstance(geom, r3.Curve):
             return f"No curve named {name!r}", True
-        return self._format(ctx, [(name, self._curve_length(geom), geom.IsClosed)]), True
+        try:
+            length = self._curve_length(geom)
+        except analysis.CurveLengthError as err:
+            return self._refusal(name, err), True
+        return self._format(ctx, [(name, length, geom.IsClosed)]), True
+
+    @staticmethod
+    def _refusal(label, err):
+        return f"{label}: length cannot be measured exactly ({err.reason})"
 
     # -- measuring ----------------------------------------------------------------------
 
@@ -15593,11 +15603,10 @@ class LengthCmd(Command):
             return None
         if isinstance(geom, r3.PolyCurve):
             try:
-                if 0 <= index < int(geom.SegmentCount):
-                    seg = geom.SegmentCurve(index)
-                    return None if seg is None else LengthCmd._curve_length(seg)
+                seg = geom.SegmentCurve(index) if 0 <= index < int(geom.SegmentCount) else None
             except Exception:  # noqa: BLE001
                 return None
+            return None if seg is None else LengthCmd._curve_length(seg)
         return None
 
     @staticmethod
@@ -15619,10 +15628,17 @@ class LengthCmd(Command):
 
     def _measure_selection(self, ctx):
         """The report for the current selection (segments + curves), or None."""
+        from . import analysis
+
         items, notes, owners = [], [], set()
         for name, kind, index in sorted(self._selected_subobjects(ctx)):
             if kind == "Segment":
-                length = self._segment_length(ctx.geom_by_name(name), index)
+                try:
+                    length = self._segment_length(ctx.geom_by_name(name), index)
+                except analysis.CurveLengthError as err:
+                    notes.append(self._refusal(f"segment {index} of {name}", err))
+                    owners.add(name)
+                    continue
                 if length is None:
                     notes.append(f"segment {index} of {name} no longer exists")
                     continue
@@ -15632,6 +15648,10 @@ class LengthCmd(Command):
                 try:
                     curve = curve_inputs.resolve(ctx, ("edge", name, index))
                     length = self._curve_length(curve)
+                except analysis.CurveLengthError as err:
+                    notes.append(self._refusal(f"edge {index} of {name}", err))
+                    owners.add(name)
+                    continue
                 except (curve_inputs.CurveInputError, ValueError) as error:
                     notes.append(f"edge {index} of {name}: {error}")
                     continue
@@ -15647,7 +15667,12 @@ class LengthCmd(Command):
                 continue
             geom = ctx.geom_by_name(name)
             if isinstance(geom, r3.Curve):
-                items.append((name, self._curve_length(geom), geom.IsClosed))
+                try:
+                    length = self._curve_length(geom)
+                except analysis.CurveLengthError as err:
+                    notes.append(self._refusal(name, err))
+                    continue
+                items.append((name, length, geom.IsClosed))
         if not items:
             return "\n".join(notes) if notes else None
         return "\n".join([self._format(ctx, items)] + notes)
