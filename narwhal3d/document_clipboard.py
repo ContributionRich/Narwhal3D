@@ -1,20 +1,19 @@
 """Portable Narwhal3D document-fragment clipboard encoding.
 
-The clipboard payload is public-neutral text: a recognizable versioned prefix followed by
-base64(zlib(JSON)). Geometry, layers, materials, and groups use rhino3dm CommonObject
-archive dictionaries. ObjectAttributes are the exception: this rhino3dm build decodes their
-archive as an unusable base CommonObject, so the document fields the app supports are
-encoded explicitly instead.
-
-This module has no Blender, UI, model, or platform dependency. Commands provide clipboard
-transport and apply decoded fragments to a document.
+The clipboard text envelope (prefix, version gate, base64, streaming-bounded zlib,
+JSON schema, and layer-cycle validation) is owned by native Rust (`narwhal_application_core`
+clipboard_envelope ABI1). This module keeps only rhino3dm CommonObject archive encode/decode,
+ObjectAttributes reconstruction, and the thin fail-closed ctypes adapter.
 """
 from __future__ import annotations
 
-import base64
+import ctypes
 import json
-import zlib
+import os
+import platform
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import rhino3dm as r3
 
@@ -23,6 +22,13 @@ FORMAT = "narwhal3d-document-fragment"
 VERSION = 1
 PREFIX = "application/x-narwhal3d-document-fragment;version=1+zlib+base64,"
 MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+
+_ROOT = Path(__file__).resolve().parents[1]
+_ENV_PATH = "NARWHAL_APPLICATION_CORE"
+_ABI_VERSION = 1
+_MIN_CAPACITY = 16384
+_MAX_OUTPUT_BYTES = 512 * 1024 * 1024
+_ByteP = ctypes.POINTER(ctypes.c_ubyte)
 
 _ATTRIBUTE_FIELDS = (
     "Name",
@@ -44,6 +50,10 @@ _process_text = None
 
 class ClipboardFormatError(ValueError):
     """The clipboard does not contain a valid Narwhal3D document fragment."""
+
+
+class ClipboardNativeUnavailable(RuntimeError):
+    """The native application-core library is missing, unloadable, or lacks clipboard ABI1."""
 
 
 @dataclass
@@ -81,6 +91,94 @@ def process_text() -> str | None:
     return _process_text
 
 
+def _library_name() -> str:
+    return "narwhal_application_core.dll" if sys.platform == "win32" else "libnarwhal_application_core.so"
+
+
+def _platform_tag() -> str:
+    system = "windows" if sys.platform == "win32" else sys.platform
+    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+    return f"{system}-{machine}"
+
+
+def _load_native():
+    explicit = os.environ.get(_ENV_PATH)
+    if explicit is not None:
+        if not explicit:
+            raise ClipboardNativeUnavailable("empty NARWHAL_APPLICATION_CORE path")
+        candidates = (Path(explicit).expanduser(),)
+    else:
+        name = _library_name()
+        candidates = (
+            _ROOT / "narwhal3d" / "native" / name,
+            _ROOT / "artifacts" / "application-core" / _platform_tag() / name,
+        )
+    for path in candidates:
+        if explicit is None and not path.exists():
+            continue
+        try:
+            library = ctypes.CDLL(str(path.resolve()))
+            abi = library.narwhal_clipboard_envelope_abi
+            abi.argtypes = []
+            abi.restype = ctypes.c_uint32
+            if abi() != _ABI_VERSION:
+                raise ClipboardNativeUnavailable(f"clipboard envelope ABI must be {_ABI_VERSION}")
+            call = library.narwhal_clipboard_envelope_json
+            call.argtypes = [_ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t]
+            call.restype = ctypes.c_ssize_t
+            return call
+        except ClipboardNativeUnavailable:
+            raise
+        except (AttributeError, OSError, TypeError, ctypes.ArgumentError) as exc:
+            raise ClipboardNativeUnavailable(f"cannot load clipboard envelope ABI1 from {path}: {exc}") from exc
+    raise ClipboardNativeUnavailable("application-core library with clipboard envelope ABI1 is not installed")
+
+
+def _call_native(request: dict) -> dict:
+    call = _load_native()
+    raw = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    in_buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+    capacity = min(max(_MIN_CAPACITY, len(raw) * 2), _MAX_OUTPUT_BYTES)
+    for _ in range(2):
+        out_buf = (ctypes.c_ubyte * capacity)()
+        written = call(in_buf, len(raw), out_buf, capacity)
+        if written < 0:
+            raise ClipboardFormatError("native clipboard envelope call failed")
+        if written <= capacity:
+            reply = json.loads(bytes(out_buf[:written]).decode("utf-8"))
+            if reply.get("status") != "ok":
+                raise ClipboardFormatError(
+                    reply.get("message") or reply.get("code") or "malformed Narwhal3D document fragment"
+                )
+            return reply
+        if written > _MAX_OUTPUT_BYTES:
+            raise ClipboardFormatError("clipboard document fragment is too large")
+        capacity = int(written)
+    raise ClipboardFormatError("native clipboard envelope reply did not stabilize")
+
+
+def encode_envelope(objects: list, layers: dict, materials: dict, groups: dict) -> str:
+    """Validate and encode a fragment payload through the native Rust envelope ABI."""
+    reply = _call_native({
+        "op": "encode",
+        "objects": objects,
+        "layers": layers,
+        "materials": materials,
+        "groups": groups,
+    })
+    return str(reply["text"])
+
+
+def decode_envelope(text: str, *, max_uncompressed_bytes: int | None = None) -> dict:
+    """Validate and decode a clipboard text envelope through the native Rust ABI."""
+    if not isinstance(text, str):
+        raise ClipboardFormatError("clipboard content is not text")
+    req = {"op": "decode", "text": text}
+    if max_uncompressed_bytes is not None:
+        req["max_uncompressed_bytes"] = int(max_uncompressed_bytes)
+    return _call_native(req)["document"]
+
+
 def _json_value(value):
     enum_name = type(value).__name__
     if enum_name in _ENUMS and hasattr(value, "value"):
@@ -112,39 +210,22 @@ def _attribute_record(attributes) -> dict:
 
 
 def _decode_attributes(record) -> r3.ObjectAttributes:
-    if not isinstance(record, dict) or not isinstance(record.get("fields"), dict):
-        raise ClipboardFormatError("malformed object attributes")
     attributes = r3.ObjectAttributes()
     fields = record["fields"]
     for name in _ATTRIBUTE_FIELDS:
-        if name not in fields:
-            raise ClipboardFormatError(f"object attributes omit {name}")
         value = fields[name]
         if isinstance(value, dict) and "enum" in value:
-            enum_type = _ENUMS.get(value.get("enum"))
-            if enum_type is None:
-                raise ClipboardFormatError(f"unsupported attribute enum {value.get('enum')!r}")
             try:
-                value = enum_type(int(value["value"]))
+                value = _ENUMS[value["enum"]](int(value["value"]))
             except (KeyError, TypeError, ValueError) as exc:
                 raise ClipboardFormatError(f"invalid {name} enum value") from exc
         elif name == "ObjectColor":
-            if not isinstance(value, list) or len(value) not in (3, 4):
-                raise ClipboardFormatError("invalid ObjectColor")
-            try:
-                value = tuple(int(component) for component in value)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ClipboardFormatError("invalid ObjectColor") from exc
+            value = tuple(int(component) for component in value)
         try:
             setattr(attributes, name, value)
         except Exception as exc:  # noqa: BLE001
             raise ClipboardFormatError(f"could not restore object attribute {name}: {exc}") from exc
-    rows = record.get("user_strings", [])
-    if not isinstance(rows, list):
-        raise ClipboardFormatError("malformed object user text")
-    for row in rows:
-        if not isinstance(row, list) or len(row) != 2:
-            raise ClipboardFormatError("malformed object user text row")
+    for row in record.get("user_strings", []):
         if not attributes.SetUserString(str(row[0]), str(row[1])):
             raise ClipboardFormatError(f"could not restore object user text {row[0]!r}")
     return attributes
@@ -166,8 +247,6 @@ def _common_record(value, expected_type, label: str) -> dict:
 
 
 def _decode_common(record, expected_type, label: str):
-    if not isinstance(record, dict):
-        raise ClipboardFormatError(f"malformed {label} archive")
     try:
         value = r3.CommonObject.Decode(record)
     except Exception as exc:  # noqa: BLE001
@@ -180,12 +259,7 @@ def _decode_common(record, expected_type, label: str):
 
 
 def encode_fragment(file, objects) -> str:
-    """Encode selected File3dm objects atomically as one portable text fragment.
-
-    Every selected object and every referenced table entry is encoded and test-decoded before
-    text is returned. A caller can therefore leave the previous clipboard untouched whenever
-    this function raises.
-    """
+    """Encode selected File3dm objects atomically as one portable text fragment."""
     selected = list(objects or ())
     if not selected:
         raise ClipboardFormatError("no document objects are selected")
@@ -273,129 +347,37 @@ def encode_fragment(file, objects) -> str:
             "groups": group_keys,
         })
 
-    document = {
-        "format": FORMAT,
-        "version": VERSION,
-        "objects": rows,
-        "layers": layers,
-        "materials": materials,
-        "groups": groups,
-    }
-    try:
-        raw = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        payload = base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
-    except Exception as exc:  # noqa: BLE001
-        raise ClipboardFormatError(f"could not build clipboard fragment: {exc}") from exc
-    return PREFIX + payload
-
-
-def _unpack(text: str) -> dict:
-    if not isinstance(text, str):
-        raise ClipboardFormatError("clipboard content is not text")
-    if not text.startswith(PREFIX):
-        raise ClipboardFormatError(
-            "clipboard does not contain a Narwhal3D document fragment; text and images are not implemented"
-        )
-    encoded = text[len(PREFIX):]
-    try:
-        compressed = base64.b64decode(encoded.encode("ascii"), validate=True)
-        inflater = zlib.decompressobj()
-        raw = inflater.decompress(compressed, MAX_UNCOMPRESSED_BYTES + 1)
-        if len(raw) > MAX_UNCOMPRESSED_BYTES or inflater.unconsumed_tail:
-            raise ClipboardFormatError("clipboard document fragment is too large")
-        raw += inflater.flush()
-        if len(raw) > MAX_UNCOMPRESSED_BYTES:
-            raise ClipboardFormatError("clipboard document fragment is too large")
-        if not inflater.eof or inflater.unused_data:
-            raise ClipboardFormatError("malformed compressed clipboard document fragment")
-        value = json.loads(raw.decode("utf-8"))
-    except ClipboardFormatError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise ClipboardFormatError(f"malformed Narwhal3D document fragment: {exc}") from exc
-    if not isinstance(value, dict) or value.get("format") != FORMAT:
-        raise ClipboardFormatError("clipboard document fragment has the wrong format")
-    if value.get("version") != VERSION:
-        raise ClipboardFormatError(
-            f"clipboard document fragment version {value.get('version')!r} is not supported"
-        )
-    return value
+    return encode_envelope(rows, layers, materials, groups)
 
 
 def decode_fragment(text: str) -> DecodedFragment:
     """Strictly decode and validate a fragment without mutating a document."""
-    document = _unpack(text)
-    raw_layers = document.get("layers")
-    raw_materials = document.get("materials")
-    raw_groups = document.get("groups")
-    raw_objects = document.get("objects")
-    if not all(isinstance(value, dict)
-               for value in (raw_layers, raw_materials, raw_groups)):
-        raise ClipboardFormatError("malformed clipboard document tables")
-    if not isinstance(raw_objects, list) or not raw_objects:
-        raise ClipboardFormatError("clipboard document fragment contains no objects")
-
+    document = decode_envelope(text)
     materials = {
         str(key): _decode_common(record, r3.Material, str(key))
-        for key, record in raw_materials.items()
+        for key, record in document["materials"].items()
     }
     groups = {
         str(key): _decode_common(record, r3.Group, str(key))
-        for key, record in raw_groups.items()
+        for key, record in document["groups"].items()
     }
-    layers = {}
-    for key, record in raw_layers.items():
-        if not isinstance(record, dict):
-            raise ClipboardFormatError(f"malformed layer {key!r}")
-        parent_key = record.get("parent")
-        material_key = record.get("material")
-        if parent_key is not None and str(parent_key) not in raw_layers:
-            raise ClipboardFormatError(f"layer {key!r} refers to a missing parent")
-        if material_key is not None and str(material_key) not in materials:
-            raise ClipboardFormatError(f"layer {key!r} refers to a missing material")
-        layers[str(key)] = DecodedLayer(
-            _decode_common(record.get("archive"), r3.Layer, str(key)),
-            str(parent_key) if parent_key is not None else None,
-            str(material_key) if material_key is not None else None,
+    layers = {
+        str(key): DecodedLayer(
+            _decode_common(record["archive"], r3.Layer, str(key)),
+            str(record["parent"]) if record.get("parent") is not None else None,
+            str(record["material"]) if record.get("material") is not None else None,
         )
-
-    visiting = set()
-    visited = set()
-
-    def validate_layer_parent(key):
-        if key in visited:
-            return
-        if key in visiting:
-            raise ClipboardFormatError("clipboard layers contain a parent cycle")
-        visiting.add(key)
-        parent_key = layers[key].parent_key
-        if parent_key is not None:
-            validate_layer_parent(parent_key)
-        visiting.remove(key)
-        visited.add(key)
-
-    for key in layers:
-        validate_layer_parent(key)
-
-    objects = []
-    for number, record in enumerate(raw_objects):
-        if not isinstance(record, dict):
-            raise ClipboardFormatError(f"malformed object {number + 1}")
-        layer_key = str(record.get("layer"))
-        if layer_key not in layers:
-            raise ClipboardFormatError(f"object {number + 1} refers to a missing layer")
-        material_key = record.get("material")
-        if material_key is not None and str(material_key) not in materials:
-            raise ClipboardFormatError(f"object {number + 1} refers to a missing material")
-        group_keys = record.get("groups", [])
-        if not isinstance(group_keys, list) or any(str(key) not in groups for key in group_keys):
-            raise ClipboardFormatError(f"object {number + 1} refers to a missing group")
-        objects.append(DecodedObject(
-            _decode_common(record.get("geometry"), r3.GeometryBase,
+        for key, record in document["layers"].items()
+    }
+    objects = tuple(
+        DecodedObject(
+            _decode_common(record["geometry"], r3.GeometryBase,
                            f"object {number + 1} geometry"),
-            _decode_attributes(record.get("attributes")),
-            layer_key,
-            str(material_key) if material_key is not None else None,
-            tuple(str(key) for key in group_keys),
-        ))
-    return DecodedFragment(tuple(objects), layers, materials, groups)
+            _decode_attributes(record["attributes"]),
+            str(record["layer"]),
+            str(record["material"]) if record.get("material") is not None else None,
+            tuple(str(key) for key in record.get("groups", [])),
+        )
+        for number, record in enumerate(document["objects"])
+    )
+    return DecodedFragment(objects, layers, materials, groups)

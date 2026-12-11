@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Real-rhino3dm host smoke, adapter routing, refusal and qualification checks for intersect.
+"""Real-rhino3dm host smoke, adapter routing and named refusals for intersect.
 
-Direct NURBS/record C ABI safety, 64 KiB thread-stack recursion, and closed-form
-intersection cases live in `native/pure_core/tests/curvex_host_cases.rs` and
-`native/pure_core/src/curvex_polyline_cases.rs`. This trimmed host suite keeps
-actual-SDK curve/Split/Trim parity smoke, adapter refusals, and `check_pure_core` probes.
+The retired Python recursion's answers are frozen bit for bit in
+`native/pure_core/tests/curvex_arc_frozen.rs` (ArcCurves and PolyCurves of arcs),
+`curvex_record_witnesses.rs` (polylines, lines, polycurves) and `curvex_host_cases.rs`;
+C ABI safety, the 64 KiB thread-stack recursion and closed-form cases live there too.
+This suite keeps the `check_pure_core` probes, closed-form smoke through the real SDK,
+which export each pair takes, and the refusals by name.
 """
 import importlib.util
 import math
 import os
 from pathlib import Path
-import platform
 import sys
 import types
 
@@ -73,14 +74,6 @@ def xyz(p):
     return (p.X, p.Y, p.Z)
 
 
-def python_only(fn, *args, **kw):
-    real = ix._native_point_hits
-    ix._native_point_hits = lambda *a: None
-    try:
-        return fn(*args, **kw)
-    finally:
-        ix._native_point_hits = real
-
 
 def refused(probe, path):
     try:
@@ -88,6 +81,19 @@ def refused(probe, path):
     except ValueError:
         return True
     return False
+
+
+def refusal(fn, *args):
+    """The `CurveIntersectRefused` message `fn(*args)` raises, or None."""
+    try:
+        fn(*args)
+    except native.CurveIntersectRefused as e:
+        return str(e)
+    return None
+
+
+def near(p, q, tol=1e-12):
+    return math.dist(p, q) <= tol
 
 
 # -- 1. Library probes (NURBS + record curve/curve qualification contracts) --
@@ -103,150 +109,111 @@ for label, probe, expected_id in (
     if sys.platform == "linux" and LIBM:
         check(refused(probe, LIBM), f"probe {label} refuses libm without export")
 
-# -- 2. Real-rhino3dm NURBS parity smoke --
+# -- 2. Closed-form smoke through the real SDK, and the export each pair takes --
 wave = cpc([(i, math.sin(i * 0.9) * 2, 0) for i in range(12)])
 circ = circle((5, 0, 0), 2)
-for label, a, b in (
-    ("cubic x circle", wave, circ),
-    ("circle x circle (rational)", circle((0, 0, 0), 5), circle((6, 1, 0), 4)),
-    ("tangent line on circle", circle((0, 0, 0), 2), line_nurbs((-3, 2, 0), (3, 2, 0))),
-    ("skew 3-D, no hit", cpc([(0, 0, 0), (1, 2, 1), (3, 1, 2), (4, 0, 3)]),
-     cpc([(0, 0, 5), (1, 2, 6), (3, 1, 7), (4, 0, 8)])),
+s3 = math.sqrt(3.0)
+arc_circle = r3.ArcCurve.CreateFromCircle(r3.Circle(P(0, 0, 0), 2.0))
+arc_half = r3.ArcCurve.CreateFromArc(r3.Arc(P(2, 0, 0), P(0, 2, 0), P(-2, 0, 0)))
+chord = r3.LineCurve(P(-3, 1, 0), P(3, 1, 0))
+joined = r3.PolyCurve()
+joined.Append(r3.LineCurve(P(-4, 0, 0), P(-2, 0, 0)))
+joined.Append(arc_half.Duplicate())
+for label, a, b, route, want in (
+    ("NURBS circle x NURBS line", circle((0, 0, 0), 2), line_nurbs((-3, 1, 0), (3, 1, 0)),
+     "arrays", [(s3, 1, 0), (-s3, 1, 0)]),
+    ("ArcCurve circle x LineCurve", arc_circle, chord, "records", [(s3, 1, 0), (-s3, 1, 0)]),
+    ("LineCurve x half ArcCurve", chord, arc_half, "records", [(-s3, 1, 0), (s3, 1, 0)]),
+    ("PolyCurve(line, arc) x LineCurve", joined, chord, "records", [(s3, 1, 0), (-s3, 1, 0)]),
 ):
-    before = native._native_calls
-    got = fields(ix.curve_curve(a, b))
-    want = fields(python_only(ix.curve_curve, a, b))
-    check(native._native_calls > before and got == want, f"{label}: {len(got)} hits match Python")
+    before = (native._native_calls, native._native_record_calls)
+    got = ix.curve_curve(a, b)
+    took = "arrays" if native._native_calls > before[0] else (
+        "records" if native._native_record_calls > before[1] else "none")
+    ok = took == route and len(got) == len(want) and all(
+        near(h.point, w) and near(xyz(a.PointAt(h.t_a)), w, 1e-9)
+        and near(xyz(b.PointAt(h.t_b)), w, 1e-9) for h, w in zip(got, want))
+    check(ok, f"{label}: {len(got)} closed-form hits through the {route} export")
+for label, a, b in (("cubic x circle", wave, circ),
+                    ("cubic x ArcCurve", wave, r3.ArcCurve.CreateFromCircle(r3.Circle(P(5, 0, 0), 2))),
+                    ("Rectangle x cubic", polyline([(2, -1, 0), (9, -1, 0), (9, 1.5, 0), (2, 1.5, 0), (2, -1, 0)]), wave)):
+    got = ix.curve_curve(a, b)
+    check(len(got) >= 2 and all(near(xyz(a.PointAt(h.t_a)), h.point, 1e-9)
+                                and near(xyz(b.PointAt(h.t_b)), h.point, 1e-9) for h in got),
+          f"{label}: {len(got)} hits lie on both curves")
 
-# Overlap-first, self-intersection refusal, missing library fallback, Newton fixed-point witness.
+# Overlap first, self-intersection refused.
 over_a, over_b = line_nurbs((0, 0, 0), (4, 0, 0)), line_nurbs((1, 0, 0), (6, 0, 0))
 before = native._native_calls
 ov = ix.curve_curve(over_a, over_b)
 check(native._native_calls == before and len(ov) == 1 and ov[0].overlap,
-      "overlap found by Python overlap test before recursion")
+      "overlap found by the overlap test before the recursion")
 try:
     ix.curve_curve(wave, wave)
     check(False, "self-intersection (a is b) must raise ValueError")
 except ValueError:
     check(True, "self-intersection (a is b) refused")
 
+# A polycurve that fails IsValid only for its own layout (a closed segment) is answered.
+loop = r3.PolyCurve()
+loop.Append(polyline([(0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 0, 0)]))
+loop.Append(r3.LineCurve(P(0, 0, 0), P(-3, 0, 0)))
+got = ix.curve_curve(loop, r3.LineCurve(P(2, -1, 0), P(2, 5, 0)))
+check(not loop.IsValid and len(got) == 2 and near(got[0].point, (2, 0, 0))
+      and near(got[1].point, (2, 1.5, 0)),
+      "a polycurve invalid only for a closed segment is intersected")
+
+# -- 3. Named refusals: nothing answers in Rust's place --
+check(not any(hasattr(ix, name) for name in
+              ("_subdivide", "_base_case", "_newton", "_solve2", "_velocity", "_split_mid",
+               "_boxes_overlap", "_is_linear_enough", "_segment_closest", "_dedupe",
+               "_native_point_hits")),
+      "the Python recursion is retired")
+check(not any(hasattr(native, name) for name in
+              ("QUALIFIED_PLATFORMS", "POLYLINE_QUALIFIED_PLATFORMS", "capability",
+               "polyline_capability", "_polyline_witnesses", "_python_hits")),
+      "platform gates and runtime witness parity are retired")
+brep_edge = r3.Brep.CreateFromCylinder(r3.Cylinder(r3.Circle(P(1, 0, 0), 3.0), 2.0), True, True).Edges[0]
+why = refusal(native.point_hits, chord, brep_edge, 1e-6, 40)
+check(why is not None and "BrepEdge" in why, f"a BrepEdge is refused by name: {why}")
+try:
+    ix.curve_curve(chord, brep_edge)
+    check(False, "curve_curve raises on a BrepEdge")
+except ValueError as e:
+    check(isinstance(e, native.CurveIntersectRefused), "curve_curve raises the refusal (a ValueError)")
+broken = r3.NurbsCurve(3, False, 3, 4)
+bad_arc = r3.ArcCurve.CreateFromCircle(r3.Circle(P(0, 0, 0), 1e-12))
+for label, a in (("invalid NurbsCurve", broken), ("invalid ArcCurve", bad_arc)):
+    why = refusal(native.point_hits, a, chord, 1e-6, 40)
+    check(why is not None and "not valid" in why, f"{label} refused by name: {why}")
+unit_a, unit_b = line_nurbs((0, -1, 0), (0, 1, 0)), line_nurbs((-1, 0, 0), (1, 0, 0))
+malformed = {
+    "max_depth -1": (unit_a, unit_b, 1e-6, -1),
+    "max_depth 65": (unit_a, unit_b, 1e-6, 65),
+    "max_depth 2**70": (unit_a, unit_b, 1e-6, 2 ** 70),
+    "max_depth 40.5": (unit_a, unit_b, 1e-6, 40.5),
+    "max_depth '40'": (unit_a, unit_b, 1e-6, "40"),
+    "max_depth None": (unit_a, unit_b, 1e-6, None),
+    "tol NaN": (unit_a, unit_b, math.nan, 40),
+    "tol inf": (unit_a, unit_b, math.inf, 40),
+    "tol 'x'": (unit_a, unit_b, "x", 40),
+    "tol None": (unit_a, unit_b, None, 40),
+    "point not curve": (P(0, 0, 0), unit_b, 1e-6, 40),
+}
+calls = (native._native_calls, native._native_record_calls)
+check(all(refusal(native.point_hits, *args) for args in malformed.values())
+      and (native._native_calls, native._native_record_calls) == calls,
+      f"all {len(malformed)} malformed calls refused by name before ctypes")
+check(native.point_hits(unit_a, unit_b, 1e-6, 40) == [((0.0, 0.0, 0.0), 1.0, 1.0)],
+      "a well-formed call still answers")
 os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "no-such-library.so")
 try:
-    before = native._native_calls
-    check(native._native_calls == before
-          and fields(ix.curve_curve(wave, circ)) == fields(python_only(ix.curve_curve, wave, circ)),
-          "missing library falls back to Python recursion")
+    ix.curve_curve(wave, circ)
+    check(False, "a missing library raises")
+except native.NativeIntersectError:
+    check(True, "a missing library raises NativeIntersectError")
 finally:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
-
-skew_a, skew_b = line_nurbs((0, 0, 0), (10, 0, 0)), line_nurbs((5, 1, 0), (5, 11, 0))
-vel_calls = 0
-real_vel = ix._velocity
-def _counting_vel(c, t):
-    global vel_calls
-    vel_calls += 1
-    return real_vel(c, t)
-ix._velocity = _counting_vel
-try:
-    py_skew = []
-    ix._subdivide(skew_a, skew_b, 2.0, 0, 40, py_skew)
-    py_skew = [(h.point, h.t_a, h.t_b) for h in ix._dedupe(py_skew, 2.0)]
-finally:
-    ix._velocity = real_vel
-check(len(py_skew) == 1 and native.point_hits(skew_a, skew_b, 2.0, 40) == py_skew and 0 < vel_calls <= 4,
-      f"Newton fixed-point witness ({vel_calls} velocity evaluations)")
-
-# -- 3. Platform gating & parity-failure contracts --
-check(native.QUALIFIED_PLATFORMS == gate.PURE_CORE_CURVE_HITS_QUALIFIED_PLATFORMS,
-      "NURBS qualified platforms match check_pure_core")
-check(native.POLYLINE_QUALIFIED_PLATFORMS == gate.PURE_CORE_CURVE_RECORD_HITS_QUALIFIED_PLATFORMS,
-      "polyline qualified platforms match check_pure_core")
-unit_a, unit_b = line_nurbs((0, -1, 0), (0, 1, 0)), line_nurbs((-1, 0, 0), (1, 0, 0))
-rect_g = polyline(((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, 0, 0)))
-cross_g = line_nurbs((2, -1, 0), (2, 3, 0))
-exp_rect_g = [((2.0, 0.0, 0.0), 0.5, 1.0), ((2.0, 2.0, 0.0), 2.5, 3.0)]
-real_plat, real_mach = sys.platform, platform.machine
-if real_plat in native.QUALIFIED_PLATFORMS:
-    check(native.capability() == "qualified"
-          and native.point_hits(unit_a, unit_b, 1e-6, 40) == [((0.0, 0.0, 0.0), 1.0, 1.0)],
-          f"{real_plat} NURBS route qualified and answers")
-try:
-    sys.platform = "win32"
-    native._signature = None
-    check(native.capability().startswith("not qualified on win32")
-          and native.point_hits(unit_a, unit_b, 1e-6, 40) is None,
-          "win32 disables NURBS native route")
-    for plat, mach in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-        sys.platform, platform.machine = plat, (lambda m=mach: m)
-        native._record_state = None
-        check(native.polyline_capability().startswith(f"not qualified on {plat}/{mach}")
-              and native.point_hits(rect_g, cross_g, 1e-6, 40) is None,
-              f"{plat}/{mach} disables polyline record route")
-finally:
-    sys.platform, platform.machine = real_plat, real_mach
-    native._signature = native._record_state = None
-
-check(not any(hasattr(native, name) for name in
-               ("_polyline_witnesses", "_polyline_parity", "_python_hits", "_hit_bits")),
-      "runtime SDK witness parity retired (frozen in curvex_record_witnesses.rs)")
-
-# -- 4. Polyline, LineCurve, PolyCurve, Split/Trim & routing smoke --
-rect = polyline([(2, -1, 0), (9, -1, 0), (9, 1.5, 0), (2, 1.5, 0), (2, -1, 0)])
-zig = polyline([(0, 0, 0), (3, 2, 0), (6, -1, 0), (10, 1, 0)])
-cutter_line = r3.LineCurve(P(4.1, -5, 0), P(4.6, 5, 0))
-pc = r3.PolyCurve()
-pc.Append(r3.LineCurve(P(1, -3, 0), P(4, 3, 0)))
-pc.Append(polyline([(4, 3, 0), (7, -2, 0), (10, 2, 0)]))
-here = (sys.platform, platform.machine())
-if here in native.POLYLINE_QUALIFIED_PLATFORMS:
-    check(native.polyline_capability() == "qualified"
-          and native.point_hits(rect_g, cross_g, 1e-6, 40) == exp_rect_g,
-          f"{here} polyline route qualified and answers rectangle")
-    for label, a, b in (("Rectangle x cubic", rect, wave), ("LineCurve x cubic", cutter_line, wave),
-                        ("PolyCurve x cubic", pc, wave)):
-        before = native._native_record_calls
-        got = ix.curve_curve(a, b)
-        check(native._native_record_calls - before == 1
-              and fields(got) == fields(python_only(ix.curve_curve, a, b)) and bool(got),
-              f"{label}: {len(got)} hits through record export match Python")
-    pieces = ix.split_curve_by(wave, [rect, zig])
-    ref_p = python_only(ix.split_curve_by, wave, [rect, zig])
-    check(len(pieces) == len(ref_p) > 1
-          and all(xyz(p.PointAtStart) == xyz(q.PointAtStart) and p.Domain.T1 == q.Domain.T1
-                  for p, q in zip(pieces, ref_p)),
-          f"Split cubic by Rectangle & Polyline: {len(pieces)} pieces match")
-    kept = ix.trim_curve_by(rect, [wave], (5.5, -1, 0))
-    ref_k = python_only(ix.trim_curve_by, rect, [wave], (5.5, -1, 0))
-    check(len(kept) == len(ref_k) >= 1
-          and all(p.Domain.T0 == q.Domain.T0 and p.Domain.T1 == q.Domain.T1
-                  for p, q in zip(kept, ref_k)),
-          f"Trim Rectangle by cubic: {len(kept)} pieces match")
-
-brep_edge = r3.Brep.CreateFromCylinder(r3.Cylinder(r3.Circle(P(1, 0, 0), 3.0), 2.0), True, True).Edges[0]
-check(native.point_hits(rect, brep_edge, 1e-6, 40) is None, "BrepEdge keeps Python recursion")
-before_both = (native._native_calls, native._native_record_calls)
-native.point_hits(wave, circ, 1e-6, 40)
-check((native._native_calls - before_both[0], native._native_record_calls - before_both[1]) == (1, 0),
-      "two NURBS curves take NURBS export, not record export")
-
-# -- 5. All 12 adapter-level malformed-input refusals before ctypes --
-broken = r3.NurbsCurve(3, False, 3, 4)
-malformed = {
-    "max_depth -1": native.point_hits(unit_a, unit_b, 1e-6, -1),
-    "max_depth 65": native.point_hits(unit_a, unit_b, 1e-6, 65),
-    "max_depth 2**70": native.point_hits(unit_a, unit_b, 1e-6, 2 ** 70),
-    "max_depth 40.5": native.point_hits(unit_a, unit_b, 1e-6, 40.5),
-    "max_depth '40'": native.point_hits(unit_a, unit_b, 1e-6, "40"),
-    "max_depth None": native.point_hits(unit_a, unit_b, 1e-6, None),
-    "tol NaN": native.point_hits(unit_a, unit_b, math.nan, 40),
-    "tol inf": native.point_hits(unit_a, unit_b, math.inf, 40),
-    "tol 'x'": native.point_hits(unit_a, unit_b, "x", 40),
-    "tol None": native.point_hits(unit_a, unit_b, None, 40),
-    "point not curve": native.point_hits(P(0, 0, 0), unit_b, 1e-6, 40),
-    "invalid NurbsCurve": native.point_hits(broken, unit_b, 1e-6, 40),
-}
-check(all(v is None for v in malformed.values()),
-      f"adapter refuses all {len(malformed)} malformed calls before ctypes")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

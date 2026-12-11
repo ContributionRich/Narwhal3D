@@ -1,46 +1,32 @@
-"""Required Rust-backed ``SubCrv`` domain/interval normalization and seam-wrap planning.
-
-Python owns SDK object picking/trimming (`WholeCurvePick`, `r3.Curve.Trim`,
-`r3.PolyCurve` seam joining), exact arc-length integration (`arclength.length_of`),
-and command prompts; Rust (`native/pure_core/src/subcrv.rs`) owns all interval
-normalization, coincidence/out-of-domain validation, and closed-curve shortest-arc
-and seam/wrap planning. No Python fallback exists when the native library is
-missing, stale, or refuses an input.
-"""
+"""Required Rust-backed ``SubCrv`` adapter (``native/pure_core/src/subcrv.rs``)."""
 from __future__ import annotations
 
-import array
-import ctypes
-import math
-import os
+import array, base64, ctypes, math, os, sys, threading
 from pathlib import Path
-import sys
-import threading
 
 _ABI_VERSION = 1
 _SUBCRV_ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
 
-MODE_SHORTEST = 0
-MODE_DIRECT = 1
-MODE_WRAP = 2
-MODE_SIDE_PARAM = 3
+MODE_SHORTEST, MODE_DIRECT, MODE_WRAP, MODE_SIDE_PARAM = 0, 1, 2, 3
+_OK, _ERR_SHORT, _ERR_NOT_RECOGNISED = 0, 1, 2
+_SENTINEL_F64, _SENTINEL_U8, _SENTINEL_LEN = -9.87654321e200, 0xAA, 0xDEAD_BEEF
 
-_OK = 0
-_ERR_SHORT = 1
-_ERR_ABI = -1
-_ERR_DOMAIN = -2
-_ERR_OUT_OF_DOMAIN = -3
-_ERR_COINCIDENT = -4
-_ERR_MODE = -5
-
-_SENTINEL_F64 = -9.87654321e200
-_SENTINEL_U8 = 0xAA
-_SENTINEL_LEN = 0xDEAD_BEEF
-
-_DP = ctypes.POINTER(ctypes.c_double)
-_U8P = ctypes.POINTER(ctypes.c_ubyte)
-_SIZEP = ctypes.POINTER(ctypes.c_size_t)
+_D, _U8, _U32, _SZ, _I32 = ctypes.c_double, ctypes.c_ubyte, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_int32
+_DP, _U8P, _SIZEP = ctypes.POINTER(_D), ctypes.POINTER(_U8), ctypes.POINTER(_SZ)
+_ERR_MSGS = {
+    2: "SubCrv: unsupported curve record",
+    -2: "SubCrv: invalid domain, epsilon, or parameter",
+    -3: "SubCrv: parameter outside curve domain",
+    -4: "SubCrv: start and end points coincide",
+    -5: "SubCrv: invalid wrap mode or side parameter",
+}
+_SIGNATURES = (
+    ("narwhal_pure_core_subcrv_plan", [_D, _D, _D, _D, _D, _U8, _U32, _D, _U8, _D, _D, _DP, _SZ, _SIZEP, _U8P]),
+    ("narwhal_pure_core_subcrv_plan_record_v1", [_U8P, _SZ, _D, _D, _D, _U8, _U32, _D, _DP, _SZ, _SIZEP, _U8P]),
+    ("narwhal_pure_core_subcrv_plan_record_points_v1", [_U8P, _SZ, _SZ, _DP, _DP, _D, _U8, _U32, _D, _DP, _SZ, _SIZEP, _U8P]),
+    ("narwhal_pure_core_subcrv_sample_record_v1", [_U8P, _SZ, _D, _D, _SZ, _D, _U8, _U32, _D, _DP, _SZ, _SIZEP]),
+)
 
 _lock = threading.Lock()
 _cache = None
@@ -56,75 +42,46 @@ class SubCrvInputError(ValueError):
 
 
 def _library_name():
-    if sys.platform == "win32":
-        return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
-    return "libnarwhal_pure_core.so"
+    return "narwhal_pure_core.dll" if sys.platform == "win32" else "libnarwhal_pure_core.so"
 
 
 def _signature_from_env():
     explicit = os.environ.get(_ENV_PATH)
-    if explicit is None:
-        return ("packaged", None)
     if explicit == "":
-        raise NativeSubCrvError(
-            "NARWHAL_PURE_CORE is set to an empty string; "
-            "refusing to fall back to the packaged library"
-        )
-    return ("env", explicit)
+        raise NativeSubCrvError("NARWHAL_PURE_CORE is empty; refusing packaged fallback")
+    return ("packaged", None) if explicit is None else ("env", explicit)
 
 
 def _bindings():
     global _cache
-    signature = _signature_from_env()
-    if _cache is not None and _cache[0] == signature:
+    sig = _signature_from_env()
+    if _cache is not None and _cache[0] == sig:
         return _cache[1]
-    path = (Path(signature[1]).expanduser() if signature[0] == "env"
-            else Path(__file__).resolve().parent / "native" / _library_name())
+    path = Path(sig[1]).expanduser() if sig[0] == "env" else Path(__file__).resolve().parent / "native" / _library_name()
     with _lock:
-        if _cache is not None and _cache[0] == signature:
+        if _cache is not None and _cache[0] == sig:
             return _cache[1]
         try:
             lib = ctypes.CDLL(str(path))
-            core_ver = lib.narwhal_pure_core_abi_version
-            core_ver.argtypes, core_ver.restype = [], ctypes.c_uint32
-            if core_ver() != _ABI_VERSION:
-                raise NativeSubCrvError(f"SubCrv native core ABI mismatch: {path}")
-            sub_ver = lib.narwhal_pure_core_subcrv_abi_version
-            sub_ver.argtypes, sub_ver.restype = [], ctypes.c_uint32
-            if sub_ver() != _SUBCRV_ABI_VERSION:
-                raise NativeSubCrvError(f"SubCrv native ABI version mismatch: {path}")
-
-            plan_fn = lib.narwhal_pure_core_subcrv_plan
-            plan_fn.argtypes = [
-                ctypes.c_double,
-                ctypes.c_double,
-                ctypes.c_double,
-                ctypes.c_double,
-                ctypes.c_double,
-                ctypes.c_ubyte,
-                ctypes.c_uint32,
-                ctypes.c_double,
-                ctypes.c_ubyte,
-                ctypes.c_double,
-                ctypes.c_double,
-                _DP,
-                ctypes.c_size_t,
-                _SIZEP,
-                _U8P,
-            ]
-            plan_fn.restype = ctypes.c_int32
+            for attr, want in (("narwhal_pure_core_abi_version", _ABI_VERSION),
+                               ("narwhal_pure_core_subcrv_abi_version", _SUBCRV_ABI_VERSION)):
+                ver = getattr(lib, attr)
+                ver.argtypes, ver.restype = [], _U32
+                if ver() != want:
+                    raise NativeSubCrvError(f"SubCrv native ABI mismatch ({attr}): {path}")
+            fns = []
+            for name, argtypes in _SIGNATURES:
+                fn = getattr(lib, name)
+                fn.argtypes, fn.restype = argtypes, _I32
+                fns.append(fn)
         except (AttributeError, OSError) as exc:
-            raise NativeSubCrvError(
-                f"required SubCrv native library missing or stale: {path}: {exc}"
-            ) from exc
-        _cache = (signature, plan_fn, lib)
-        return plan_fn
+            raise NativeSubCrvError(f"required SubCrv native library missing or stale: {path}: {exc}") from exc
+        fns = tuple(fns)
+        _cache = (sig, fns, lib)
+        return fns
 
 
 def available():
-    """True when the required Rust SubCrv ABI is loadable and matches version."""
     try:
         _bindings()
         return True
@@ -132,123 +89,121 @@ def available():
         return False
 
 
-def _as_float(value, label):
+def _f64(value, label):
     if isinstance(value, bool):
-        raise SubCrvInputError(f"SubCrv: {label} must be a number, not bool")
+        raise SubCrvInputError(f"SubCrv: {label} must be a number")
     try:
         return float(value)
     except (TypeError, ValueError) as exc:
         raise SubCrvInputError(f"SubCrv: invalid {label}: {value!r}") from exc
 
 
+def _pt3(value, label):
+    try:
+        xyz = (value.X, value.Y, value.Z)
+    except AttributeError:
+        try:
+            x, y, z = value
+            xyz = (x, y, z)
+        except (TypeError, ValueError) as exc:
+            raise SubCrvInputError(f"SubCrv: invalid {label}: {value!r}") from exc
+    return (_D * 3)(*(_f64(c, label) for c in xyz))
+
+
+def _record_args(curve, closed, eps, mode, side_t):
+    is_closed = bool(curve.IsClosed) if closed is None else closed
+    if type(is_closed) is not bool or type(mode) is bool or not isinstance(mode, int) or mode < 0:
+        raise SubCrvInputError(f"SubCrv: invalid closed/mode ({is_closed!r}, {mode!r})")
+    try:
+        raw = base64.b64decode(curve.Encode()["data"])
+    except Exception as exc:
+        raise SubCrvInputError(f"SubCrv: could not encode curve record: {exc}") from exc
+    return (_U8 * len(raw)).from_buffer_copy(raw), len(raw), int(is_closed), _f64(eps, "eps"), _f64(side_t, "side_t")
+
+
 def _raise_for_code(code):
-    if code == _ERR_DOMAIN:
-        raise SubCrvInputError(
-            "SubCrv: curve domain, epsilon, and parameters must be finite and non-degenerate"
-        )
-    if code == _ERR_OUT_OF_DOMAIN:
-        raise SubCrvInputError("SubCrv: picked parameter is outside the curve domain")
-    if code == _ERR_COINCIDENT:
-        raise SubCrvInputError("SubCrv: start and end points coincide on the curve")
-    if code == _ERR_MODE:
-        raise SubCrvInputError("SubCrv: invalid closed-curve wrap mode or side parameter")
+    msg = _ERR_MSGS.get(code)
+    if msg is not None:
+        raise SubCrvInputError(msg)
     raise NativeSubCrvError(f"SubCrv native protocol failure ({code})")
 
 
-def plan_interval(
-    t_min,
-    t_max,
-    t0,
-    t1,
-    *,
-    closed=False,
-    eps=0.0,
-    mode=MODE_SHORTEST,
-    side_t=0.0,
-    arc_lengths=None,
-):
-    """Normalize `[t0, t1]` in `[t_min, t_max]` via Rust and return `(wrapped, intervals)`.
-
-    When ``arc_lengths=(direct_len, wrap_len)`` is provided for a closed curve
-    with ``mode=MODE_SHORTEST``, Rust selects the geometrically shorter arc
-    instead of comparing parameter spans.
-    """
+def _run_plan(call):
     global _native_calls
-    if type(closed) is not bool:
-        raise SubCrvInputError("SubCrv: closed must be a bool")
-    if type(mode) is bool or not isinstance(mode, int) or mode < 0:
-        raise SubCrvInputError(f"SubCrv: invalid mode {mode!r}")
-
-    f_min = _as_float(t_min, "t_min")
-    f_max = _as_float(t_max, "t_max")
-    f_t0 = _as_float(t0, "t0")
-    f_t1 = _as_float(t1, "t1")
-    f_eps = _as_float(eps, "eps")
-    f_side = _as_float(side_t, "side_t")
-
-    if arc_lengths is None:
-        has_arc = 0
-        f_direct_len = 0.0
-        f_wrap_len = 0.0
-    else:
-        try:
-            d_raw, w_raw = arc_lengths
-        except (TypeError, ValueError) as exc:
-            raise SubCrvInputError(
-                f"SubCrv: arc_lengths must be a (direct_len, wrap_len) pair: {arc_lengths!r}"
-            ) from exc
-        has_arc = 1
-        f_direct_len = _as_float(d_raw, "direct_arc_len")
-        f_wrap_len = _as_float(w_raw, "wrap_arc_len")
-
-    plan_fn = _bindings()
-    out_buf = array.array("d", [_SENTINEL_F64] * 4)
-    out_ptr = (ctypes.c_double * 4).from_buffer(out_buf)
-    needed = ctypes.c_size_t(_SENTINEL_LEN)
-    wrapped = ctypes.c_ubyte(_SENTINEL_U8)
-
+    buf = array.array("d", [_SENTINEL_F64] * 4)
+    needed, wrapped = _SZ(_SENTINEL_LEN), _U8(_SENTINEL_U8)
     try:
-        code = plan_fn(
-            f_min,
-            f_max,
-            f_t0,
-            f_t1,
-            f_eps,
-            1 if closed else 0,
-            mode,
-            f_side,
-            has_arc,
-            f_direct_len,
-            f_wrap_len,
-            out_ptr,
-            4,
-            ctypes.byref(needed),
-            ctypes.byref(wrapped),
-        )
+        code = call((_D * 4).from_buffer(buf), 4, ctypes.byref(needed), ctypes.byref(wrapped))
     except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
         raise NativeSubCrvError(f"SubCrv native ABI call failed: {exc}") from exc
-
     if code != _OK:
-        if any(v != _SENTINEL_F64 for v in out_buf) or wrapped.value != _SENTINEL_U8:
+        if any(v != _SENTINEL_F64 for v in buf) or wrapped.value != _SENTINEL_U8 or (code < 0 and needed.value != _SENTINEL_LEN):
             raise NativeSubCrvError("SubCrv native error wrote output buffers")
-        if code < 0 and needed.value != _SENTINEL_LEN:
-            raise NativeSubCrvError("SubCrv native error wrote output count")
         _raise_for_code(code)
-
-    count = needed.value
-    if count not in (2, 4) or wrapped.value not in (0, 1):
-        raise NativeSubCrvError(
-            f"SubCrv native returned invalid plan shape: count={count}, wrapped={wrapped.value}"
-        )
-    intervals = [
-        (float(out_buf[2 * i]), float(out_buf[2 * i + 1]))
-        for i in range(count // 2)
-    ]
-    for a, b in intervals:
-        if not (math.isfinite(a) and math.isfinite(b) and a < b):
-            raise NativeSubCrvError(f"SubCrv native returned invalid interval {(a, b)!r}")
+    n = needed.value
+    if n not in (2, 4) or wrapped.value not in (0, 1):
+        raise NativeSubCrvError(f"SubCrv native invalid plan shape: count={n}, wrapped={wrapped.value}")
+    intervals = [(float(buf[2 * i]), float(buf[2 * i + 1])) for i in range(n // 2)]
+    if any(not (math.isfinite(a) and math.isfinite(b) and a < b) for a, b in intervals):
+        raise NativeSubCrvError(f"SubCrv native invalid intervals {intervals!r}")
     _native_calls += 1
     return wrapped.value == 1, intervals
+
+
+def plan_interval(t_min, t_max, t0, t1, *, closed=False, eps=0.0, mode=MODE_SHORTEST, side_t=0.0, arc_lengths=None):
+    if type(closed) is not bool or type(mode) is bool or not isinstance(mode, int) or mode < 0:
+        raise SubCrvInputError(f"SubCrv: invalid closed/mode ({closed!r}, {mode!r})")
+    args = (_f64(t_min, "t_min"), _f64(t_max, "t_max"), _f64(t0, "t0"), _f64(t1, "t1"), _f64(eps, "eps"),
+            int(closed), mode, _f64(side_t, "side_t"))
+    if arc_lengths is None:
+        arc = (0, 0.0, 0.0)
+    else:
+        try:
+            d, w = arc_lengths
+        except (TypeError, ValueError) as exc:
+            raise SubCrvInputError(f"SubCrv: invalid arc_lengths {arc_lengths!r}") from exc
+        arc = (1, _f64(d, "direct_arc_len"), _f64(w, "wrap_arc_len"))
+    fn = _bindings()[0]
+    return _run_plan(lambda p, cap, n, wr: fn(*args, *arc, p, cap, n, wr))
+
+
+def plan_curve_record(curve, t0, t1, *, closed=None, eps=0.0, mode=MODE_SHORTEST, side_t=0.0):
+    rec, rlen, cl, fe, fs = _record_args(curve, closed, eps, mode, side_t)
+    ft0, ft1 = _f64(t0, "t0"), _f64(t1, "t1")
+    fn = _bindings()[1]
+    return _run_plan(lambda p, cap, n, wr: fn(rec, rlen, ft0, ft1, fe, cl, mode, fs, p, cap, n, wr))
+
+
+def plan_curve_record_points(curve, start_point, end_point, *, closed=None, eps=0.0, mode=MODE_SHORTEST, side_t=0.0):
+    rec, rlen, cl, fe, fs = _record_args(curve, closed, eps, mode, side_t)
+    p0, p1 = _pt3(start_point, "start_point"), _pt3(end_point, "end_point")
+    sc = max(1, int(getattr(curve, "SpanCount", 0) or 0))
+    fn = _bindings()[2]
+    return _run_plan(lambda p, cap, n, wr: fn(rec, rlen, sc, p0, p1, fe, cl, mode, fs, p, cap, n, wr))
+
+
+def sample_curve_preview(curve, t0, t1, *, samples=48, closed=None, eps=0.0, mode=MODE_SHORTEST, side_t=0.0):
+    global _native_calls
+    rec, rlen, cl, fe, fs = _record_args(curve, closed, eps, mode, side_t)
+    if type(samples) is bool or not isinstance(samples, int) or samples <= 0:
+        raise SubCrvInputError(f"SubCrv: invalid samples {samples!r}")
+    ft0, ft1 = _f64(t0, "t0"), _f64(t1, "t1")
+    fn = _bindings()[3]
+    cap = (samples + 10) * 3
+    buf = array.array("d", [_SENTINEL_F64] * cap)
+    needed = _SZ(_SENTINEL_LEN)
+    code = fn(rec, rlen, ft0, ft1, samples, fe, cl, mode, fs, (_D * cap).from_buffer(buf), cap, ctypes.byref(needed))
+    if code == _ERR_SHORT:
+        cap = needed.value
+        buf = array.array("d", [_SENTINEL_F64] * cap)
+        code = fn(rec, rlen, ft0, ft1, samples, fe, cl, mode, fs, (_D * cap).from_buffer(buf), cap, ctypes.byref(needed))
+    if code != _OK:
+        _raise_for_code(code)
+    n = needed.value
+    if n % 3 != 0 or n > cap:
+        raise NativeSubCrvError(f"SubCrv native invalid preview count {n}")
+    _native_calls += 1
+    return [(float(buf[i]), float(buf[i + 1]), float(buf[i + 2])) for i in range(0, n, 3)]
 
 
 def _reset_for_tests():

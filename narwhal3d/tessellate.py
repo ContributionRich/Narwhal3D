@@ -277,57 +277,6 @@ def piece_needs(points, tangents, tolerance, max_angle_deg=None,
     return needs
 
 
-def need_positions(needs, maximum=4096):
-    """Interior vertex positions for a piece whose k equal probe intervals have the
-    given `needs`, as fractional interval coordinates u in (0, k).
-
-    Vertices are spaced EVENLY IN NEED, not in parameter: n = ceil(sum(needs))
-    segments, the j-th vertex where the cumulative need reaches j*sum/n. Interval i is
-    then cut at most every 1/needs[i] of its width, which is exactly its own need, and a
-    straight interval (need 0) receives no vertex. This is for a piece of MANY spans:
-    walking it uniformly at its worst interval's density (`piece_segments_for`) is
-    `k*max` -- 1037 vertices for a 40-point zigzag that needs ~sum.
-    """
-    total = sum(needs)
-    n = max(1, min(int(maximum), math.ceil(total - 1e-9)))
-    if n == 1 or total <= 0.0:
-        return []
-    out = []
-    i, cum = 0, 0.0
-    for j in range(1, n):
-        target = total * j / n
-        while i < len(needs) - 1 and cum + needs[i] < target:
-            cum += needs[i]
-            i += 1
-        frac = (target - cum) / needs[i] if needs[i] > 0.0 else 1.0
-        out.append(i + min(1.0, max(0.0, frac)))
-    return out
-
-
-def point_segment_distance(p, a, b):
-    """Distance from point `p` to the segment a-b (3-D tuples)."""
-    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
-    ap = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
-    L2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]
-    u = 0.0 if L2 <= 0.0 else max(0.0, min(1.0, (ap[0] * ab[0] + ap[1] * ab[1]
-                                                  + ap[2] * ab[2]) / L2))
-    d = (ap[0] - u * ab[0], ap[1] - u * ab[1], ap[2] - u * ab[2])
-    return math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-
-
-def align_count(n, k):
-    """The smallest count >= `n` that is a divisor or a multiple of the probe count `k`,
-    so every probe sample lands on a display vertex and is reused rather than
-    evaluated again (k=4: 3 -> 4, 5 -> 8, 9 -> 12). Only ever ADDS segments."""
-    n, k = max(1, int(n)), max(1, int(k))
-    if n >= k:
-        return -(-n // k) * k
-    for d in range(n, k + 1):
-        if k % d == 0:
-            return d
-    return k
-
-
 def should_retessellate(current_count, new_count, factor=None):
     """Hysteresis for True only when `new_count` differs from `current_count`
     by more than `factor`x (up or down), so a small zoom change is suppressed and a

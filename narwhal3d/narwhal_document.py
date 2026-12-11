@@ -938,6 +938,8 @@ def commit_model(app, model, source: str) -> None:
         for name, value in old_state.items():
             setattr(app, name, value)
         raise NarwhalDocumentError(f"could not publish native document: {exc}") from exc
+    finally:
+        kernel.release_master_registry(old_registry)   # Rust frees the rollback capture
     try:
         from . import bridge
         bridge.note_document_styles(model.file)

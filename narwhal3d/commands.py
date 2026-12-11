@@ -1420,7 +1420,7 @@ class NarwhalContext:
             failure_state=lambda _exc: 'unknown' if started else 'unchanged')
         return record.name if record is not None else None
 
-    def _restore_document(self, snap):
+    def _restore_document(self, snap, rollback=None):
         """Put `snap` back, rebuild the display, and keep the selection.
 
         `rebuild_display` deletes every Blender object and recreates it, so the
@@ -1438,7 +1438,7 @@ class NarwhalContext:
             selected = [ob.name for ob in self.selected_objects()]
         except Exception:  # noqa: BLE001
             selected = []            # headless: no selection to preserve
-        self.model.restore(snap)
+        self.model.restore(snap, rollback)
         # only the objects the restore changed (bridge.refresh_display_objects)
         if not bridge.refresh_display_objects(
                 self, getattr(self.model, "last_restore", None)):
@@ -1719,7 +1719,6 @@ class NarwhalContext:
         if stack.enabled and record is None:
             raise RuntimeError("guarded geometry publication requires an open undo record")
         before = record.before if record is not None else None
-        baseline = model.snapshot()
         counter = self.counters.get(base_name, 0)
         name = f"{base_name}{counter + 1}"
         # Refuse a collision rather than let Blender silently rename only the display.
@@ -1739,6 +1738,8 @@ class NarwhalContext:
             # rollback must never scan/delete objects in a replacement document.
             check()
 
+        rollback = kernel.master_rollback()
+        baseline = model.baseline(rollback)
         try:
             check()
             model.before_change = before_insert
@@ -1766,6 +1767,7 @@ class NarwhalContext:
             kernel.discard_master_binding(key, master)
             raise
         finally:
+            rollback.release()
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
@@ -2901,7 +2903,9 @@ class PointCmd(Command):
         except BaseException:
             self._unwind(ctx, owns)
             raise
-        self._publication = None
+        publication, self._publication = self._publication, None
+        if publication is not None and publication["rollback"] is not None:
+            publication["rollback"].release()
         return result
 
     def _feed(self, text: str, ctx):
@@ -2918,6 +2922,7 @@ class PointCmd(Command):
         self.args, self.step_index = [reply.point], 1
         self._publication = {
             "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
+            "rollback": ctx.model.rollback_scope(),  # native exact-master rollback
             "record": ctx.undo._open,
             "captured": ctx.undo.captured,
             "counter": ctx.counters.get("Point"),
@@ -2978,7 +2983,7 @@ class PointCmd(Command):
                 baseline = publication["baseline"]
                 if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
                     ctx.model.validate_restore(baseline)
-                    ctx._restore_document(baseline)
+                    ctx._restore_document(baseline, publication["rollback"])
                 if not publication["captured"]:
                     publication["record"].before = None    # nothing left to record
                 if publication["counter"] is None:
@@ -2992,8 +2997,12 @@ class PointCmd(Command):
                 if stack.recording:
                     stack.abandon() if owns else ctx.end_undo()
             finally:
-                if self._native is not None:
-                    self._native.close()
+                try:
+                    if publication is not None and publication["rollback"] is not None:
+                        publication["rollback"].release()
+                finally:
+                    if self._native is not None:
+                        self._native.close()
 
     def execute(self, ctx: NarwhalContext):
         raise native_command.CommandError("Point executes through its native session")
@@ -7876,6 +7885,8 @@ class CurveThroughPolylineCmd(Command):
             if hasattr(model_obj, "snapshot") and hasattr(model_obj, "restore")
             else None
         )
+        scope = getattr(model_obj, "rollback_scope", None) if baseline is not None else None
+        rollback = scope() if callable(scope) else None
         counters = getattr(ctx, "counters", None)
         curve_counter = counters.get("Curve") if isinstance(counters, dict) else None
         created_snapshot = (
@@ -7908,9 +7919,9 @@ class CurveThroughPolylineCmd(Command):
                     validate = getattr(model_obj, "validate_restore", None)
                     if callable(validate):
                         validate(baseline)
-                    restore_doc(baseline)
+                    restore_doc(baseline, rollback)
                 else:
-                    model_obj.restore(baseline)
+                    model_obj.restore(baseline, rollback)
             if isinstance(counters, dict):
                 if curve_counter is None:
                     counters.pop("Curve", None)
@@ -7923,6 +7934,9 @@ class CurveThroughPolylineCmd(Command):
             if owns_undo and undo_stack is not None and getattr(undo_stack, "recording", False):
                 undo_stack.abandon()
             raise
+        finally:
+            if rollback is not None:
+                rollback.release()
         if owns_undo:
             end_undo()
         return f"Created {len(displays)} curve{'s' if len(displays) != 1 else ''}", True
@@ -8032,31 +8046,130 @@ class CurveThroughPtCmd(Command):
 
 
 class CurveThroughSrfControlPtCmd(Command):
-    """Extract U/V surface control polygons as real curves."""
+    """Extract U/V surface control polygons as real curves.
+
+    Accepts a single NURBS/analytic surface or a face of an exact polysurface.
+    When a multi-face polysurface is given, honors an explicit preselected
+    sub-object face if present, otherwise picks the face nearest the picked
+    point using Rust (`nearest.closest_point_on_surface` +
+    `native_surface.nearest_index`). Analytic-master display proxies and
+    triangulated/faceted proxies are refused by name without reading proxy
+    faces; exact openNURBS analytic Brep faces (such as a cylinder side) use
+    their exact underlying NURBS surface (`ToNurbsSurface()`).
+    """
     name="CurveThroughSrfControlPt";description="Fit curves through a surface control polygon."
     # MEASURED (research_preview_14 P33): "Select point to draw curve through ( CurveType=
     # Interpolated  Direction=U  Toggle )" -- Interpolated is the default.
     steps=[("Select surface:",OBJECTS),("Select point to draw curve through:",POINT)];preselect_names=1
+    accepts_subobjects=True
     options=(opts.Option("Degree",opts.VALUE,default=3,value_kind="number",help="Output curve degree."),
              opts.Option("CurveType",opts.ENUM,choices=("ControlPoint","Interpolated"),default="Interpolated",help="Control or interpolated curve."),
              opts.Option("Direction",opts.ENUM,choices=("U","V","Both"),default="U",help="Surface control-net direction."),
              opts.Option("Toggle",opts.MODE,help="Toggle between U and V."))
+    def __init__(self):
+        super().__init__()
+        self._face_id=None
+    def _take_face_subobject(self,ctx):
+        getter=getattr(ctx,"selected_subobjects",None)
+        if not callable(getter):
+            try:
+                from . import ui
+                getter=ui.selected_subobjects
+            except Exception:  # noqa: BLE001
+                getter=None
+        try:
+            parts=[k for k in (getter() or []) if str(k[1]).lower()=="face"] if callable(getter) else []
+        except Exception:  # noqa: BLE001
+            parts=[]
+        if not parts:return None
+        if len(parts)>1:return "CurveThroughSrfControlPt: select one face",False
+        name,_kind,face_id=parts[0]
+        self.args=[name]
+        self._face_id=int(face_id)
+        self.step_index=1
+        clearer=getattr(ctx,"clear_subobject_selection",None)
+        try:
+            if callable(clearer):clearer()
+            else:
+                from . import ui
+                ui.clear_subobject_selection()
+        except Exception:  # noqa: BLE001
+            pass
+        return None,False
+    def begin(self,ctx):
+        taken=self._take_face_subobject(ctx)
+        if taken is not None:
+            model=getattr(ctx,"model",None)
+            if model is not None:selection_state.begin_command(model)
+            return taken
+        return super().begin(ctx)
+    def _feed(self,text,ctx):
+        raw=(text or "").strip()
+        if self.step_index==0 and self.pending_option is None and not raw:
+            taken=self._take_face_subobject(ctx)
+            if taken is not None:return taken
+        return super()._feed(text,ctx)
+    def surface_pick_target(self):
+        if self.step_index==1 and self.pending_option is None and self.args:
+            return self.args[0]
+        return None
     def on_mode(self,name,ctx):
         if name=="Toggle":
             current=self.opt.get("Direction","U");self.opt["Direction"]="V" if current=="U" else "U"
             return f"CurveThroughSrfControlPt: Direction={self.opt['Direction']}",False
         return super().on_mode(name,ctx)
-    def execute(self,ctx):
-        name,near=self.args;geom=ctx.geom_by_name(name)
+    def _resolve_surface(self,geom,name,near):
+        from . import kernel,native_surface,nearest
+        if geom is None:return None,f"CurveThroughSrfControlPt: {name!r} is not a surface"
+        if (kernel.representation_of(geom)==kernel.ANALYTIC_MASTER
+                or kernel.master_key_of(geom)
+                or kernel.master_of(geom) is not None):
+            return None,(f"CurveThroughSrfControlPt: {name!r} has an analytic master (display proxy); "
+                         "extracting control points from an analytic-master face is not implemented yet")
+        if _is_faceted_or_triangulated_proxy(geom):
+            return None,f"CurveThroughSrfControlPt: {name!r} is a triangulated or faceted proxy, so it has no exact surface control points"
+        if isinstance(geom,r3.NurbsSurface):return geom,None
         if isinstance(geom,r3.Brep):
-            if len(geom.Faces)!=1:return "CurveThroughSrfControlPt: polysurfaces are not implemented yet",True
-            surface=geom.Faces[0].ToNurbsSurface()
-        elif isinstance(geom,r3.NurbsSurface):surface=geom
-        else:return f"CurveThroughSrfControlPt: {name!r} is not a surface",True
+            face_count=len(geom.Faces)
+            if face_count==0:return None,f"CurveThroughSrfControlPt: {name!r} has no faces"
+            if self._face_id is not None:
+                if not 1<=self._face_id<=face_count:
+                    return None,f"CurveThroughSrfControlPt: face {self._face_id} of {name!r} is out of range"
+                surface=geom.Faces[self._face_id-1].ToNurbsSurface()
+            elif face_count==1:
+                surface=geom.Faces[0].ToNurbsSurface()
+            else:
+                candidates=[]
+                for face in geom.Faces:
+                    ns=face.ToNurbsSurface()
+                    if ns is None:continue
+                    foot=nearest.closest_point_on_surface(ns,near)
+                    candidates.append((ns,foot.point))
+                if not candidates:
+                    return None,f"CurveThroughSrfControlPt: {name!r} has no NURBS surface faces"
+                idx=native_surface.nearest_index(near,[pt for _,pt in candidates])
+                if idx is None:
+                    return None,"CurveThroughSrfControlPt: required native surface nearest selector unavailable or pick point is invalid"
+                surface=candidates[idx][0]
+            if surface is None:return None,f"CurveThroughSrfControlPt: {name!r} face has no NURBS surface"
+            return surface,None
+        if isinstance(geom,r3.Surface):
+            surface=geom.ToNurbsSurface()
+            return (surface,None) if surface is not None else (None,f"CurveThroughSrfControlPt: {name!r} is not a surface")
+        return None,f"CurveThroughSrfControlPt: {name!r} is not a surface"
+    def execute(self,ctx):
+        from . import native_surface
+        name,near=self.args;geom=ctx.geom_by_name(name)
+        surface,err=self._resolve_surface(geom,name,near)
+        if err is not None:return err,True
         grid=surface.Points
         def point(u,v):
             cp=grid.GetControlPoint(u,v);w=cp.W or 1.0;return (cp.X/w,cp.Y/w,cp.Z/w)
-        iu,iv=min(((u,v) for u in range(grid.CountU) for v in range(grid.CountV)),key=lambda q:math.dist(point(*q),near))
+        coords=[(u,v) for u in range(grid.CountU) for v in range(grid.CountV)]
+        cp_idx=native_surface.nearest_index(near,[point(u,v) for u,v in coords])
+        if cp_idx is None:
+            return "CurveThroughSrfControlPt: required native surface nearest selector unavailable or pick point is invalid",True
+        iu,iv=coords[cp_idx]
         direction=self.opt.get("Direction","U");rows=[]
         if direction in ("U","Both"):rows.append([point(u,iv) for u in range(grid.CountU)])
         if direction in ("V","Both"):rows.append([point(iu,v) for v in range(grid.CountV)])
@@ -9807,6 +9920,7 @@ class _NativeEffectCommand:
         ctx.begin_undo(self.name)
         record, captured = ctx.undo._open, ctx.undo.captured
         baseline = ctx.model.snapshot()
+        rollback = ctx.model.rollback_scope()
         names = []
         try:
             names = session.effect_names(reply)
@@ -9834,7 +9948,7 @@ class _NativeEffectCommand:
                         bridge.remove_display_objects(
                             [ob for ob in map(ctx.object_by_name, names)
                              if ob is not None and ctx.model.object_id_by_name(ob.name) is None])
-                        ctx._restore_document(baseline)
+                        ctx._restore_document(baseline, rollback)
                     if not captured:
                         record.before = None       # nothing left to record
             finally:
@@ -9842,8 +9956,14 @@ class _NativeEffectCommand:
                     if ctx.undo.recording:
                         ctx.undo.abandon() if owns else ctx.end_undo()
                 finally:
-                    session.close()
+                    try:
+                        if rollback is not None:
+                            rollback.release()
+                    finally:
+                        session.close()
             raise
+        if rollback is not None:
+            rollback.release()
         session.close()
         return done["message"] or None
 
@@ -12034,6 +12154,11 @@ class _BooleanCmd(Command):
         return self._publish_results(ctx, results, delete)
 
     def _publish_results(self, ctx, results, delete_names):
+        from . import kernel
+        with kernel.master_rollback() as rollback:   # the baseline's exact masters
+            return self._publish_scoped(ctx, results, delete_names, rollback)
+
+    def _publish_scoped(self, ctx, results, delete_names, rollback):
         """Host-only publication: stage all outputs before consuming any input.
 
         Rollback owns allocation handles/UUIDs, never a whole-document restore that
@@ -12042,7 +12167,7 @@ class _BooleanCmd(Command):
         from . import kernel
 
         model, file = ctx.model, ctx.model.file
-        baseline = model.snapshot()
+        baseline = model.baseline(rollback)
         stack = getattr(ctx, "undo", None)
         record = getattr(stack, "_open", None)
         previous_before = record.before if record is not None else None
@@ -12580,103 +12705,105 @@ class JoinCmd(Command):
         # Host transaction only: exact geometry is already computed natively.
         # Do not restore a global snapshot on failure: callbacks may have made
         # legitimate unrelated edits. Stage all outputs before consuming sources.
-        model, file = ctx.model, ctx.model.file
-        baseline = model.snapshot()
-        record = ctx.undo._open
-        previous_before = record.before if record is not None else None
-        source_displays = {name: ctx.object_by_name(name) for name in names}
-        source_meshes = {name: ob.data for name, ob in source_displays.items() if ob is not None}
-        sources = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
-                   for o in file.Objects if o.Attributes.Name in names}
+        from . import kernel
+        with kernel.master_rollback() as rollback:   # the baseline's exact masters
+            model, file = ctx.model, ctx.model.file
+            baseline = model.baseline(rollback)
+            record = ctx.undo._open
+            previous_before = record.before if record is not None else None
+            source_displays = {name: ctx.object_by_name(name) for name in names}
+            source_meshes = {name: ob.data for name, ob in source_displays.items() if ob is not None}
+            sources = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
+                       for o in file.Objects if o.Attributes.Name in names}
 
-        def check_sources():
-            if ctx.model is not model or model.file is not file:
-                raise RuntimeError("Join document changed during publication")
-            current = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
-                       for o in file.Objects if str(o.Attributes.Id) in sources}
-            if current != sources:
-                raise RuntimeError("Join inputs changed during publication; inputs kept")
-            for name, ob in source_displays.items():
-                if ctx.object_by_name(name) != ob or (ob is not None and ob.data != source_meshes[name]):
-                    raise RuntimeError("Join input display changed during publication; inputs kept")
+            def check_sources():
+                if ctx.model is not model or model.file is not file:
+                    raise RuntimeError("Join document changed during publication")
+                current = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
+                           for o in file.Objects if str(o.Attributes.Id) in sources}
+                if current != sources:
+                    raise RuntimeError("Join inputs changed during publication; inputs kept")
+                for name, ob in source_displays.items():
+                    if ctx.object_by_name(name) != ob or (ob is not None and ob.data != source_meshes[name]):
+                        raise RuntimeError("Join input display changed during publication; inputs kept")
 
-        staged, parts = [], []
-        counters_before = dict(ctx.counters)
-        created_before = selection_state.last_created(model)
-        ctx.note_change(self.name)
-        try:
-            for groups, family in ((curve_chains, "curves"), (surface_groups, "surfaces")):
-                for keys, geom, closed in groups:
-                    check_sources()
-                    oid, display = self._add_and_consume(
-                        ctx, list(keys), geom, closed, check=check_sources)
-                    ob = ctx.object_by_name(display)
-                    mesh = ob.data if ob is not None else None
-                    staged.append((oid, display, ob, mesh))
-                    check_sources()
-                    detail = (f", {'closed' if closed else 'open'}" if family == "surfaces"
-                              else ", closed" if closed else "")
-                    parts.append(f"{display} ({len(keys)} {family}{detail})")
-            check_sources()
-            # Run document mutation hooks while every original and its display
-            # still exists. A callback must not first run halfway through input
-            # consumption. File3dm's existing native observer journals the batch
-            # below; note_change has already captured its single Undo boundary.
-            for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
-                for _ in keys:
-                    model._will_change()
-                    check_sources()
-        except Exception as exc:
-            for oid, display, ob, mesh in reversed(staged):
-                if ob is not None:
-                    ctx._remove_publication_allocations({"objects": [ob], "meshes": [mesh] if mesh is not None else []})
-                file.Objects.Delete(oid)
-                for base in ("Solid", "Polysurface", "Polyline", "Curve"):
-                    if display == f"{base}{ctx.counters.get(base, 0)}":
-                        count = ctx.counters[base] - 1
-                        if count or base in counters_before:
-                            ctx.counters[base] = count
-                        else:
-                            ctx.counters.pop(base, None)
-                if display not in created_before:
-                    selection_state.remove_created(model, (display,))
-            if record is not None and ctx.undo._open is record:
-                if previous_before is not None:
-                    record.before = previous_before
-                elif model.file is file and not ctx._same_publication_document(baseline, model.snapshot()):
-                    record.before = baseline
-                    record.name = "External change during Join"
-                else:
-                    record.before = None
-            return f"{self.name}: publication failed ({exc}); inputs kept", True
-
-        for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
-            for name in keys:
-                oid = model.object_id_by_name(name)
-                ob = source_displays[name]
-                if ob is not None:
-                    _remove_object_from_scene(ob)
-                if oid is not None:
+            staged, parts = [], []
+            counters_before = dict(ctx.counters)
+            created_before = selection_state.last_created(model)
+            ctx.note_change(self.name)
+            try:
+                for groups, family in ((curve_chains, "curves"), (surface_groups, "surfaces")):
+                    for keys, geom, closed in groups:
+                        check_sources()
+                        oid, display = self._add_and_consume(
+                            ctx, list(keys), geom, closed, check=check_sources)
+                        ob = ctx.object_by_name(display)
+                        mesh = ob.data if ob is not None else None
+                        staged.append((oid, display, ob, mesh))
+                        check_sources()
+                        detail = (f", {'closed' if closed else 'open'}" if family == "surfaces"
+                                  else ", closed" if closed else "")
+                        parts.append(f"{display} ({len(keys)} {family}{detail})")
+                check_sources()
+                # Run document mutation hooks while every original and its display
+                # still exists. A callback must not first run halfway through input
+                # consumption. File3dm's existing native observer journals the batch
+                # below; note_change has already captured its single Undo boundary.
+                for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
+                    for _ in keys:
+                        model._will_change()
+                        check_sources()
+            except Exception as exc:
+                for oid, display, ob, mesh in reversed(staged):
+                    if ob is not None:
+                        ctx._remove_publication_allocations({"objects": [ob], "meshes": [mesh] if mesh is not None else []})
                     file.Objects.Delete(oid)
+                    for base in ("Solid", "Polysurface", "Polyline", "Curve"):
+                        if display == f"{base}{ctx.counters.get(base, 0)}":
+                            count = ctx.counters[base] - 1
+                            if count or base in counters_before:
+                                ctx.counters[base] = count
+                            else:
+                                ctx.counters.pop(base, None)
+                    if display not in created_before:
+                        selection_state.remove_created(model, (display,))
+                if record is not None and ctx.undo._open is record:
+                    if previous_before is not None:
+                        record.before = previous_before
+                    elif model.file is file and not ctx._same_publication_document(baseline, model.snapshot()):
+                        record.before = baseline
+                        record.name = "External change during Join"
+                    else:
+                        record.before = None
+                return f"{self.name}: publication failed ({exc}); inputs kept", True
 
-        joined_curves = sum(len(keys) for keys, _, _ in curve_chains)
-        joined_surfaces = sum(len(keys) for keys, _, _ in surface_groups)
-        # The pure-curve message keeps the exact historic wording ("... curves
-        # into ..."); mixed or surface-only selections are reported as objects.
-        verb = "Joined copies of" if self._keep_inputs else "Joined"   # OURS: JoinCopy wording
-        noun = "curves" if joined_surfaces == 0 else "objects"
-        msg = (f"{verb} {joined_curves + joined_surfaces} {noun} into "
-               f"{len(parts)}: " + "; ".join(parts))
-        if unsupported:
-            msg += (f". Not joined: {' and '.join(sorted(set(unsupported)))} "
-                    "are not joined yet")
-        if surface_leftover:
-            names = ", ".join(f"'{n}'" for n in surface_leftover)
-            tail = (f"no shared edges within {self._surface_tolerance(ctx):g}"
-                    if len(non_curves) >= 2
-                    else "no second surface to join to")
-            msg += f". Not joined: {names} ({tail}), kept in the document"
-        return msg, True
+            for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
+                for name in keys:
+                    oid = model.object_id_by_name(name)
+                    ob = source_displays[name]
+                    if ob is not None:
+                        _remove_object_from_scene(ob)
+                    if oid is not None:
+                        file.Objects.Delete(oid)
+
+            joined_curves = sum(len(keys) for keys, _, _ in curve_chains)
+            joined_surfaces = sum(len(keys) for keys, _, _ in surface_groups)
+            # The pure-curve message keeps the exact historic wording ("... curves
+            # into ..."); mixed or surface-only selections are reported as objects.
+            verb = "Joined copies of" if self._keep_inputs else "Joined"   # OURS: JoinCopy wording
+            noun = "curves" if joined_surfaces == 0 else "objects"
+            msg = (f"{verb} {joined_curves + joined_surfaces} {noun} into "
+                   f"{len(parts)}: " + "; ".join(parts))
+            if unsupported:
+                msg += (f". Not joined: {' and '.join(sorted(set(unsupported)))} "
+                        "are not joined yet")
+            if surface_leftover:
+                names = ", ".join(f"'{n}'" for n in surface_leftover)
+                tail = (f"no shared edges within {self._surface_tolerance(ctx):g}"
+                        if len(non_curves) >= 2
+                        else "no second surface to join to")
+                msg += f". Not joined: {names} ({tail}), kept in the document"
+            return msg, True
 
 
 class JoinCopyCmd(JoinCmd):
@@ -13148,6 +13275,7 @@ class ProjectCmd(Command):
         # SDK/display operations may raise after mutating. Rust owns snapshots and
         # history; this host glue restores both document and display before rethrowing.
         baseline = ctx.model.snapshot()
+        rollback = ctx.model.rollback_scope()
         stack = getattr(ctx, "undo", None)
         owns_undo = stack is not None and not stack.recording
         counters = getattr(ctx, "counters", None)
@@ -13170,7 +13298,7 @@ class ProjectCmd(Command):
                 return display_name
             except Exception:
                 try:
-                    ctx.model.restore(baseline)
+                    ctx.model.restore(baseline, rollback)
                     # A scene removal can succeed before document removal raises;
                     # a document-only delta refresh would miss that absent display.
                     rebuild = getattr(ctx, "rebuild_display", None)
@@ -13194,7 +13322,11 @@ class ProjectCmd(Command):
                         stack.abandon()
                 raise
 
-        display_name = _keeping_last_created(ctx, publish)
+        try:
+            display_name = _keeping_last_created(ctx, publish)
+        finally:
+            if rollback is not None:
+                rollback.release()
         if owns_undo:
             ctx.end_undo()
         extra = " (input deleted)" if delete_input else ""
@@ -13380,8 +13512,9 @@ class ExtendCmd(Command):
     near-end (Start) selection and the boundary-object form ("Select a boundary
     object") are OUTSTANDING -- the latter needs curve/curve intersection
     against the boundary and is a separate task. `Type=Arc`'s `Center` / `ToPoint`
-    sub-options and `Join` (Yes/No) are the pick / non-merge forms and are
-    likewise outstanding.
+    sub-options are outstanding. `Join` supports ``Merge`` (default), ``Yes``
+    (PolyCurve of untouched original plus extension), and ``No`` (original kept
+    untouched, extension added as a new curve).
 
     **Object management (flagged):** the reference CAD application's `Join` default is MERGE --
     "the extension is merged into the curve itself rather than added as a
@@ -13566,77 +13699,74 @@ class ExtendCmd(Command):
                           "curves smooth. Line: a tangent line. Arc: a tangent "
                           "arc. Smooth: a curvature-continuous curve (not "
                           "implemented yet).")),
-        # MEASURED (R5 Extend): "Join=Merge" is shown; Merge is what is built.
         opts.Option("Join", opts.ENUM, choices=("Merge", "Yes", "No"), default="Merge",
-                    help="Merge: the extension becomes part of the curve."),
+                    help=("Merge: the extension becomes part of the curve. "
+                          "Yes: join the extension with the untouched original into a PolyCurve. "
+                          "No: add the extension as a separate curve.")),
     )
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Join" and value != "Merge":
-            self.opt["Join"] = "Merge"
-            return f"Extend: Join={value} is not implemented yet", False
-        return super().on_option_set(option, value, ctx)
 
     def execute(self, ctx: NarwhalContext):
         lines = []
         style = self.opt.get("Type", "Natural")
         tol = _document_tolerance(ctx)
-        for name, pick in self._targets:
-            geom = ctx.geom_by_name(name)
-            if not isinstance(geom, r3.Curve):
-                lines.append(f"Extend: {name!r} is not a curve (extending a point, surface "
-                             f"or edge is not implemented yet)")
-                continue
-            end = self._nearest_end(geom, pick)
-            try:
-                length = (self._length if self._length is not None
-                          else self._length_to_boundary(ctx, geom, end, style, tol))
-            except ValueError as e:
-                lines.append(f"Extend: {name}: {e}")
-                continue
-            lines.append(self._extend_one(ctx, name, geom, end, length))
+        bracket = (len(self._targets) > 1
+                   and hasattr(ctx, "begin_undo")
+                   and hasattr(ctx, "end_undo"))
+        if bracket:
+            ctx.begin_undo(self.name)
+        try:
+            for name, pick in self._targets:
+                geom = ctx.geom_by_name(name)
+                if not isinstance(geom, r3.Curve):
+                    lines.append(f"Extend: {name!r} is not a curve (extending a point, surface "
+                                 f"or edge is not implemented yet)")
+                    continue
+                end = self._nearest_end(geom, pick)
+                try:
+                    length = (self._length if self._length is not None
+                              else self._length_to_boundary(ctx, geom, end, style, tol))
+                except ValueError as e:
+                    lines.append(f"Extend: {name}: {e}")
+                    continue
+                lines.append(self._extend_one(ctx, name, geom, end, length))
+        finally:
+            if bracket:
+                ctx.end_undo()
         return "\n".join(lines) or "Extend: nothing was extended", True
 
     def _extend_one(self, ctx, name, geom, end, length):
         if not isinstance(geom, r3.Curve):
-            # Extend works on curves. A point, surface or edge is not a curve, and
-            # "extending a surface edge" is the boundary-object form, which is a
-            # separate task -- report it rather than ship something else (the explicit-refusal policy).
             return (f"Extend: {name!r} is not a curve (Extend works on curves; "
                     "extending a point, surface or edge is not implemented yet)"), True
 
-        # `end` is fixed at the curve's End: the reference CAD application resolves it from the click
-        # NEAREST the end, and a typed length has no click (the Start / near-end
-        # selection is outstanding -- see the docstring). The kernel is the
-        # authority on the geometry, and its ValueError messages are written to
-        # be surfaced verbatim (Smooth, Natural-on-free-form, Arc-on-non-arc,
-        # closed, non-positive length).
+        join_mode = self.opt.get("Join", "Merge")
+        style = self.opt.get("Type", "Natural")
         try:
+            plan = extend.plan_extend_output(end, join_mode)
             result = extend.extend_curve(
                 geom, end, float(length),
-                style=self.opt.get("Type", "Natural"),
-                tolerance=_document_tolerance(ctx))
+                style=style,
+                tolerance=_document_tolerance(ctx),
+                join=join_mode)
         except ValueError as e:
             return str(e)
 
-        # one undo record for the whole change -- the input removal and the
-        # extension add are a SINGLE undo step, the same shape as Project. the reference CAD application's
-        # Join default is MERGE, whose net effect is ONE longer curve, so we
-        # remove the input and add the extension (not an in-place merge --
-        # keeping the input's name/ID is outstanding, see the docstring/entry).
         ctx.note_change(self.name)
         layer_index = _layer_index_of(ctx, name)
-        oid = ctx.model.object_id_by_name(name)
-        if oid is not None:
-            ctx.model.remove_object(oid)
-        ob = ctx.object_by_name(name)
-        if ob is not None:
-            _remove_object_from_scene(ob)
+        if plan.replace_original:
+            oid = ctx.model.object_id_by_name(name)
+            if oid is not None:
+                ctx.model.remove_object(oid)
+            ob = ctx.object_by_name(name)
+            if ob is not None:
+                _remove_object_from_scene(ob)
         base = "Line" if isinstance(result, r3.LineCurve) else "Curve"
         _, display_name = ctx.add_geometry(result, base, layer_index)
-        t = self.opt.get("Type", "Natural")
-        return (f"Extended {name} by {_num(length)} (Type={t}) -> {display_name} "
-                f"(input replaced)")
+        action = ("input replaced" if join_mode == "Merge"
+                  else "joined" if join_mode == "Yes"
+                  else "input kept")
+        return (f"Extended {name} by {_num(length)} (Type={style}, Join={join_mode}) -> "
+                f"{display_name} ({action})")
 
 
 class DivideCmd(Command):
@@ -18414,7 +18544,11 @@ class SplitCmd(Command):
                 report.append(f"{nm} -> {len(new)} pieces")
                 continue
             mine = [c for n, c in cut_geoms if n.lower() != nm.lower()]
-            pieces = bridge.split_curve(g, mine) if mine else [g]
+            try:
+                pieces = bridge.split_curve(g, mine) if mine else [g]
+            except ValueError as e:     # a curve pair the intersection refuses, by name
+                report.append(f"{nm}: {e}")
+                continue
             if len(pieces) < 2:
                 untouched.append(nm)
                 continue
@@ -18538,7 +18672,10 @@ class TrimCmd(Command):
         if not mine:
             return f"Trim: {name} is the only cutting object -- it cannot cut itself", False
         # One split: bridge.trim_curve would intersect the curve with the cutters a second time.
-        split = bridge.split_curve(geom, mine)
+        try:
+            split = bridge.split_curve(geom, mine)
+        except ValueError as e:         # a curve pair the intersection refuses, by name
+            return f"Trim: {name}: {e}", False
         if len(split) < 2:
             return f"Trim: the cutting objects do not cross {name}", False
         # only the picked piece goes; the rest stays whole, so later picks still cross (#128)
@@ -18636,7 +18773,12 @@ class IntersectCmd(Command):
         for i in range(len(curves)):
             for j in range(i + 1, len(curves)):
                 a = curves[i][1]
-                for x in intersect.curve_curve(a, curves[j][1]):
+                try:
+                    found = intersect.curve_curve(a, curves[j][1])
+                except ValueError as e:     # a pair the intersection refuses, by name
+                    notes.append(f"{curves[i][0]} x {curves[j][0]}: {e}")
+                    continue
+                for x in found:
                     if not x.overlap:
                         points.append(tuple(x.point))
                         continue
@@ -20325,6 +20467,7 @@ def _paste_document_fragment(ctx, fragment, rehydrate=True):
 def _apply_document_fragment(ctx, fragment, rehydrate=True):
     """Apply a fragment transactionally so an insertion failure leaves no document rows."""
     before = ctx.model.snapshot()
+    rollback = ctx.model.rollback_scope()
     material_ids = {
         str(ctx.model.file.Materials[index].Id)
         for index in range(len(ctx.model.file.Materials))
@@ -20332,7 +20475,7 @@ def _apply_document_fragment(ctx, fragment, rehydrate=True):
     try:
         return _paste_document_fragment(ctx, fragment, rehydrate)
     except Exception:
-        ctx.model.restore(before)
+        ctx.model.restore(before, rollback)
         materials = ctx.model.file.Materials
         added_ids = [
             materials[index].Id
@@ -20342,6 +20485,9 @@ def _apply_document_fragment(ctx, fragment, rehydrate=True):
         for material_id in added_ids:
             materials.Delete(material_id)
         raise
+    finally:
+        if rollback is not None:
+            rollback.release()
 
 
 def _remove_clipboard_sources(ctx, objects):
