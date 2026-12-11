@@ -204,12 +204,12 @@ The matrix is computed here with Python's exact float evaluation order
 
 | outcome | effect |
 |---|---|
-| Rotate (`Copy=No`) / Scale (`Copy=No, Rigid=No`) | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
+| Rotate / Scale / Mirror (`Copy=No`, `Rigid=No`) | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
 | Rotate (`Copy=Yes`) / Mirror (`Copy=Yes`, default) / Scale (`Copy=Yes, Rigid=No`) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored/Scaled <n> copy(ies): <names>" |
 | Scale (`Rigid=Yes`, `Copy=No` / `Copy=Yes`) | `RIGID_TRANSFORM_OBJECTS` (13) / `COPY_RIGID_TRANSFORMED` (14); APPLIED: "Moved <n> object(s) rigidly" / "Moved <n> copy(ies) rigidly: <names>" |
 | Scale Enter at the factor prompt | default factor 1 natively (the host substitutes its sticky factor as text) |
 | zero factor, base-point reference, reference on the axis, degenerate plane | finishes with Python's refusal ("Scale: a scale factor of 0 would collapse the objects to a point", ...) |
-| Mirror 3Point/Copy/XAxis/YAxis/ZAxis/Object | `NC_UNSUPPORTED`: the host replays into the Python command |
+| Mirror 3Point / Copy / XAxis / YAxis / ZAxis / Object | Native mirror plane and copy policy; Object consumes a host-resolved exact planar surface frame |
 | Rotate `UseLastCenter` | host supplies its sticky centre as a picked point, or native policy reports the named missing-centre refusal |
 | SubCrv | "<Command>: the SubCrv option is not implemented yet" (as in Python) |
 

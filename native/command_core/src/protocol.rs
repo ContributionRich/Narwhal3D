@@ -764,6 +764,24 @@ impl Protocol {
         }
     }
 
+    /// If `line` matches an option (set, value sub-prompt, mode refusal, error or
+    /// ambiguity), apply it and return `Some(step)`. Returns `None` otherwise.
+    pub fn feed_option(&mut self, line: &str, ctx: &Context) -> Option<Step> {
+        let text = strip(line);
+        if self.pending_option.is_some()
+            || self.desc.options.is_empty()
+            || text.is_empty()
+            || self.numeric_input_wins(text, ctx)
+        {
+            return None;
+        }
+        let m = self.match_option(text);
+        if matches!(m, Match::None) {
+            return None;
+        }
+        Some(self.apply_option(m))
+    }
+
     fn advance(&mut self, arg: Arg) -> Step {
         self.args.push(arg);
         self.step_index += 1;

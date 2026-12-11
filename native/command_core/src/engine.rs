@@ -639,6 +639,13 @@ impl Default for CircleState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MirrorMode {
+    TwoPoint,
+    ThreePoint,
+    Object,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     command: Option<CommandId>,
@@ -655,9 +662,13 @@ pub struct Session {
     /// Copy: the collected copy vectors (to - from) and the last TO point.
     copies: Vec<[f64; 3]>,
     copy_last: Option<[f64; 3]>,
-    /// Rotate/Scale: the "Second reference point" step was added (MEASURED `_next_step`).
+    /// Rotate/Scale: the "Second reference point" step (or Mirror 3Point's third point).
     second: Option<Arg>,
     awaiting_second: bool,
+    /// Mirror: plane definition mode (default 2-point, 3Point, or Object).
+    mirror_mode: MirrorMode,
+    /// Mirror: explicit (origin, normal) from XAxis/YAxis/ZAxis or host-resolved Object.
+    mirror_plane: Option<([f64; 3], [f64; 3])>,
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
@@ -703,6 +714,8 @@ impl Session {
             copy_last: None,
             second: None,
             awaiting_second: false,
+            mirror_mode: MirrorMode::TwoPoint,
+            mirror_plane: None,
             frame: [ctx.cplane.x, ctx.cplane.y],
             circle: CircleState::default(),
         };
@@ -850,7 +863,7 @@ impl Session {
                                     } else {
                                         Payload::RigidTransformObjects(self.object_set(), m)
                                     }
-                                } else if c == CommandId::Mirror || copy
+                                } else if copy
                                 {
                                     Payload::CopyTransformed(self.object_set(), m, defining)
                                 } else {
@@ -924,7 +937,19 @@ impl Session {
             Some(Value::Bool(true))
         );
         if self.awaiting_second {
-            return Some("Second reference point:");
+            return Some(if self.command == Some(CommandId::Mirror) {
+                "Third point of mirror plane:"
+            } else {
+                "Second reference point:"
+            });
+        }
+        if self.command == Some(CommandId::Mirror) {
+            return match (self.mirror_mode, self.protocol.step_index) {
+                (MirrorMode::ThreePoint, 1) => Some("First point of mirror plane:"),
+                (MirrorMode::ThreePoint, 2) => Some("Second point of mirror plane:"),
+                (MirrorMode::Object, 1) => Some("Select planar surface for the mirror plane:"),
+                _ => None,
+            };
         }
         if self.command == Some(CommandId::Copy) {
             // MEASURED `CopyCmd.prompt`: after a placed copy the TO step says when to stop.
@@ -948,10 +973,10 @@ impl Session {
             Some(Arg::Point(p)) => *p,
             _ => unreachable!("a transform's anchor step is a point"),
         };
-        let origin = point(1);
         let z = self.normal;
-        let matrix = match command {
+        let (matrix, defining) = match command {
             CommandId::Rotate => {
+                let origin = point(1);
                 let angle = match (self.protocol.args.get(2), &self.second) {
                     (Some(Arg::Number(deg)), _) => deg * (std::f64::consts::PI / 180.0),
                     (Some(Arg::Point(_)), None) => return Ok(None),
@@ -969,9 +994,10 @@ impl Session {
                     }
                     _ => unreachable!("Rotate's angle is a number or two points"),
                 };
-                affine(rotation(z, angle), origin)
+                (affine(rotation(z, angle), origin), vec![origin])
             }
             CommandId::Scale => {
+                let origin = point(1);
                 let f = match (self.protocol.args.get(2), &self.second) {
                     (Some(Arg::Number(f)), _) => *f,
                     (Some(Arg::Point(_)), None) => return Ok(None),
@@ -992,10 +1018,21 @@ impl Session {
                 if f == 0.0 {
                     return Err("a scale factor of 0 would collapse the objects to a point".into());
                 }
-                scaling(origin, f)
+                (scaling(origin, f), Vec::new())
             }
             CommandId::Mirror => {
-                let normal = cross(sub(point(2), origin), z);
+                let (mirror_origin, normal) = if let Some((o, n)) = self.mirror_plane {
+                    (o, n)
+                } else if self.mirror_mode == MirrorMode::ThreePoint {
+                    let Some(Arg::Point(third)) = &self.second else {
+                        return Ok(None);
+                    };
+                    let origin = point(1);
+                    (origin, cross(sub(point(2), origin), sub(*third, origin)))
+                } else {
+                    let origin = point(1);
+                    (origin, cross(sub(point(2), origin), z))
+                };
                 let length =
                     (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
                         .powf(0.5);
@@ -1009,21 +1046,14 @@ impl Session {
                         *v = (if r == c { 1.0 } else { 0.0 }) - 2.0 * n[r] * n[c];
                     }
                 }
-                affine(m3, origin)
+                (affine(m3, mirror_origin), Vec::new())
             }
             _ => unreachable!("not a transform command"),
         };
         if !matrix.iter().flatten().all(|v| v.is_finite()) {
             return Err("the transform is not finite".into()); // OURS
         }
-        Ok(Some((
-            matrix,
-            if command == CommandId::Rotate {
-                vec![origin]
-            } else {
-                Vec::new()
-            },
-        )))
+        Ok(Some((matrix, defining)))
     }
 
     /// MEASURED `_TransformCmd`: the added "Second reference point" step. Rotate's is a
@@ -1687,6 +1717,11 @@ impl Session {
             }
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Mirror) && input != Input::Cancel {
+            if let Some(step) = next.mirror_feed(input, ctx)? {
+                return Ok(next.after(request, step));
+            }
+        }
         if self.command == Some(CommandId::Copy)
             && self.protocol.step_index == 2
             && input != Input::Cancel
@@ -1729,10 +1764,133 @@ impl Session {
                 "UseLastDistance",
                 "UseLastDirection",
             ],
-            CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
             _ => return None,
         })
+    }
+
+    /// MEASURED `MirrorCmd.on_mode` / `MirrorCmd._compute` (#227): 3Point, XAxis/YAxis/ZAxis,
+    /// Object, and the 3Point third-point step. `Copy` is handled natively by `Protocol`.
+    /// At `Object`'s planar-surface prompt, a non-option surface name (or Enter with a
+    /// selection) returns `Unsupported` so the host resolves the planar face's frame via OCCT
+    /// and feeds `Input::Point(origin)` with `ctx.cplane.z = normal`.
+    fn mirror_feed(&mut self, input: Input, ctx: &Context) -> Result<Option<Step>, Error> {
+        if let Input::Text(t) = input {
+            if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                match mode {
+                    "Object" => {
+                        if self.protocol.args.is_empty() {
+                            return Ok(Some(Step {
+                                message: Some("Mirror: select the objects before Object".into()),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            }));
+                        }
+                        if self.protocol.args.len() > 1 {
+                            return Ok(Some(Step {
+                                message: Some(
+                                    "Mirror: Object is chosen before the first plane point".into(),
+                                ),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            }));
+                        }
+                        self.mirror_mode = MirrorMode::Object;
+                        return Ok(Some(Step {
+                            message: None,
+                            next: Next::Continue,
+                            clear_selection: false,
+                        }));
+                    }
+                    "3Point" => {
+                        if self.protocol.args.len() > 1 {
+                            return Ok(Some(Step {
+                                message: Some(
+                                    "Mirror: 3Point is chosen before the first plane point".into(),
+                                ),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            }));
+                        }
+                        self.mirror_mode = MirrorMode::ThreePoint;
+                        return Ok(Some(Step {
+                            message: Some(
+                                "Mirror: 3Point -- pick three points on the mirror plane".into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        }));
+                    }
+                    axis @ ("XAxis" | "YAxis" | "ZAxis") => {
+                        if self.protocol.args.is_empty() {
+                            return Ok(Some(Step {
+                                message: Some(format!("Mirror: select the objects before {axis}")),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            }));
+                        }
+                        let normal = match axis {
+                            "XAxis" => ctx.cplane.y,
+                            "YAxis" => ctx.cplane.x,
+                            _ => ctx.cplane.z,
+                        };
+                        self.mirror_plane = Some((ctx.cplane.origin, normal));
+                        self.awaiting_second = false;
+                        return Ok(Some(Step {
+                            message: None,
+                            next: Next::Execute,
+                            clear_selection: false,
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.awaiting_second {
+            if let Input::Text(t) = input {
+                if let Some(step) = self.protocol.feed_option(t, ctx) {
+                    return Ok(Some(step));
+                }
+            }
+            return Ok(Some(self.second_reference(input, ctx)));
+        }
+        if self.mirror_mode == MirrorMode::Object && self.protocol.step_index == 1 {
+            return match input {
+                Input::Point(origin) => {
+                    self.mirror_plane = Some((origin, ctx.cplane.z));
+                    Ok(Some(Step {
+                        message: None,
+                        next: Next::Execute,
+                        clear_selection: false,
+                    }))
+                }
+                Input::Text(t) => {
+                    if let Some(step) = self.protocol.feed_option(t, ctx) {
+                        return Ok(Some(step));
+                    }
+                    if crate::protocol::strip(t).is_empty() && ctx.selection.is_empty() {
+                        return Ok(Some(Step {
+                            message: Some("Nothing selected".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        }));
+                    }
+                    Err(Error::Unsupported)
+                }
+                Input::Enter => {
+                    if ctx.selection.is_empty() {
+                        return Ok(Some(Step {
+                            message: Some("Nothing selected".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        }));
+                    }
+                    Err(Error::Unsupported)
+                }
+                Input::Cancel => Ok(None),
+            };
+        }
+        Ok(None)
     }
 
     /// The Line mode `text` selects when the host, not this crate, performs it.
@@ -1954,6 +2112,7 @@ impl Session {
                     // MEASURED `_TransformCmd._commit`: "<verb> <n> object(s)".
                     (_, Some(CommandId::Rotate)) => format!("Rotated {changed} object(s)"),
                     (_, Some(CommandId::Scale)) => format!("Scaled {changed} object(s)"),
+                    (_, Some(CommandId::Mirror)) => format!("Mirrored {changed} object(s)"),
                     _ => mode_message(pending.kind(), changed),
                 };
                 (Transition::Done, message)
