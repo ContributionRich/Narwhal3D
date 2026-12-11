@@ -1,7 +1,7 @@
 use narwhal_source_tools::ui_gate::{
-    abi_only, build_gate, check_memavailable_kb, expected_identity, parse_args, run_cli_with_host,
-    source_inventory, verify_library, GateHost, UI_CORE_EXPORTS, UI_CORE_LIBRARY_LINUX,
-    UI_CORE_REQUIRED_SOURCE, UI_CORE_SOURCE_RECEIPT,
+    abi_only, build_gate, check_memavailable_kb, expected_identity, heavy_build_lock_path,
+    parse_args, run_cli_with_host, source_inventory, verify_library, GateHost, UI_CORE_EXPORTS,
+    UI_CORE_LIBRARY_LINUX, UI_CORE_REQUIRED_SOURCE, UI_CORE_SOURCE_RECEIPT,
 };
 use serde_json::{json, Value};
 use std::{
@@ -623,6 +623,23 @@ fn memory_admission_thresholds() {
         8_388_608
     );
     assert!(check_memavailable_kb("MemTotal: 16777216 kB\n").is_err());
+}
+
+#[test]
+fn heavy_build_lock_path_ignores_empty_and_tmpdir() {
+    use std::ffi::OsStr;
+    assert_eq!(
+        heavy_build_lock_path(None),
+        PathBuf::from("/tmp").join("narwhal3d-heavy-build.lock")
+    );
+    assert_eq!(
+        heavy_build_lock_path(Some(OsStr::new(""))),
+        PathBuf::from("/tmp").join("narwhal3d-heavy-build.lock")
+    );
+    assert_eq!(
+        heavy_build_lock_path(Some(OsStr::new("/var/tmp/custom-locks"))),
+        PathBuf::from("/var/tmp/custom-locks").join("narwhal3d-heavy-build.lock")
+    );
 }
 
 #[cfg(unix)]

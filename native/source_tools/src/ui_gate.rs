@@ -345,6 +345,14 @@ pub fn check_memavailable_kb(meminfo: &str) -> Result<u64, String> {
     Ok(available)
 }
 
+pub fn heavy_build_lock_path(lock_dir: Option<&std::ffi::OsStr>) -> PathBuf {
+    lock_dir
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("narwhal3d-heavy-build.lock")
+}
+
 pub trait GateHost {
     fn check_platform(&self) -> Result<(), String>;
     fn acquire_build_slot(&self) -> Result<Box<dyn Any>, String>;
@@ -383,12 +391,10 @@ impl GateHost for SystemHost {
             }
             const LOCK_EX: i32 = 2;
             const LOCK_NB: i32 = 4;
-            let lock_dir = std::env::var_os("NARWHAL_LOCK_DIR")
-                .or_else(|| std::env::var_os("TMPDIR"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/tmp"));
-            let _ = fs::create_dir_all(&lock_dir);
-            let lock_path = lock_dir.join("narwhal3d-heavy-build.lock");
+            let lock_path = heavy_build_lock_path(std::env::var_os("NARWHAL_LOCK_DIR").as_deref());
+            if let Some(parent) = lock_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             let file = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
