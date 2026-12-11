@@ -24,12 +24,14 @@ except ImportError:  # standalone module loading in focused suites
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
 _FRAME_LEN = 13
+_RECT_CORNERS_LEN = 12
 _MAX_FIT_POINTS = 1_000_000
 
 _OK = 0
 _ERR_SHORT = 1
 _ERR_INVALID = -1
 _ERR_DEGENERATE = -2
+_ERR_DEGENERATE_SIDE = -3
 
 _DOUBLE_P = ctypes.POINTER(ctypes.c_double)
 
@@ -143,6 +145,13 @@ def _binding():
                 _DOUBLE_P, ctypes.c_size_t, _DOUBLE_P, ctypes.c_size_t,
             ]
             fn_fit_circle.restype = ctypes.c_int32
+
+            fn_rect_mid = lib.narwhal_pure_core_rect_edge_midpoint_v1
+            fn_rect_mid.argtypes = [
+                _DOUBLE_P, _DOUBLE_P, _DOUBLE_P, _DOUBLE_P, _DOUBLE_P,
+                _DOUBLE_P, ctypes.c_size_t,
+            ]
+            fn_rect_mid.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativePrimitiveModesError(
                 f"required primitive modes native library missing or stale: {path}: {exc}"
@@ -156,6 +165,7 @@ def _binding():
             "around_curve": fn_around,
             "fit_sphere": fn_fit_sphere,
             "fit_circle": fn_fit_circle,
+            "rect_edge_midpoint": fn_rect_mid,
         }
         _cache = (signature, fns, lib)
         return fns
@@ -315,4 +325,44 @@ def solve_fit_circle(points) -> PrimitiveFrame:
     rc = fns["fit_circle"](view, count, out, _FRAME_LEN)
     return _decode_frame(
         rc, out, "FitPoints requires at least 3 non-collinear points"
+    )
+
+
+def solve_rect_edge_midpoint(
+    midpoint, edge_end, side_point, plane_xaxis, plane_yaxis
+) -> tuple[
+    tuple[float, float, float],
+    tuple[float, float, float],
+    tuple[float, float, float],
+    tuple[float, float, float],
+]:
+    """Solve `Rectangle`/`Plane` `EdgeMidpoint` corners via Rust (fail-closed)."""
+    global _native_calls
+    fns = _binding()
+    am = _pack_vec3(midpoint, "midpoint")
+    ae = _pack_vec3(edge_end, "edge end")
+    as_ = _pack_vec3(side_point, "side point")
+    ax = _pack_vec3(plane_xaxis, "plane xaxis")
+    ay = _pack_vec3(plane_yaxis, "plane yaxis")
+    out = (ctypes.c_double * _RECT_CORNERS_LEN)(*([math.nan] * _RECT_CORNERS_LEN))
+    rc = fns["rect_edge_midpoint"](am, ae, as_, ax, ay, out, _RECT_CORNERS_LEN)
+    if rc == _ERR_DEGENERATE:
+        raise ValueError("EdgeMidpoint: the midpoint and edge end must differ")
+    if rc == _ERR_DEGENERATE_SIDE:
+        raise ValueError("EdgeMidpoint: the side point lies on the edge line")
+    if rc == _ERR_SHORT:
+        raise NativePrimitiveModesError("rect edge midpoint output buffer too short")
+    if rc != _OK:
+        raise NativePrimitiveModesError(
+            f"rect edge midpoint native solver returned error code {rc}"
+        )
+    vals = tuple(float(out[i]) for i in range(_RECT_CORNERS_LEN))
+    if not all(math.isfinite(v) for v in vals):
+        raise NativePrimitiveModesError("rect edge midpoint native solver returned non-finite corners")
+    _native_calls += 1
+    return (
+        (vals[0], vals[1], vals[2]),
+        (vals[3], vals[4], vals[5]),
+        (vals[6], vals[7], vals[8]),
+        (vals[9], vals[10], vals[11]),
     )
