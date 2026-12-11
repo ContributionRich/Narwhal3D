@@ -19,6 +19,13 @@ pub const ERR_INVALID: i32 = -1;
 pub const ERR_DEGENERATE_TANGENT: i32 = -2;
 pub const ERR_NO_APEX: i32 = -3;
 pub const ERR_INVALID_THROUGH_POINT: i32 = -4;
+pub const ERR_HYPERBOLA_END_ON_AXIS: i32 = -5;
+pub const ERR_HYPERBOLA_DEGENERATE: i32 = -6;
+
+pub const HYPERBOLA_MODE_CENTER: u32 = 0;
+pub const HYPERBOLA_MODE_FROM_FOCI: u32 = 1;
+pub const HYPERBOLA_MODE_FROM_VERTEX: u32 = 2;
+pub const HYPERBOLA_MODE_FROM_COEFFICIENT: u32 = 3;
 
 pub const CONSTRAINT_TANGENT: u32 = 0;
 pub const CONSTRAINT_PERPENDICULAR: u32 = 1;
@@ -594,6 +601,366 @@ pub unsafe extern "C" fn narwhal_pure_core_conic_mode_solve_v1(
     OK
 }
 
+/// Exact hyperbola parameters and rational-quadratic Bezier control net for one
+/// symmetric branch.
+///
+/// The branch runs from `p0 = center + x * axis - y * side` through the vertex
+/// `center + a * axis` to `p2 = center + x * axis + y * side`, with middle
+/// control point `p1 = center + (a^2 / x) * axis` and middle weight
+/// `weight = x / a > 1`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HyperbolaModeSolution {
+    pub center: [f64; 3],
+    pub axis: [f64; 3],
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub p0: [f64; 3],
+    pub p1: [f64; 3],
+    pub p2: [f64; 3],
+    pub weight: f64,
+    pub focus1: [f64; 3],
+    pub focus2: [f64; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HyperbolaModeError {
+    InvalidInput,
+    EndOnAxis,
+    Degenerate,
+}
+
+impl HyperbolaModeError {
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::InvalidInput => ERR_INVALID,
+            Self::EndOnAxis => ERR_HYPERBOLA_END_ON_AXIS,
+            Self::Degenerate => ERR_HYPERBOLA_DEGENERATE,
+        }
+    }
+}
+
+fn build_hyperbola_branch(
+    center: [f64; 3],
+    axis: [f64; 3],
+    side: [f64; 3],
+    a: f64,
+    b: f64,
+    x: f64,
+    y: f64,
+) -> Result<HyperbolaModeSolution, HyperbolaModeError> {
+    if !a.is_finite()
+        || !b.is_finite()
+        || !x.is_finite()
+        || !y.is_finite()
+        || a <= EPS_LEN
+        || b <= EPS_LEN
+        || y <= EPS_LEN
+        || x <= a * (1.0 + EPS_LEN)
+    {
+        return Err(HyperbolaModeError::Degenerate);
+    }
+    let c = a.hypot(b);
+    let weight = x / a;
+    if !c.is_finite() || !weight.is_finite() || weight <= 1.0 {
+        return Err(HyperbolaModeError::Degenerate);
+    }
+    let a2_over_x = (a * a) / x;
+    let p0 = add(center, sub(scale(axis, x), scale(side, y)));
+    let p1 = add(center, scale(axis, a2_over_x));
+    let p2 = add(center, add(scale(axis, x), scale(side, y)));
+    let focus1 = add(center, scale(axis, c));
+    let focus2 = sub(center, scale(axis, c));
+    if !is_finite_vec(p0)
+        || !is_finite_vec(p1)
+        || !is_finite_vec(p2)
+        || !is_finite_vec(focus1)
+        || !is_finite_vec(focus2)
+    {
+        return Err(HyperbolaModeError::Degenerate);
+    }
+    Ok(HyperbolaModeSolution {
+        center,
+        axis,
+        a,
+        b,
+        c,
+        p0,
+        p1,
+        p2,
+        weight,
+        focus1,
+        focus2,
+    })
+}
+
+/// Solve hyperbola parameters `(center, axis, a, b, c)` and exact rational
+/// quadratic Bezier control net `(p0, p1, p2, weight)` for all four `Hyperbola`
+/// construction modes:
+///
+/// - `HYPERBOLA_MODE_CENTER` (`0`): `p_a = center`, `p_b = focus`, `p_end = end`.
+/// - `HYPERBOLA_MODE_FROM_FOCI` (`1`): `p_a = focus1`, `p_b = focus2`, `p_end = end`.
+/// - `HYPERBOLA_MODE_FROM_VERTEX` (`2`): `p_a = vertex`, `p_b = focus`, `p_end = end`.
+/// - `HYPERBOLA_MODE_FROM_COEFFICIENT` (`3`): `p_a = center`, `p_b = direction`,
+///   `p_end = end`, with explicit positive `coeff_a` (`A`) and `coeff_b` (`B`).
+pub fn solve_hyperbola_mode(
+    mode: u32,
+    p_a: [f64; 3],
+    p_b: [f64; 3],
+    p_end: [f64; 3],
+    coeff_a: f64,
+    coeff_b: f64,
+) -> Result<HyperbolaModeSolution, HyperbolaModeError> {
+    if !is_finite_vec(p_a) || !is_finite_vec(p_b) || !is_finite_vec(p_end) {
+        return Err(HyperbolaModeError::InvalidInput);
+    }
+    match mode {
+        HYPERBOLA_MODE_CENTER => {
+            let c = dist(p_a, p_b);
+            let axis = normalize(sub(p_b, p_a)).ok_or(HyperbolaModeError::Degenerate)?;
+            let delta = sub(p_end, p_a);
+            let x = dot(delta, axis);
+            let side_vec = sub(delta, scale(axis, x));
+            let y = norm(side_vec);
+            if !y.is_finite() || y <= EPS_LEN {
+                return Err(HyperbolaModeError::EndOnAxis);
+            }
+            if !x.is_finite() || x <= 0.0 {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let side = scale(side_vec, 1.0 / y);
+            let x2 = x * x;
+            let y2 = y * y;
+            let c2 = c * c;
+            let total = x2 + y2 + c2;
+            let diff = x2 + y2 - c2;
+            let disc = diff * diff + 4.0 * y2 * c2;
+            if !disc.is_finite() || disc <= 0.0 {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let a2 = (total - disc.sqrt()) * 0.5;
+            let b2 = c2 - a2;
+            if !a2.is_finite() || !b2.is_finite() || a2 <= 0.0 || b2 <= 0.0 {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            build_hyperbola_branch(p_a, axis, side, a2.sqrt(), b2.sqrt(), x, y)
+        }
+        HYPERBOLA_MODE_FROM_FOCI => {
+            let center = scale(add(p_a, p_b), 0.5);
+            let chord = sub(p_b, p_a);
+            let two_c = norm(chord);
+            if !two_c.is_finite() || two_c <= 2.0 * EPS_LEN {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let c = two_c * 0.5;
+            let axis0 = scale(chord, 1.0 / two_c);
+            let delta = sub(p_end, center);
+            let x_signed = dot(delta, axis0);
+            let side_vec = sub(delta, scale(axis0, x_signed));
+            let y = norm(side_vec);
+            if !y.is_finite() || y <= EPS_LEN {
+                return Err(HyperbolaModeError::EndOnAxis);
+            }
+            if !x_signed.is_finite() || x_signed.abs() <= EPS_LEN {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let (axis, x) = if x_signed > 0.0 {
+                (axis0, x_signed)
+            } else {
+                (scale(axis0, -1.0), -x_signed)
+            };
+            let side = scale(side_vec, 1.0 / y);
+            let d1 = dist(p_end, p_a);
+            let d2 = dist(p_end, p_b);
+            let a = (d1 - d2).abs() * 0.5;
+            let b2 = c * c - a * a;
+            if !a.is_finite() || !b2.is_finite() || a <= EPS_LEN || b2 <= 0.0 {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            build_hyperbola_branch(center, axis, side, a, b2.sqrt(), x, y)
+        }
+        HYPERBOLA_MODE_FROM_VERTEX => {
+            let fv = sub(p_b, p_a);
+            let p = norm(fv);
+            if !p.is_finite() || p <= EPS_LEN {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let axis = scale(fv, 1.0 / p);
+            let delta = sub(p_end, p_a);
+            let xi = dot(delta, axis);
+            let side_vec = sub(delta, scale(axis, xi));
+            let y = norm(side_vec);
+            if !y.is_finite() || y <= EPS_LEN {
+                return Err(HyperbolaModeError::EndOnAxis);
+            }
+            if !xi.is_finite() || xi <= EPS_LEN {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let side = scale(side_vec, 1.0 / y);
+            let y2 = y * y;
+            let denom = y2 - 4.0 * p * xi;
+            if !denom.is_finite() || denom <= EPS_LEN * y2.max(1.0) {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let d_f = (xi - p).hypot(y);
+            let a = p * xi * (d_f + p + xi) / denom;
+            let b2 = p * (2.0 * a + p);
+            if !a.is_finite() || !b2.is_finite() || a <= EPS_LEN || b2 <= 0.0 {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let center = sub(p_a, scale(axis, a));
+            let x = a + xi;
+            build_hyperbola_branch(center, axis, side, a, b2.sqrt(), x, y)
+        }
+        HYPERBOLA_MODE_FROM_COEFFICIENT => {
+            if !coeff_a.is_finite()
+                || !coeff_b.is_finite()
+                || coeff_a <= EPS_LEN
+                || coeff_b <= EPS_LEN
+            {
+                return Err(HyperbolaModeError::InvalidInput);
+            }
+            let axis = normalize(sub(p_b, p_a)).ok_or(HyperbolaModeError::Degenerate)?;
+            let delta = sub(p_end, p_a);
+            let x_pick = dot(delta, axis);
+            let side_vec = sub(delta, scale(axis, x_pick));
+            let y_pick = norm(side_vec);
+            if !y_pick.is_finite() || y_pick <= EPS_LEN {
+                return Err(HyperbolaModeError::EndOnAxis);
+            }
+            if !x_pick.is_finite() || x_pick <= 0.0 {
+                return Err(HyperbolaModeError::Degenerate);
+            }
+            let side = scale(side_vec, 1.0 / y_pick);
+            let (x, y) = if x_pick > coeff_a * (1.0 + EPS_LEN) {
+                let ratio = x_pick / coeff_a;
+                (x_pick, coeff_b * (ratio * ratio - 1.0).sqrt())
+            } else {
+                let ratio = y_pick / coeff_b;
+                (coeff_a * (1.0 + ratio * ratio).sqrt(), y_pick)
+            };
+            build_hyperbola_branch(p_a, axis, side, coeff_a, coeff_b, x, y)
+        }
+        _ => Err(HyperbolaModeError::InvalidInput),
+    }
+}
+
+/// Solve a `Hyperbola` construction mode across the C ABI into caller-owned
+/// disjoint output buffers.
+///
+/// Returns:
+/// - `0`: success; writes:
+///   - `out_control_points[0..9]`: `P0, P1, P2`
+///   - `out_scalars[0..4]`: `a, b, c, weight`
+///   - `out_frame[0..12]`: `center(3), axis(3), focus1(3), focus2(3)`
+/// - `-1`: invalid input, unknown mode, null/misaligned/overlapping buffers,
+///   non-finite coordinates, or non-positive coefficients in `FromCoefficient`.
+/// - `-5`: end point lies on the hyperbola transverse axis.
+/// - `-6`: degenerate geometry (coincident foci/points, non-hyperbolic pick).
+///
+/// # Safety
+/// - `p_a`, `p_b`, and `p_end` must each reference 3 initialized `f64` values.
+/// - `out_control_points` must reference 9 writable `f64` slots, `out_scalars`
+///   4 writable `f64` slots, and `out_frame` 12 writable `f64` slots.
+/// - All output buffers must be disjoint from all input buffers and from each
+///   other.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_hyperbola_solve_v1(
+    mode: u32,
+    p_a: *const f64,
+    p_b: *const f64,
+    p_end: *const f64,
+    coeff_a: f64,
+    coeff_b: f64,
+    out_control_points: *mut f64,
+    out_scalars: *mut f64,
+    out_frame: *mut f64,
+) -> i32 {
+    if out_control_points.is_null()
+        || !raw_span_is_valid(out_control_points.cast_const(), 9)
+        || out_scalars.is_null()
+        || !raw_span_is_valid(out_scalars.cast_const(), 4)
+        || out_frame.is_null()
+        || !raw_span_is_valid(out_frame.cast_const(), 12)
+    {
+        return ERR_INVALID;
+    }
+    if p_a.is_null() || p_b.is_null() || p_end.is_null() {
+        return ERR_INVALID;
+    }
+
+    let inputs: [(*const f64, usize); 3] = [(p_a, 3), (p_b, 3), (p_end, 3)];
+    let outputs: [(*const f64, usize); 3] = [
+        (out_control_points.cast_const(), 9),
+        (out_scalars.cast_const(), 4),
+        (out_frame.cast_const(), 12),
+    ];
+
+    for &(in_ptr, in_len) in &inputs {
+        for &(out_ptr, out_len) in &outputs {
+            if ranges_overlap(in_ptr, in_len, out_ptr, out_len) {
+                return ERR_INVALID;
+            }
+        }
+    }
+    for i in 0..outputs.len() {
+        for j in (i + 1)..outputs.len() {
+            if ranges_overlap(outputs[i].0, outputs[i].1, outputs[j].0, outputs[j].1) {
+                return ERR_INVALID;
+            }
+        }
+    }
+
+    let Some(pa_s) = (unsafe { checked_slice(p_a, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(pb_s) = (unsafe { checked_slice(p_b, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(pe_s) = (unsafe { checked_slice(p_end, 3) }) else {
+        return ERR_INVALID;
+    };
+
+    let sol = match solve_hyperbola_mode(
+        mode,
+        [pa_s[0], pa_s[1], pa_s[2]],
+        [pb_s[0], pb_s[1], pb_s[2]],
+        [pe_s[0], pe_s[1], pe_s[2]],
+        coeff_a,
+        coeff_b,
+    ) {
+        Ok(s) => s,
+        Err(err) => return err.code(),
+    };
+
+    let flat_pts: [f64; 9] = [
+        sol.p0[0], sol.p0[1], sol.p0[2], sol.p1[0], sol.p1[1], sol.p1[2], sol.p2[0], sol.p2[1],
+        sol.p2[2],
+    ];
+    let scalars: [f64; 4] = [sol.a, sol.b, sol.c, sol.weight];
+    let frame: [f64; 12] = [
+        sol.center[0],
+        sol.center[1],
+        sol.center[2],
+        sol.axis[0],
+        sol.axis[1],
+        sol.axis[2],
+        sol.focus1[0],
+        sol.focus1[1],
+        sol.focus1[2],
+        sol.focus2[0],
+        sol.focus2[1],
+        sol.focus2[2],
+    ];
+    unsafe {
+        ptr::copy_nonoverlapping(flat_pts.as_ptr(), out_control_points, 9);
+        ptr::copy_nonoverlapping(scalars.as_ptr(), out_scalars, 4);
+        ptr::copy_nonoverlapping(frame.as_ptr(), out_frame, 12);
+    }
+    OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -975,6 +1342,277 @@ mod tests {
         );
         assert_eq!(
             unsafe { narwhal_pure_core_conic_sample_v1(ctrl.as_ptr(), w, 4, ptr::null_mut(), 15) },
+            ERR_INVALID
+        );
+    }
+
+    #[test]
+    fn hyperbola_all_four_modes_agree_and_satisfy_focal_difference() {
+        // Exact branch on x^2/16 - y^2/9 = 1: a = 4, b = 3, c = 5.
+        // At x = 8, y = 3 * sqrt(3).
+        let y = 3.0 * 3.0_f64.sqrt();
+        let end = [8.0, y, 0.0];
+
+        let sol_center = solve_hyperbola_mode(
+            HYPERBOLA_MODE_CENTER,
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            end,
+            0.0,
+            0.0,
+        )
+        .expect("Center mode should solve");
+        let sol_foci = solve_hyperbola_mode(
+            HYPERBOLA_MODE_FROM_FOCI,
+            [-5.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            end,
+            0.0,
+            0.0,
+        )
+        .expect("FromFoci should solve");
+        let sol_vertex = solve_hyperbola_mode(
+            HYPERBOLA_MODE_FROM_VERTEX,
+            [4.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            end,
+            0.0,
+            0.0,
+        )
+        .expect("FromVertex should solve");
+        let sol_coeff = solve_hyperbola_mode(
+            HYPERBOLA_MODE_FROM_COEFFICIENT,
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            end,
+            4.0,
+            3.0,
+        )
+        .expect("FromCoefficient should solve");
+
+        for sol in [sol_center, sol_foci, sol_vertex, sol_coeff] {
+            assert!((sol.a - 4.0).abs() < 1e-12, "a={}", sol.a);
+            assert!((sol.b - 3.0).abs() < 1e-12, "b={}", sol.b);
+            assert!((sol.c - 5.0).abs() < 1e-12, "c={}", sol.c);
+            assert!((sol.weight - 2.0).abs() < 1e-12, "w={}", sol.weight);
+            assert!(dist(sol.center, [0.0, 0.0, 0.0]) < 1e-12);
+            assert!(dist(sol.axis, [1.0, 0.0, 0.0]) < 1e-12);
+            assert!(dist(sol.focus1, [5.0, 0.0, 0.0]) < 1e-12);
+            assert!(dist(sol.focus2, [-5.0, 0.0, 0.0]) < 1e-12);
+            assert!(dist(sol.p0, [8.0, -y, 0.0]) < 1e-12);
+            assert!(dist(sol.p1, [2.0, 0.0, 0.0]) < 1e-12);
+            assert!(dist(sol.p2, [8.0, y, 0.0]) < 1e-12);
+
+            let samples = sample_rational_quadratic(sol.p0, sol.p1, sol.p2, sol.weight, 64)
+                .expect("sampling hyperbola branch should succeed");
+            // Midpoint t=0.5 hits vertex (4,0,0)
+            assert!(dist(samples[32], [4.0, 0.0, 0.0]) < 1e-12);
+            for pt in samples {
+                let d1 = dist(pt, sol.focus1);
+                let d2 = dist(pt, sol.focus2);
+                assert!(
+                    ((d2 - d1).abs() - 2.0 * sol.a).abs() < 1e-9,
+                    "focal distance invariant failed: |{d2}-{d1}| vs 2*{}",
+                    sol.a
+                );
+                let eqn = (pt[0] * pt[0]) / 16.0 - (pt[1] * pt[1]) / 9.0 - 1.0;
+                assert!(
+                    eqn.abs() < 1e-11,
+                    "analytic hyperbola equation residual={eqn}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hyperbola_from_foci_reversed_and_3d_tilted_plane() {
+        // Reversed foci order and 3D tilted plane:
+        // center = (1, 2, 3), u = (0, 3/5, 4/5), v = (1, 0, 0)
+        // a = 4, b = 3, c = 5, x = 8, y = 3*sqrt(3).
+        let center = [1.0, 2.0, 3.0];
+        let u = [0.0, 0.6, 0.8];
+        let v = [1.0, 0.0, 0.0];
+        let y = 3.0 * 3.0_f64.sqrt();
+        let f1 = add(center, scale(u, 5.0));
+        let f2 = sub(center, scale(u, 5.0));
+        let vertex = add(center, scale(u, 4.0));
+        let end = add(center, add(scale(u, 8.0), scale(v, y)));
+
+        // Reversed foci (f1 first, f2 second) with end on f1 branch
+        let s_foci = solve_hyperbola_mode(HYPERBOLA_MODE_FROM_FOCI, f1, f2, end, 0.0, 0.0)
+            .expect("3D FromFoci reversed should solve");
+        let s_vert = solve_hyperbola_mode(HYPERBOLA_MODE_FROM_VERTEX, vertex, f1, end, 0.0, 0.0)
+            .expect("3D FromVertex should solve");
+        let s_coeff = solve_hyperbola_mode(
+            HYPERBOLA_MODE_FROM_COEFFICIENT,
+            center,
+            add(center, u),
+            end,
+            4.0,
+            3.0,
+        )
+        .expect("3D FromCoefficient should solve");
+
+        for s in [s_foci, s_vert, s_coeff] {
+            assert!((s.a - 4.0).abs() < 1e-12);
+            assert!((s.b - 3.0).abs() < 1e-12);
+            assert!(dist(s.center, center) < 1e-12);
+            assert!(dist(s.axis, u) < 1e-12);
+            assert!(dist(s.p2, end) < 1e-12);
+            let mid = eval_rational_quadratic(s.p0, s.p1, s.p2, s.weight, 0.5);
+            assert!(dist(mid, vertex) < 1e-12);
+        }
+    }
+
+    #[test]
+    fn hyperbola_refuses_degenerate_inputs_and_enforces_ffi_contracts() {
+        // Coincident foci
+        assert_eq!(
+            solve_hyperbola_mode(
+                HYPERBOLA_MODE_FROM_FOCI,
+                [5.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [8.0, 3.0, 0.0],
+                0.0,
+                0.0
+            ),
+            Err(HyperbolaModeError::Degenerate)
+        );
+        // End on axis in all modes
+        for mode in [
+            HYPERBOLA_MODE_CENTER,
+            HYPERBOLA_MODE_FROM_FOCI,
+            HYPERBOLA_MODE_FROM_VERTEX,
+            HYPERBOLA_MODE_FROM_COEFFICIENT,
+        ] {
+            assert_eq!(
+                solve_hyperbola_mode(
+                    mode,
+                    [0.0, 0.0, 0.0],
+                    [5.0, 0.0, 0.0],
+                    [8.0, 0.0, 0.0],
+                    4.0,
+                    3.0
+                ),
+                Err(HyperbolaModeError::EndOnAxis)
+            );
+        }
+        // End on perpendicular bisector in FromFoci
+        assert_eq!(
+            solve_hyperbola_mode(
+                HYPERBOLA_MODE_FROM_FOCI,
+                [-5.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0],
+                0.0,
+                0.0
+            ),
+            Err(HyperbolaModeError::Degenerate)
+        );
+        // FromVertex with end inside parabola (y^2 <= 4*p*xi) -> not a hyperbola
+        assert_eq!(
+            solve_hyperbola_mode(
+                HYPERBOLA_MODE_FROM_VERTEX,
+                [4.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [8.0, 4.0, 0.0], // y^2 = 16 == 4*1*4 (parabola)
+                0.0,
+                0.0
+            ),
+            Err(HyperbolaModeError::Degenerate)
+        );
+        // FromCoefficient with non-positive A or B
+        assert_eq!(
+            solve_hyperbola_mode(
+                HYPERBOLA_MODE_FROM_COEFFICIENT,
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [8.0, 3.0, 0.0],
+                0.0,
+                3.0
+            ),
+            Err(HyperbolaModeError::InvalidInput)
+        );
+        assert_eq!(
+            solve_hyperbola_mode(
+                HYPERBOLA_MODE_FROM_COEFFICIENT,
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [8.0, 3.0, 0.0],
+                4.0,
+                -1.0
+            ),
+            Err(HyperbolaModeError::InvalidInput)
+        );
+        // Unknown mode
+        assert_eq!(
+            solve_hyperbola_mode(99, [0.0; 3], [1.0, 0.0, 0.0], [2.0, 2.0, 0.0], 1.0, 1.0),
+            Err(HyperbolaModeError::InvalidInput)
+        );
+
+        // FFI MaybeUninit success + overlap/null refusal
+        let pa = [-5.0, 0.0, 0.0];
+        let pb = [5.0, 0.0, 0.0];
+        let pe = [8.0, 3.0 * 3.0_f64.sqrt(), 0.0];
+        let mut out_pts = MaybeUninit::<[f64; 9]>::uninit();
+        let mut out_sc = MaybeUninit::<[f64; 4]>::uninit();
+        let mut out_fr = MaybeUninit::<[f64; 12]>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_hyperbola_solve_v1(
+                HYPERBOLA_MODE_FROM_FOCI,
+                pa.as_ptr(),
+                pb.as_ptr(),
+                pe.as_ptr(),
+                0.0,
+                0.0,
+                out_pts.as_mut_ptr().cast::<f64>(),
+                out_sc.as_mut_ptr().cast::<f64>(),
+                out_fr.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc, OK);
+        let sc = unsafe { out_sc.assume_init() };
+        assert!((sc[0] - 4.0).abs() < 1e-12);
+        assert!((sc[1] - 3.0).abs() < 1e-12);
+        assert!((sc[2] - 5.0).abs() < 1e-12);
+        assert!((sc[3] - 2.0).abs() < 1e-12);
+
+        // Overlapping outputs rejected without writing
+        let mut shared = [7.0_f64; 24];
+        let rc_ov = unsafe {
+            narwhal_pure_core_hyperbola_solve_v1(
+                HYPERBOLA_MODE_FROM_FOCI,
+                pa.as_ptr(),
+                pb.as_ptr(),
+                pe.as_ptr(),
+                0.0,
+                0.0,
+                shared.as_mut_ptr(),
+                shared.as_mut_ptr().add(4),
+                shared.as_mut_ptr().add(10),
+            )
+        };
+        assert_eq!(rc_ov, ERR_INVALID);
+        assert_eq!(shared, [7.0_f64; 24]);
+
+        // Null pointer rejected
+        let mut pts = [0.0_f64; 9];
+        let mut sc_buf = [0.0_f64; 4];
+        let mut fr_buf = [0.0_f64; 12];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_hyperbola_solve_v1(
+                    HYPERBOLA_MODE_FROM_FOCI,
+                    ptr::null(),
+                    pb.as_ptr(),
+                    pe.as_ptr(),
+                    0.0,
+                    0.0,
+                    pts.as_mut_ptr(),
+                    sc_buf.as_mut_ptr(),
+                    fr_buf.as_mut_ptr(),
+                )
+            },
             ERR_INVALID
         );
     }

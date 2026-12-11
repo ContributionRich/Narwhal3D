@@ -6561,11 +6561,25 @@ class HyperbolaCmd(Command):
     # MEASURED (research_all_13 note 071): the reference CAD application's prompt wording.
     steps = [("Hyperbola center:", POINT), ("Hyperbola focus:", POINT),
              ("Hyperbola end:", POINT)]
+    _MODE_STEPS = {
+        "Default": [("Hyperbola center:", POINT), ("Hyperbola focus:", POINT),
+                    ("Hyperbola end:", POINT)],
+        "FromCoefficient": [("Hyperbola center:", POINT), ("Hyperbola direction:", POINT),
+                            ("Hyperbola end:", POINT)],
+        "FromFoci": [("First focus:", POINT), ("Second focus:", POINT),
+                     ("Hyperbola end:", POINT)],
+        "FromVertex": [("Hyperbola vertex:", POINT), ("Hyperbola focus:", POINT),
+                       ("Hyperbola end:", POINT)],
+    }
     options = (
         opts.Option("Default", opts.MODE, help="Use center, focus and end."),
         opts.Option("FromCoefficient", opts.MODE, help="Use A and B coefficients."),
         opts.Option("FromFoci", opts.MODE, help="Start from both focus points."),
         opts.Option("FromVertex", opts.MODE, help="Start from a vertex and focus."),
+        opts.Option("A", opts.VALUE, default=1.0, value_kind="number",
+                    help="Distance from center to vertex (FromCoefficient)."),
+        opts.Option("B", opts.VALUE, default=1.0, value_kind="number",
+                    help="Conjugate semi-axis coefficient (FromCoefficient)."),
         opts.Option("MarkFoci", opts.TOGGLE, default=False,
                     help="Place point objects at both foci."),
         opts.Option("BothBranches", opts.TOGGLE, default=False,
@@ -6575,30 +6589,41 @@ class HyperbolaCmd(Command):
     )
 
     def on_mode(self, name, ctx):
-        if name == "Default":
-            return "Hyperbola: Center construction", False
-        if name in ("FromCoefficient", "FromFoci", "FromVertex"):
-            return f"Hyperbola: {name} is not implemented yet", False
+        if name in self._MODE_STEPS:
+            if self.args:
+                return f"Hyperbola: {name} is chosen before the first point", False
+            self._mode = name
+            self.steps = list(self._MODE_STEPS[name])
+            label = "Center" if name == "Default" else name
+            return f"Hyperbola: {label} construction", False
         return super().on_mode(name, ctx)
 
     def execute(self, ctx):
-        center, focus, end = self.args
+        mode = getattr(self, "_mode", "Default")
+        p_a, p_b, p_end = self.args
         try:
-            curve, a, b = conics.hyperbola_from_center(center, focus, end)
-        except conics.HyperbolaEndOnAxis:
-            return None, True      # MEASURED (#71 item 6): a silent return, nothing made
-        except ValueError as exc:
+            curve, sol = conics.hyperbola_from_mode(
+                mode, p_a, p_b, p_end,
+                coeff_a=float(self.opt.get("A", 1.0)),
+                coeff_b=float(self.opt.get("B", 1.0)),
+            )
+        except conics.HyperbolaEndOnAxis as exc:
+            if mode == "Default":
+                return None, True  # MEASURED (#71 item 6): a silent return, nothing made
             return f"Hyperbola: {exc}", True
+        except (ValueError, RuntimeError) as exc:
+            return f"Hyperbola: {exc}", True
+        center, _axis, a, b, _c, p0, p1, p2, weight, focus1, focus2 = sol
         displays = [ctx.add_geometry(curve, "Hyperbola")[1]]
         if self.opt.get("BothBranches"):
-            other_focus = tuple(2.0 * center[i] - focus[i] for i in range(3))
-            other_end = tuple(2.0 * center[i] - end[i] for i in range(3))
-            other, _a, _b = conics.hyperbola_from_center(center, other_focus, other_end)
+            ref = lambda pt: tuple(2.0 * center[i] - pt[i] for i in range(3))
+            other = conics.make_rational_quadratic(
+                ref(p0), ref(p1), ref(p2), (1.0, weight, 1.0)
+            )
             displays.append(ctx.add_geometry(other, "Hyperbola")[1])
         if self.opt.get("MarkFoci"):
-            ctx.add_geometry(bridge.make_point(focus), "Point")
-            other_focus = tuple(2.0 * center[i] - focus[i] for i in range(3))
-            ctx.add_geometry(bridge.make_point(other_focus), "Point")
+            ctx.add_geometry(bridge.make_point(focus1), "Point")
+            ctx.add_geometry(bridge.make_point(focus2), "Point")
         return (f"Created {len(displays)} hyperbola branch"
                 f"{'es' if len(displays) != 1 else ''} (A={a:g}, B={b:g}, exact rational)"), True
 
