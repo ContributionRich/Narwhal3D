@@ -536,12 +536,14 @@ class GumballExtrudeBridgeAndPreviewTests(unittest.TestCase):
             def from_recipe(self, rec):
                 if rec.get("kind") == "boolean":
                     raise RuntimeError("native operation was refused")
+                if rec.get("kind") == "prism" and rec.get("a") == base:
+                    raise RuntimeError("native operation was refused")
                 if rec.get("kind") == "prism" and rec.get("a", {}).get("index") == 2:
                     raise RuntimeError("native operation was refused")
                 return super().from_recipe(rec)
 
         with self.assertRaisesRegex(
-            ValueError, r"face 2: extrusion direction is tangent to the curved face"
+            ValueError, r"face 2: curved face prism is degenerate / tangent to extrusion direction"
         ):
             self._run_bridge_extrude(
                 _FakeBrep(face_count=2, is_solid=False),
@@ -550,15 +552,37 @@ class GumballExtrudeBridgeAndPreviewTests(unittest.TestCase):
                 source=("master", curved_open_shape), base_recipe=base,
             )
 
-        # Solid=False -> open prism recipe
+        # Open (solid=False) curved-face failure also names face 2 explicitly.
+        with self.assertRaisesRegex(
+            ValueError, r"face 2: curved face prism is degenerate / tangent to extrusion direction"
+        ):
+            self._run_bridge_extrude(
+                _FakeBrep(face_count=2, is_solid=False),
+                (0.0, 0.0, 1.0), 3.0, part=None, solid=False,
+                mode=gumball.EXTRUDE_AXIS, occt_stub=_FailingFace2Occt(),
+                source=("master", curved_open_shape), base_recipe=base,
+            )
+
+        # Open (solid=False) in-plane planar face refusal runs before OCCT.
+        with self.assertRaisesRegex(
+            ValueError, r"face 2: extrusion direction lies in the face plane"
+        ):
+            self._run_bridge_extrude(
+                open_poly, (0.0, 0.0, 1.0), 5.0, part=None, solid=False,
+                mode=gumball.EXTRUDE_AXIS, source=("master", open_shape), base_recipe=base
+            )
+
+        # Solid=False -> open prism recipe along a valid oblique axis
         res_open, _, _ = self._run_bridge_extrude(
-            open_poly, (0.0, 0.0, 1.0), 5.0, part=None, solid=False,
+            open_poly, (1.0, 1.0, 1.0), math.sqrt(3.0) * 5.0, part=None, solid=False,
             mode=gumball.EXTRUDE_AXIS, source=("master", open_shape), base_recipe=base
         )
-        self.assertEqual(
-            res_open["recipe"],
-            {"kind": "prism", "a": base, "dir": [0.0, 0.0, 5.0], "both": False, "solid": False},
-        )
+        self.assertEqual(res_open["recipe"]["kind"], "prism")
+        self.assertEqual(res_open["recipe"]["a"], base)
+        self.assertFalse(res_open["recipe"]["both"])
+        self.assertFalse(res_open["recipe"]["solid"])
+        for got, exp in zip(res_open["recipe"]["dir"], (5.0, 5.0, 5.0)):
+            self.assertAlmostEqual(got, exp, places=12)
 
         # Closed solid refused by name
         closed_box = _FakeBrep(face_count=6, is_solid=True)
@@ -856,6 +880,74 @@ class GumballExtrudeRealOcctTests(unittest.TestCase):
                 l_channel, (0.0, 0.0, 1.0), 2.0, part=None, solid=True,
                 mode=gumball.EXTRUDE_AXIS,
             )
+
+    def test_asymmetric_three_face_polysurface_face_index_replay_and_volume(self):
+        bridge, kernel, occt = _REAL_OCCT_ENV
+        # Asymmetric 3-segment open staircase polyline with distinct segment lengths
+        # (L1=2, L2=5, L3=7) extruded along +Z by height h=3.0 via `bridge.extrude_curve`:
+        #   Seg 1: (0,0,0)->(2,0,0), area 6,  normal (0, +/-1, 0)
+        #   Seg 2: (2,0,0)->(2,5,0), area 15, normal (+/-1, 0, 0)
+        #   Seg 3: (2,5,0)->(9,5,0), area 21, normal (0, +/-1, 0)
+        # Sweeping obliquely along axis (3, -4, 12) (norm 13) by distance 6.5 gives
+        # displacement v = (1.5, -2.0, 6.0). The sweep-invariant functional
+        # f(x, y) = x + 0.75 * y partitions the 3 prisms into strictly disjoint
+        # intervals [0, 2], [2, 5.75], and [5.75, 12.75], so the exact closed-form
+        # solid volume is 6*2.0 + 15*1.5 + 21*2.0 = 12.0 + 22.5 + 42.0 = 76.5.
+        # Because all 3 faces have distinct areas/volumes, any 1-based face-index
+        # mismatch in the recipe would change the replayed volume or face count.
+        profile = _REAL_R3.PolylineCurve([
+            _REAL_R3.Point3d(0.0, 0.0, 0.0),
+            _REAL_R3.Point3d(2.0, 0.0, 0.0),
+            _REAL_R3.Point3d(2.0, 5.0, 0.0),
+            _REAL_R3.Point3d(9.0, 5.0, 0.0),
+        ])
+        poly = bridge.extrude_curve(
+            profile, 3.0, direction=(0.0, 0.0, 1.0), solid=False
+        )
+        in_master = kernel.master_of(poly)
+        self.assertIsNotNone(in_master)
+        self.assertFalse(occt.is_airtight(in_master))
+        in_faces = occt.unique_faces(in_master)
+        self.assertEqual(len(in_faces), 3)
+
+        # Verify 1-based face recipe indices replay the exact intended faces in order.
+        in_recipe = kernel.recipe_of(poly)
+        self.assertTrue(in_recipe)
+        for face_idx, expected_face in enumerate(in_faces, start=1):
+            replayed_face = occt.from_recipe(
+                {"kind": "face", "a": in_recipe, "index": face_idx}
+            )
+            replayed_faces = occt.unique_faces(replayed_face)
+            self.assertEqual(len(replayed_faces), 1)
+            exp_pl = occt.face_plane(expected_face)
+            got_pl = occt.face_plane(replayed_faces[0])
+            self.assertIsNotNone(exp_pl)
+            self.assertIsNotNone(got_pl)
+            dot = abs(sum(a * b for a, b in zip(exp_pl[3], got_pl[3])))
+            self.assertGreater(dot, 1.0 - 1e-9)
+
+        expected_vol = 76.5
+        out = bridge.gumball_extrude(
+            poly, (3.0, -4.0, 12.0), 6.5, part=None, solid=True,
+            mode=gumball.EXTRUDE_AXIS,
+        )
+        master = kernel.master_of(out)
+        self.assertIsNotNone(master)
+        self.assertTrue(occt.is_airtight(master))
+        self.assertEqual(occt.solid_count(master), 1)
+        vol = occt.volume(master)
+        self.assertLess(abs(vol - expected_vol) / expected_vol, 1e-6)
+        master_face_count = len(occt.unique_faces(master))
+
+        recipe = kernel.recipe_of(out)
+        self.assertTrue(recipe)
+        rebuilt = occt.from_recipe(recipe)
+        self.assertTrue(occt.is_airtight(rebuilt))
+        self.assertEqual(occt.solid_count(rebuilt), 1)
+        rebuilt_vol = occt.volume(rebuilt)
+        self.assertLess(abs(rebuilt_vol - expected_vol) / expected_vol, 1e-6)
+        self.assertLess(abs(rebuilt_vol - vol) / expected_vol, 1e-9)
+        self.assertEqual(len(occt.unique_faces(rebuilt)), master_face_count)
 
     def test_box_planar_face_push_pull_scale_and_plane_exact_volumes_and_replay(self):
         bridge, kernel, occt = _REAL_OCCT_ENV
