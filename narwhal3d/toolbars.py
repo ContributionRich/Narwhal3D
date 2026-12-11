@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 from . import flyout_icon_data
+from . import native_ui_content
 from . import toolbar_data
 from . import toolbar_macro_data
 from . import ui_icon_data
@@ -407,24 +408,16 @@ def hover_weight(elapsed, duration=.12):
 
 
 def tooltip_box_at(pointer, widths, linecount, windowsize, scale=1.0):
-    """Return a pointer-anchored ``(x0, y0, x1, y1)`` box, or None without lines.
+    """Pointer-anchored ``(x0, y0, x1, y1)`` tooltip box, or None without lines.
 
-    Pointer/window coordinates and measured text widths are physical pixels,
-    bottom-left origin (y increases UP). Pass the captured enter pointer, not
-    each motion event. Only CSS metrics are scaled: +14px right/down, 8px/4px
-    padding, 1px border, and 12px font at 1.3 line height (MEASURED HTMLv7).
-    OURS: clamp the box to the window, clipping oversize content in the renderer.
-    This is small host-UI coordinate glue, not a bulk layout/geometry operation.
+    Physical pixels, bottom-left origin; the measured offsets and clamping live in
+    ui_core (`sidebar_layout::tooltip_box_at`).
     """
-    if pointer is None or linecount <= 0:
-        return None
-    scale = max(0.0, float(scale))
-    ww, wh = (max(0.0, float(size)) for size in windowsize)
-    width = min(ww, max(0.0, max(widths, default=0.0)) + 18.0 * scale)
-    height = min(wh, (15.6 * linecount + 10.0) * scale)
-    x0 = min(max(0.0, pointer[0] + 14.0 * scale), ww - width)
-    y0 = min(max(0.0, pointer[1] - 14.0 * scale - height), wh - height)
-    return (x0, y0, x0 + width, y0 + height)
+    box = native_ui_content.sidebar_layout(
+        0, pointer=None if pointer is None else [pointer[0], pointer[1]],
+        widths=list(widths or ()), linecount=int(linecount),
+        window=[windowsize[0], windowsize[1]], scale=scale)
+    return None if box is None else tuple(box)
 
 
 def sidebar_tooltip_layout(cell, text_width, window_width, window_height,
@@ -432,21 +425,11 @@ def sidebar_tooltip_layout(cell, text_width, window_width, window_height,
     """A compact tooltip box beside ``cell``, clamped to the application window."""
     if cell is None:
         return None
-    gap = SIDEBAR_TOOLTIP_GAP if gap is None else max(0.0, float(gap))
-    pad = SIDEBAR_TOOLTIP_PAD if pad is None else max(0.0, float(pad))
-    line_height = (SIDEBAR_TOOLTIP_LINE if line_height is None
-                   else max(1.0, float(line_height)))
-    width = max(1.0, float(text_width)) + pad * 2.0
-    height = line_height + pad * 2.0
-    ww, wh = max(0.0, float(window_width)), max(0.0, float(window_height))
-    width, height = min(width, ww), min(height, wh)
-    _index, cx0, cy0, cx1, cy1 = cell
-    x0 = float(cx1) + gap
-    if x0 + width > ww:
-        x0 = max(0.0, float(cx0) - gap - width)
-    center_y = (float(cy0) + float(cy1)) * 0.5
-    y0 = min(max(0.0, center_y - height * 0.5), max(0.0, wh - height))
-    return (x0, y0, x0 + width, y0 + height)
+    return tuple(native_ui_content.sidebar_layout(
+        1, cell=list(cell), text_width=text_width, window=[window_width, window_height],
+        gap=SIDEBAR_TOOLTIP_GAP if gap is None else gap,
+        pad=SIDEBAR_TOOLTIP_PAD if pad is None else pad,
+        line_height=SIDEBAR_TOOLTIP_LINE if line_height is None else line_height))
 
 
 def flyout_icon_groups(buttons, columns=FLYOUT_COLUMNS):
@@ -482,30 +465,15 @@ def flyout_icon_buttons(buttons):
 
 def flyout_popup_layout(anchor_x, anchor_y, buttons, window_width, window_height,
                         columns=None, cell=None):
-    """Lay out the light floating icon toolbar in window coordinates."""
+    """Lay out the light floating icon toolbar in window coordinates (ui_core)."""
     items = flyout_icon_buttons(buttons)
-    columns = FLYOUT_COLUMNS if columns is None else columns
-    cell = FLYOUT_CELL if cell is None else cell
-    columns = max(1, int(columns))
-    cell = max(1.0, float(cell))
-    rows = (len(items) + columns - 1) // columns if items else 0
-    panel_w = FLYOUT_MARGIN * 2.0 + columns * cell + (columns - 1) * FLYOUT_GAP
-    panel_h = FLYOUT_TITLE_H + FLYOUT_MARGIN * 2.0 + rows * cell + max(0, rows - 1) * FLYOUT_GAP
-    max_x = max(0.0, float(window_width) - panel_w)
-    max_top = max(panel_h, float(window_height))
-    x0 = min(max(0.0, float(anchor_x) - FLYOUT_OVERLAP), max_x)
-    top = min(max(panel_h, float(anchor_y)), max_top)
-    panel = (x0, top - panel_h, x0 + panel_w, top)
-    title = (x0, top - FLYOUT_TITLE_H, x0 + panel_w, top)
-    grid_top = title[1] - FLYOUT_MARGIN
-    cells = []
-    for index in range(len(items)):
-        column = index % columns
-        row = index // columns
-        cx0 = x0 + FLYOUT_MARGIN + column * (cell + FLYOUT_GAP)
-        cy1 = grid_top - row * (cell + FLYOUT_GAP)
-        cells.append((index, cx0, cy1 - cell, cx0 + cell, cy1))
-    return {"panel": panel, "title": title, "cells": tuple(cells), "buttons": items}
+    layout = native_ui_content.sidebar_layout(
+        2, anchor=[anchor_x, anchor_y], count=len(items), window=[window_width, window_height],
+        columns=int(FLYOUT_COLUMNS if columns is None else columns),
+        cell=FLYOUT_CELL if cell is None else cell, gap=FLYOUT_GAP, margin=FLYOUT_MARGIN,
+        title_h=FLYOUT_TITLE_H, overlap=FLYOUT_OVERLAP)
+    return {"panel": tuple(layout["panel"]), "title": tuple(layout["title"]),
+            "cells": tuple(map(tuple, layout["cells"])), "buttons": items}
 
 
 def hit_flyout(x, y, cells):
@@ -515,76 +483,59 @@ def hit_flyout(x, y, cells):
 
 def sidebar_columns(width, cell=None):
     """Return the number of fixed-size columns that fit, with a minimum of one."""
-    cell = SIDEBAR_CELL if cell is None else float(cell)
-    if cell <= 0:
-        return 1
-    return max(1, int(max(0.0, float(width)) // cell))
+    return native_ui_content.sidebar_layout(
+        3, width=width, cell=SIDEBAR_CELL if cell is None else cell)
 
 
 def sidebar_grid_x(width, columns, cell=None):
     """Return the left edge that centers the favorites grid."""
-    cell = SIDEBAR_CELL if cell is None else float(cell)
-    return max(0.0, (float(width) - max(1, int(columns)) * cell) * 0.5)
+    return native_ui_content.sidebar_layout(
+        4, width=width, columns=int(columns), cell=SIDEBAR_CELL if cell is None else cell)
 
 
 def sidebar_rows(n_buttons, columns=SIDEBAR_COLUMNS):
     """Return the number of rows needed for ``n_buttons``."""
-    if n_buttons <= 0 or columns <= 0:
-        return 0
-    return (n_buttons + columns - 1) // columns
+    return native_ui_content.sidebar_layout(5, n=int(n_buttons), columns=int(columns))
 
 
 def sidebar_height(n_buttons, columns=SIDEBAR_COLUMNS, cell=None):
     """Return the favorites grid height in pixels."""
-    cell = SIDEBAR_CELL if cell is None else cell
-    return sidebar_rows(n_buttons, columns) * cell
+    return native_ui_content.sidebar_layout(
+        6, n=int(n_buttons), columns=int(columns), cell=SIDEBAR_CELL if cell is None else cell)
 
 
 def sidebar_cells(n_buttons, x0, y_top, columns=SIDEBAR_COLUMNS, cell=None):
     """Return indexed boxes filled left-to-right and then downward."""
-    cell = SIDEBAR_CELL if cell is None else cell
-    out = []
-    for index in range(max(0, int(n_buttons))):
-        column = index % columns
-        row = index // columns
-        cell_x = x0 + column * cell
-        cell_y = y_top - (row + 1) * cell
-        out.append((index, cell_x, cell_y, cell_x + cell, cell_y + cell))
-    return out
+    return [tuple(c) for c in native_ui_content.sidebar_layout(
+        7, n=int(n_buttons), x0=x0, y_top=y_top, columns=int(columns),
+        cell=SIDEBAR_CELL if cell is None else cell)]
+
+
+def _corner(pad, mark, hot):
+    return {"pad": SIDEBAR_PAD if pad is None else pad,
+            "mark": SIDEBAR_MARK if mark is None else mark,
+            "hot": SIDEBAR_FLYOUT_HOT if hot is None else hot}
 
 
 def sidebar_flyout_box(cell, pad=None, mark=None, hot=None):
     """Return the bottom-right hit box for a linked-category marker."""
     if cell is None:
         return None
-    pad = SIDEBAR_PAD if pad is None else max(0.0, float(pad))
-    mark = SIDEBAR_MARK if mark is None else max(0.0, float(mark))
-    hot = SIDEBAR_FLYOUT_HOT if hot is None else max(0.0, float(hot))
-    _index, x0, y0, x1, y1 = cell
-    size = min(max(mark + pad * 2.0, hot), x1 - x0, y1 - y0)
-    return (x1 - size, y0, x1, y0 + size)
+    return tuple(native_ui_content.sidebar_layout(8, cell=list(cell), **_corner(pad, mark, hot)))
 
 
 def sidebar_action_at(x, y, cells, buttons, pad=None, mark=None, hot=None):
     """Return ``(button_index, 'flyout'|'command')`` at a point."""
-    index = hit_sidebar(x, y, cells)
-    if index is None or not (0 <= index < len(buttons or ())):
-        return None
-    cell = next((candidate for candidate in cells if candidate[0] == index), None)
-    button = buttons[index]
-    if cell is not None and getattr(button, "link", None):
-        box = sidebar_flyout_box(cell, pad=pad, mark=mark, hot=hot)
-        if box is not None and box[0] <= x < box[2] and box[1] <= y < box[3]:
-            return (index, "flyout")
-    return (index, "command")
+    action = native_ui_content.sidebar_layout(
+        9, x=x, y=y, cells=[list(c) for c in cells or ()],
+        links=[bool(getattr(b, "link", None)) for b in buttons or ()],
+        **_corner(pad, mark, hot))
+    return None if action is None else tuple(action)
 
 
 def hit_sidebar(x, y, cells):
     """Return the index of the half-open favorites cell at a point."""
-    for index, x0, y0, x1, y1 in cells or ():
-        if x0 <= x < x1 and y0 <= y < y1:
-            return index
-    return None
+    return native_ui_content.sidebar_layout(10, x=x, y=y, cells=[list(c) for c in cells or ()])
 
 
 # ---------------------------------------------------------------------------

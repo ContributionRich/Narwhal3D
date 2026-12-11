@@ -135,6 +135,7 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
+    "narwhal_ui_sidebar_layout_abi", "narwhal_ui_sidebar_layout_query",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
     "narwhal_ui_text_metrics_create", "narwhal_ui_text_metrics_destroy",
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
@@ -156,6 +157,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
     'src/grid_render.rs', 'src/grid_render_ffi.rs', 'src/grid_render_tests.rs',
+    'src/sidebar_layout.rs', 'src/sidebar_layout_ffi.rs', 'src/sidebar_layout_tests.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
@@ -340,6 +342,10 @@ lib.narwhal_ui_grid_render_abi.argtypes = []
 lib.narwhal_ui_grid_render_abi.restype = c.c_uint32
 if lib.narwhal_ui_grid_render_abi() != 1:
     raise RuntimeError("ui-core grid_render ABI mismatch")
+lib.narwhal_ui_sidebar_layout_abi.argtypes = []
+lib.narwhal_ui_sidebar_layout_abi.restype = c.c_uint32
+if lib.narwhal_ui_sidebar_layout_abi() != 1:
+    raise RuntimeError("ui-core sidebar_layout ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:

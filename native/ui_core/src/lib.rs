@@ -40,6 +40,10 @@ pub mod routing;
 mod routing_ffi;
 #[cfg(test)]
 mod routing_tests;
+pub mod sidebar_layout;
+mod sidebar_layout_ffi;
+#[cfg(test)]
+mod sidebar_layout_tests;
 mod text_metrics;
 mod text_metrics_ffi;
 mod theme;
