@@ -64,5 +64,51 @@ fctx=FlowCtx(); cmd=commands.TweenCurvesCmd(); cmd.begin(fctx); cmd.feed("MatchM
 check("SampleNumber" in cmd.prompt,f"SampleNumber appears with SamplePoints ({cmd.prompt!r})")
 msg,done=cmd.feed("bogus",fctx)
 check(not done and not fctx.made,f"other text at the accept prompt re-prompts ({msg!r})")
+# MatchMethod=Refit acceptance (#454): degree-3 6-CV curve vs degree-3 9-CV curve with non-uniform knots.
+refit_a=r3.NurbsCurve.CreateControlPointCurve([
+    r3.Point3d(0,0,0),r3.Point3d(2,1.5,0.2),r3.Point3d(4,-1.0,0.5),
+    r3.Point3d(6,2.0,-0.3),r3.Point3d(8,0.5,0.4),r3.Point3d(10,0,0)],3)
+refit_b=r3.NurbsCurve.CreateControlPointCurve([
+    r3.Point3d(0,10,0),r3.Point3d(1,12,1.0),r3.Point3d(2.5,8.5,-0.5),
+    r3.Point3d(4,11.5,0.8),r3.Point3d(5.5,9.0,0),r3.Point3d(6.5,13.0,-0.6),
+    r3.Point3d(7.5,9.5,0.7),r3.Point3d(9,11.0,0.2),r3.Point3d(10,10,0)],3)
+for idx,val in enumerate((0.0,0.0,0.0,0.1,0.25,0.42,0.65,0.85,1.0,1.0,1.0)): refit_b.Knots[idx]=val
+class RefitCtx(Ctx):
+    def __init__(self):
+        self.model=model.NarwhalModel(); self.made=[]
+        self.model.add_object(refit_a,"A",0); self.model.add_object(refit_b,"B",0)
+def run_refit(number=1,method="Refit"):
+    rctx=RefitCtx(); c=commands.TweenCurvesCmd(); c.args=["A","B"]
+    c.opt["Number"]=number; c.opt["MatchMethod"]=method; c.opt["SampleNumber"]=100
+    msg,done=c.execute(rctx); return rctx,msg,done
+def is_uniform_knots(crv):
+    k=crv.Knots.ToList(); p=crv.Degree; inner=len(crv.Points)-p-1
+    if len(k)!=len(crv.Points)+p-1: return False
+    lo,hi=k[0],k[-1]; span=hi-lo
+    if span<=0: return False
+    return (all(abs(x-lo)<1e-10 for x in k[:p])
+            and all(abs(x-hi)<1e-10 for x in k[p+inner:])
+            and all(abs((k[p+i]-lo)/span-(i+1)/(inner+1))<1e-10 for i in range(inner)))
+rctx,rmsg,rdone=run_refit(1,"Refit")
+sctx,smsg,sdone=run_refit(1,"SamplePoints")
+refitted=rctx.made[0][0] if rctx.made else None
+sampled_ref=sctx.made[0][0] if sctx.made else None
+tol=rctx.model.absolute_tolerance()
+check(rdone and refitted is not None and refitted.IsValid and refitted.Degree==3 and is_uniform_knots(refitted),
+      "Refit produces valid degree-3 NURBS with clamped uniform knot vector")
+nearest=load("nearest"); arclength=load("arclength")
+prep_s=nearest.PreparedCurve(sampled_ref); ref_len=arclength.length_of(refitted)
+max_dev=max(prep_s.closest(refitted.PointAt(arclength.parameter_at_length(refitted,ref_len*i/199))).distance for i in range(200))
+check(max_dev<=tol,f"Refit deviates from SamplePoints at 200 samples by <= document tolerance ({max_dev:.6g} <= {tol})")
+rctx3,_,rdone3=run_refit(3,"Refit")
+prep_a=nearest.PreparedCurve(refit_a)
+mono=rdone3 and len(rctx3.made)==3 and all(c.Degree==3 and is_uniform_knots(c) for c,_ in rctx3.made)
+if mono:
+    c0,c1,c2=(x[0] for x in rctx3.made)
+    for i in range(50):
+        u=i/49.0
+        d0,d1,d2=(prep_a.closest(c.PointAt(c.Domain.T0+u*(c.Domain.T1-c.Domain.T0))).distance for c in (c0,c1,c2))
+        if not (d0<d1<d2): mono=False; break
+check(mono,"Refit Number=3 tweens are strictly monotone in distance to curve A")
 for ok,label in checks: print(f"[{'PASS' if ok else 'FAIL'}] {label}")
 failed=sum(not x for x,_ in checks); print(f"\n{len(checks)-failed}/{len(checks)} passed"); raise SystemExit(1 if failed else 0)

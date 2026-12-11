@@ -146,6 +146,67 @@ class TweenHost(unittest.TestCase):
                 patch.object(tween.r3, "NurbsCurve", side_effect=AssertionError("must not construct")):
             with self.assertRaisesRegex(RuntimeError, "native unavailable"):
                 tween.compatible_tweens(a, b)
+        with patch.object(tween, "_equal_arc_samples", return_value=[(float(i), 0.0, 0.0) for i in range(10)]), \
+                patch.object(native, "refit", side_effect=RuntimeError("native unavailable")), \
+                patch.object(tween.r3, "NurbsCurve", side_effect=AssertionError("must not construct")):
+            with self.assertRaisesRegex(RuntimeError, "native unavailable"):
+                tween.refit_tweens(a, b, 1, tolerance=0.01)
+
+    @unittest.skipIf(r3 is None, "rhino3dm unavailable")
+    def test_refit_incompatible_curves_tolerance_structure_and_monotonicity(self):
+        from narwhal3d import arclength, nearest
+        a = r3.NurbsCurve.CreateControlPointCurve([
+            r3.Point3d(0, 0, 0), r3.Point3d(2, 1.5, 0.2), r3.Point3d(4, -1.0, 0.5),
+            r3.Point3d(6, 2.0, -0.3), r3.Point3d(8, 0.5, 0.4), r3.Point3d(10, 0, 0)], 3)
+        b = r3.NurbsCurve.CreateControlPointCurve([
+            r3.Point3d(0, 10, 0), r3.Point3d(1, 12, 1.0), r3.Point3d(2.5, 8.5, -0.5),
+            r3.Point3d(4, 11.5, 0.8), r3.Point3d(5.5, 9.0, 0), r3.Point3d(6.5, 13.0, -0.6),
+            r3.Point3d(7.5, 9.5, 0.7), r3.Point3d(9, 11.0, 0.2), r3.Point3d(10, 10, 0)], 3)
+        for i, v in enumerate((0.0, 0.0, 0.0, 0.1, 0.25, 0.42, 0.65, 0.85, 1.0, 1.0, 1.0)):
+            b.Knots[i] = v
+        tol = 0.01
+        before = native._native_calls
+        refitted = tween.refit_tweens(a, b, 1, tolerance=tol)[0]
+        self.assertGreater(native._native_calls, before)
+        self.assertTrue(refitted.IsValid)
+        self.assertEqual(refitted.Degree, 3)
+        k = refitted.Knots.ToList()
+        inner = len(refitted.Points) - 4
+        self.assertEqual(len(k), len(refitted.Points) + 2)
+        self.assertTrue(all(abs(x) < 1e-10 for x in k[:3]))
+        self.assertTrue(all(abs(x - 1.0) < 1e-10 for x in k[3 + inner:]))
+        self.assertTrue(all(abs(k[3 + i] - (i + 1) / (inner + 1)) < 1e-10 for i in range(inner)))
+        sampled = tween.sample_point_tweens(a, b, 1, 100)[0]
+        prep_s = nearest.PreparedCurve(sampled)
+        ref_len = arclength.length_of(refitted)
+        max_dev = max(
+            prep_s.closest(refitted.PointAt(arclength.parameter_at_length(refitted, ref_len * i / 199))).distance
+            for i in range(200)
+        )
+        self.assertLessEqual(max_dev, tol)
+        tweens3 = tween.refit_tweens(a, b, 3, tolerance=tol)
+        self.assertEqual(len(tweens3), 3)
+        prep_a = nearest.PreparedCurve(a)
+        for i in range(50):
+            u = i / 49.0
+            d0, d1, d2 = (prep_a.closest(c.PointAt(c.Domain.T0 + u * (c.Domain.T1 - c.Domain.T0))).distance
+                          for c in tweens3)
+            self.assertLess(d0, d1)
+            self.assertLess(d1, d2)
+        with self.assertRaises(ValueError):
+            tween.refit_tweens(a, b, 1, tolerance=0.0)
+
+    def test_refit_closed_degree1_n4_and_jagged_width(self):
+        tri_a = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (1.0, 2.0, 0.0), (0.0, 0.0, 0.0)]
+        tri_b = [(0.0, 0.0, 2.0), (2.0, 0.0, 2.0), (1.0, 2.0, 2.0), (0.0, 0.0, 2.0)]
+        ctrls, knots = native.refit(tri_a, tri_b, 1, degree=1, tolerance=0.01, closed=True)
+        self.assertEqual(len(ctrls), 1)
+        self.assertEqual(len(ctrls[0]), 4)
+        self.assertEqual(len(knots), 4)
+        self.assertTrue(all(abs(pt[2] - 1.0) < 1e-10 for pt in ctrls[0]))
+        jagged = [(0.0, 0.0), (1.0, 0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0)]
+        with self.assertRaisesRegex(ValueError, "invalid Tween point width"):
+            native.refit(jagged, tri_b, 1, degree=1, tolerance=0.01, closed=True)
 
 
 if __name__ == "__main__":

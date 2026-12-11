@@ -8161,8 +8161,6 @@ class TweenCurvesCmd(Command):
         if not isinstance(first, r3.Curve) or not isinstance(second, r3.Curve):
             return "TweenCurves: select two curves", True
         method = self.opt.get("MatchMethod", "None")
-        if method == "Refit":
-            return "TweenCurves: MatchMethod=Refit is not implemented yet", True
         number_value = float(self.opt.get("Number", 1))
         number = int(number_value)
         if number != number_value or number < 1:
@@ -8172,6 +8170,8 @@ class TweenCurvesCmd(Command):
                 sample_value=float(self.opt.get("SampleNumber",100));sample_number=int(sample_value)
                 if sample_number!=sample_value:raise ValueError("SampleNumber must be a whole number")
                 curves=tween.sample_point_tweens(first,second,number,sample_number,flip=self._flip)
+            elif method == "Refit":
+                curves = tween.refit_tweens(first, second, number, tolerance=_document_tolerance(ctx), flip=self._flip)
             else:
                 curves = tween.compatible_tweens(first, second, number, flip=self._flip)
         except ValueError as exc:
