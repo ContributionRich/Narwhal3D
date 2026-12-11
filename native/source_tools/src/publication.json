@@ -1416,6 +1416,7 @@
       "native/pure_core/src/printwidths.rs",
       "native/pure_core/src/metadata_ffi.rs",
       "native/pure_core/src/user_text_policy.rs",
+      "native/pure_core/src/incremental_save.rs",
       "native/pure_core/src/display_modes.rs",
       "narwhal3d/native_display_modes.py",
       "native/pure_core/src/macro_parse.rs",

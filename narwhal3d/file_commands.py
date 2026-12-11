@@ -387,6 +387,63 @@ class SaveAsCmd(SaveCmd):
         return filedialog.unavailable_hint(), False
 
 
+class IncrementalSaveCmd(_FileCommand):
+    name = "IncrementalSave"
+    description = "Save a sequentially-numbered copy without changing the current model."
+    steps = []
+
+    def begin(self, ctx):
+        from . import narwhal_document, native_pure, save_queue
+
+        save_queue.drain()
+        app = _app()
+        current = app.doc_path or getattr(app.model, "path", None)
+        if not (current or "").strip():
+            return "IncrementalSave: the model has no file yet -- save the model first", True
+        current_abs = os.path.abspath(os.path.expanduser(current.strip().strip('"')))
+        folder, filename = os.path.dirname(current_abs), os.path.basename(current_abs)
+        if not os.path.splitext(filename)[1]:
+            filename += EXT
+        if not os.path.isdir(folder):
+            return f"IncrementalSave: the folder {folder!r} does not exist -- nothing was saved", True
+        try:
+            existing = os.listdir(folder)
+            next_name = native_pure.next_incremental_save_name(
+                filename, existing, case_insensitive=(os.name == "nt")
+            )
+        except (OSError, native_pure.NativeIncrementalSaveError) as exc:
+            return str(exc), True
+        target = os.path.join(folder, next_name)
+        if _export_route(target):
+            import tempfile
+            temporary = None
+            try:
+                fd, temporary = tempfile.mkstemp(prefix=".narwhal-incremental-", suffix=".3dm", dir=folder)
+                os.close(fd)
+                if not app.model.save(temporary) or os.path.getsize(temporary) == 0:
+                    raise OSError("the document writer reported failure")
+                os.replace(temporary, target)
+            except Exception as exc:  # noqa: BLE001
+                return f"IncrementalSave: could not save {target}: {exc}", True
+            finally:
+                if temporary and os.path.exists(temporary):
+                    os.unlink(temporary)
+            return f"IncrementalSave: saved copy {target} -- the current model is unchanged", True
+        norm_target, err = _normalise(target)
+        if err:
+            return f"IncrementalSave: {err}", True
+        try:
+            ok = narwhal_document.save_model(app.model, norm_target)
+            if not ok or not os.path.exists(norm_target) or os.path.getsize(norm_target) == 0:
+                raise OSError("the native document writer reported failure")
+        except Exception as exc:  # noqa: BLE001
+            return f"IncrementalSave: could not save {norm_target}: {exc}", True
+        return f"IncrementalSave: saved copy {norm_target} -- the current model is unchanged", True
+
+    def execute(self, ctx):          # pragma: no cover - begin() always finishes
+        return self.begin(ctx)
+
+
 class NewCmd(_FileCommand):
     name = "New"
     description = "Start a new, empty model."
@@ -1077,7 +1134,7 @@ class CheckForUpdatesCmd(_FileCommand):
 
 
 #: the commands this module provides, keyed as the registry keys them
-PROVIDED = (SaveCmd, SaveAsCmd, NewCmd, OpenCmd, ExitCmd, CheckForUpdatesCmd)
+PROVIDED = (SaveCmd, SaveAsCmd, IncrementalSaveCmd, NewCmd, OpenCmd, ExitCmd, CheckForUpdatesCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

@@ -507,9 +507,117 @@ def run():
           "the registered file workflow includes exact native-container round trips",
           native_suite_error or "")
 
+    # -- 16b. IncrementalSave: numbered copy without changing the current model -
+    inc_dir = os.path.join(TMP, "incremental_save")
+    os.makedirs(inc_dir, exist_ok=True)
+    os.environ["NARWHAL3D_DATA_DIR"] = os.path.join(TMP, "data_inc")
+    try:
+        from narwhal3d import file_commands as _fc, native_pure as _np
+
+        # Untitled model: refused by name, nothing written, no dialog.
+        fresh()
+        draw_line()
+        fake = Fake()
+        filedialog.set_backend(fake)
+        app_state.feed_line("IncrementalSave")
+        check(kinds(fake) == [] and "save the model first" in last().lower()
+              and os.listdir(inc_dir) == [],
+              "IncrementalSave on an Untitled model refuses by name and writes nothing",
+              f"calls={kinds(fake)} msg={last()!r}")
+
+        # Save to A 001.narwhal, then modify it.
+        a001 = os.path.join(inc_dir, "A 001.narwhal")
+        filedialog.set_backend(Fake(save=[(OK, a001)]))
+        app_state.feed_line("Save")
+        draw_line("w0,15,0", "w10,15,0")
+        check(app_state.doc_path == a001 and app_state.doc_modified(),
+              "IncrementalSave setup: modified model at A 001.narwhal")
+        rec_before = list(_fc.recent_items())
+        undo_serial_before = app_state.ctx.undo.top_serial
+
+        # Run IncrementalSave -> writes A 002.narwhal; model path, modified flag,
+        # recent list, and Undo stack are all untouched.
+        filedialog.set_backend(Fake())
+        app_state.feed_line("IncrementalSave")
+        a002 = os.path.join(inc_dir, "A 002.narwhal")
+        check(os.path.exists(a002) and objects_in(a002) == 2,
+              "IncrementalSave writes A 002.narwhal with current object count",
+              f"exists={os.path.exists(a002)} objs={objects_in(a002)} msg={last()!r}")
+        check(app_state.doc_path == a001 and app_state.model.path == a001,
+              "IncrementalSave leaves doc_path and model.path at A 001.narwhal",
+              f"doc_path={app_state.doc_path!r} model.path={app_state.model.path!r}")
+        check(app_state.doc_modified(),
+              "IncrementalSave leaves the current model marked modified")
+        check(_fc.recent_items() == rec_before,
+              "IncrementalSave does not add the copy to Recent files",
+              f"before={rec_before} after={_fc.recent_items()}")
+        check(app_state.ctx.undo.top_serial == undo_serial_before,
+              "IncrementalSave records no Undo step",
+              f"before={undo_serial_before} after={app_state.ctx.undo.top_serial}")
+
+        # Existing A 002.narwhal on disk -> writes A 003.narwhal and leaves A 002 untouched.
+        with open(a002, "rb") as _h:
+            a002_bytes_before = _h.read()
+        draw_line("w0,25,0", "w10,25,0")
+        app_state.feed_line("IncrementalSave")
+        a003 = os.path.join(inc_dir, "A 003.narwhal")
+        with open(a002, "rb") as _h:
+            a002_bytes_after = _h.read()
+        check(os.path.exists(a003) and objects_in(a003) == 3
+              and a002_bytes_after == a002_bytes_before
+              and app_state.doc_path == a001 and app_state.model.path == a001,
+              "IncrementalSave skips existing A 002.narwhal, writes A 003.narwhal, "
+              "and leaves A 002 untouched",
+              f"objs3={objects_in(a003)} doc_path={app_state.doc_path!r}")
+
+        # Surrogate-escaped sibling filenames are skipped cleanly; lone surrogate current_name refused.
+        check(_np.next_incremental_save_name("A 001.narwhal", ("bad\udc80.narwhal", "A 002.narwhal")) == "A 003.narwhal",
+              "IncrementalSave skips surrogate-escaped sibling filenames cleanly")
+        bad_utf8_raised = False
+        try:
+            _np.next_incremental_save_name("bad\udc80.narwhal", ())
+        except _np.NativeIncrementalSaveError:
+            bad_utf8_raised = True
+        check(bad_utf8_raised, "IncrementalSave refuses lone-surrogate current filename")
+
+        # Extensionless current path normalises to .narwhal before collision check.
+        m001 = os.path.join(inc_dir, "Mouse 001.narwhal")
+        with open(m001, "wb") as _h:
+            _h.write(b"KEEP_M001")
+        app_state.doc_path = os.path.join(inc_dir, "Mouse")
+        app_state.model.path = app_state.doc_path
+        app_state.feed_line("IncrementalSave")
+        m002 = os.path.join(inc_dir, "Mouse 002.narwhal")
+        with open(m001, "rb") as _h:
+            m001_after = _h.read()
+        check(os.path.exists(m002) and m001_after == b"KEEP_M001",
+              "IncrementalSave on extensionless path checks collisions against .narwhal",
+              f"exists={os.path.exists(m002)} msg={last()!r}")
+
+        # Missing DLL raises named NativeIncrementalSaveError (no Python fallback).
+        prev_env = os.environ.get("NARWHAL_PURE_CORE")
+        try:
+            os.environ["NARWHAL_PURE_CORE"] = os.path.join(TMP, "missing_pure_core.dll")
+            _np._reset_for_tests()
+            missing_raised = False
+            try:
+                _np.next_incremental_save_name("A 001.narwhal", ())
+            except _np.NativeIncrementalSaveError:
+                missing_raised = True
+            check(missing_raised,
+                  "missing pure_core DLL raises NativeIncrementalSaveError (no fallback)")
+        finally:
+            if prev_env is None:
+                os.environ.pop("NARWHAL_PURE_CORE", None)
+            else:
+                os.environ["NARWHAL_PURE_CORE"] = prev_env
+            _np._reset_for_tests()
+    finally:
+        os.environ.pop("NARWHAL3D_DATA_DIR", None)
+
     # -- 17. the menus see the commands ----------------------------------------
     from narwhal3d import commands
-    for key in ("save", "saveas", "new", "open", "exit"):
+    for key in ("save", "saveas", "incrementalsave", "new", "open", "exit"):
         check(commands.COMMANDS.get(key).__class__.__module__.endswith("file_commands"),
               f"the registry's {key!r} uses file_commands",
               f"{type(commands.COMMANDS.get(key))}")
