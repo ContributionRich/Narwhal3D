@@ -506,7 +506,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let ui = pos("# UI core source qualification")?;
             for marker in [
                 "scripts/source_tools.sh pure-gate",
-                "scripts/check_application_core.py --stage-dev",
+                "scripts/source_tools.sh app-gate --stage-dev",
                 "export NARWHAL_PURE_CORE=",
                 "export NARWHAL_APPLICATION_CORE=",
             ] {
@@ -591,7 +591,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 check(s.find(m).is_some_and(|i| i < first), m)
             }
             check(
-                s.matches("scripts/check_application_core.py --stage-dev")
+                s.matches("scripts/source_tools.sh app-gate --stage-dev")
                     .count()
                     == 1,
                 "single application core admission",

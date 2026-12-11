@@ -1,3 +1,4 @@
+pub mod app_gate;
 mod audit_cases;
 pub mod checks;
 pub mod gate_runner;
@@ -8,6 +9,7 @@ pub mod pure_abi;
 pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
+pub mod registry_mutations;
 mod strict_json;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};

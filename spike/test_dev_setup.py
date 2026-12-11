@@ -128,20 +128,19 @@ with tempfile.TemporaryDirectory() as temp:
         refused = False
     check(refused, "fetch_locked self-check refuses a changed development pin")
 
-# check_application_core.py: the default Cargo target follows XDG_CACHE_HOME (fresh clones, sandboxes).
-application = load("check_application_core_under_test", ROOT / "scripts/check_application_core.py")
-saved_cache = os.environ.pop("XDG_CACHE_HOME", None)
-try:
-    os.environ["XDG_CACHE_HOME"] = "/nonexistent/xdg-cache"
-    check(application.default_target_dir() == Path("/nonexistent/xdg-cache/narwhal3d-application-core/target"),
-          "the application-core default target honours XDG_CACHE_HOME")
-    del os.environ["XDG_CACHE_HOME"]
-    check(application.default_target_dir() == Path.home() / ".cache/narwhal3d-application-core/target",
-          "without XDG_CACHE_HOME the application-core default stays under ~/.cache")
-finally:
-    os.environ.pop("XDG_CACHE_HOME", None)
-    if saved_cache is not None:
-        os.environ["XDG_CACHE_HOME"] = saved_cache
+# app-gate: the default Cargo target follows XDG_CACHE_HOME (fresh clones, sandboxes).
+xdg_env = dict(os.environ, XDG_CACHE_HOME="/nonexistent/xdg-cache")
+xdg_out = subprocess.run(
+    [str(ROOT / "scripts/source_tools.sh"), "app-gate", "--print-default-target-dir"],
+    env=xdg_env, capture_output=True, text=True, check=True)
+check(Path(xdg_out.stdout.strip()) == Path("/nonexistent/xdg-cache/narwhal3d-application-core/target"),
+      "the application-core default target honours XDG_CACHE_HOME")
+no_xdg_env = {k: v for k, v in os.environ.items() if k != "XDG_CACHE_HOME"}
+no_xdg_out = subprocess.run(
+    [str(ROOT / "scripts/source_tools.sh"), "app-gate", "--print-default-target-dir"],
+    env=no_xdg_env, capture_output=True, text=True, check=True)
+check(Path(no_xdg_out.stdout.strip()) == Path.home() / ".cache/narwhal3d-application-core/target",
+      "without XDG_CACHE_HOME the application-core default stays under ~/.cache")
 
 setup = (ROOT / "scripts/setup_dev_native.sh").read_text(encoding="utf-8")
 lock = json.loads((ROOT / "packaging/linux-x86_64-dev.lock.json").read_text(encoding="utf-8"))
