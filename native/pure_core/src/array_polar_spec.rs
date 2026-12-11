@@ -8,8 +8,27 @@
 //! Deliberate project choices where public reference documentation is silent or uses an
 //! application tolerance are marked `OURS:`.
 //!
-//! Research / test-vector deliverable only: unproven runtime options remain unactivated in
-//! `narwhal3d/commands.py`.
+//! Production C ABI exports (`narwhal_pure_core_array_polar_step_angle_deg_v1` and
+//! `narwhal_pure_core_array_polar_compute_steps_v1`) expose `step_angle_deg` and
+//! `compute_polar_steps` for `ArrayPolarCmd` partial-fill activation (#465). Unproven options
+//! (`StepAngle`, `ZOffset`, `Rotate=No`) remain unactivated in `narwhal3d/commands.py`.
+
+use crate::{checked_slice, raw_span_is_valid};
+use std::mem::size_of;
+use std::ptr;
+
+/// C ABI status: success.
+pub const ARRAY_POLAR_OK: i32 = 0;
+/// C ABI status: invalid pointer, overlap, alignment, rotate flag, non-finite input, or degenerate axis.
+pub const ARRAY_POLAR_ERR_INVALID_ARG: i32 = -1;
+/// C ABI status: `count < 2`.
+pub const ARRAY_POLAR_ERR_INVALID_COUNT: i32 = -2;
+/// C ABI status: `|fill_deg| <= ZERO_ANGLE_TOL_DEG`.
+pub const ARRAY_POLAR_ERR_ZERO_FILL: i32 = -3;
+/// C ABI status: caller output capacity is smaller than `count`.
+pub const ARRAY_POLAR_ERR_CAPACITY: i32 = -4;
+/// Practical upper bound on polar array item count across the C ABI to prevent OOM.
+pub const MAX_POLAR_ITEMS: usize = 1_000_000;
 
 /// Canonical full-circle fill span in degrees.
 pub const FULL_CIRCLE_DEG: f64 = 360.0;
@@ -308,6 +327,202 @@ pub fn transform_fixture(
         out.push(transformed);
     }
     Ok(out)
+}
+
+fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let Some(a_bytes) = a_len.checked_mul(size_of::<T>()) else {
+        return true;
+    };
+    let Some(b_bytes) = b_len.checked_mul(size_of::<U>()) else {
+        return true;
+    };
+    let a0 = a as usize;
+    let b0 = b as usize;
+    let (Some(a1), Some(b1)) = (a0.checked_add(a_bytes), b0.checked_add(b_bytes)) else {
+        return true;
+    };
+    a0 < b1 && b0 < a1
+}
+
+fn map_error(err: ArrayPolarError) -> i32 {
+    match err {
+        ArrayPolarError::InvalidCount => ARRAY_POLAR_ERR_INVALID_COUNT,
+        ArrayPolarError::ZeroFillAngle => ARRAY_POLAR_ERR_ZERO_FILL,
+        ArrayPolarError::NonFiniteInput
+        | ArrayPolarError::DegenerateAxis
+        | ArrayPolarError::EmptyPoints => ARRAY_POLAR_ERR_INVALID_ARG,
+    }
+}
+
+/// Compute the signed per-item step angle in degrees across the C ABI.
+///
+/// Returns `ARRAY_POLAR_OK` (`0`) on success, or a negative error code on invalid count,
+/// zero fill, non-finite input, or invalid output pointer. `out_step_deg` is untouched on error.
+///
+/// # Safety
+/// `out_step_deg` must reference 1 writable, properly aligned `f64` slot (may be uninitialized).
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_array_polar_step_angle_deg_v1(
+    count: usize,
+    fill_deg: f64,
+    out_step_deg: *mut f64,
+) -> i32 {
+    if out_step_deg.is_null() || !raw_span_is_valid(out_step_deg.cast_const(), 1) {
+        return ARRAY_POLAR_ERR_INVALID_ARG;
+    }
+    let step = match step_angle_deg(count, fill_deg) {
+        Ok(step) => step,
+        Err(err) => return map_error(err),
+    };
+    unsafe {
+        ptr::write(out_step_deg, step);
+    }
+    ARRAY_POLAR_OK
+}
+
+/// Compute all `count` polar array step angles (degrees) and row-major 4×4 affine matrices
+/// across the C ABI.
+///
+/// Two-pass sizing: pass `out_angles_deg = null`, `out_matrices = null`, `out_cap = 0` to
+/// validate inputs and receive the required step count in `*out_len`.
+///
+/// On any error, no output buffer (including `out_len`) is written.
+///
+/// # Safety
+/// - `center` and `axis` must reference 3 initialized `f64` values each.
+/// - When `rotate == 0`, `pivot` must reference 3 initialized `f64` values.
+/// - `out_len` must reference 1 writable `usize` slot (may be uninitialized).
+/// - When `out_cap > 0`, `out_angles_deg` must reference `out_cap` writable `f64` slots and
+///   `out_matrices` must reference `out_cap * 16` writable `f64` slots (may be uninitialized).
+/// - All output buffers must be pairwise disjoint and disjoint from all input buffers.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_array_polar_compute_steps_v1(
+    center: *const f64,
+    axis: *const f64,
+    count: usize,
+    fill_deg: f64,
+    rotate: u8,
+    pivot: *const f64,
+    out_angles_deg: *mut f64,
+    out_matrices: *mut f64,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if rotate > 1 || center.is_null() || axis.is_null() || out_len.is_null() {
+        return ARRAY_POLAR_ERR_INVALID_ARG;
+    }
+    if !raw_span_is_valid(out_len.cast_const(), 1) {
+        return ARRAY_POLAR_ERR_INVALID_ARG;
+    }
+    let Some(center_slice) = (unsafe { checked_slice(center, 3) }) else {
+        return ARRAY_POLAR_ERR_INVALID_ARG;
+    };
+    let Some(axis_slice) = (unsafe { checked_slice(axis, 3) }) else {
+        return ARRAY_POLAR_ERR_INVALID_ARG;
+    };
+    if ranges_overlap(center, 3, out_len.cast_const(), 1)
+        || ranges_overlap(axis, 3, out_len.cast_const(), 1)
+    {
+        return ARRAY_POLAR_ERR_INVALID_ARG;
+    }
+
+    let rotate_mode = if rotate == 1 {
+        RotateMode::Yes
+    } else {
+        if pivot.is_null() {
+            return ARRAY_POLAR_ERR_INVALID_ARG;
+        }
+        let Some(pivot_slice) = (unsafe { checked_slice(pivot, 3) }) else {
+            return ARRAY_POLAR_ERR_INVALID_ARG;
+        };
+        if ranges_overlap(pivot, 3, out_len.cast_const(), 1) {
+            return ARRAY_POLAR_ERR_INVALID_ARG;
+        }
+        RotateMode::No {
+            pivot: [pivot_slice[0], pivot_slice[1], pivot_slice[2]],
+        }
+    };
+
+    let sizing_query = out_cap == 0 && out_angles_deg.is_null() && out_matrices.is_null();
+    if !sizing_query && out_cap > 0 {
+        if out_angles_deg.is_null() || out_matrices.is_null() {
+            return ARRAY_POLAR_ERR_INVALID_ARG;
+        }
+        let Some(mat_cap) = out_cap.checked_mul(16) else {
+            return ARRAY_POLAR_ERR_INVALID_ARG;
+        };
+        if !raw_span_is_valid(out_angles_deg.cast_const(), out_cap)
+            || !raw_span_is_valid(out_matrices.cast_const(), mat_cap)
+        {
+            return ARRAY_POLAR_ERR_INVALID_ARG;
+        }
+        if ranges_overlap(
+            out_angles_deg.cast_const(),
+            out_cap,
+            out_matrices.cast_const(),
+            mat_cap,
+        ) || ranges_overlap(
+            out_angles_deg.cast_const(),
+            out_cap,
+            out_len.cast_const(),
+            1,
+        ) || ranges_overlap(out_matrices.cast_const(), mat_cap, out_len.cast_const(), 1)
+            || ranges_overlap(center, 3, out_angles_deg.cast_const(), out_cap)
+            || ranges_overlap(center, 3, out_matrices.cast_const(), mat_cap)
+            || ranges_overlap(axis, 3, out_angles_deg.cast_const(), out_cap)
+            || ranges_overlap(axis, 3, out_matrices.cast_const(), mat_cap)
+            || (rotate == 0
+                && (ranges_overlap(pivot, 3, out_angles_deg.cast_const(), out_cap)
+                    || ranges_overlap(pivot, 3, out_matrices.cast_const(), mat_cap)))
+        {
+            return ARRAY_POLAR_ERR_INVALID_ARG;
+        }
+    }
+
+    if count > MAX_POLAR_ITEMS {
+        return ARRAY_POLAR_ERR_INVALID_ARG;
+    }
+
+    let spec = ArrayPolarSpec {
+        center: [center_slice[0], center_slice[1], center_slice[2]],
+        axis: [axis_slice[0], axis_slice[1], axis_slice[2]],
+        count,
+        fill_deg,
+        rotate: rotate_mode,
+    };
+    let steps = match compute_polar_steps(&spec) {
+        Ok(steps) => steps,
+        Err(err) => return map_error(err),
+    };
+
+    if sizing_query {
+        unsafe {
+            ptr::write(out_len, steps.len());
+        }
+        return ARRAY_POLAR_OK;
+    }
+
+    if out_cap < steps.len() {
+        return ARRAY_POLAR_ERR_CAPACITY;
+    }
+
+    unsafe {
+        for (i, step) in steps.iter().enumerate() {
+            ptr::write(out_angles_deg.add(i), step.angle_deg);
+            let mut flat = [0.0_f64; 16];
+            for r in 0..4 {
+                for c in 0..4 {
+                    flat[r * 4 + c] = step.matrix[r][c];
+                }
+            }
+            ptr::copy_nonoverlapping(flat.as_ptr(), out_matrices.add(i * 16), 16);
+        }
+        ptr::write(out_len, steps.len());
+    }
+    ARRAY_POLAR_OK
 }
 
 #[cfg(test)]
@@ -728,5 +943,376 @@ mod tests {
             transform_fixture(&base, &[]),
             Err(ArrayPolarError::EmptyPoints)
         );
+    }
+
+    #[test]
+    fn ffi_spec_vectors_two_pass_and_matrices() {
+        let center = [0.0, 0.0, 0.0];
+        let axis = [0.0, 0.0, 1.0];
+
+        // Spec vectors: (5, 180) -> 0/45/90/135/180, (5, 90) -> 0/22.5/45/67.5/90,
+        // (5, 360) -> 0/72/144/216/288, (5, -180) -> 0/-45/-90/-135/-180.
+        let cases: &[(usize, f64, [f64; 5])] = &[
+            (5, 180.0, [0.0, 45.0, 90.0, 135.0, 180.0]),
+            (5, 90.0, [0.0, 22.5, 45.0, 67.5, 90.0]),
+            (5, 360.0, [0.0, 72.0, 144.0, 216.0, 288.0]),
+            (5, -180.0, [0.0, -45.0, -90.0, -135.0, -180.0]),
+        ];
+
+        for &(count, fill_deg, expected_angles) in cases {
+            let mut step_out = f64::NAN;
+            let rc_step = unsafe {
+                narwhal_pure_core_array_polar_step_angle_deg_v1(count, fill_deg, &mut step_out)
+            };
+            assert_eq!(rc_step, ARRAY_POLAR_OK);
+            assert!((step_out - expected_angles[1]).abs() <= EPS);
+
+            // Pass 1: sizing query
+            let mut req_len = 999usize;
+            let rc_size = unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    count,
+                    fill_deg,
+                    1,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    0,
+                    &mut req_len,
+                )
+            };
+            assert_eq!(rc_size, ARRAY_POLAR_OK);
+            assert_eq!(req_len, count);
+
+            // Pass 2: fill
+            let mut angles = vec![f64::NAN; req_len];
+            let mut mats = vec![f64::NAN; req_len * 16];
+            let mut out_len = 0usize;
+            let rc_fill = unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    count,
+                    fill_deg,
+                    1,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    req_len,
+                    &mut out_len,
+                )
+            };
+            assert_eq!(rc_fill, ARRAY_POLAR_OK);
+            assert_eq!(out_len, count);
+            for (actual, expected) in angles.iter().zip(expected_angles.iter()) {
+                assert!((actual - expected).abs() <= EPS);
+            }
+
+            // Verify every matrix matches compute_polar_steps bit-for-bit
+            let expected_steps = compute_polar_steps(&ArrayPolarSpec {
+                center,
+                axis,
+                count,
+                fill_deg,
+                rotate: RotateMode::Yes,
+            })
+            .unwrap();
+            for (i, step) in expected_steps.iter().enumerate() {
+                for r in 0..4 {
+                    for c in 0..4 {
+                        assert_eq!(mats[i * 16 + r * 4 + c], step.matrix[r][c]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ffi_safety_null_overlap_capacity_invalid_and_maybe_uninit() {
+        use std::mem::MaybeUninit;
+
+        let center = [1.0, 2.0, 3.0];
+        let axis = [0.0, 0.0, 1.0];
+        let pivot = [4.0, 5.0, 6.0];
+        let mut angles = [77.0_f64; 5];
+        let mut mats = [88.0_f64; 5 * 16];
+        let mut out_len = 123usize;
+
+        // 1. Null pointers (zero writes on error)
+        assert_eq!(
+            unsafe { narwhal_pure_core_array_polar_step_angle_deg_v1(5, 180.0, ptr::null_mut()) },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    ptr::null(),
+                    axis.as_ptr(),
+                    5,
+                    180.0,
+                    1,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    5,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        assert_eq!(out_len, 123);
+        assert_eq!(angles, [77.0; 5]);
+        assert_eq!(mats, [88.0; 80]);
+
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    ptr::null(),
+                    5,
+                    180.0,
+                    1,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    5,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    5,
+                    180.0,
+                    1,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    5,
+                    ptr::null_mut(),
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        // rotate == 0 requires non-null pivot
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    5,
+                    180.0,
+                    0,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    5,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        // rotate > 1 refused
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    5,
+                    180.0,
+                    2,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    5,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+
+        // 2. Invalid count, zero fill, and capacity too small (zero writes on error)
+        let mut sentinel_step = 42.0_f64;
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_step_angle_deg_v1(1, 180.0, &mut sentinel_step)
+            },
+            ARRAY_POLAR_ERR_INVALID_COUNT
+        );
+        assert_eq!(sentinel_step, 42.0);
+        assert_eq!(
+            unsafe { narwhal_pure_core_array_polar_step_angle_deg_v1(5, 0.0, &mut sentinel_step) },
+            ARRAY_POLAR_ERR_ZERO_FILL
+        );
+        assert_eq!(sentinel_step, 42.0);
+
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    5,
+                    0.0,
+                    1,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    5,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_ZERO_FILL
+        );
+        assert_eq!(out_len, 123);
+        assert_eq!(angles, [77.0; 5]);
+
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    5,
+                    180.0,
+                    1,
+                    ptr::null(),
+                    angles.as_mut_ptr(),
+                    mats.as_mut_ptr(),
+                    4,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_CAPACITY
+        );
+        assert_eq!(out_len, 123);
+        assert_eq!(angles, [77.0; 5]);
+        assert_eq!(mats, [88.0; 80]);
+
+        // 3. Overlap guards (input/output and output/output)
+        let mut shared = [0.0_f64; 100];
+        shared[0..3].copy_from_slice(&center);
+        shared[3..6].copy_from_slice(&axis);
+        shared[6..9].copy_from_slice(&pivot);
+        // out_angles overlaps center
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    shared.as_ptr(),
+                    shared.as_ptr().add(3),
+                    3,
+                    180.0,
+                    1,
+                    ptr::null(),
+                    shared.as_mut_ptr().add(1),
+                    mats.as_mut_ptr(),
+                    3,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        // out_angles overlaps out_matrices
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    3,
+                    180.0,
+                    1,
+                    ptr::null(),
+                    shared.as_mut_ptr().add(10),
+                    shared.as_mut_ptr().add(12),
+                    3,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        // out_matrices overlaps pivot when rotate == 0
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    3,
+                    180.0,
+                    0,
+                    shared.as_ptr().add(6),
+                    angles.as_mut_ptr(),
+                    shared.as_mut_ptr().add(6),
+                    3,
+                    &mut out_len,
+                )
+            },
+            ARRAY_POLAR_ERR_INVALID_ARG
+        );
+        assert_eq!(out_len, 123);
+
+        // 4. MaybeUninit outputs on both error and success paths
+        let mut uninit_step = MaybeUninit::<f64>::uninit();
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_step_angle_deg_v1(5, 0.0, uninit_step.as_mut_ptr())
+            },
+            ARRAY_POLAR_ERR_ZERO_FILL
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_step_angle_deg_v1(5, 180.0, uninit_step.as_mut_ptr())
+            },
+            ARRAY_POLAR_OK
+        );
+        assert!((unsafe { uninit_step.assume_init() } - 45.0).abs() <= EPS);
+
+        let mut uninit_angles = MaybeUninit::<[f64; 5]>::uninit();
+        let mut uninit_mats = MaybeUninit::<[f64; 5 * 16]>::uninit();
+        let mut uninit_len = MaybeUninit::<usize>::uninit();
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    5,
+                    0.0,
+                    1,
+                    ptr::null(),
+                    uninit_angles.as_mut_ptr().cast::<f64>(),
+                    uninit_mats.as_mut_ptr().cast::<f64>(),
+                    5,
+                    uninit_len.as_mut_ptr(),
+                )
+            },
+            ARRAY_POLAR_ERR_ZERO_FILL
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_array_polar_compute_steps_v1(
+                    center.as_ptr(),
+                    axis.as_ptr(),
+                    5,
+                    90.0,
+                    0,
+                    pivot.as_ptr(),
+                    uninit_angles.as_mut_ptr().cast::<f64>(),
+                    uninit_mats.as_mut_ptr().cast::<f64>(),
+                    5,
+                    uninit_len.as_mut_ptr(),
+                )
+            },
+            ARRAY_POLAR_OK
+        );
+        let init_len = unsafe { uninit_len.assume_init() };
+        let init_angles = unsafe { uninit_angles.assume_init() };
+        let init_mats = unsafe { uninit_mats.assume_init() };
+        assert_eq!(init_len, 5);
+        assert_eq!(init_angles, [0.0, 22.5, 45.0, 67.5, 90.0]);
+        assert_eq!(init_mats[0], 1.0);
+        assert_eq!(init_mats[15], 1.0);
     }
 }
