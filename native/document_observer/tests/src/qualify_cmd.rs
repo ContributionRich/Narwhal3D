@@ -277,11 +277,27 @@ pub fn bounded_command(
     out
 }
 
+pub fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = path.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
 fn resolve_display(path: &Path) -> String {
-    fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| {
+        if path.is_absolute() || path.has_root() {
+            path.to_path_buf()
+        } else {
+            env::current_dir()
+                .map(|cwd| cwd.join(path))
+                .unwrap_or_else(|_| path.to_path_buf())
+        }
+    });
+    strip_verbatim_prefix(&resolved.to_string_lossy())
 }
 
 pub struct LinuxCompileInputs<'a> {
@@ -648,7 +664,8 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
     )?;
     fs::create_dir_all(&args.output_root)
         .map_err(|err| format!("failed to create {}: {err}", args.output_root.display()))?;
-    let work = unique_dir(&args.output_root, "qualify-")?;
+    let work_raw = unique_dir(&args.output_root, "qualify-")?;
+    let work = PathBuf::from(resolve_display(&work_raw));
 
     let python_resolved = resolve_display(&args.python);
     let probe_out = Command::new(&python_resolved)

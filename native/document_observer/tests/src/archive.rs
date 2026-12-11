@@ -10,6 +10,7 @@ use std::{
 };
 
 const BLOCK_SIZE: usize = 512;
+const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 const SDIST_PREFIX: &str = "rhino3dm-8.35.0/";
 const VERIFIED_PREFIXES: &[&str] = &["src/bindings/", "src/lib/opennurbs/", "src/lib/pybind11/"];
 
@@ -36,7 +37,10 @@ fn cstr_field(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
-fn parse_octal(bytes: &[u8]) -> Result<u64, String> {
+fn parse_tar_size(bytes: &[u8]) -> Result<u64, String> {
+    if bytes.first().is_some_and(|b| b & 0x80 != 0) {
+        return Err("unsupported GNU base-256 tar size encoding".into());
+    }
     let text = cstr_field(bytes);
     let trimmed = text.trim_matches(|c: char| c == ' ' || c == '\0');
     if trimmed.is_empty() {
@@ -47,17 +51,18 @@ fn parse_octal(bytes: &[u8]) -> Result<u64, String> {
 }
 
 fn parse_pax_path(data: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(data);
-    let mut rest = text.as_ref();
+    let mut rest = data;
     while !rest.is_empty() {
-        let space = rest.find(' ')?;
-        let len: usize = rest[..space].parse().ok()?;
-        if len == 0 || len > rest.len() {
+        let space = rest.iter().position(|b| *b == b' ')?;
+        let len_str = std::str::from_utf8(&rest[..space]).ok()?;
+        let len: usize = len_str.parse().ok()?;
+        if len <= space + 1 || len > rest.len() {
             break;
         }
         let record = &rest[space + 1..len];
-        if let Some(val) = record.strip_prefix("path=") {
-            return Some(val.trim_end_matches('\n').to_string());
+        let record = record.strip_suffix(b"\n").unwrap_or(record);
+        if let Some(val) = record.strip_prefix(b"path=") {
+            return Some(String::from_utf8_lossy(val).into_owned());
         }
         rest = &rest[len..];
     }
@@ -81,6 +86,17 @@ fn sanitize_relative_path(raw: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+fn extract_ustar_name(header: &[u8; BLOCK_SIZE]) -> String {
+    let name = cstr_field(&header[0..100]);
+    if &header[257..263] == b"ustar\0" {
+        let prefix = cstr_field(&header[345..500]);
+        if !prefix.is_empty() {
+            return format!("{prefix}/{name}");
+        }
+    }
+    name
+}
+
 fn visit_tar_gz<F>(archive: &Path, mut visitor: F) -> Result<(), String>
 where
     F: FnMut(&str, u8, &[u8]) -> Result<(), String>,
@@ -91,18 +107,38 @@ where
     let mut header = [0u8; BLOCK_SIZE];
     let mut next_long_name: Option<String> = None;
     let mut next_pax_path: Option<String> = None;
+    let mut zero_blocks: u8 = 0;
+    let mut total_bytes: u64 = 0;
 
     while read_exact_or_eof(&mut decoder, &mut header)? {
         if header.iter().all(|b| *b == 0) {
-            break;
+            zero_blocks = zero_blocks.saturating_add(1);
+            if zero_blocks >= 2 {
+                break;
+            }
+            continue;
         }
+        zero_blocks = 0;
         let typeflag = header[156];
-        let size = parse_octal(&header[124..136])?;
-        let mut data = vec![0u8; size as usize];
-        if size > 0 && !read_exact_or_eof(&mut decoder, &mut data)? {
+        let size = parse_tar_size(&header[124..136])?;
+        if size > MAX_ARCHIVE_BYTES {
+            return Err(format!("tar entry exceeds maximum allowed size: {size}"));
+        }
+        total_bytes = total_bytes
+            .checked_add(size)
+            .ok_or_else(|| "tar archive cumulative size overflow".to_string())?;
+        if total_bytes > MAX_ARCHIVE_BYTES {
+            return Err(format!(
+                "tar archive exceeds maximum allowed cumulative size: {total_bytes}"
+            ));
+        }
+        let size_usize =
+            usize::try_from(size).map_err(|_| format!("tar entry size overflows usize: {size}"))?;
+        let mut data = vec![0u8; size_usize];
+        if size_usize > 0 && !read_exact_or_eof(&mut decoder, &mut data)? {
             return Err("truncated tar entry payload".into());
         }
-        let rem = (size as usize) % BLOCK_SIZE;
+        let rem = size_usize % BLOCK_SIZE;
         if rem != 0 {
             let mut pad = [0u8; BLOCK_SIZE];
             let pad_len = BLOCK_SIZE - rem;
@@ -128,13 +164,7 @@ where
                 } else if let Some(l) = next_long_name.take() {
                     l
                 } else {
-                    let name = cstr_field(&header[0..100]);
-                    let prefix = cstr_field(&header[345..500]);
-                    if prefix.is_empty() {
-                        name
-                    } else {
-                        format!("{prefix}/{name}")
-                    }
+                    extract_ustar_name(&header)
                 };
                 visitor(&raw_name, typeflag, &data)?;
             }
@@ -208,4 +238,78 @@ pub fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<(), String> 
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pax_parser_handles_malformed_lengths_and_non_ascii_without_panicking() {
+        assert_eq!(parse_pax_path(b"1 x\n"), None);
+        assert_eq!(parse_pax_path(b"2 x\n"), None);
+        assert_eq!(parse_pax_path(b"999 path=foo\n"), None);
+        // Non-ASCII multi-byte UTF-8 sequence where byte length != char length.
+        let payload = "15 path=a/\u{00e9}.h\n".as_bytes();
+        assert_eq!(parse_pax_path(payload), Some("a/\u{00e9}.h".to_string()));
+        // Invalid UTF-8 bytes inside value must not panic.
+        let bad_utf8 = b"12 path=\xff\xfe\xfd\n";
+        assert!(parse_pax_path(bad_utf8).is_some());
+    }
+
+    #[test]
+    fn gnu_ustar_header_ignores_bytes_in_prefix_field() {
+        let mut header = [0u8; BLOCK_SIZE];
+        header[..10].copy_from_slice(b"plain.cpp\0");
+        header[257..263].copy_from_slice(b"ustar ");
+        header[345..353].copy_from_slice(b"junk/dir");
+        assert_eq!(extract_ustar_name(&header), "plain.cpp");
+
+        header[257..263].copy_from_slice(b"ustar\0");
+        assert_eq!(extract_ustar_name(&header), "junk/dir/plain.cpp");
+    }
+
+    #[test]
+    fn sanitize_refuses_traversal_and_absolute_paths() {
+        assert!(sanitize_relative_path("../escape.txt").is_err());
+        assert!(sanitize_relative_path("a/../../escape.txt").is_err());
+        assert!(sanitize_relative_path("/etc/passwd").is_err());
+        assert_eq!(
+            sanitize_relative_path("./rhino3dm-8.35.0/src/bindings/a.h").unwrap(),
+            "rhino3dm-8.35.0/src/bindings/a.h"
+        );
+    }
+
+    #[test]
+    fn tar_size_rejects_base256_and_oversized_entries() {
+        let mut base256 = [0u8; 12];
+        base256[0] = 0x80;
+        base256[11] = 1;
+        assert!(parse_tar_size(&base256).is_err());
+
+        // 256 MiB in octal exceeds MAX_ARCHIVE_BYTES (128 MiB).
+        let huge = b"2000000000\0 ";
+        let parsed = parse_tar_size(huge).unwrap();
+        assert!(parsed > MAX_ARCHIVE_BYTES);
+
+        // Actual archive with oversized header is refused before allocation.
+        let mut header = [0u8; BLOCK_SIZE];
+        header[..28].copy_from_slice(b"rhino3dm-8.35.0/src/a/huge.h");
+        header[124..136].copy_from_slice(huge);
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        let tmp = std::env::temp_dir().join(format!("oversized-tar-{}.tar.gz", std::process::id()));
+        {
+            use flate2::{Compression, write::GzEncoder};
+            use std::io::Write;
+            let file = fs::File::create(&tmp).unwrap();
+            let mut enc = GzEncoder::new(file, Compression::default());
+            enc.write_all(&header).unwrap();
+            enc.write_all(&[0u8; 1024]).unwrap();
+            enc.finish().unwrap();
+        }
+        let err = visit_tar_gz(&tmp, |_, _, _| Ok(())).unwrap_err();
+        let _ = fs::remove_file(&tmp);
+        assert!(err.contains("exceeds maximum allowed size"), "{err}");
+    }
 }

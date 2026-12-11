@@ -355,6 +355,22 @@ fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
 }
 
 #[test]
+fn strip_verbatim_prefix_removes_windows_extended_prefix() {
+    assert_eq!(
+        qualify_cmd::strip_verbatim_prefix(r"\\?\C:\work\control\observer.cpp"),
+        r"C:\work\control\observer.cpp"
+    );
+    assert_eq!(
+        qualify_cmd::strip_verbatim_prefix(r"\\?\UNC\server\share\file.lib"),
+        r"\\server\share\file.lib"
+    );
+    assert_eq!(
+        qualify_cmd::strip_verbatim_prefix("/opt/nw-observer-fixture"),
+        "/opt/nw-observer-fixture"
+    );
+}
+
+#[test]
 fn lifetime_sdk_mutation_anchors_are_unique_in_lifetime_rs() {
     let lifetime_src =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lifetime.rs")).unwrap();

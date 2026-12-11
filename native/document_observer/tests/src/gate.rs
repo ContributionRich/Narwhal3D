@@ -6,7 +6,8 @@
 use crate::{
     archive::{extract_tar_gz, verify_sdist_and_tree},
     qualify_cmd::{
-        ParseOutcome, check_linux_mem_available, default_lock_dir, heavy_lock_path, memory_prefix,
+        ParseOutcome, QualifyArgs, check_linux_mem_available, default_lock_dir, heavy_lock_path,
+        memory_prefix, run_qualify,
     },
     staging::{SDIST_SHA256, sha256_file},
 };
@@ -387,55 +388,30 @@ pub fn run_gate(args: &GateArgs) -> Result<(), String> {
     let cargo_spec = gate_run_spec(&root, &cargo_cmd, 180, true, &lock_dir, None);
     run_spec(&root, &cargo_spec, &cargo_cmd)?;
 
-    let exe = env::current_exe().map_err(|err| format!("failed to locate current exe: {err}"))?;
-    let bin_dir = exe
-        .parent()
-        .ok_or_else(|| "current exe has no parent directory".to_string())?;
-    let qualify_bin = bin_dir.join("observer-qualify");
     let python_resolved = fs::canonicalize(&args.python).unwrap_or_else(|_| args.python.clone());
     let include_resolved =
         fs::canonicalize(&args.python_include).unwrap_or_else(|_| args.python_include.clone());
 
-    let mut qcmd = Command::new(&qualify_bin);
-    qcmd.current_dir(&root).args([
-        "--root",
-        &root.to_string_lossy(),
-        "--sdist",
-        &archive.to_string_lossy(),
-        "--source-tree",
-        &tree.to_string_lossy(),
-        "--pic-build",
-        &build.to_string_lossy(),
-        "--python",
-        &python_resolved.to_string_lossy(),
-        "--python-include",
-        &include_resolved.to_string_lossy(),
-        "--rust-check",
-        &target
-            .join("debug/examples/observation_check")
-            .to_string_lossy(),
-        "--core",
-        &root
-            .join("artifacts/application-core/linux-x86_64/libnarwhal_application_core.so")
-            .to_string_lossy(),
-        "--output-root",
-        &work.join("observer-qualification").to_string_lossy(),
-    ]);
-    if args.stage_dev {
-        qcmd.arg("--stage-dev");
-    }
-    if args.mutations {
-        qcmd.arg("--mutations");
-    }
-    let status = qcmd
-        .status()
-        .map_err(|err| format!("failed to execute {}: {err}", qualify_bin.display()))?;
-    if !status.success() {
-        return Err(format!(
-            "observer-qualify failed with status {:?}",
-            status.code()
-        ));
-    }
+    let qualify_args = QualifyArgs {
+        root: root.clone(),
+        source_tree: tree,
+        sdist: archive,
+        pic_build: Some(build),
+        vcvars: None,
+        opennurbs_lib_dir: None,
+        python_lib: None,
+        python: python_resolved,
+        rust_check: target.join("debug/examples/observation_check"),
+        python_include: include_resolved,
+        output_root: work.join("observer-qualification"),
+        core: root.join("artifacts/application-core/linux-x86_64/libnarwhal_application_core.so"),
+        mutations: args.mutations,
+        stage_dev: args.stage_dev,
+        compact_bounds_checker: None,
+        compact_checker: None,
+        compact_fixture: None,
+    };
+    run_qualify(&qualify_args)?;
     println!("DOCUMENT_OBSERVER_GATE_PASSED");
     Ok(())
 }
