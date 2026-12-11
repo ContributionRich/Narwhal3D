@@ -860,6 +860,7 @@
       "spike/test_purge_groups.py",
       "spike/test_offset_options.py",
       "spike/test_matchcrvdir.py",
+      "spike/test_flip_dir.py",
       "spike/test_offset_shell.py",
       "spike/test_units_custom_and_layer_state_import.py",
       "spike/test_sweep_options.py",

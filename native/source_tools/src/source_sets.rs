@@ -469,6 +469,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_gumball_extrude_face.py",
             "spike/test_purge_groups.py",
             "spike/test_matchcrvdir.py",
+            "spike/test_flip_dir.py",
             "spike/test_offset_shell.py",
             "spike/test_revolve_options.py",
             "spike/test_array_linear_spacing.py",
