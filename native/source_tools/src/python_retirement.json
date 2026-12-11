@@ -2929,6 +2929,29 @@
       },
       "issue": 473,
       "note": "Deleted _closed_arc_lengths, _curve_point_xyz, and the Python preview sampling loop; curve_inputs.py keeps only rhino3dm Curve.Trim/PolyCurve joining, reference resolution, and the thin project_point_to_curve wrapper over native-backed nearest.closest_point_on_curve. bytes = 2556 shrink of narwhal3d/curve_inputs.py (-1702 net across narwhal3d/ after adding the 3 record ABI bindings to native_subcrv.py)."
+    },
+    {
+      "id": "curve-sampling-fallback",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "sample_curve"
+      ],
+      "bytes": 201,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest.rs narwhal_pure_core_sample_nurbs + narwhal_pure_core_line_samples + narwhal_pure_core_polyline_samples + narwhal_pure_core_polycurve_samples",
+      "status": "twin",
+      "reachable": "native_nearest.sample returns None, and bridge.sample_curve_xyz / intersect._samples / bridge.py:9390 fall back to PointAt sampling, for: every ArcCurve (no Rust sample route reads an arc record); a PolyCurve whose SpanCount * POLYCURVE_SAMPLES_PER_SPAN exceeds n + 1, or whose export declines; any curve class other than Line/Polyline/Poly/NurbsCurve; a missing library or unqualified line/polyline/polycurve route; an export error. MEASURED 2026-12-11 at the gate29 candidate over the 21 local sample .3dm files (object curves and brep edges, n=64): ArcCurve 17/17 None; PolyCurve 1,169 None of 4,736; LineCurve 16, NurbsCurve 168, PolylineCurve 653 all native",
+      "evidence": {
+        "tests": [
+          "spike/test_native_curve_samples.py",
+          "spike/test_line_samples.py",
+          "spike/test_polyline_samples.py",
+          "spike/test_polycurve_samples.py"
+        ],
+        "mutants": []
+      },
+      "issue": 312,
+      "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
     }
   ]
 }
