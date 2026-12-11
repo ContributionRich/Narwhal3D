@@ -4,6 +4,7 @@
 // merge_seam_pieces, face_signature). Included after recipe_profiles.inc and
 // exact_conversion.inc. Exact OCCT geometry only; every failure is reported.
 
+#include <algorithm>
 #include <BRepAdaptor_CompCurve.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -17,11 +18,13 @@
 #include <BRepOffsetAPI_NormalProjection.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepProj_Projection.hxx>
+#include <GeomAdaptor_Curve.hxx>
 #include <GeomConvert.hxx>
 #include <GeomConvert_CompCurveToBSplineCurve.hxx>
 #include <GeomFill_BSplineCurves.hxx>
 #include <Geom_BezierCurve.hxx>
-#include <Law_Composite.hxx>
+#include <Law_BSpFunc.hxx>
+#include <Law_BSpline.hxx>
 #include <Law_Linear.hxx>
 #include <Law_S.hxx>
 #include <TopLoc_Location.hxx>
@@ -548,8 +551,10 @@ TopoDS_Shape pipe_build_flat_cap(const TopoDS_Wire& rail, const double r0, const
 }
 
 // Variable-radius pipe tube through sorted (normalized_arc_length, radius) knots.
-// OURS: applies the chosen ShapeBlending between each pair of neighbouring stations
-// via Law_Composite (Law_Linear per span for Global, Law_S per span for Local).
+// OURS: maps normalized arc-length fractions to BRepFill_Sweep's per-edge law parameter
+// via GCPnts_AbscissaPoint and builds a single Law_BSpFunc over [0, 1] (degree-1 piecewise
+// linear for Global, degree-3 piecewise zero-slope S-curve for Local), avoiding Law_Composite's
+// uninitialized Bounds/Trim and unimplemented Continuity() in OCCT 8.0.1.
 TopoDS_Shape pipe_build_tube_stations(const TopoDS_Wire& rail, const double* const params,
                                       const double* const radii, const std::size_t count,
                                       const std::uint32_t blend) {
@@ -564,30 +569,141 @@ TopoDS_Shape pipe_build_tube_stations(const TopoDS_Wire& rail, const double* con
   if (tangent.Magnitude() <= 0.0) {
     throw SurfaceRefusal{};
   }
+
+  // Walk spine edges in wire order, reversing TopAbs_REVERSED edges exactly as
+  // BRepFill_Edge3DLaw does, so arc-length stations land at exact arc-length positions
+  // even on non-uniform NURBS rails and unequal-segment polylines.
+  struct RailEdge {
+    Handle(Geom_Curve) curve;
+    double first;
+    double last;
+    double cum_start;
+    double cum_end;
+    double edge_len;
+  };
+  std::vector<RailEdge> edges;
+  double total_len = 0.0;
+  for (BRepTools_WireExplorer wexp(rail); wexp.More(); wexp.Next()) {
+    const TopoDS_Edge edge = wexp.Current();
+    if (BRep_Tool::Degenerated(edge)) {
+      continue;
+    }
+    double first = 0.0;
+    double last = 0.0;
+    Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+    if (curve.IsNull() || !(last > first)) {
+      throw SurfaceRefusal{};
+    }
+    if (edge.Orientation() == TopAbs_REVERSED) {
+      Handle(Geom_TrimmedCurve) rev = new Geom_TrimmedCurve(curve, first, last);
+      rev->Reverse();
+      curve = rev;
+      first = curve->FirstParameter();
+      last = curve->LastParameter();
+    }
+    const GeomAdaptor_Curve ac(curve, first, last);
+    const double edge_len = GCPnts_AbscissaPoint::Length(ac, 1e-7);
+    if (!(edge_len > 0.0)) {
+      throw SurfaceRefusal{};
+    }
+    edges.push_back(RailEdge{curve, first, last, total_len, total_len + edge_len, edge_len});
+    total_len += edge_len;
+  }
+  if (edges.empty() || !(total_len > 0.0)) {
+    throw SurfaceRefusal{};
+  }
+
+  std::vector<double> law_params(count, 0.0);
+  for (std::size_t k = 0; k < count; ++k) {
+    const double s = params[k];
+    const double r = radii[k];
+    if (!(r > 0.0) || !std::isfinite(r) || !std::isfinite(s)) {
+      throw SurfaceRefusal{};
+    }
+    if (k == 0) {
+      law_params[k] = 0.0;
+      continue;
+    }
+    if (k + 1 == count) {
+      law_params[k] = 1.0;
+      continue;
+    }
+    if (!(s > params[k - 1] && s < 1.0)) {
+      throw SurfaceRefusal{};
+    }
+    const double target_len = s * total_len;
+    const RailEdge* chosen = &edges.back();
+    for (const RailEdge& e : edges) {
+      if (target_len <= e.cum_end) {
+        chosen = &e;
+        break;
+      }
+    }
+    const double d = std::clamp(target_len - chosen->cum_start, 0.0, chosen->edge_len);
+    double alpha = 0.0;
+    if (d <= 0.0) {
+      alpha = 0.0;
+    } else if (d >= chosen->edge_len) {
+      alpha = 1.0;
+    } else {
+      const GeomAdaptor_Curve ac(chosen->curve, chosen->first, chosen->last);
+      const GCPnts_AbscissaPoint ap(1e-7, ac, d, chosen->first);
+      if (!ap.IsDone()) {
+        throw SurfaceKernelFailure{};
+      }
+      const double u = std::clamp(ap.Parameter(), chosen->first, chosen->last);
+      alpha = (u - chosen->first) / (chosen->last - chosen->first);
+    }
+    law_params[k] = std::clamp((chosen->cum_start + alpha * chosen->edge_len) / total_len, 0.0, 1.0);
+  }
+  for (std::size_t k = 0; k + 1 < count; ++k) {
+    if (!(law_params[k + 1] - law_params[k] > 1e-9)) {
+      throw SurfaceRefusal{};
+    }
+  }
+
   const TopoDS_Wire profile =
       BRepBuilderAPI_MakeWire(
           BRepBuilderAPI_MakeEdge(new Geom_Circle(gp_Ax2(origin, gp_Dir(tangent)), 1.0)).Edge())
           .Wire();
-  Handle(Law_Composite) comp = new Law_Composite(params[0], params[count - 1], 1e-7);
-  for (std::size_t i = 0; i + 1 < count; ++i) {
-    const double u0 = params[i];
-    const double u1 = params[i + 1];
-    const double v0 = radii[i];
-    const double v1 = radii[i + 1];
-    if (!(u1 > u0 && v0 > 0.0 && v1 > 0.0)) {
-      throw SurfaceRefusal{};
-    }
-    if (blend == 1) {
-      Handle(Law_S) seg = new Law_S();
-      seg->Set(u0, v0, u1, v1);
-      comp->ChangeLaws().Append(seg);
-    } else {
-      Handle(Law_Linear) seg = new Law_Linear();
-      seg->Set(u0, v0, u1, v1);
-      comp->ChangeLaws().Append(seg);
-    }
+
+  const int n = static_cast<int>(count);
+  TColStd_Array1OfReal knots(1, n);
+  TColStd_Array1OfInteger mults(1, n);
+  for (int k = 1; k <= n; ++k) {
+    knots.SetValue(k, law_params[static_cast<std::size_t>(k - 1)]);
   }
-  Handle(Law_Function) law = comp;
+  Handle(Law_BSpline) bsp;
+  if (blend == 1) {
+    const int nb_poles = 3 * n - 2;
+    TColStd_Array1OfReal poles(1, nb_poles);
+    mults.SetValue(1, 4);
+    for (int k = 2; k < n; ++k) {
+      mults.SetValue(k, 3);
+    }
+    mults.SetValue(n, 4);
+    poles.SetValue(1, radii[0]);
+    for (int i = 0; i + 1 < n; ++i) {
+      const double v0 = radii[static_cast<std::size_t>(i)];
+      const double v1 = radii[static_cast<std::size_t>(i + 1)];
+      poles.SetValue(3 * i + 2, v0);
+      poles.SetValue(3 * i + 3, v1);
+      poles.SetValue(3 * i + 4, v1);
+    }
+    bsp = new Law_BSpline(poles, knots, mults, 3, false);
+  } else {
+    TColStd_Array1OfReal poles(1, n);
+    mults.SetValue(1, 2);
+    for (int k = 2; k < n; ++k) {
+      mults.SetValue(k, 1);
+    }
+    mults.SetValue(n, 2);
+    for (int k = 1; k <= n; ++k) {
+      poles.SetValue(k, radii[static_cast<std::size_t>(k - 1)]);
+    }
+    bsp = new Law_BSpline(poles, knots, mults, 1, false);
+  }
+  Handle(Law_Function) law = new Law_BSpFunc(bsp, law_params.front(), law_params.back());
   BRepOffsetAPI_MakePipeShell ps(rail);
   ps.SetMode(false);
   ps.SetTolerance(1e-7, 1e-7, 1e-4);

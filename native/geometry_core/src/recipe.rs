@@ -1366,7 +1366,7 @@ mod tests {
         ));
         assert!(
             r.detail.contains(
-                "accepts only required (kind, rail, radius) and optional (xform, end_radius, blend, cap, inner_radius, inner_end_radius)"
+                "accepts only required (kind, rail, radius) and optional (xform, end_radius, blend, cap, inner_radius, inner_end_radius, stations)"
             ),
             "{}",
             r.detail

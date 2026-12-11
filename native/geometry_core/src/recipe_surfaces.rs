@@ -889,4 +889,133 @@ mod tests {
         );
         assert!(replay_recipe(iso_all.as_bytes(), 0).is_ok());
     }
+
+    #[test]
+    fn pipe_variable_radius_stations_respect_arc_length_and_blends() {
+        use crate::recipe::replay_recipe;
+        use crate::recipe_profiles::narwhal_geometry_core_curve_section_v1;
+        use crate::{
+            narwhal_geometry_core_inspect_brep, narwhal_geometry_core_volume_properties_v1,
+            NarwhalBrepInspectionV1,
+        };
+
+        let measure_radius_at_x5 = |pipe_json: &str| -> f64 {
+            let query = format!(
+                r#"{{"shape":{pipe_json},"profile":{{"ctype":"line","a":[5,-10,-10],"b":[5,10,10]}}}}"#
+            );
+            let mut points = [0.0_f64; 12];
+            let mut edges = 0_u64;
+            let mut detail = [0_u8; 256];
+            let n = unsafe {
+                narwhal_geometry_core_curve_section_v1(
+                    query.as_ptr(),
+                    query.len(),
+                    points.as_mut_ptr(),
+                    4,
+                    &mut edges,
+                    detail.as_mut_ptr(),
+                    detail.len(),
+                )
+            };
+            assert_eq!(n, 2, "expected 2 section hits at x=5 for {pipe_json}");
+            let r0 = (points[1].hypot(points[2])).abs();
+            let r1 = (points[4].hypot(points[5])).abs();
+            assert!((r0 - r1).abs() < 1e-3, "asymmetric hit radii {r0} vs {r1}");
+            0.5 * (r0 + r1)
+        };
+
+        let inspect_and_centroid_x = |pipe_json: &str| -> (NarwhalBrepInspectionV1, [f64; 5]) {
+            let brep = replay_recipe(pipe_json.as_bytes(), 0)
+                .unwrap_or_else(|e| panic!("pipe replay failed for {pipe_json}: {}", e.detail));
+            let mut report = NarwhalBrepInspectionV1::default();
+            let status = unsafe {
+                narwhal_geometry_core_inspect_brep(brep.as_ptr(), brep.len(), &mut report)
+            };
+            assert_eq!(status, 0, "inspect_brep failed for {pipe_json}");
+            assert_eq!(report.valid, 1, "invalid brep for {pipe_json}");
+            assert_eq!(report.airtight, 1, "not airtight for {pipe_json}");
+            let mut props = [0.0_f64; 5];
+            let vstatus = unsafe {
+                narwhal_geometry_core_volume_properties_v1(
+                    brep.as_ptr(),
+                    brep.len(),
+                    1e-9,
+                    1,
+                    props.as_mut_ptr(),
+                )
+            };
+            assert_eq!(vstatus, 0, "volume_properties failed for {pipe_json}");
+            (report, props)
+        };
+
+        // 1. Straight 10-unit line: both Global and Local with both end_radius=1.5 and end_radius=1.0
+        // (regression for Law_Composite failing on Global+r1=1.0 and Local in OCCT 8.0.1).
+        let straight = r#"{"ctype":"line","a":[0,0,0],"b":[10,0,0]}"#;
+        for blend in ["Global", "Local"] {
+            for end_radius in [1.5_f64, 1.0_f64] {
+                let pipe = format!(
+                    r#"{{"kind":"pipe","rail":{straight},"radius":1.0,"end_radius":{end_radius},"blend":"{blend}","cap":"Flat","stations":[[0.5,2.0]]}}"#
+                );
+                let (_, props) = inspect_and_centroid_x(&pipe);
+                let mid_r = measure_radius_at_x5(&pipe);
+                assert!(
+                    (mid_r - 2.0).abs() < 1e-3,
+                    "straight {blend} end={end_radius}: mid radius {mid_r} != 2.0"
+                );
+                if (end_radius - 1.0).abs() < 1e-12 {
+                    assert!(
+                        (props[1] - 5.0).abs() < 1e-3,
+                        "straight symmetric {blend}: centroid_x {} != 5.0",
+                        props[1]
+                    );
+                }
+            }
+        }
+
+        // 2. Non-uniform cubic NURBS rail along X in [0, 10]:
+        // P = [(0,0,0), (0.2,0,0), (0.5,0,0), (10,0,0)], openNURBS knots [0,0,0,1,1,1].
+        // Curve parameter u=0.5 is at x=1.5125, whereas 50% arc length is at x=5.0 (u~=0.7818).
+        // Without arc-length-to-parameter mapping, the r=3.0 station lands at x=1.5125 instead of x=5.0.
+        let nonuniform_nurbs = r#"{"ctype":"nurbs","degree":3,"poles":[[0,0,0],[0.2,0,0],[0.5,0,0],[10,0,0]],"knots":[0,0,0,1,1,1]}"#;
+        for blend in ["Global", "Local"] {
+            let pipe = format!(
+                r#"{{"kind":"pipe","rail":{nonuniform_nurbs},"radius":1.0,"end_radius":1.0,"blend":"{blend}","cap":"Flat","stations":[[0.5,3.0]]}}"#
+            );
+            let (_, props) = inspect_and_centroid_x(&pipe);
+            let mid_r = measure_radius_at_x5(&pipe);
+            assert!(
+                (mid_r - 3.0).abs() < 1e-2,
+                "non-uniform NURBS {blend}: radius at 50% arc length (x=5) is {mid_r}, expected 3.0"
+            );
+            // Between station knots BRepFill_Sweep interpolates the law in curve parameter u;
+            // exact integration over x(u) gives centroid_x ~= 4.4294 (Global) / 4.3331 (Local)
+            // vs ~= 2.7 if the station were left unmapped at u=0.5.
+            let expected_cx = if blend == "Global" { 4.4294 } else { 4.3331 };
+            assert!(
+                (props[1] - expected_cx).abs() < 5e-2,
+                "non-uniform NURBS {blend}: centroid_x {} != {expected_cx}",
+                props[1]
+            );
+        }
+
+        // 3. Unequal-segment polyline (0,0,0)-(1,0,0)-(10,0,0): lengths 1 and 9, total 10.
+        // 50% arc length is x=5.0 (4/9 along the second segment).
+        let unequal_poly = r#"{"ctype":"polyline","points":[[0,0,0],[1,0,0],[10,0,0]]}"#;
+        for blend in ["Global", "Local"] {
+            let pipe = format!(
+                r#"{{"kind":"pipe","rail":{unequal_poly},"radius":1.0,"end_radius":1.0,"blend":"{blend}","cap":"Flat","stations":[[0.5,3.0]]}}"#
+            );
+            let (_, props) = inspect_and_centroid_x(&pipe);
+            let mid_r = measure_radius_at_x5(&pipe);
+            assert!(
+                (mid_r - 3.0).abs() < 1e-2,
+                "unequal polyline {blend}: radius at 50% arc length (x=5) is {mid_r}, expected 3.0"
+            );
+            assert!(
+                (props[1] - 5.0).abs() < 5e-2,
+                "unequal polyline {blend}: centroid_x {} != 5.0",
+                props[1]
+            );
+        }
+    }
 }
