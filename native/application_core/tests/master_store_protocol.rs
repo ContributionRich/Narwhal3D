@@ -53,7 +53,7 @@ fn read(key: &str, part: u32, generation: u64) -> Result<Vec<u8>, i64> {
 }
 
 #[test]
-fn abi_round_trip_snapshot_and_restore() {
+fn abi_round_trip_rollback_scope_restore() {
     let _serial = serial();
     assert_eq!(narwhal_master_store_abi(), 2);
     let (status, generation, sha) = put("m-protocol-1", b"\x00exact\xffbytes");
@@ -101,19 +101,28 @@ fn abi_round_trip_snapshot_and_restore() {
 
     let mut handle = 0u64;
     // SAFETY: live local.
-    assert_eq!(unsafe { narwhal_master_store_snapshot_v1(&mut handle) }, OK);
+    assert_eq!(unsafe { narwhal_master_rollback_take_v1(&mut handle) }, OK);
     // SAFETY: live locals.
     assert_eq!(
         unsafe { narwhal_master_store_drop_v1(b"m-protocol-1".as_ptr(), 12, generation) },
         OK
     );
     assert_eq!(read("m-protocol-1", 0, 0), Err(-(ABSENT as i64)));
-    let mut restored = 0u64;
+    let (mut restored, mut changed) = (0u64, 0u64);
     let keys = b"m-protocol-1";
     // SAFETY: live locals.
     assert_eq!(
         unsafe {
-            narwhal_master_store_restore_v1(handle, keys.as_ptr(), keys.len(), &mut restored)
+            narwhal_master_rollback_restore_v1(
+                handle,
+                0,
+                keys.as_ptr(),
+                keys.len(),
+                null(),
+                0,
+                &mut restored,
+                &mut changed,
+            )
         },
         OK
     );
@@ -123,13 +132,31 @@ fn abi_round_trip_snapshot_and_restore() {
         b"\x00exact\xffbytes"
     );
     assert_eq!(read("m-protocol-1", 2, 0).unwrap(), recipe);
-    // SAFETY: null/0 restores every captured key; nonzero length with null is invalid.
+    // SAFETY: a nonzero length with a null list is invalid.
     assert_eq!(
-        unsafe { narwhal_master_store_restore_v1(handle, null(), 3, &mut restored) },
+        unsafe {
+            narwhal_master_rollback_restore_v1(
+                handle,
+                0,
+                null(),
+                3,
+                null(),
+                0,
+                &mut restored,
+                &mut changed,
+            )
+        },
         INVALID
     );
-    assert_eq!(narwhal_master_store_release_v1(handle), OK);
-    assert_eq!(narwhal_master_store_release_v1(handle), ABSENT);
+    // SAFETY: `freed` may be null.
+    assert_eq!(
+        unsafe { narwhal_master_rollback_release_v1(handle, null_mut()) },
+        OK
+    );
+    assert_eq!(
+        unsafe { narwhal_master_rollback_release_v1(handle, null_mut()) },
+        ABSENT
+    );
     let (mut e, mut s, mut b) = (0u64, 0u64, 0u64);
     // SAFETY: live locals.
     assert_eq!(
@@ -197,7 +224,7 @@ fn object_identity_round_trip() {
     assert_eq!(object_of(&b).1, generation);
     let mut handle = 0u64;
     // SAFETY: live locals.
-    assert_eq!(unsafe { narwhal_master_store_snapshot_v1(&mut handle) }, OK);
+    assert_eq!(unsafe { narwhal_master_rollback_take_v1(&mut handle) }, OK);
     // SAFETY: live locals.
     unsafe {
         assert_eq!(narwhal_master_store_unbind_object_v1(a.as_ptr()), OK);
@@ -207,10 +234,21 @@ fn object_identity_round_trip() {
     assert_eq!(object_of(&a), (-(ABSENT as i64), 0, vec![]));
     let mut both = a.to_vec();
     both.extend_from_slice(&b);
-    let mut changed = 0u64;
-    // SAFETY: `both` holds two 16-byte ids; `changed` is a live local.
+    let (mut restored, mut changed) = (0u64, 0u64);
+    // SAFETY: `both` holds two 16-byte ids; outputs are live locals.
     assert_eq!(
-        unsafe { narwhal_master_store_restore_objects_v1(handle, both.as_ptr(), 2, &mut changed) },
+        unsafe {
+            narwhal_master_rollback_restore_v1(
+                handle,
+                0,
+                null(),
+                0,
+                both.as_ptr(),
+                2,
+                &mut restored,
+                &mut changed,
+            )
+        },
         OK
     );
     assert_eq!(changed, 2);
@@ -221,7 +259,18 @@ fn object_identity_round_trip() {
     );
     // SAFETY: a null list with a nonzero count is refused.
     assert_eq!(
-        unsafe { narwhal_master_store_restore_objects_v1(handle, null(), 1, &mut changed) },
+        unsafe {
+            narwhal_master_rollback_restore_v1(
+                handle,
+                0,
+                null(),
+                0,
+                null(),
+                1,
+                &mut restored,
+                &mut changed,
+            )
+        },
         INVALID
     );
     let mut equal = 9u8;
@@ -241,7 +290,11 @@ fn object_identity_round_trip() {
             INVALID
         );
     }
-    assert_eq!(narwhal_master_store_release_v1(handle), OK);
+    // SAFETY: `freed` may be null.
+    assert_eq!(
+        unsafe { narwhal_master_rollback_release_v1(handle, null_mut()) },
+        OK
+    );
 }
 
 #[test]
@@ -295,7 +348,6 @@ fn rollback_token_abi_take_restore_release() {
         narwhal_master_rollback_restore_v1(token, 2, null, 0, null, 0, &mut restored, &mut changed)
     };
     assert_eq!(refused, INVALID);
-    assert_eq!(narwhal_master_store_release_v1(token), ROLLBACK_SCOPE);
     let mut freed = 0u64;
     assert_eq!(
         unsafe { narwhal_master_rollback_release_v1(token, &mut freed) },

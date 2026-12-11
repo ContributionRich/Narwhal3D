@@ -369,15 +369,11 @@ class _NativeMasterStore:
                          c.c_size_t], c.c_int64),
             'drop_v1': ([c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'clear_v1': ([], c.c_int32),
-            'snapshot_v1': ([u64p], c.c_int32),
-            'restore_v1': ([c.c_uint64, c.c_char_p, c.c_size_t, u64p], c.c_int32),
-            'release_v1': ([c.c_uint64], c.c_int32),
             'stats_v1': ([u64p, u64p, u64p], c.c_int32),
             'bind_object_v1': ([c.c_char_p, c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'unbind_object_v1': ([c.c_char_p], c.c_int32),
             'copy_object_v1': ([c.c_char_p, c.c_char_p], c.c_int32),
             'object_v1': ([c.c_char_p, u64p, c.c_void_p, c.c_size_t], c.c_int64),
-            'restore_objects_v1': ([c.c_uint64, c.c_char_p, c.c_size_t, u64p], c.c_int32),
             'object_stats_v1': ([u64p], c.c_int32),
             'snapshot_equal_v1': ([c.c_uint64, c.c_uint64, u8p], c.c_int32),
             'rollback_take_v1': ([u64p], c.c_int32),
@@ -446,26 +442,6 @@ class _NativeMasterStore:
     def clear(self):
         self._check(self._clear_v1(), 'clear')
 
-    def snapshot(self):
-        handle = self._c.c_uint64()
-        self._check(self._snapshot_v1(self._c.byref(handle)), 'snapshot')
-        return handle.value
-
-    def restore(self, handle, keys=None):
-        restored = self._c.c_uint64()
-        if keys is None:
-            status = self._restore_v1(handle, None, 0, self._c.byref(restored))
-        else:
-            data = '\n'.join(keys).encode('ascii')
-            if not data:
-                return 0
-            status = self._restore_v1(handle, data, len(data), self._c.byref(restored))
-        self._check(status, 'restore')
-        return restored.value
-
-    def release(self, handle):
-        return self._release_v1(handle) == 0
-
     def stats(self):
         c = self._c
         e, n, b, o = c.c_uint64(), c.c_uint64(), c.c_uint64(), c.c_uint64()
@@ -527,14 +503,6 @@ class _NativeMasterStore:
         if n > len(out):
             raise KernelError('native master store returned an oversized key')
         return out.raw[:n].decode('ascii'), generation.value
-
-    def restore_objects(self, handle, object_ids):
-        data = b''.join(_object_bytes(o) for o in object_ids)
-        changed = self._c.c_uint64()
-        self._check(self._restore_objects_v1(handle, data, len(data) // 16,
-                                             self._c.byref(changed)), 'restore objects')
-        return changed.value
-
 
 #: Longest master key the native store admits (``MAX_KEY`` in master_store.rs).
 MAX_HANDLE_KEY = 256
@@ -697,60 +665,13 @@ def master_store_entry(geom):
             'sha256': digest.hex(), 'recipe': recipe, 'exact': exact}
 
 
-class MasterStoreSnapshot:
-    """A native copy-on-write capture of every exact master, owned by one Undo record.
-
-    Released natively when the record (or rollback value) holding it is dropped.
-    """
-
-    __slots__ = ('handle', '_finalizer', '_history', '__weakref__')
-
-    def __init__(self):
-        import weakref
-        store = master_store()
-        self.handle = store.snapshot()
-        self._finalizer = weakref.finalize(self, store.release, self.handle)
-        self._history = None
-
-    def adopt_into_history(self, attach, restore):
-        """Transfer ownership of this capture to an application_core history payload.
-
-        `attach(handle)` must make Rust own the handle (or raise); only then is the
-        Python release detached, so the capture is released exactly once, natively.
-        From then on `restore(keys, objects)` -- the history's own `restore_masters`,
-        keyed by payload, binary lists -- is the ONLY restore route for this capture.
-        """
-        if not self._finalizer.alive:
-            return
-        attach(self.handle)
-        self._finalizer.detach()
-        self._history = restore
-
-    def restore(self, keys=None):
-        """Reinstate the captured exact entries of `keys` (all, plus every object
-        binding, when None)."""
-        # Entries come back with their original generations, so decoded shapes for
-        # those handles stay valid and a cache miss decodes the exact bytes on demand.
-        if self._history is not None:
-            if keys is None:
-                raise KernelError('a history-owned master capture restores named keys only')
-            data = '\n'.join(keys).encode('ascii')
-            return self._history(data, b'')[0] if data else 0
-        return master_store().restore(self.handle, None if keys is None else list(keys))
-
-    def restore_objects(self, object_ids):
-        """Return each object to its captured binding (or unbound if it had none)."""
-        if self._history is not None:
-            data = b''.join(_object_bytes(o) for o in object_ids)
-            return self._history(b'', data)[1]
-        return master_store().restore_objects(self.handle, list(object_ids))
-
-
 class MasterRollback:
     """A scoped command-rollback token: application_core takes, restores and frees the
-    exact master capture. Never adopted by the Undo history, never released by Python
-    garbage collection: `release` (or leaving the ``with`` scope) closes it natively,
-    and closing a scope also frees every scope opened inside it."""
+    exact master capture. Never released by Python garbage collection: `release` (or
+    leaving the ``with`` scope) closes it natively, and closing a scope also frees
+    every scope opened inside it. A pre-command baseline carries its command's scope
+    (`NarwhalModel.baseline`); if that baseline becomes an Undo record's ``before``,
+    the history takes a copy of the scope's capture, and the scope stays the command's."""
 
     __slots__ = ('token',)
 
@@ -791,23 +712,15 @@ def master_rollback():
     return MasterRollback()
 
 
-def master_store_snapshot():
-    """Capture the native masters and object bindings for an Undo record (O(1), COW)."""
-    return MasterStoreSnapshot()
-
-
 def master_store_restore(snapshot, geometries, objects=None):
     """Before a document restore: reinstate the exact masters its proxies name.
 
-    `snapshot` is the record's :class:`MasterStoreSnapshot`, or a command's
-    :class:`MasterRollback` for a failed-command rollback (None for a record made
-    before the native store existed). `objects`, when given, names every document object
+    `snapshot` is the master route of a history record's payload (Undo/Redo), or a
+    command's :class:`MasterRollback` for a failed-command rollback. `objects`, when given, names every document object
     the restore may touch (the record's and the live document's): each returns natively
     to the master handle it was bound to in the record, or is unbound if it was absent.
     Returns how many entries were reinstated.
     """
-    if snapshot is None:
-        return 0
     keys = []
     for geom in geometries:
         key = master_key_of(geom)

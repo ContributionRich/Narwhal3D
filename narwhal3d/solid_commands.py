@@ -1095,7 +1095,8 @@ def _replace_cap(ctx, name, geom):
     witness = source.Geometry.Encode(), source.Attributes.Encode()
     display = ctx.object_by_name(name)
     display_mesh = display.data if display is not None else None
-    baseline = model.snapshot()
+    rollback = kernel.master_rollback()       # the baseline's exact masters
+    baseline = model.baseline(rollback)
     record = ctx.undo._open
     before = record.before if record is not None else None
     counter = ctx.counters.get("Capped", 0)
@@ -1144,6 +1145,8 @@ def _replace_cap(ctx, name, geom):
             else:
                 record.before = None
         raise
+    finally:
+        rollback.release()
     if display is not None:
         commands._remove_object_from_scene(display)
     file.Objects.Delete(source_id)
@@ -2177,39 +2180,40 @@ class Sweep1Cmd(_SweepCmd):
         record = getattr(stack, '_open', None)
         previous = record.before if record is not None else None
         file = ctx.model.file
-        baseline = ctx.model.snapshot()
-        try:
-            if record is None or not stack.enabled:
-                raise ValueError("bounded Freeform requires an active Undo record")
-            _, curves = self._resolve_accepted_sources(ctx, (self.args[0], *refs))
-            cache = []
-            for curve in curves[1:]:
-                ends = []
-                for parameter, sign in ((curve.Domain.T0, 1.), (curve.Domain.T1, -1.)):
-                    p, tangent = curve.PointAt(parameter), curve.TangentAt(parameter)
-                    point = (p.X, p.Y, p.Z)
-                    tip = (p.X + sign*tangent.X, p.Y + sign*tangent.Y, p.Z + sign*tangent.Z)
-                    ends.append((point, tip))
-                cache.append(tuple(ends))
-            self.args.append(list(refs))
-            self.steps = list(self.steps) + [(
-                "Align cross sections: click direction markers. Enter to sweep:", OBJECTS_MULTI)]
-            self.step_index = 2
-            self._clear_selection(ctx)
-            self._alignment_selection_stamp = curve_inputs.selection_stamp(ctx.model)
-            self._resolve_accepted_sources(ctx, (self.args[0], *refs))
-            self._direction_cache = tuple(cache)
-            self._section_reverse = [False] * len(refs)
-            self._aligning = True
-            self._refresh_orientation_guides()
-            return "Sweep1: Align cross sections -- click a marker to reverse its direction", False
-        except Exception as exc:
-            from .state import app_state
-            return f"Sweep1: {exc}. Nothing was created.", app_state.active_command is self
-        finally:
-            # Selection callbacks may carry independent edits. Preserve the existing
-            # rollback/history rules even though this new stage creates no geometry.
-            ctx._settle_failed_publication(record, previous, file, baseline)
+        with kernel.master_rollback() as rollback:   # the baseline's exact masters
+            baseline = ctx.model.baseline(rollback)
+            try:
+                if record is None or not stack.enabled:
+                    raise ValueError("bounded Freeform requires an active Undo record")
+                _, curves = self._resolve_accepted_sources(ctx, (self.args[0], *refs))
+                cache = []
+                for curve in curves[1:]:
+                    ends = []
+                    for parameter, sign in ((curve.Domain.T0, 1.), (curve.Domain.T1, -1.)):
+                        p, tangent = curve.PointAt(parameter), curve.TangentAt(parameter)
+                        point = (p.X, p.Y, p.Z)
+                        tip = (p.X + sign*tangent.X, p.Y + sign*tangent.Y, p.Z + sign*tangent.Z)
+                        ends.append((point, tip))
+                    cache.append(tuple(ends))
+                self.args.append(list(refs))
+                self.steps = list(self.steps) + [(
+                    "Align cross sections: click direction markers. Enter to sweep:", OBJECTS_MULTI)]
+                self.step_index = 2
+                self._clear_selection(ctx)
+                self._alignment_selection_stamp = curve_inputs.selection_stamp(ctx.model)
+                self._resolve_accepted_sources(ctx, (self.args[0], *refs))
+                self._direction_cache = tuple(cache)
+                self._section_reverse = [False] * len(refs)
+                self._aligning = True
+                self._refresh_orientation_guides()
+                return "Sweep1: Align cross sections -- click a marker to reverse its direction", False
+            except Exception as exc:
+                from .state import app_state
+                return f"Sweep1: {exc}. Nothing was created.", app_state.active_command is self
+            finally:
+                # Selection callbacks may carry independent edits. Preserve the existing
+                # rollback/history rules even though this new stage creates no geometry.
+                ctx._settle_failed_publication(record, previous, file, baseline)
 
     def _refresh_orientation_guides(self):
         self._orientation_guides = tuple(
@@ -2304,13 +2308,14 @@ class Sweep1Cmd(_SweepCmd):
         before = record.before if record is not None else None
         file = (self._source_environment[3] if self._source_environment is not None
                 else ctx.model.file)
-        baseline = before
+        baseline, rollback = before, None
         try:
             resolve = lambda: self._resolve_accepted_sources(ctx, refs)
             ids, curves = resolve()
             if stack is None or not stack.enabled or record is None:
                 raise ValueError("bounded Freeform requires an active Undo record")
-            baseline = ctx.model.snapshot()
+            rollback = kernel.master_rollback()     # the baseline's exact masters
+            baseline = ctx.model.baseline(rollback)
             required = float(ctx.model.file.Settings.ModelAbsoluteTolerance)
             if not math.isfinite(required) or required < 1e-9:
                 raise ValueError("Freeform document precision is tighter than supported [1e-9, 1e-3]")
@@ -2330,6 +2335,9 @@ class Sweep1Cmd(_SweepCmd):
             from .state import app_state
             return (f"Sweep1 failed: {exc}. Nothing was created.",
                     app_state.active_command is self)
+        finally:
+            if rollback is not None:
+                rollback.release()
 
     def on_mode(self, name, ctx):
         if name in ("Freeform", "Roadlike"):

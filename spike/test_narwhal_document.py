@@ -352,10 +352,13 @@ with tempfile.TemporaryDirectory(prefix="narwhal-document-") as directory:
           "failed native operations never wildcard-delete another process's temporary file")
 
     logical_order = [str(item.Attributes.Id) for item in reopened.file.Objects]
-    before_delete = reopened.snapshot()
+    from narwhal3d.undo import UndoStack  # noqa: E402
+    history = UndoStack()
+    history.begin("Delete")
+    history.capture(reopened.snapshot())
     reopened.file.Objects.Delete(logical_order[0])
-    reopened.snapshot()
-    reopened.restore(before_delete)
+    history.end()
+    history.undo(reopened.snapshot(), restore=reopened.restore)
     physical_before = [str(item.Attributes.Id) for item in reopened.file.Objects]
     master_before_failed_save = kernel.master_of(reopened_geom)
     types_before_failed_save = occt_backend.face_types(master_before_failed_save)

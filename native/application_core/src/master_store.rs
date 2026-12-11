@@ -295,17 +295,38 @@ impl Store {
 
     /// O(1) copy-on-write capture of every live entry and object binding.
     pub(crate) fn snapshot(&mut self) -> Result<u64, i32> {
-        if self.snapshots.len() >= MAX_SNAPSHOTS {
-            return Err(LIMIT);
-        }
-        let handle = self.next_snapshot.checked_add(1).ok_or(LIMIT)?;
         let capture = Capture {
             table: self.table.clone(),
             objects: self.objects.clone(),
         };
+        self.hold(capture)
+    }
+
+    fn hold(&mut self, capture: Capture) -> Result<u64, i32> {
+        if self.snapshots.len() >= MAX_SNAPSHOTS {
+            return Err(LIMIT);
+        }
+        let handle = self.next_snapshot.checked_add(1).ok_or(LIMIT)?;
         self.snapshots.insert(handle, capture);
         self.next_snapshot = handle;
         Ok(handle)
+    }
+
+    /// A pre-command baseline becoming a history record's `before`: a NEW capture,
+    /// O(1) and equal to open rollback scope `token`'s (the state when the scope was
+    /// opened, not now), for the history payload to own. The scope stays open and
+    /// owned by its command. A closed scope is ABSENT; a non-scope capture refuses
+    /// with ROLLBACK_SCOPE (each capture has exactly one owner and route).
+    pub(crate) fn adopt_rollback(&mut self, token: u64) -> Result<u64, i32> {
+        if !self.rollbacks.contains(&token) {
+            return Err(if self.snapshots.contains_key(&token) {
+                ROLLBACK_SCOPE
+            } else {
+                ABSENT
+            });
+        }
+        let capture = self.snapshots.get(&token).ok_or(CORRUPT)?.clone();
+        self.hold(capture)
     }
 
     pub(crate) fn release(&mut self, handle: u64) -> Result<(), i32> {
@@ -316,6 +337,7 @@ impl Store {
     }
 
     /// Whether `handle` is an open command-rollback token.
+    #[cfg(test)]
     pub(crate) fn is_rollback(&self, handle: u64) -> bool {
         self.rollbacks.contains(&handle)
     }
@@ -540,14 +562,19 @@ impl Store {
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 
-/// Whether the process store holds capture `handle` (history adoption check).
+/// Whether the process store holds capture `handle`.
+#[cfg(test)]
 pub(crate) fn snapshot_exists(handle: u64) -> bool {
     with_store(|store| Ok(store.snapshots.contains_key(&handle))).unwrap_or(false)
 }
 
-/// Whether `handle` is a command-rollback token (never adoptable by a history).
-pub(crate) fn is_rollback(handle: u64) -> bool {
-    with_store(|store| Ok(store.is_rollback(handle))).unwrap_or(false)
+/// A history payload's capture: of the live store now (`None`), or of the state when
+/// open rollback scope `token` was taken (a pre-command baseline).
+pub(crate) fn take_for_history(rollback: Option<u64>) -> Result<u64, i32> {
+    with_store(|store| match rollback {
+        None => store.snapshot(),
+        Some(token) => store.adopt_rollback(token),
+    })
 }
 
 /// Release capture `handle` on behalf of the history record payload that owned it.
@@ -758,67 +785,6 @@ pub extern "C" fn narwhal_master_store_clear_v1() -> i32 {
     }))
 }
 
-/// Capture the whole table copy-on-write. Writes a nonzero handle.
-///
-/// # Safety
-/// `handle` addresses one writable u64.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn narwhal_master_store_snapshot_v1(handle: *mut u64) -> i32 {
-    if handle.is_null() {
-        return INVALID;
-    }
-    match with_store(|s| s.snapshot()) {
-        Ok(value) => {
-            // SAFETY: caller provided one exclusive u64.
-            unsafe { *handle = value };
-            OK
-        }
-        Err(status) => status,
-    }
-}
-
-/// Reinstate entries from a snapshot. `keys` is a `\n`-separated key list, or null
-/// (with `keys_len == 0`) for every captured key. Writes the reinstated count.
-///
-/// # Safety
-/// `keys` addresses `keys_len` bytes; `restored` one writable u64.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn narwhal_master_store_restore_v1(
-    handle: u64,
-    keys: *const u8,
-    keys_len: usize,
-    restored: *mut u64,
-) -> i32 {
-    if restored.is_null() {
-        return INVALID;
-    }
-    let list = if keys.is_null() {
-        if keys_len != 0 {
-            return INVALID;
-        }
-        None
-    } else {
-        // SAFETY: caller contract.
-        match unsafe { bytes(keys, keys_len) } {
-            Some(list) => Some(list),
-            None => return INVALID,
-        }
-    };
-    match with_store(|s| s.restore(handle, list)) {
-        Ok(count) => {
-            // SAFETY: caller provided one exclusive u64.
-            unsafe { *restored = count };
-            OK
-        }
-        Err(status) => status,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn narwhal_master_store_release_v1(handle: u64) -> i32 {
-    code(with_store(|s| s.release(handle)))
-}
-
 /// Live entry count, retained snapshot count and live exact bytes.
 ///
 /// # Safety
@@ -939,38 +905,6 @@ pub unsafe extern "C" fn narwhal_master_store_object_v1(
             unsafe { *generation = 0 };
             -(status as i64)
         }
-    }
-}
-
-/// Undo/Redo the bindings of `count` objects (`objects` holds `16 * count` bytes)
-/// from a snapshot. Writes how many bindings changed.
-///
-/// # Safety
-/// `objects` addresses `16 * count` bytes; `changed` one writable u64.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn narwhal_master_store_restore_objects_v1(
-    handle: u64,
-    objects: *const u8,
-    count: usize,
-    changed: *mut u64,
-) -> i32 {
-    if changed.is_null() {
-        return INVALID;
-    }
-    let Some(len) = count.checked_mul(16) else {
-        return LIMIT;
-    };
-    // SAFETY: caller contract.
-    let Some(list) = (unsafe { bytes(objects, len) }) else {
-        return INVALID;
-    };
-    match with_store(|s| s.restore_objects(handle, list)) {
-        Ok(value) => {
-            // SAFETY: caller provided one exclusive u64.
-            unsafe { *changed = value };
-            OK
-        }
-        Err(status) => status,
     }
 }
 

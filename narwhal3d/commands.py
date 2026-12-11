@@ -1717,7 +1717,6 @@ class NarwhalContext:
         if stack.enabled and record is None:
             raise RuntimeError("guarded geometry publication requires an open undo record")
         before = record.before if record is not None else None
-        baseline = model.snapshot()
         counter = self.counters.get(base_name, 0)
         name = f"{base_name}{counter + 1}"
         # Refuse a collision rather than let Blender silently rename only the display.
@@ -1737,6 +1736,8 @@ class NarwhalContext:
             # rollback must never scan/delete objects in a replacement document.
             check()
 
+        rollback = kernel.master_rollback()
+        baseline = model.baseline(rollback)
         try:
             check()
             model.before_change = before_insert
@@ -1767,6 +1768,7 @@ class NarwhalContext:
             kernel.discard_master_binding(key, master)
             raise
         finally:
+            rollback.release()
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
@@ -12011,6 +12013,11 @@ class _BooleanCmd(Command):
         return self._publish_results(ctx, results, delete)
 
     def _publish_results(self, ctx, results, delete_names):
+        from . import kernel
+        with kernel.master_rollback() as rollback:   # the baseline's exact masters
+            return self._publish_scoped(ctx, results, delete_names, rollback)
+
+    def _publish_scoped(self, ctx, results, delete_names, rollback):
         """Host-only publication: stage all outputs before consuming any input.
 
         Rollback owns allocation handles/UUIDs, never a whole-document restore that
@@ -12019,7 +12026,7 @@ class _BooleanCmd(Command):
         from . import kernel
 
         model, file = ctx.model, ctx.model.file
-        baseline = model.snapshot()
+        baseline = model.baseline(rollback)
         stack = getattr(ctx, "undo", None)
         record = getattr(stack, "_open", None)
         previous_before = record.before if record is not None else None
@@ -12565,106 +12572,108 @@ class JoinCmd(Command):
         # Host transaction only: exact geometry is already computed natively.
         # Do not restore a global snapshot on failure: callbacks may have made
         # legitimate unrelated edits. Stage all outputs before consuming sources.
-        model, file = ctx.model, ctx.model.file
-        baseline = model.snapshot()
-        record = ctx.undo._open
-        previous_before = record.before if record is not None else None
-        source_displays = {name: ctx.object_by_name(name) for name in names}
-        source_meshes = {name: ob.data for name, ob in source_displays.items() if ob is not None}
-        sources = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
-                   for o in file.Objects if o.Attributes.Name in names}
+        from . import kernel
+        with kernel.master_rollback() as rollback:   # the baseline's exact masters
+            model, file = ctx.model, ctx.model.file
+            baseline = model.baseline(rollback)
+            record = ctx.undo._open
+            previous_before = record.before if record is not None else None
+            source_displays = {name: ctx.object_by_name(name) for name in names}
+            source_meshes = {name: ob.data for name, ob in source_displays.items() if ob is not None}
+            sources = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
+                       for o in file.Objects if o.Attributes.Name in names}
 
-        def check_sources():
-            if ctx.model is not model or model.file is not file:
-                raise RuntimeError("Join document changed during publication")
-            current = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
-                       for o in file.Objects if str(o.Attributes.Id) in sources}
-            if current != sources:
-                raise RuntimeError("Join inputs changed during publication; inputs kept")
-            for name, ob in source_displays.items():
-                if ctx.object_by_name(name) != ob or (ob is not None and ob.data != source_meshes[name]):
-                    raise RuntimeError("Join input display changed during publication; inputs kept")
+            def check_sources():
+                if ctx.model is not model or model.file is not file:
+                    raise RuntimeError("Join document changed during publication")
+                current = {str(o.Attributes.Id): (o.Geometry.Encode(), o.Attributes.Encode())
+                           for o in file.Objects if str(o.Attributes.Id) in sources}
+                if current != sources:
+                    raise RuntimeError("Join inputs changed during publication; inputs kept")
+                for name, ob in source_displays.items():
+                    if ctx.object_by_name(name) != ob or (ob is not None and ob.data != source_meshes[name]):
+                        raise RuntimeError("Join input display changed during publication; inputs kept")
 
-        staged, parts = [], []
-        counters_before = dict(ctx.counters)
-        created_before = selection_state.last_created(model)
-        ctx.note_change(self.name)
-        try:
-            for groups, family in ((curve_chains, "curves"), (surface_groups, "surfaces")):
-                for keys, geom, closed in groups:
-                    check_sources()
-                    oid, display = self._add_and_consume(
-                        ctx, list(keys), geom, closed, check=check_sources)
-                    ob = ctx.object_by_name(display)
-                    mesh = ob.data if ob is not None else None
-                    staged.append((oid, display, ob, mesh))
-                    check_sources()
-                    detail = (f", {'closed' if closed else 'open'}" if family == "surfaces"
-                              else ", closed" if closed else "")
-                    parts.append(f"{display} ({len(keys)} {family}{detail})")
-            check_sources()
-            # Run document mutation hooks while every original and its display
-            # still exists. A callback must not first run halfway through input
-            # consumption. File3dm's existing native observer journals the batch
-            # below; note_change has already captured its single Undo boundary.
-            for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
-                for _ in keys:
-                    model._will_change()
-                    check_sources()
-        except Exception as exc:
-            for oid, display, ob, mesh in reversed(staged):
-                if ob is not None:
-                    ctx._remove_publication_allocations({"objects": [ob], "meshes": [mesh] if mesh is not None else []})
-                file.Objects.Delete(oid)
-                for base in ("Solid", "Polysurface", "Polyline", "Curve"):
-                    if display == f"{base}{ctx.counters.get(base, 0)}":
-                        count = ctx.counters[base] - 1
-                        if count or base in counters_before:
-                            ctx.counters[base] = count
-                        else:
-                            ctx.counters.pop(base, None)
-                entry = selection_state._state.get(model)
-                if entry is not None and display not in created_before:
-                    entry["created"][:] = [n for n in entry["created"] if n != display]
-                    if display in entry.get("batch", []):
-                        entry["batch"].remove(display)
-            if record is not None and ctx.undo._open is record:
-                if previous_before is not None:
-                    record.before = previous_before
-                elif model.file is file and not ctx._same_publication_document(baseline, model.snapshot()):
-                    record.before = baseline
-                    record.name = "External change during Join"
-                else:
-                    record.before = None
-            return f"{self.name}: publication failed ({exc}); inputs kept", True
-
-        for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
-            for name in keys:
-                oid = model.object_id_by_name(name)
-                ob = source_displays[name]
-                if ob is not None:
-                    _remove_object_from_scene(ob)
-                if oid is not None:
+            staged, parts = [], []
+            counters_before = dict(ctx.counters)
+            created_before = selection_state.last_created(model)
+            ctx.note_change(self.name)
+            try:
+                for groups, family in ((curve_chains, "curves"), (surface_groups, "surfaces")):
+                    for keys, geom, closed in groups:
+                        check_sources()
+                        oid, display = self._add_and_consume(
+                            ctx, list(keys), geom, closed, check=check_sources)
+                        ob = ctx.object_by_name(display)
+                        mesh = ob.data if ob is not None else None
+                        staged.append((oid, display, ob, mesh))
+                        check_sources()
+                        detail = (f", {'closed' if closed else 'open'}" if family == "surfaces"
+                                  else ", closed" if closed else "")
+                        parts.append(f"{display} ({len(keys)} {family}{detail})")
+                check_sources()
+                # Run document mutation hooks while every original and its display
+                # still exists. A callback must not first run halfway through input
+                # consumption. File3dm's existing native observer journals the batch
+                # below; note_change has already captured its single Undo boundary.
+                for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
+                    for _ in keys:
+                        model._will_change()
+                        check_sources()
+            except Exception as exc:
+                for oid, display, ob, mesh in reversed(staged):
+                    if ob is not None:
+                        ctx._remove_publication_allocations({"objects": [ob], "meshes": [mesh] if mesh is not None else []})
                     file.Objects.Delete(oid)
+                    for base in ("Solid", "Polysurface", "Polyline", "Curve"):
+                        if display == f"{base}{ctx.counters.get(base, 0)}":
+                            count = ctx.counters[base] - 1
+                            if count or base in counters_before:
+                                ctx.counters[base] = count
+                            else:
+                                ctx.counters.pop(base, None)
+                    entry = selection_state._state.get(model)
+                    if entry is not None and display not in created_before:
+                        entry["created"][:] = [n for n in entry["created"] if n != display]
+                        if display in entry.get("batch", []):
+                            entry["batch"].remove(display)
+                if record is not None and ctx.undo._open is record:
+                    if previous_before is not None:
+                        record.before = previous_before
+                    elif model.file is file and not ctx._same_publication_document(baseline, model.snapshot()):
+                        record.before = baseline
+                        record.name = "External change during Join"
+                    else:
+                        record.before = None
+                return f"{self.name}: publication failed ({exc}); inputs kept", True
 
-        joined_curves = sum(len(keys) for keys, _, _ in curve_chains)
-        joined_surfaces = sum(len(keys) for keys, _, _ in surface_groups)
-        # The pure-curve message keeps the exact historic wording ("... curves
-        # into ..."); mixed or surface-only selections are reported as objects.
-        verb = "Joined copies of" if self._keep_inputs else "Joined"   # OURS: JoinCopy wording
-        noun = "curves" if joined_surfaces == 0 else "objects"
-        msg = (f"{verb} {joined_curves + joined_surfaces} {noun} into "
-               f"{len(parts)}: " + "; ".join(parts))
-        if unsupported:
-            msg += (f". Not joined: {' and '.join(sorted(set(unsupported)))} "
-                    "are not joined yet")
-        if surface_leftover:
-            names = ", ".join(f"'{n}'" for n in surface_leftover)
-            tail = (f"no shared edges within {self._surface_tolerance(ctx):g}"
-                    if len(non_curves) >= 2
-                    else "no second surface to join to")
-            msg += f". Not joined: {names} ({tail}), kept in the document"
-        return msg, True
+            for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):
+                for name in keys:
+                    oid = model.object_id_by_name(name)
+                    ob = source_displays[name]
+                    if ob is not None:
+                        _remove_object_from_scene(ob)
+                    if oid is not None:
+                        file.Objects.Delete(oid)
+
+            joined_curves = sum(len(keys) for keys, _, _ in curve_chains)
+            joined_surfaces = sum(len(keys) for keys, _, _ in surface_groups)
+            # The pure-curve message keeps the exact historic wording ("... curves
+            # into ..."); mixed or surface-only selections are reported as objects.
+            verb = "Joined copies of" if self._keep_inputs else "Joined"   # OURS: JoinCopy wording
+            noun = "curves" if joined_surfaces == 0 else "objects"
+            msg = (f"{verb} {joined_curves + joined_surfaces} {noun} into "
+                   f"{len(parts)}: " + "; ".join(parts))
+            if unsupported:
+                msg += (f". Not joined: {' and '.join(sorted(set(unsupported)))} "
+                        "are not joined yet")
+            if surface_leftover:
+                names = ", ".join(f"'{n}'" for n in surface_leftover)
+                tail = (f"no shared edges within {self._surface_tolerance(ctx):g}"
+                        if len(non_curves) >= 2
+                        else "no second surface to join to")
+                msg += f". Not joined: {names} ({tail}), kept in the document"
+            return msg, True
 
 
 class JoinCopyCmd(JoinCmd):
