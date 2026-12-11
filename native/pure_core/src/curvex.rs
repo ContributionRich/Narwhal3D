@@ -645,6 +645,11 @@ impl Polyline {
         }
     }
 
+    /// Vertex parameters `m_t` for knot-span splitting during arc-length integration.
+    pub(crate) fn params(&self) -> &[f64] {
+        &self.t
+    }
+
     /// A piece only on an increasing domain; the Python answers any other.
     fn piece(&self) -> Option<Piece<'_>> {
         let (t0, t1) = self.domain();
