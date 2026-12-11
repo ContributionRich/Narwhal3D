@@ -174,11 +174,20 @@ def _offset_line(curve, distance, n):
 
 
 def _native_offset_corners():
-    try:
+    if __package__:
         from . import native_offset_corners
-    except ImportError:  # support direct-file loading outside the package
-        import native_offset_corners
-    return native_offset_corners
+        return native_offset_corners
+    import importlib.util
+    import os
+    import sys
+    name = "narwhal3d_native_offset_corners"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(os.path.dirname(__file__), "native_offset_corners.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
 
 
 def _segment_to_curve(spec):
