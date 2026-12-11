@@ -22,6 +22,9 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("gate-run") {
         std::process::exit(gate_runner::main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("ui-gate") {
+        std::process::exit(ui_gate::main(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("pure-gate") {
         let mut crate_path = "native/pure_core".to_string();
         let mut as_json = false;

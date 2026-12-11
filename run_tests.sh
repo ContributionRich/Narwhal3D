@@ -230,8 +230,6 @@ run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" 
     "$PYTHON" scripts/test_release_ui_core.py
 run "application-core source/provenance contracts" "$PYTHON" spike/test_application_core_source.py
 run "application-core build gate contracts" "$PYTHON" spike/test_application_core_gate.py
-run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \
-    "$PYTHON" spike/test_ui_core_gate.py
 run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self-check
 run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_completeness.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
@@ -396,7 +394,7 @@ UI_CORE_READY=0
 UI_CORE_TARGET="${NARWHAL_UI_CORE_GATE_TARGET:-/var/tmp/nwug/target}"
 UI_CORE_LIBRARY="$UI_CORE_TARGET/release/libnarwhal_ui_core.so"
 if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
-    run "Rust UI-core source gate" "$PYTHON" scripts/check_ui_core.py --target-dir "$UI_CORE_TARGET"
+    run "Rust UI-core source gate" scripts/source_tools.sh ui-gate --target-dir "$UI_CORE_TARGET"
     # All later host/Blender callers require this same source-qualified core.
     export NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY"
     for suite in editor popup popup_failure callers layout; do
@@ -415,7 +413,7 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         "$PYTHON" -B spike/test_ui_core_text_metrics.py
     run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_theme_abi.py
-    run "Rust UI-core post-test source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
+    run "Rust UI-core post-test source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
     UI_CORE_READY=1
 else
     printf '\nERROR: required UI-core source/compiler unavailable; source NOT qualified\n' >&2
@@ -424,9 +422,7 @@ fi
 # End UI core source qualification.
 
 # Separate transcript qualification preserves the three editor/popup GUI registrations.
-for suite in abi model consumers stress; do
-    run "Rust transcript $suite" "$PYTHON" -B "spike/test_ui_transcript_$suite.py"
-done
+run "Rust transcript consumers" "$PYTHON" -B spike/test_ui_transcript_consumers.py
 run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
     --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
     --test content13_host -- --ignored --nocapture
@@ -1200,7 +1196,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     # Never invoke them inside v4's lock or as Blender --python payloads.
     # UI core drivers own both locks; no outer flock.
     if [[ "$UI_CORE_READY" == 1 ]]; then
-        run "Rust UI-core pre-GUI source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
+        run "Rust UI-core pre-GUI source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
         run "Rust UI-core editor live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" TMPDIR="${UI_CORE_TARGET%/*}" \
             "$PYTHON" -B spike/test_ui_core_review_gui.py --launch
         run "Rust UI-core popup live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
@@ -1240,7 +1236,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "gumball release latency and exact geometry" "$PYTHON" spike/test_gumball_release_profile_07.py --run --case all --enforce-budget
     if [[ -n "${AI_REVIEW_TARGET:-}" ]]; then
         run "AI visible approval and fresh geometry round-trip" "$PYTHON" spike/test_ai_v7_visible.py --launch --target-dir "$AI_REVIEW_TARGET"
-        run "AI close-test UI source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
+        run "AI close-test UI source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
         UI_CORE_SHA256=""  # hashed only where this process runs these suites (after the UI-core gate)
         gate_live && UI_CORE_SHA256=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$UI_CORE_LIBRARY")
         for close_case in close_review close_request; do

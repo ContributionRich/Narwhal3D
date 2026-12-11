@@ -87,7 +87,7 @@ fn privacy_secrets_and_modes() {
 fn syntactic_provenance() {
     let r = root();
     let c = config();
-    for (path,subject) in [("narwhal3d/native_transcript.py","class subject:\n pass\n"),("spike/test_ui_transcript_model.py","with manager() as subject:\n pass\n"),("native/ui_core/src/transcript_ffi.rs","struct Snapshot { subject: u64, }\nfn reply(handle: u64, subject: &Transcript) -> Reply {}\nfn f() {let x=Snapshot {subject: handle,};}")]{let blob=subject.replace("subject",if path.starts_with("narwhal"){"Owner"}else{"owner"}).into_bytes();assert!(audit_entries(&r,&one(path,&blob),false,&c).is_empty());assert_eq!(code_provenance_scan(&r,path,&blob).len(),blob.len());assert!(!audit_entries(&r,&one(if path.ends_with(".py"){"other.py"}else{"other.rs"},&blob),false,&c).is_empty());}
+    for (path,subject) in [("narwhal3d/native_transcript.py","class subject:\n pass\n"),("native/ui_core/src/transcript_ffi.rs","struct Snapshot { subject: u64, }\nfn reply(handle: u64, subject: &Transcript) -> Reply {}\nfn f() {let x=Snapshot {subject: handle,};}")]{let blob=subject.replace("subject",if path.starts_with("narwhal"){"Owner"}else{"owner"}).into_bytes();assert!(audit_entries(&r,&one(path,&blob),false,&c).is_empty());assert_eq!(code_provenance_scan(&r,path,&blob).len(),blob.len());assert!(!audit_entries(&r,&one(if path.ends_with(".py"){"other.py"}else{"other.rs"},&blob),false,&c).is_empty());}
 }
 #[test]
 fn provenance_is_not_whole_file_exemption() {
@@ -198,7 +198,7 @@ fn recursive_import_closure() {
         )
     }
     let e = one(
-        "spike/test_ui_core_gate.py",
+        "spike/test_ui_helper_probe.py",
         b"from test_release_ui_core import add_transcript_fixture\n",
     );
     let found = required_public_paths(&r, &e, &c);

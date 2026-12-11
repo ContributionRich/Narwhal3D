@@ -315,14 +315,14 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(len(native), 2)
         ui_target = str(self.root / 'scratch/ui-core/target')
         ui_library = ui_target + '/release/libnarwhal_ui_core.so'
-        gate = ['scripts/check_ui_core.py', '--target-dir', ui_target]
+        gate = ['ui-gate', '--target-dir', ui_target]
         self.assertEqual(commands.count(gate), 1)
         self.assertEqual(commands.count(['pure-gate']), 1)
         self.assertLess(commands.index(['pure-gate']), commands.index(gate))
         self.assertLess(commands.index(['scripts/check_application_core.py', '--stage-dev']), commands.index(gate))
         consumers = [row for row in rows if any(arg.startswith(('spike/test_ui_core_', 'spike/test_ui_transcript_',
                                                               'spike/test_desktop_native_startup.py'))
-                                               and not arg.endswith('test_ui_core_gate.py') for arg in row['args'])]
+                                               for arg in row['args'])]
         self.assertTrue(consumers)
         for row in consumers:
             self.assertGreater(commands.index(row['args']), commands.index(gate))
@@ -440,7 +440,7 @@ class HarnessTests(unittest.TestCase):
         self.assert_host_contract(*self.execute('run_tests.sh', CARGO_BUILD_JOBS='2'))
 
     def test_source_failures_do_not_claim_success(self):
-        for name in ('pure-gate', 'scripts/check_application_core.py', 'scripts/check_ui_core.py',
+        for name in ('pure-gate', 'scripts/check_application_core.py', 'ui-gate',
                      'native/automation_core/Cargo.toml', 'spike/test_automation_mcp.py',
                      'spike/test_surfacing_integration.py'):
             with self.subTest(name=name):
@@ -481,7 +481,7 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('ERROR: required native source compiler unavailable', result.stderr)
         self.assertNotIn('All public tests passed.', result.stdout)
-        for name in ('pure-gate', 'scripts/check_ui_core.py',
+        for name in ('pure-gate', 'ui-gate',
                      'spike/test_automation_mcp.py', 'spike/test_desktop_native_startup.py'):
             self.assertFalse(any(name in row['args'] for row in rows), name)
 
@@ -501,7 +501,7 @@ class HarnessTests(unittest.TestCase):
             ('run "public project organization" scripts/source_tools.sh project', ':'),
             ('run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py', ':'),
             ('export NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY"', 'export NARWHAL_UI_CORE_LIBRARY=/wrong/core.so'),
-            ('run "Rust UI-core source gate" "$PYTHON" scripts/check_ui_core.py --target-dir "$UI_CORE_TARGET"', ':'),
+            ('run "Rust UI-core source gate" scripts/source_tools.sh ui-gate --target-dir "$UI_CORE_TARGET"', ':'),
             ('    spike/test_extrude_preview.py\n', ''),
             ('spike/test_surfacing_integration.py --require-native', 'spike/test_surfacing_integration.py'),
             ('--server "$AUTOMATION_SERVER"', '--server "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation"'),

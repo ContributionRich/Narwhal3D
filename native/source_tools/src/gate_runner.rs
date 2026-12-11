@@ -426,10 +426,17 @@ fn spawn(script: &Path, env: &[(&str, String)], log: &Path) -> Result<Child, Str
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+    }
+    #[cfg(not(unix))]
+    {
+        status.code().unwrap_or(1)
+    }
 }
 
 fn plan(o: &Options, work: &Path) -> Result<Vec<Group>, String> {

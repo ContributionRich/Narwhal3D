@@ -9,6 +9,7 @@ pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
 mod strict_json;
+pub mod ui_gate;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use serde_json::{json, Value};
@@ -749,12 +750,7 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
             let m = m.get(1).unwrap();
             spans.push((m.start(), m.end()));
         }
-    } else if [
-        "narwhal3d/native_transcript.py",
-        "spike/test_ui_transcript_model.py",
-    ]
-    .contains(&path)
-    {
+    } else if path == "narwhal3d/native_transcript.py" {
         if let Ok(tree) = python_sdk::parse(root, blob, "<unknown>") {
             let mut offsets = vec![0];
             for (i, &b) in blob.iter().enumerate() {
@@ -763,7 +759,6 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
                 }
             }
             let class_pattern = BytesRegex::new(r"\Aclass[ \t]+(Owner)[ \t]*:").unwrap();
-            let binding_pattern = BytesRegex::new(r"\Aowner[ \t]*:").unwrap();
             for n in walk_values(&tree) {
                 let line = n["lineno"].as_u64().unwrap_or(0) as usize;
                 let col = n["col_offset"].as_u64().unwrap_or(0) as usize;
@@ -772,8 +767,7 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
                     .copied()
                     .unwrap_or(blob.len())
                     + col;
-                if path == "narwhal3d/native_transcript.py"
-                    && n["_type"] == "ClassDef"
+                if n["_type"] == "ClassDef"
                     && n["name"] == "Owner"
                     && n["bases"].as_array().is_some_and(Vec::is_empty)
                     && n["keywords"].as_array().is_some_and(Vec::is_empty)
@@ -782,23 +776,6 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
                     if let Some(m) = class_pattern.captures(&blob[offset..]) {
                         let m = m.get(1).unwrap();
                         spans.push((offset + m.start(), offset + m.end()));
-                    }
-                }
-                if path == "spike/test_ui_transcript_model.py" && n["_type"] == "With" {
-                    for item in n["items"].as_array().into_iter().flatten() {
-                        let v = &item["optional_vars"];
-                        if v["_type"] == "Name" && v["id"] == "owner" {
-                            let l = v["lineno"].as_u64().unwrap_or(0) as usize;
-                            let c = v["col_offset"].as_u64().unwrap_or(0) as usize;
-                            let at = offsets
-                                .get(l.saturating_sub(1))
-                                .copied()
-                                .unwrap_or(blob.len())
-                                + c;
-                            if at < blob.len() && binding_pattern.is_match(&blob[at..]) {
-                                spans.push((at, at + 5));
-                            }
-                        }
                     }
                 }
             }
@@ -1573,6 +1550,12 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             &c
         )?),
         "parse_python" => python_sdk::parse(&root, &blob, path)?,
+        "ui_abi_probe" => {
+            let lib = request["library"]
+                .as_str()
+                .ok_or_else(|| "library missing".to_string())?;
+            ui_gate::probe_ui_library(Path::new(lib))?
+        }
         _ => return Err(format!("unknown source-tools operation: {op}")),
     })
 }

@@ -331,7 +331,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 const REVIEWED_DISPATCH_SHA: &str =
-    "371bb61ad3b279aa1b669739d7ce9a5341126c9840c00685fd9595482f1bad72";
+    "e8066ca5d27a07a55178e22cda6886dc22eb56500428b044fd1c8b284f54626a";
 const REVIEWED_ADDITIONS: [&str; 80] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -560,7 +560,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 26] = [
     // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
     (
         "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
@@ -770,6 +770,33 @@ done
     (
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_pure_core_offset_fit_gate.py\n    spike/test_pure_core_surface_offset_gate.py\n    spike/test_native_coil_preview.py\n",
+    ),
+    // Issue #335: ui_core transcript ABI/model/stress suites moved into ui_core Rust
+    // tests and scripts/check_ui_core.py + spike/test_ui_core_gate.py moved into
+    // source_tools ui-gate + tests/ui_gate.rs; consumers and GUI suites remain.
+    (
+        "run \"application-core build gate contracts\" \"$PYTHON\" spike/test_application_core_gate.py\nrun \"packaging: verify release\" \"$PYTHON\" scripts/verify_linux_release.py --self-check\n",
+        "run \"application-core build gate contracts\" \"$PYTHON\" spike/test_application_core_gate.py\nrun \"UI-core source gate contracts + mutations\" env TMPDIR=\"${TMPDIR:-/var/tmp}\" \\\n    \"$PYTHON\" spike/test_ui_core_gate.py\nrun \"packaging: verify release\" \"$PYTHON\" scripts/verify_linux_release.py --self-check\n",
+    ),
+    (
+        "run \"Rust UI-core source gate\" scripts/source_tools.sh ui-gate --target-dir \"$UI_CORE_TARGET\"",
+        "run \"Rust UI-core source gate\" \"$PYTHON\" scripts/check_ui_core.py --target-dir \"$UI_CORE_TARGET\"",
+    ),
+    (
+        "run \"Rust UI-core post-test source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"Rust UI-core post-test source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
+    (
+        "run \"Rust transcript consumers\" \"$PYTHON\" -B spike/test_ui_transcript_consumers.py",
+        "for suite in abi model consumers stress; do\n    run \"Rust transcript $suite\" \"$PYTHON\" -B \"spike/test_ui_transcript_$suite.py\"\ndone",
+    ),
+    (
+        "run \"Rust UI-core pre-GUI source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"Rust UI-core pre-GUI source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
+    (
+        "run \"AI close-test UI source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"AI close-test UI source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {
