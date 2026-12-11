@@ -11,15 +11,22 @@ from types import ModuleType, SimpleNamespace as NS
 from unittest.mock import patch
 from ui_golden_data import DATA, GOLDEN_PATH, load_data
 
-ROOT = Path(os.environ.get("UI_CORE_SOURCE_DIR", Path(__file__).resolve().parents[1]))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = Path(os.environ.get("UI_CORE_SOURCE_DIR", REPO_ROOT))
 ENV = "NARWHAL_UI_CORE_LIBRARY"
 PKG = ModuleType("_ui_core_host_smoke")
-PKG.__path__ = [str(ROOT / "narwhal3d")]
+PKG.__path__ = [str(SRC_ROOT / "narwhal3d"), str(REPO_ROOT / "narwhal3d")]
 sys.modules[PKG.__name__] = PKG
 
 
+def _path(rel):
+    p = SRC_ROOT / rel
+    return p if p.exists() else REPO_ROOT / rel
+
+
 def _load(name, rel):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    path = _path(rel)
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
@@ -139,7 +146,7 @@ class UiCoreHostAdapterSmokeTests(unittest.TestCase):
         s = Sub("ab")
         for c in (copy.copy(s), copy.deepcopy(s)):
             self.assertIs(type(c), Sub)
-            eq((c.text, c.tag), ("AB", "sub"))
+            eq((c.text, getattr(c, "tag", None)), ("AB", "sub"))
             self.assertNotEqual(c._native.state.handle, s._native.state.handle)
 
         # Projection cache identity + lazy delta projection (kills projection_cache & delta_count).
@@ -208,7 +215,7 @@ class UiCoreHostAdapterSmokeTests(unittest.TestCase):
         with po(ed, "LIMIT", 3):
             self._err(RuntimeError, lambda: copy.copy(live_clone))
 
-        tree = ast.parse((ROOT / "narwhal3d/ui.py").read_text(encoding="utf-8"))
+        tree = ast.parse(_path("narwhal3d/ui.py").read_text(encoding="utf-8"))
         names = {"layer_rename_begin", "layer_rename_editing", "layer_rename_cancel", "layer_rename_key"}
         nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
         eq(len(nodes), len(names))
@@ -284,6 +291,74 @@ class UiCoreHostAdapterSmokeTests(unittest.TestCase):
         self._err(RuntimeError, lambda: tm.qualify_against_blf([("AV fi", 45.0)]), "blf module is unavailable")
         with po(Path, "read_bytes", return_value=GOLDEN_PATH.read_bytes() + b"\n# tampered\n"):
             self._err(ValueError, load_data, "DATA SHA-256 mismatch")
+
+    def test_setprofile_native_routing_per_adapter(self):
+        """Prove via sys.setprofile that every ui_core adapter routes through native handles."""
+        targets = {
+            ("native_textfield.py", "__init__", "TextField"): lambda o: o._native is not None and o._native.state.handle != 0,
+            ("native_popup.py", "open", "NativePopup"): lambda o: bool(getattr(o, "handle", 0)),
+            ("native_cmdbar.py", "publish", "CmdbarLayout"): lambda o: bool(getattr(o, "_handle", 0)),
+            ("native_completion_layout.py", "publish", "CompletionLayout"): lambda o: bool(getattr(o, "_handle", 0)),
+            ("native_text_layout.py", "wrap_spans", "NativeTextLayoutSession"): lambda o: bool(getattr(o, "_handle", 0)),
+        }
+        counts = {k: {"native": 0, "fallback": 0} for k in targets}
+
+        def profile(frame, event, _arg):
+            if event == "return":
+                base = frame.f_code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
+                obj = frame.f_locals.get("self")
+                key = (base, frame.f_code.co_name, type(obj).__name__) if obj is not None else None
+                if key in targets:
+                    counts[key]["native" if targets[key](obj) else "fallback"] += 1
+
+        sys.setprofile(profile)
+        try:
+            f = tf.TextField("hi")
+            before_calls = f._native.calls
+            self.assertTrue(f.insert("!"))
+            self.assertGreater(f._native.calls, before_calls)
+
+            p = np.NativePopup((800, 600), 1.0)
+            try:
+                p.open([{"label": "a", "action": 1}], (10, 10), "T", lambda *a: None)
+            finally:
+                p.dispose()
+
+            lay = cb.CmdbarLayout()
+            try:
+                lay.publish(width=400.0, height=94.0)
+            finally:
+                lay.close()
+
+            cl = cp.CompletionLayout()
+            try:
+                cl.publish(entries=["A"], anchor_x=0.0, anchor_y=200.0, bounds_width=600.0, bounds_height=200.0)
+            finally:
+                cl.close()
+
+            ts = tm.NativeTextLayoutSession(tm.TextMetricEpoch(1, 1, 13.0, 1.0, 1, 1, 1, 45.0))
+            try:
+                self.assertTrue(ts.wrap_spans("AV", 45.0, lambda s: 10.0))
+            finally:
+                ts.close()
+        finally:
+            sys.setprofile(None)
+
+        for key, rec in counts.items():
+            self.assertGreater(rec["native"], 0, f"{key} never constructed a native owner")
+            self.assertEqual(rec["fallback"], 0, f"{key} fell back to non-native path")
+
+        for rel in ("narwhal3d/shell_input.py", "narwhal3d/bugreport.py", "narwhal3d/printdialog.py",
+                    "narwhal3d/ai_assistant.py", "narwhal3d/ai_settings_popup.py"):
+            tree = ast.parse(_path(rel).read_text(encoding="utf-8"))
+            local_classes = {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
+            self.assertNotIn("TextField", local_classes, f"{rel} defines a local fallback TextField")
+            imports_tf = any(
+                (isinstance(n, ast.ImportFrom) and (n.module == "textfield" or any(a.name == "textfield" for a in n.names)))
+                or (isinstance(n, ast.Import) and any(a.name.endswith("textfield") for a in n.names))
+                for n in ast.walk(tree)
+            )
+            self.assertTrue(imports_tf, f"{rel} does not route through narwhal3d.textfield")
 
 
 if __name__ == "__main__":

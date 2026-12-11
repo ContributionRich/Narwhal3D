@@ -4,9 +4,10 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace as NS
 from unittest.mock import patch
 
-ROOT = Path(os.environ.get("UI_CORE_POPUP_SOURCE", Path(__file__).resolve().parents[1]))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = Path(os.environ.get("UI_CORE_POPUP_SOURCE", REPO_ROOT))
 PKG = ModuleType("_popup_failure_smoke")
-PKG.__path__ = [str(ROOT / "narwhal3d")]
+PKG.__path__ = [str(SRC_ROOT / "narwhal3d"), str(REPO_ROOT / "narwhal3d")]
 sys.modules[PKG.__name__] = PKG
 po, pd = patch.object, patch.dict
 NOOP = lambda *a: None  # noqa: E731
@@ -16,11 +17,17 @@ APP = "narwhal_popup_apply"
 def _win(**kw): return NS(width=1000, height=800, screen=NS(areas=[]), **kw)
 
 
+def _path(rel):
+    p = SRC_ROOT / rel
+    return p if p.exists() else REPO_ROOT / rel
+
+
 def _load(name, rel):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    path = _path(rel)
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
-    exec(compile((ROOT / rel).read_text(encoding="utf-8"), str(ROOT / rel), "exec"), mod.__dict__)
+    exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), mod.__dict__)
     return mod
 
 
@@ -75,8 +82,14 @@ class PopupHostFailureSmokeTests(unittest.TestCase):
         self.models.append(m)
         return m
 
+    def _no_escape(self, fn):
+        try:
+            return fn()
+        except Exception as exc:
+            self.fail(f"boundary escaped: {exc!r}")
+
     def _send(self, k, v="PRESS", xy=(0, 0), ctx=None):
-        return popup.handle_event(_ev(k, v, xy), ctx or self.ctx)
+        return self._no_escape(lambda: popup.handle_event(_ev(k, v, xy), ctx or self.ctx))
 
     def _rel(self, k, xy=(0, 0), ctx=None):
         return self._send(k, "RELEASE", xy, ctx)
@@ -108,7 +121,7 @@ class PopupHostFailureSmokeTests(unittest.TestCase):
         with po(native, "library", return_value=None):
             err(RuntimeError, lambda: native.model((1000, 800), 1, None), "required native")
         calls = []
-        m = np_([{"label": "dis", "action": 1, "enabled": False}, {"label": "ok", "action": 2}], lambda *a: calls.append(a))
+        m = np_([{"label": "dis", "action": 1, "enabled": False}, {"label": "sub", "children": [{"label": "ok", "action": 2}]}], lambda *a: calls.append(a))
         rows_ref = m.panels[0].rows
         m.handle_event(_ev("MOUSEMOVE", "NOTHING", _pt(m)))
         self.assertIs(m.panels[0].rows, rows_ref)
@@ -137,7 +150,7 @@ class PopupHostFailureSmokeTests(unittest.TestCase):
             err(OSError, lambda: m3.handle_event(_ev("HOME")), "ffi")
         eq(m3.lib.narwhal_popup_destroy(h3), 2)
         m4 = np_()
-        m4.measure = lambda *a: m4.dispose()
+        m4.measure = lambda *a: (m4.dispose(), 10.0)[1]
         err(RuntimeError, lambda: m4.open([], (0, 0), "R", NOOP), "recursive popup disposal")
         obj = type("P", (), {})()
         ref, m5 = weakref.ref(obj), np_([{"label": "x", "action": obj}])
@@ -212,13 +225,13 @@ class PopupHostFailureSmokeTests(unittest.TestCase):
         m = opn(rows=LEAF)
         m.handle_event(_ev(H))
         with pd(sys.modules, {"blf": NS(), "gpu": NS(), "bpy": NS(context=self.ctx)}), po(m, "resize", side_effect=OSError("drw")):
-            popup._draw_current()
+            self._no_escape(popup._draw_current)
         det(m)
         ok(rel(H))
         m = opn()
         m.handle_event(_ev(H))
         with pd(sys.modules, {"bpy": NS(context=self.ctx)}), po(popup, "draw", side_effect=OSError("wdrw")):
-            popup._draw_window()
+            self._no_escape(popup._draw_window)
         det(m)
         ok(rel(H))
         m = opn()
