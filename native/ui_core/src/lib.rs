@@ -1,4 +1,8 @@
 //! Persistent code-point editor. See ../README.md for the ABI and ownership contract.
+pub mod ai_panel;
+mod ai_panel_ffi;
+#[cfg(test)]
+mod ai_panel_tests;
 #[cfg(test)]
 mod allocation_tests;
 mod cmdbar;

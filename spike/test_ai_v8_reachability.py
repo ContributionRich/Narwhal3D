@@ -5,6 +5,7 @@ Python is Blender event/font integration. Mutants are compiled in private namesp
 never written over a loaded shared module. Native approval remains separately tested.
 """
 import ast
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -32,6 +33,7 @@ class Reachability(unittest.TestCase):
         self.ai = {'state': self.state, 'action_pending': self.pending,
                    'lay': {'transcript': (0, 0, 300, 700)}, 'region': (0, 0)}
         self.g = dict(__name__='narwhal3d.ui', __package__='narwhal3d', _ai=self.ai, _RECORDER=None,
+                      ai_presentation=importlib.import_module('narwhal3d.ai_presentation'),
                       ai_panel_open=lambda: True, _tag_redraw_bands=lambda: None,
                       _ai_decide_action_review=lambda accepted, pending: self.calls.append((accepted, pending)),
                       _inside_box=lambda x, y, b: b[0] <= x < b[2] and b[1] <= y < b[3],
@@ -144,10 +146,10 @@ class Reachability(unittest.TestCase):
 def mutations():
     global MUTATION
     variants = [
-        ('painted_owner', "drawn is pending and view.get('fits')", "True and view.get('fits')", 'test_stale_painted_review_cannot_receive_keyboard_focus'),
-        ('painted_focus', "view.get('drawn_focus') == focus", 'True', 'test_focus_must_be_painted_before_return'),
-        ('repeat', "event.value != 'PRESS' or getattr(event, 'is_repeat', False)", 'False', 'test_repeated_return_and_new_sibling_need_fresh_tab'),
-        ('one_gesture', "pending.pop('keyboard_focus', None)  # One fresh focus gesture per decision.", 'pass', 'test_repeated_return_and_new_sibling_need_fresh_tab'),
+        ('painted_owner', "True, drawn is pending, bool(view.get('fits'))", "True, True, bool(view.get('fits'))", 'test_stale_painted_review_cannot_receive_keyboard_focus'),
+        ('painted_focus', "view.get('drawn_focus'), bool(_ai['state'].focus)", "pending.get('keyboard_focus'), bool(_ai['state'].focus)", 'test_focus_must_be_painted_before_return'),
+        ('repeat', "bool(getattr(event, 'is_repeat', False)), inside,", 'False, inside,', 'test_repeated_return_and_new_sibling_need_fresh_tab'),
+        ('one_gesture', "if next_focus is None:\n        pending.pop('keyboard_focus', None)\n    else:\n        pending['keyboard_focus'] = next_focus", "if next_focus is not None:\n        pending['keyboard_focus'] = next_focus", 'test_repeated_return_and_new_sibling_need_fresh_tab'),
         ('focus_border', "design.ACCENT if focused else design.BORDER_STRONG", 'design.BORDER_STRONG', 'test_focus_has_visible_border_and_shift_tab_is_reversible'),
     ]
     for name, old, new, case in variants:

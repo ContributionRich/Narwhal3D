@@ -370,16 +370,16 @@ class PanelTests(unittest.TestCase):
 
 
 MUTATIONS = [
-    ('ai_presentation', 'role = message.role', "role = 'assistant'"),
-    ('ai_presentation', 'width - inset - outer_width if role == "user" else inset', 'inset'),
-    ('ai_presentation', '"assistant": "AI · unverified"', '"assistant": "Narwhal AI"'),
-    ('ai_presentation', 'origin = y1 + max(0.0, layout["height"] - height) - offset', 'origin = y1'),
-    ('ai_presentation', '"canvas": (41, 41, 41)', '"canvas": (0, 0, 0)'),
+    ('ai_presentation', 'role_id = _ROLES.get(msg.role)', "role_id = 1"),
+    ('ai_presentation', '"left": o.left,', '"left": 0.0,'),
+    ('ai_presentation', '"label": labels[msg.role]', '"label": "Narwhal AI"'),
+    ('ai_presentation', 'offset=float(offset), scale=float(scale)', 'offset=0.0, scale=float(scale)'),
+    ('ai_presentation', 'PALETTES = tables()["palettes"]', 'PALETTES = {k: dict(v, canvas=(0, 0, 0)) for k, v in tables()["palettes"].items()}'),
     ('ai_assistant', "'buttons': 32*s", "'buttons': 24*s"),
     ('ai_assistant', "'input': 86*s", "'input': 72*s"),
     ('ai_assistant', "if required() <= available:", "if True:"),
-    ('ai_presentation', "origin - current['top'] - target", "offset"),
-    ('ui', "if not inside and event.type in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE'):", "if False:"),
+    ('ai_presentation', "return out.value", "return offset"),
+    ('ui', "_ai['chat_focus'] = chat_focus", "pass"),
     ('rightpanel', 'DISPLAY_ROW_H = 30', 'DISPLAY_ROW_H = 26'),
     ('rightpanel', 'columns = min(columns, max(1, len(mode_names)))', 'columns = 1'),
     ('bugreport', 'title[1] - gap - 31*s', 'title[1] - gap - 20*s'),

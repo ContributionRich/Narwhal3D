@@ -116,6 +116,11 @@ UI_CORE_EXPORTS = (
     "narwhal_transcript_abi", "narwhal_transcript_apply", "narwhal_transcript_capabilities",
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
+    "narwhal_ui_ai_panel_abi", "narwhal_ui_ai_panel_anchored_offset_v1",
+    "narwhal_ui_ai_panel_chrome_v1", "narwhal_ui_ai_panel_click_v1",
+    "narwhal_ui_ai_panel_review_event_v1", "narwhal_ui_ai_panel_tables_v1",
+    "narwhal_ui_ai_panel_transcript_event_v1", "narwhal_ui_ai_panel_transcript_layout_v1",
+    "narwhal_ui_ai_panel_transcript_view_v1",
     "narwhal_ui_cmdbar_abi", "narwhal_ui_cmdbar_apply",
     "narwhal_ui_cmdbar_hit", "narwhal_ui_cmdbar_read",
     "narwhal_ui_color_convert",
@@ -161,6 +166,8 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/grid_render.rs', 'src/grid_render_ffi.rs', 'src/grid_render_tests.rs',
     'src/sidebar_layout.rs', 'src/sidebar_layout_ffi.rs', 'src/sidebar_layout_tests.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
+    'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
+    'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
     'src/curve_pass.rs', 'src/curve_pass_ffi.rs', 'src/curve_pass_tests.rs',
@@ -377,6 +384,10 @@ lib.narwhal_ui_theme_abi.argtypes = []
 lib.narwhal_ui_theme_abi.restype = c.c_uint32
 if lib.narwhal_ui_theme_abi() != 1:
     raise RuntimeError("ui-core theme ABI mismatch")
+lib.narwhal_ui_ai_panel_abi.argtypes = []
+lib.narwhal_ui_ai_panel_abi.restype = c.c_uint32
+if lib.narwhal_ui_ai_panel_abi() != 1:
+    raise RuntimeError("ui-core ai_panel ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 
