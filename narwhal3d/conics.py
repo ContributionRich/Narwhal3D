@@ -183,58 +183,29 @@ def parabola_from_focus(focus, direction, end, half=False):
     return parabola_from_vertex(vertex, focus, projected_end, half=half)
 
 
-class HyperbolaEndOnAxis(ValueError):
-    """The end lies ON the center-focus axis. MEASURED (Research13 #71): the reference CAD application returns to
-    Command: silently there, so the command distinguishes this refusal."""
+from . import native_conic_modes
+
+HyperbolaEndOnAxis = native_conic_modes.HyperbolaEndOnAxis
+
+
+def hyperbola_from_mode(mode, p_a, p_b, p_end, *, coeff_a=0.0, coeff_b=0.0):
+    """Exact rational-quadratic hyperbola branch via Rust ``narwhal_pure_core``.
+
+    Returns ``(curve, solution_tuple)`` where ``solution_tuple`` is
+    ``(center, axis, a, b, c, p0, p1, p2, weight, focus1, focus2)``.
+    """
+    sol = native_conic_modes.solve_hyperbola_mode(
+        mode, p_a, p_b, p_end, coeff_a=coeff_a, coeff_b=coeff_b
+    )
+    _center, _axis, _a, _b, _c, p0, p1, p2, weight, _f1, _f2 = sol
+    curve = make_rational_quadratic(p0, p1, p2, (1.0, weight, 1.0))
+    return curve, sol
 
 
 def hyperbola_from_center(center, focus, end):
-    """Exact rational-quadratic hyperbola branch, symmetric about the transverse axis.
-
-    MEASURED (Research13 #71): the reference CAD application's default Hyperbola (center, focus, end) is ONE
-    degree-2 rational curve with 3 control points that runs from the end mirrored
-    across the axis, through the vertex, to the picked end (center (0,0,0), focus
-    (5,0,0), end (6, 4*sqrt(3)) gave start (6,-6.928), end (6,6.928)).
-
-    For x^2/a^2 - y^2/b^2 = 1 with ends (x, -y) and (x, y), the end tangents meet the
-    axis at x' = a^2 / x, and the middle weight w = x / a puts C(1/2) exactly at the
-    vertex (a, 0) -- w > 1, so the rational quadratic is a true hyperbola, not a
-    sampled approximation.
-    """
-    axis = _unit(_sub(focus, center))
-    c = math.dist(center, focus)
-    delta = _sub(end, center)
-    x = _dot(delta, axis)
-    side_vector = _sub(delta, tuple(x * component for component in axis))
-    y = math.sqrt(_dot(side_vector, side_vector))
-    if y <= 1e-12:
-        raise HyperbolaEndOnAxis("end must lie off the center-focus axis")
-    if x <= 0.0:
-        raise ValueError("end must lie off the center-focus axis on the focus branch")
-    total = x * x + y * y + c * c
-    discriminant = total * total - 4.0 * x * x * c * c
-    if discriminant <= 0.0:
-        raise ValueError("center, focus and end do not define a finite hyperbola")
-    a2 = (total - math.sqrt(discriminant)) / 2.0
-    b2 = c * c - a2
-    if a2 <= 0.0 or b2 <= 0.0:
-        raise ValueError("hyperbola coefficients are not positive")
-    a, b = math.sqrt(a2), math.sqrt(b2)
-    if x <= a * (1.0 + 1e-12):
-        raise ValueError("hyperbola end lies at the vertex; no finite branch")
-    mirrored = tuple(end[i] - 2.0 * side_vector[i] for i in range(3))
-    apex = tuple(center[i] + (a2 / x) * axis[i] for i in range(3))
-    weight = x / a
-    curve = r3.NurbsCurve(3, True, 3, 3)
-    curve.Points[0] = r3.Point4d(mirrored[0], mirrored[1], mirrored[2], 1.0)
-    curve.Points[1] = r3.Point4d(apex[0] * weight, apex[1] * weight,
-                                apex[2] * weight, weight)
-    curve.Points[2] = r3.Point4d(end[0], end[1], end[2], 1.0)
-    curve.Knots[0] = curve.Knots[1] = 0.0
-    curve.Knots[2] = curve.Knots[3] = 1.0
-    if not curve.IsValid:
-        raise ValueError("hyperbola construction produced an invalid NURBS")
-    return curve, a, b
+    """Exact rational-quadratic hyperbola branch, symmetric about the transverse axis."""
+    curve, sol = hyperbola_from_mode("Default", center, focus, end)
+    return curve, sol[2], sol[3]
 
 
 def make_rational_quadratic(p0, p1, p2, weights):

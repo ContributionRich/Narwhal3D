@@ -21,6 +21,13 @@ _ERR_INVALID = -1
 _ERR_DEGENERATE_TANGENT = -2
 _ERR_NO_APEX = -3
 _ERR_INVALID_THROUGH_POINT = -4
+_ERR_HYPERBOLA_END_ON_AXIS = -5
+_ERR_HYPERBOLA_DEGENERATE = -6
+
+HYPERBOLA_MODE_CENTER = 0
+HYPERBOLA_MODE_FROM_FOCI = 1
+HYPERBOLA_MODE_FROM_VERTEX = 2
+HYPERBOLA_MODE_FROM_COEFFICIENT = 3
 
 CONSTRAINT_TANGENT = 0
 CONSTRAINT_PERPENDICULAR = 1
@@ -38,6 +45,11 @@ _lock = threading.Lock()
 _cache = None
 _native_calls = 0
 _native_sample_calls = 0
+_native_hyperbola_calls = 0
+
+
+class HyperbolaEndOnAxis(ValueError):
+    """The hyperbola end point lies on the transverse axis."""
 
 
 class NativeConicModesError(RuntimeError):
@@ -108,11 +120,24 @@ def _binding():
                 ctypes.c_size_t,
             ]
             sample_fn.restype = ctypes.c_int32
+            hyperbola_fn = lib.narwhal_pure_core_hyperbola_solve_v1
+            hyperbola_fn.argtypes = [
+                ctypes.c_uint32,
+                _F64P,
+                _F64P,
+                _F64P,
+                ctypes.c_double,
+                ctypes.c_double,
+                _F64P,
+                _F64P,
+                _F64P,
+            ]
+            hyperbola_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeConicModesError(
                 f"required Conic modes native library missing or stale: {path}: {exc}"
             ) from exc
-        pair = (fn, sample_fn)
+        pair = (fn, sample_fn, hyperbola_fn)
         _cache = (signature, pair, lib)
         return pair
 
@@ -192,7 +217,7 @@ def solve_conic_mode(
     out_w = (ctypes.c_double * 3)(*([_SENTINEL] * 3))
     out_rho = ctypes.c_double(_SENTINEL)
 
-    fn, _sample_fn = _binding()
+    fn, _sample_fn, _hyperbola_fn = _binding()
     status = fn(
         mode_code,
         end_code,
@@ -255,7 +280,7 @@ def sample_conic(p0, p1, p2, weight, segments=64):
     count = segments + 1
     cap = count * 3
     out_buf = (ctypes.c_double * cap)(*([_SENTINEL] * cap))
-    _solve_fn, sample_fn = _binding()
+    _solve_fn, sample_fn, _hyperbola_fn = _binding()
     status = sample_fn(ctrl, w_val, segments, out_buf, cap)
     _native_sample_calls += 1
     if status == _OK:
@@ -279,6 +304,84 @@ def native_calls():
 def native_sample_calls():
     """Return the number of native ``narwhal_pure_core_conic_sample_v1`` calls."""
     return _native_sample_calls
+
+
+def _hyperbola_mode_code(mode):
+    mapping = {
+        "Default": HYPERBOLA_MODE_CENTER,
+        "Center": HYPERBOLA_MODE_CENTER,
+        HYPERBOLA_MODE_CENTER: HYPERBOLA_MODE_CENTER,
+        "FromFoci": HYPERBOLA_MODE_FROM_FOCI,
+        HYPERBOLA_MODE_FROM_FOCI: HYPERBOLA_MODE_FROM_FOCI,
+        "FromVertex": HYPERBOLA_MODE_FROM_VERTEX,
+        HYPERBOLA_MODE_FROM_VERTEX: HYPERBOLA_MODE_FROM_VERTEX,
+        "FromCoefficient": HYPERBOLA_MODE_FROM_COEFFICIENT,
+        HYPERBOLA_MODE_FROM_COEFFICIENT: HYPERBOLA_MODE_FROM_COEFFICIENT,
+    }
+    if mode not in mapping:
+        raise ValueError(f"unsupported hyperbola construction mode: {mode!r}")
+    return mapping[mode]
+
+
+def solve_hyperbola_mode(mode, p_a, p_b, p_end, *, coeff_a=0.0, coeff_b=0.0):
+    """Solve hyperbola parameters and rational-quadratic control net via ``narwhal_pure_core``.
+
+    Returns ``(center, axis, a, b, c, p0, p1, p2, weight, focus1, focus2)``.
+    """
+    global _native_hyperbola_calls
+    mode_code = _hyperbola_mode_code(mode)
+    pa_buf = _vec3(p_a, "first point")
+    pb_buf = _vec3(p_b, "second point")
+    pe_buf = _vec3(p_end, "end point")
+    try:
+        ca_val = float(coeff_a)
+        cb_val = float(coeff_b)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("hyperbola A and B coefficients must be finite numbers") from exc
+    if not (math.isfinite(ca_val) and math.isfinite(cb_val)):
+        raise ValueError("hyperbola A and B coefficients must be finite numbers")
+
+    out_pts = (ctypes.c_double * 9)(*([_SENTINEL] * 9))
+    out_sc = (ctypes.c_double * 4)(*([_SENTINEL] * 4))
+    out_fr = (ctypes.c_double * 12)(*([_SENTINEL] * 12))
+    _solve_fn, _sample_fn, hyperbola_fn = _binding()
+    status = hyperbola_fn(
+        mode_code, pa_buf, pb_buf, pe_buf, ca_val, cb_val, out_pts, out_sc, out_fr
+    )
+    _native_hyperbola_calls += 1
+
+    if status == _OK:
+        pts = tuple(float(out_pts[i]) for i in range(9))
+        a, b, c, weight = (float(out_sc[i]) for i in range(4))
+        fr = tuple(float(out_fr[i]) for i in range(12))
+        if not (
+            all(math.isfinite(v) for v in (*pts, a, b, c, weight, *fr))
+            and a > 0.0 and b > 0.0 and c > 0.0 and weight > 1.0
+        ):
+            raise NativeConicModesError("Hyperbola native solver returned invalid output")
+        return (
+            (fr[0], fr[1], fr[2]),
+            (fr[3], fr[4], fr[5]),
+            a, b, c,
+            (pts[0], pts[1], pts[2]),
+            (pts[3], pts[4], pts[5]),
+            (pts[6], pts[7], pts[8]),
+            weight,
+            (fr[6], fr[7], fr[8]),
+            (fr[9], fr[10], fr[11]),
+        )
+    if status == _ERR_HYPERBOLA_END_ON_AXIS:
+        raise HyperbolaEndOnAxis("end must lie off the hyperbola axis")
+    if status == _ERR_HYPERBOLA_DEGENERATE:
+        raise ValueError("picks do not define a finite hyperbola (check coincident points or axis)")
+    if status == _ERR_INVALID:
+        raise ValueError("invalid hyperbola inputs (A and B coefficients must be positive)")
+    raise NativeConicModesError(f"Hyperbola native solver returned unexpected status {status}")
+
+
+def native_hyperbola_calls():
+    """Return the number of native ``narwhal_pure_core_hyperbola_solve_v1`` calls."""
+    return _native_hyperbola_calls
 
 
 def reset_cache():
