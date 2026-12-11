@@ -276,27 +276,71 @@ impl Store {
         Ok(())
     }
 
-    /// Name the object-registry owner whose document edits drive the bindings
-    /// (0 releases the role). Bindings themselves are untouched.
+    /// Name the object-registry owner whose document publications drive the bindings
+    /// (0 releases the role). The bindings belong to ONE document: a different owner
+    /// (File > New/Open, or the document released) starts from none, and its next
+    /// `index` publication binds every object it holds. Undo captures keep their own.
     pub(crate) fn set_binding_owner(&mut self, owner: u64) {
+        if owner != self.binding_owner {
+            self.objects = Arc::default();
+        }
         self.binding_owner = owner;
     }
 
-    /// A native document edit of registry `owner` removed `ids` from its document:
-    /// each loses its binding when `owner` is the binding owner (A1 step 4). Another
-    /// owner's edits (a library or import candidate) never touch the bindings.
-    /// Returns how many bindings were released.
-    pub(crate) fn document_objects_removed(&mut self, owner: u64, ids: &[ObjectId]) -> u64 {
+    /// A native publication of registry `owner` witnessed `present` objects (each
+    /// with the master key its geometry names, "" for none) and `absent` objects that
+    /// are no longer in its document (A1 step 4). When `owner` is the binding owner,
+    /// each present object is bound to the LIVE handle its key names (unbound when the
+    /// key is empty or not live) and each absent object is unbound. Another owner's
+    /// publication (a library or import candidate) changes nothing. Returns
+    /// (bindings set, bindings released).
+    pub(crate) fn document_published(
+        &mut self,
+        owner: u64,
+        present: &[(ObjectId, &str)],
+        absent: &[ObjectId],
+    ) -> Result<(u64, u64), i32> {
         if owner == 0 || owner != self.binding_owner {
-            return 0;
+            return Ok((0, 0));
         }
-        if !ids.iter().any(|id| self.objects.contains_key(id)) {
-            return 0;
+        let mut wanted = Vec::with_capacity(present.len());
+        for (id, key) in present {
+            let handle = self.table.get_key_value(*key).map(|(name, entry)| Binding {
+                key: name.clone(),
+                generation: entry.generation,
+            });
+            wanted.push((*id, handle));
+        }
+        let changed = wanted
+            .iter()
+            .any(|(id, want)| self.objects.get(id) != want.as_ref())
+            || absent.iter().any(|id| self.objects.contains_key(id));
+        if !changed {
+            return Ok((0, 0));
+        }
+        let grow = wanted
+            .iter()
+            .filter(|(id, want)| want.is_some() && !self.objects.contains_key(id))
+            .count();
+        if self.objects.len() + grow > MAX_ENTRIES {
+            return Err(LIMIT);
         }
         let objects = Arc::make_mut(&mut self.objects);
-        ids.iter()
-            .filter(|id| objects.remove(*id).is_some())
-            .count() as u64
+        let (mut bound, mut released) = (0, 0);
+        for (id, want) in wanted {
+            match want {
+                Some(binding) => {
+                    if objects.insert(id, binding.clone()).as_ref() != Some(&binding) {
+                        bound += 1;
+                    }
+                }
+                None => released += u64::from(objects.remove(&id).is_some()),
+            }
+        }
+        for id in absent {
+            released += u64::from(objects.remove(id).is_some());
+        }
+        Ok((bound, released))
     }
 
     /// The registry owner driving the bindings (0: none).
@@ -308,7 +352,7 @@ impl Store {
     /// A registry owner closed: it no longer drives the bindings.
     pub(crate) fn registry_owner_closed(&mut self, owner: u64) {
         if owner != 0 && owner == self.binding_owner {
-            self.binding_owner = 0;
+            self.set_binding_owner(0);
         }
     }
 
@@ -631,13 +675,32 @@ pub(crate) fn object_id_of(text: &str) -> Option<ObjectId> {
     valid_object(&id)
 }
 
-/// Process-store hook for the object registry: `owner`'s publication removed `ids`.
-pub(crate) fn document_objects_removed(owner: u64, ids: &[String]) -> Result<u64, i32> {
-    let ids: Vec<ObjectId> = ids
+/// Process-store hook for the object registry: `owner` published `present`
+/// (registry id, master key) rows and `absent` registry ids.
+pub(crate) fn document_published(
+    owner: u64,
+    present: &[(&str, &str)],
+    absent: &[&str],
+    complete: bool,
+) -> Result<(u64, u64), i32> {
+    let parse = |id: &str| object_id_of(id).ok_or(INVALID);
+    let present: Vec<(ObjectId, &str)> = present
         .iter()
-        .map(|id| object_id_of(id).ok_or(INVALID))
+        .map(|(id, key)| Ok((parse(id)?, *key)))
+        .collect::<Result<_, i32>>()?;
+    let absent: Vec<ObjectId> = absent
+        .iter()
+        .map(|id| parse(id))
         .collect::<Result<_, _>>()?;
-    with_store(|store| Ok(store.document_objects_removed(owner, &ids)))
+    with_store(|store| {
+        let mut absent = absent;
+        if complete && owner != 0 && owner == store.binding_owner {
+            // The witness is the whole document: whatever it does not list is gone.
+            let listed: std::collections::HashSet<_> = present.iter().map(|(id, _)| *id).collect();
+            absent.extend(store.objects.keys().filter(|id| !listed.contains(*id)));
+        }
+        store.document_published(owner, &present, &absent)
+    })
 }
 
 /// Process-store hook for the object registry: `owner` closed.

@@ -820,9 +820,9 @@ class ProductionBindingTests(unittest.TestCase):
     def test_native_adapter_edits_release_bindings(self):
         """The #234 adapter deletes through rhino3dm's ORIGINAL callables (no table hook),
         marks the registry natively and PUBLISHES the new membership (the registry's
-        `index` operation, the same NWIDX01 witness the adapter sends). A1 step 4: that
-        publication itself unbinds the removed object in application_core; the Python
-        projection (`note_native_edit`) no longer writes any binding."""
+        `index` operation with the NWIDX02 witness the adapter sends). A1 step 4: that
+        publication itself derives the bindings in application_core; the Python
+        projection (`note_native_edit`) writes none."""
         model = published()
         first, _ = model.add_object(drilled_box(), 'first', 0)
         second, _ = model.add_object(drilled_box(), 'second', 0)
@@ -836,18 +836,9 @@ class ProductionBindingTests(unittest.TestCase):
         model._object_registry.sync()                  # the adapter's publish_index
         self.assertIsNone(kernel.object_master_handle(first),
                           'the native publication did not release the binding')
-        stub = kernel.master_store()
-        writes = []
-        for name in ('bind_object', 'unbind_object', 'copy_object'):
-            original = getattr(stub, name)
-            setattr(stub, name, lambda *a, _n=name, _o=original: writes.append(_n) or _o(*a))
-        try:
-            model_module.note_native_edit([first], moved=True)
-        finally:
-            for name in ('bind_object', 'unbind_object', 'copy_object'):
-                delattr(stub, name)
-        self.assertEqual(writes, [], 'the Python projection still writes bindings')
-        self.assertNotIn(first, model_module._BINDINGS['live'])
+        before = kernel.master_store().stats()['objects']
+        model_module.note_native_edit([first], moved=True)
+        self.assertEqual(kernel.master_store().stats()['objects'], before)
         self.assertEqual(kernel.object_master_handle(third), kept)
         # Unknown extent: reconciled at the next snapshot, before it captures bindings.
         delete(model.file.Objects, second)
@@ -858,13 +849,33 @@ class ProductionBindingTests(unittest.TestCase):
         self.assertIsNone(kernel.object_master_handle(second), 'snapshot reconciliation')
         self.assertEqual(kernel.object_master_handle(third), kept)
 
-    def test_native_edit_naming_a_master_is_refused_by_name(self):
-        """The adapter refuses master-carrying geometry (NotNative); an object it
-        reports as added that names an exact master is a broken contract."""
+    def test_native_add_binds_from_the_published_witness(self):
+        """An object added through rhino3dm's ORIGINAL Add (no Python hook) is bound by
+        the next native publication, from the master key the NWIDX02 witness carries."""
+        model = published()
+        model.add_object(drilled_box(), 'anchor', 0)
+        model.snapshot()
+        attributes = model_module.r3.ObjectAttributes()
+        oid = str(model_module.SDK_ORIGINALS['add'](model.file.Objects, drilled_box(), attributes))
+        model._object_registry.mark([oid], moved=True)
+        self.assertIsNone(kernel.object_master_handle(oid), 'bound before publication')
+        model._object_registry.sync()
+        key = kernel.master_key_of(model.file.Objects.FindId(oid).Geometry)
+        self.assertIsNotNone(key)
+        self.assertEqual(kernel.object_master_handle(oid),
+                         (key, kernel.master_store().info(key)[0]))
+
+    def test_a_key_that_is_not_live_binds_nothing(self):
+        """Python names WHICH object changed; application_core reads its key itself,
+        and a key with no live master binds nothing (never a guessed handle)."""
         model = published()
         oid, _ = model.add_object(drilled_box(), 'part', 0)
-        with self.assertRaisesRegex(RuntimeError, 'native_edit_master_not_native'):
-            model_module.note_native_edit([oid], moved=True)
+        self.assertIsNotNone(kernel.object_master_handle(oid), 'add did not bind at once')
+        geometry = model.file.Objects.FindId(oid).Geometry
+        geometry.SetUserString(kernel.MASTER_KEY, 'm-not-a-live-master')
+        registry = model._object_registry
+        registry.native.publish_masters([oid], registry.observer.masters(model.file, [oid]))
+        self.assertIsNone(kernel.object_master_handle(oid))
 
     def test_candidate_publication_never_unbinds_the_document(self):
         """A candidate shares the document's UUIDs; ITS native publication of a removal
@@ -1013,7 +1024,8 @@ MUTANTS = [
     ('narwhal3d/native_history.py',
      '            raise HistoryError("masters_capture_retired")', '            pass'),
     # A bare snapshot restores without any master route instead of refusing.
-    ('narwhal3d/model.py', '        if masters is None and _binding_store(kernel):',
+    ('narwhal3d/model.py',
+     '        if masters is None and getattr(kernel, "_STORE", None) is not None:',
      '        if False:'),
     # Undo no longer restores the record's native capture.
     ('narwhal3d/model.py', "kernel.master_store_restore(masters, (entry['geometry'] for",
@@ -1039,41 +1051,37 @@ MUTANTS = [
     ('narwhal3d/kernel/__init__.py', '    key = f"m-{uuid.uuid4().hex}"\n    _publish_master(key, shape)',
      '    key = master_key_of(proxy) or f"m-{uuid.uuid4().hex}"\n    _evict(key)\n'
      '    _publish_master(key, shape)'),
-    # -- production object-binding hooks: each dropped in turn --
-    # Add / paste / replace no longer binds the new object.
-    ('narwhal3d/model.py', '                _bind_added(self, str(r), a, k)', '                pass'),
-    # Delete no longer releases the object's binding.
-    ('narwhal3d/model.py', '                _unbind_deleted(self, str(a[0] if a else k["id"]))',
-     '                pass'),
-    # A re-copied (in-place edited) object is not rebound at the record boundary.
-    ('narwhal3d/model.py', '        if kernel is not None:\n            _bind(kernel, oid, g)',
-     '        if False:\n            pass'),
-    # The snapshot keeps bindings of objects no longer in the document.
-    ('narwhal3d/model.py', '                _unbind(binding, oid)', '                pass'),
-    # -- A1 step 4: native document edits drive the bindings --
+    # -- production object-binding publication points (A1 step 4): each dropped --
+    # Add / paste / replace / delete no longer publishes the object.
+    ('narwhal3d/model.py', '            _publish_masters(m, [oid])\n            return',
+     '            return'),
+    # A snapshot does not publish the document before its record captures bindings.
+    ('narwhal3d/model.py', '            # key), unknown-extent edits and removals, derived natively.\n'
+     '            _publish_masters(self)', '            pass'),
+    # The whole-document publication no longer releases what it does not list.
+    ('narwhal3d/model.py', 'registry.native.publish_masters((), data, complete=True)',
+     'registry.native.publish_masters((), data, complete=False)'),
+    # A claim names the owner but publishes nothing.
+    ('narwhal3d/model.py', '        kernel.master_store().set_binding_owner(model._object_registry.native.handle)\n'
+     '        _publish_masters(model)',
+     '        kernel.master_store().set_binding_owner(model._object_registry.native.handle)'),
     # The document never names its registry as the binding owner.
     ('narwhal3d/model.py',
-     '    kernel.master_store().set_binding_owner(model._object_registry.native.handle)',
-     '    pass'),
-    # A native edit adding master-carrying geometry is accepted silently.
-    ('narwhal3d/model.py', '            elif kernel.master_key_of(fobj.Geometry) is not None:',
-     '            elif False:'),
+     '        kernel.master_store().set_binding_owner(model._object_registry.native.handle)',
+     '        pass'),
+    # The observer's witness is not what the registry receives for a named object.
+    ('narwhal3d/model.py', 'registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))',
+     'registry.native.publish_masters(ids, registry.observer.masters(model.file, ()))'),
     # Undo/Redo does not return objects to the record's bindings.
-    ('narwhal3d/model.py', '            binding.master_store_restore(masters, (), objects=ever)',
+    ('narwhal3d/model.py', '            binding.master_store_restore(masters, (), objects=_BINDINGS["ever"])',
      '            pass'),
     # Publishing a document (File > Open / New) does not claim its bindings.
     ('narwhal3d/state.py', '            model.rebind_object_masters()', '            pass'),
     # A committed reload does not bind the reopened document.
     ('narwhal3d/narwhal_document.py', '        model.rebind_object_masters()', '        pass'),
-    # Any model -- a library candidate too -- writes the document's bindings.
+    # Any model -- a library candidate too -- drives the document's bindings.
     ('narwhal3d/model.py', '    if app is not None and getattr(app, "model", None) is not model:',
      '    if False:'),
-    # A document switch does not release the closed document's bindings.
-    ('narwhal3d/model.py', '    for oid in tuple(live):\n        kernel.unbind_object(oid)',
-     '    for oid in ():\n        pass'),
-    # A garbage-collected owner leaves its objects bound (their masters pinned forever).
-    ('narwhal3d/model.py', '    if _BINDINGS["owner"] is not ref:\n        return',
-     '    if True:\n        return'),
     # A released master still bound at collection time is forgotten, never collected.
     ('narwhal3d/kernel/__init__.py', '                _MASTER_DEFERRED.add(key)',
      '                pass'),

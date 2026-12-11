@@ -109,6 +109,8 @@ mutant() {   # mutant NAME TEST OLD NEW [OLD NEW]...
     fi
 }
 
+mutant index-drops-master-key test_index_carries_master_keys \
+    'const auto key = master_key(*component->Geometry(nullptr));' 'const std::string key;'
 mutant skip-claim test_duplicate_and_stale_deliveries_change_nothing \
     'const int32_t claimed = a.claim(session, &claim);' \
     'const int32_t claimed = NC_OK; claim.effect_kind = NC_EFFECT_CREATE_POINT; claim.effect_revision = info.revision;'

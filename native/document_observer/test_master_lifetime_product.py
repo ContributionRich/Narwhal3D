@@ -90,6 +90,14 @@ try:
     other_id = other.file.Objects.AddBrep(detached, r3.ObjectAttributes())
     context = commands.NarwhalContext(document)
     base = kernel.master_count()
+    def clear_bindings():
+        # A1 step 4: application_core owns the bindings and has no per-object Python
+        # unbind. The defect is modelled by handing the binding role away and back,
+        # which natively drops every binding (the shared master's too).
+        store, owner = kernel.master_store(), document._object_registry.native.handle
+        store.set_binding_owner(0)
+        store.set_binding_owner(owner)
+
     if args.mutation == 'retain':
         kernel.collect_masters = lambda: 0
     elif args.mutation == 'rollback-owner':
@@ -103,8 +111,7 @@ try:
             # The native store is the authority (A1 S3: there is no Python registry), and
             # it refuses to drop a master a document object is BOUND to. The defect modelled
             # here clears the other owners' bindings too, then every unpublished master.
-            for oid in tuple(model._BINDINGS["live"]):
-                kernel.unbind_object(oid)
+            clear_bindings()
             for key in {key for key, _generation in tuple(kernel._DECODED)}:
                 if key not in keep:
                     kernel._evict(key)
@@ -119,10 +126,7 @@ try:
             result = detach(proxy)
             # The store refuses to drop a BOUND master; the defect drops the shared master
             # out from under the objects still bound to it.
-            for oid in tuple(model._BINDINGS["live"]):
-                handle = kernel.object_master_handle(oid)
-                if handle is not None and handle[0] == key:
-                    kernel.unbind_object(oid)
+            clear_bindings()
             kernel._evict(key)
             return result
 

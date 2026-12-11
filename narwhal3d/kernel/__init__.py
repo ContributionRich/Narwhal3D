@@ -370,9 +370,6 @@ class _NativeMasterStore:
             'drop_v1': ([c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'clear_v1': ([], c.c_int32),
             'stats_v1': ([u64p, u64p, u64p], c.c_int32),
-            'bind_object_v1': ([c.c_char_p, c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
-            'unbind_object_v1': ([c.c_char_p], c.c_int32),
-            'copy_object_v1': ([c.c_char_p, c.c_char_p], c.c_int32),
             'binding_owner_v1': ([c.c_uint64], c.c_int32),
             'object_v1': ([c.c_char_p, u64p, c.c_void_p, c.c_size_t], c.c_int64),
             'object_stats_v1': ([u64p], c.c_int32),
@@ -480,22 +477,10 @@ class _NativeMasterStore:
         self._check(self._rollback_stats_v1(self._c.byref(n)), 'rollback stats')
         return n.value
 
-    def bind_object(self, object_id, key, generation):
-        k = key.encode('ascii')
-        self._check(self._bind_object_v1(_object_bytes(object_id), k, len(k), generation),
-                    'bind object')
-
-    def unbind_object(self, object_id):
-        return self._unbind_object_v1(_object_bytes(object_id)) == 0
-
     def set_binding_owner(self, owner):
-        """Name the object-registry owner whose native document edits drive the
-        bindings (0: none). Its published removals unbind natively (A1 step 4)."""
+        """Name the object-registry owner whose publications derive the bindings
+        (0: none); another owner starts from none (A1 step 4)."""
         self._check(self._binding_owner_v1(int(owner)), 'refused the binding owner')
-
-    def copy_object(self, source_id, target_id):
-        self._check(self._copy_object_v1(_object_bytes(source_id), _object_bytes(target_id)),
-                    'copy object')
 
     def object(self, object_id):
         """The live handle ``(key, generation)`` bound to `object_id`, or None."""
@@ -741,36 +726,6 @@ def master_store_restore(snapshot, geometries, objects=None):
 # ------------------------------------------------------------- object identity (ABI2)
 #
 # Handle-only glue: the document object -> master handle map lives in application_core.
-
-def bind_object(object_id, geom):
-    """Bind document object `object_id` to the live master handle `geom` names.
-
-    A geometry with no live master leaves the object UNBOUND. Returns the handle
-    ``(key, generation)`` or None. Call on add, replace and paste.
-    """
-    store = master_store()
-    key = master_key_of(geom)
-    generation = store.info(key)[0] if key else 0
-    if not generation:
-        store.unbind_object(object_id)
-        return None
-    store.bind_object(object_id, key, generation)
-    return key, generation
-
-
-def unbind_object(object_id):
-    """A deleted object no longer owns its master handle. True if it had one."""
-    return master_store().unbind_object(object_id)
-
-
-def copy_object_master(source_id, target_id):
-    """Bind a pasted/duplicated object to its source's exact handle.
-
-    Independence comes from immutability: changing either object rebinds only that
-    object to a NEW key (`register_master` never rewrites a live entry).
-    """
-    master_store().copy_object(source_id, target_id)
-
 
 def object_master_handle(object_id):
     """The live ``(key, generation)`` bound to `object_id`, or None."""

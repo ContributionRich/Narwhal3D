@@ -242,6 +242,19 @@ pub(crate) enum ObservationRequest {
         revision: u64,
         rebuild: bool,
     },
+    /// A1 step 4: an NWIDX02 witness of exactly the named objects (an add, replace,
+    /// paste, insert, delete or in-place edit). Present rows bind to the master key
+    /// their geometry names, named ids missing from the witness unbind. Changes no
+    /// registry row or revision.
+    /// With `complete` (and no `ids`) the witness is the whole document (`index`):
+    /// every row binds and any bound object it does not list unbinds.
+    Masters {
+        owner: u64,
+        #[serde(deserialize_with = "bounded_items")]
+        ids: Vec<String>,
+        #[serde(default)]
+        complete: bool,
+    },
     Check {
         owner: u64,
         revision: u64,
@@ -524,6 +537,11 @@ impl Registry {
                 Ok(json!({"revision_token":format!("docobs:{owner}:{revision}:{hex}")}))
             }
             ObservationRequest::Index { owner, revision } => self.live_index(owner, revision, data),
+            ObservationRequest::Masters {
+                owner,
+                ids,
+                complete,
+            } => self.live_masters(owner, ids, complete, data),
             ObservationRequest::Publish {
                 owner,
                 revision,

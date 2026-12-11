@@ -491,7 +491,7 @@ fn live_index_and_associations_are_native_and_unknown_membership_invalidates() {
     assert_eq!(bound[0]["display"], "Display1");
     commit_observed(&mut r, owner, ticket, &before).unwrap();
     let revision = info(&mut r, owner)["revision"].clone();
-    let empty = b"NWIDX01\0\0\0\0\0";
+    let empty = b"NWIDX02\0\0\0\0\0";
     assert_eq!(
         observed(
             &mut r,
@@ -504,12 +504,19 @@ fn live_index_and_associations_are_native_and_unknown_membership_invalidates() {
 }
 
 fn index(ids: &[u64]) -> Vec<u8> {
-    let mut bytes = b"NWIDX01\0".to_vec();
-    bytes.extend_from_slice(&(ids.len() as u32).to_le_bytes());
-    for n in ids {
+    keyed(&ids.iter().map(|n| (*n, "")).collect::<Vec<_>>())
+}
+
+/// An NWIDX02 index whose rows name master keys ("" = none).
+fn keyed(rows: &[(u64, &str)]) -> Vec<u8> {
+    let mut bytes = b"NWIDX02\0".to_vec();
+    bytes.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+    for (n, key) in rows {
         bytes.extend_from_slice(row(*n)["id"].as_str().unwrap().as_bytes());
         bytes.extend_from_slice(&4u32.to_le_bytes());
         bytes.extend_from_slice(b"same");
+        bytes.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(key.as_bytes());
     }
     bytes
 }
@@ -1291,7 +1298,7 @@ fn verification_witness_is_stable_scoped_fresh_and_read_only() {
     let mut absent = request.clone();
     absent["id"] = row(2)["id"].clone();
     assert_eq!(observed(&mut r, absent, &data), Err("missing_input_id"));
-    assert!(observed(&mut r, request.clone(), b"NWIDX01\0").is_err());
+    assert!(observed(&mut r, request.clone(), b"NWIDX02\0").is_err());
     let ticket = prepare(&mut r, owner, 0, vec![row(1)]);
     assert_eq!(
         observed(&mut r, request.clone(), &data),
@@ -1403,6 +1410,7 @@ fn canonical_fingerprint_frames_geometry_independently_of_record_lengths() {
         name: "",
         geometry,
         attributes,
+        master: "",
         compact: None,
     };
     assert_ne!(
@@ -1412,62 +1420,127 @@ fn canonical_fingerprint_frames_geometry_independently_of_record_lengths() {
     );
 }
 
-/// A1 step 4: a removal the binding owner PUBLISHES (the native adapter's `index`
-/// operation) unbinds the removed objects in the process master store, natively.
-/// Another owner's removal of the same UUIDs (a library candidate) changes nothing,
-/// and a closed owner no longer drives the bindings.
+/// A1 step 4: the binding owner's publications DERIVE the bindings natively: the
+/// `index` witness (NWIDX02) binds each object to the live master its geometry names
+/// and unbinds removed ones; the `masters` witness of named objects (add, replace,
+/// paste, in-place edit, delete) does the same for just those. Another owner's
+/// publication of the same UUIDs (a library candidate) changes nothing, and a closed
+/// owner no longer drives the bindings.
 #[test]
-fn binding_owner_publication_releases_removed_objects_natively() {
+fn binding_owner_publications_derive_bindings_natively() {
     use crate::master_store::{object_id_of, with_store};
     let (a, b, c) = (0xa154_0001, 0xa154_0002, 0xa154_0003);
     let id = |n: u64| object_id_of(row(n)["id"].as_str().unwrap()).unwrap();
+    let (k1, k2) = ("m-a1step4-one", "m-a1step4-two");
+    let (g1, g2) = with_store(|s| {
+        let (g1, _) = s.put(k1.as_bytes(), b"exact-1", b"TopoDS_Solid")?;
+        let (g2, _) = s.put(k2.as_bytes(), b"exact-2", b"TopoDS_Solid")?;
+        Ok((g1, g2))
+    })
+    .unwrap();
     let mut r = Registry::process();
     let document = live_owner(&mut r);
     let candidate = live_owner(&mut r);
-    for owner in [document, candidate] {
-        let revision = info(&mut r, owner)["revision"].clone();
-        observed(
-            &mut r,
-            json!({"op":"index","owner":owner,"revision":revision}),
-            &index(&[a, b, c]),
-        )
-        .unwrap();
-    }
-    let generation = with_store(|s| {
-        let (generation, _) = s.put(b"m-a1step4-binding", b"exact", b"TopoDS_Solid")?;
-        for n in [a, b, c] {
-            s.bind_object(&id(n), b"m-a1step4-binding", generation)?;
-        }
+    with_store(|s| {
         s.set_binding_owner(document);
-        Ok(generation)
+        Ok(())
     })
     .unwrap();
-    let bound = |n: u64| with_store(|s| s.object_master(&id(n))).ok();
-    let remove = |r: &mut Registry, owner: u64, gone: u64, keep: &[u64]| {
-        call(
-            r,
-            json!({"op":"mark","owner":owner,"ids":[row(gone)["id"]],"moved":true}),
-        )
-        .unwrap();
+    let bound = |n: u64| {
+        with_store(|s| s.object_master(&id(n)))
+            .ok()
+            .map(|(k, g)| (k.to_string(), g))
+    };
+    let index_op = |r: &mut Registry, owner: u64, rows: &[(u64, &str)]| {
         let revision = info(r, owner)["revision"].clone();
         observed(
             r,
             json!({"op":"index","owner":owner,"revision":revision}),
-            &index(keep),
+            &keyed(rows),
         )
-        .unwrap();
     };
+    // The candidate indexes the shared UUIDs first: nothing binds.
+    index_op(&mut r, candidate, &[(a, k1), (b, k1), (c, "")]).unwrap();
+    assert_eq!(
+        bound(a),
+        None,
+        "a candidate's publication bound the document"
+    );
+    // The document's first publication binds every keyed object, at the live generation.
+    index_op(&mut r, document, &[(a, k1), (b, k1), (c, "")]).unwrap();
+    assert_eq!(bound(a), Some((k1.into(), g1)));
+    assert_eq!(bound(b), Some((k1.into(), g1)));
+    assert_eq!(bound(c), None);
+    // An in-place edit of `b` (a NEW key) and an add of `c` naming a master, published
+    // for exactly those objects.
+    let masters = |r: &mut Registry, owner: u64, ids: &[u64], rows: &[(u64, &str)]| {
+        let ids: Vec<_> = ids.iter().map(|n| row(*n)["id"].clone()).collect();
+        observed(
+            r,
+            json!({"op":"masters","owner":owner,"ids":ids}),
+            &keyed(rows),
+        )
+    };
+    let reply = masters(&mut r, document, &[b, c], &[(b, k2), (c, k1)]).unwrap();
+    assert_eq!(
+        (reply["bound"].as_u64(), reply["released"].as_u64()),
+        (Some(2), Some(0))
+    );
+    assert_eq!(bound(b), Some((k2.into(), g2)));
+    assert_eq!(bound(c), Some((k1.into(), g1)));
+    // A row nobody named is refused by name and changes nothing.
+    assert_eq!(
+        masters(&mut r, document, &[b], &[(b, ""), (c, "")]),
+        Err("unrequested_master_row")
+    );
+    assert_eq!(bound(b), Some((k2.into(), g2)));
+    // A named id missing from the witness was deleted: it unbinds.
+    masters(&mut r, document, &[c], &[]).unwrap();
+    assert_eq!(bound(c), None);
+    // A complete witness (the whole document) binds every row and releases every
+    // bound object it does not list; it names no ids.
+    let complete = |r: &mut Registry, owner: u64, ids: Value, rows: &[(u64, &str)]| {
+        observed(
+            r,
+            json!({"op":"masters","owner":owner,"ids":ids,"complete":true}),
+            &keyed(rows),
+        )
+    };
+    assert_eq!(
+        complete(&mut r, document, json!([row(a)["id"]]), &[]),
+        Err("complete_masters_names_no_ids")
+    );
+    let reply = complete(&mut r, document, json!([]), &[(a, k1), (c, k2)]).unwrap();
+    assert_eq!(
+        (reply["bound"].as_u64(), reply["released"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!((bound(b), bound(c)), (None, Some((k2.into(), g2))));
+    complete(&mut r, document, json!([]), &[(a, k1), (b, k2), (c, "")]).unwrap();
+    assert_eq!((bound(b), bound(c)), (Some((k2.into(), g2)), None));
     // The candidate deletes `a` from ITS document: the document's binding stays.
-    remove(&mut r, candidate, a, &[b, c]);
-    assert!(
-        bound(a).is_some(),
+    call(
+        &mut r,
+        json!({"op":"mark","owner":candidate,"ids":[row(a)["id"]],"moved":true}),
+    )
+    .unwrap();
+    index_op(&mut r, candidate, &[(b, ""), (c, "")]).unwrap();
+    masters(&mut r, candidate, &[a, b], &[]).unwrap();
+    assert_eq!(
+        bound(a),
+        Some((k1.into(), g1)),
         "a candidate's removal unbound the document"
     );
+    assert_eq!(bound(b), Some((k2.into(), g2)));
     // The document's own native delete of `a` releases exactly `a`.
-    remove(&mut r, document, a, &[b, c]);
+    call(
+        &mut r,
+        json!({"op":"mark","owner":document,"ids":[row(a)["id"]],"moved":true}),
+    )
+    .unwrap();
+    index_op(&mut r, document, &[(b, k2), (c, "")]).unwrap();
     assert_eq!(bound(a), None, "a published removal left the object bound");
-    assert_eq!(bound(b).map(|h| h.1), Some(generation));
-    assert_eq!(bound(c).map(|h| h.1), Some(generation));
+    assert_eq!(bound(b), Some((k2.into(), g2)));
     // A closed owner stops driving the bindings.
     call(&mut r, json!({"op":"close","owner":candidate})).unwrap();
     assert_eq!(
@@ -1481,10 +1554,10 @@ fn binding_owner_publication_releases_removed_objects_natively() {
         Ok(0),
         "a closed owner still drives"
     );
+    assert_eq!(bound(b), None, "a closed owner's bindings outlived it");
     with_store(|s| {
-        s.unbind_object(&id(b))?;
-        s.unbind_object(&id(c))?;
-        s.drop_key(b"m-a1step4-binding", generation)
+        s.drop_key(k1.as_bytes(), g1)?;
+        s.drop_key(k2.as_bytes(), g2)
     })
     .unwrap();
 }
