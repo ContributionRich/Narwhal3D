@@ -370,6 +370,45 @@ impl Registry {
         })
     }
 }
+/// `restore_masters` statuses beyond the shared `master_store` codes.
+pub const HISTORY_UNKNOWN: i32 = 10;
+pub const PAYLOAD_UNKNOWN: i32 = 11;
+pub const NO_MASTERS: i32 = 12;
+
+impl Registry {
+    /// Undo/Redo restore driven by the history: reinstate, from the exact master
+    /// capture `payload` OWNS, the entries named by `keys` (`\n`-separated, binary,
+    /// never JSON) and then return each object in `objects` (concatenated 16-byte
+    /// UUIDs) to its captured binding. Each list is validated as a whole by the store
+    /// before it changes anything. Returns (entries reinstated, bindings changed).
+    /// No fallback: an unknown history/payload or a payload with no capture refuses.
+    pub(crate) fn restore_masters(
+        &self,
+        history: u64,
+        payload: u64,
+        keys: &[u8],
+        objects: &[u8],
+    ) -> std::result::Result<(u64, u64), i32> {
+        let h = self.histories.get(&history).ok_or(HISTORY_UNKNOWN)?;
+        if !h.payloads.contains_key(&payload) {
+            return Err(PAYLOAD_UNKNOWN);
+        }
+        let capture = *h.masters.get(&payload).ok_or(NO_MASTERS)?;
+        crate::master_store::with_store(|s| {
+            let restored = if keys.is_empty() {
+                0
+            } else {
+                s.restore(capture, Some(keys))?
+            };
+            let changed = if objects.is_empty() {
+                0
+            } else {
+                s.restore_objects(capture, objects)?
+            };
+            Ok((restored, changed))
+        })
+    }
+}
 impl History {
     fn header(&self) -> Header {
         Header {

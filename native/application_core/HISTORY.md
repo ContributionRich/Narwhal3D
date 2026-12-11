@@ -85,6 +85,14 @@ so clearing a large redo branch cannot require replaying the clear operation.
 A payload may own one exact master capture (`attach_masters`). It is released in Rust
 exactly when the payload leaves the history: `drop_payload`, `ack_garbage` or `close`.
 
+Undo/Redo restores masters through the history, never by a host-named capture handle:
+`narwhal_history_restore_masters_v1(history, payload, keys, keys_len, objects, count,
+restored*, changed*)` (C, binary lists, so a 100,000-object document never meets the 1 MB
+JSON cap) reinstates, from the capture `payload` owns, the `\n`-separated master keys
+and then returns each 16-byte object UUID to its captured binding; each list is
+validated whole before it changes anything. Status 0, a `master_store` code 1..9, or
+10 unknown history, 11 unknown payload, 12 payload owns no masters. No fallback.
+
 ## Navigation
 
 Prepare freezes navigation before the host applies a payload. While pending, block

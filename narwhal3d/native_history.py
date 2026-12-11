@@ -540,7 +540,47 @@ class NativeUndoStack:
         adopt = getattr(masters, "adopt_into_history", None)
         if adopt is not None:
             adopt(lambda handle: self._request("attach_masters", payload=payload,
-                                               snapshot=handle))
+                                               snapshot=handle),
+                  lambda keys, objects: self.restore_masters(payload, keys, objects))
+
+    _RESTORE_STATUS = {1: "masters_absent", 2: "masters_generation_mismatch",
+                       3: "masters_invalid", 5: "masters_limit", 6: "masters_corrupt",
+                       7: "panic", 8: "registry_poisoned", 10: "invalid_history",
+                       11: "invalid_payload", 12: "payload_has_no_masters"}
+
+    def restore_masters(self, payload, keys, objects):
+        """Undo/Redo master restore driven by the native history (binary lists).
+
+        Reinstates, from the exact capture `payload` owns, the entries named by `keys`
+        (an ASCII ``\n``-joined key list) and returns each object in `objects`
+        (concatenated 16-byte UUIDs) to its captured binding. Host glue only: Rust
+        resolves the capture and restores it. Raises by name; never falls back.
+        """
+        with self._lock:
+            if self._closed:
+                raise HistoryError("history_closed")
+            if self._broken:
+                raise HistoryProtocolError("history_protocol_failed")
+            function = getattr(self._library, "narwhal_history_restore_masters_v1", None)
+            if function is None:
+                raise _unavailable("history_restore_masters_unavailable")
+            function.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_char_p,
+                                 ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                                 ctypes.POINTER(ctypes.c_uint64),
+                                 ctypes.POINTER(ctypes.c_uint64)]
+            function.restype = ctypes.c_int32
+            if len(objects) % 16:
+                raise HistoryError("masters_invalid")
+            restored, changed = ctypes.c_uint64(), ctypes.c_uint64()
+            status = function(self._handle, payload, bytes(keys) or None, len(keys),
+                              bytes(objects) or None, len(objects) // 16,
+                              ctypes.byref(restored), ctypes.byref(changed))
+            if status:
+                code = self._RESTORE_STATUS.get(status, f"restore_masters_{status}")
+                if code in _FATAL_CODES:
+                    self._broken = True
+                raise HistoryError(code)
+            return restored.value, changed.value
 
     def payload_masters(self, value):
         """The native master capture the history owns for `value`'s payload, or None."""

@@ -146,8 +146,9 @@ the object. Nothing process-local is trusted across a reload.
 **What Python keeps (glue only).** Taking the capture at a record boundary
 (`_snapshot_document`), naming which keys/objects a restore touches, decoding bytes into a
 shape for OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
-1. restore driven by the history itself (`restore_masters` on prepare/commit nav, binary
-   key/object lists, not JSON) instead of the Python handle call;
+1. DONE: restore driven by the history itself (`narwhal_history_restore_masters_v1`,
+   by payload, binary key/object lists, not JSON); an adopted capture has no other
+   restore route, and a refusal raises by name;
 2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`;
 3. rollback values (registry rollback, not history payloads) owned natively too;
 4. object bindings driven by native document edits (S5), not `model.py` table hooks;

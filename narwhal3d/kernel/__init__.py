@@ -671,34 +671,46 @@ class MasterStoreSnapshot:
     Released natively when the record (or rollback value) holding it is dropped.
     """
 
-    __slots__ = ('handle', '_finalizer', '__weakref__')
+    __slots__ = ('handle', '_finalizer', '_history', '__weakref__')
 
     def __init__(self):
         import weakref
         store = master_store()
         self.handle = store.snapshot()
         self._finalizer = weakref.finalize(self, store.release, self.handle)
+        self._history = None
 
-    def adopt_into_history(self, attach):
+    def adopt_into_history(self, attach, restore):
         """Transfer ownership of this capture to an application_core history payload.
 
         `attach(handle)` must make Rust own the handle (or raise); only then is the
         Python release detached, so the capture is released exactly once, natively.
+        From then on `restore(keys, objects)` -- the history's own `restore_masters`,
+        keyed by payload, binary lists -- is the ONLY restore route for this capture.
         """
         if not self._finalizer.alive:
             return
         attach(self.handle)
         self._finalizer.detach()
+        self._history = restore
 
     def restore(self, keys=None):
         """Reinstate the captured exact entries of `keys` (all, plus every object
         binding, when None)."""
         # Entries come back with their original generations, so decoded shapes for
         # those handles stay valid and a cache miss decodes the exact bytes on demand.
+        if self._history is not None:
+            if keys is None:
+                raise KernelError('a history-owned master capture restores named keys only')
+            data = '\n'.join(keys).encode('ascii')
+            return self._history(data, b'')[0] if data else 0
         return master_store().restore(self.handle, None if keys is None else list(keys))
 
     def restore_objects(self, object_ids):
         """Return each object to its captured binding (or unbound if it had none)."""
+        if self._history is not None:
+            data = b''.join(_object_bytes(o) for o in object_ids)
+            return self._history(b'', data)[1]
         return master_store().restore_objects(self.handle, list(object_ids))
 
 

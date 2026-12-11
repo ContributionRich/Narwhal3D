@@ -407,6 +407,109 @@ class ProductionBindingTests(unittest.TestCase):
         self.assertLess(store.stats()['snapshots'], before,
                         'retired history payloads did not release their captures')
 
+    def _sha_chain(self):
+        """Box + cylinder -> BooleanDifference -> Move -> FilletEdge, then Undo x3 and
+        Redo x3. Returns, per visited state, the sorted SHA256 of every object's exact
+        master bytes with its (volume, face types, airtight)."""
+        from narwhal3d.native_history import NativeUndoStack
+        model = published()
+        ctx = HeadlessContext(model)
+
+        def state_of():
+            out = []
+            for fobj in model.file.Objects:
+                entry = kernel.master_store_entry(fobj.Geometry)
+                if entry is not None:
+                    out.append((entry['sha256'], repr(summary(kernel.master_of(fobj.Geometry)))))
+            return tuple(sorted(out))
+
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        model.add_object(bridge.make_cylinder((3, 5, -1), 1, 12), 'cutter', 0)
+        states = [state_of()]
+        boolean = commands.BooleanDifferenceCmd()
+        boolean.args = [['target'], ['cutter']]
+        boolean._recorded(ctx, lambda: boolean.execute(ctx))
+        name = next(n for n in self.ids(model) if n.startswith('Boolean_'))
+        states.append(state_of())
+        ctx.selection = [name]
+        run_command(ctx, 'move', ['0,0,0', '25,0,0'])
+        states.append(state_of())
+        oid = self.ids(model)[name]
+        fillet = type(commands.COMMANDS['filletedge'])()
+
+        def apply_fillet():
+            geom = model.file.Objects.FindId(oid).Geometry
+            filleted = bridge.bevel_edges_occt(geom, 0.5, edge_indices=[1])
+            self.assertIsNotNone(filleted, bridge.last_occt_decline())
+            ctx.note_change(fillet.name)
+            model.replace_geometry(oid, filleted)
+        fillet._recorded(ctx, apply_fillet)
+        states.append(state_of())
+        filleted = summary(kernel.object_master(oid))
+        self.assertIn('CYLINDER', filleted[1])
+        self.assertTrue(filleted[2], 'fillet not airtight')
+        self.assertEqual(len(set(states)), 4, 'every step must change the exact masters')
+        visited = []
+        for _ in range(3):
+            ctx.undo_last()
+            visited.append(state_of())
+        for _ in range(3):
+            ctx.redo_last()
+            visited.append(state_of())
+        self.assertEqual(visited, states[2::-1] + states[1:],
+                         'Undo/Redo did not return each state\'s exact masters')
+        self.assertIsInstance(ctx.undo._backend, NativeUndoStack)
+        return states + visited
+
+    def test_history_drives_restore_byte_identical_to_python_path(self):
+        """A1 step 1: Undo/Redo restore is driven by the history (`restore_masters`, by
+        payload, binary lists) and yields byte-identical masters, state for state, to
+        the host-handle restore it replaces."""
+        from narwhal3d.native_history import NativeUndoStack
+        calls = []
+        native = NativeUndoStack.restore_masters
+
+        def counted(stack, payload, keys, objects):
+            calls.append((len(keys), len(objects)))
+            return native(stack, payload, keys, objects)
+        NativeUndoStack.restore_masters = counted
+        try:
+            routed = self._sha_chain()
+        finally:
+            NativeUndoStack.restore_masters = native
+        self.assertTrue(any(k for k, _ in calls) and any(o for _, o in calls),
+                        f'Undo/Redo did not restore keys and objects natively: {calls}')
+        # The pre-step-1 route: the same history-owned capture, restored by handle.
+        adopt = kernel.MasterStoreSnapshot.adopt_into_history
+        kernel.MasterStoreSnapshot.adopt_into_history = (
+            lambda snap, attach, restore: adopt(snap, attach, None))
+        try:
+            calls.clear()
+            legacy = self._sha_chain()
+        finally:
+            kernel.MasterStoreSnapshot.adopt_into_history = adopt
+        self.assertEqual(calls, [])
+        self.assertEqual(routed, legacy, 'native restore differs from the Python path')
+
+    def test_history_restore_refuses_by_name(self):
+        """A retired payload's capture cannot be restored: the history refuses by name."""
+        from narwhal3d.native_history import HistoryError
+        model = published()
+        ctx = HeadlessContext(model)
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        ctx.selection = ['target']
+        run_command(ctx, 'move', ['0,0,0', '5,0,0'])
+        stack = ctx.undo._backend
+        value = next(v for v in stack._arena.values() if getattr(v, 'masters', None))
+        snap = value.masters
+        ctx.undo.clear()
+        gc.collect()
+        with self.assertRaises(HistoryError) as caught:
+            snap.restore_objects([self.ids(model)['target']])
+        self.assertIn(caught.exception.code, ('invalid_payload',))
+        with self.assertRaises(kernel.KernelError):
+            snap.restore(None)
+
     def test_native_adapter_edits_release_bindings(self):
         """The #234 adapter deletes through rhino3dm's ORIGINAL callables (no table hook),
         marks the registry natively, then projects the ids (`note_native_edit`)."""
@@ -558,6 +661,17 @@ MUTANTS = [
     ('narwhal3d/kernel/__init__.py',
      '        return None  # the authority holds no master',
      '        return next((v for (k, _g), v in _DECODED.items() if k == key), None)  #'),
+    # The history does not drive restore: the host restores by capture handle again.
+    ('narwhal3d/kernel/__init__.py', '        self._history = restore', '        pass'),
+    # The history restore drops the key list (entries are not reinstated).
+    ('narwhal3d/kernel/__init__.py', "            return self._history(data, b'')[0] if data else 0",
+     "            return self._history(b'', b'')[0] if data else 0"),
+    # The history restore drops the object list (bindings stay as they are).
+    ('narwhal3d/kernel/__init__.py', "            return self._history(b'', data)[1]",
+     "            return self._history(b'', b'')[1]"),
+    # A refusal is swallowed instead of raised by name.
+    ('narwhal3d/native_history.py', '                raise HistoryError(code)',
+     '                return 0, 0'),
     # Undo forgets the record's object bindings.
     ('narwhal3d/kernel/__init__.py', '        snapshot.restore_objects(objects)', '        pass'),
     # A changed copy rewrites the shared key instead of publishing a new one.
