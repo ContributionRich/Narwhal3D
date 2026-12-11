@@ -547,16 +547,20 @@ with patch.object(mutant.Path,'read_text',return_value=json.dumps(dict(selected,
     try: refuses(mutant)
     except AssertionError as e: assert str(e)=='SDK selection must refuse'; print('marker-correlation assertion RED')
     else: raise AssertionError('marker mutation survived')
-stager=load('snapshot_stager',root/'scripts/stage_document_observer.py')
-assert stager.selected_host('linux-x86_64','stock')==loader._HOSTS['linux-x86_64']
-assert stager.selected_host('linux-x86_64','snapshot')==loader._SNAPSHOT['module_sha256']
-assert stager.selected_host('windows-x86_64','stock')==loader._HOSTS['windows-x86_64']
-for tag,mode in [('windows-x86_64','snapshot'),('darwin-arm64','snapshot'),('linux-x86_64','automatic')]:
-    try: stager.selected_host(tag,mode)
-    except ValueError: pass
-    else: raise AssertionError('unqualified stager selection accepted')
-# Run the unchanged registry suite against the actual installed SDK and core.
 import hashlib, shutil, subprocess, tempfile
+stager_target=pathlib.Path(tempfile.mkdtemp(prefix='nw-observer-stage-target-'))
+subprocess.run(['cargo','+1.95.0','build','--offline','--locked','--quiet',
+    '--manifest-path',str(root/'native/document_observer/tests/Cargo.toml'),
+    '--target-dir',str(stager_target),'--bin','observer-stage'],check=True)
+stager_bin=str(stager_target/'debug/observer-stage')
+def stager_run(*args):
+    return subprocess.run([stager_bin,*args],capture_output=True,text=True,timeout=60)
+assert stager_run('selected-host','--platform','linux-x86_64','--sdk-source','stock').stdout.strip()==loader._HOSTS['linux-x86_64']
+assert stager_run('selected-host','--platform','linux-x86_64','--sdk-source','snapshot').stdout.strip()==loader._SNAPSHOT['module_sha256']
+assert stager_run('selected-host','--platform','windows-x86_64','--sdk-source','stock').stdout.strip()==loader._HOSTS['windows-x86_64']
+for tag,mode in [('windows-x86_64','snapshot'),('darwin-arm64','snapshot'),('linux-x86_64','automatic')]:
+    assert stager_run('selected-host','--platform',tag,'--sdk-source',mode).returncode!=0, 'unqualified stager selection accepted'
+# Run the unchanged registry suite against the actual installed SDK and core.
 core=pathlib.Path(os.environ['SNAPSHOT_CORE'])
 command=[sys.executable,'-B',str(root/'spike/test_document_registry_observed_abi.py'),
          '--core',str(core),'--observer',str(suite.LIBRARY),'--receipt',str(suite.RECEIPT),'--mutations']
@@ -581,24 +585,10 @@ with tempfile.TemporaryDirectory(prefix='nw-final-observer-stage-') as folder:
         'adapter_sha256':sha(root/'narwhal3d/native_object_registry.py'),
         'core_sha256':sha(core)}
     (inputs/'build.json').write_text(json.dumps(record))
-    try: stager.validate(root,core.parent,'linux-x86_64',observer_directory=inputs,core_path=core)
-    except ValueError: pass
-    else: raise AssertionError('stock selection admitted snapshot observer')
-    # Re-break stock routing in memory, never a candidate installed-source rewrite.
-    stager_source=(root/'scripts/stage_document_observer.py').read_text()
-    assert stager_source.count('return _HOSTS[platform]')==1
-    mutant=types.ModuleType('snapshot_stager_mutant')
-    exec(compile(stager_source.replace('return _HOSTS[platform]','return _SNAPSHOT_HOST'),str(root/'scripts/stage_document_observer.py'),'exec'),mutant.__dict__)
-    def stock_refuses(module):
-        try: module.validate(root,core.parent,'linux-x86_64',observer_directory=inputs,core_path=core)
-        except ValueError: return
-        raise AssertionError('stock selection admitted snapshot observer')
-    try: stock_refuses(mutant)
-    except AssertionError as e: assert str(e)=='stock selection admitted snapshot observer'; print('stager-stock-routing assertion RED')
-    else: raise AssertionError('stock routing mutation survived')
-    stock_refuses(stager)
+    assert stager_run('validate','--source-root',str(root),'--native-dir',str(core.parent),'--platform','linux-x86_64','--observer-dir',str(inputs),'--core-path',str(core)).returncode!=0, 'stock selection admitted snapshot observer'
     app=temp/'app'
-    stager.stage(root,core.parent,app,'linux-x86_64',observer_directory=inputs,core_path=core,sdk_source='snapshot')
+    staged_res=stager_run('stage','--source-root',str(root),'--native-dir',str(core.parent),'--app-root',str(app),'--platform','linux-x86_64','--observer-dir',str(inputs),'--core-path',str(core),'--sdk-source','snapshot')
+    assert staged_res.returncode==0, staged_res.stderr
     staged=app/'narwhal3d/native/document-observer'
     observer=loader.load_candidate(staged/suite.LIBRARY.name,staged/'build.json')
     assert observer.observe(loader.r3.File3dm())==b'NWOBS01\0\0\0\0\0'
@@ -606,6 +596,7 @@ with tempfile.TemporaryDirectory(prefix='nw-final-observer-stage-') as folder:
     output=root/'artifacts/batch5-final-observer-integration.json'
     output.write_text(json.dumps(record,indent=2)+'\n')
     print('unmodified production snapshot stager + compact receipt loader GREEN; stock refusal GREEN')
+shutil.rmtree(stager_target,ignore_errors=True)
 # Argument refusal occurs before any native capability or child experiment.
 refusal=subprocess.run([sys.executable,'-B',str(root/'native/document_observer/test_master_lifetime.py'),
     '--ordinary-only','--unload-child'],capture_output=True,text=True,timeout=10)

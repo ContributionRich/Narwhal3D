@@ -9,7 +9,7 @@
 # --source / --crate build mutated COPIES (mutate.sh); production files are never edited.
 # Output defaults to $NARWHAL_MIRROR_WORK/build (default /var/tmp/nw-document-mirror),
 # never inside the project. NARWHAL_OBSERVER_WORK (default /var/tmp/nw-document-observer)
-# must hold the sdist + on-observe-pic made by scripts/check_document_observer.py.
+# must hold the sdist + on-observe-pic made by the Rust observer-gate binary.
 # NARWHAL_PYTHON_INCLUDE overrides the CPython 3.13 header directory.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,7 +43,7 @@ ARCHIVE="$WORK/rhino3dm-8.35.0.tar.gz"
 TREE="$WORK/rhino3dm-8.35.0"
 PIC="$WORK/on-observe-pic"
 [[ -f "$ARCHIVE" && -d "$TREE" && -f "$PIC/libopennurbsStatic.a" ]] || {
-    echo "pinned rhino3dm sdist/PIC openNURBS missing under $WORK; run scripts/check_document_observer.py first" >&2; exit 1; }
+    echo "pinned rhino3dm sdist/PIC openNURBS missing under $WORK; run observer-gate first" >&2; exit 1; }
 [[ "$(sha256sum "$ARCHIVE" | cut -d' ' -f1)" == "$SDIST_SHA256" ]] || { echo "rhino3dm sdist hash mismatch" >&2; exit 1; }
 mismatch="$(tar -xzf "$ARCHIVE" --to-command='
     case "$TAR_FILENAME" in

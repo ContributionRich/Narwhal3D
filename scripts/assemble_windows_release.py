@@ -187,10 +187,29 @@ def install_exact_save_helper(package: Path, directory: Path, record: dict[str, 
 
 def stage_document_observer(package: Path, source_root: Path, observer_directory: Path) -> dict[str, object]:
     """Validate and stage the observer pair against the packaged application core."""
-    from stage_document_observer import stage as stage_observer
-    return stage_observer(source_root, package / "app/runtime/windows-x86_64/bin", package / "app",
-                          "windows-x86_64", observer_directory=observer_directory,
-                          core_path=package / verifier.NATIVE_COMPONENT_PATHS["narwhal_application_core.dll"])
+    stage_bin = os.environ.get("NARWHAL_OBSERVER_STAGE_BIN")
+    cmd = (
+        [stage_bin]
+        if stage_bin
+        else [
+            "cargo", "+1.95.0", "run", "--offline", "--locked", "--quiet",
+            "--manifest-path", str(source_root / "native/document_observer/tests/Cargo.toml"),
+            "--bin", "observer-stage", "--",
+        ]
+    )
+    res = subprocess.run(
+        [*cmd, "stage",
+         "--source-root", str(source_root),
+         "--native-dir", str(package / "app/runtime/windows-x86_64/bin"),
+         "--app-root", str(package / "app"),
+         "--platform", "windows-x86_64",
+         "--observer-dir", str(observer_directory),
+         "--core-path", str(package / verifier.NATIVE_COMPONENT_PATHS["narwhal_application_core.dll"])],
+        capture_output=True, text=True, check=False,
+    )
+    if res.returncode != 0:
+        raise ValueError(res.stderr.strip() or f"observer-stage failed (exit {res.returncode})")
+    return json.loads(res.stdout.strip())
 
 
 def native_records(package: Path, source_root: Path | None = None) -> dict[str, dict[str, object]]:

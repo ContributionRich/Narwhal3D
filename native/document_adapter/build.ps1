@@ -2,7 +2,7 @@
 # Windows document observer: the hash-verified rhino3dm 8.35.0 sdist tree, its pybind11 and
 # openNURBS headers, MSVC /MD openNURBS + zlib (built from that sdist, see
 # native/document_observer/README.md) and CPython 3.13 headers/import library.
-# Windows counterpart of build.sh; the compile flags are the observer's (qualify.py).
+# Windows counterpart of build.sh; the compile flags are the observer's (observer-qualify).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File native\document_adapter\build.ps1 `
 #       -SourceTree <dir>\rhino3dm-8.35.0 -Sdist <rhino3dm-8.35.0.tar.gz> -Vcvars <vcvars64.bat> `

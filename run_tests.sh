@@ -342,11 +342,12 @@ run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mu
 export NARWHAL_APPLICATION_CORE="$ROOT/artifacts/application-core/linux-x86_64/libnarwhal_application_core.so"
 export NARWHAL_HISTORY_CORE="$NARWHAL_APPLICATION_CORE"
 gate_group observer-gate --after app-core --uses heavy
-run "document observer packaging contracts" "$PYTHON" -B spike/test_document_observer_package.py
-run "document observer build-gate contracts" "$PYTHON" -B spike/test_document_observer_gate.py
-run "document observer qualify command shapes" "$PYTHON" -B spike/test_document_observer_qualify.py
+run "document observer tooling contracts (Rust)" cargo +1.95.0 test --locked --offline --jobs 2 \
+    --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
+run "compact observer qualification tools" cargo +1.95.0 build --locked --offline --jobs 2 \
+    --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
 run "document observer lifetime admission" "$PYTHON" native/document_observer/test_master_lifetime_admission.py
-run "document observer source gate" "$PYTHON" -B scripts/check_document_observer.py --stage-dev --mutations
+run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT" --stage-dev --mutations
 # The ordinary gate above replaces the staged receipt WITHOUT lifetime proof. Re-qualify the
 # freshly staged pair (observed RED/GREEN runs, then production admission) before any lifetime suite.
 gate_group observer --after observer-gate,library-pure,geometry-build --uses heavy
@@ -355,13 +356,11 @@ OBSERVER_INCLUDE="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/pyt
 [[ -f "$OBSERVER_INCLUDE/Python.h" ]] || OBSERVER_INCLUDE="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
 OBSERVER_WORK="${NARWHAL_OBSERVER_WORK:-/var/tmp/nw-document-observer}"
 OBSERVER_TARGET="${NARWHAL_OBSERVER_PROBE_TARGET:-$OBSERVER_WORK/target}"
-run "compact observer qualification tools" cargo +1.95.0 build --locked --offline --jobs 2 \
-    --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
 run "compact observer actual-host large fixture, provider and rollback mutations" \
     "$RUN_SCRATCH/compact-tools/debug/qualify" "$ROOT" "$PYTHON" "$OBSERVER_WORK" "$OBSERVER_INCLUDE" \
     "$NARWHAL_APPLICATION_CORE" "$RUN_SCRATCH/compact-observer" "$OBSERVER_TARGET/debug/examples/observation_check"
-run "document observer lifetime qualification" "$PYTHON" -B native/document_observer/qualify_lifetime.py \
-    --receipt "$OBSERVER_DIR/build.json" --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
+run "document observer lifetime qualification" "$RUN_SCRATCH/compact-tools/debug/observer-qualify-lifetime" \
+    --root "$ROOT" --receipt "$OBSERVER_DIR/build.json" --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
     --python "$PYTHON" --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --output "$OBSERVER_WORK/lifetime-qualification-$$" --stage-dev
@@ -1092,7 +1091,7 @@ run "document mirror disposable application copy" rsync -a --exclude .git --excl
     --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
     --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
 run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify.py" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
+    "$RUN_SCRATCH/compact-tools/debug/observer-qualify" --root "$MIRROR_APP" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
     --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
     --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
@@ -1109,8 +1108,8 @@ run "document observer lifetime qualifier snapshot-SDK mutations (disposable cop
 # The snapshot-SDK pair gets its own native master lifetime proof (observed GREEN/RED runs
 # bound to the snapshot host hash), then the unmodified lifetime suites under that SDK.
 run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
-    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify_lifetime.py" \
-    --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
+    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$RUN_SCRATCH/compact-tools/debug/observer-qualify-lifetime" \
+    --root "$MIRROR_APP" --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
     --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
     --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \

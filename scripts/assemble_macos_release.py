@@ -147,8 +147,23 @@ def download_wheels(source: Path, cache: Path) -> list[Path]:
 def stage_application_core(source: Path, native_bin: Path, app: Path) -> None:
     """The session loader uses the adjacent slot, never an optional runtime fallback."""
     if (source / 'narwhal3d/native_document_observer.py').is_file():
-        from stage_document_observer import validate as validate_observer
-        validate_observer(source, native_bin, 'macos-arm64')
+        stage_bin = os.environ.get("NARWHAL_OBSERVER_STAGE_BIN")
+        cmd = (
+            [stage_bin]
+            if stage_bin
+            else [
+                "cargo", "+1.95.0", "run", "--offline", "--locked", "--quiet",
+                "--manifest-path", str(source / "native/document_observer/tests/Cargo.toml"),
+                "--bin", "observer-stage", "--",
+            ]
+        )
+        res = subprocess.run(
+            [*cmd, "validate", "--source-root", str(source),
+             "--native-dir", str(native_bin), "--platform", "macos-arm64"],
+            capture_output=True, text=True, check=False,
+        )
+        if res.returncode != 0:
+            raise ValueError(res.stderr.strip() or "document observer validation failed")
     library = native_bin / "libnarwhal_application_core.dylib"
     license_source = source / "native/application_core/OPENNURBS_LICENSE"
     for path in (library, license_source, app / "licenses/Native-Rust-Dependencies.txt"):
