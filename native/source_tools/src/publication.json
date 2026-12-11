@@ -904,6 +904,8 @@
       "native/pure_core/tests/curvex_host_cases.rs",
       "native/pure_core/tests/curvex_record_witnesses.rs",
       "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv",
+      "native/pure_core/tests/sample_witnesses.rs",
+      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
       "native/pure_core/tests/nearest_record_golden.rs",
       "native/pure_core/tests/polycurve_breaks_golden.rs",
       "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",

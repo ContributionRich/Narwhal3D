@@ -203,6 +203,45 @@
       "note": "The 13 runtime witness pairs (seed 20261121) are frozen as Encode() records plus the SDK recursion's hits, bit for bit, captured on rhino3dm 8.35.0 Linux x86_64 (capture run twice, byte-identical; Rust export equal on every pair). Generator backed up locally."
     },
     {
+      "id": "nearest-sample-parity-witnesses",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "_point_at_samples",
+        "_line_witness_curves",
+        "_line_parity",
+        "_polyline_witness_curves",
+        "_polyline_sample_witnesses",
+        "_polyline_sample_parity",
+        "_polycurve_sample_witnesses",
+        "_polycurve_sample_parity"
+      ],
+      "bytes": 8681,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/line_samples.rs narwhal_pure_core_line_samples, narwhal_pure_core_polyline_samples, narwhal_pure_core_polycurve_samples",
+      "status": "retired",
+      "reachable": "none: the line, polyline and polycurve sample routes no longer re-run the SDK's PointAt on generated witness curves at load; on a qualified platform the exports answer directly",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/sample_witnesses.rs",
+          "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
+          "spike/test_line_samples.py",
+          "spike/test_polyline_samples.py",
+          "spike/test_polycurve_samples.py",
+          "spike/test_pure_core_line_samples_gate.py",
+          "spike/test_pure_core_polyline_samples_gate.py",
+          "spike/test_pure_core_polycurve_samples_gate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/line_samples.rs PolyCurve parameter map b*s0 + a*s1 -> s0 + a*(s1 - s0): sample_witnesses RED",
+          "native/pure_core/src/line_samples.rs line_point always from-side (s < 0.5 -> s < 2.0): sample_witnesses RED",
+          "native/pure_core/src/curvex.rs Polyline::evaluate blend (1 - s)*p + s*q -> p + s*(q - p): sample_witnesses RED (polyline witness 8)",
+          "narwhal3d/native_nearest.py _point_at_samples redefined: the four retirement checks in the sample suites RED"
+        ]
+      },
+      "issue": null,
+      "note": "22 witness rows (8 lines incl. 4 seeded, 4 polylines and 3 polycurves at n=128 and 7) frozen as inputs plus the SDK PointAt bits, captured on rhino3dm 8.35.0 Linux x86_64 (run twice, byte-identical; every export equal). The FMA discrimination the Python suites modelled is kept in Rust: sample_witnesses a_fused_multiply_add_misses_the_line_witnesses and line_samples' fused polyline/map unit tests. Generators backed up locally."
+    },
+    {
       "id": "offset-compact-fit",
       "python_file": "narwhal3d/offset.py",
       "symbols": [
@@ -1976,7 +2015,7 @@
           "native/pure_core/src/nearest_record.rs polyline first derivative x2: nearest_record_golden searches and evaluations RED"
         ]
       },
-      "note": "Deleted the polyline-only route (Python qualification, 4 witness polylines' bitwise parity against SDK callbacks, platform set) of narwhal_pure_core_nearest_on_polyline; _polyline_witness_curves keeps the three witness polylines the polyline SAMPLE parity still uses. The Rust export nearest_on_polyline stays for scripts/check_pure_core.py and its Rust tests."
+      "note": "Deleted the polyline-only route (Python qualification, 4 witness polylines' bitwise parity against SDK callbacks, platform set) of narwhal_pure_core_nearest_on_polyline; the polyline SAMPLE witnesses that outlived it are frozen in sample_witnesses.rs (entry nearest-sample-parity-witnesses). The Rust export nearest_on_polyline stays for scripts/check_pure_core.py and its Rust tests."
     },
     {
       "id": "nearest-sdk-callbacks-line-arc-polyline-polycurve",

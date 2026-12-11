@@ -27,7 +27,7 @@
 //! Every operation is one IEEE-754 multiply, add, subtract or divide; Rust never fuses
 //! them. So the samples are bit-identical to rhino3dm's wherever rhino3dm does not fuse
 //! them either. The Python adapter (`native_nearest.sample`) admits only a qualified
-//! platform whose loaded rhino3dm also reproduces these bits on its witness curves. The
+//! platform; the SDK bits on the witness curves are frozen in tests/sample_witnesses.rs. The
 //! parameters are `bridge.sample_curve`'s own, computed with Python's float semantics
 //! (`span * i` then `/ n`).
 
@@ -803,7 +803,7 @@ mod polyline_tests {
     fn the_witness_detects_a_fused_multiply_add() {
         // `(1 - s) * P[i] + s * P[i+1]` with one fused multiply-add, as an FMA-contracting
         // SDK build computes it, misses the SDK's bits on the irregular witness: so the
-        // witness (also the Python parity check's first curve) tells the two apart.
+        // witness (also the first frozen polyline in tests/sample_witnesses.rs) tells them apart.
         let case = &POLYLINES[0];
         let record = unhex(case.record);
         let polyline = crate::nurbs_record::read_polyline(&record).unwrap();
@@ -958,7 +958,7 @@ mod polycurve_tests {
     use crate::curvex::tests::unhex;
     use crate::nurbs_record::{framed, line_record, polycurve_record};
 
-    // rhino3dm 8.35.0: native_nearest._polycurve_sample_witnesses() (a line, a polyline, a
+    // rhino3dm 8.35.0: the retired native_nearest._polycurve_sample_witnesses() (a line, a polyline, a
     // cubic and a rational quadratic on a shifted domain; a reversed polycurve nesting it;
     // a Trace Picture loop of four cubic Beziers), their Encode() records and
     // PointAt(T0 + span * i / 7) for i in 0..=7.
@@ -1088,8 +1088,8 @@ mod polycurve_tests {
     #[test]
     fn the_witness_detects_a_fused_map() {
         // `b * s0 + a * s1` with one fused multiply-add, as an FMA-contracting SDK build
-        // computes it, moves samples of the joined witness (also the Python parity check's
-        // first curve) at the check's 128 intervals: so an SDK that fuses fails the check.
+        // computes it, moves samples of the joined witness (also frozen in
+        // tests/sample_witnesses.rs) at 128 intervals: so the frozen bits catch an SDK that fuses.
         // (At 7 intervals no sample of it happens to round differently.)
         let record = unhex(JOINED_RECORD);
         let curve = polycurve_from_record(&record).unwrap();

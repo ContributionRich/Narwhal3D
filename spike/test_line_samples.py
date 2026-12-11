@@ -9,9 +9,9 @@ Run with the bundled runtime (it carries rhino3dm):
 and `ON_Line::PointAt` (eb92af3) at the parameters `curve_snap_target` and
 `bridge.sample_curve` use, `T0 + span * i / n`. Parity is checked on the packed bytes of
 every coordinate, so a -0.0 counts. The route needs a platform in
-`native_nearest.LINE_QUALIFIED_PLATFORMS` (Linux x86-64, where this suite measures it) AND
-the loaded rhino3dm passing the parity check on the witness lines; otherwise lines keep
-`PointAt`. Malformed calls go to the export in a child process, so an abort fails a check.
+`native_nearest.LINE_QUALIFIED_PLATFORMS` (Linux x86-64, where this suite measures it);
+otherwise lines keep `PointAt`. The witness lines' SDK bits are frozen in
+native/pure_core/tests/sample_witnesses.rs. Malformed calls go to the export in a child process, so an abort fails a check.
 """
 import importlib.util
 import json
@@ -181,73 +181,10 @@ check(verdicts == {("linux", "x86_64"): True, ("linux", "aarch64"): False,
                    ("win32", "AMD64"): False},
       f"the gate qualifies only Linux x86-64: {verdicts}")
 
-print("\n-- an SDK whose PointAt rounds differently keeps PointAt --")
-real_point_at = native_nearest._point_at_samples
-
-
-def one_ulp_off(curve, n):
-    """A stand-in for a rhino3dm build that fuses multiply-adds: one sample one ulp off."""
-    pts = real_point_at(curve, n)
-    x, y, z = pts[n // 2]
-    pts[n // 2] = (math.nextafter(x, math.inf), y, z)
-    return pts
-
-
-native_nearest._point_at_samples = one_ulp_off
-native_nearest._line_state = None
-try:
-    text = native_nearest.line_capability()
-    check(text.startswith("rhino3dm ") and "differs" in text
-          and native_nearest.sample(line, 128) is None
-          and fields(bridge.curve_snap_target(line, name="l")) == fields(point_at_target(line)),
-          f"one ulp off on one witness sample: {text!r}; the target is unchanged")
-finally:
-    native_nearest._point_at_samples = real_point_at
-    native_nearest._line_state = None
-def fused_point_at(curve, n):
-    """ON_LineCurve::Evaluate + ON_Line::PointAt as an FMA-contracting build computes them."""
-    line, d = curve.Line, curve.Domain
-    f = (line.From.X, line.From.Y, line.From.Z)
-    g = (line.To.X, line.To.Y, line.To.Z)
-    t0, t1 = d.T0, d.T1
-    out = []
-    for i in range(n + 1):
-        t = t0 + (t1 - t0) * i / n
-        u = 1.0 if t == t1 else (t - t0) / (t1 - t0)
-        if u < 0.5:
-            out.append(tuple(math.fma(u, g[k] - f[k], f[k]) for k in range(3)))
-        else:
-            out.append(tuple(math.fma(1.0 - u, f[k] - g[k], g[k]) for k in range(3)))
-    return out
-
-
-native_nearest._point_at_samples = fused_point_at
-native_nearest._line_state = None
-try:
-    check(native_nearest.line_capability().startswith("rhino3dm ")
-          and native_nearest.sample(line, 128) is None,
-          "an SDK that fuses multiply-adds (math.fma) fails the witness lines: PointAt stays")
-finally:
-    native_nearest._point_at_samples = real_point_at
-    native_nearest._line_state = None
-if qualified:
-    native_nearest._line_state = None
-    sdk_witness_calls = [0]
-
-    def counted_point_at(curve, n):
-        sdk_witness_calls[0] += 1
-        return real_point_at(curve, n)
-
-    native_nearest._point_at_samples = counted_point_at
-    try:
-        start = time.perf_counter()
-        native_nearest._line_binding()
-        cost = time.perf_counter() - start
-    finally:
-        native_nearest._point_at_samples = real_point_at
-    check(native_nearest.line_capability() == "qualified" and cost < 0.1
-          and sdk_witness_calls[0] == len(native_nearest._line_witness_curves()),
-          f"the real SDK passes again; the one-time parity check took {cost * 1e3:.1f} ms")
+print("\n-- the runtime SDK witness parity is retired --")
+check(not any(hasattr(native_nearest, name) for name in
+              ("_point_at_samples", "_line_witness_curves", "_line_parity", "_LINE_WITNESSES")),
+      "witness lines and their SDK PointAt bits are frozen in sample_witnesses.rs")
 
 print("\n-- finite overflow keeps the actual SDK compatibility route --")
 for t0, t1 in ((-1e308, 1e308), (0.0, 1e308)):

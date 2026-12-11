@@ -135,6 +135,7 @@
       "nearest_host_cases",
       "curvex_host_cases",
       "curvex_record_witnesses",
+      "sample_witnesses",
       "offset_fit_host_cases",
       "surface_offset_host_cases",
       "surface_display_host_cases",
@@ -383,7 +384,9 @@
       "native/pure_core/tests/nearest_host_cases.rs",
       "native/pure_core/tests/curvex_host_cases.rs",
       "native/pure_core/tests/curvex_record_witnesses.rs",
-      "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv"
+      "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv",
+      "native/pure_core/tests/sample_witnesses.rs",
+      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
