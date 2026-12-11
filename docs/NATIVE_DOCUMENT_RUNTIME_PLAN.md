@@ -149,7 +149,13 @@ shape for OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
 1. DONE: restore driven by the history itself (`narwhal_history_restore_masters_v1`,
    by payload, binary key/object lists, not JSON); an adopted capture has no other
    restore route, and a refusal raises by name;
-2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`;
+2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`.
+   Not yet safe: the same document snapshots also serve as command rollback baselines
+   that never reach the history (`model.restore(before)` in commands and library
+   insert), and `_MasterRegistrySnapshot` rollback values take their own capture, so
+   `MasterStoreSnapshot` cannot go before step 3 owns those natively. A Rust capture
+   taken at `capture` time is also not guaranteed to equal the one taken when the
+   snapshot was made, which is what step 1 proves byte-identical today;
 3. rollback values (registry rollback, not history payloads) owned natively too;
 4. object bindings driven by native document edits (S5), not `model.py` table hooks;
 5. then retire the Python capture/restore glue and its mutants, with Windows qualification.
