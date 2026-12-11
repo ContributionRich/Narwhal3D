@@ -590,9 +590,11 @@ def _unit(v):
 # exact except for a plane (whose offset IS a parallel plane). Method: move each
 # control point along the surface normal at its Greville parameter by `distance`
 # (exact for a plane, whose normal is constant); a coarse control net is refined
-# by knot insertion until the sampled deviation meets the tolerance. NormalAt is
-# all that is needed. An offset that inverts the surface (|d| past the radius of
-# curvature -- e.g. a cylinder with d < -r) is REFUSED, not built.
+# by knot insertion until the sampled deviation meets the tolerance. The loop runs
+# in Rust (native/pure_core/src/surface_offset.rs, native_nearest.surface_offset_fit);
+# a surface it cannot decide exactly is refused by name. An offset that inverts the
+# surface (|d| past the radius of curvature -- e.g. a cylinder with d < -r) is
+# REFUSED, not built.
 # ===========================================================================
 
 def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
@@ -602,7 +604,7 @@ def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
     result type is shared with the curve offset). `.exact` is True only for a
     plane; otherwise `.max_deviation` is the measured worst error over a sample
     grid, within `tolerance` when achievable. `.curve` is None with a warning when
-    the offset inverts the surface.
+    the offset inverts the surface or Rust refuses it by name.
     """
     ns = surface
     if not (hasattr(ns, "Points") and hasattr(ns.Points, "CountU")):
@@ -623,12 +625,10 @@ def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
         from . import native_nearest
     except ImportError:  # support direct-file loading outside the package
         import native_nearest
-    outcome = native_nearest.surface_offset_fit(ns, distance, tolerance, max_refine,
-                                                _python_surface_offset)
-    if outcome is None:
-        outcome = _python_surface_offset(ns, distance, tolerance, max_refine)
-    off, dev, within = outcome
+    off, dev, within = native_nearest.surface_offset_fit(ns, distance, tolerance, max_refine)
     if off is None:
+        if isinstance(dev, str):
+            return OffsetResult(None, False, 0.0, dev)
         return OffsetResult(None, False, 0.0,
                             "offset inverts the surface (|distance| exceeds "
                             "the radius of curvature); refused")
@@ -639,82 +639,5 @@ def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
                         f"tolerance {tolerance}")
 
 
-def _python_surface_offset(ns, distance, tolerance, max_refine):
-    """The refinement loop: ``(offset surface, deviation, within tolerance)``, or
-    ``(None, 0.0, False)`` when the offset inverts the surface. Rust runs the same loop
-    (native_nearest.surface_offset_fit) where qualified."""
-    best = None
-    for level in range(max_refine + 1):
-        work = _refine_surface(ns, level)
-        off = _offset_control_net(work, distance)
-        dev, folded = _offset_surface_quality(ns, off, distance)
-        if folded:
-            return None, 0.0, False
-        best = (off, dev)
-        if dev <= tolerance:
-            return off, dev, True
-    off, dev = best
-    return off, dev, False
-
-
-def _refine_surface(ns, level):
-    """A geometrically identical copy with `level` rounds of span-midpoint knot
-    insertion in both directions -- more control points, so the control-net move
-    approximates the true offset more closely."""
-    work = ns.Duplicate()
-    for _ in range(level):
-        for knots in (work.KnotsU, work.KnotsV):
-            vals = sorted(set(knots.ToList()))
-            for m in [0.5 * (a + b) for a, b in zip(vals[:-1], vals[1:])]:
-                knots.InsertKnot(m, 1)
-    return work
-
-
-def _offset_control_net(work, distance):
-    off = work.Duplicate()
-    ku, kv = work.KnotsU.ToList(), work.KnotsV.ToList()
-    nu, nv = work.Points.CountU, work.Points.CountV
-    deg_u, deg_v = len(ku) - nu + 1, len(kv) - nv + 1
-    du, dv = work.Domain(0), work.Domain(1)
-    for i in range(nu):
-        gu = min(max(_greville(ku, i, deg_u), du.T0), du.T1)
-        for j in range(nv):
-            gv = min(max(_greville(kv, j, deg_v), dv.T0), dv.T1)
-            n = work.NormalAt(gu, gv)
-            cp = work.Points.GetControlPoint(i, j)
-            w = getattr(cp, "W", 1.0) or 1.0
-            lx, ly, lz = cp.X / w, cp.Y / w, cp.Z / w
-            off.Points[i, j] = r3.Point4d((lx + distance * n.X) * w,
-                                          (ly + distance * n.Y) * w,
-                                          (lz + distance * n.Z) * w, w)
-    return off
-
-
 def _greville(knots, i, degree):
     return sum(knots[i:i + degree]) / float(degree)
-
-
-def _offset_surface_quality(ns, off, distance, grid=24):
-    """(worst deviation from the true offset locus, folded?) over a sample grid.
-
-    The true offset at (u,v) is ``ns.PointAt(u,v) + d*ns.NormalAt(u,v)``. `off`
-    shares `ns`'s parameterisation (knot insertion preserves it), so the two are
-    compared at the same (u,v). `folded` is True where the offset surface's normal
-    has REVERSED relative to the original -- the surface has turned inside out.
-    """
-    du, dv = ns.Domain(0), ns.Domain(1)
-    worst = 0.0
-    folded = False
-    for a in range(grid + 1):
-        u = du.T0 + (du.T1 - du.T0) * a / grid
-        for b in range(grid + 1):
-            v = dv.T0 + (dv.T1 - dv.T0) * b / grid
-            p = ns.PointAt(u, v)
-            n = ns.NormalAt(u, v)
-            true = (p.X + distance * n.X, p.Y + distance * n.Y, p.Z + distance * n.Z)
-            q = off.PointAt(u, v)
-            worst = max(worst, math.dist((q.X, q.Y, q.Z), true))
-            no = off.NormalAt(u, v)
-            if no.X * n.X + no.Y * n.Y + no.Z * n.Z < 0:
-                folded = True
-    return worst, folded

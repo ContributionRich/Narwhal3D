@@ -289,19 +289,20 @@
         "_python_surface_offset",
         "_refine_surface",
         "_offset_control_net",
-        "_greville",
         "_offset_surface_quality"
       ],
       "bytes": 3279,
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_offset",
-      "status": "twin",
-      "reachable": "same platform/parity gates as the curve offset; Rust also refuses zero weights (periodic knot vectors are decided in Rust: ON_NurbsCurve::InsertKnot's periodic restore is ported)",
+      "status": "retired",
+      "reachable": "none: offset.surface_offset calls only the Rust export; a surface Rust cannot decide (a record it does not read, a zero weight, a non-finite evaluation) or whose refinement would pass MAX_SURFACE_CVS (4M control points) is refused by name (native_nearest.SURFACE_OFFSET_DECLINED / SURFACE_OFFSET_TOO_LARGE, reported by OffsetSrf), a missing library raises, and the platform gate and runtime parity witnesses are gone",
       "evidence": {
         "tests": [
-          "spike/test_surface_offset.py",
+          "native/pure_core/src/surface_offset.rs",
+          "native/pure_core/tests/fixtures/surface_offset_random_linux.txt",
+          "native/pure_core/tests/fixtures/surface_offset_periodic.txt",
           "native/pure_core/tests/surface_offset_host_cases.rs",
-          "native/pure_core/src/surface_offset.rs periodic_knot_insertion_matches_rhino3dm_bit_for_bit (tests/fixtures/surface_offset_periodic.txt)"
+          "spike/test_surface_offset.py"
         ],
         "mutants": [
           "native/pure_core/src/surface_offset.rs periodic Declined reinstated: periodic_knot_insertion_matches_rhino3dm_bit_for_bit RED",
@@ -309,9 +310,17 @@
           "native/pure_core/src/surface_offset.rs RH-30358 CV copy direction (i0 > span_index -> >=, always head, always tail): RED",
           "native/pure_core/src/surface_offset.rs ON_MakeKnotVectorPeriodic start or end loop dropped: RED",
           "native/pure_core/src/surface_offset.rs IsPeriodic CV wrap check dropped, or rational CVs compared as coordinates: RED",
-          "native/pure_core/src/surface_offset.rs span index taken after the insertion: RED"
+          "native/pure_core/src/surface_offset.rs span index taken after the insertion: RED",
+          "native/pure_core/src/surface_offset.rs TOO_LARGE returned as DECLINED: remaining_declines_are_named_refusals RED",
+          "native/pure_core/src/surface_offset.rs cap overflow declined generically again: remaining_declines_are_named_refusals RED",
+          "native/pure_core/src/surface_offset.rs zero weight not declined: remaining_declines_are_named_refusals RED",
+          "native/pure_core/src/surface_offset.rs quality grid 24 -> 23: the_export_reproduces_the_retired_python_route and periodic fixture RED",
+          "narwhal3d/native_nearest.py DECLINED mapped to a fold: spike/test_surface_offset.py named-refusal check RED",
+          "narwhal3d/native_nearest.py ROOM refetch removed: spike/test_surface_offset.py RED (protocol error)",
+          "narwhal3d/native_nearest.py TOO_LARGE unmapped: spike/test_surface_offset.py RED (protocol error)"
         ]
       },
+      "note": "The retired route's answers on 187 offsets of 102 synthetic surfaces (the two former runtime parity witnesses; an off-origin sphere and cylinder and 36 random clamped surfaces, seed 20261211; every surface the former parity suite routed, seed 20261126) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical); all 187 equal bit for bit through the export (surface_offset.rs the_export_reproduces_the_retired_python_route; the named refusals in remaining_declines_are_named_refusals). A local probe of every real .3dm face (16,950) and the app's producers hit no zero weight or non-finite evaluation; the only decline was the control-point cap, so MAX_SURFACE_CVS was raised from 1M to 4M: the one face that passed 1M at default OffsetSrf settings (d=0.1, tol 1e-2, 6 rounds; 1092 x 1796 control points) now gives the retired route's surface bit for bit (peak RSS 343 MB). Only non-default settings (8 rounds at tol 1e-4) still reach TOO_LARGE. _greville stays in offset.py (the curve offset uses it). Also retired in narwhal3d/native_nearest.py: _surface_offset_call, _surface_bits, _surface_offset_parity, surface_offset_capability, SURFACE_OFFSET_QUALIFIED_PLATFORMS (and its pure-gate config key); _surface_offset_witnesses stays for the grid and display parity checks. Generators backed up locally.",
       "issue": 310
     },
     {
