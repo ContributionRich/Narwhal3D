@@ -8044,31 +8044,130 @@ class CurveThroughPtCmd(Command):
 
 
 class CurveThroughSrfControlPtCmd(Command):
-    """Extract U/V surface control polygons as real curves."""
+    """Extract U/V surface control polygons as real curves.
+
+    Accepts a single NURBS/analytic surface or a face of an exact polysurface.
+    When a multi-face polysurface is given, honors an explicit preselected
+    sub-object face if present, otherwise picks the face nearest the picked
+    point using Rust (`nearest.closest_point_on_surface` +
+    `native_surface.nearest_index`). Analytic-master display proxies and
+    triangulated/faceted proxies are refused by name without reading proxy
+    faces; exact openNURBS analytic Brep faces (such as a cylinder side) use
+    their exact underlying NURBS surface (`ToNurbsSurface()`).
+    """
     name="CurveThroughSrfControlPt";description="Fit curves through a surface control polygon."
     # MEASURED (research_preview_14 P33): "Select point to draw curve through ( CurveType=
     # Interpolated  Direction=U  Toggle )" -- Interpolated is the default.
     steps=[("Select surface:",OBJECTS),("Select point to draw curve through:",POINT)];preselect_names=1
+    accepts_subobjects=True
     options=(opts.Option("Degree",opts.VALUE,default=3,value_kind="number",help="Output curve degree."),
              opts.Option("CurveType",opts.ENUM,choices=("ControlPoint","Interpolated"),default="Interpolated",help="Control or interpolated curve."),
              opts.Option("Direction",opts.ENUM,choices=("U","V","Both"),default="U",help="Surface control-net direction."),
              opts.Option("Toggle",opts.MODE,help="Toggle between U and V."))
+    def __init__(self):
+        super().__init__()
+        self._face_id=None
+    def _take_face_subobject(self,ctx):
+        getter=getattr(ctx,"selected_subobjects",None)
+        if not callable(getter):
+            try:
+                from . import ui
+                getter=ui.selected_subobjects
+            except Exception:  # noqa: BLE001
+                getter=None
+        try:
+            parts=[k for k in (getter() or []) if str(k[1]).lower()=="face"] if callable(getter) else []
+        except Exception:  # noqa: BLE001
+            parts=[]
+        if not parts:return None
+        if len(parts)>1:return "CurveThroughSrfControlPt: select one face",False
+        name,_kind,face_id=parts[0]
+        self.args=[name]
+        self._face_id=int(face_id)
+        self.step_index=1
+        clearer=getattr(ctx,"clear_subobject_selection",None)
+        try:
+            if callable(clearer):clearer()
+            else:
+                from . import ui
+                ui.clear_subobject_selection()
+        except Exception:  # noqa: BLE001
+            pass
+        return None,False
+    def begin(self,ctx):
+        taken=self._take_face_subobject(ctx)
+        if taken is not None:
+            model=getattr(ctx,"model",None)
+            if model is not None:selection_state.begin_command(model)
+            return taken
+        return super().begin(ctx)
+    def _feed(self,text,ctx):
+        raw=(text or "").strip()
+        if self.step_index==0 and self.pending_option is None and not raw:
+            taken=self._take_face_subobject(ctx)
+            if taken is not None:return taken
+        return super()._feed(text,ctx)
+    def surface_pick_target(self):
+        if self.step_index==1 and self.pending_option is None and self.args:
+            return self.args[0]
+        return None
     def on_mode(self,name,ctx):
         if name=="Toggle":
             current=self.opt.get("Direction","U");self.opt["Direction"]="V" if current=="U" else "U"
             return f"CurveThroughSrfControlPt: Direction={self.opt['Direction']}",False
         return super().on_mode(name,ctx)
-    def execute(self,ctx):
-        name,near=self.args;geom=ctx.geom_by_name(name)
+    def _resolve_surface(self,geom,name,near):
+        from . import kernel,native_surface,nearest
+        if geom is None:return None,f"CurveThroughSrfControlPt: {name!r} is not a surface"
+        if (kernel.representation_of(geom)==kernel.ANALYTIC_MASTER
+                or kernel.master_key_of(geom)
+                or kernel.master_of(geom) is not None):
+            return None,(f"CurveThroughSrfControlPt: {name!r} has an analytic master (display proxy); "
+                         "extracting control points from an analytic-master face is not implemented yet")
+        if _is_faceted_or_triangulated_proxy(geom):
+            return None,f"CurveThroughSrfControlPt: {name!r} is a triangulated or faceted proxy, so it has no exact surface control points"
+        if isinstance(geom,r3.NurbsSurface):return geom,None
         if isinstance(geom,r3.Brep):
-            if len(geom.Faces)!=1:return "CurveThroughSrfControlPt: polysurfaces are not implemented yet",True
-            surface=geom.Faces[0].ToNurbsSurface()
-        elif isinstance(geom,r3.NurbsSurface):surface=geom
-        else:return f"CurveThroughSrfControlPt: {name!r} is not a surface",True
+            face_count=len(geom.Faces)
+            if face_count==0:return None,f"CurveThroughSrfControlPt: {name!r} has no faces"
+            if self._face_id is not None:
+                if not 1<=self._face_id<=face_count:
+                    return None,f"CurveThroughSrfControlPt: face {self._face_id} of {name!r} is out of range"
+                surface=geom.Faces[self._face_id-1].ToNurbsSurface()
+            elif face_count==1:
+                surface=geom.Faces[0].ToNurbsSurface()
+            else:
+                candidates=[]
+                for face in geom.Faces:
+                    ns=face.ToNurbsSurface()
+                    if ns is None:continue
+                    foot=nearest.closest_point_on_surface(ns,near)
+                    candidates.append((ns,foot.point))
+                if not candidates:
+                    return None,f"CurveThroughSrfControlPt: {name!r} has no NURBS surface faces"
+                idx=native_surface.nearest_index(near,[pt for _,pt in candidates])
+                if idx is None:
+                    return None,"CurveThroughSrfControlPt: required native surface nearest selector unavailable or pick point is invalid"
+                surface=candidates[idx][0]
+            if surface is None:return None,f"CurveThroughSrfControlPt: {name!r} face has no NURBS surface"
+            return surface,None
+        if isinstance(geom,r3.Surface):
+            surface=geom.ToNurbsSurface()
+            return (surface,None) if surface is not None else (None,f"CurveThroughSrfControlPt: {name!r} is not a surface")
+        return None,f"CurveThroughSrfControlPt: {name!r} is not a surface"
+    def execute(self,ctx):
+        from . import native_surface
+        name,near=self.args;geom=ctx.geom_by_name(name)
+        surface,err=self._resolve_surface(geom,name,near)
+        if err is not None:return err,True
         grid=surface.Points
         def point(u,v):
             cp=grid.GetControlPoint(u,v);w=cp.W or 1.0;return (cp.X/w,cp.Y/w,cp.Z/w)
-        iu,iv=min(((u,v) for u in range(grid.CountU) for v in range(grid.CountV)),key=lambda q:math.dist(point(*q),near))
+        coords=[(u,v) for u in range(grid.CountU) for v in range(grid.CountV)]
+        cp_idx=native_surface.nearest_index(near,[point(u,v) for u,v in coords])
+        if cp_idx is None:
+            return "CurveThroughSrfControlPt: required native surface nearest selector unavailable or pick point is invalid",True
+        iu,iv=coords[cp_idx]
         direction=self.opt.get("Direction","U");rows=[]
         if direction in ("U","Both"):rows.append([point(u,iv) for u in range(grid.CountU)])
         if direction in ("V","Both"):rows.append([point(iu,v) for v in range(grid.CountV)])
