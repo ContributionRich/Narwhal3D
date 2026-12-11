@@ -1311,6 +1311,38 @@ def _run_command_tests():
             d_bad_srf and "Surface" in (m_bad_srf or "") and ctx_obj.active_cplane() == before_np,
             "CPlane Surface refuses non-surface object without changing CPlane",
         )
+
+        # Degenerate surface point (e.g. cone apex / sphere pole with zero normal/du)
+        class _DegenerateSurface:
+            class _Dom:
+                T0 = 0.0
+                T1 = 1.0
+
+            class _Vec:
+                def __init__(self, x, y, z):
+                    self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+            def Domain(self, _dir):
+                return self._Dom()
+
+            def ClosestPoint(self, _pt):
+                return (True, 0.0, 0.0)
+
+            def PointAt(self, _u, _v):
+                return self._Vec(0.0, 0.0, 5.0)
+
+            def NormalAt(self, _u, _v):
+                return self._Vec(0.0, 0.0, 0.0)
+
+        ctx_deg = _MockCtx(cplane.WORLD_TOP)
+        ctx_deg.add("APEX", _DegenerateSurface())
+        _, m_deg, d_deg = drive(["Surface", "APEX", "0,0,5"], ctx_deg)
+        check(
+            d_deg
+            and "degenerate" in (m_deg or "").lower()
+            and ctx_deg.active_cplane() == cplane.WORLD_TOP,
+            "CPlane Surface refuses degenerate surface point (zero-length normal/du) without calling Rust",
+        )
         ctx_ro = _MockCtx(cplane.WORLD_TOP)
         ctx_ro.reject_set = True
         _, m_ro, d_ro = drive(["Through", "0,0,4"], ctx_ro)
