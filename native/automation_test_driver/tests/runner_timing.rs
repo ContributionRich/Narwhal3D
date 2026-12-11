@@ -328,9 +328,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
 // and the ExtrudeCrv options suite (spike/test_extrude_options.py), never registered before.
 // and user_settings (#520) retirement into application_core.
+// and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 const REVIEWED_DISPATCH_SHA: &str =
     "51bb80d681cf4ce1e2e552002df48b834d62c88cf2fffe6577d0b81f38394bce";
-const REVIEWED_ADDITIONS: [&str; 77] = [
+const REVIEWED_ADDITIONS: [&str; 78] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -478,6 +479,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offset_shell.py
 "#,
     r#"    spike/test_transform_normal_options.py
+"#,
+    r#"    spike/test_array_linear_spacing.py
 "#,
     r#"    spike/test_display_modes_ghosted_xray.py
 "#,

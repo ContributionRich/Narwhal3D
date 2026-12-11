@@ -38,6 +38,7 @@ from . import coords
 # without Blender. Imported as `opts` because `Command`
 # has its own `options` attribute (the per-command tuple) and the two names would
 # otherwise read as the same thing.
+from . import native_array_linear
 from . import native_command
 from . import native_document_adapter
 from . import native_extrude_plan
@@ -11595,17 +11596,45 @@ class ArrayLinearCmd(Command):
     corner of a unit cell; "Other corner or length" draws the cell from it to the cursor, and
     the second corner gives XSpacing / YSpacing as the cell's size along the CPlane axes
     (signed: a corner to the -X side arrays toward -X). "Press Enter to accept" previews the
-    copies. OURS: a typed length there, and a unit cell with Z > 1, are refused by name.
+    copies. Reference: pressing Enter at Y or Z spacing uses the width (X) distance (OURS:
+    when nx == 1 and ny > 1, Enter at Z uses Y); a typed length at "Other corner or length"
+    sets X spacing and prompts for Y (and Z if Z > 1). OURS: zero spacing (|s| <= 1e-12) is
+    refused by name; negative spacing reverses along the CPlane axis (matching picked corners);
+    a picked unit cell with Z > 1 is refused by name.
     """
     name = "Array"
     description = "Rectangular array of selected objects: X, Y, Z counts and spacings."
     ACCEPT = "Press Enter to accept:"
     UNIT_CELL = "Unit cell or X spacing:"
     OTHER_CORNER = "Other corner or length:"
+    X_SPACING = "X spacing or first reference point:"
+    Y_SPACING = "Y spacing or first reference point:"
+    Z_SPACING = "Z spacing or first reference point:"
     _cell_corner = None
 
     def _step_label(self):
         return self.steps[self.step_index][0] if self.step_index < len(self.steps) else None
+
+    def _spacing_axis(self):
+        label = self._step_label()
+        if label in (self.UNIT_CELL, self.X_SPACING):
+            return 0
+        if label == self.Y_SPACING:
+            return 1
+        if label == self.Z_SPACING:
+            return 2
+        return None
+
+    def _spacing_default(self):
+        axis = self._spacing_axis()
+        if axis is None or len(self.args) < 4:
+            return None
+        nx, ny, nz = (int(v) for v in self.args[1:4])
+        vals = [float(v) for v in self.args[4:] if isinstance(v, (int, float))]
+        sx = vals[0] if nx > 1 and vals else None
+        sy_idx = 1 if nx > 1 else 0
+        sy = vals[sy_idx] if ny > 1 and len(vals) > sy_idx else None
+        return native_array_linear.default_spacing(nx, ny, nz, axis, sx, sy)
 
     def _distance_base(self):
         return None
@@ -11625,10 +11654,8 @@ class ArrayLinearCmd(Command):
             sz = next(spacings) if nz > 1 else 0.0
         except StopIteration:
             return []
-        x, y, z = (tuple(float(c) for c in a) for a in (plane.xaxis, plane.yaxis, plane.zaxis))
-        return [tuple(i * sx * x[c] + j * sy * y[c] + k * sz * z[c] for c in range(3))
-                for k in range(nz) for j in range(ny) for i in range(nx)
-                if (i, j, k) != (0, 0, 0)]
+        return native_array_linear.linear_offsets(
+            nx, ny, nz, sx, sy, sz, plane.xaxis, plane.yaxis, plane.zaxis)
     steps = [("Select objects to array:", OBJECTS_MULTI),
              ("Number in X direction:", NUMBER), ("Number in Y direction:", NUMBER),
              ("Number in Z direction:", NUMBER)]
@@ -11644,6 +11671,10 @@ class ArrayLinearCmd(Command):
         i = self._count_index()
         if i is not None and self.pending_option is None and self.step_index < len(self.steps):
             return f"{self.steps[self.step_index][0][:-1]} <{self._last_counts[i]}>:"
+        if self.pending_option is None and self.step_index < len(self.steps):
+            default = self._spacing_default()
+            if default is not None:
+                return f"{self.steps[self.step_index][0][:-1]} <{default:g}>:"
         return super().prompt
 
     def _enter_default(self, ctx):
@@ -11652,7 +11683,7 @@ class ArrayLinearCmd(Command):
             return float(self._last_counts[i])
         if self.step_index < len(self.steps) and self.steps[self.step_index][0] == self.ACCEPT:
             return ""
-        return None
+        return self._spacing_default()
 
     def _feed(self, text, ctx):
         raw = (text or "").strip()
@@ -11667,14 +11698,18 @@ class ArrayLinearCmd(Command):
         if (self.step_index > 3 and self.step_index < len(self.steps) and raw
                 and self.steps[self.step_index][1] == NUMBER and self.pending_option is None):
             try:
-                parse_number(raw)
+                spacing = parse_number(raw)
             except ValueError:
                 return ("Array: reference-point spacing and the unit cell are not "
                         "implemented yet -- type the spacing"), False
+            try:
+                native_array_linear.validate_spacing(spacing)
+            except ValueError as e:
+                return str(e), False
         label = self._step_label()
         if label == self.UNIT_CELL and raw and self.pending_option is None:
             try:
-                parse_number(raw)
+                spacing = parse_number(raw)
             except ValueError:
                 if int(self.args[3]) > 1:
                     return ("Array: a unit cell with more than one Z level is not "
@@ -11686,13 +11721,29 @@ class ArrayLinearCmd(Command):
                 self.steps = self.steps[:self.step_index] + [(self.OTHER_CORNER, DISTANCE),
                                                              (self.ACCEPT, TEXT)]
                 return None, False
+            try:
+                native_array_linear.validate_spacing(spacing)
+            except ValueError as e:
+                return str(e), False
         if label == self.OTHER_CORNER and raw and self.pending_option is None:
             try:
-                parse_number(raw)
-                return ("Array: a typed unit-cell length is not implemented yet -- pick "
-                        "the other corner"), False
+                spacing = parse_number(raw)
             except ValueError:
-                pass
+                spacing = None
+            if spacing is not None:
+                try:
+                    spacing = native_array_linear.validate_spacing(spacing)
+                except ValueError as e:
+                    return str(e), False
+                self.args.append(spacing)
+                self._cell_corner = None
+                extra = [(self.Y_SPACING, NUMBER)]
+                if int(self.args[3]) > 1:
+                    extra.append((self.Z_SPACING, NUMBER))
+                extra.append((self.ACCEPT, TEXT))
+                self.steps = self.steps[:self.step_index + 1] + extra
+                self.step_index += 1
+                return None, False
             plane = self._active_cplane(ctx)
             try:
                 p = parse_point(raw, plane, self._cell_corner)
@@ -11700,7 +11751,10 @@ class ArrayLinearCmd(Command):
                 return str(e), False
             d = _sub3(p, self._cell_corner)
             sx, sy = cplane.dot(d, plane.xaxis), cplane.dot(d, plane.yaxis)
-            if abs(sx) < 1e-12 or abs(sy) < 1e-12:
+            try:
+                sx = native_array_linear.validate_spacing(sx)
+                sy = native_array_linear.validate_spacing(sy)
+            except ValueError:
                 return "Array: the unit cell needs a width and a depth", False
             self.args += [sx, sy]
             self.step_index += 1
@@ -11725,11 +11779,11 @@ class ArrayLinearCmd(Command):
         if nx > 1 and ny > 1:
             extra.append((self.UNIT_CELL, DISTANCE))       # a click starts a unit cell
         elif nx > 1:
-            extra.append(("X spacing or first reference point:", NUMBER))
+            extra.append((self.X_SPACING, NUMBER))
         if ny > 1:
-            extra.append(("Y spacing or first reference point:", NUMBER))
+            extra.append((self.Y_SPACING, NUMBER))
         if nz > 1:
-            extra.append(("Z spacing or first reference point:", NUMBER))
+            extra.append((self.Z_SPACING, NUMBER))
         extra.append((self.ACCEPT, TEXT))
         self.steps = self.steps[:4] + extra
 
@@ -11737,27 +11791,18 @@ class ArrayLinearCmd(Command):
         if not ctx.selected_objects():
             return "Nothing selected", True
         nx, ny, nz = (int(v) for v in self.args[1:4])
-        spacings = iter(float(v) for v in self.args[4:-1])
-        sx = next(spacings) if nx > 1 else 0.0
-        sy = next(spacings) if ny > 1 else 0.0
-        sz = next(spacings) if nz > 1 else 0.0
         if nx * ny * nz < 2:
             return "Array: 1 x 1 x 1 is only the original -- nothing was created", True
         plane = self._active_cplane(ctx)
-        x, y, z = (tuple(float(c) for c in a) for a in (plane.xaxis, plane.yaxis, plane.zaxis))
         # DERIVED from the Copy help ("a new group is created from the copied objects"):
         # each array element is one copy set, so a grouped selection gives one NEW group
         # per element.
+        ctx.note_change(self.name)
         names = [ob.name for ob in ctx.selected_objects()]
         made = []
-        for k in range(nz):
-            for j in range(ny):
-                for i in range(nx):
-                    if i == j == k == 0:
-                        continue          # the count includes the original
-                    d = [i * sx * x[c] + j * sy * y[c] + k * sz * z[c] for c in range(3)]
-                    xform = r3.Transform.Translation(*d)
-                    made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
+        for d in self.offsets(plane):
+            xform = r3.Transform.Translation(*d)
+            made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
         return f"Created {len(made)} array element(s)", True
 
 
