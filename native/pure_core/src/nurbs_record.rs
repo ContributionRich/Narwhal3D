@@ -67,8 +67,10 @@ const POLY_CURVE_UUID: [u8; 16] = [
 const NURBS_SURFACE_UUID: [u8; 16] = [
     0xde, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
 ];
-/// The largest surface record read: control points in all.
-pub const MAX_SURFACE_CVS: usize = 1 << 20;
+/// The largest surface record read: control points in all. 4M, so a default OffsetSrf that
+/// the retired Python route refined to ~2.7M control points (a 21 x 32 cubic, six rounds)
+/// still offsets to the tolerance.
+pub const MAX_SURFACE_CVS: usize = 1 << 22;
 const HEADER: usize = 12; // uint32 typecode + int64 length
 
 /// A recognised record: the curve's shape and the raw little-endian doubles.

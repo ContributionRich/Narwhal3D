@@ -23,10 +23,12 @@
 //! compensated float sum, `math.dist` is `python_norm::dist3`). Every operation is one
 //! IEEE-754 multiply, add, subtract, divide or square root, apart from one `cos` of a
 //! constant, and Rust never fuses them, so the result is bit-identical to the Python
-//! route's wherever rhino3dm does not fuse them either. The adapter
-//! (`native_nearest.surface_offset_fit`) admits only a qualified platform whose loaded
-//! rhino3dm reproduces the Python route on its witness surfaces. Anything not decided
-//! exactly is NOT_RECOGNISED and Python runs its own route.
+//! route's wherever rhino3dm does not fuse them either. This is the only surface offset
+//! route: the Python twin is retired, and its answers on rhino3dm 8.35.0 Linux x86_64 are
+//! frozen as fixtures (tests/surface_offset_host_cases.rs). Anything not decided exactly
+//! (a record it does not read, a zero weight, a non-finite evaluation) is DECLINED, and a
+//! refinement past `MAX_SURFACE_CVS` control points is TOO_LARGE; the host reports both as
+//! named refusals (`native_nearest.SURFACE_OFFSET_DECLINED` / `SURFACE_OFFSET_TOO_LARGE`).
 
 use crate::curvex::on_length3d;
 use crate::nearest::{basis, basis_derivatives, region, separate};
@@ -38,8 +40,13 @@ use crate::python_norm::dist3;
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
 const ERR_SIZE: i32 = -3;
-/// Python runs `surface_offset` itself.
+/// The surface is not decided exactly (a record it does not read, a zero weight, a
+/// non-finite evaluation): refused by name, never offset another way. The grid export's
+/// same code: the host evaluates the grid itself.
 const NOT_RECOGNISED: i32 = 1;
+const DECLINED: i32 = NOT_RECOGNISED;
+/// A refinement round would pass `MAX_SURFACE_CVS` control points: refused by name.
+const TOO_LARGE: i32 = ERR_SIZE;
 /// The offset turns the surface inside out: refused.
 const FOLDED: i32 = 3;
 /// The result needs more room than the capacities: only `out_shape` is written.
@@ -59,7 +66,7 @@ const ON_DEFAULT_ANGLE_TOLERANCE: f64 = std::f64::consts::PI / 180.0;
 
 type P3 = [f64; 3];
 
-/// A refusal that sends the whole offset to Python.
+/// A refusal of the whole offset (DECLINED).
 #[derive(Debug, PartialEq)]
 pub(crate) struct Declined;
 
@@ -520,14 +527,15 @@ fn restore_periodic(
 }
 
 /// `surface.Knots{U,V}.InsertKnot(value, 1)`: `ON_NurbsSurface::InsertKnot(dir, value, 1)`.
-fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined> {
+/// False, with `srf` unchanged, when the insertion would pass `MAX_SURFACE_CVS`.
+fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<bool, Declined> {
     let order = srf.order[dir];
     if !surface_is_valid(srf) {
-        return Ok(());
+        return Ok(true);
     }
     let (t0, t1) = domain(srf, dir);
     if value < t0 || value > t1 || value == t0 || value == t1 {
-        return Ok(());
+        return Ok(true);
     }
     // `ON_Internal_ConvertToCurve`: one control point per row (dir 0) or column (dir 1).
     let n = size(srf);
@@ -546,10 +554,10 @@ fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined
     curve_insert_knot(order, dim, false, &mut knots, &mut rows, value)?;
     let count = rows.len() / dim;
     if count == srf.count[dir] {
-        return Ok(());
+        return Ok(true);
     }
     if count.checked_mul(other).is_none_or(|t| t > MAX_SURFACE_CVS) {
-        return Err(Declined);
+        return Ok(false);
     }
     let mut cvs = vec![0.0; count * other * n];
     let c1 = if dir == 0 { c1 } else { count };
@@ -563,20 +571,23 @@ fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined
     srf.knots[dir] = knots;
     srf.count[dir] = count;
     srf.cvs = cvs;
-    Ok(())
+    Ok(true)
 }
 
-/// One round of `_refine_surface`: a knot at the middle of every span, U then V.
-fn refine(srf: &mut Surface) -> Result<(), Declined> {
+/// One round of `_refine_surface`: a knot at the middle of every span, U then V. False when
+/// the round would pass `MAX_SURFACE_CVS` control points.
+fn refine(srf: &mut Surface) -> Result<bool, Declined> {
     for dir in 0..2 {
         let mut vals = srf.knots[dir].clone();
         vals.sort_by(f64::total_cmp);
         vals.dedup();
         for m in vals.windows(2).map(|w| 0.5 * (w[0] + w[1])) {
-            insert_knot(srf, dir, m)?;
+            if !insert_knot(srf, dir, m)? {
+                return Ok(false);
+            }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// CPython's `sum` of floats (an int 0 start): Neumaier-compensated.
@@ -681,6 +692,8 @@ enum Outcome {
     Fit(Surface, f64, bool),
     /// The offset inverts the surface.
     Folded,
+    /// A refinement round would pass `MAX_SURFACE_CVS` control points.
+    TooLarge,
 }
 
 /// The refinement loop of `surface_offset` on the record's surface.
@@ -703,8 +716,8 @@ fn decide(
     let mut work = ns.clone();
     let mut best = None;
     for level in 0..=max_refine {
-        if level > 0 {
-            refine(&mut work)?;
+        if level > 0 && !refine(&mut work)? {
+            return Ok(Outcome::TooLarge);
         }
         let off = control_net(&work, distance)?;
         let (dev, folded) = quality(ns, &off, distance)?;
@@ -728,7 +741,9 @@ fn decide(
 /// `CommonObject.Decode` reads), its length in `out_len` and the deviation in
 /// `out_deviation`; FOLDED (3) when the offset turns the surface inside out; ROOM (4), with
 /// only `out_len` written (the length needed), when the record does not fit in
-/// `record_capacity`; NOT_RECOGNISED (1) when Python must run it; or a negative error.
+/// `record_capacity`; DECLINED (1) for a surface it does not decide exactly; TOO_LARGE (-3)
+/// when a refinement round would pass `MAX_SURFACE_CVS` control points; or another negative
+/// error.
 /// Nothing is written otherwise.
 ///
 /// # Safety
@@ -776,12 +791,13 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_offset(
         return ERR_NULL;
     };
     let Some(ns) = read_surface(data) else {
-        return NOT_RECOGNISED;
+        return DECLINED;
     };
     let (off, dev, within) = match decide(&ns, distance, tolerance, max_refine) {
         Ok(Outcome::Fit(off, dev, within)) => (off, dev, within),
         Ok(Outcome::Folded) => return FOLDED,
-        Err(Declined) => return NOT_RECOGNISED,
+        Ok(Outcome::TooLarge) => return TOO_LARGE,
+        Err(Declined) => return DECLINED,
     };
     let bytes = surface_record(&off);
     let Some(out) =
@@ -1036,6 +1052,51 @@ mod tests {
         assert_eq!((curves, surfaces, offsets, folded), (10, 8, 16, 3));
     }
 
+    /// The retired Python surface offset's answers, through the export and back from its
+    /// output record, bit for bit (`tests/fixtures/surface_offset_random_linux.txt`).
+    #[test]
+    fn the_export_reproduces_the_retired_python_route() {
+        let text = include_str!("../tests/fixtures/surface_offset_random_linux.txt");
+        let le = |h: &str| f64::from_le_bytes(hex_bytes(h).try_into().unwrap());
+        let mut counts = std::collections::BTreeMap::new();
+        let mut records = std::collections::HashMap::new();
+        let mut large = 0;
+        for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f[0] == "R" {
+                assert!(records.insert(f[1], hex_bytes(f[2])).is_none());
+                continue;
+            }
+            assert_eq!((f[0], f.len()), ("O", 7));
+            let args = (&records[f[1]], le(f[2]), le(f[3]), f[4].parse().unwrap());
+            let mut r = call(args.0, args.1, args.2, args.3, 1 << 16);
+            if r.0 == ROOM {
+                // A record past the first buffer, as the host fetches it again.
+                large += 1;
+                r = call(args.0, args.1, args.2, args.3, r.2 as usize);
+            }
+            let (code, out, len, dev) = r;
+            let status = match code {
+                0 => "fit",
+                APPROXIMATE => "approx",
+                FOLDED => "folded",
+                other => panic!("row {row} ({}): code {other}", f[1]),
+            };
+            assert_eq!(status, f[5], "row {row} ({})", f[1]);
+            if code != FOLDED {
+                let off = read_surface(&out[..len as usize]).unwrap();
+                assert_eq!(fnv(&off, &[dev]), f[6], "row {row} ({})", f[1]);
+            }
+            *counts.entry(f[5]).or_insert(0) += 1;
+        }
+        assert_eq!(records.len(), 102);
+        assert!(large > 0);
+        assert_eq!(
+            counts.into_iter().collect::<Vec<_>>(),
+            [("approx", 56), ("fit", 60), ("folded", 71)]
+        );
+    }
+
     #[test]
     fn untrusted_surface_shapes_refuse_without_writing() {
         let rows: Vec<Vec<P3>> = (0..33)
@@ -1079,6 +1140,36 @@ mod tests {
     fn overflowed_surface_evaluations_are_declined() {
         let s = plane();
         assert!(point_at(&s, f64::MAX, 0.7).is_err());
+    }
+
+    /// The two refusals the host names (SURFACE_OFFSET_DECLINED / SURFACE_OFFSET_TOO_LARGE):
+    /// a zero weight where the sample grid evaluates, and a refinement past
+    /// `MAX_SURFACE_CVS`. Nothing is written for either.
+    #[test]
+    fn remaining_declines_are_named_refusals() {
+        let mut weightless = plane();
+        weightless.order = [2, 2];
+        weightless.count = [2, 2];
+        weightless.knots = [vec![0.0, 1.0], vec![0.0, 1.0]];
+        weightless.rational = true;
+        weightless.cvs = vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        ];
+        let r = call(&surface_record(&weightless), 0.3, 1e-2, 6, 1 << 16);
+        assert_eq!(r.0, DECLINED);
+        assert!(r.1.iter().all(|&b| b == 0xA5) && (r.2, r.3) == (7, -9.0));
+        // 2048 x 2048 reads (at the cap); its first inserted knot passes it.
+        assert_eq!(MAX_SURFACE_CVS, 2048 * 2048);
+        let rows: Vec<Vec<P3>> = (0..2048)
+            .map(|i| (0..2048).map(|j| [i as f64, j as f64, 0.0]).collect())
+            .collect();
+        let big = surface([2, 2], &rows);
+        assert_eq!(decide(&big, 0.3, -1.0, 1), Ok(Outcome::TooLarge));
+        let r = call(&surface_record(&big), 0.3, -1.0, 1, 1 << 16);
+        assert_eq!(r.0, TOO_LARGE);
+        assert!(r.1.iter().all(|&b| b == 0xA5) && (r.2, r.3) == (7, -9.0));
+        // Level 0 alone still offsets it.
+        assert_eq!(call(&surface_record(&big), 0.3, -1.0, 0, 1 << 16).0, ROOM);
     }
 
     #[test]

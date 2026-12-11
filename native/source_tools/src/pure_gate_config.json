@@ -158,6 +158,8 @@
       "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
       "native/pure_core/tests/fixtures/dxf_approx_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_offset_witnesses.txt",
+      "native/pure_core/tests/fixtures/surface_offset_random_linux.txt",
+      "native/pure_core/tests/fixtures/surface_offset_periodic.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
       "native/pure_core/tests/fixtures/issue332_host_cases_provenance.txt",
@@ -736,16 +738,6 @@
     "fits_sha256": "547ef461308f11b3af3535e52025b6f2a8db303a8dd1730e132b9b8baa9e2ac6"
   },
   "PURE_CORE_SURFACE_OFFSET_EXPORT": "narwhal_pure_core_surface_offset",
-  "PURE_CORE_SURFACE_OFFSET_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_SURFACE_OFFSET_IDENTITY": {
     "export": "narwhal_pure_core_surface_offset",
     "unrecognised_record_status": 1,
