@@ -13519,16 +13519,20 @@ class ExtendCmd(Command):
     # extend ( Type=Natural  Join=Merge )"; picks accumulate, Enter ends the set; a typed 2
     # sets ExtensionLength=2 and advances. Then "Select curve to extend", which repeats with
     # ". Press Enter when done" (each picked curve is extended at the end NEAREST the pick)
-    # until Enter. Dynamic extend (Enter with no boundary) is refused by name.
+    # until Enter. Enter with no boundary enters dynamic extend: select a curve near an end,
+    # then pick the end of the extension or type a length (Issue #457).
     BOUNDARY_PROMPT = ("Select boundary objects or enter extension length. "
                        "Press Enter for dynamic extend:")
     CURVE_PROMPT = "Select curve to extend:"
+    DYNAMIC_END_PROMPT = "Pick the end of the extension or type a length:"
     steps = [(BOUNDARY_PROMPT, OBJECTS), (CURVE_PROMPT, OBJECTS)]
 
     def __init__(self):
         super().__init__()
         self._boundaries = []
         self._length = None
+        self._dynamic = False
+        self._dynamic_target = None  # (name, end) during dynamic end/length pick
         self._targets = []          # [(name, pick point or None)]
 
     @property
@@ -13565,8 +13569,8 @@ class ExtendCmd(Command):
         if self.step_index == 0:
             if not raw:
                 if not self._boundaries:
-                    return ("Extend: dynamic extend is not implemented yet -- pick boundary "
-                            "objects or type an extension length"), False
+                    self._dynamic = True
+                    self.steps.append((self.DYNAMIC_END_PROMPT, DISTANCE))
                 self.step_index = 1
                 return None, False
             try:
@@ -13583,6 +13587,55 @@ class ExtendCmd(Command):
                 return f"No object named {raw!r}", False
             self._boundaries.append(raw)
             return None, False
+        if self.step_index == 1 and self._dynamic:
+            if not raw:
+                return "Extend cancelled", True
+            geom = ctx.geom_by_name(raw)
+            if geom is None:
+                return f"No object named {raw!r}", False
+            if not isinstance(geom, r3.Curve):
+                return (f"Extend: {raw!r} is not a curve (extending a point, surface "
+                        f"or edge is not implemented yet)"), False
+            if extend._is_closed(geom):
+                return "Extend: a closed curve has no end to extend", False
+            pick = (getattr(self, "pick_points", None) or {}).get(1)
+            end = self._nearest_end(geom, tuple(pick) if pick is not None else None)
+            if getattr(self, "pick_points", None):
+                self.pick_points.pop(1, None)
+            self._dynamic_target = (raw, end)
+            self.step_index = 2
+            return None, False
+        if self.step_index == 2 and self._dynamic:
+            if not raw:
+                return "Extend cancelled", True
+            name, end = self._dynamic_target
+            geom = ctx.geom_by_name(name)
+            if not isinstance(geom, r3.Curve):
+                return f"Extend: {name!r} is no longer a curve", True
+            try:
+                length = parse_number(raw)
+            except ValueError:
+                length = None
+            if length is not None:
+                if not math.isfinite(length) or not length > 0:
+                    return "Extend: the extension length must be positive", False
+                length = float(length)
+            else:
+                end_p = geom.PointAtEnd if end == "End" else geom.PointAtStart
+                ref = (float(end_p.X), float(end_p.Y), float(end_p.Z))
+                try:
+                    point = parse_point(raw, self._active_cplane(ctx), ref)
+                except ValueError as e:
+                    return f"Extend: invalid point or length {raw!r}: {e}", False
+                style = self.opt.get("Type", "Natural")
+                try:
+                    length = extend.project_dynamic_length(geom, end, point, style=style)
+                except ValueError as e:
+                    msg = str(e)
+                    return (msg if msg.startswith("Extend") else f"Extend: {msg}"), False
+            self.args = [name, end, length]
+            self.step_index = len(self.steps)
+            return self._extend_one(ctx, name, geom, end, length), True
         if not raw:
             if not self._targets:
                 return "Extend cancelled", True
@@ -13596,6 +13649,29 @@ class ExtendCmd(Command):
         if getattr(self, "pick_points", None):
             self.pick_points.pop(1, None)
         return None, False
+
+    def preview_curves(self, resolve, cursor):
+        """Display-only live dynamic extension while picking the end point."""
+        if (not self._dynamic or self.step_index != 2
+                or self._dynamic_target is None or cursor is None
+                or not callable(resolve)):
+            return []
+        name, end = self._dynamic_target
+        geom = resolve(name)
+        if not isinstance(geom, r3.Curve):
+            return []
+        style = self.opt.get("Type", "Natural")
+        try:
+            length = extend.project_dynamic_length(geom, end, tuple(cursor), style=style)
+            ext = extend.extend_curve(geom, end, length, style=style, join="No")
+        except ValueError:
+            return []
+        if isinstance(ext, r3.LineCurve):
+            a, b = ext.PointAtStart, ext.PointAtEnd
+            return [[(float(a.X), float(a.Y), float(a.Z)),
+                     (float(b.X), float(b.Y), float(b.Z))]]
+        pts = bridge.sample_curve_xyz(ext, 48) if bridge is not None else None
+        return [pts] if pts and len(pts) >= 2 else []
 
     @staticmethod
     def _nearest_end(geom, pick):

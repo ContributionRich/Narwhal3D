@@ -148,6 +148,42 @@ def plan_extend_output(end, join="Merge"):
     return native_extend.plan_output(_normalise_end(end), _normalise_join(join))
 
 
+def project_dynamic_length(curve, end, picked_point, style="Natural"):
+    """Project `picked_point` onto the curve's extension line or arc via Rust."""
+    which = _normalise_end(end)
+    if _is_closed(curve):
+        raise ValueError(
+            "a closed curve has no end to extend. the reference CAD application's Extend asks you to "
+            "\"Select a curve ... near the end\"; a closed curve has none. Split "
+            "it first if you meant to open it -- this will not open it for you")
+    resolved = _normalise_style(style)
+    if resolved == "Natural":
+        resolved = natural_style_for(curve, which)
+    if resolved == "Smooth":
+        raise ValueError(_SMOOTH_MESSAGE)
+    end_pt, outward_tan = _end_point_and_outward_tangent(curve, which)
+    pick = _pt(picked_point)
+    if resolved == "Line":
+        return native_extend.project_line_length(end_pt, outward_tan, pick)
+    if resolved == "Arc":
+        seg = _end_segment(curve, which)
+        arc = _try(seg, "TryGetArc")
+        if arc is None:
+            raise ValueError(
+                "Extend Type=Arc needs the end being extended to BE an arc. "
+                "commands/extend.htm says an arc extension is \"tangent to the original "
+                "curve\", which fixes its direction but not its radius; the reference CAD application resolves "
+                "that with the Center and ToPoint sub-options, neither of which is a "
+                "length. Choosing a radius here (from the end curvature, say) would be "
+                "Type=Smooth wearing Type=Arc's name, so it is refused instead")
+        radius, a0, a1 = _arc_geometry(arc)
+        plane = getattr(arc, "Plane", None)
+        normal = _pt(plane.ZAxis) if plane is not None and hasattr(plane, "ZAxis") else (0.0, 0.0, 1.0)
+        return native_extend.project_arc_length(
+            _pt(arc.Center), normal, end_pt, outward_tan, radius, abs(a1 - a0), pick)
+    raise ValueError(f"unknown Extend type {style!r}; valid: {', '.join(STYLES)}")
+
+
 def extend_curve(curve, end, length, style="Natural", tolerance=None, join="Merge"):
     """Extend `curve` at `end` ("Start" or "End") by `length`, using `style` and `join`.
 

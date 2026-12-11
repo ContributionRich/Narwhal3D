@@ -20,6 +20,7 @@ ERR_OK = 0
 ERR_INVALID = -1
 ERR_DEGENERATE = -4
 ERR_FULL_TURN = -5
+ERR_BEHIND_END = -6
 
 END_CODES = {"Start": 0, "End": 1}
 JOIN_CODES = {"Merge": 0, "Yes": 1, "No": 2}
@@ -78,7 +79,24 @@ def _binding(path):
         ]
         fn_arc.restype = ctypes.c_int32
 
-        return fn_plan, fn_line, fn_arc
+        fn_proj_line = lib.narwhal_pure_core_extend_project_line_v1
+        fn_proj_line.argtypes = [f64_p, f64_p, f64_p, f64_p]
+        fn_proj_line.restype = ctypes.c_int32
+
+        fn_proj_arc = lib.narwhal_pure_core_extend_project_arc_v1
+        fn_proj_arc.argtypes = [
+            f64_p,
+            f64_p,
+            f64_p,
+            f64_p,
+            ctypes.c_double,
+            ctypes.c_double,
+            f64_p,
+            f64_p,
+        ]
+        fn_proj_arc.restype = ctypes.c_int32
+
+        return fn_plan, fn_line, fn_arc, fn_proj_line, fn_proj_arc
     except (OSError, AttributeError) as error:
         raise RuntimeError(
             "Required Rust curve-extend library unavailable; not replayed"
@@ -168,3 +186,60 @@ def arc_extension_angles(
     if rc != ERR_OK:
         raise ValueError(f"invalid arc extension input ({rc})")
     return (float(out_lo.value), float(out_hi.value))
+
+
+def project_line_length(end_point, outward_tangent, picked_point) -> float:
+    """Project `picked_point` onto `outward_tangent` from `end_point` via Rust."""
+    out_len = ctypes.c_double(0.0)
+    rc = _fns()[3](
+        _vec3(end_point),
+        _vec3(outward_tangent),
+        _vec3(picked_point),
+        ctypes.byref(out_len),
+    )
+    if rc == ERR_BEHIND_END:
+        raise ValueError(
+            "Extend: dynamic extend refused -- picked point is behind or at the curve end "
+            "(OURS: negative or zero extension does not shorten the curve)"
+        )
+    if rc == ERR_DEGENERATE:
+        raise ValueError("Extend: the curve end has no tangent direction to project onto")
+    if rc != ERR_OK:
+        raise ValueError(f"Extend: invalid dynamic line projection input ({rc})")
+    return float(out_len.value)
+
+
+def project_arc_length(
+    center,
+    normal,
+    end_point,
+    outward_tangent,
+    radius: float,
+    existing_span: float,
+    picked_point,
+) -> float:
+    """Project `picked_point` onto an arc continuation circle via Rust."""
+    out_len = ctypes.c_double(0.0)
+    rc = _fns()[4](
+        _vec3(center),
+        _vec3(normal),
+        _vec3(end_point),
+        _vec3(outward_tangent),
+        float(radius),
+        float(existing_span),
+        _vec3(picked_point),
+        ctypes.byref(out_len),
+    )
+    if rc == ERR_BEHIND_END:
+        raise ValueError(
+            "Extend: dynamic extend refused -- picked point is behind the curve end or "
+            "overlaps the existing arc (OURS: negative or zero extension does not shorten the curve)"
+        )
+    if rc == ERR_DEGENERATE:
+        raise ValueError(
+            "Extend: dynamic extend refused -- picked point lies on the arc center axis "
+            "or arc geometry is degenerate"
+        )
+    if rc != ERR_OK:
+        raise ValueError(f"Extend: invalid dynamic arc projection input ({rc})")
+    return float(out_len.value)
