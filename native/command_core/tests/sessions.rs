@@ -1995,12 +1995,6 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         (10, "Copy=Yes", 1),
         (11, "r", 0),
         (11, "Copy", 1),
-        (12, "3Point", 0),
-        (12, "c", 0),
-        (12, "x", 1),
-        (12, "y", 0),
-        (12, "z", 0),
-        (12, "Object", 0),
     ] {
         let (s, _) = create_command(command, 0, &ctx);
         let mut request = 1;
@@ -2077,6 +2071,413 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         assert_eq!((done.transition, done.message.as_str()), (3, message));
         nc_session_destroy(s);
     }
+}
+
+#[test]
+fn mirror_copy_toggles_between_copy_and_in_place_transform() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, begin) = create_command(12, 3, &ctx);
+    assert_eq!(
+        begin.prompt,
+        "Start of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    // Toggle off with abbreviation `c`.
+    let off = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
+    assert_eq!((off.transition, off.message.as_str()), (1, "Copy=No"));
+    assert_eq!(
+        off.prompt,
+        "Start of mirror plane ( 3Point  Copy=No  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    // Invalid Copy value re-prompts.
+    let bad = feed(s, &with_context(text(2, 3, "Copy=maybe"), &ctx)).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (1, "Copy expects Yes or No (got 'maybe')")
+    );
+    // Complete in-place mirror -> TRANSFORM_OBJECTS (10), bitwise identical matrix.
+    feed(s, &with_context(text(3, 3, "0.3,0.7,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 3, "2.1,-1.9,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let points = effect_points(s, e.request, e.effect).unwrap();
+    let want = columns([
+        ["-0x1.6872b020c49b4p-2", "-0x1.df3b645a1cac0p-1", ZERO],
+        ["-0x1.df3b645a1cac0p-1", "0x1.6872b020c49b8p-2", ZERO],
+        [ZERO, ZERO, ONE],
+        ["0x1.0f9096bb98c7dp+0", "0x1.780346dc5d639p-1", ZERO],
+    ]);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&points), bits(&want));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    // In-place mirror resolves by count with "Mirrored <n> object(s)".
+    assert_eq!(
+        resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "2")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Mirrored 1 object(s)")
+    );
+    nc_session_destroy(s);
+
+    // Toggle Copy=No then Copy=Yes back on -> COPY_TRANSFORMED (11).
+    let (s, e) = transform(12, &["Copy=No", "Copy=Yes", "0,0,0", "1,1,0"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Mirror1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Mirrored 1 copy(ies): Mirror1")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn mirror_three_point_prompts_matrices_refusals_and_third_step_options() {
+    // Chosen BEFORE selection: allowed at step 0, then prompts First/Second/Third point.
+    let empty_ctx = top(&[]);
+    let (s, begin) = create_command(12, 3, &empty_ctx);
+    assert!(begin.prompt.starts_with("Select objects to mirror"));
+    let r = feed(s, &with_context(text(1, 3, "3Point"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Mirror: 3Point -- pick three points on the mirror plane")
+    );
+    assert!(r.prompt.starts_with("Select objects to mirror"));
+    feed(s, &with_context(text(2, 3, "Box1"), &empty_ctx)).unwrap();
+    let p1_prompt = feed(s, &with_context(input(3, 3, INPUT_ENTER), &empty_ctx)).unwrap();
+    assert_eq!(
+        p1_prompt.prompt,
+        "First point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    let p2_prompt = feed(s, &with_context(text(4, 3, "0.3,0.7,0.2"), &empty_ctx)).unwrap();
+    assert_eq!(
+        p2_prompt.prompt,
+        "Second point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    // Refused after the first plane point.
+    let late = feed(s, &with_context(text(5, 3, "3Point"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Mirror: 3Point is chosen before the first plane point")
+    );
+    let p3_prompt = feed(s, &with_context(text(6, 3, "2.1,-1.9,1.4"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (
+            p3_prompt.transition,
+            p3_prompt.message.as_str(),
+            p3_prompt.prompt.as_str()
+        ),
+        (
+            1,
+            "",
+            "Third point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        )
+    );
+    // Options still work at the Third point prompt (Copy toggle + late 3Point refusal + SubCrv).
+    let toggle = feed(s, &with_context(text(7, 3, "Copy=No"), &empty_ctx)).unwrap();
+    assert_eq!((toggle.transition, toggle.message.as_str()), (1, "Copy=No"));
+    assert_eq!(
+        toggle.prompt,
+        "Third point of mirror plane ( 3Point  Copy=No  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    let late3 = feed(s, &with_context(text(8, 3, "3Point"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (late3.transition, late3.message.as_str()),
+        (1, "Mirror: 3Point is chosen before the first plane point")
+    );
+    let subcrv = feed(s, &with_context(text(9, 3, "SubCrv"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (subcrv.transition, subcrv.message.as_str()),
+        (1, "Mirror: the SubCrv option is not implemented yet")
+    );
+    // Third point -> exact Python bitwise matrix, Copy=No -> TRANSFORM_OBJECTS (10).
+    let e = feed(s, &with_context(text(10, 3, "-0.5,1.1,3.3"), &empty_ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let points = effect_points(s, e.request, e.effect).unwrap();
+    let want = columns([
+        [
+            "-0x1.ed38fd2d07d18p-3",
+            "-0x1.e685aa2d0af07p-1",
+            "-0x1.94b0f1c2d314ap-3",
+        ],
+        [
+            "-0x1.e685aa2d0af07p-1",
+            "0x1.16d5c0008eb8ap-2",
+            "-0x1.35ea6d99fe931p-3",
+        ],
+        [
+            "-0x1.94b0f1c2d314ap-3",
+            "-0x1.35ea6d99fe931p-3",
+            "0x1.efe35f4afa981p-1",
+        ],
+        [
+            "0x1.13b224b31fcc8p+0",
+            "0x1.a6429bbb6adbap-1",
+            "0x1.5f3ce29d75d9dp-3",
+        ],
+    ]);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&points), bits(&want));
+    nc_session_destroy(s);
+
+    // Collinear 3Point points refuse with Python's exact wording.
+    let (s, done) = transform(12, &["3Point", "0,0,0", "1,0,0", "2,0,0"]);
+    assert_eq!(
+        (done.transition, done.effect, done.message.as_str()),
+        (4, 0, "Mirror: those points do not define a mirror plane")
+    );
+    nc_session_destroy(s);
+
+    // Enter at the third point cancels; relative coordinate reads from the second point.
+    let (s, _) = transform(12, &["3Point", "0,0,0", "1,0,0"]);
+    let cancel = feed(s, &input(4, 3, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (cancel.transition, cancel.message.as_str()),
+        (4, "Mirror cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Relative @0,0,1 from (1,0,0) -> (1,0,1), xz plane (y -> -y).
+    let (s, e) = transform(12, &["3Point", "0,0,0", "1,0,0", "@0,0,1"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let pts = effect_points(s, e.request, e.effect).unwrap();
+    assert_eq!(pts[0], [1.0, 0.0, 0.0]);
+    assert_eq!(pts[1], [0.0, -1.0, 0.0]);
+    assert_eq!(pts[2], [0.0, 0.0, 1.0]);
+    assert_eq!(pts[3], [0.0, 0.0, 0.0]);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn mirror_axes_use_active_cplane_and_refuse_before_selection() {
+    let empty_ctx = top(&[]);
+    let (s, _) = create_command(12, 3, &empty_ctx);
+    for (req, axis, expected) in [
+        (1, "XAxis", "Mirror: select the objects before XAxis"),
+        (2, "YAxis", "Mirror: select the objects before YAxis"),
+        (3, "ZAxis", "Mirror: select the objects before ZAxis"),
+    ] {
+        let r = feed(s, &with_context(text(req, 3, axis), &empty_ctx)).unwrap();
+        assert_eq!((r.transition, r.message.as_str()), (1, expected));
+    }
+    nc_session_destroy(s);
+
+    // Tilted CPlane (measured from Python cplane.CPlane((1.5,-2,0.5), (0.6,0.8,0), (-0.48,0.36,0.8))).
+    let selected = ["P"];
+    let r = refs(&selected);
+    let tilted = ContextRecord {
+        origin: [1.5, -2.0, 0.5],
+        xaxis: [
+            hex("0x1.3333333333333p-1"),
+            hex("0x1.999999999999ap-1"),
+            0.0,
+        ],
+        yaxis: [
+            hex("-0x1.eb851eb851eb8p-2"),
+            hex("0x1.70a3d70a3d70ap-2"),
+            hex("0x1.999999999999ap-1"),
+        ],
+        zaxis: [
+            hex("0x1.47ae147ae147cp-1"),
+            hex("-0x1.eb851eb851eb8p-2"),
+            hex("0x1.3333333333333p-1"),
+        ],
+        ..top(&r)
+    };
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let cases = [
+        (
+            "XAxis",
+            11u32,
+            false,
+            [
+                [
+                    "0x1.141205bc01a37p-1",
+                    "0x1.61e4f765fd8adp-2",
+                    "0x1.89374bc6a7efap-1",
+                ],
+                [
+                    "0x1.61e4f765fd8adp-2",
+                    "0x1.7b4a2339c0ebfp-1",
+                    "-0x1.26e978d4fdf3bp-1",
+                ],
+                [
+                    "0x1.89374bc6a7efap-1",
+                    "-0x1.26e978d4fdf3bp-1",
+                    "-0x1.1eb851eb851f0p-2",
+                ],
+                [
+                    "0x1.ff2e48e8a71dep-1",
+                    "-0x1.7f62b6ae7d566p-1",
+                    "-0x1.a9fbe76c8b43ap+0",
+                ],
+            ],
+        ),
+        (
+            "YAxis",
+            10u32,
+            true,
+            [
+                ["0x1.1eb851eb851ecp-2", "-0x1.eb851eb851eb8p-1", ZERO],
+                ["-0x1.eb851eb851eb8p-1", "-0x1.1eb851eb851f0p-2", ZERO],
+                [ZERO, ZERO, ONE],
+                ["-0x1.ae147ae147ae0p-1", "-0x1.1eb851eb851eep+0", ZERO],
+            ],
+        ),
+        (
+            "ZAxis",
+            11u32,
+            false,
+            [
+                [
+                    "0x1.72474538ef340p-3",
+                    "0x1.3a92a30553262p-1",
+                    "-0x1.89374bc6a7efbp-1",
+                ],
+                [
+                    "0x1.3a92a30553262p-1",
+                    "0x1.141205bc01a37p-1",
+                    "0x1.26e978d4fdf3bp-1",
+                ],
+                [
+                    "-0x1.89374bc6a7efbp-1",
+                    "0x1.26e978d4fdf3bp-1",
+                    "0x1.1eb851eb851ecp-2",
+                ],
+                [
+                    "0x1.6bb98c7e28242p+1",
+                    "-0x1.10cb295e9e1b1p+1",
+                    "0x1.54fdf3b645a1dp+1",
+                ],
+            ],
+        ),
+    ];
+    for (axis, expected_kind, copy_no, want) in cases {
+        let (s, _) = create_command(12, 3, &tilted);
+        let mut req = 1;
+        if copy_no {
+            feed(s, &with_context(text(req, 3, "Copy=No"), &tilted)).unwrap();
+            req += 1;
+        }
+        let e = feed(s, &with_context(text(req, 3, axis), &tilted)).unwrap();
+        assert_eq!((e.transition, e.effect_kind), (2, expected_kind), "{axis}");
+        let points = effect_points(s, e.request, e.effect).unwrap();
+        assert_eq!(bits(&points), bits(&columns(want)), "{axis}");
+        assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+        nc_session_destroy(s);
+    }
+    // Axis option also works after the first plane point is already picked.
+    let (s, e) = transform(12, &["5,5,0", "ZAxis"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn mirror_object_prompts_refusals_and_resolves_via_host_plane() {
+    // Before selection: refused by name.
+    let empty_ctx = top(&[]);
+    let (s, _) = create_command(12, 3, &empty_ctx);
+    let r = feed(s, &with_context(text(1, 3, "Object"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Mirror: select the objects before Object")
+    );
+    nc_session_destroy(s);
+
+    // After first plane point: refused by name.
+    let (s, late) = transform(12, &["0,0,0", "Object"]);
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Mirror: Object is chosen before the first plane point")
+    );
+    nc_session_destroy(s);
+
+    // At step 1: switches to planar-surface prompt; options and empty Enter run natively;
+    // a surface name returns UNSUPPORTED (unchanged) so the host resolves the OCCT plane and
+    // feeds INPUT_POINT(origin) with cplane.z = normal.
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, _) = create_command(12, 3, &ctx);
+    let obj_step = feed(s, &with_context(text(1, 3, "Object"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            obj_step.transition,
+            obj_step.message.as_str(),
+            obj_step.prompt.as_str()
+        ),
+        (
+            1,
+            "",
+            "Select planar surface for the mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        )
+    );
+    // Empty Enter with empty selection says "Nothing selected".
+    let nothing = feed(s, &with_context(input(2, 3, INPUT_ENTER), &empty_ctx)).unwrap();
+    assert_eq!(
+        (nothing.transition, nothing.message.as_str()),
+        (1, "Nothing selected")
+    );
+    // Toggle Copy=No while in Object mode.
+    let toggle = feed(s, &with_context(text(3, 3, "Copy=No"), &ctx)).unwrap();
+    assert_eq!((toggle.transition, toggle.message.as_str()), (1, "Copy=No"));
+    assert!(toggle
+        .prompt
+        .starts_with("Select planar surface for the mirror plane ( 3Point  Copy=No"));
+    // Typed surface name -> UNSUPPORTED (session untouched).
+    assert_eq!(
+        feed(s, &with_context(text(4, 3, "Wall"), &ctx)).unwrap_err(),
+        UNSUPPORTED
+    );
+    // Host resolves Wall's plane: origin=(0, 2.5, -1), normal=(0, 1, 0) -> y' = 5 - y.
+    let wall_plane = ContextRecord {
+        origin: [0.0, 2.5, -1.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 0.0, -1.0],
+        zaxis: [0.0, 1.0, 0.0],
+        ..top(&r)
+    };
+    let e = feed(s, &with_context(point(5, 3, [0.0, 2.5, -1.0]), &wall_plane)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let points = effect_points(s, e.request, e.effect).unwrap();
+    let want = columns([
+        [ONE, ZERO, ZERO],
+        [ZERO, "-0x1.0p+0", ZERO],
+        [ZERO, ZERO, ONE],
+        [ZERO, "0x1.4000000000000p+2", ZERO],
+    ]);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&points), bits(&want));
+    let done = resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Mirrored 1 object(s)")
+    );
+    nc_session_destroy(s);
+
+    // Degenerate plane normal on INPUT_POINT refuses cleanly without panicking.
+    let (s, _) = create_command(12, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "Object"), &ctx)).unwrap();
+    let bad_plane = ContextRecord {
+        zaxis: [0.0, 0.0, 0.0],
+        ..top(&r)
+    };
+    let cancelled = feed(s, &with_context(point(2, 3, [0.0, 0.0, 0.0]), &bad_plane)).unwrap();
+    assert_eq!(
+        (
+            cancelled.transition,
+            cancelled.effect,
+            cancelled.message.as_str()
+        ),
+        (4, 0, "Mirror: those points do not define a mirror plane")
+    );
+    nc_session_destroy(s);
 }
 
 // ------------------------------------------------------------------ Circle (#220)

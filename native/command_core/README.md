@@ -204,10 +204,11 @@ The matrix is computed here with Python's exact float evaluation order
 
 | outcome | effect |
 |---|---|
-| Rotate / Scale | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
+| Rotate / Scale / Mirror (Copy=No) | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled/Mirrored <n> object(s)" |
 | Mirror (Copy=Yes, its default) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored <n> copy(ies): <names>" |
+| Mirror 3Point / XAxis / YAxis / ZAxis / Object | native: 3Point prompts for three plane points; XAxis/YAxis/ZAxis mirror across the active CPlane at once; Object prompts for a planar surface and computes the reflection from the host-resolved surface plane (`INPUT_POINT` origin + `cplane.z` normal) |
 | zero factor, base-point reference, reference on the axis, degenerate plane | finishes with Python's refusal ("Scale: a scale factor of 0 would collapse the objects to a point", ...) |
-| Rotate Copy/UseLastCenter, Scale Copy/Rigid, Enter at the factor, Mirror 3Point/Copy/XAxis/YAxis/ZAxis/Object | `NC_UNSUPPORTED`: the host replays into the Python command |
+| Rotate Copy/UseLastCenter, Scale Copy/Rigid, Enter at the factor | `NC_UNSUPPORTED`: the host replays into the Python command |
 | SubCrv | "<Command>: the SubCrv option is not implemented yet" (as in Python) |
 
 `nc_session_effect_points` returns the matrix as four columns (the bottom row is 0 0 0 1),

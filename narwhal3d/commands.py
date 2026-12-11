@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import types
 import uuid
 
 import rhino3dm as r3
@@ -9884,7 +9885,8 @@ class _NativeEffectCommand:
         if reply.transition != native_command.EFFECT:
             self._native.close()
             return reply.message or None, True
-        if reply.effect_kind != self._native_effect:
+        expected = self._native_effect if isinstance(self._native_effect, tuple) else (self._native_effect,)
+        if reply.effect_kind not in expected:
             self._native.close()
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
         return self._apply_native(ctx, reply), True
@@ -10142,6 +10144,9 @@ class _NativeTransformCmd(_NativeEffectCommand):
         return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
 
     def _apply_native(self, ctx, reply):
+        self._native_copies = reply.effect_kind == native_command.EFFECT_COPY_TRANSFORMED
+        self._native_ids = "added" if self._native_copies else "moved"
+        self._native_moved = self._native_copies
         return _keeping_last_created(ctx, lambda: super(_NativeTransformCmd, self)._apply_native(ctx, reply))
 
     def _native_execute(self, module, adapter, ctx, session, reply, names):
@@ -12377,13 +12382,41 @@ class MirrorCmd(_NativeTransformCmd, _TransformCmd):
     )
 
     _native_command_id = native_command.COMMAND_MIRROR
-    _native_effect = native_command.EFFECT_COPY_TRANSFORMED
+    _native_effect = (native_command.EFFECT_COPY_TRANSFORMED, native_command.EFFECT_TRANSFORM_OBJECTS)
     _native_ids, _native_copies = "added", True
+    _OBJECT_PROMPT = "Select planar surface for the mirror plane"
 
     def __init__(self):
         super().__init__()
         self._three = False
         self._object = False
+
+    def feed(self, text, ctx):
+        if self._native is not None and self._native_prompt.startswith(self._OBJECT_PROMPT):
+            try:
+                return _NativeEffectCommand.feed(self, text, ctx)
+            except native_command.Unsupported:
+                sel = self._selection_names(ctx)
+                name = (text or "").strip() or (sel[0] if sel else "")
+                geom = ctx.geom_by_name(name)
+                face = bridge.planar_face_shape(geom) if geom is not None else None
+                frame = bridge._occt().face_plane(face) if face is not None else None
+                if frame is None:
+                    self._native.close()
+                    self._native = None
+                    return f"Mirror: {name} is not a planar surface, so it gives no mirror plane", True
+                origin, x, y, normal = frame
+                if cplane.normalize(normal) is None:
+                    self._native.close()
+                    self._native = None
+                    return f"Mirror: {name} gives no mirror plane", True
+                plane = types.SimpleNamespace(origin=origin, xaxis=x, yaxis=y, zaxis=normal)
+                reply = self._native.feed(
+                    native_command.INPUT_POINT, "", _registry_revision(ctx),
+                    plane, coords.MODEL_UNIT, sel, origin)
+                self._native_prompt = reply.prompt
+                return self._native_step(ctx, reply)
+        return super().feed(text, ctx)
 
     def on_mode(self, name, ctx):
         if name == "Object":

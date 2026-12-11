@@ -586,6 +586,15 @@ try:
               "the mirror copy keeps its source's object colour", (image.ObjectColor, image.ColorSource))
         attrs = obj("Line2").Attributes
         attrs.ObjectColor, attrs.ColorSource = (0, 0, 0, 255), r3.ObjectColorSource.ColorFromLayer
+        mirror_3pt = commands._mirror_xform(
+            (0.0, 0.0, 0.0), cplane.cross((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)))
+        mirror_x = commands._mirror_xform((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+        edit("Mirror Copy=No (in-place)", "Mirror", ["Copy=No", "0.3,0.7,0", "2.1,-1.9,0"],
+             "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror)})
+        edit("Mirror 3Point Copy=No", "Mirror", ["Copy=No", "3Point", "0,0,0", "1,0,0", "0,0,1"],
+             "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror_3pt)})
+        edit("Mirror XAxis Copy=No", "Mirror", ["Copy=No", "XAxis"],
+             "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror_x)})
     edit("Scale Enter default (handed to Python)", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
          handed=True, expect=lambda: {"Line2": xf("Line2", scale)})
     # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.
