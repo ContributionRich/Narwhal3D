@@ -9486,10 +9486,14 @@ def _command_hover(cmd, mouse_x, mouse_y, alt=False, shift=False):
         changed = set_active_snap(snapped,
                                   _pane_key(area) if area else None)
         # the preview should follow the SNAPPED point, or it would show
-        # a shape the click will not produce -- and the Ortho-restricted
+        # a shape the click will not produce -- and the helper/Ortho-restricted
         # one when no snap is in range (the click does the same)
-        effective = (snapped.point if snapped is not None
-                     else apply_ortho(cmd, pt, area, shift))
+        if snapped is not None:
+            effective = snapped.point
+        else:
+            helped = apply_polyline_helpers(cmd, pt, area, sp, region, suspend=alt)
+            effective = (helped if helped is not None
+                         else apply_ortho(cmd, pt, area, shift))
         # remember the unconstrained marker, then constrain it
         _constraint_cursor = effective
         effective = constrain_pick(cmd, effective)
@@ -10276,10 +10280,13 @@ class NARWHAL_OT_command_input(Operator):
                         if snapped is not None:
                             pt = snapped.point
                         else:
+                            helped = apply_polyline_helpers(
+                                cmd, pt, area, sp, region, suspend=event.alt)
                             # Shift (or the Ortho mode) restricts the
-                            # pick to ortho directions. Inferred: an object snap in
-                            # range wins -- it is an exact location on an object.
-                            pt = apply_ortho(cmd, pt, area, event.shift)
+                            # pick to ortho directions. Inferred: an object snap or
+                            # active helper snap in range wins.
+                            pt = (helped if helped is not None
+                                  else apply_ortho(cmd, pt, area, event.shift))
                         # the armed distance/angle/Tab constraint has the
                         # last word -- it is what the marker showed. A length still
                         # being TYPED counts too, and the click takes it with it.
@@ -14378,6 +14385,25 @@ def apply_ortho(cmd, point, area, shift_held):
     if base is None:
         return point
     return ortho.constrain(base, point, get_cplane(area), _ortho_angle)
+
+
+def apply_polyline_helpers(cmd, point, area, space, region, suspend=False):
+    """Host glue: return helper-snapped point within osnap aperture, or None."""
+    if suspend or point is None or cmd is None:
+        return None
+    hit_fn = getattr(cmd, "helper_snap_hit", None)
+    if not callable(hit_fn):
+        return None
+    rv3d = getattr(space, "region_3d", None) if space is not None else None
+    if rv3d is None or region is None:
+        return None
+    radius_px = getattr(_snap_settings, "radius_px", None)
+    if radius_px is None or radius_px <= 0.0:
+        return None
+    ppu = _pixels_per_unit(region, rv3d, point)
+    if ppu is None or ppu <= 0.0:
+        return None
+    return hit_fn(point, get_cplane(area), float(radius_px) / float(ppu))
 
 
 def constrain_pick(cmd, point):
