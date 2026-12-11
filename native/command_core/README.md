@@ -228,22 +228,27 @@ Orientation Circumference Area`.
 | input | result |
 |---|---|
 | centre, then a typed number, a typed (absolute/relative/CPlane) point or a pick | `Effect CREATE_CIRCLE` (12) in the CPlane of the radius input |
+| `Radius/Diameter`, bare `"diameter"`/`"radius"`, `Circumference`, `Area` (inline, sub-prompt, or parked before centre) | native size conversion (`d/2`, `c/(2*pi)`, `sqrt(a/pi)`) into `CREATE_CIRCLE` |
+| `2Point` / `3Point` (before first point) | native diameter circle / 3-point circumcircle into `CREATE_CIRCLE`; coincident/collinear or late choice refused |
+| `Vertical` (before first point) | native vertical plane `[u, n]`, Enter keeps prompt, typed number locks radius, pick sets direction; `APPLIED` reports `"Created <label> (vertical, r=<_num>)"` |
 | "2" at the radius | the radius, never a prefix of 2Point; at the centre it is the distance-constraint refusal |
 | a typo / an out-of-range number | re-prompts with the parser's message |
 | radius <= 0 (typed, or a pick at the centre) | finishes "Radius must be positive", nothing created |
 | Enter at the centre / Esc | `Cancelled`, "Circle cancelled" |
-| Deformable, 2Point, 3Point, Tangent, Vertical, Radius/Diameter, Circumference, Area (any step), and the bare words "diameter"/"radius" | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python `CircleCmd` |
-| AroundCurve, FitPoints, Orientation | "Circle: the <mode> option is not implemented yet" (as in Python) |
-| outcome APPLIED(label) | `Done`, "Created <label> (r=<%g radius>)" (the revision must advance) |
+| Deformable, AroundCurve, FitPoints, Tangent (any step), and Orientation at the plain Radius step | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python `CircleCmd` |
+| Orientation before centre or in 2Point/3Point/Vertical | refused natively with Python's message |
+| outcome APPLIED(label) | `Done`, "Created <label> (r=<%g radius>)" (or `(vertical, r=...)` for Vertical; the revision must advance) |
 
 `nc_session_effect_points` gives `{centre, frame x, frame y, {radius, 0, 0}}`; the reply/claim
 `point` is the centre. The frame is the active CPlane's x and y axes at the input that
-supplied the radius (Python reads `_active_cplane(ctx)` in `execute`). The Enter default
-`Radius <r>` is `_StickySizeMixin` state the Python Sphere/Cylinder/Cone share, so the host
-shows it and feeds it as typed text on Enter (as Scale's factor default); Enter that reaches the
-session cancels. Measured parity of option resolution: `opts.match("o")` branches 3Point and
-`"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
-overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
+supplied the radius (Python reads `_active_cplane(ctx)` in `execute`), or the 3Point/Vertical
+frame for those modes. The Enter default `Radius <r>` is `_StickySizeMixin` state the Python
+Sphere/Cylinder/Cone share, so the host shows it and feeds it as typed text on Enter (as
+Scale's factor default, except in Vertical mode where Enter keeps the prompt); Enter that
+reaches the session cancels. `_NativeCircleCmd` projects accepted native points and mode flags
+for `preview.segments`, so the rubber-band preview renders in native mode too. OURS: a
+non-finite circle (a radius that overflows) is refused ("Circle: the circle is not finite");
+Python builds a non-finite curve.
 
 ## Base protocol (#205)
 

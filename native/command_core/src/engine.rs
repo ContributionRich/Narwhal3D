@@ -18,8 +18,8 @@
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::protocol::{
-    Arg, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step, StepKind,
-    Value,
+    Arg, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec, Protocol,
+    Step, StepKind, Value,
 };
 use crate::text;
 use std::sync::{Arc, OnceLock};
@@ -483,7 +483,7 @@ pub enum Payload {
     TransformObjects(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
     CopyTransformed(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
-    CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    CreateCircle([f64; 3], f64, [[f64; 3]; 2], bool),
     /// Names and the scale matrix's columns for Rigid scaling in place / copied (#226).
     RigidTransformObjects(Vec<String>, [[f64; 3]; 4]),
     CopyRigidTransformed(Vec<String>, [[f64; 3]; 4]),
@@ -573,6 +573,72 @@ enum State {
     Finished,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CircleMode {
+    CenterRadius,
+    TwoPoint,
+    ThreePoint,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CircleSizeMode {
+    Radius,
+    Diameter,
+    Circumference,
+    Area,
+}
+
+impl CircleSizeMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Radius => "radius",
+            Self::Diameter => "diameter",
+            Self::Circumference => "circumference",
+            Self::Area => "area",
+        }
+    }
+
+    fn step_label(self) -> &'static str {
+        match self {
+            Self::Radius => "Radius:",
+            Self::Diameter => "Diameter:",
+            Self::Circumference => "Circumference:",
+            Self::Area => "Area:",
+        }
+    }
+
+    fn radius_from(self, value: f64) -> f64 {
+        match self {
+            Self::Radius => value,
+            Self::Diameter => value / 2.0,
+            Self::Circumference => value / (2.0 * std::f64::consts::PI),
+            Self::Area => (value / std::f64::consts::PI).sqrt(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CircleState {
+    mode: CircleMode,
+    size_mode: CircleSizeMode,
+    pending_size_value: Option<f64>,
+    locked_radius: Option<f64>,
+    vertical_result: Option<([f64; 3], f64, [[f64; 3]; 2])>,
+}
+
+impl Default for CircleState {
+    fn default() -> Self {
+        Self {
+            mode: CircleMode::CenterRadius,
+            size_mode: CircleSizeMode::Radius,
+            pending_size_value: None,
+            locked_radius: None,
+            vertical_result: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     command: Option<CommandId>,
@@ -595,6 +661,8 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// Circle (#220): mode, size-mode and Vertical state.
+    circle: CircleState,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -636,6 +704,7 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            circle: CircleState::default(),
         };
         session.after(0, step)
     }
@@ -1098,27 +1167,291 @@ impl Session {
         LineEnd::Line(p1, p2)
     }
 
-    /// MEASURED `CircleCmd.execute` (centre and radius): `typed <= 0` ends with "Radius must
-    /// be positive"; otherwise the circle lies in the active CPlane at the centre
-    /// (`bridge.make_circle(center, radius, cplane)`). The radius-equivalent size modes are
-    /// the host's, so the typed value IS the radius (`radius_from(v, "radius")`). OURS: a
-    /// circle whose centre, radius or frame is not finite is refused (Python builds a
-    /// non-finite curve there), as is a degenerate frame.
+    /// MEASURED `CircleCmd.execute` (#220): centre-and-radius (with Radius/Diameter,
+    /// Circumference and Area size modes), 2Point, 3Point and Vertical circles.
+    /// OURS: any circle whose centre, radius or frame is not finite is refused.
     fn circle(&self) -> Result<Payload, String> {
-        let (Some(Arg::Point(center)), Some(Arg::Number(radius))) =
-            (self.protocol.args.first(), self.protocol.args.get(1))
-        else {
-            unreachable!("Circle's steps are a point and a distance")
+        let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+        if let Some((center, radius, frame)) = self.circle.vertical_result {
+            if !radius.is_finite() || !finite(&center) || !frame.iter().all(finite) {
+                return Err("Circle: the circle is not finite".into());
+            }
+            return Ok(Payload::CreateCircle(center, radius, frame, true));
+        }
+        match self.circle.mode {
+            CircleMode::TwoPoint => {
+                let (Some(Arg::Point(a)), Some(Arg::Point(b))) =
+                    (self.protocol.args.first(), self.protocol.args.get(1))
+                else {
+                    return Err("Circle: the circle is not finite".into());
+                };
+                let d = text::dist(*a, *b);
+                if d <= 0.0 {
+                    return Err("Circle: the two ends of the diameter are the same point".into());
+                }
+                let center = [
+                    (a[0] + b[0]) / 2.0,
+                    (a[1] + b[1]) / 2.0,
+                    (a[2] + b[2]) / 2.0,
+                ];
+                let radius = d / 2.0;
+                if !radius.is_finite() || !finite(&center) || !self.frame.iter().all(finite) {
+                    return Err("Circle: the circle is not finite".into());
+                }
+                Ok(Payload::CreateCircle(center, radius, self.frame, false))
+            }
+            CircleMode::ThreePoint => {
+                let (Some(Arg::Point(p1)), Some(Arg::Point(p2)), Some(Arg::Point(p3))) = (
+                    self.protocol.args.first(),
+                    self.protocol.args.get(1),
+                    self.protocol.args.get(2),
+                ) else {
+                    return Err("Circle: the circle is not finite".into());
+                };
+                let u = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+                let v = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]];
+                let n = cross(u, v);
+                let nn = dot(n, n);
+                let uu = dot(u, u);
+                let vv = dot(v, v);
+                if !nn.is_finite() || !uu.is_finite() || !vv.is_finite() {
+                    return Err("Circle: the circle is not finite".into());
+                }
+                if nn <= 1e-24 * (uu * vv).max(1e-300) {
+                    return Err(
+                        "Circle: the three points are in a line, so no circle passes through them"
+                            .into(),
+                    );
+                }
+                let a = cross(v, n);
+                let b = cross(n, u);
+                let center = [
+                    p1[0] + (uu * a[0] + vv * b[0]) / (2.0 * nn),
+                    p1[1] + (uu * a[1] + vv * b[1]) / (2.0 * nn),
+                    p1[2] + (uu * a[2] + vv * b[2]) / (2.0 * nn),
+                ];
+                let radius = text::dist(center, *p1);
+                let Some(x) = normalize3([p1[0] - center[0], p1[1] - center[1], p1[2] - center[2]])
+                else {
+                    return Err("Circle: the circle is not finite".into());
+                };
+                let Some(n_unit) = normalize3(n) else {
+                    return Err("Circle: the circle is not finite".into());
+                };
+                let Some(y) = normalize3(cross(n_unit, x)) else {
+                    return Err("Circle: the circle is not finite".into());
+                };
+                let frame = [x, y];
+                if !radius.is_finite() || !finite(&center) || !frame.iter().all(finite) {
+                    return Err("Circle: the circle is not finite".into());
+                }
+                Ok(Payload::CreateCircle(center, radius, frame, false))
+            }
+            CircleMode::CenterRadius | CircleMode::Vertical => {
+                let (Some(Arg::Point(center)), Some(Arg::Number(typed))) =
+                    (self.protocol.args.first(), self.protocol.args.get(1))
+                else {
+                    return Err("Circle: the circle is not finite".into());
+                };
+                let typed = *typed;
+                if typed <= 0.0 {
+                    return Err("Radius must be positive".into());
+                }
+                let radius = self.circle.size_mode.radius_from(typed);
+                if !radius.is_finite() || !finite(center) || !self.frame.iter().all(finite) {
+                    return Err("Circle: the circle is not finite".into());
+                }
+                Ok(Payload::CreateCircle(*center, radius, self.frame, false))
+            }
+        }
+    }
+
+    fn apply_circle_size_label(&mut self) {
+        self.protocol
+            .set_step_label(1, self.circle.size_mode.step_label().into());
+    }
+
+    /// MEASURED `CircleCmd._vertical_circle_at`.
+    fn circle_vertical_at(&mut self, pick: [f64; 3], ctx: &Context) -> Step {
+        let Some(Arg::Point(center)) = self.protocol.args.first() else {
+            return Step {
+                message: Some("Circle: the circle is not finite".into()),
+                next: Next::Finish,
+                clear_selection: false,
+            };
         };
-        let radius = *radius;
-        if radius <= 0.0 {
-            return Err("Radius must be positive".into());
+        let center = *center;
+        let n = ctx.cplane.z;
+        let d = [
+            pick[0] - center[0],
+            pick[1] - center[1],
+            pick[2] - center[2],
+        ];
+        let dn = dot(d, n);
+        let d_proj = [d[0] - dn * n[0], d[1] - dn * n[1], d[2] - dn * n[2]];
+        let Some(u) = normalize3(d_proj) else {
+            return Step {
+                message: Some(
+                    "Circle: pick away from the centre to set the circle's direction".into(),
+                ),
+                next: Next::Continue,
+                clear_selection: false,
+            };
+        };
+        let r_raw = self
+            .circle
+            .locked_radius
+            .unwrap_or_else(|| text::dist(center, pick));
+        let r = self.circle.size_mode.radius_from(r_raw);
+        if r <= 0.0 || r.is_nan() {
+            return Step {
+                message: Some("Radius must be positive".into()),
+                next: Next::Continue,
+                clear_selection: false,
+            };
         }
         let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
-        if !radius.is_finite() || !finite(center) || !self.frame.iter().all(finite) {
-            return Err("Circle: the circle is not finite".into());
+        if !r.is_finite() || !finite(&center) || !finite(&u) || !finite(&n) {
+            return Step {
+                message: Some("Circle: the circle is not finite".into()),
+                next: Next::Finish,
+                clear_selection: false,
+            };
         }
-        Ok(Payload::CreateCircle(*center, radius, self.frame))
+        self.protocol.args.push(Arg::Number(r));
+        self.protocol.step_index = 2;
+        self.circle.vertical_result = Some((center, r, [u, n]));
+        Step {
+            message: None,
+            next: Next::Execute,
+            clear_selection: false,
+        }
+    }
+
+    /// MEASURED `CircleCmd`: handle option set/mode events and bare `"diameter"`/`"radius"`.
+    fn circle_handle_option_event(&mut self, event: OptionEvent, default_step: Step) -> Step {
+        match event {
+            OptionEvent::Mode(name) => match name.as_str() {
+                "2Point" | "3Point" => {
+                    if !self.protocol.args.is_empty() {
+                        return Step {
+                            message: Some(format!(
+                                "Circle: {name} is chosen before the first point"
+                            )),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                    }
+                    self.circle.pending_size_value = None;
+                    self.circle.locked_radius = None;
+                    self.circle.vertical_result = None;
+                    if name == "2Point" {
+                        self.circle.mode = CircleMode::TwoPoint;
+                        self.protocol.set_steps(vec![
+                            ("Start of diameter:".into(), StepKind::Point),
+                            ("End of diameter:".into(), StepKind::Point),
+                        ]);
+                    } else {
+                        self.circle.mode = CircleMode::ThreePoint;
+                        self.protocol.set_steps(vec![
+                            ("First point:".into(), StepKind::Point),
+                            ("Second point:".into(), StepKind::Point),
+                            ("Third point:".into(), StepKind::Point),
+                        ]);
+                    }
+                    Step {
+                        message: Some(format!("Circle: {name} mode")),
+                        next: Next::Continue,
+                        clear_selection: false,
+                    }
+                }
+                "Vertical" => {
+                    if !self.protocol.args.is_empty() {
+                        return Step {
+                            message: Some(
+                                "Circle: Vertical is chosen before the first point".into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                    }
+                    self.circle.mode = CircleMode::Vertical;
+                    self.circle.locked_radius = None;
+                    self.circle.vertical_result = None;
+                    self.protocol.reset_steps();
+                    self.apply_circle_size_label();
+                    Step {
+                        message: None,
+                        next: Next::Continue,
+                        clear_selection: false,
+                    }
+                }
+                _ => default_step,
+            },
+            OptionEvent::Set(name, value) => match name.as_str() {
+                "Radius/Diameter" => {
+                    let is_diam =
+                        matches!(&value, Value::Text(t) if t.eq_ignore_ascii_case("diameter"));
+                    self.circle.size_mode = if is_diam {
+                        CircleSizeMode::Diameter
+                    } else {
+                        CircleSizeMode::Radius
+                    };
+                    self.apply_circle_size_label();
+                    Step {
+                        message: Some(format!(
+                            "Circle: Radius/Diameter set -- the size step now accepts a {} value.",
+                            self.circle.size_mode.as_str()
+                        )),
+                        next: Next::Continue,
+                        clear_selection: false,
+                    }
+                }
+                "Circumference" | "Area" => {
+                    let pm = match self.circle.mode {
+                        CircleMode::TwoPoint => Some("2Point"),
+                        CircleMode::ThreePoint => Some("3Point"),
+                        CircleMode::CenterRadius | CircleMode::Vertical => None,
+                    };
+                    if let Some(pm) = pm {
+                        return Step {
+                            message: Some(format!(
+                                "Circle: {name} sets the size of a centre-and-radius circle; in {pm} mode the points fix the size"
+                            )),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                    }
+                    let Value::Number(v) = value else {
+                        return default_step;
+                    };
+                    self.circle.size_mode = if name == "Circumference" {
+                        CircleSizeMode::Circumference
+                    } else {
+                        CircleSizeMode::Area
+                    };
+                    if !self.protocol.args.is_empty() {
+                        self.protocol.args.push(Arg::Number(v));
+                        self.protocol.step_index += 1;
+                        return Step {
+                            message: None,
+                            next: Next::Execute,
+                            clear_selection: false,
+                        };
+                    }
+                    self.circle.pending_size_value = Some(v);
+                    Step {
+                        message: Some(format!(
+                            "Circle: {name}={} noted -- now pick the centre.",
+                            text::format_g(v)
+                        )),
+                        next: Next::Continue,
+                        clear_selection: false,
+                    }
+                }
+                _ => default_step,
+            },
+        }
     }
 
     /// The single OBJECTS_MULTI set a selection command collected.
@@ -1177,31 +1510,27 @@ impl Session {
         };
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
-                // MEASURED `CircleCmd._feed`: a bare "diameter"/"radius" sets the size mode
-                // before any option matching; that mode is the host's.
-                let word = crate::protocol::strip(t).to_lowercase();
-                if self.command == Some(CommandId::Circle)
-                    && (word == "diameter" || word == "radius")
-                {
-                    return Err(Error::Unsupported);
-                }
                 if let Some(option) = self.protocol.peek_option(t, ctx) {
                     if hosted.contains(&option) {
                         return Err(Error::Unsupported); // the host's compatibility path
                     }
                     // MEASURED (research_all_13 #021): Circle Orientation belongs at the
-                    // Radius prompt (step 1, after the center is picked). Hand off to the
-                    // host at the radius step; before the center, answer natively as
-                    // Python's `CircleCmd.on_mode` does.
+                    // Radius prompt (step 1, after the center is picked in plain mode). Hand
+                    // off to the host there; otherwise answer natively as Python's
+                    // `CircleCmd.on_mode` does.
                     if self.command == Some(CommandId::Circle) && option == "Orientation" {
-                        if self.protocol.step_index == 1 {
+                        if self.circle.mode == CircleMode::CenterRadius
+                            && self.protocol.args.len() == 1
+                        {
                             return Err(Error::Unsupported);
                         }
+                        let msg = if self.protocol.args.is_empty() {
+                            "Circle: Orientation is chosen at the Radius prompt (pick the center first)"
+                        } else {
+                            "Circle: Orientation is only available at the Radius prompt after picking the center"
+                        };
                         let step = Step {
-                            message: Some(
-                                "Circle: Orientation is chosen at the Radius prompt (pick the center first)"
-                                    .into(),
-                            ),
+                            message: Some(msg.into()),
                             next: Next::Continue,
                             clear_selection: false,
                         };
@@ -1238,6 +1567,124 @@ impl Session {
             || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
         if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
             let step = next.protocol.feed_text("1", ctx);
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Circle) && input != Input::Cancel {
+            // MEASURED `CircleCmd._feed`: a bare "diameter"/"radius" sets the size mode
+            // before option matching when no option sub-prompt is open.
+            if !next.protocol.has_pending_option() {
+                if let Input::Text(t) = input {
+                    let word = crate::protocol::strip(t).to_lowercase();
+                    if word == "diameter" || word == "radius" {
+                        let chosen = if word == "diameter" {
+                            "Diameter"
+                        } else {
+                            "Radius"
+                        };
+                        let value = Value::Text(chosen.into());
+                        next.protocol
+                            .set_option_value("Radius/Diameter", value.clone());
+                        let step = next.circle_handle_option_event(
+                            OptionEvent::Set("Radius/Diameter".into(), value),
+                            Step {
+                                message: None,
+                                next: Next::Continue,
+                                clear_selection: false,
+                            },
+                        );
+                        return Ok(next.after(request, step));
+                    }
+                }
+            }
+            // MEASURED `CircleCmd._feed` (Vertical mode at step 1): Enter keeps the prompt,
+            // a typed number locks the radius and stays, and a point sets the vertical plane.
+            if next.circle.mode == CircleMode::Vertical
+                && next.protocol.step_index == 1
+                && !next.protocol.has_pending_option()
+            {
+                match input {
+                    Input::Enter => {
+                        return Ok(next.after(
+                            request,
+                            Step {
+                                message: None,
+                                next: Next::Continue,
+                                clear_selection: false,
+                            },
+                        ));
+                    }
+                    Input::Point(pick) => {
+                        let step = next.circle_vertical_at(pick, ctx);
+                        return Ok(next.after(request, step));
+                    }
+                    Input::Text(t) => {
+                        let raw = crate::protocol::strip(t);
+                        if raw.is_empty() {
+                            return Ok(next.after(
+                                request,
+                                Step {
+                                    message: None,
+                                    next: Next::Continue,
+                                    clear_selection: false,
+                                },
+                            ));
+                        }
+                        if !next.protocol.matches_any_option(raw) {
+                            if let Ok(v) = text::parse_number(raw, ctx.model_unit) {
+                                next.circle.locked_radius = Some(v);
+                                return Ok(next.after(
+                                    request,
+                                    Step {
+                                        message: None,
+                                        next: Next::Continue,
+                                        clear_selection: false,
+                                    },
+                                ));
+                            }
+                            let center = match next.protocol.args.first() {
+                                Some(Arg::Point(c)) => Some(*c),
+                                _ => None,
+                            };
+                            let step =
+                                match text::parse_point(raw, &ctx.cplane, center, ctx.model_unit) {
+                                    Ok(pick) => next.circle_vertical_at(pick, ctx),
+                                    Err(e) => Step {
+                                        message: Some(e),
+                                        next: Next::Continue,
+                                        clear_selection: false,
+                                    },
+                                };
+                            return Ok(next.after(request, step));
+                        }
+                    }
+                    Input::Cancel => {}
+                }
+            }
+            let (mut step, event) = match input {
+                Input::Enter => next.protocol.feed_text_with_option_event("", ctx),
+                Input::Text(t) => next.protocol.feed_text_with_option_event(t, ctx),
+                Input::Point(p) => (next.protocol.feed_point(p).ok_or(Error::Unsupported)?, None),
+                Input::Cancel => unreachable!("handled above"),
+            };
+            if let Some(ev) = event {
+                step = next.circle_handle_option_event(ev, step);
+            }
+            // MEASURED `Command._feed`: if a VALUE size option (Circumference / Area) was
+            // parked before the centre, consume it as soon as the centre arrives.
+            if step.next == Next::Continue
+                && next.protocol.step_index == 1
+                && next.protocol.args.len() == 1
+            {
+                if let Some(pending) = next.circle.pending_size_value.take() {
+                    next.protocol.args.push(Arg::Number(pending));
+                    next.protocol.step_index += 1;
+                    step = Step {
+                        message: None,
+                        next: Next::Execute,
+                        clear_selection: false,
+                    };
+                }
+            }
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Copy)
@@ -1382,7 +1829,7 @@ impl Session {
             }
             Payload::RigidTransformObjects(_, m)
             | Payload::CopyRigidTransformed(_, m) => m.to_vec(),
-            Payload::CreateCircle(center, radius, [x, y]) => {
+            Payload::CreateCircle(center, radius, [x, y], _) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
             _ => Vec::new(),
@@ -1522,9 +1969,16 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                let message = if let Payload::CreateCircle(_, radius, _) = pending.payload {
-                    // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
-                    format!("Created {text} (r={})", text::format_g(radius))
+                let message = if let Payload::CreateCircle(_, radius, _, vertical) = pending.payload
+                {
+                    if vertical {
+                        // MEASURED `CircleCmd._vertical_circle_at`:
+                        // f"Created {display_name} (vertical, r={_num(r)})".
+                        format!("Created {text} (vertical, r={})", text::format_num(radius))
+                    } else {
+                        // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
+                        format!("Created {text} (r={})", text::format_g(radius))
+                    }
                 } else if creates {
                     format!("Created {text}")
                 } else {
@@ -1655,6 +2109,14 @@ fn scaling(p: [f64; 3], f: f64) -> [[f64; 3]; 4] {
     columns
 }
 
+fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !len.is_finite() || len < 1e-9 {
+        return None;
+    }
+    Some([v[0] / len, v[1] / len, v[2] / len])
+}
+
 /// MEASURED `LineCmd.on_mode`: the Line modes the host performs (its compatibility
 /// path) when chosen before the start point.
 pub const LINE_HOST_MODES: [&str; 8] = [
@@ -1669,21 +2131,11 @@ pub const LINE_HOST_MODES: [&str; 8] = [
 ];
 
 /// MEASURED `CircleCmd`: the options the host performs (its compatibility path) at any
-/// step: Deformable (Python stores it and still draws the exact circle), the 2Point,
-/// 3Point, AroundCurve, FitPoints, Tangent and Vertical constructions, and the
-/// radius-equivalent size options. `Orientation` is handed off at the Radius step only.
-pub const CIRCLE_HOST_OPTIONS: [&str; 10] = [
-    "Deformable",
-    "2Point",
-    "3Point",
-    "AroundCurve",
-    "FitPoints",
-    "Tangent",
-    "Vertical",
-    "Radius/Diameter",
-    "Circumference",
-    "Area",
-];
+/// step: Deformable (Python stores it and still draws the exact circle), and the
+/// document-dependent AroundCurve, FitPoints and Tangent constructions. `Orientation` is
+/// handed off at the plain Radius step only. Diameter, Circumference, Area, 2Point, 3Point
+/// and Vertical run natively (#220).
+pub const CIRCLE_HOST_OPTIONS: [&str; 4] = ["Deformable", "AroundCurve", "FitPoints", "Tangent"];
 
 enum LineEnd {
     Line([f64; 3], [f64; 3]),

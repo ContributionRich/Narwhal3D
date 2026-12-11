@@ -355,23 +355,51 @@ try:
         unchanged("non-positive radius", "Circle", lambda: run("Circle", "w1,1,1", "-2"), "Radius must be positive")
         check(commands._NativeCircleCmd._sticky_values[1] == 5.0, "a refused radius is not remembered (as Python)",
               commands._NativeCircleCmd._sticky_values)
-    # Hand-overs: an option the host performs replays the typed lines into the Python Circle.
+        # Native size and point modes (#220): Diameter, Circumference, Area, 2Point, 3Point, Vertical.
+        edit("Circle 2Point native", "Circle", ["2Point", "w0,0,0", "w4,0,0"], "Created Circle5 (r=2)",
+             undo="Circle", inserts=1, expect=lambda: {"Circle5": circle((2.0, 0.0, 0.0), 2.0)})
+        check(commands._NativeCircleCmd._sticky_values[1] == 5.0, "2Point does not overwrite sticky radius",
+              commands._NativeCircleCmd._sticky_values)
+        edit("Circle Diameter native", "Circle", ["w1,1,1", "Diameter", "4"], "Created Circle6 (r=2)",
+             undo="Circle", inserts=1, expect=lambda: {"Circle6": circle((1.0, 1.0, 1.0), 2.0)})
+        edit("Circle Circumference native", "Circle", ["w0,0,0", f"Circumference={2 * math.pi * 3:.17g}"],
+             "Created Circle7 (r=3)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle7": circle((0.0, 0.0, 0.0), 3.0)})
+        edit("Circle Area parked native", "Circle", [f"Area={math.pi * 4:.17g}", "w2,0,0"],
+             "Created Circle8 (r=2)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle8": circle((2.0, 0.0, 0.0), 2.0)})
+        edit("Circle 3Point native", "Circle", ["3Point", "w3,0,0", "w0,3,0", "w-3,0,0"],
+             "Created Circle9 (r=3)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle9": circle((0.0, 0.0, 0.0), 3.0)})
+        vert_plane = cplane.CPlane((1.0, 2.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        edit("Circle Vertical native", "Circle", ["Vertical", "w1,2,0", "", "2.5", "w1,10,0"],
+             "Created Circle10 (vertical, r=2.5)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle10": circle((1.0, 2.0, 0.0), 2.5, vert_plane)})
+        # Rubber-band preview in native mode (#220): CenterRadius, 2Point, 3Point, Vertical.
+        from narwhal3d import preview
+        for label, steps, cursor in (
+            ("CenterRadius preview", ["w0,0,0"], (3.0, 0.0, 0.0)),
+            ("2Point preview", ["2Point", "w0,0,0"], (4.0, 0.0, 0.0)),
+            ("3Point preview", ["3Point", "w3,0,0", "w0,3,0"], (-3.0, 0.0, 0.0)),
+            ("Vertical preview", ["Vertical", "w0,0,0", "2.5"], (5.0, 0.0, 0.0)),
+        ):
+            st.start_command("Circle")
+            for line in steps:
+                st.feed_line(line)
+            segs = preview.segments("Circle", st.active_command.args, cursor, cplane.WORLD_TOP, cmd=st.active_command)
+            check(st.active_command._native is not None and bool(segs), f"native Circle {label} renders", len(segs))
+            st.cancel()
+    # Hand-over: an option the host performs (Deformable) replays typed lines into Python Circle.
     applied = monitored.applied
     st.start_command("Circle")
-    st.feed_line("2Point")
-    check(st.history[-1] == "Circle: 2Point mode" and st.active_command._native is None,
-          "2Point handed to the Python Circle", st.history[-1])
-    for text in ("w0,0,0", "w4,0,0"):
-        st.feed_line(text)
-    check(st.history[-1] == "Created Circle5 (r=2)" and monitored.applied == applied
-          and obj("Circle5").Geometry.Encode() == circle((2.0, 0.0, 0.0), 2.0).Encode(),
-          "the Python Circle finished the 2Point circle", st.history[-1])
-    st.start_command("Circle")
-    for text in ("w1,1,1", "Diameter", "4"):
-        st.feed_line(text)
-    check(st.history[-1] == "Created Circle6 (r=2)" and monitored.applied == applied
-          and obj("Circle6").Geometry.Encode() == circle((1.0, 1.0, 1.0), 2.0).Encode(),
-          "a diameter after the centre: handed over with the centre replayed", st.history[-1])
+    st.feed_line("w1,1,1")
+    st.feed_line("Deformable=Yes")
+    check(st.active_command._native is None and st.history[-1] == "Deformable=Yes",
+          "Deformable handed to the Python Circle with centre replayed", st.history[-1])
+    st.feed_line("2")
+    check(st.history[-1] == "Created Circle11 (r=2)" and monitored.applied == applied
+          and obj("Circle11").Geometry.Encode() == circle((1.0, 1.0, 1.0), 2.0).Encode(),
+          "the Python Circle finished after Deformable hand-over", st.history[-1])
 
     for base, lines in (("Point", ["9,9,9"]), ("Line", ["w5,5,5", "w6,5,5"]), ("Circle", ["w5,5,5", "1"]),
                         ("Copy", ["0,0,0", "7,0,0", ""])):

@@ -2539,51 +2539,27 @@ fn circle_refuses_a_circle_that_is_not_finite() {
 }
 
 /// Abbreviations that are NOT offered at a step because they only abbreviate an option the step
-/// does not list (MEASURED by feeding each; the options' full names, and `o` / `a`, which also
-/// abbreviate a listed option, still reach the host at both steps).
+/// does not list (MEASURED by feeding each; the options' full names still reach the host at
+/// both steps).
 fn offered_at_step(typed: &str, at_radius: bool) -> bool {
-    let hidden_abbreviations: &[&str] = if at_radius {
-        &["d", "2p", "3P", "f", "t", "v"]
-    } else {
-        &["r", "c"]
-    };
+    let hidden_abbreviations: &[&str] = if at_radius { &["d", "f", "t"] } else { &[] };
     !hidden_abbreviations.contains(&typed)
 }
 
 #[test]
 fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
-    // Every hosted option, by name or prefix (MEASURED: opts.match("o") branches 3Point and
-    // "r" asks for Radius/Diameter's value), at either step; and Python's bare
-    // "diameter"/"radius" words. Nothing changes: the same request id is accepted again.
+    // The options still left to the host compatibility path (Deformable, AroundCurve,
+    // FitPoints, Tangent) return UNSUPPORTED and leave the session untouched: the same
+    // request id is accepted again.
     for typed in [
         "Deformable",
         "d",
         "Deformable=Yes",
-        "2Point",
-        "2p",
-        "3Point",
-        "3P",
         "AroundCurve",
-        "a",
         "FitPoints",
         "f",
-        "o",
         "Tangent",
         "t",
-        "Vertical",
-        "v",
-        "Radius/Diameter",
-        "Radius/Diameter=Diameter",
-        "r",
-        "Circumference",
-        "c",
-        "Circumference=10",
-        "Area",
-        "Area=3",
-        "diameter",
-        " Diameter ",
-        "radius",
-        "RADIUS",
     ] {
         for at_radius in [false, true] {
             let s = circle(0);
@@ -2625,6 +2601,267 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
             nc_session_destroy(s);
         }
     }
+    // At step 0, "a" abbreviates AroundCurve (hosted -> UNSUPPORTED); at step 1, "a"
+    // abbreviates Area (native -> opens the Area: value sub-prompt).
+    let s = circle(0);
+    assert_eq!(feed(s, &text(1, 0, "a")).err(), Some(UNSUPPORTED));
+    nc_session_destroy(s);
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(2, 0, "a")).unwrap();
+    assert_eq!((r.transition, r.prompt.as_str()), (1, "Area:"));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_diameter_mode_and_bare_words_halve_the_value() {
+    // Bare "diameter" after centre switches step 1 to "Diameter" and halves the typed value.
+    let s = circle(0);
+    feed(s, &text(1, 0, "w1,2,3")).unwrap();
+    let r = feed(s, &text(2, 0, " Diameter ")).unwrap();
+    assert_eq!(
+        r.message,
+        "Circle: Radius/Diameter set -- the size step now accepts a diameter value."
+    );
+    assert!(r.prompt.starts_with("Diameter ("), "{}", r.prompt);
+    assert!(
+        r.prompt.contains("Radius/Diameter=Diameter"),
+        "{}",
+        r.prompt
+    );
+    let e = feed(s, &text(3, 0, "10")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    assert_eq!(effect_points(s, 3, e.effect).unwrap()[3], [5.0, 0.0, 0.0]);
+    let done = resolve(s, &outcome(3, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=5)");
+    nc_session_destroy(s);
+
+    // Sub-prompt via "r" -> "d", then bare "radius" toggles back to the narrowed Radius prompt.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let sub = feed(s, &text(2, 0, "r")).unwrap();
+    assert_eq!(sub.prompt, "Radius/Diameter ( Radius  Diameter ):");
+    let set = feed(s, &text(3, 0, "d")).unwrap();
+    assert_eq!(
+        set.message,
+        "Circle: Radius/Diameter set -- the size step now accepts a diameter value."
+    );
+    let back = feed(s, &text(4, 0, "RADIUS")).unwrap();
+    assert_eq!(
+        back.message,
+        "Circle: Radius/Diameter set -- the size step now accepts a radius value."
+    );
+    assert_eq!(back.prompt, circle_prompt("Radius"));
+    let e = feed(s, &text(5, 0, "4")).unwrap();
+    assert_eq!(effect_points(s, 5, e.effect).unwrap()[3], [4.0, 0.0, 0.0]);
+    nc_session_destroy(s);
+
+    // Inline Radius/Diameter=Diameter and non-positive diameter refusal.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "Radius/Diameter=Diameter")).unwrap();
+    let bad = feed(s, &text(3, 0, "-4")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (4, "Radius must be positive")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_circumference_and_area_run_after_centre_and_park_before_centre() {
+    // Inline Circumference after centre executes immediately.
+    let s = circle(0);
+    feed(s, &text(1, 0, "w1,0,0")).unwrap();
+    let c_val = 2.0 * std::f64::consts::PI * 3.0;
+    let e = feed(s, &text(2, 0, &format!("Circumference={c_val:.17}"))).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 2, e.effect).unwrap();
+    assert_eq!(pts[0], [1.0, 0.0, 0.0]);
+    assert!((pts[3][0] - 3.0).abs() < 1e-12, "{pts:?}");
+    let done = resolve(s, &outcome(2, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=3)");
+    nc_session_destroy(s);
+
+    // Sub-prompt "c" -> value after centre.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let sub = feed(s, &text(2, 0, "c")).unwrap();
+    assert_eq!(sub.prompt, "Circumference:");
+    let e = feed(s, &text(3, 0, &format!("{c_val:.17}"))).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    assert!((effect_points(s, 3, e.effect).unwrap()[3][0] - 3.0).abs() < 1e-12);
+    nc_session_destroy(s);
+
+    // Parked Area BEFORE centre: noted, then executes immediately when centre is picked.
+    let s = circle(0);
+    let area_val = std::f64::consts::PI * 4.0; // r = 2
+    let parked = feed(s, &text(1, 0, &format!("Area={area_val:.17}"))).unwrap();
+    assert_eq!(parked.transition, 1);
+    assert!(
+        parked.message.starts_with("Circle: Area=")
+            && parked.message.ends_with(" noted -- now pick the centre."),
+        "{}",
+        parked.message
+    );
+    let e = feed(s, &text(2, 0, "w2,3,4")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 2, e.effect).unwrap();
+    assert_eq!(pts[0], [2.0, 3.0, 4.0]);
+    assert!((pts[3][0] - 2.0).abs() < 1e-12, "{pts:?}");
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_two_point_builds_exact_diameter_circle_and_refuses_coincident_or_late() {
+    let s = circle(0);
+    let mode = feed(s, &text(1, 0, "2p")).unwrap();
+    assert_eq!(mode.message, "Circle: 2Point mode");
+    assert!(
+        mode.prompt.starts_with("Start of diameter ("),
+        "{}",
+        mode.prompt
+    );
+    let p1 = feed(s, &text(2, 0, "w0,0,0")).unwrap();
+    assert!(p1.prompt.starts_with("End of diameter ("), "{}", p1.prompt);
+    // Size option refused in 2Point mode.
+    let no_size = feed(s, &text(3, 0, "Area=10")).unwrap();
+    assert_eq!(
+        no_size.message,
+        "Circle: Area sets the size of a centre-and-radius circle; in 2Point mode the points fix the size"
+    );
+    let e = feed(s, &text(4, 0, "w6,0,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts[0], [3.0, 0.0, 0.0]);
+    assert_eq!(pts[3], [3.0, 0.0, 0.0]);
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=3)");
+    nc_session_destroy(s);
+
+    // Coincident endpoints refuse.
+    let s = circle(0);
+    feed(s, &text(1, 0, "2Point")).unwrap();
+    feed(s, &text(2, 0, "w1,1,1")).unwrap();
+    let bad = feed(s, &text(3, 0, "w1,1,1")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (4, "Circle: the two ends of the diameter are the same point")
+    );
+    nc_session_destroy(s);
+
+    // Choosing 2Point after the first point is refused.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let late = feed(s, &text(2, 0, "2Point")).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Circle: 2Point is chosen before the first point")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_three_point_builds_exact_circumcircle_and_refuses_collinear_or_late() {
+    let s = circle(0);
+    let mode = feed(s, &text(1, 0, "3P")).unwrap();
+    assert_eq!(mode.message, "Circle: 3Point mode");
+    assert!(mode.prompt.starts_with("First point ("), "{}", mode.prompt);
+    let p1 = feed(s, &text(2, 0, "w3,0,5")).unwrap();
+    assert!(p1.prompt.starts_with("Second point ("), "{}", p1.prompt);
+    let p2 = feed(s, &text(3, 0, "w0,3,5")).unwrap();
+    assert!(p2.prompt.starts_with("Third point ("), "{}", p2.prompt);
+    let e = feed(s, &text(4, 0, "w-3,0,5")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    for k in 0..3 {
+        assert!((pts[0][k] - [0.0, 0.0, 5.0][k]).abs() < 1e-12, "{pts:?}");
+    }
+    assert!((pts[3][0] - 3.0).abs() < 1e-12, "{pts:?}");
+    // Frame x/y must be orthonormal and lie in z = 5.
+    assert!(
+        pts[1][2].abs() < 1e-12 && pts[2][2].abs() < 1e-12,
+        "{pts:?}"
+    );
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=3)");
+    nc_session_destroy(s);
+
+    // Collinear points refuse.
+    let s = circle(0);
+    feed(s, &text(1, 0, "3Point")).unwrap();
+    feed(s, &text(2, 0, "w0,0,0")).unwrap();
+    feed(s, &text(3, 0, "w1,1,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "w2,2,0")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Circle: the three points are in a line, so no circle passes through them"
+        )
+    );
+    nc_session_destroy(s);
+
+    // 3Point after first point is refused.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let late = feed(s, &text(2, 0, "3Point")).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Circle: 3Point is chosen before the first point")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_vertical_mode_locks_radius_keeps_prompt_on_enter_and_builds_vertical_plane() {
+    let s = circle(0);
+    let mode = feed(s, &text(1, 0, "v")).unwrap();
+    assert_eq!((mode.transition, mode.message.as_str()), (1, ""));
+    let c = feed(s, &text(2, 0, "w1,2,0")).unwrap();
+    assert_eq!((c.transition, c.prompt), (1, circle_prompt("Radius")));
+    // Enter at step 1 keeps the prompt in Vertical mode.
+    let keep = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((keep.transition, keep.message.as_str()), (1, ""));
+    // Pick on the CPlane normal through the centre refuses and stays.
+    let bad_dir = feed(s, &text(4, 0, "w1,2,5")).unwrap();
+    assert_eq!(
+        (bad_dir.transition, bad_dir.message.as_str()),
+        (
+            1,
+            "Circle: pick away from the centre to set the circle's direction"
+        )
+    );
+    // Typed number locks the radius and stays; then a pick sets only the direction.
+    let locked = feed(s, &text(5, 0, "2.5")).unwrap();
+    assert_eq!((locked.transition, locked.message.as_str()), (1, ""));
+    let e = feed(s, &text(6, 0, "w1,10,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    assert_eq!(pts[0], [1.0, 2.0, 0.0]);
+    assert_eq!(pts[1], [0.0, 1.0, 0.0], "x axis along pick direction +Y");
+    assert_eq!(pts[2], [0.0, 0.0, 1.0], "y axis along CPlane normal +Z");
+    assert_eq!(pts[3], [2.5, 0.0, 0.0], "locked radius preserved");
+    let done = resolve(s, &outcome(6, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (vertical, r=2.5)");
+    nc_session_destroy(s);
+
+    // Vertical + Diameter halves the locked value; Orientation in Vertical mode is refused.
+    let s = circle(0);
+    feed(s, &text(1, 0, "Vertical")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let ori = feed(s, &text(3, 0, "Orientation")).unwrap();
+    assert_eq!(
+        ori.message,
+        "Circle: Orientation is only available at the Radius prompt after picking the center"
+    );
+    feed(s, &text(4, 0, "Diameter")).unwrap();
+    feed(s, &text(5, 0, "6")).unwrap();
+    let e = feed(s, &text(6, 0, "w10,0,0")).unwrap();
+    assert_eq!(effect_points(s, 6, e.effect).unwrap()[3], [3.0, 0.0, 0.0]);
+    let done = resolve(s, &outcome(6, e.effect, 1, OUTCOME_APPLIED, "Circle2")).unwrap();
+    assert_eq!(done.message, "Created Circle2 (vertical, r=3)");
+    nc_session_destroy(s);
 }
 
 #[test]
