@@ -605,6 +605,36 @@ int main(void) {
     CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_POLYGON);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
+    /* Line (#219): nc_session_line_state reports Vertical/Angled/BothSides state and axis. */
+    NcSessionConfig lining_v = {NC_ABI_VERSION, sizeof lining_v, NC_COMMAND_LINE, 0, 9, NULL};
+    r = reply();
+    created = nc_session_create(&lining_v, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *linputs[3] = {"BothSides=Yes", "Vertical", "1,2,0"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 9;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)linputs[i];
+        input.text_len = strlen(linputs[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    NcLineState lstate;
+    memset(&lstate, 0, sizeof lstate);
+    lstate.version = NC_ABI_VERSION;
+    lstate.size = sizeof lstate;
+    CHECK(nc_session_line_state(created.session, &lstate) == NC_OK);
+    CHECK(lstate.step_index == 1 && lstate.pending_option == 0 && lstate.mode == NC_LINE_MODE_VERTICAL);
+    CHECK(lstate.flags == (NC_LINE_FLAG_BOTH_SIDES | NC_LINE_FLAG_HAS_AXIS));
+    CHECK(lstate.arg_count == 1 && lstate.arg_kinds[0] == NC_LINE_ARG_POINT);
+    CHECK(lstate.args[0][0] == 1.0 && lstate.args[0][1] == 2.0 && lstate.args[0][2] == 0.0);
+    CHECK(lstate.axis_origin[0] == 1.0 && lstate.axis_origin[1] == 2.0 && lstate.axis_dir[2] == 1.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
     puts("command-core C ABI witness: ok");
     return 0;
 }

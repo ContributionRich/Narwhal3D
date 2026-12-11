@@ -32,6 +32,9 @@ EFFECT_CREATE_ELLIPSE = 18
 EFFECT_CREATE_POLYGON, EFFECT_CREATE_POLYGON_POLYLINE = 20, 21
 EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 22, 23, 24
 POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
+LINE_MODE_PLAIN, LINE_MODE_VERTICAL, LINE_MODE_ANGLED, LINE_MODE_FOUR_POINT, LINE_MODE_BISECTOR = 0, 1, 2, 3, 4
+LINE_FLAG_BOTH_SIDES, LINE_FLAG_HAS_AXIS = 1, 2
+LINE_ARG_NONE, LINE_ARG_POINT, LINE_ARG_NUMBER = 0, 1, 2
 REPLY_CLEAR_SELECTION = 1
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
@@ -71,6 +74,21 @@ class _PolygonState(ctypes.Structure):
 
 PolygonState = collections.namedtuple(
     "PolygonState", "step_index pending_option num_sides inscribed edge star flip points")
+
+
+class _LineState(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("step_index", ctypes.c_uint32), ("pending_option", ctypes.c_uint32),
+                ("mode", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+                ("arg_count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("arg_kinds", ctypes.c_uint32 * 4),
+                ("args", (ctypes.c_double * 3) * 4),
+                ("axis_origin", ctypes.c_double * 3),
+                ("axis_dir", ctypes.c_double * 3)]
+
+
+LineState = collections.namedtuple(
+    "LineState", "step_index pending_option mode both_sides args axis")
 
 
 class _Context(ctypes.Structure):
@@ -148,6 +166,8 @@ def _lib():
             lib.nc_session_effect_points.restype = ctypes.c_int32
             lib.nc_session_polygon_state.argtypes = [_Session, ctypes.POINTER(_PolygonState)]
             lib.nc_session_polygon_state.restype = ctypes.c_int32
+            lib.nc_session_line_state.argtypes = [_Session, ctypes.POINTER(_LineState)]
+            lib.nc_session_line_state.restype = ctypes.c_int32
             lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
             lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
@@ -300,6 +320,26 @@ class Session:
             bool(flags & POLYGON_FLAG_INSCRIBED), bool(flags & POLYGON_FLAG_EDGE),
             bool(flags & POLYGON_FLAG_STAR), bool(flags & POLYGON_FLAG_FLIP),
             [tuple(record.points[i]) for i in range(record.point_count)])
+
+    def line_state(self):
+        """Read-only snapshot of live Line session state for host preview/axis glue (#219)."""
+        record = _LineState(version=ABI, size=ctypes.sizeof(_LineState))
+        status = _lib().nc_session_line_state(self._handle, ctypes.byref(record))
+        if status:
+            raise CommandError(f"nc_session_line_state failed ({status})")
+        args = []
+        for i in range(record.arg_count):
+            kind = record.arg_kinds[i]
+            if kind == LINE_ARG_POINT:
+                args.append(tuple(record.args[i]))
+            elif kind == LINE_ARG_NUMBER:
+                args.append(float(record.args[i][0]))
+        flags = record.flags
+        axis = ((tuple(record.axis_origin), tuple(record.axis_dir))
+                if (flags & LINE_FLAG_HAS_AXIS) else None)
+        return LineState(
+            record.step_index, int(record.pending_option), int(record.mode),
+            bool(flags & LINE_FLAG_BOTH_SIDES), args, axis)
 
     def set_cylinder_sticky(self, radius, height):
         """Pass the host's sticky `(radius, height)` defaults into a Cylinder session (#488)."""
