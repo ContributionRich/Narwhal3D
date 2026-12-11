@@ -331,8 +331,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
+// Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "371bb61ad3b279aa1b669739d7ce9a5341126c9840c00685fd9595482f1bad72";
+    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
 const REVIEWED_ADDITIONS: [&str; 81] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
