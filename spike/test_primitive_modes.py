@@ -1339,7 +1339,7 @@ class TestRectPlaneEdgeMidpoint(unittest.TestCase):
             if hasattr(geom, "Edges"):
                 # Planar surface Brep: inspect boundary vertices
                 pts = []
-                for i in range(geom.Vertices.Count):
+                for i in range(len(geom.Vertices)):
                     v = geom.Vertices[i].Location
                     pts.append((v.X, v.Y, v.Z))
                 return pts
