@@ -4,13 +4,11 @@
 scripts/check_pure_core.py probes the built library. This test pins the behaviour around it:
 the probe accepts the library named by NARWHAL_PURE_CORE with the pinned witness samples,
 refuses a library without the export, and native_nearest keeps polylines on PointAt on every
-platform that has not qualified the export, and on any rhino3dm whose own PointAt fails the
-polyline sample parity check. Run with the bundled runtime:
+platform that has not qualified the export. Run with the bundled runtime:
   NARWHAL_PURE_CORE=$PWD/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so \
       tools/blender-patched/5.2/python/bin/python3.13 spike/test_pure_core_polyline_samples_gate.py
 """
 import importlib.util
-import math
 import os
 from pathlib import Path
 import platform
@@ -25,6 +23,13 @@ import check_pure_core as gate  # noqa: E402
 
 LIBRARY = os.environ.get("NARWHAL_PURE_CORE", "")
 checks = []
+
+
+def point_at_samples(curve, n):
+    """The SDK's own PointAt at `sample`'s parameters."""
+    d = curve.Domain
+    return [(p.X, p.Y, p.Z) for p in (curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n)
+                                      for i in range(n + 1))]
 
 
 def check(ok, label):
@@ -93,7 +98,7 @@ else:
     native._polyline_sample_state = None
     if here in native.POLYLINE_SAMPLES_QUALIFIED_PLATFORMS:
         check(native.polyline_sample_capability() == "qualified",
-              f"{here} is qualified, its library carries the export and its rhino3dm passes parity")
+              f"{here} is qualified and its library carries the export")
         before = native._native_polyline_sample_calls
         check(native.sample(rect, 8) == expected
               and native._native_polyline_sample_calls == before + 1,
@@ -108,32 +113,14 @@ else:
             native._polyline_sample_state = None
             check(native.polyline_sample_capability().startswith(f"not qualified on {plat}/{machine}")
                   and native.sample(rect, 8) is None
-                  and native._point_at_samples(rect, 8) == expected,
+                  and point_at_samples(rect, 8) == expected,
                   f"{plat}/{machine} keeps PointAt, with the same samples")
     finally:
         sys.platform, platform.machine = real_platform, real_machine
         native._polyline_sample_state = None
-    # An SDK whose own PointAt rounds differently (a fused multiply-add) gives different
-    # reference samples on the witnesses: model that by nudging one.
-    real_point_at = native._point_at_samples
-
-    def nudged(curve, n):
-        pts = real_point_at(curve, n)
-        x, y, z = pts[1]
-        pts[1] = (math.nextafter(x, math.inf), y, z)
-        return pts
-
-    native._point_at_samples = nudged
-    try:
-        native._polyline_sample_state = None
-        check("differs" in native.polyline_sample_capability() and native.sample(rect, 8) is None,
-              "an SDK that fails the witness parity keeps PointAt")
-    finally:
-        native._point_at_samples = real_point_at
-        native._polyline_sample_state = None
-    check(native.polyline_sample_capability() == "qualified"
-          or here not in native.POLYLINE_SAMPLES_QUALIFIED_PLATFORMS,
-          "the parity check passes again with the real SDK")
+    check(not any(hasattr(native, name) for name in
+                  ("_point_at_samples", "_polyline_sample_witnesses", "_polyline_sample_parity")),
+          "the runtime SDK witness parity is retired (frozen in sample_witnesses.rs)")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

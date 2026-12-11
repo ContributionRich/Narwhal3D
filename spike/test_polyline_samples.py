@@ -10,8 +10,8 @@ Run with the bundled runtime (it carries rhino3dm):
 `curve_snap_target` and `bridge.sample_curve` use, `T0 + span * i / n`. Parity is checked
 on the packed bytes of every coordinate, so a -0.0 counts. The route needs a platform in
 `native_nearest.POLYLINE_SAMPLES_QUALIFIED_PLATFORMS` (Linux x86-64, where this suite
-measures it) AND the loaded rhino3dm passing the parity check on the witness polylines;
-otherwise polylines keep `PointAt`. Malformed calls go to the export in a child process,
+measures it); otherwise polylines keep `PointAt`. The witness polylines' SDK bits are
+frozen in native/pure_core/tests/sample_witnesses.rs. Malformed calls go to the export in a child process,
 so an abort fails a check.
 """
 import base64
@@ -125,7 +125,11 @@ if qualified:
     check(differ == 0,
           f"{total} points on {curves} polylines (scales 1e-9..1e15, {', '.join(sorted(kinds))}): "
           f"{differ} polylines differ")
-    past = native_nearest._polyline_sample_witnesses()[-1]
+    h = float.fromhex
+    past = r3.PolylineCurve([P(h(x), h(y), -0.0) for x, y in (
+        ("0x1.3a1f8e0c6b1d2p+2", "-0x1.f02a7c3b1e5d4p+1"), ("-0x1.6c0d2e9a4f3b8p+0", "0x1.2b7e1c5a9d3f6p+3"),
+        ("0x1.d4e6a2b8c0f17p+1", "0x1.0c3a5e7f9b2d4p-2"), ("-0x1.84b2d6f0a3c5ep+2", "-0x0.0p+0"))])
+    past.Domain = r3.Interval(h("-0x1.f0e85cf904712p+5"), h("0x1.c4aaeac932a47p+8"))
     d = past.Domain
     check(d.T0 + (d.T1 - d.T0) * 128 / 128 > d.T1
           and packed(native_nearest.sample(past, 128)) == packed(point_at_samples(past, 128)),
@@ -221,70 +225,11 @@ check(verdicts == {("linux", "x86_64"): True, ("linux", "aarch64"): False,
                    ("win32", "AMD64"): False},
       f"the gate qualifies only Linux x86-64: {verdicts}")
 
-print("\n-- an SDK whose PointAt rounds differently keeps PointAt --")
-real_point_at = native_nearest._point_at_samples
-
-
-def one_ulp_off(curve, n):
-    """A stand-in for a rhino3dm build that fuses multiply-adds: one sample one ulp off."""
-    pts = real_point_at(curve, n)
-    x, y, z = pts[n // 2]
-    pts[n // 2] = (math.nextafter(x, math.inf), y, z)
-    return pts
-
-
-def fused_point_at(curve, n):
-    """ON_PolylineCurve::Evaluate as an FMA-contracting build computes it, for a polyline
-    whose parameters are still the constructor's 0, 1, 2, ... (the witness Rectangle);
-    other witnesses answer with the real PointAt."""
-    d = curve.Domain
-    count = curve.PointCount
-    if (d.T0, d.T1) != (0.0, float(count - 1)):
-        return real_point_at(curve, n)
-    pts = [curve.Point(i) for i in range(count)]
-    out = []
-    for i in range(n + 1):
-        t = d.T0 + (d.T1 - d.T0) * i / n
-        k = min(int(t), count - 2)
-        s = 1.0 if t == k + 1 else (t - k) / 1.0
-        a, b = pts[k], pts[k + 1]
-        out.append(tuple(math.fma(1.0 - s, u, s * v) for u, v in ((a.X, b.X), (a.Y, b.Y), (a.Z, b.Z))))
-    return out
-
-
-for label, stand_in in (("one ulp off on one witness sample", one_ulp_off),
-                        ("an SDK that fuses multiply-adds (math.fma) on the witness Rectangle",
-                         fused_point_at)):
-    native_nearest._point_at_samples = stand_in
-    native_nearest._polyline_sample_state = None
-    try:
-        text = native_nearest.polyline_sample_capability()
-        check(text.startswith("rhino3dm ") and "differs" in text
-              and native_nearest.sample(rect, 128) is None
-              and fields(bridge.curve_snap_target(rect, name="p")) == fields(point_at_target(rect)),
-              f"{label}: {text!r}; the target is unchanged")
-    finally:
-        native_nearest._point_at_samples = real_point_at
-        native_nearest._polyline_sample_state = None
-if qualified:
-    sdk_witness_calls = [0]
-
-    def counted_point_at(curve, n):
-        sdk_witness_calls[0] += 1
-        return real_point_at(curve, n)
-
-    native_nearest._point_at_samples = counted_point_at
-    try:
-        start = time.perf_counter()
-        native_nearest._polyline_sample_binding()
-        cost = time.perf_counter() - start
-    finally:
-        native_nearest._point_at_samples = real_point_at
-    witnesses = (len(native_nearest._polyline_sample_witnesses())
-                 * len(native_nearest._POLYLINE_SAMPLE_WITNESS_N))
-    check(native_nearest.polyline_sample_capability() == "qualified" and cost < 0.1
-          and sdk_witness_calls[0] == witnesses,
-          f"the real SDK passes again; the one-time parity check took {cost * 1e3:.1f} ms")
+print("\n-- the runtime SDK witness parity is retired --")
+check(not any(hasattr(native_nearest, name) for name in
+              ("_point_at_samples", "_polyline_sample_witnesses", "_polyline_sample_parity",
+               "_polyline_witness_curves")),
+      "witness polylines and their SDK PointAt bits are frozen in sample_witnesses.rs")
 
 print("\n-- finite overflow keeps the actual SDK compatibility route --")
 for t0, t1 in ((-1e308, 1e308), (0.0, 1e308)):

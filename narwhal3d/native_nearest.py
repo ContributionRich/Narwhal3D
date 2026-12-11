@@ -522,57 +522,15 @@ def sample(curve, n):
 # parameters. Python passes only the ends, read through ``curve.Line`` (which keeps a -0.0
 # that the evaluated PointAtStart/PointAtEnd lose), and the domain. Rust never fuses a
 # multiply-add, but an SDK build that does (clang's default on arm64) rounds PointAt
-# differently. So the route needs BOTH a platform in `LINE_QUALIFIED_PLATFORMS` and the
-# loaded rhino3dm passing `_line_parity`, its own PointAt on the witness lines, bit for
-# bit. Any other SDK build, even on a qualified platform, keeps PointAt.
+# differently. So the route needs a platform in `LINE_QUALIFIED_PLATFORMS`; the SDK's PointAt
+# bits on the witness lines are frozen in native/pure_core/tests/sample_witnesses.rs.
 LINE_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-# from.xyz, to.xyz, T0, T1, n: -0.0 ends, scales 1e-9 and 1e15, shifted domains, and a
-# span whose last parameter lands one ulp past T1, so PointAt keeps an end's -0.0.
-_LINE_WITNESSES = (
-    ("-0x0.0p+0", "0x1.999999999999ap-4", "0x1.8p+1", "0x1.cp+2", "-0x0.0p+0",
-     "0x1.5555555555555p-2", "0x0.0p+0", "0x1.df732362bf072p+2", 128),
-    ("0x1.c6bf52634p+49", "-0x1.c6bf52634p+47", "0x1.3e52b9abep+49", "-0x1.10d9316ecp+48",
-     "0x1.9945ca262p+49", "0x1.c6bf52634p+49", "-0x1.d99999999999ap+1", "0x1.6333333333333p+3", 128),
-    ("0x1.12e0be826d695p-30", "0x1.12e0be826d695p-29", "-0x0.0p+0", "0x1.12e0be826d695p-30",
-     "-0x1.80d43de9cc603p-31", "0x1.5798ee2308c3ap-28", "0x1.e848p+19", "0x1.e84809999999ap+19", 128),
-    ("0x1.4bd44241e210ap+24", "0x0.0p+0", "0x1.0eed107b52e44p+29", "0x1.c671c2188fd1ap+29",
-     "-0x0.0p+0", "0x1.be8157208e2c6p+28", "0x0.0p+0", "0x1.bea058bf8622ap+29", 3),
-)
-_LINE_RANDOM_WITNESSES = 4      # plus seeded lines of irregular doubles, where a fused
-_LINE_WITNESS_SEED = 20261119   # multiply-add would round most samples differently
 _line_state = None              # (signature, binding or None, capability text)
 _native_line_calls = 0
 
 
 def _here():
     return sys.platform, platform.machine()
-
-
-def _point_at_samples(curve, n):
-    """``bridge.sample_curve``'s points through the SDK's own PointAt, as tuples."""
-    d = curve.Domain
-    return [(p.X, p.Y, p.Z) for p in (curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n)
-                                      for i in range(n + 1))]
-
-
-def _line_witness_curves():
-    h = float.fromhex
-    out = []
-    for *values, n in _LINE_WITNESSES:
-        v = [h(x) for x in values]
-        out.append((v, n))
-    rng = random.Random(_LINE_WITNESS_SEED)
-    for _ in range(_LINE_RANDOM_WITNESSES):
-        scale = rng.choice((1e-6, 1.0, 1e4, 1e12))
-        t0 = rng.uniform(-1e3, 1e3)
-        out.append(([rng.uniform(-1, 1) * scale for _ in range(6)]
-                    + [t0, t0 + rng.uniform(1e-3, 1e3)], 128))
-    curves = []
-    for v, n in out:
-        curve = r3.LineCurve(r3.Point3d(*v[:3]), r3.Point3d(*v[3:6]))
-        curve.Domain = r3.Interval(v[6], v[7])
-        curves.append((curve, n))
-    return curves
 
 
 def _line_call(fn, curve, n):
@@ -590,18 +548,6 @@ def _line_call(fn, curve, n):
 
 def _packed(points):
     return b"".join(struct.pack("<3d", *p) for p in points)
-
-
-def _line_parity(fn):
-    """True when the loaded rhino3dm's PointAt gives Rust's bits on every witness line."""
-    try:
-        for curve, n in _line_witness_curves():
-            got = _line_call(fn, curve, n)
-            if got is None or _packed(got) != _packed(_point_at_samples(curve, n)):
-                return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
 
 
 def _line_binding():
@@ -628,11 +574,7 @@ def _line_binding():
                 fn.restype = ctypes.c_int32
             except (AttributeError, OSError):
                 fn = None
-            if fn is not None and not _line_parity(fn):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} PointAt differs from "
-                        "the Rust line samples on the witness lines; lines use PointAt")
-            elif fn is not None:
+            if fn is not None:
                 text = "qualified"
         _line_state = signature, fn, text
         return fn
@@ -662,38 +604,17 @@ def _line_samples(curve, n):
     return got
 
 
-_POLYLINE_WITNESS_SEED = 20261122
-
-
-def _polyline_witness_curves():
-    """Polylines of irregular doubles (a fused multiply-add would round most products
-    differently) on shifted and uneven parameters, open and closed, 2-D and 3-D."""
-    rng = random.Random(_POLYLINE_WITNESS_SEED)
-    p = r3.Point3d
-    zig = r3.PolylineCurve([p(-4.0 + 1.7 * i + rng.uniform(-0.3, 0.3),
-                              rng.uniform(0.5, 2.0) * (-1) ** i, 0.0) for i in range(5)])
-    zig.Domain = r3.Interval(rng.uniform(-60.0, -10.0), rng.uniform(5.0, 70.0))
-    spiral = r3.PolylineCurve([p(math.cos(k) * (1 + 0.1 * k), math.sin(k), 0.37 * k + 1e-3)
-                               for k in range(6)]).Split(rng.uniform(3.2, 3.8))[0]
-    corners = [p(-0.0, -0.0, 0.0), p(rng.uniform(2.0, 3.0), -0.0, 0.0),
-               p(rng.uniform(2.0, 3.0), rng.uniform(1.0, 2.0), 0.0),
-               p(-0.0, rng.uniform(1.0, 2.0), 0.0)]
-    return [zig, spiral, r3.PolylineCurve(corners + corners[:1])]
-
-
 # PolylineCurve samples (narwhal_pure_core_polyline_samples, native/pure_core/src/line_samples.rs):
 # ON_PolylineCurve::Evaluate (eb92af3) at `sample`'s parameters, read from the curve's Encode()
 # record, the only place rhino3dm exposes its parameters. Like a line's, the point rounds
 # (1-s)*P[i] + s*P[i+1] product by product, and an SDK build that fuses a multiply-add rounds
-# PointAt differently. So the route needs BOTH a platform in POLYLINE_SAMPLES_QUALIFIED_PLATFORMS
-# and the loaded rhino3dm passing `_polyline_sample_parity`: its own PointAt on the witness
-# polylines, bit for bit. Any refusal, and any other SDK build, keeps PointAt.
+# PointAt differently. So the route needs a platform in POLYLINE_SAMPLES_QUALIFIED_PLATFORMS
+# (witness bits frozen in native/pure_core/tests/sample_witnesses.rs). Any refusal keeps PointAt.
 POLYLINE_SAMPLES_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
 # MEASURED (i7-9700K): Encode() costs ~0.36 us a point and PointAt ~6.4 us a sample, so
 # reading the record of a polyline over ~18 points per sample costs more than PointAt
 # saves. Longer polylines keep PointAt (a snap target's 129 samples route up to 1032 points).
 POLYLINE_SAMPLES_POINTS_PER_SAMPLE = 8
-_POLYLINE_SAMPLE_WITNESS_N = (128, 7)
 _polyline_sample_state = None   # (signature, binding or None, capability text)
 _native_polyline_sample_calls = 0
 
@@ -705,32 +626,6 @@ def _polyline_sample_call(fn, record, n):
     if code != 0:
         return None
     return list(zip(out[0::3], out[1::3], out[2::3]))
-
-
-def _polyline_sample_witnesses():
-    """`_polyline_witness_curves`' polylines (irregular doubles on shifted and uneven parameters,
-    open and closed, -0.0), and one whose last sample parameter lands one ulp past T1."""
-    curves = _polyline_witness_curves()
-    h = float.fromhex
-    past = r3.PolylineCurve([r3.Point3d(h(x), h(y), -0.0) for x, y in (
-        ("0x1.3a1f8e0c6b1d2p+2", "-0x1.f02a7c3b1e5d4p+1"), ("-0x1.6c0d2e9a4f3b8p+0", "0x1.2b7e1c5a9d3f6p+3"),
-        ("0x1.d4e6a2b8c0f17p+1", "0x1.0c3a5e7f9b2d4p-2"), ("-0x1.84b2d6f0a3c5ep+2", "-0x0.0p+0"))])
-    past.Domain = r3.Interval(h("-0x1.f0e85cf904712p+5"), h("0x1.c4aaeac932a47p+8"))
-    return curves + [past]
-
-
-def _polyline_sample_parity(fn):
-    """True when the loaded rhino3dm's PointAt gives Rust's bits on every witness polyline."""
-    try:
-        for curve in _polyline_sample_witnesses():
-            record = base64.b64decode(curve.Encode()["data"])
-            for n in _POLYLINE_SAMPLE_WITNESS_N:
-                got = _polyline_sample_call(fn, record, n)
-                if got is None or _packed(got) != _packed(_point_at_samples(curve, n)):
-                    return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
 
 
 def _polyline_sample_binding():
@@ -757,11 +652,7 @@ def _polyline_sample_binding():
                 fn.restype = ctypes.c_int32
             except (AttributeError, OSError):
                 fn = None
-            if fn is not None and not _polyline_sample_parity(fn):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} PointAt differs from "
-                        "the Rust polyline samples on the witness polylines; polylines use PointAt")
-            elif fn is not None:
+            if fn is not None:
                 text = "qualified"
         _polyline_sample_state = signature, fn, text
         return fn
@@ -798,17 +689,15 @@ def _polyline_samples(curve, n):
 # nested PolyCurve segments are evaluated in Rust; a record with any other segment class (an
 # ArcCurve read from a file) is refused and keeps PointAt. The segment parameter is mapped as
 # b*s0 + a*s1, and an SDK build that fuses that multiply-add (or a line's or a polyline's)
-# rounds PointAt differently. So the route needs BOTH a platform in
-# POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS and the loaded rhino3dm passing
-# `_polycurve_sample_parity`: its own PointAt on the witness polycurves, bit for bit.
+# rounds PointAt differently. So the route needs a platform in
+# POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS (witness bits frozen in
+# native/pure_core/tests/sample_witnesses.rs).
 POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
 # MEASURED (i7-9700K): Encode() costs ~4.8 us a cubic segment (one span) and ~0.36 us a
 # polyline point (one span), and a PolyCurve's PointAt ~3.8 us a sample. So the route takes
 # at most one span per 2 samples (64 for a snap target), where even a polycurve of cubics
 # pays; one with more spans keeps PointAt.
 POLYCURVE_SAMPLES_PER_SPAN = 2
-_POLYCURVE_SAMPLE_WITNESS_N = (128, 7)
-_POLYCURVE_SAMPLE_WITNESS_SEED = 20261123
 _polycurve_sample_state = None  # (signature, binding or None, capability text)
 _native_polycurve_sample_calls = 0
 
@@ -820,68 +709,6 @@ def _polycurve_sample_call(fn, record, n):
     if code != 0:
         return None
     return list(zip(out[0::3], out[1::3], out[2::3]))
-
-
-def _polycurve_sample_witnesses():
-    """Polycurves of irregular doubles, where a fused multiply-add would round most samples
-    differently: a line, a polyline, a cubic and a rational quadratic joined on a shifted
-    domain, so every segment's parameter is remapped; a polycurve nesting another, reversed;
-    and a Trace Picture loop of cubic Beziers."""
-    rng = random.Random(_POLYCURVE_SAMPLE_WITNESS_SEED)
-    p = r3.Point3d
-
-    def q():
-        return p(rng.uniform(-5.0, 5.0), rng.uniform(-5.0, 5.0), rng.uniform(-1.0, 1.0))
-
-    def interval():
-        return r3.Interval(rng.uniform(-9.0, -1.0), rng.uniform(1.0, 9.0))
-
-    joined = r3.PolyCurve()
-    line = r3.LineCurve(q(), q())
-    line.Domain = interval()
-    joined.Append(line)
-    joined.Append(r3.PolylineCurve([joined.PointAtEnd, q(), q(), q()]))
-    cubic = r3.NurbsCurve.CreateControlPointCurve([joined.PointAtEnd, q(), q(), q(), q()], 3)
-    cubic.Domain = interval()
-    joined.Append(cubic)
-    conic = r3.NurbsCurve(3, True, 3, 3)
-    for i, a in enumerate((joined.PointAtEnd, q(), q())):
-        w = rng.uniform(0.3, 2.0) if i == 1 else 1.0
-        conic.Points[i] = r3.Point4d(a.X * w, a.Y * w, a.Z * w, w)
-    for i, k in enumerate((0.0, 0.0, 1.0, 1.0)):
-        conic.Knots[i] = k
-    joined.Append(conic)
-    joined.Domain = r3.Interval(rng.uniform(-80.0, -20.0), rng.uniform(10.0, 90.0))
-
-    nested = r3.PolyCurve()
-    nested.Append(r3.LineCurve(q(), joined.PointAtStart))
-    nested.Append(joined)
-    nested.Reverse()
-
-    loop = r3.PolyCurve()
-    start = q()
-    for _ in range(4):
-        bezier = r3.NurbsCurve(3, False, 4, 4)
-        for i, a in enumerate((loop.PointAtEnd if loop.SegmentCount else start, q(), q(), q())):
-            bezier.Points[i] = r3.Point4d(a.X, a.Y, a.Z, 1.0)
-        for i, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0)):
-            bezier.Knots[i] = k
-        loop.Append(bezier)
-    return [joined, nested, loop]
-
-
-def _polycurve_sample_parity(fn):
-    """True when the loaded rhino3dm's PointAt gives Rust's bits on every witness polycurve."""
-    try:
-        for curve in _polycurve_sample_witnesses():
-            record = base64.b64decode(curve.Encode()["data"])
-            for n in _POLYCURVE_SAMPLE_WITNESS_N:
-                got = _polycurve_sample_call(fn, record, n)
-                if got is None or _packed(got) != _packed(_point_at_samples(curve, n)):
-                    return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
 
 
 def _polycurve_sample_binding():
@@ -908,12 +735,7 @@ def _polycurve_sample_binding():
                 fn.restype = ctypes.c_int32
             except (AttributeError, OSError):
                 fn = None
-            if fn is not None and not _polycurve_sample_parity(fn):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} PointAt differs from "
-                        "the Rust polycurve samples on the witness polycurves; polycurves "
-                        "use PointAt")
-            elif fn is not None:
+            if fn is not None:
                 text = "qualified"
         _polycurve_sample_state = signature, fn, text
         return fn

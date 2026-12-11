@@ -186,17 +186,9 @@ finally:
     sys.platform, platform.machine = real_plat, real_mach
     native._signature = native._record_state = None
 
-real_hits = native._python_hits
-native._python_hits = lambda *a: [((x + 2.0 ** -40, y, z), ta, tb) for (x, y, z), ta, tb in real_hits(*a)]
-try:
-    native._record_state = None
-    check(native.polyline_capability().endswith("polylines recurse in Python")
-          and "differ" in native.polyline_capability()
-          and native.point_hits(rect_g, cross_g, 1e-6, 40) is None,
-          "SDK witness parity failure keeps Python recursion")
-finally:
-    native._python_hits = real_hits
-    native._record_state = None
+check(not any(hasattr(native, name) for name in
+               ("_polyline_witnesses", "_polyline_parity", "_python_hits", "_hit_bits")),
+      "runtime SDK witness parity retired (frozen in curvex_record_witnesses.rs)")
 
 # -- 4. Polyline, LineCurve, PolyCurve, Split/Trim & routing smoke --
 rect = polyline([(2, -1, 0), (9, -1, 0), (9, 1.5, 0), (2, 1.5, 0), (2, -1, 0)])

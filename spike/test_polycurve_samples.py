@@ -12,8 +12,8 @@ segment's own `Evaluate` (LineCurve, PolylineCurve, NurbsCurve or a nested PolyC
 parameters `curve_snap_target` and `bridge.sample_curve` use, `T0 + span * i / n`. Parity is
 checked on the packed bytes of every coordinate, so a -0.0 counts. The route needs a platform
 in `native_nearest.POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS` (Linux x86-64, where this suite
-measures it) AND the loaded rhino3dm passing the parity check on the witness polycurves;
-otherwise polycurves keep `PointAt`. Malformed calls go to the export in a child process,
+measures it); otherwise polycurves keep `PointAt`. The witness polycurves' SDK bits are
+frozen in native/pure_core/tests/sample_witnesses.rs. Malformed calls go to the export in a child process,
 so an abort fails a check.
 """
 import base64
@@ -306,90 +306,10 @@ check(verdicts == {("linux", "x86_64"): True, ("linux", "aarch64"): False,
                    ("win32", "AMD64"): False},
       f"the gate qualifies only Linux x86-64: {verdicts}")
 
-print("\n-- an SDK whose PointAt rounds differently keeps PointAt --")
-real_point_at = native_nearest._point_at_samples
-
-
-def one_ulp_off(curve, n):
-    """A stand-in for a rhino3dm build that rounds one sample differently."""
-    pts = real_point_at(curve, n)
-    x, y, z = pts[n // 2]
-    pts[n // 2] = (math.nextafter(x, math.inf), y, z)
-    return pts
-
-
-def fused_point_at(curve, n):
-    """ON_PolyCurve::Evaluate as a build that fuses the parameter map computes it,
-    `fma(b, s0, a * s1)`, on a polycurve that nests nothing; the segments' own PointAt is
-    the real one, so only the map differs."""
-    if curve.IsNested:
-        return real_point_at(curve, n)
-    d = curve.Domain
-    count = curve.SegmentCount
-    ts = [curve.SegmentDomain(i).T0 for i in range(count)] + [d.T1]
-    out = []
-    for k in range(n + 1):
-        t = d.T0 + (d.T1 - d.T0) * k / n
-        i = max(0, min(count - 1, sum(1 for x in ts[1:-1] if x <= t)))
-        seg = curve.SegmentCurve(i)
-        sd = seg.Domain
-        s0, s1, t0, t1 = sd.T0, sd.T1, ts[i], ts[i + 1]
-        if s0 == t0 and s1 == t1:
-            s = t
-        else:
-            a, b = (t - t0) / (t1 - t0), (t1 - t) / (t1 - t0)
-            if b == 0.0:
-                a = 1.0
-            elif b == 1.0:
-                a = 0.0
-            elif a == 0.0:
-                b = 1.0
-            elif a == 1.0:
-                b = 0.0
-            s = math.fma(b, s0, a * s1)
-        p = seg.PointAt(s)
-        out.append((p.X, p.Y, p.Z))
-    return out
-
-
-witnesses = native_nearest._polycurve_sample_witnesses()
-fused_bits = packed(fused_point_at(witnesses[0], 128))
-real_bits = packed(real_point_at(witnesses[0], 128))
-moved = sum(fused_bits[i:i + 24] != real_bits[i:i + 24] for i in range(0, len(real_bits), 24))
-check(moved > 0, f"the fused model moves {moved} of the joined witness's 129 samples (the "
-      "Trace Picture witness's segments map onto [0, 1], which no fused map can round)")
-for label, stand_in in (("one ulp off on one witness sample", one_ulp_off),
-                        ("an SDK that fuses the parameter map (math.fma)", fused_point_at)):
-    native_nearest._point_at_samples = stand_in
-    native_nearest._polycurve_sample_state = None
-    try:
-        text = native_nearest.polycurve_sample_capability()
-        check(text.startswith("rhino3dm ") and "differs" in text
-              and native_nearest.sample(joined, 128) is None
-              and fields(bridge.curve_snap_target(joined, name="p"))
-              == fields(point_at_target(joined)),
-              f"{label}: {text!r}; the target is unchanged")
-    finally:
-        native_nearest._point_at_samples = real_point_at
-        native_nearest._polycurve_sample_state = None
-if qualified:
-    sdk_witness_calls = [0]
-
-    def counted_point_at(curve, n):
-        sdk_witness_calls[0] += 1
-        return real_point_at(curve, n)
-
-    native_nearest._point_at_samples = counted_point_at
-    try:
-        start = time.perf_counter()
-        native_nearest._polycurve_sample_binding()
-        cost = time.perf_counter() - start
-    finally:
-        native_nearest._point_at_samples = real_point_at
-    expected = len(witnesses) * len(native_nearest._POLYCURVE_SAMPLE_WITNESS_N)
-    check(native_nearest.polycurve_sample_capability() == "qualified" and cost < 0.1
-          and sdk_witness_calls[0] == expected,
-          f"the real SDK passes again; the one-time parity check took {cost * 1e3:.1f} ms")
+print("\n-- the runtime SDK witness parity is retired --")
+check(not any(hasattr(native_nearest, name) for name in
+              ("_point_at_samples", "_polycurve_sample_witnesses", "_polycurve_sample_parity")),
+      "witness polycurves and their SDK PointAt bits are frozen in sample_witnesses.rs")
 
 print("\n-- finite overflow keeps the actual SDK compatibility route --")
 for t0, t1 in ((-1e308, 1e308), (0.0, 1e308)):

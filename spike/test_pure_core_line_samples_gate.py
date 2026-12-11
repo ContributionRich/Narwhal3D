@@ -82,7 +82,7 @@ else:
     line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(2, 4, 8))
     if here in native.LINE_QUALIFIED_PLATFORMS:
         check(native.line_capability() == "qualified",
-              f"{here} is qualified, its library carries the export and its rhino3dm passes parity")
+              f"{here} is qualified and its library carries the export")
         check(native.sample(line, 4) == [(0.0, 0.0, 0.0), (0.5, 1.0, 2.0), (1.0, 2.0, 4.0),
                                           (1.5, 3.0, 6.0), (2.0, 4.0, 8.0)],
               f"{here} answers through the export")
