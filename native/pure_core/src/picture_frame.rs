@@ -1238,4 +1238,48 @@ mod tests {
             assert_eq!(init, [5.0, -2.0, 0.5, 0.0, 6.0, 0.0, 0.0, 0.0, 3.0]);
         }
     }
+
+    #[test]
+    fn around_curve_unit_basis_for_rectangle_and_plane() {
+        // Vertical line (0,0,0)->(0,0,10) at z=4 with CPlane normal +Z:
+        // unit basis (aspect=1, width=1) yields exact XY plane with normal +Z.
+        let [origin, u, v] = around_curve_frame(
+            [0.0, 0.0, 4.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            1.0,
+            [1.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        assert_eq!(u, [1.0, 0.0, 0.0]);
+        assert_eq!(v, [0.0, 1.0, 0.0]);
+        assert_eq!(cross3(u, v), [0.0, 0.0, 1.0]);
+        for c in corners(origin, u, v).unwrap() {
+            approx(c[2], 4.0, 1e-14);
+        }
+
+        // Arc tangent at 45 degrees in XY plane and oblique 3D NURBS tangent:
+        // unit basis u, v are orthonormal and u x v equals unit(tangent).
+        let inv_s2 = std::f64::consts::FRAC_1_SQRT_2;
+        for (pt, tan, up) in [
+            (
+                [10.0 * inv_s2, 10.0 * inv_s2, 0.0],
+                [-inv_s2, inv_s2, 0.0],
+                [0.0, 0.0, 1.0],
+            ),
+            ([2.0, -1.0, 3.0], [3.0, -4.0, 12.0], [0.0, 0.0, 1.0]),
+        ] {
+            let [_o, xu, yv] =
+                around_curve_frame(pt, tan, up, 1.0, [1.0, 0.0, 0.0], false).unwrap();
+            let t_unit = normalize3(tan).unwrap();
+            let n = cross3(xu, yv);
+            approx(norm3(xu), 1.0, 1e-13);
+            approx(norm3(yv), 1.0, 1e-13);
+            approx(dot3(xu, yv), 0.0, 1e-13);
+            approx(dot3(xu, t_unit), 0.0, 1e-13);
+            approx(dot3(yv, t_unit), 0.0, 1e-13);
+            approx(dot3(n, t_unit), 1.0, 1e-13);
+        }
+    }
 }

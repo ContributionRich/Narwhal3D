@@ -4969,6 +4969,9 @@ class _VerticalRectMixin:
         if self.args:
             return f"{self.name}: Vertical is chosen before the first point", False
         self._vertical_rect = True
+        self._around_curve_rect = False
+        if hasattr(self, "_three_point"):
+            self._three_point = False
         self.steps = list(self.VERT_STEPS)
         return None, False
 
@@ -4993,7 +4996,123 @@ class _VerticalRectMixin:
         return bridge.make_rectangle_3point(a, b, side, cplane.CPlane(a, e, n))
 
 
-class RectangleCmd(_VerticalRectMixin, Command):
+class _AroundCurveRectMixin:
+    """`Rectangle AroundCurve` / `Plane AroundCurve` (#451).
+
+    Reference help (commands/rectangle.htm): "AroundCurve: Draws a rectangle
+    perpendicular to a curve. Steps: Select a curve and pick the center of the
+    rectangle on the curve." After that the rectangle is sized like Center mode
+    (pick a corner in the perpendicular plane).
+
+    OURS (#451):
+    - Corner prompt is ``"Corner:"`` (matching Center mode).
+    - Picking off the curve snaps to the nearest point on the curve via
+      ``nearest.closest_point_on_curve`` (and refuses by name if ambiguous or
+      the curve has a degenerate tangent).
+    - In-plane orientation is stabilized in Rust via
+      ``picture.around_curve_frame(curve_pt, tangent, up_hint, 1.0, 1.0)``
+      using the active CPlane normal as ``up_hint`` (with deterministic
+      world-axis fallback when the tangent is collinear with ``up_hint``).
+    """
+
+    def _start_around_curve(self):
+        if self.args:
+            return f"{self.name}: AroundCurve is chosen before the first point", False
+        self._around_curve_rect = True
+        self._vertical_rect = False
+        if hasattr(self, "_three_point"):
+            self._three_point = False
+        # OURS (#451): Corner prompt matches Center mode.
+        self.steps = [
+            ("Select curve:", OBJECTS),
+            (f"Center of {self.name.lower()}:", POINT),
+            ("Corner:", POINT),
+        ]
+        self.step_index = 0
+        return (f"{self.name}: AroundCurve mode -- select a curve, pick the "
+                "center on the curve, then a corner."), False
+
+    def _resolve_around_curve_target(self, ctx, curve_ref):
+        if not curve_ref:
+            return None, f"{self.name}: no curve selected"
+        if isinstance(curve_ref, str):
+            getter = getattr(ctx, "geom_by_name", None)
+            if not callable(getter):
+                return None, f"{self.name}: no curve source is available"
+            geom = getter(curve_ref)
+            if geom is None:
+                return None, f"{self.name}: no object named {curve_ref!r}"
+            if not isinstance(geom, r3.Curve):
+                return None, (f"{self.name}: {curve_ref!r} is not a curve "
+                              "(AroundCurve requires a curve)")
+            if not getattr(geom, "IsValid", True):
+                return None, f"{self.name}: {curve_ref!r} is not a valid curve"
+            return geom, None
+        try:
+            geom = curve_inputs.resolve(ctx, curve_ref)
+        except curve_inputs.CurveInputError as exc:
+            return None, f"{self.name}: {exc}"
+        if not isinstance(geom, r3.Curve):
+            return None, (f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a curve "
+                          "(AroundCurve requires a curve)")
+        if not getattr(geom, "IsValid", True):
+            return None, f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a valid curve"
+        return geom, None
+
+    def _around_curve_boundary(self, ctx):
+        from . import nearest, picture
+
+        curve_ref, center_pick, corner_pick = self.args[:3]
+        curve, err = self._resolve_around_curve_target(ctx, curve_ref)
+        if err is not None:
+            return err
+        # OURS (#451): snap off-curve picks to the nearest point on the curve.
+        try:
+            cp = nearest.closest_point_on_curve(
+                curve,
+                tuple(float(c) for c in center_pick),
+                tolerance=_document_tolerance(ctx),
+            )
+        except ValueError as exc:
+            return f"{self.name}: cannot evaluate point on curve ({exc})"
+        if getattr(cp, "ambiguous", False):
+            return f"{self.name}: cannot determine a unique point on the curve from that pick"
+        try:
+            tan = curve.TangentAt(cp.t)
+            tangent = (float(tan.X), float(tan.Y), float(tan.Z))
+        except Exception:  # noqa: BLE001
+            return f"{self.name}: the curve has a degenerate tangent at that point"
+        if (not all(math.isfinite(c) for c in tangent)
+                or math.sqrt(sum(c * c for c in tangent)) <= 1e-12):
+            return f"{self.name}: the curve has a degenerate tangent at that point"
+
+        curve_pt = tuple(float(c) for c in cp.point)
+        up_hint = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
+        # OURS (#451): reuse Rust perpendicular curve frame via picture.around_curve_frame
+        # with unit aspect & width so (u, v) is the exact orthonormal in-plane basis.
+        try:
+            _origin, x_axis, y_axis = picture.around_curve_frame(
+                curve_pt, tangent, up_hint, 1.0, 1.0, is_corner_pick=False
+            )
+        except ValueError:
+            return f"{self.name}: the curve has a degenerate tangent at that point"
+
+        perp_plane = cplane.CPlane(curve_pt, x_axis, y_axis)
+        cu, cv, wc = perp_plane.from_world(curve_pt)
+        ku, kv, _wk = perp_plane.from_world(corner_pick)
+        if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
+            return (f"{self.name}: the centre and the corner must differ in both "
+                    "directions -- that rectangle would have no area")
+        corner = perp_plane.to_world(ku, kv, wc)
+        opposite = (
+            2.0 * curve_pt[0] - corner[0],
+            2.0 * curve_pt[1] - corner[1],
+            2.0 * curve_pt[2] - corner[2],
+        )
+        return bridge.make_rectangle(corner, opposite, perp_plane)
+
+
+class RectangleCmd(_AroundCurveRectMixin, _VerticalRectMixin, Command):
     # `Rectangle` -- two OPPOSITE corners (the command behavior,
     # "(Default) Draws the rectangle using two opposite corners."). Built in the
     # active CPlane as a closed polyline, so a rectangle drawn on Front stands up
@@ -5041,6 +5160,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
     def on_mode(self, name, ctx):
         if name == "Vertical":
             return self._start_vertical()
+        if name == "AroundCurve":
+            return self._start_around_curve()
         if name == "Center":
             # (the command behavior): "Center -- Draws the
             # rectangle from the center point and a corner." The result is an
@@ -5050,6 +5171,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # plane) expresses it exactly -- no new geometry needed.
             # Update the step labels so the prompts say "Center:"/"Corner:"
             # (the explicit-refusal policy: a prompt still reading "Corner 1:" is a quiet lie).
+            self._around_curve_rect = False
+            self._vertical_rect = False
             self.steps = [("Center:", POINT), ("Corner:", POINT)]
             return ("Rectangle: Center mode -- pick the centre, then a corner.",
                     False)
@@ -5066,6 +5189,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # Update the step labels so the prompts say "Corner 1:"/"Corner 2:"/
             # "Opposite side:" (the explicit-refusal policy: a prompt that mislabels its step is a
             # quiet lie).
+            self._around_curve_rect = False
+            self._vertical_rect = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
                           ("Opposite side:", POINT)]
             return ("Rectangle: 3Point mode -- pick two adjacent corners, then "
@@ -5080,7 +5205,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
             return ("Rectangle: Rounded -- after the corners, type the corner radius or "
                     "pick a point the corner passes through.", False)
-        # EdgeMidpoint / Vertical / AroundCurve: keep reporting as they did before
+        # EdgeMidpoint: keep reporting as it did before
         # (the explicit-refusal policy -- an unimplemented option must never look implemented).
         return f"Rectangle: the {name} option is not implemented yet", False
 
@@ -5094,29 +5219,32 @@ class RectangleCmd(_VerticalRectMixin, Command):
 
 
     def _apply_option(self, m, ctx):
-        # a later mode (Center / 3Point) REPLACES the steps; keep the radius step last.
-        # Only Center / 3Point choose the SHAPE: `Rounded` (or a refused option) must not
-        # overwrite `self.mode`, which the base sets for every MODE option.
+        # a later mode (Center / 3Point / AroundCurve) REPLACES the steps; keep the radius step last.
+        # Only Center / 3Point / AroundCurve choose the SHAPE: `Rounded` (or a refused option)
+        # must not overwrite `self.mode`, which the base sets for every MODE option.
         prev = self.mode
         out = super()._apply_option(m, ctx)
-        if m.status == opts.BRANCH and m.option.name not in ("Center", "3Point"):
+        if m.status == opts.BRANCH and (
+            m.option.name not in ("Center", "3Point", "AroundCurve")
+            or (m.option.name == "AroundCurve" and not getattr(self, "_around_curve_rect", False))
+        ):
             self.mode = prev
         if self._rounded and (not self.steps or self.steps[-1][0] != self.ROUNDED_PROMPT):
             self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
         return out
 
     def active_modes(self):
-        """The shape (Center / 3Point -- `self.mode`, which `_apply_option` keeps for
-        those two only) and, independently, Rounded."""
-        out = {self.mode} if self.mode in ("Center", "3Point") else set()
+        """The shape (Center / 3Point / AroundCurve -- `self.mode`, which `_apply_option`
+        keeps for those only) and, independently, Rounded."""
+        out = {self.mode} if self.mode in ("Center", "3Point", "AroundCurve") else set()
         if self._rounded:
             out.add("Rounded")
         return out
 
     def _corner_count(self):
         """How many args the shape takes before the Rounded radius."""
-        if self.mode == "3Point" or self._typed_length() is not None:
-            return 3                    # 3Point's points, or corner + length + width
+        if self.mode in ("3Point", "AroundCurve") or self._typed_length() is not None:
+            return 3                    # 3Point / AroundCurve args, or corner + length + width
         return 2
 
     def _current_label(self):
@@ -5136,7 +5264,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
 
     def _typed_length(self):
         """The SIGNED length typed at "Other corner or length", or None (a click)."""
-        if self.mode in ("Center", "3Point") or len(self.args) < 2:
+        if self.mode in ("Center", "3Point", "AroundCurve") or len(self.args) < 2:
             return None
         other = self.args[1]
         return None if isinstance(other, tuple) else float(other)
@@ -5264,6 +5392,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
 
     def _plain_rectangle(self, ctx):
         """The sharp-cornered rectangle the corner steps define (geometry or refusal)."""
+        if getattr(self, "_around_curve_rect", False):
+            return self._around_curve_boundary(ctx)
         p = self._active_cplane(ctx)
         if self.mode == "Center":
             centre, corner = self.args[:2]
@@ -5306,6 +5436,12 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 return str(e), True
             _, display_name = ctx.add_geometry(geom, "Rectangle")
             return f"Created {display_name} (corners R{radius:g})", True
+        if getattr(self, "_around_curve_rect", False):
+            geom = self._around_curve_boundary(ctx)
+            if isinstance(geom, str):
+                return geom, True
+            _, display_name = ctx.add_geometry(geom, "Rectangle")
+            return f"Created {display_name}", True
         p = self._active_cplane(ctx)
         if self.mode == "Center":
             # args = [centre, corner]. The rectangle is axis-aligned in the
@@ -5352,7 +5488,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
         return f"Created {display_name}", True
 
 
-class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
+class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Command):
     # `Plane` (the command behavior) -- draw a rectangle in the active CPlane
     # and cap it into a PLANAR SURFACE. This is the surface twin of `Rectangle`:
     # same two-opposite-corners pick, same `bridge.make_rectangle` boundary, but the
@@ -5414,12 +5550,16 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
         # call it the picked option.
         if name == "Vertical":
             return self._start_vertical()
+        if name == "AroundCurve":
+            return self._start_around_curve()
         if name == "3Point":
             # OURS: the same three picks as Rectangle 3Point (two adjacent corners, then the
             # opposite side); the result is the planar surface of that rectangle.
             if self.args:
                 return "Plane: 3Point is chosen before the first point", False
             self._three_point = True
+            self._vertical_rect = False
+            self._around_curve_rect = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
                           ("Opposite side:", POINT)]
             return None, False
@@ -5434,6 +5574,17 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                                                         self._active_cplane(ctx))
             except ValueError as e:
                 return f"Plane: {e}", True
+            try:
+                geom = bridge.make_planar_srf([boundary])[0]
+            except ValueError as e:
+                return f"Plane: {e}", True
+            _, display_name = ctx.add_geometry(geom, "Plane")
+            return (f"Created {display_name} "
+                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
+        if getattr(self, "_around_curve_rect", False):
+            boundary = self._around_curve_boundary(ctx)
+            if isinstance(boundary, str):
+                return boundary, True
             try:
                 geom = bridge.make_planar_srf([boundary])[0]
             except ValueError as e:
