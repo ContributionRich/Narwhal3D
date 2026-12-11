@@ -565,6 +565,23 @@ class CreateTests(Case):
         spec.loader.exec_module(observer)
         self.run_on("point", SESSIONS["point"](self.doc.revision()), label="Ünïcode ✓")
         self.assertEqual(ADAPTER.index(self.doc.file), observer.index(self.doc.file))
+        # A1 step 4: a master-carrying object's key is in BOTH witnesses (NWIDX02).
+        keyed = r3.Point(r3.Point3d(1, 2, 3))
+        keyed.SetUserString("Narwhal3D:KernelShape", "m-adapterkey")
+        self.doc.file.Objects.Add(keyed, r3.ObjectAttributes())
+        index = ADAPTER.index(self.doc.file)
+        self.assertIn(b"\x0c\0\0\0m-adapterkey", index)
+        self.assertEqual(index, observer.index(self.doc.file))
+
+    def test_index_carries_master_keys(self):
+        """A1 step 4: the NWIDX02 witness names each object's master key (empty for
+        none), so the registry derives the bindings from the adapter's publication."""
+        keyed = r3.Point(r3.Point3d(1, 2, 3))
+        keyed.SetUserString("narwhal3d:kernelshape", "m-adapterkey")
+        self.doc.file.Objects.Add(keyed, r3.ObjectAttributes())
+        index = ADAPTER.index(self.doc.file)
+        self.assertEqual(index[:8], b"NWIDX02\0")
+        self.assertTrue(index.endswith(b"\x0c\0\0\0m-adapterkey"), index[-40:])
 
     def test_python_function_originals_refused(self):
         add, add_line = ORIGINALS["add_point"], ORIGINALS["add_line"]

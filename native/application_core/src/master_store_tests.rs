@@ -355,3 +355,94 @@ fn rollback_scopes_are_bounded() {
     }
     assert_eq!(store.rollback_take(), Err(LIMIT));
 }
+
+#[test]
+fn only_the_binding_owner_derives_bindings_and_ids_parse_exactly() {
+    let (mut store, generation) = store_with("m-a", b"exact");
+    let (g2, _) = store.put(b"m-b", b"other", b"TopoDS_Solid").unwrap();
+    let one = object_id_of("00000000-0000-0000-0000-000000000001").unwrap();
+    let two = object_id_of("ffffffff-0000-0000-0000-0000000000a2").unwrap();
+    assert_eq!(two[0], 0xff);
+    assert_eq!(two[15], 0xa2);
+    let handle =
+        |s: &Store, id: ObjectId| s.object_master(&id).ok().map(|(k, g)| (k.to_string(), g));
+    let rows = [(one, "m-a"), (two, "m-a")];
+    assert_eq!(
+        store.document_published(7, &rows, &[]),
+        Ok((0, 0)),
+        "no owner named yet"
+    );
+    store.set_binding_owner(7);
+    assert_eq!(
+        store.document_published(8, &rows, &[]),
+        Ok((0, 0)),
+        "another owner"
+    );
+    assert_eq!(store.document_published(0, &rows, &[]), Ok((0, 0)));
+    assert_eq!(store.document_published(7, &rows, &[]), Ok((2, 0)));
+    assert_eq!(handle(&store, one), Some(("m-a".into(), generation)));
+    // Republishing the same witness changes nothing (and copies nothing).
+    let before = store.snapshot().unwrap();
+    assert_eq!(store.document_published(7, &rows, &[]), Ok((0, 0)));
+    let after = store.snapshot().unwrap();
+    assert!(store.snapshots_equal(before, after).unwrap());
+    // An in-place edit names a NEW key: rebinds to its live generation.
+    assert_eq!(
+        store.document_published(7, &[(one, "m-b")], &[]),
+        Ok((1, 0))
+    );
+    assert_eq!(handle(&store, one), Some(("m-b".into(), g2)));
+    // No key, or a key that is not live: unbound, never a guessed handle.
+    assert_eq!(
+        store.document_published(7, &[(one, ""), (two, "m-gone")], &[]),
+        Ok((0, 2))
+    );
+    assert_eq!(handle(&store, one), None);
+    assert_eq!(handle(&store, two), None);
+    // Absent objects unbind; duplicates count once.
+    store.document_published(7, &rows, &[]).unwrap();
+    assert_eq!(store.document_published(7, &[], &[one, one]), Ok((0, 1)));
+    assert_eq!(handle(&store, one), None);
+    assert!(handle(&store, two).is_some());
+    store.registry_owner_closed(8);
+    assert_eq!(
+        store.document_published(7, &[], &[two]),
+        Ok((0, 1)),
+        "only its own close"
+    );
+    // Re-naming the same owner keeps its bindings; another owner starts from none.
+    store.document_published(7, &rows, &[]).unwrap();
+    store.set_binding_owner(7);
+    assert!(
+        handle(&store, one).is_some(),
+        "re-claiming dropped the bindings"
+    );
+    store.set_binding_owner(9);
+    assert_eq!(
+        (handle(&store, one), handle(&store, two)),
+        (None, None),
+        "another document kept them"
+    );
+    store.set_binding_owner(7);
+    store.document_published(7, &rows, &[]).unwrap();
+    store.registry_owner_closed(7);
+    assert_eq!(
+        handle(&store, one),
+        None,
+        "a closed owner's bindings outlived it"
+    );
+    assert_eq!(
+        store.document_published(7, &rows, &[]),
+        Ok((0, 0)),
+        "closed owner"
+    );
+    for bad in [
+        "",
+        "00000000-0000-0000-0000-000000000000",
+        "0000000000000000000000000000000001",
+        "00000000-0000-0000-0000-00000000000g",
+        "00000000+0000-0000-0000-000000000001",
+    ] {
+        assert_eq!(object_id_of(bad), None, "{bad}");
+    }
+}

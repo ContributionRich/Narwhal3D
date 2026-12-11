@@ -72,13 +72,33 @@ class ObserverTests(unittest.TestCase):
     def test_index_does_not_serialize_geometry_and_preserves_names(self):
         oid = self.add(r3.Sphere(r3.Point3d(0, 0, 0), 2).ToBrep(), name='海')
         data = observer.index(self.file)
-        self.assertEqual(data[:12], b'NWIDX01\0\1\0\0\0')
+        self.assertEqual(data[:12], b'NWIDX02\0\1\0\0\0')
         self.assertEqual(data[12:48].decode('ascii'), oid)
         length, = struct.unpack_from('<I', data, 48)
-        self.assertEqual(data[52:].decode('utf-8'), '海')
-        self.assertEqual(len(data), 52 + length)
+        self.assertEqual(data[52:52 + length].decode('utf-8'), '海')
+        self.assertEqual(data[52 + length:], b'\0\0\0\0', 'no master key')
         self.file.Objects.FindId(oid).Geometry.Transform(r3.Transform.Translation(4, 0, 0))
         self.assertEqual(observer.index(self.file), data)
+
+    def test_index_and_masters_carry_the_master_key_the_geometry_names(self):
+        keyed = r3.Sphere(r3.Point3d(0, 0, 0), 2).ToBrep()
+        keyed.SetUserString('narwhal3d:kernelshape', 'm-0123abc')   # key match ignores case
+        keyed.SetUserString('other', 'x')
+        first, second = self.add(keyed, name='a'), self.add(name='b')
+        data = observer.index(self.file)
+        self.assertEqual(data[:12], b'NWIDX02\0\2\0\0\0')
+        row = bytes((len('a'),)) + b'\0\0\0a' + bytes((9,)) + b'\0\0\0m-0123abc'
+        self.assertEqual(data[12:48].decode('ascii') + data[48:48 + len(row)].hex(),
+                         first + row.hex())
+        self.assertTrue(data.endswith(second.encode() + b'\1\0\0\0b\0\0\0\0'))
+        missing = '00000000-0000-0000-0000-0000000000ff'
+        part = observer.masters(self.file, (second, missing, first, first))
+        self.assertEqual(part[:12], b'NWIDX02\0\2\0\0\0')
+        self.assertEqual(part[12:], data[12 + 36 + len(row):] + data[12:12 + 36 + len(row)])
+        keyed.SetUserString('narwhal3d:kernelshape', 'm 1')       # detached: no effect
+        self.file.Objects.FindId(first).Geometry.SetUserString('Narwhal3D:KernelShape', 'm é')
+        with self.assertRaisesRegex(RuntimeError, 'master key not admissible'):
+            observer.index(self.file)
 
     def test_complete_attribute_copy_is_detached(self):
         oid = self.add(name='all fields')

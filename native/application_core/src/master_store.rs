@@ -96,6 +96,9 @@ pub(crate) struct Store {
     rollbacks: Vec<u64>,
     next_generation: u64,
     next_snapshot: u64,
+    /// The object-registry owner whose document edits drive the bindings (0: none).
+    /// Exactly one document writes the bindings: a candidate model shares its UUIDs.
+    binding_owner: u64,
 }
 
 fn valid_object(object: &[u8]) -> Option<ObjectId> {
@@ -271,6 +274,86 @@ impl Store {
         }
         Arc::make_mut(&mut self.objects).remove(&id);
         Ok(())
+    }
+
+    /// Name the object-registry owner whose document publications drive the bindings
+    /// (0 releases the role). The bindings belong to ONE document: a different owner
+    /// (File > New/Open, or the document released) starts from none, and its next
+    /// `index` publication binds every object it holds. Undo captures keep their own.
+    pub(crate) fn set_binding_owner(&mut self, owner: u64) {
+        if owner != self.binding_owner {
+            self.objects = Arc::default();
+        }
+        self.binding_owner = owner;
+    }
+
+    /// A native publication of registry `owner` witnessed `present` objects (each
+    /// with the master key its geometry names, "" for none) and `absent` objects that
+    /// are no longer in its document (A1 step 4). When `owner` is the binding owner,
+    /// each present object is bound to the LIVE handle its key names (unbound when the
+    /// key is empty or not live) and each absent object is unbound. Another owner's
+    /// publication (a library or import candidate) changes nothing. Returns
+    /// (bindings set, bindings released).
+    pub(crate) fn document_published(
+        &mut self,
+        owner: u64,
+        present: &[(ObjectId, &str)],
+        absent: &[ObjectId],
+    ) -> Result<(u64, u64), i32> {
+        if owner == 0 || owner != self.binding_owner {
+            return Ok((0, 0));
+        }
+        let mut wanted = Vec::with_capacity(present.len());
+        for (id, key) in present {
+            let handle = self.table.get_key_value(*key).map(|(name, entry)| Binding {
+                key: name.clone(),
+                generation: entry.generation,
+            });
+            wanted.push((*id, handle));
+        }
+        let changed = wanted
+            .iter()
+            .any(|(id, want)| self.objects.get(id) != want.as_ref())
+            || absent.iter().any(|id| self.objects.contains_key(id));
+        if !changed {
+            return Ok((0, 0));
+        }
+        let grow = wanted
+            .iter()
+            .filter(|(id, want)| want.is_some() && !self.objects.contains_key(id))
+            .count();
+        if self.objects.len() + grow > MAX_ENTRIES {
+            return Err(LIMIT);
+        }
+        let objects = Arc::make_mut(&mut self.objects);
+        let (mut bound, mut released) = (0, 0);
+        for (id, want) in wanted {
+            match want {
+                Some(binding) => {
+                    if objects.insert(id, binding.clone()).as_ref() != Some(&binding) {
+                        bound += 1;
+                    }
+                }
+                None => released += u64::from(objects.remove(&id).is_some()),
+            }
+        }
+        for id in absent {
+            released += u64::from(objects.remove(id).is_some());
+        }
+        Ok((bound, released))
+    }
+
+    /// The registry owner driving the bindings (0: none).
+    #[cfg(test)]
+    pub(crate) fn binding_owner(&self) -> u64 {
+        self.binding_owner
+    }
+
+    /// A registry owner closed: it no longer drives the bindings.
+    pub(crate) fn registry_owner_closed(&mut self, owner: u64) {
+        if owner != 0 && owner == self.binding_owner {
+            self.set_binding_owner(0);
+        }
     }
 
     /// A copy (paste, Duplicate) binds `target` to `source`'s exact handle.
@@ -577,6 +660,57 @@ pub(crate) fn take_for_history(rollback: Option<u64>) -> Result<u64, i32> {
     })
 }
 
+/// A registry id (`xxxxxxxx-xxxx-...`, as the object registry admits) as the 16 UUID
+/// bytes the bindings key on; None for anything else (never guessed).
+pub(crate) fn object_id_of(text: &str) -> Option<ObjectId> {
+    let hex: Vec<u8> = text.bytes().filter(|b| *b != b'-').collect();
+    if hex.len() != 32 || text.len() != 36 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (i, pair) in hex.chunks(2).enumerate() {
+        let pair = std::str::from_utf8(pair).ok()?;
+        id[i] = u8::from_str_radix(pair, 16).ok()?;
+    }
+    valid_object(&id)
+}
+
+/// Process-store hook for the object registry: `owner` published `present`
+/// (registry id, master key) rows and `absent` registry ids.
+pub(crate) fn document_published(
+    owner: u64,
+    present: &[(&str, &str)],
+    absent: &[&str],
+    complete: bool,
+) -> Result<(u64, u64), i32> {
+    let parse = |id: &str| object_id_of(id).ok_or(INVALID);
+    let present: Vec<(ObjectId, &str)> = present
+        .iter()
+        .map(|(id, key)| Ok((parse(id)?, *key)))
+        .collect::<Result<_, i32>>()?;
+    let absent: Vec<ObjectId> = absent
+        .iter()
+        .map(|id| parse(id))
+        .collect::<Result<_, _>>()?;
+    with_store(|store| {
+        let mut absent = absent;
+        if complete && owner != 0 && owner == store.binding_owner {
+            // The witness is the whole document: whatever it does not list is gone.
+            let listed: std::collections::HashSet<_> = present.iter().map(|(id, _)| *id).collect();
+            absent.extend(store.objects.keys().filter(|id| !listed.contains(*id)));
+        }
+        store.document_published(owner, &present, &absent)
+    })
+}
+
+/// Process-store hook for the object registry: `owner` closed.
+pub(crate) fn registry_owner_closed(owner: u64) {
+    let _ = with_store(|store| {
+        store.registry_owner_closed(owner);
+        Ok(())
+    });
+}
+
 /// Release capture `handle` on behalf of the history record payload that owned it.
 pub(crate) fn release_snapshot(handle: u64) -> Result<(), i32> {
     with_store(|store| store.release(handle))
@@ -850,6 +984,17 @@ pub unsafe extern "C" fn narwhal_master_store_unbind_object_v1(object: *const u8
         return INVALID;
     };
     code(with_store(|s| s.unbind_object(object)))
+}
+
+/// Name the object-registry owner whose native document edits drive the object
+/// bindings (A1 step 4); 0 releases the role. A removal that owner publishes (the
+/// `index`/`publish` operations) unbinds the removed objects natively.
+#[unsafe(no_mangle)]
+pub extern "C" fn narwhal_master_store_binding_owner_v1(owner: u64) -> i32 {
+    code(with_store(|s| {
+        s.set_binding_owner(owner);
+        Ok(())
+    }))
 }
 
 /// Bind `target` to the exact handle `source` is bound to (copy/paste).

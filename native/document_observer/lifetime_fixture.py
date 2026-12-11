@@ -55,7 +55,7 @@ def windows_refuses(loader, check):
         calls.append(True)
         raise AssertionError('unqualified native lifetime entry point was called')
 
-    module = types.SimpleNamespace(observe=forbidden, index=forbidden,
+    module = types.SimpleNamespace(observe=forbidden, index=forbidden, masters=forbidden,
                                    copy_attributes=forbidden, object_count=forbidden,
                                    master_lifetime_abi=forbidden)
     for name in ('lease_bind', 'lease_key', 'lease_unbind', 'lease_hold',

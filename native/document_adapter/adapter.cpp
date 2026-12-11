@@ -184,15 +184,37 @@ void u32(Bytes& out, uint32_t value) {
 
 struct Row { std::string id, name; };
 
-// Byte-identical to the observer's NWIDX01 index (observer.cpp observe_impl, full=false):
-// the registry receives exactly the witness format it already admits.
+// A1 step 4: the exact-master key a geometry names, exactly as the observer reads it
+// (observer.cpp master_key): userdata UUID + matched RTTI, case-insensitive key,
+// an inadmissible key refused by name.
+std::string master_key(const ON_Object& geometry) {
+    const auto* list = dynamic_cast<const ON_UserStringList*>(
+        geometry.GetUserData(ON_CLASS_ID(ON_UserStringList)));
+    if (!list) return {};
+    const ON_wString wanted(L"Narwhal3D:KernelShape");
+    for (int i = 0; i < list->m_e.Count(); ++i) {
+        const auto& entry = list->m_e[i];
+        if (!ON_wString::EqualOrdinal(entry.m_key, wanted, true)) continue;
+        const ON_String value(entry.m_string_value);
+        const auto length = static_cast<size_t>(value.Length());
+        if (length > 256) throw Failure(Refused, "document master key not admissible");
+        std::string key(value.Array() ? value.Array() : "", length);
+        for (unsigned char c : key)
+            if (c < 0x21 || c > 0x7e) throw Failure(Refused, "document master key not admissible");
+        return key;
+    }
+    return {};
+}
+
+// Byte-identical to the observer's NWIDX02 index (observer.cpp observe_impl, full=false):
+// the registry receives exactly the witness format it already admits, master keys included.
 Bytes index_bytes(const ONX_Model& model, std::vector<Row>* rows) {
     if (model.ActiveAndDeletedComponentCount(ON_ModelComponent::Type::RenderLight) != 0)
         throw Failure(Refused, "render-light documents are not implemented yet");
     const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
     if (count > max_rows) throw Failure(Refused, "document row limit");
     Bytes output;
-    append(output, "NWIDX01\0", 8);
+    append(output, "NWIDX02\0", 8);
     u32(output, count);
     ONX_ModelComponentIterator iterator(model, ON_ModelComponent::Type::ModelGeometry);
     unsigned seen = 0;
@@ -212,6 +234,9 @@ Bytes index_bytes(const ONX_Model& model, std::vector<Row>* rows) {
         if (length > max_name) throw Failure(Refused, "document name limit");
         u32(output, static_cast<uint32_t>(length));
         append(output, name.Array(), length);
+        const auto key = master_key(*component->Geometry(nullptr));
+        u32(output, static_cast<uint32_t>(key.size()));
+        append(output, key.data(), key.size());
         if (rows) rows->push_back({std::string(id, 36), std::string(name.Array() ? name.Array() : "", length)});
     }
     if (seen != count) throw std::runtime_error("document membership changed during indexing");
@@ -237,6 +262,10 @@ std::vector<Row> decode(const Bytes& data) {
         if (data.size() - at < length) throw std::runtime_error("truncated index witness");
         row.name.assign(reinterpret_cast<const char*>(&data[at]), length);
         at += length;
+        const uint32_t key = read_u32(data, at);   // master key: verified by the registry
+        at += 4;
+        if (data.size() - at < key) throw std::runtime_error("truncated index witness");
+        at += key;
         rows.push_back(std::move(row));
     }
     return rows;
@@ -2553,7 +2582,7 @@ PyMethodDef methods[] = {
      "apply_set_mode(adapter, file3dm, slot, generation, request, effect, owner) -> dict"},
     {"apply_translate_objects", apply_translate_objects, METH_VARARGS,
      "apply_translate_objects(adapter, file3dm, slot, generation, request, effect, owner) -> dict"},
-    {"index", index, METH_O, "NWIDX01 index witness (byte-identical to the observer's index)."},
+    {"index", index, METH_O, "NWIDX02 index witness (byte-identical to the observer's index)."},
     {"sdk_calls", sdk_calls, METH_NOARGS, "Diagnostic count of rhino3dm SDK boundary calls."},
     {"fault", fault, METH_NOARGS, "Compiled qualification fault (0 in production builds)."},
     {nullptr, nullptr, 0, nullptr}};

@@ -25,9 +25,12 @@ RTTI reads model components. The original rhino3dm/Blender binaries are not repl
 
 ## What is observed
 
-`index(file)` returns `NWIDX01\0`, a u32 little-endian count, and rows consisting of
-36 canonical UUID bytes plus a length-prefixed UTF-8 name. It does not serialize
-geometry. Stable object-count/display lookup uses the existing native UUID/count
+`index(file)` returns `NWIDX02\0`, a u32 little-endian count, and rows consisting of
+36 canonical UUID bytes, a length-prefixed UTF-8 name and the length-prefixed ASCII
+exact-master key the geometry names (the `Narwhal3D:KernelShape` user string, empty
+for none). `masters(file, ids)` returns the same rows for just the named objects in
+the document. Neither serializes geometry. The retired `NWIDX01` (no keys) is refused
+by the registry by name. Stable object-count/display lookup uses the existing native UUID/count
 accessors; snapshots, explicit name-index synchronization and persistence perform
 stronger observation.
 

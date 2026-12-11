@@ -242,6 +242,19 @@ pub(crate) enum ObservationRequest {
         revision: u64,
         rebuild: bool,
     },
+    /// A1 step 4: an NWIDX02 witness of exactly the named objects (an add, replace,
+    /// paste, insert, delete or in-place edit). Present rows bind to the master key
+    /// their geometry names, named ids missing from the witness unbind. Changes no
+    /// registry row or revision.
+    /// With `complete` (and no `ids`) the witness is the whole document (`index`):
+    /// every row binds and any bound object it does not list unbinds.
+    Masters {
+        owner: u64,
+        #[serde(deserialize_with = "bounded_items")]
+        ids: Vec<String>,
+        #[serde(default)]
+        complete: bool,
+    },
     Check {
         owner: u64,
         revision: u64,
@@ -425,8 +438,19 @@ pub(crate) struct Registry {
     owners: HashMap<u64, Owner>,
     next: u64,
     retained: Arc<AtomicUsize>,
+    /// The process registry: its owners' document edits drive the exact-master object
+    /// bindings (A1 step 4, `master_store::document_objects_removed`). A registry a
+    /// test builds on its own never touches the process store.
+    pub(crate) drives_bindings: bool,
 }
 impl Registry {
+    /// The process-wide registry, whose publications drive the master bindings.
+    pub(crate) fn process() -> Self {
+        Self {
+            drives_bindings: true,
+            ..Self::default()
+        }
+    }
     fn allocate(&mut self) -> Result<u64> {
         self.next = self.next.checked_add(1).ok_or("handle_exhausted")?;
         Ok(self.next)
@@ -513,6 +537,11 @@ impl Registry {
                 Ok(json!({"revision_token":format!("docobs:{owner}:{revision}:{hex}")}))
             }
             ObservationRequest::Index { owner, revision } => self.live_index(owner, revision, data),
+            ObservationRequest::Masters {
+                owner,
+                ids,
+                complete,
+            } => self.live_masters(owner, ids, complete, data),
             ObservationRequest::Publish {
                 owner,
                 revision,
@@ -678,6 +707,9 @@ impl Registry {
             }
             Request::Close { owner } => {
                 self.owners.remove(&owner).ok_or("invalid_owner")?;
+                if self.drives_bindings {
+                    crate::master_store::registry_owner_closed(owner);
+                }
                 Ok(json!({}))
             }
             Request::Info { owner } => Ok(self.owner(owner)?.info()),

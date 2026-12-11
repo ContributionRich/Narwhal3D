@@ -43,134 +43,69 @@ def _loaded_kernel():
 # ------------------------------------------------- object -> exact master bindings
 #
 # application_core binds each document OBJECT (UUID) to the master handle its geometry
-# names (`kernel.bind_object`). That table is process-wide and keyed by UUID alone, so
-# exactly ONE model writes it: the published document (`state.app_state.model`). Other
-# models share UUIDs with it -- a library candidate is `File3dm.Decode(document.Encode())`
-# whose objects get fresh copies -- and binding from one would point the DOCUMENT's
-# objects at the candidate's masters, then unbind them when the candidate deletes rows.
-# Without an application state (headless tools and suites) the model most recently
-# edited owns the bindings; a change of owner releases the previous owner's.
+# names, and DERIVES those bindings itself (A1 step 4): the observer's NWIDX02 witness
+# carries each object's master key, and the binding owner's registry publications
+# (`index`, and `masters` for named objects) bind or release natively. Python only
+# names WHICH model is the document and WHEN to publish.
 #
-# Hooks: table Add/Delete (immediate), each snapshot (objects re-copied because they
-# changed in place, and bound ids no longer present), native adapter edits, Undo/Redo
-# (`restore`: the record's native capture, exactly), and a whole-document rebind after
-# masters are installed wholesale (`rebind_object_masters`, reload).
+# Exactly ONE model drives the bindings: the published document (`state.app_state.model`).
+# Other models share UUIDs with it -- a library candidate is the document re-decoded --
+# and application_core ignores their publications. Without an application state
+# (headless tools and suites) the model most recently edited owns them. A change of
+# owner starts natively from no bindings.
 #
-# `live` holds every UUID that MAY be bound now (a superset, so a delete skips the native
-# call for objects that never had a master); `ever` every UUID bound in this process,
-# which is the set a restore returns to its recorded bindings.
-_BINDINGS = {"owner": None, "live": set(), "ever": set()}
-
-
-def _binding_store(kernel):
-    """Whether this process's native master store exists (so masters may exist)."""
-    return kernel is not None and getattr(kernel, "_STORE", None) is not None
+# Publication points: table Add/Delete (immediate, so a new master is pinned at once),
+# each snapshot (the whole document, before its record captures the bindings), native
+# adapter edits (their own `index` publication), Undo/Redo (`restore`: the record's
+# native capture, exactly) and a claim. `ever` is every UUID published in this process,
+# the set a restore returns to its recorded bindings.
+_BINDINGS = {"owner": None, "ever": set()}
 
 
 def _binding_kernel(model, claim=False):
     """The kernel if `model` owns the object bindings (claiming them when it is the
     document and the previous owner is another model), else None."""
     kernel = _loaded_kernel()
-    if not _binding_store(kernel):
+    if kernel is None or getattr(kernel, "_STORE", None) is None:
         return None              # no exact master exists in this process: nothing to bind
     state = sys.modules.get("narwhal3d.state")
     app = getattr(state, "app_state", None)
     if app is not None and getattr(app, "model", None) is not model:
-        return None              # a candidate / helper model never writes the bindings
+        return None              # a candidate / helper model never drives the bindings
     owner = _BINDINGS["owner"]
     if claim or owner is None or owner() is not model:
-        _claim_bindings(kernel, model)
+        _BINDINGS["owner"] = _weakref.ref(model)
+        # When the model is collected its registry owner closes, which drops its
+        # bindings natively (`registry_owner_closed`).
+        kernel.master_store().set_binding_owner(model._object_registry.native.handle)
+        _publish_masters(model)
     return kernel
 
 
-def _binding_document():
-    """The model that owns (or is entitled to own) the bindings, or None."""
-    app = getattr(sys.modules.get("narwhal3d.state"), "app_state", None)
-    if app is not None:
-        return getattr(app, "model", None)
-    owner = _BINDINGS["owner"]
-    return owner() if owner is not None else None
-
-
-def _claim_bindings(kernel, model):
-    """`model` owns the bindings: release every UUID the previous owner may have bound,
-    then bind each of its objects to the master its geometry names."""
-    live = _BINDINGS["live"]
-    for oid in tuple(live):
-        kernel.unbind_object(oid)
-    live.clear()
-    _BINDINGS["owner"] = _weakref.ref(model, _owner_released)
-    for fobj in model.file.Objects:
-        _bind(kernel, str(fobj.Attributes.Id), fobj.Geometry)
-
-
-def _owner_released(ref):
-    """The owning model is gone (a closed document, a headless helper): its objects no
-    longer pin their masters, which the lifetime collector may then reclaim."""
-    if _BINDINGS["owner"] is not ref:
-        return
-    _BINDINGS["owner"] = None
-    kernel = _loaded_kernel()
-    store = getattr(kernel, "_STORE", None)
-    live = tuple(_BINDINGS["live"])
-    _BINDINGS["live"].clear()
-    if store is not None:
-        for oid in live:
-            try:
-                store.unbind_object(oid)
-            except Exception:  # noqa: BLE001 -- a GC callback must never raise
-                pass
-
-
-def _bind(kernel, oid, geom):
-    """Bind `oid` to the live master `geom` names (unbound when it names none)."""
-    live = _BINDINGS["live"]
-    if kernel.master_key_of(geom) is None and oid not in live:
-        return                   # never bound and has no master: nothing to change
-    if kernel.bind_object(oid, geom) is None:
-        live.discard(oid)
+def _publish_masters(model, ids=None):
+    """Publish `model`'s master keys to application_core: just `ids`, or (None) the
+    whole document, which also releases every bound object it no longer holds."""
+    registry = model._object_registry
+    if registry.suspended:
+        return                   # a restore keeps bindings exact itself
+    if ids is None:
+        data = registry.observer.index(model.file)
+        registry.native.publish_masters((), data, complete=True)
+        _BINDINGS["ever"].update(str(o.Attributes.Id) for o in model.file.Objects)
     else:
-        live.add(oid)
-        _BINDINGS["ever"].add(oid)
+        registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))
+        _BINDINGS["ever"].update(ids)
 
 
-def _unbind(kernel, oid):
-    if oid in _BINDINGS["live"]:
-        _BINDINGS["live"].discard(oid)
-        kernel.unbind_object(oid)
-
-
-def _table_kernel(table):
-    """The kernel if this object table's File3dm belongs to the binding owner."""
+def _table_published(table, oid):
+    """An Add or Delete on a document table: publish that object's master key."""
     file = _TABLE_FILES.get(table)
     if file is None:
-        return None              # a scratch File3dm (export, attribute holder)
+        return                   # a scratch File3dm (export, attribute holder)
     for m in _watching(file):
-        kernel = _binding_kernel(m)
-        if kernel is not None:
-            return kernel
-    return None
-
-
-def _bind_added(table, oid, args, kwargs):
-    kernel = _table_kernel(table)
-    if kernel is None:
-        return
-    geom = args[0] if args else kwargs.get("geometry")
-    if not callable(getattr(geom, "GetUserString", None)):
-        if oid not in _BINDINGS["live"]:
-            return               # AddPoint/AddLine/...: a fresh object without a master
-        fobj = table.FindId(oid)
-        geom = fobj.Geometry if fobj is not None else None
-    _bind(kernel, oid, geom)
-
-
-def _unbind_deleted(table, oid):
-    if oid not in _BINDINGS["live"]:
-        return
-    kernel = _table_kernel(table)
-    if kernel is not None and table.FindId(oid) is None:
-        _unbind(kernel, oid)
+        if _binding_kernel(m) is not None:
+            _publish_masters(m, [oid])
+            return
 
 
 class _Snapshot(list):
@@ -367,17 +302,7 @@ def note_native_edit(ids, *, moved):
     else:
         for oid in ids:
             _journal(str(oid), moved)
-    # The adapter's rhino3dm originals bypass the table hooks. An unknown extent is
-    # reconciled at the next snapshot (`_snapshot_document`).
-    document = _binding_document()
-    kernel = _binding_kernel(document) if ids is not None and document is not None else None
-    if kernel is not None:
-        for oid in map(str, ids):
-            fobj = document.file.Objects.FindId(oid)
-            if fobj is None:
-                _unbind(kernel, oid)
-            else:
-                _bind(kernel, oid, fobj.Geometry)
+    # The adapter's own `index` publication already derived the bindings natively.
     for m in list(_WATCHERS):
         m._mirror_event("native_edit")
 
@@ -660,7 +585,7 @@ def _wrap_table(func, name):
             r = func(self, *a, **k)
             if not _SUSPEND[0] and (a or "id" in k):
                 # restore/normalize_order suspend: they keep bindings exact themselves
-                _unbind_deleted(self, str(a[0] if a else k["id"]))
+                _table_published(self, str(a[0] if a else k["id"]))
             return r
     else:
         def w(self, *a, **k):
@@ -672,7 +597,7 @@ def _wrap_table(func, name):
                 raise
             if r is not None and str(r) != '00000000-0000-0000-0000-000000000000' and not _SUSPEND[0]:
                 _mark(str(r), moved=True, file=_TABLE_FILES.get(self))
-                _bind_added(self, str(r), a, k)
+                _table_published(self, str(r))
             return r
     w.__name__ = name
     w.__doc__ = getattr(func, "__doc__", None)
@@ -1694,12 +1619,6 @@ class NarwhalModel:
         if geom is None:
             raise RuntimeError('exact snapshot geometry duplication failed')
         oid = str(a.Id)
-        # Re-copied because it changed: an in-place edit (`bridge.transform_geometry`
-        # re-registers the master under a fresh key) or a native adapter add rebinds here,
-        # before this record captures the bindings (`_snapshot_document`).
-        kernel = _binding_kernel(self)
-        if kernel is not None:
-            _bind(kernel, oid, g)
         holder = self._object_registry.attribute_holder
         _SUSPEND[0] += 1
         try:
@@ -1787,12 +1706,10 @@ class NarwhalModel:
         out.extend(by_id.values())
         out.by_id = by_id
         out.names = dict(names)
-        binding = _binding_kernel(self)
-        if binding is not None:
-            # A bound object no longer in the document (a native adapter delete, an
-            # unknown-extent edit) releases its master before this record is captured.
-            for oid in [oid for oid in _BINDINGS["live"] if oid not in by_id]:
-                _unbind(binding, oid)
+        if _binding_kernel(self) is not None:
+            # Before this record captures the bindings: in-place edits (a fresh master
+            # key), unknown-extent edits and removals, derived natively.
+            _publish_masters(self)
         return out
 
     def rollback_scope(self):
@@ -1841,7 +1758,7 @@ class NarwhalModel:
         self.validate_restore(snap)
         masters = rollback if rollback is not None else getattr(snap, 'masters', None)
         kernel = _loaded_kernel()
-        if masters is None and _binding_store(kernel):
+        if masters is None and getattr(kernel, "_STORE", None) is not None:
             # One Undo history: exact masters come back only from a history payload's
             # capture or a command's rollback scope, never from a bare snapshot.
             raise kernel.KernelError('masters_not_history_owned: restore a snapshot '
@@ -1955,11 +1872,7 @@ class NarwhalModel:
             # Each object returns natively to the master handle it was bound to in the
             # record, or unbound if it had none. `ever` names every UUID this process
             # bound, so nothing the record or the replaced document bound is missed.
-            ever = _BINDINGS["ever"]
-            binding.master_store_restore(masters, (), objects=ever)
-            live = _BINDINGS["live"]
-            live.clear()
-            live.update(oid for oid in ever if oid in target)
+            binding.master_store_restore(masters, (), objects=_BINDINGS["ever"])
         self._blender_names.clear()
         self._blender_names.update((str(k), v) for k, v in snap_names.items() if v)
         # the document IS `snap` now: the next snapshot shares every entry with it

@@ -416,6 +416,31 @@ PyObject* observe_compact(PyObject*, PyObject* args) {
 }
 
 
+// A1 step 4: the exact-master key a geometry names (the "Narwhal3D:KernelShape" user
+// string; "" when it names none). Read through the user-string list found by its
+// userdata UUID and matched C++ RTTI, never ON_ClassId::Cast across libraries. Key
+// comparison ignores case, as ON_Object::GetUserString does. A key the registry
+// cannot carry (non-ASCII or over 256 bytes) refuses the observation by name.
+constexpr size_t max_master_key = 256;
+std::string master_key(const ON_Object& geometry) {
+    const auto* list = dynamic_cast<const ON_UserStringList*>(
+        geometry.GetUserData(ON_CLASS_ID(ON_UserStringList)));
+    if (!list) return {};
+    const ON_wString wanted(L"Narwhal3D:KernelShape");
+    for (int i = 0; i < list->m_e.Count(); ++i) {
+        const auto& entry = list->m_e[i];
+        if (!ON_wString::EqualOrdinal(entry.m_key, wanted, true)) continue;
+        const ON_String value(entry.m_string_value);
+        const auto length = static_cast<size_t>(value.Length());
+        if (length > max_master_key) throw std::runtime_error("observation master key not admissible");
+        std::string key(value.Array() ? value.Array() : "", length);
+        for (unsigned char c : key)
+            if (c < 0x21 || c > 0x7e) throw std::runtime_error("observation master key not admissible");
+        return key;
+    }
+    return {};
+}
+
 void archive(Bytes& out, const ON_Object& object, bool raw, bool fast_crc) {
     auto copy = witness_copy(object);
     WitnessArchive buffer(!raw, fast_crc);
@@ -463,7 +488,7 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
         const unsigned count = model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
         if (count > max_rows) throw std::runtime_error("observation row limit");
         Bytes output;
-        const char* magic = raw ? "NWRAW01\0" : full ? "NWOBS01\0" : "NWIDX01\0";
+        const char* magic = raw ? "NWRAW01\0" : full ? "NWOBS01\0" : "NWIDX02\0";
         append(output, magic, 8);
         u32(output, count);
         ONX_ModelComponentIterator iterator(*model, ON_ModelComponent::Type::ModelGeometry);
@@ -487,6 +512,9 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
             if (full) {
                 archive(output, *geometry, raw, fast_crc);
                 archive(output, *attributes, raw, fast_crc);
+            } else {
+                const auto key = master_key(*geometry);
+                blob(output, key.data(), key.size());
             }
         }
         if (seen != count) throw std::runtime_error("observation membership changed");
@@ -523,6 +551,62 @@ PyObject* observe(PyObject*, PyObject* obj) { return observe_impl(obj, true); }
 PyObject* index(PyObject*, PyObject* obj) { return observe_impl(obj, false); }
 PyObject* raw_observe(PyObject*, PyObject* obj) { return observe_impl(obj, true, true); }
 PyObject* observe_reference(PyObject*, PyObject* obj) { return observe_impl(obj, true, false, false); }
+
+// A1 step 4: an NWIDX02 witness of exactly the named objects that are in the document
+// (in the order named; a missing id is simply not listed), for the registry's
+// `masters` operation. `ids` is a tuple of canonical UUID strings.
+PyObject* masters(PyObject*, PyObject* args) {
+    PyObject *obj, *ids;
+    if (!PyArg_ParseTuple(args, "OO!", &obj, &PyTuple_Type, &ids)) return nullptr;
+    try {
+        auto* bound = pybind11_conduit_v1::get_type_pointer_ephemeral<BND_ONXModel>(obj);
+        if (!bound) {
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "compatible File3dm required");
+            return nullptr;
+        }
+        if (!bound->m_model) throw std::runtime_error("native model unavailable");
+        const auto count = PyTuple_GET_SIZE(ids);
+        if (count < 0 || static_cast<size_t>(count) > max_rows) throw std::runtime_error("observation row limit");
+        Bytes rows;
+        uint32_t listed = 0;
+        std::set<std::string> seen;
+        for (Py_ssize_t i = 0; i < count; ++i) {
+            Py_ssize_t size = 0;
+            const char* text = PyUnicode_AsUTF8AndSize(PyTuple_GET_ITEM(ids, i), &size);
+            if (!text) return nullptr;
+            if (size != 36) throw std::runtime_error("observation id must be a canonical UUID");
+            const std::string id(text, 36);
+            if (!seen.insert(id).second) continue;
+            auto ref = bound->m_model->ComponentFromId(ON_ModelComponent::Type::ModelGeometry, ON_UuidFromString(id.c_str()));
+            const auto* component = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+            if (!component) continue;                      // not in the document
+            const auto* geometry = component->Geometry(nullptr);
+            const auto* attributes = component->Attributes(nullptr);
+            if (!geometry || !attributes) throw std::runtime_error("incomplete native object");
+            char canonical[37] = {};
+            ON_UuidToString(attributes->m_uuid, canonical);
+            append(rows, canonical, 36);
+            const ON_String name(attributes->m_name);
+            const auto name_length = static_cast<size_t>(name.Length());
+            if (max_name < name_length) throw std::runtime_error("observation name limit");
+            blob(rows, name.Array(), name_length);
+            const auto key = master_key(*geometry);
+            blob(rows, key.data(), key.size());
+            ++listed;
+        }
+        Bytes output;
+        append(output, "NWIDX02\0", 8);
+        u32(output, listed);
+        append(output, rows.data(), rows.size());
+        return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(output.data()),
+                                        static_cast<Py_ssize_t>(output.size()));
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    } catch (const std::exception& error) {
+        PyErr_SetString(PyExc_RuntimeError, error.what());
+        return nullptr;
+    }
+}
 
 PyObject* copy_attributes(PyObject*, PyObject* args) {
     PyObject *source_obj, *holder_obj;
@@ -874,7 +958,8 @@ PyMethodDef methods[] = {
 #endif
     {"observe_reference", observe_reference, METH_O, "Test-only original CRC-enabled witness writer; byte parity oracle."},
     {"object_count", object_count, METH_O, "Count the object rows an observation lists (model geometry; render lights are not rows)."},
-    {"index", index, METH_O, "Read UUID/name index only; does not serialize geometry."},
+    {"index", index, METH_O, "Read the NWIDX02 UUID/name/master-key index; does not serialize geometry."},
+    {"masters", masters, METH_VARARGS, "NWIDX02 witness of the named objects (master keys); does not serialize geometry."},
     {"copy_attributes", copy_attributes, METH_VARARGS, "Copy complete attributes into a private native holder."},
     {"observe", observe, METH_O, "Read a bounded NWOBS01 host observation; does not certify registry authority."},
     {nullptr, nullptr, 0, nullptr}

@@ -184,6 +184,19 @@ impl Registry {
             return Err("transaction_pending");
         }
         let live: HashMap<_, _> = observed.iter().map(|row| (row.id, row)).collect();
+        // Objects this publication removes from the document: they lose their exact
+        // master bindings natively once it commits (A1 step 4).
+        let removed: Vec<String> = o
+            .state
+            .rows
+            .iter()
+            .filter(|row| !live.contains_key(row.id.as_str()))
+            .map(|row| row.id.clone())
+            .collect();
+        let masters: Vec<(String, String)> = observed
+            .iter()
+            .map(|row| (row.id.to_owned(), row.master.to_owned()))
+            .collect();
         let actual_order: Vec<_> = observed.iter().map(|row| row.id).collect();
         let physical_changed = actual_order
             .iter()
@@ -241,7 +254,7 @@ impl Registry {
                 o.physical_order = actual_order.iter().map(|id| (*id).to_owned()).collect();
             }
             o.initialized = true;
-            return Ok(());
+            return self.publish_bindings(owner, &masters, &removed);
         }
         let mut rows = Vec::with_capacity(observed.len());
         let mut kept = HashSet::new();
@@ -285,7 +298,74 @@ impl Registry {
         o.initialized = true;
         o.physical_order = actual_order.into_iter().map(str::to_owned).collect();
         o.moved_since_index.clear();
+        self.publish_bindings(owner, &masters, &removed)
+    }
+    /// The committed publication witnessed `masters` (id, master key) and removed
+    /// `removed`: the process master store derives the bindings from them (only the
+    /// binding owner's publications count there). A store that cannot be reached
+    /// invalidates the owner and refuses by name: bindings never silently disagree
+    /// with the document.
+    fn publish_bindings(
+        &mut self,
+        owner: u64,
+        masters: &[(String, String)],
+        removed: &[String],
+    ) -> Result<()> {
+        if !self.drives_bindings {
+            return Ok(());
+        }
+        let present: Vec<(&str, &str)> = masters
+            .iter()
+            .map(|(id, key)| (id.as_str(), key.as_str()))
+            .collect();
+        let absent: Vec<&str> = removed.iter().map(String::as_str).collect();
+        if crate::master_store::document_published(owner, &present, &absent, true).is_err() {
+            self.execute(Request::Invalidate { owner })?;
+            return Err("master_bindings_unavailable");
+        }
         Ok(())
+    }
+    /// A1 step 4: bind exactly the named objects from an NWIDX02 witness of them
+    /// (`Masters`). Every witness row must be named; a named id the witness does not
+    /// list is no longer in the document and unbinds. `complete` (no ids): the witness
+    /// is the whole document; every bound object it does not list unbinds. No registry
+    /// row changes.
+    pub(super) fn live_masters(
+        &mut self,
+        owner: u64,
+        ids: Vec<String>,
+        complete: bool,
+        data: &[u8],
+    ) -> Result<Value> {
+        self.owner(owner)?.readable()?;
+        if complete && !ids.is_empty() {
+            return Err("complete_masters_names_no_ids");
+        }
+        let mut named = HashSet::with_capacity(ids.len());
+        for id in &ids {
+            uuid(id)?;
+            named.insert(id.as_str());
+        }
+        let observed = observation::decode_index(data)?;
+        let mut present = Vec::with_capacity(observed.len());
+        for row in &observed {
+            if !complete && !named.remove(row.id) {
+                return Err("unrequested_master_row");
+            }
+            present.push((row.id, row.master));
+        }
+        let absent: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| named.contains(id))
+            .collect();
+        if !self.drives_bindings {
+            return Ok(json!({"bound":0,"released":0}));
+        }
+        let (bound, released) =
+            crate::master_store::document_published(owner, &present, &absent, complete)
+                .map_err(|_| "master_bindings_unavailable")?;
+        Ok(json!({"bound":bound,"released":released}))
     }
     pub(super) fn live_capture(
         &mut self,

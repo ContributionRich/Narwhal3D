@@ -1,4 +1,7 @@
-//! Bounded, borrowed decoding of the read-only NWOBS01 openNURBS host boundary.
+//! Bounded, borrowed decoding of the read-only NWOBS01 openNURBS host boundary and
+//! the NWIDX02 membership index (id, name and the exact-master key each object's
+//! geometry names, A1 step 4). The retired NWIDX01 index (no master keys) is refused
+//! by name: nothing produces it any more.
 //! Archive bytes are opaque witnesses, NOT substitutes for exact kernel geometry.
 //! Parsing does not publish registry state or establish full-document authority.
 use std::collections::HashSet;
@@ -7,6 +10,8 @@ pub const MAX_BATCH: usize = 128 * 1024 * 1024;
 pub const MAX_ARCHIVE: usize = 16 * 1024 * 1024;
 pub const MAX_ROWS: usize = 100_000;
 pub const MAX_NAME: usize = 4096;
+/// Longest master key a witness may carry (the master store's own key bound).
+pub const MAX_MASTER_KEY: usize = 256;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Object<'a> {
@@ -14,6 +19,8 @@ pub struct Object<'a> {
     pub name: &'a str,
     pub geometry: &'a [u8],
     pub attributes: &'a [u8],
+    /// The exact-master key the geometry names (index witness only; "" = none).
+    pub master: &'a str,
     pub compact: Option<([u64; 2], [u8; 32])>,
 }
 
@@ -54,8 +61,11 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Object<'_>>, &'static str> {
     }
 }
 
-/// Membership/name-only index batch; never a geometry witness.
+/// Membership index batch (ids, names, master keys); never a geometry witness.
 pub fn decode_index(bytes: &[u8]) -> Result<Vec<Object<'_>>, &'static str> {
+    if bytes.starts_with(b"NWIDX01\0") {
+        return Err("observation_index_v1_retired");
+    }
     decode_kind(bytes, false)
 }
 
@@ -64,7 +74,7 @@ fn decode_kind(bytes: &[u8], full: bool) -> Result<Vec<Object<'_>>, &'static str
         return Err("observation_batch_limit");
     }
     let mut input = Reader { remaining: bytes };
-    let expected = if full { b"NWOBS01\0" } else { b"NWIDX01\0" };
+    let expected = if full { b"NWOBS01\0" } else { b"NWIDX02\0" };
     if input.take(8)? != expected {
         return Err("observation_protocol");
     }
@@ -74,7 +84,7 @@ fn decode_kind(bytes: &[u8], full: bool) -> Result<Vec<Object<'_>>, &'static str
     }
     // 36 UUID bytes, three length words, and two nonempty archive fields.
     // Refuse forged counts before allocating vectors or the duplicate index.
-    let minimum_row = if full { 50 } else { 40 };
+    let minimum_row = if full { 50 } else { 44 };
     if count > input.remaining.len() / minimum_row {
         return Err("observation_truncated");
     }
@@ -101,11 +111,21 @@ fn decode_kind(bytes: &[u8], full: bool) -> Result<Vec<Object<'_>>, &'static str
         } else {
             (&[][..], &[][..])
         };
+        let master = if full {
+            ""
+        } else {
+            let key = input.blob(MAX_MASTER_KEY)?;
+            if !key.iter().all(u8::is_ascii_graphic) {
+                return Err("observation_master_key");
+            }
+            std::str::from_utf8(key).expect("ascii")
+        };
         rows.push(Object {
             id,
             name,
             geometry,
             attributes,
+            master,
             compact: None,
         });
     }
@@ -162,6 +182,7 @@ fn decode_compact(bytes: &[u8]) -> Result<Vec<Object<'_>>, &'static str> {
             name,
             geometry: &[],
             attributes: &[],
+            master: "",
             compact: Some(([g, a], digest)),
         });
     }
@@ -310,7 +331,46 @@ mod tests {
         assert_eq!(decode(&bad), Err("observation_trailing_bytes"));
         bytes.resize(MAX_BATCH + 1, 0);
         assert_eq!(decode(&bytes), Err("observation_batch_limit"));
-        bytes[..8].copy_from_slice(b"NWIDX01\0");
+        bytes[..8].copy_from_slice(b"NWIDX02\0");
         assert_eq!(decode_index(&bytes), Err("observation_batch_limit"));
+    }
+
+    fn index(rows: &[(&str, &[u8], &[u8])]) -> Vec<u8> {
+        let mut bytes = b"NWIDX02\0".to_vec();
+        bytes.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+        for (id, name, key) in rows {
+            bytes.extend_from_slice(id.as_bytes());
+            for field in [*name, *key] {
+                bytes.extend_from_slice(&(field.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(field);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn index_v2_carries_master_keys_and_v1_is_refused_by_name() {
+        let bytes = index(&[(FIRST, b"a", b"m-abc"), (SECOND, b"", b"")]);
+        let rows = decode_index(&bytes).unwrap();
+        assert_eq!((rows[0].master, rows[1].master), ("m-abc", ""));
+        assert_eq!(rows[0].name, "a");
+        for end in 0..bytes.len() {
+            assert!(
+                decode_index(&bytes[..end]).is_err(),
+                "accepted prefix {end}"
+            );
+        }
+        let mut v1 = bytes.clone();
+        v1[..8].copy_from_slice(b"NWIDX01\0");
+        assert_eq!(decode_index(&v1), Err("observation_index_v1_retired"));
+        assert_eq!(
+            decode_index(&index(&[(FIRST, b"", b"m a")])),
+            Err("observation_master_key")
+        );
+        assert_eq!(
+            decode_index(&index(&[(FIRST, b"", &[b'k'; MAX_MASTER_KEY + 1])])),
+            Err("observation_field_limit")
+        );
+        assert!(decode_index(&index(&[(FIRST, b"", &[b'k'; MAX_MASTER_KEY])])).is_ok());
     }
 }

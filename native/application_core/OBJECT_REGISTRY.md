@@ -133,7 +133,9 @@ host-boundary notifications, not geometry implementations. `dirty` is a read-onl
 journal view. The model no longer has an independently writable Python dirty/name
 table; its legacy `_dirty` property materializes diagnostic data only.
 
-The observed `index` operation consumes NWIDX01 membership/name rows. Actual metadata
+The observed `index` operation consumes NWIDX02 membership/name/master-key rows (A1
+step 4: the binding owner's publication also derives the exact-master bindings; the
+observed `masters` operation does so for just the named objects). Actual metadata
 and physical-order changes must match known notifications, initial adoption, or the
 native logical order being normalized after Undo; otherwise the owner invalidates.
 The last confirmed physical order is distinct from immutable logical snapshot order.
@@ -145,7 +147,7 @@ keys and witness records are shared, including no-op captures. `ticket_rows` giv
 Python only the bounded plan needed to retain/copy exact host payload references.
 `bind_display` changes the native association without another Python registry.
 
-Observed `publish` (owner, revision, binds of `{id, display}`, NWIDX01 data) is the
+Observed `publish` (owner, revision, binds of `{id, display}`, NWIDX02 data) is the
 native document adapter's single publication step (#234): it applies the index and
 every display bind together and advances the revision exactly once. It refuses with no
 change when binds are empty, a UUID is malformed, or the revision is stale, and a
