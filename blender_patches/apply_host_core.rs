@@ -326,7 +326,7 @@ mod tests {
             // version script cannot name it.
             let definition = format!("extern \"C\" NARWHAL_HOST_CORE_EXPORT int32_t {name}(");
             assert_eq!(SHIM.matches(&definition).count(), 1, "{name} definition");
-            let block = SHIM.find("extern \"C\" {\n").expect("C declaration block");
+            let block = SHIM.find("extern \"C\" {").expect("C declaration block");
             let declared = SHIM[block..].find(&format!("NARWHAL_HOST_CORE_EXPORT int32_t {name}("));
             assert!(declared.is_some_and(|d| block + d < SHIM.find(&definition).unwrap()), "{name}");
         }

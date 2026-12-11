@@ -308,6 +308,8 @@ $HostCoreInputPaths = @(
     "native/host_core/tests/input.rs",
     "native/host_core/src/startup.rs",
     "native/host_core/tests/startup.rs",
+    "native/host_core/src/scene.rs",
+    "native/host_core/tests/scene.rs",
     "native/host_core/host/test_support/WM_api.hh",
     "native/host_core/include/host_core.h",
     "native/host_core/tests/abi.c",
@@ -315,6 +317,7 @@ $HostCoreInputPaths = @(
     "native/host_core/host/wm_narwhal_host_core.cc",
     "native/host_core/host/WM_narwhal_startup.hh",
     "native/host_core/host/wm_narwhal_startup.cc",
+    "native/host_core/host/wm_narwhal_scene.cc",
     "native/host_core/host/README.md",
     "native/host_core/host/tests.rs",
     "native/host_core/host/test_support/BKE_context.hh",
@@ -367,7 +370,8 @@ function Invoke-HostCorePatch([switch]$Check) {
             'windowmanager\intern\wm.cc',
             'windowmanager\intern\wm_init_exit.cc',
             'windowmanager\WM_api.hh',
-            'windowmanager\CMakeLists.txt'
+            'windowmanager\CMakeLists.txt',
+            '..\creator\symbols_unix.map'
         )
     }
     $PinnedRustup = Resolve-PinnedRustup 'the native host_core patch'
