@@ -50,10 +50,8 @@ def load(name):
 nd = load("nurbs_data")
 native_nearest = load("native_nearest")
 native_display = load("native_display")
-native_arclength = load("native_arclength")
 native_intersect = load("native_intersect")
 nearest = load("nearest")
-arclength = load("arclength")
 checks = []
 
 
@@ -227,8 +225,6 @@ through_archive("nearest.near_point (Rust search)",
                 lambda: nearest.near_point(curve, (10.0, -20.0, 5.0), nearest.NearCache(curve)))
 through_archive("native_display.display_samples", lambda: native_display.display_samples(curve, 0.01))
 through_archive("native_intersect.point_hits", lambda: native_intersect.point_hits(curve, other, 1e-6, 40))
-through_archive("arclength.PreparedLength (Rust inversion)",
-                lambda: arclength.PreparedLength(curve).parameters_at([0.0, 1.5, 40.0, 100.0]))
 
 print("\n-- bridge.control_points reads NURBS grips through the archive --")
 bridge = load("bridge")

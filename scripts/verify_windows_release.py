@@ -33,6 +33,8 @@ APPLICATION_CORE_EXPORTS = (
     "narwhal_load_jobs_abi", "narwhal_load_jobs_json",
     "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
     "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
+    "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
+    "narwhal_recent_files_abi", "narwhal_recent_files_json",
     # Native command sessions (native/command_core), linked into this library.
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
@@ -453,7 +455,7 @@ def verify_ui_core_identity(path: Path) -> dict[str, object]:
         "narwhal_transcript_abi": 1, "narwhal_transcript_capabilities": 7,
         "narwhal_ui_cmdbar_abi": 1, "narwhal_ui_completion_abi": 1,
         "narwhal_ui_content_abi": 1, "narwhal_ui_keymap_policy_abi": 1,
-        "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_library_panel_abi": 1,
+        "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_library_panel_abi": 1, "narwhal_ui_grid_render_abi": 1,
         "narwhal_ui_text_layout_abi": 1,
         "narwhal_ui_theme_abi": 1,
     })
@@ -490,6 +492,8 @@ def verify_application_core_identity(path: Path) -> dict[str, object]:
         "narwhal_load_jobs_abi": 1,
         "narwhal_save_jobs_abi": 1,
         "narwhal_runtime_hash_abi": 1,
+        "narwhal_clipboard_envelope_abi": 1,
+        "narwhal_recent_files_abi": 1,
         "narwhal_object_registry_abi": APPLICATION_CORE_REGISTRY_ABI,
         "narwhal_object_observation_abi": APPLICATION_CORE_OBSERVATION_ABI,
     })

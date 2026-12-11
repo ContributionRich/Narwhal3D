@@ -86,6 +86,25 @@ impl<'a> Nurbs<'a> {
         }
     }
 
+    /// `ON_NurbsCurve::Evaluate(t, der_count, 3, v, side, nullptr)` (`der_count <= 2`): the
+    /// span from `ON_NurbsSpanIndex` with `side`, and for a side of -2 or +2 (a parameter
+    /// handed on by `ON_PolyCurve::Evaluate`) `ON_TuneupEvaluationParameter` onto the span's
+    /// end, the span then found again with the first as its hint. Rows `C, C', C''`; NaN
+    /// where openNURBS fails to evaluate.
+    pub(crate) fn evaluate_from_side(&self, t: f64, der_count: usize, side: i32) -> [[f64; 3]; 3] {
+        let (order, count) = (self.order, self.count);
+        let mut t = t;
+        let mut span = crate::curvex::span_index(order, count, self.knots, t, side, 0);
+        if side == -2 || side == 2 {
+            let (k0, k1) = (self.knots[span + order - 2], self.knots[span + order - 1]);
+            if let Some(a) = tuneup_evaluation_parameter(side, k0, k1, t) {
+                t = a;
+                span = crate::curvex::span_index(order, count, self.knots, t, side, span);
+            }
+        }
+        self.evaluate_span_index(span, t, der_count)
+    }
+
     /// `ON_NurbsCurve::Evaluate` on an explicit span index: rows `C, C', C''` up to `der_count` (<= 2).
     fn evaluate_span_index(&self, span: usize, t: f64, der_count: usize) -> [[f64; 3]; 3] {
         let order = self.order;
@@ -116,7 +135,7 @@ impl<'a> Nurbs<'a> {
     }
 
     /// `ON_NurbsCurve::Evaluate`: rows `C, C', C''` up to `der_count` (<= 2).
-    fn evaluate(&self, t: f64, der_count: usize) -> [[f64; 3]; 3] {
+    pub(crate) fn evaluate(&self, t: f64, der_count: usize) -> [[f64; 3]; 3] {
         self.evaluate_span_index(self.span_index(t), t, der_count)
     }
 
@@ -175,6 +194,22 @@ impl<'a> Nurbs<'a> {
         }
         out
     }
+}
+
+/// `ON_TuneupEvaluationParameter(side, s0, s1, &t)`: the end `t` is moved onto when it lies
+/// strictly inside `(s0, s1)` within `(s1 - s0) * 1e-10` of the end `side` points at.
+pub(crate) fn tuneup_evaluation_parameter(side: i32, s0: f64, s1: f64, t: f64) -> Option<f64> {
+    if side != 0 && s0 < t && t < s1 {
+        let ds = (s1 - s0) * 1.0e-10;
+        if side < 0 {
+            if t <= s0 + ds {
+                return Some(s0);
+            }
+        } else if t >= s1 - ds {
+            return Some(s1);
+        }
+    }
+    None
 }
 
 /// `ON_SearchMonotoneArray`: -1 below, `i` with `a[i] <= t < a[i+1]`, `len-1` at the

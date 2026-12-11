@@ -1,6 +1,6 @@
 """A `NurbsCurve`'s order, knots and control points, read in one rhino3dm call.
 
-The Rust adapters (`native_nearest`, `native_display`, `native_arclength`,
+The Rust adapters (`native_nearest`, `native_display`,
 `native_intersect`, `nearest`) hand Rust a curve's knots and homogeneous control
 points. Reading them through ``curve.Points`` costs one pybind call per point and one
 per coordinate: MEASURED (i7-9700K) 0.8 us per call, 491 us for a 67-point curve,

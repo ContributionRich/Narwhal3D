@@ -155,22 +155,46 @@
         "_newton",
         "_solve2",
         "_boxes_overlap",
-        "_segment_closest"
+        "_segment_closest",
+        "_native_point_hits",
+        "_split_mid",
+        "_velocity",
+        "_dedupe",
+        "_is_linear_enough",
+        "_point_line_dist",
+        "_in01",
+        "_clamp"
       ],
-      "bytes": 4795,
+      "bytes": 7150,
       "native_adapter": "narwhal3d/native_intersect.py",
-      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_hits",
-      "status": "twin",
-      "reachable": "ArcCurve and other unsupported classes always run Python; NURBS is native only on Linux, polylines only on linux-x86_64 after a runtime parity check; a missing library or any exception replays Python",
+      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_hits and narwhal_pure_core_curve_curve_record_hits",
+      "status": "retired",
+      "reachable": "none: intersect._point_hits calls only native_intersect.point_hits, which sends two NurbsCurves to the arrays export and any pair with an ArcCurve, LineCurve, PolylineCurve or PolyCurve (nested, arcs included) to the record export on every platform; a curve Rust does not read (a BrepEdge, an invalid NURBS curve or arc, a declined record) or malformed arguments raise native_intersect.CurveIntersectRefused by name, Split, Trim and Intersect report it, a missing library raises NativeIntersectError, and the platform gates are gone",
       "evidence": {
         "tests": [
-          "spike/test_native_intersect.py",
-          "native/pure_core/tests/curvex_host_cases.rs"
+          "native/pure_core/tests/curvex_arc_frozen.rs",
+          "native/pure_core/tests/fixtures/curvex_arc_frozen_linux.tsv",
+          "native/pure_core/tests/fixtures/curvex_arc_parts_linux.tsv",
+          "native/pure_core/tests/curvex_record_witnesses.rs",
+          "native/pure_core/tests/curvex_host_cases.rs",
+          "spike/test_native_intersect.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/curvex.rs ArcDeFuzz disabled: arc_bbox_and_split_match_the_sdk_bit_for_bit RED",
+          "native/pure_core/src/curvex.rs NurbsCurveArc span threshold without ON_SQRT_EPSILON: arc parts fixture RED",
+          "native/pure_core/src/curvex.rs ON_ArcCurve::Trim coincident-ends check dropped: arc parts fixture RED",
+          "native/pure_core/src/curvex.rs Split angle mapping skipped: arc parts and arc pairs fixtures RED",
+          "native/pure_core/src/curvex.rs arc box of the end points only: arc parts and arc pairs fixtures RED",
+          "native/pure_core/src/curvex.rs record user data kept: arc pairs fixture RED",
+          "native/pure_core/src/curvex.rs ON_ArcCurve::IsValid circle test inverted: arc pairs fixture RED",
+          "narwhal3d/native_intersect.py ArcCurve dropped from the record classes: spike/test_native_intersect.py RED",
+          "narwhal3d/native_intersect.py PolyCurve segment-validity exemption dropped: spike/test_native_intersect.py RED",
+          "narwhal3d/native_intersect.py IsValid check dropped: spike/test_native_intersect.py two named-refusal checks RED",
+          "narwhal3d/native_intersect.py two NurbsCurves sent to the record export: spike/test_native_intersect.py routing check RED"
+        ]
       },
       "issue": 306,
-      "note": "Evidence is mostly native-versus-Python parity; frozen Rust goldens are required before retirement."
+      "note": "The retired recursion's answers on 245 arc pairs (seed 20261213: arcs and circles, radii 1e-3 to 1e3, re-domained, reversed and trimmed; polycurves of arcs and lines; against lines, cubics, polylines, arcs, circles, polycurves and rational NURBS circles; tangent, touching, nested, user-string and .3dm-read cases) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical), with 4,462 SDK ArcCurve GetBoundingBox/Split rows. A local check of all 19,735 overlapping curve pairs in the owner's sample files against the retired recursion: 0 declines on the production routes, 0 mismatches. A polycurve whose IsValid fails only for its layout (a closed segment) is answered: its segments must be valid. Generators backed up locally."
     },
     {
       "id": "intersect-polyline-parity-witnesses",
@@ -333,18 +357,28 @@
       ],
       "bytes": 1320,
       "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid",
-      "status": "twin",
-      "reachable": "linux-x86_64 plus a runtime parity check; otherwise bridge._build_grid evaluates points/normals in Python. MEASURED 2026-12-10: also the SOLE route for every non-NURBS surface record, because the export reads only ON_NurbsSurface: the RevSurface walls of make_sphere, make_cylinder and make_cone, PlaneSurface faces of make_planar_srf, bare Extrusions, and 1,696 of 13,120 faces of local sample files. Where Rust answered (every other producer face and 11,424 sample faces, adaptive and 32x32 grids) it matched PointAt/NormalAt bit for bit",
+      "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid (with native/pure_core/src/surface_record.rs Evaluate / EvNormal for PlaneSurface, RevSurface and Extrusion records)",
+      "status": "retired",
+      "reachable": "none: bridge._build_grid calls only the Rust export, which now reads NurbsSurface, PlaneSurface, RevSurface and Extrusion records (user data ignored); a surface Rust cannot evaluate (an unread record, a face held transposed from its surface, a grid past the node bound) is refused by name (native_nearest.SurfaceGridRefused), the display draws no grid for it and logs why, a missing library raises, and the platform gate and runtime parity check are gone",
       "evidence": {
         "tests": [
-          "spike/test_surface_grid.py",
-          "native/pure_core/tests/surface_display_host_cases.rs"
+          "native/pure_core/tests/surface_records_frozen.rs",
+          "native/pure_core/tests/fixtures/surface_grid_frozen_linux.txt",
+          "native/pure_core/tests/fixtures/surface_grid_poles_linux.txt",
+          "native/pure_core/tests/surface_display_host_cases.rs",
+          "spike/test_surface_grid.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/surface_record.rs RevSurface transposed derivative swaps (either), angular chain factor ds (dropped or its value), chain scale f, axial component of angular partials -0.0, local origin and derivative frame, curve side for sides 1..4: frozen grid fixture RED (most also the pole fixture)",
+          "native/pure_core/src/surface_record.rs swap of sides 2 and 4, Extrusion curve side, path-domain inverse, Duu, Duv, Dv translation, end cap built only where t0 != 0, transposed swap; PlaneSurface ds and dt; LineCurve derivative as a multiply by 1/dt: frozen grid fixture RED",
+          "native/pure_core/src/surface_offset.rs ev_normal_at edge sides (s1, t1): both fixtures RED; analytic branch of the grid export dropped: both RED; user data kept: grid fixture RED",
+          "narwhal3d/native_nearest.py transposed-face refusal dropped, node bound dropped; narwhal3d/bridge.py refusal not logged, not kept: spike/test_surface_grid.py RED",
+          "Survive, equivalent by construction: span side in ON_NurbsSpanIndex for NURBS, polyline and polycurve profiles (EvNormal hands a profile side -1 only at its last parameter, where every side picks the last span, and side 0 picks spans as +1 does); Ev1Der evaluated with der_count 2 (every evaluator computes lower orders with the same operations)",
+          "Survive, equivalent to the last bit in practice: ON_TuneupEvaluationParameter (and its 1e-10 noise) and the polycurve side +-1 -> +-2 hand-off, and the polycurve chain rule on the second derivative: they change only terms that vanish at a stopped profile (O(|C'|^2) under 1e-10, or one positive scale of the single remaining term before Unitize); 24 frozen polycurve extrusions stopping at a joint, nodes 1..12 ulps and 1e-14..1e-7 below it, gave no bit difference"
+        ]
       },
       "issue": 311,
-      "note": "Not a true twin: retirement needs Rust PointAt/NormalAt (ON_Surface::EvNormal over ON_RevSurface::Evaluate and ON_PlaneSurface::Evaluate first derivatives, with the singular-point branch) for RevSurface and PlaneSurface records first."
+      "note": "Rust Evaluate (first and second partials, side aware, transposed) and ON_Surface::EvNormal with its singular-point branch for ON_PlaneSurface, ON_RevSurface and ON_Extrusion, with profile curve Evaluate from a side (ON_NurbsSpanIndex, ON_TuneupEvaluationParameter, ON_PolyCurve's side hand-off and chain rule). Frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice and under the gate's libm preload, byte-identical): 839 grids over every record of the display fixtures (planes, revolved surfaces of every profile class, transposed twins, odd domains, extrusions, user data, the retired suites' NURBS surfaces and the 151 producer faces) plus cones and spheres with poles on domain edges, profiles meeting the axis at an interior vertex, knot or joint, brep sphere faces, and stopped-profile extrusions; and 790 pole normals node by node: all equal bit for bit. A local probe over every face, surface and extrusion of the owner's 21 sample files (13,120 faces, adaptive display grids and 33x33, 41.5 million nodes) declined none and matched PointAt / NormalAt bit for bit. Also retired: _surface_grid_state, surface_grid_capability, SURFACE_GRID_QUALIFIED_PLATFORMS (and its pure-gate config key), the face witness nodes. Generators backed up locally."
     },
     {
       "id": "surface-display-params",
@@ -386,22 +420,37 @@
       "id": "display-samples-nurbs",
       "python_file": "narwhal3d/bridge.py",
       "symbols": [
-        "_python_display_samples"
+        "_python_display_samples",
+        "_need_spaced",
+        "_knot_groups",
+        "PROBE_PER_SPAN",
+        "PROBE_ARC",
+        "PROBE_MAX",
+        "REFINE_ROUNDS"
       ],
       "bytes": 2599,
       "native_adapter": "narwhal3d/native_display.py",
-      "native_replacement": "native/pure_core/src/display.rs",
-      "status": "twin",
-      "reachable": "native only for NurbsCurve on Linux/glibc with the library present; it is also the normal path for other curve classes",
+      "native_replacement": "native/pure_core/src/display.rs narwhal_pure_core_curve_display_samples, narwhal_pure_core_curve_display_samples_record",
+      "status": "retired",
+      "reachable": "none: bridge._display_samples calls only native_display, which passes a NurbsCurve as arrays and every other curve class as its Encode() record; a curve Rust does not read (another class, a 2-D record, one openNURBS cannot evaluate, a NaN tolerance) is refused by name (native_display.DisplaySamplesRefused), the display draws nothing for it and logs why, a missing library raises NativeDisplayError, and the Linux/glibc platform gate is gone",
       "evidence": {
         "tests": [
-          "spike/test_native_display_samples.py",
-          "native/pure_core/tests/nurbs_golden.rs"
+          "native/pure_core/tests/display_record_frozen.rs",
+          "native/pure_core/tests/fixtures/display_record_frozen_linux.txt",
+          "native/pure_core/tests/nurbs_golden.rs",
+          "spike/test_native_display_samples.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/display.rs PROBE_ARC 8 -> 9: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/display.rs record user data not skipped: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/display.rs an ArcCurve probed as a curve with no knots (24, not 8): retired_route_answers_match_bit_for_bit RED",
+          "narwhal3d/bridge.py refusal not logged: spike/test_native_display_samples.py logged-by-name check RED",
+          "narwhal3d/native_display.py ROOM refetch removed: spike/test_native_display_samples.py RED (big NurbsCurve refused)",
+          "narwhal3d/native_display.py record route only for PolyCurve: spike/test_native_display_samples.py RED (ArcCurve refused)"
+        ]
       },
       "issue": 312,
-      "note": "bridge.py was out of scope this round."
+      "note": "The retired route's answers on 285 curves (seed 20261211: 122 ArcCurves, arcs and circles with odd, reversed and trimmed domains and radii 1e-6 to 1e8; 26 LineCurves, zero length too; 38 PolylineCurves; 83 PolyCurves of arcs, lines, NURBS and polylines, nested, reversed and re-domained; each class read back from a .3dm and carrying a user string; the app's joined curve and its exploded segments; 16 NURBS curves through the record) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): all equal bit for bit. A local re-probe of every curve the app's producers and the owner's sample files send to the display (37,548 NurbsCurves, 4,748 PolyCurves, 1,253 ArcCurves, 657 PolylineCurves, 17 LineCurves) declined none and matched the retired route bit for bit. Also retired: native_display.QUALIFIED_RUNTIME and tessellate.need_positions, point_segment_distance and align_count, which only the retired route called. Generators backed up locally."
     },
     {
       "id": "loft-section-alignment",
@@ -494,22 +543,31 @@
       "id": "arclength-inversion",
       "python_file": "narwhal3d/arclength.py",
       "symbols": [
-        "_invert"
+        "_invert",
+        "_length_to"
       ],
       "bytes": 1043,
       "native_adapter": "narwhal3d/native_arclength.py",
-      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths",
-      "status": "twin",
-      "reachable": "every non-NurbsCurve, every length Rust marks PYTHON, a missing library or any exception",
+      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths_record",
+      "status": "retired",
+      "reachable": "none: PreparedLength.parameters_at calls only the Rust record export for every curve class (NurbsCurve, ArcCurve, LineCurve, PolylineCurve, PolyCurve), which answers the table's end branch itself; a length outside the curve is refused by name (ValueError), a curve Rust does not read by native_arclength.ArcLengthRefused, and a missing library raises NativeArcLengthError",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/arclength_record_frozen.rs",
+          "native/pure_core/tests/fixtures/arclength_record_frozen_linux.txt",
+          "native/pure_core/tests/arclength_golden.rs",
           "spike/test_native_arclength.py",
-          "native/pure_core/tests/arclength_golden.rs"
+          "spike/test_rebuild_performance.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/arclength.rs record export hands the end branch back: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/arclength.rs analytic total ignored in length_of: retired_route_answers_match_bit_for_bit RED",
+          "narwhal3d/arclength.py outside length not refused: spike/test_native_arclength.py three checks RED",
+          "narwhal3d/native_arclength.py unread record not named: spike/test_native_arclength.py 2-D curve check RED"
+        ]
       },
       "issue": 331,
-      "note": "Shared with the normal path for non-NURBS curves; retirement needs native coverage of those classes first."
+      "note": "The retired route's answers on 254 rows (127 curves at tolerances 1e-3 and 1e-7, seed 20261212: 84 ArcCurve, 26 LineCurve, 34 PolylineCurve, 84 PolyCurve and 26 NurbsCurve rows, with user strings and read from a .3dm; 20 lengths each including the ends, lengths within the tolerance of them and just outside: 5,080 lengths, 510 outside) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): all equal bit for bit. A local re-check of every curve in the owner's sample files and their polycurve segments (600,516 lengths: 454,527 NurbsCurve, 61,758 PolylineCurve, 42,624 PolyCurve, 30,501 LineCurve, 11,106 ArcCurve) matched the retired route bit for bit with no refusal. Generators backed up locally."
     },
     {
       "id": "command-search-matching",
@@ -2716,6 +2774,214 @@
       "issue": 522,
       "note": "Inline retirement: Python WeakKeyDictionary dict state machine (_state, _entry, batch/created/previous/current lists) was deleted; thin wrappers remain to adapt weak per-model handles to narwhal_selection_state_json in native/application_core.",
       "inline": true
+    },
+    {
+      "id": "document-clipboard-envelope-unpack",
+      "python_file": "narwhal3d/document_clipboard.py",
+      "symbols": [
+        "_unpack"
+      ],
+      "bytes": 1466,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/clipboard_envelope.rs narwhal_clipboard_envelope_abi + narwhal_clipboard_envelope_json",
+      "status": "retired",
+      "reachable": "none: _unpack was deleted; decode_fragment and spike/test_document_clipboard.py now call decode_envelope over narwhal_application_core",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/clipboard_envelope_protocol.rs::golden_python_fixture_decodes_identically",
+          "native/application_core/tests/clipboard_envelope_protocol.rs::zlib_bomb_is_refused_before_unbounded_allocation",
+          "native/application_core/tests/clipboard_envelope_protocol.rs::ffi_safety_maybeuninit_overlap_null_capacity_and_bad_requests",
+          "spike/test_document_clipboard.py"
+        ],
+        "mutants": [
+          "native/application_core/src/clipboard_envelope.rs decompress_zlib_limited skips decompressed-size limit check: zlib_bomb_is_refused_before_unbounded_allocation RED",
+          "def _unpack reintroduced in narwhal3d/document_clipboard.py: ledger check RED"
+        ]
+      },
+      "issue": 478,
+      "note": "Golden fixture captured from unmodified document_clipboard.encode_fragment at dbd19c2e decodes identically through the Rust path. Prefix, version gate, strict base64, streaming-bounded zlib, JSON schema, and layer-cycle validation now run exclusively in Rust."
+    },
+    {
+      "id": "document-clipboard-envelope-inline",
+      "python_file": "narwhal3d/document_clipboard.py",
+      "symbols": [
+        "encode_fragment",
+        "decode_fragment"
+      ],
+      "inline": true,
+      "bytes": 2840,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/clipboard_envelope.rs narwhal_clipboard_envelope_abi + narwhal_clipboard_envelope_json",
+      "status": "retired",
+      "reachable": "none: inline zlib/base64 packing and table/cycle/attribute schema validation bodies were deleted from encode_fragment and decode_fragment; host wrappers remain only for rhino3dm CommonObject and ObjectAttributes marshalling",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/clipboard_envelope_protocol.rs::round_trip_fixture_fragment",
+          "native/application_core/tests/clipboard_envelope_protocol.rs::schema_and_layer_cycle_validation",
+          "spike/test_document_clipboard.py"
+        ],
+        "mutants": [
+          "native/application_core/src/clipboard_envelope.rs decompress_zlib_limited skips decompressed-size limit check: zlib_bomb_is_refused_before_unbounded_allocation RED"
+        ]
+      },
+      "issue": 478,
+      "note": "Inline retirement: Python zlib/base64 envelope packing and schema/layer-cycle validation bodies inside encode_fragment and decode_fragment were deleted; both functions remain as thin rhino3dm SDK wrappers over narwhal_clipboard_envelope_json."
+    },
+    {
+      "id": "grid-render-reference-math",
+      "python_file": "narwhal3d/grid_render.py",
+      "symbols": [
+        "interval_coverage",
+        "density_fade",
+        "lattice_coverage",
+        "reference_coverage",
+        "reference_ink"
+      ],
+      "bytes": 3893,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/grid_render.rs interval_coverage, density_fade, lattice_coverage, reference_coverage, reference_ink",
+      "status": "retired",
+      "reachable": "none: draw never called these scalar reference functions; test coverage moved to native/ui_core/src/grid_render_tests.rs",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/grid_render_tests.rs",
+          "spike/test_grid_render.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/grid_render.rs density_fade swapped 4 and 2 px fade bounds: density_fade_4_to_2_px_bounds_monotone_and_smooth RED",
+          "retired symbol reintroduced in grid_render.py: ledger check and test_retired_python_reference_functions_absent RED"
+        ]
+      },
+      "issue": 477,
+      "note": "Deleted all 5 Python scalar reference functions after porting their mathematical coverage, fade, lattice, and ink tests into Rust."
+    },
+    {
+      "id": "grid-render-parameters-inline",
+      "python_file": "narwhal3d/grid_render.py",
+      "symbols": [
+        "grid_parameters"
+      ],
+      "bytes": 710,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/grid_render_ffi.rs narwhal_ui_grid_render_parameters (ABI 1)",
+      "status": "retired",
+      "reachable": "none: grid_parameters delegates fail-closed to narwhal_ui_core via native_textfield.library() with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/grid_render_tests.rs",
+          "spike/test_grid_render.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/grid_render.rs density_fade swapped 4 and 2 px fade bounds: density_fade_4_to_2_px_bounds_monotone_and_smooth RED",
+          "narwhal3d/grid_render.py missing native library: test_missing_native_library_fails_closed raises GridRenderNativeError"
+        ]
+      },
+      "issue": 477,
+      "inline": true,
+      "note": "Deleted inline Python spacing/line_count/major_every/line_width/extent validation body in grid_parameters; host function now calls narwhal_ui_grid_render_parameters fail-closed and preserves identical shader uniforms on default, fine_spacing, and see_through fixtures."
+    },
+    {
+      "id": "recent-files-mru-store",
+      "python_file": "narwhal3d/recent_files.py",
+      "symbols": [
+        "RecentFiles"
+      ],
+      "bytes": 3520,
+      "native_adapter": null,
+      "native_replacement": "native/startup/src/recent_files.rs RecentFiles + read_welcome_recent (linked directly by native/welcome) and native/application_core/src/recent_files.rs narwhal_recent_files_abi + narwhal_recent_files_json",
+      "status": "retired",
+      "reachable": "none: narwhal3d/recent_files.py deleted; narwhal3d/file_commands.py calls native_document_session.recent_files_call with no Python fallback and native/welcome calls narwhal_startup::recent_files::read_welcome_recent directly",
+      "evidence": {
+        "tests": [
+          "native/startup/src/recent_files.rs",
+          "native/application_core/tests/recent_files_protocol.rs",
+          "spike/test_file_commands.py"
+        ],
+        "mutants": [
+          "native/startup/src/recent_files.rs add_with_cwd drops de-duplication (self.items.retain removed): duplicate_paths_normalize_and_deduplicate_to_one_entry RED and abi_round_trip_dedup_limit_existence_tolerant_load_and_atomic_save RED",
+          "retired symbol RecentFiles reintroduced in narwhal3d/recent_files.py: ledger check RED"
+        ]
+      },
+      "issue": 519,
+      "note": "Single Rust MRU contract shared by native/welcome (display cap 8) and narwhal3d/file_commands.py via narwhal_application_core C ABI (storage limit 10, lexical path normalization, existence filtering preserving missing entries across save/load, atomic sibling save, tolerant JSON load)."
+    },
+    {
+      "id": "curve-inputs-subcrv-numerics",
+      "python_file": "narwhal3d/curve_inputs.py",
+      "symbols": [
+        "_closed_arc_lengths",
+        "_curve_point_xyz"
+      ],
+      "bytes": 2556,
+      "native_adapter": "narwhal3d/native_subcrv.py",
+      "native_replacement": "native/pure_core/src/subcrv.rs narwhal_pure_core_subcrv_plan_record_v1, narwhal_pure_core_subcrv_plan_record_points_v1, narwhal_pure_core_subcrv_sample_record_v1 (reusing nearest_record and arclength)",
+      "status": "retired",
+      "reachable": "none: trim_subcurve, extract_subcurve_from_points, and sample_subcurve_preview delegate curve-record closest-point projection, closed-curve exact arc-length measurement, seam-wrap planning, and preview sampling to pure_core via narwhal3d/native_subcrv.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/subcrv.rs",
+          "spike/test_subcrv_input.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/subcrv.rs seam-wrap branch dropped (take_wrap forced false): closed_circle_r10_350_to_20_picks_short_30_deg_and_reverse_picks_330_deg RED",
+          "retired symbol reintroduced in narwhal3d/curve_inputs.py (_closed_arc_lengths / _curve_point_xyz): python_retirement ledger check RED"
+        ]
+      },
+      "issue": 473,
+      "note": "Deleted _closed_arc_lengths, _curve_point_xyz, and the Python preview sampling loop; curve_inputs.py keeps only rhino3dm Curve.Trim/PolyCurve joining, reference resolution, and the thin project_point_to_curve wrapper over native-backed nearest.closest_point_on_curve. bytes = 2556 shrink of narwhal3d/curve_inputs.py (-1702 net across narwhal3d/ after adding the 3 record ABI bindings to native_subcrv.py)."
+    },
+    {
+      "id": "curve-sampling-fallback",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "sample_curve"
+      ],
+      "bytes": 201,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest.rs narwhal_pure_core_sample_nurbs + narwhal_pure_core_line_samples + narwhal_pure_core_polyline_samples + narwhal_pure_core_polycurve_samples",
+      "status": "twin",
+      "reachable": "native_nearest.sample returns None, and bridge.sample_curve_xyz / intersect._samples / bridge.py:9390 fall back to PointAt sampling, for: every ArcCurve (no Rust sample route reads an arc record); a PolyCurve whose SpanCount * POLYCURVE_SAMPLES_PER_SPAN exceeds n + 1, or whose export declines; any curve class other than Line/Polyline/Poly/NurbsCurve; a missing library or unqualified line/polyline/polycurve route; an export error. MEASURED 2026-12-11 at the gate29 candidate over the 21 local sample .3dm files (object curves and brep edges, n=64): ArcCurve 17/17 None; PolyCurve 1,169 None of 4,736; LineCurve 16, NurbsCurve 168, PolylineCurve 653 all native",
+      "evidence": {
+        "tests": [
+          "spike/test_native_curve_samples.py",
+          "spike/test_line_samples.py",
+          "spike/test_polyline_samples.py",
+          "spike/test_polycurve_samples.py"
+        ],
+        "mutants": []
+      },
+      "issue": 312,
+      "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "library-panel-inline-policy",
+      "python_file": "narwhal3d/library_panel.py",
+      "symbols": [
+        "handle_event",
+        "_hover_tick",
+        "_ghost",
+        "_open_native_menu",
+        "_draw_panel",
+        "open_form",
+        "submit_form"
+      ],
+      "bytes": 24230,
+      "native_adapter": "narwhal3d/library_panel.py",
+      "native_replacement": "native/ui_core/src/library_panel.rs required native UI policy",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: host adapters call required ui_core; no Python policy fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/library_panel_tests.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "library_panel.rs HOVER_TOOLTIP_DELAY_S 0.55 -> 0: hover_animation_ramp_tooltip_delay_and_fade_out assertion RED, restored GREEN"
+        ]
+      },
+      "issue": 388,
+      "note": "Inline bodies retired: event routing, hover animation timing, drag ghost geometry, menu plans, form transitions and draw layout. Host functions remain for Blender events, BLF/GPU painting and ctypes serialization, which Rust cannot directly access through the current host API. Original host definition bytes are historical scope, not claimed net savings. Whole-repository and production Python growth is reported separately in the review receipt."
     }
   ]
 }

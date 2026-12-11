@@ -28,7 +28,7 @@ def run(observation=False, witness=False, live=False, sharing=False):
     # The copy lives elsewhere: point its sibling path crates at the real ones.
     manifest=work/'Cargo.toml'
     text=manifest.read_text()
-    for sibling in ('command_core',):
+    for sibling in ('command_core', 'startup'):
         relative=f'path = "../{sibling}"'
         if relative not in text:
             raise RuntimeError(f'expected path dependency {relative} in the copied manifest')

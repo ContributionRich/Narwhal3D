@@ -207,38 +207,9 @@ check(unprepared_packs > prepared_packs and unprepared_hits == prepared_hits,
 
 # --- Exact pruning and early exits. Each is held against the behaviour it replaced. ------
 
-def reference_newton(ca, cb, t_a, t_b, iters=20):
-    """The Newton loop before the fixed-point exit: the same arithmetic, never breaking early."""
-    da, db = ca.Domain, cb.Domain
-    for _ in range(iters):
-        Pa, Pb = ca.PointAt(t_a), cb.PointAt(t_b)
-        fx, fy, fz = Pa.X - Pb.X, Pa.Y - Pb.Y, Pa.Z - Pb.Z
-        gap = math.sqrt(fx * fx + fy * fy + fz * fz)
-        if gap <= 1e-14:
-            return t_a, t_b, gap, (Pa.X, Pa.Y, Pa.Z)
-        va = intersect._velocity(ca, t_a)
-        vb = intersect._velocity(cb, t_b)
-        step = intersect._solve2(va, vb, (fx, fy, fz))
-        if step is None:
-            break
-        dta, dtb = step
-        t_a = intersect._clamp(t_a - dta, da.T0, da.T1)
-        t_b = intersect._clamp(t_b - dtb, db.T0, db.T1)
-    Pa, Pb = ca.PointAt(t_a), cb.PointAt(t_b)
-    gap = math.dist((Pa.X, Pa.Y, Pa.Z), (Pb.X, Pb.Y, Pb.Z))
-    mid = ((Pa.X + Pb.X) / 2, (Pa.Y + Pb.Y) / 2, (Pa.Z + Pb.Z) / 2)
-    return t_a, t_b, gap, mid
-
-
-counts = {"velocity": 0, "dist": 0}
-real_velocity = intersect._velocity
+counts = {"dist": 0}
 real_distances = intersect._distances
 real_beyond = intersect._beyond_box
-
-
-def counting_velocity(c, t):
-    counts["velocity"] += 1
-    return real_velocity(c, t)
 
 
 def counting_distances(curve, points, prepared):
@@ -246,37 +217,8 @@ def counting_distances(curve, points, prepared):
     return real_distances(curve, points, prepared)
 
 
-# Newton: a skew pair of lines never meets. Its iterate settles at a clamp after one step,
-# so every later iteration repeats it. The fixed-point exit must stop there.
-skew_a = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
-skew_b = r3.LineCurve(r3.Point3d(5, 1, 0), r3.Point3d(5, 11, 0))
-ta = 0.5 * (skew_a.Domain.T0 + skew_a.Domain.T1)
-tb = skew_b.Domain.T0
-intersect._velocity = counting_velocity
-try:
-    counts["velocity"] = 0
-    settled = intersect._newton(skew_a, skew_b, ta, tb)
-    settled_calls = counts["velocity"]
-finally:
-    intersect._velocity = real_velocity
-check(settled_calls <= 4,
-      "Newton stops at a fixed point instead of running all 20 iterations",
-      f"{settled_calls} velocity evaluations")
-
-# The exit changes no answer: compare with the original loop on the wavy pair, many starts.
-exact_starts = [(wave_a.Domain.T0 + (wave_a.Domain.T1 - wave_a.Domain.T0) * i / 5,
-                  wave_b.Domain.T0 + (wave_b.Domain.T1 - wave_b.Domain.T0) * j / 5)
-                 for i in range(6) for j in range(6)]
-exact_starts += [(ta, tb), (skew_a.Domain.T0, skew_b.Domain.T1)]
-mismatch = []
-for ca, cb, starts in ((wave_a, wave_b, exact_starts), (skew_a, skew_b, exact_starts[-2:])):
-    for t_a0, t_b0 in starts:
-        got = intersect._newton(ca, cb, t_a0, t_b0)
-        want = reference_newton(ca, cb, t_a0, t_b0)
-        if got != want:
-            mismatch.append((t_a0, t_b0, got, want))
-check(not mismatch, "the fixed-point exit returns exactly the original Newton answer",
-      repr(mismatch[:2]))
+# The Newton fixed-point exit is the Rust recursion's now: curvex.rs
+# newton_stops_at_a_fixed_point_with_the_same_answer holds it.
 
 # Overlap prune: a far pair is never solved, and a near pair keeps every hit it had before.
 far = wave_a.Duplicate()

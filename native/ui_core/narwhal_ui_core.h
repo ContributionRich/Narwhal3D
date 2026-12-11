@@ -431,6 +431,27 @@ uint32_t narwhal_ui_library_panel_destroy(uint64_t handle);
 uint32_t narwhal_ui_library_panel_call(uint64_t handle, uint32_t op,
     const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
     size_t *required);
+/* Grid Render ABI 1 (#477): CPlane analytic grid parameter validation and
+ * uniform computation. Input=40 bytes, Params=32 bytes on 64-bit targets.
+ * flags: bit 0=show_grid, bit 1=show_axes; other bits and reserved must be 0.
+ * Buffers must be non-null, aligned, and pairwise non-overlapping.
+ * Status: 0 OK (*out_visible=1 drawable, 0 hidden/non-positive spacing),
+ * 1 ERR_ARG, 2 ERR_LINE_WIDTH, 3 ERR_RANGE. Zero writes on error. */
+typedef struct NarwhalGridRenderInput {
+    double spacing;
+    int64_t line_count;
+    int64_t major_every;
+    double line_width;
+    uint32_t flags, reserved;
+} NarwhalGridRenderInput;
+typedef struct NarwhalGridRenderParams {
+    double spacing, line_count, major_every, line_width;
+} NarwhalGridRenderParams;
+uint32_t narwhal_ui_grid_render_abi(void);
+uint32_t narwhal_ui_grid_render_parameters(
+    const NarwhalGridRenderInput *input, size_t input_bytes,
+    NarwhalGridRenderParams *output, size_t output_bytes,
+    uint32_t *out_visible);
 
 #ifdef __cplusplus
 }

@@ -284,3 +284,74 @@ fn snapshot_equality_sees_entries_recipes_and_bindings() {
     assert_eq!(store.snapshots_equal(first, grown), Ok(false));
     assert_eq!(store.snapshots_equal(first, grown + 9), Err(ABSENT));
 }
+
+#[test]
+fn rollback_token_restores_exact_entries_and_bindings_then_rust_frees_it() {
+    let (mut store, g) = store_with("m-a", b"exact-a");
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let token = store.rollback_take().unwrap();
+    assert_eq!(store.open_rollbacks(), 1);
+    // The command changes the document: a new master, A rebound, the old one collected.
+    let (g2, _) = store.put(b"m-b", b"exact-b", b"TopoDS_Solid").unwrap();
+    store.bind_object(&A, b"m-b", g2).unwrap();
+    store.drop_key(b"m-a", g).unwrap();
+    // A failed command rolls back by named keys and objects.
+    assert_eq!(store.rollback_restore(token, false, b"m-a", &A), Ok((1, 1)));
+    assert_eq!(store.read(b"m-a", 0, g).unwrap(), b"exact-a");
+    assert_eq!(store.object_master(&A).unwrap().1, g);
+    // A history route never restores or releases a rollback token.
+    assert_eq!(store.release(token), Err(ROLLBACK_SCOPE));
+    assert!(store.is_rollback(token));
+    assert_eq!(
+        store.rollback_restore(token, true, b"m-a", &[]),
+        Err(INVALID)
+    );
+    assert_eq!(
+        store.rollback_restore(token, false, b"", &A[..15]),
+        Err(INVALID)
+    );
+    assert_eq!(store.rollback_release(token), Ok(1));
+    assert_eq!(store.stats().1, 0, "Rust freed the capture");
+    assert_eq!(store.rollback_restore(token, true, b"", &[]), Err(ABSENT));
+    assert_eq!(store.rollback_release(token), Err(ABSENT));
+    // A history snapshot is not a rollback token.
+    let held = store.snapshot().unwrap();
+    assert_eq!(
+        store.rollback_restore(held, true, b"", &[]),
+        Err(ROLLBACK_SCOPE)
+    );
+    assert_eq!(store.rollback_release(held), Err(ABSENT));
+}
+
+#[test]
+fn rollback_whole_and_scopes_close_their_nested_scopes() {
+    let (mut store, g) = store_with("m-a", b"a");
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let outer = store.rollback_take().unwrap();
+    store.unbind_object(&A).unwrap();
+    store.drop_key(b"m-a", g).unwrap();
+    let inner = store.rollback_take().unwrap();
+    let leaked = store.rollback_take().unwrap();
+    store.put(b"m-c", b"c", b"T").unwrap();
+    assert_eq!(store.rollback_restore(outer, true, b"", &[]), Ok((1, 0)));
+    assert_eq!(
+        store.object_master(&A).unwrap().1,
+        g,
+        "whole restores bindings"
+    );
+    // Closing `inner` frees `leaked` too (never released by the host), not `outer`.
+    assert_eq!(store.rollback_release(inner), Ok(2));
+    assert!(store.is_rollback(outer) && !store.is_rollback(leaked));
+    assert_eq!(store.rollback_restore(leaked, true, b"", &[]), Err(ABSENT));
+    assert_eq!(store.rollback_release(outer), Ok(1));
+    assert_eq!((store.open_rollbacks(), store.stats().1), (0, 0));
+}
+
+#[test]
+fn rollback_scopes_are_bounded() {
+    let mut store = Store::default();
+    for _ in 0..MAX_ROLLBACKS {
+        store.rollback_take().unwrap();
+    }
+    assert_eq!(store.rollback_take(), Err(LIMIT));
+}
