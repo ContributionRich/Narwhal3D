@@ -866,7 +866,7 @@ def offset_fit(curve, distance, n, tolerance):
 # differently. So the route needs BOTH a platform in SURFACE_OFFSET_QUALIFIED_PLATFORMS and
 # the loaded rhino3dm passing `_surface_offset_parity`: the Python route on its own SDK gives
 # Rust's surface, bit for bit, on the witness surfaces. Rust refuses whatever it does not
-# decide exactly (a periodic knot vector, a zero weight, ...), and the Python route runs.
+# decide exactly (a zero weight, ...), and the Python route runs.
 SURFACE_OFFSET_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
 _SURFACE_OFFSET_ROOM = 1 << 19     # bytes of the first record buffer
 _SURFACE_OFFSET_LIMIT = 1 << 27    # bytes of the largest record taken from the export

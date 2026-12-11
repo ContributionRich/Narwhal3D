@@ -296,13 +296,21 @@
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_offset",
       "status": "twin",
-      "reachable": "same platform/parity gates as the curve offset; Rust also refuses periodic knots and zero weights",
+      "reachable": "same platform/parity gates as the curve offset; Rust also refuses zero weights (periodic knot vectors are decided in Rust: ON_NurbsCurve::InsertKnot's periodic restore is ported)",
       "evidence": {
         "tests": [
           "spike/test_surface_offset.py",
-          "native/pure_core/tests/surface_offset_host_cases.rs"
+          "native/pure_core/tests/surface_offset_host_cases.rs",
+          "native/pure_core/src/surface_offset.rs periodic_knot_insertion_matches_rhino3dm_bit_for_bit (tests/fixtures/surface_offset_periodic.txt)"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/surface_offset.rs periodic Declined reinstated: periodic_knot_insertion_matches_rhino3dm_bit_for_bit RED",
+          "native/pure_core/src/surface_offset.rs periodic restore skipped, or forced for every insertion: RED",
+          "native/pure_core/src/surface_offset.rs RH-30358 CV copy direction (i0 > span_index -> >=, always head, always tail): RED",
+          "native/pure_core/src/surface_offset.rs ON_MakeKnotVectorPeriodic start or end loop dropped: RED",
+          "native/pure_core/src/surface_offset.rs IsPeriodic CV wrap check dropped, or rational CVs compared as coordinates: RED",
+          "native/pure_core/src/surface_offset.rs span index taken after the insertion: RED"
+        ]
       },
       "issue": 310
     },
