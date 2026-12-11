@@ -13769,9 +13769,9 @@ class DivideCmd(Command):
     (arc length vs. chord length); the pure arithmetic lives in the `divide`
     module.
 
-    `Split` cuts each curve at exact arc-length parameters instead of placing points
-    (`EqualChordLength` with `Split` is refused by name); `DeleteRemainder` then drops
-    a Length run's final, shorter piece. `MarkEnds` adds a point at each end of each
+    `Split` cuts each curve at exact arc-length or equal-chord parameters instead of
+    placing points; `DeleteRemainder` then drops a Length or EqualChordLength run's
+    final, shorter piece. `MarkEnds` adds a point at each end of each
     curve (one for a closed curve) unless a division point is already there, and
     `GroupOutput` puts everything one run creates into one new group. `SubCrv` uses
     the shared sub-curve picker without modifying the source curve (`Split` with
@@ -13844,11 +13844,22 @@ class DivideCmd(Command):
         return super().on_mode(name, ctx)
 
     def _split_params(self, curve, mode, value):
-        """Cut parameters for Split at exact arc length, and whether a remainder is left.
+        """Cut parameters for Split at exact arc length or chord length, and whether a remainder is left.
 
-        A closed curve is also cut at its seam, so n cuts give n pieces. With a Length,
-        the last piece is the remainder when the length does not divide the curve.
+        A closed curve is also cut at its seam, so n cuts give n pieces. With Length or
+        EqualChordLength, the last piece is the remainder when the step does not divide
+        the curve evenly.
         """
+        if mode == "EqualChordLength":
+            from . import native_divide_chord
+            nurbs = curve if isinstance(curve, r3.NurbsCurve) else curve.ToNurbsCurve()
+            if nurbs is None:
+                raise ValueError("curve could not be represented as NURBS for equal-chord split")
+            params, remainder = native_divide_chord.equal_chord_params_for_curve(nurbs, value)
+            if bridge.curve_ends(nurbs) is not None and nurbs.IsClosed:
+                params.insert(0, nurbs.Domain.T0)
+            return params, remainder, nurbs
+
         from . import arclength
 
         total = arclength.length_of(curve)
@@ -13933,9 +13944,6 @@ class DivideCmd(Command):
             return [(p.X, p.Y, p.Z) for p in bridge.sample_curve(geom, 64)]
 
         split = bool(self.opt.get("Split"))
-        if split and mode == "EqualChordLength":
-            return ("Divide: Split with EqualChordLength is not implemented yet; "
-                    "use the segment count or Length"), True
 
         # validate before mutating
         plans = []
@@ -13963,8 +13971,12 @@ class DivideCmd(Command):
             ends = bridge.curve_ends(geom) or ()
             ends = ends[:1] if geom.IsClosed else ends
             if split:
-                params, remainder = plan
-                pieces = intersect.split_curve_at_params(geom, params)
+                if len(plan) == 3:
+                    params, remainder, split_geom = plan
+                else:
+                    params, remainder = plan
+                    split_geom = geom
+                pieces = intersect.split_curve_at_params(split_geom, params)
                 if remainder and self.opt.get("DeleteRemainder") and len(pieces) > 1:
                     pieces = pieces[:-1]
                     deleted += 1
