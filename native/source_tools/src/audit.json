@@ -471,6 +471,7 @@
       "native/pure_core/src/svg_import.rs",
       "native/pure_core/src/svgpath.rs",
       "native/pure_core/src/sweep_options.rs",
+      "native/pure_core/src/tapered_smooth_corners.rs",
       "native/pure_core/src/transform_normal.rs",
       "native/pure_core/src/tween.rs",
       "native/pure_core/src/vector_export.rs",

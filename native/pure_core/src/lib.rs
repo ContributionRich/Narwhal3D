@@ -106,6 +106,7 @@ pub(crate) mod surface_record;
 pub mod svg_import;
 pub mod svgpath;
 pub mod sweep_options;
+pub mod tapered_smooth_corners;
 pub mod transform_normal;
 pub mod tween;
 pub mod unit_ops;

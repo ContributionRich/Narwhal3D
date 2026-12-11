@@ -32,10 +32,16 @@ extern "C" {
         solid: u32,
         needs_cap: *mut u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_draft_smooth(
+        context: *mut c_void,
+        corner_poles: *const f64,
+        corner_count: usize,
+        solid: u32,
+    ) -> i32;
 }
 
 /// ExtrudeCrvTapered Corners values (the retired Python `occt_backend.DRAFT_CORNERS`).
-pub const DRAFT_CORNERS: &[&str] = &["Sharp", "Round"];
+pub const DRAFT_CORNERS: &[&str] = &["Sharp", "Round", "Smooth"];
 /// Default Cap tolerance of `cap_planar_holes` and historical cap trees.
 pub const CAP_DEFAULT_TOLERANCE: f64 = 1e-6;
 
@@ -522,7 +528,8 @@ pub(crate) fn eval_tapered_extrusion(
         Some(Value::String(c)) => c.as_str(),
         Some(other) => {
             return Err(refuse(format!(
-                "Corners={other} is not implemented yet (only Sharp, Round)"
+                "Corners={other} is not implemented yet (only {})",
+                DRAFT_CORNERS.join(", ")
             )))
         }
     };
@@ -538,6 +545,9 @@ pub(crate) fn eval_tapered_extrusion(
     }
     let inward = (draft > 0.0) != truthy(recipe.get("flip"), false);
     let solid = truthy(recipe.get("solid"), true);
+    if corners == "Smooth" {
+        return eval_tapered_extrusion_smooth(replay, profile, d, length, a, inward, solid);
+    }
     push_curve(replay, profile)?;
     let v = [
         d[0] / length,
@@ -566,6 +576,379 @@ pub(crate) fn eval_tapered_extrusion(
         push_bytes(replay, &capped, "extrusion")?;
     }
     Ok(true)
+}
+
+fn smooth_points_eq(a: [f64; 3], b: [f64; 3]) -> bool {
+    (a[0] - b[0]).abs() <= 1e-12 && (a[1] - b[1]).abs() <= 1e-12 && (a[2] - b[2]).abs() <= 1e-12
+}
+
+fn parse_point_list(value: Option<&Value>, what: &str) -> Result<Vec<[f64; 3]>, Refusal> {
+    let items = value
+        .and_then(Value::as_array)
+        .ok_or_else(|| refuse(format!("{what} must be a list of points")))?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(vec3(Some(item), what)?);
+    }
+    Ok(out)
+}
+
+fn extract_closed_polygon(profile: &Value) -> Result<Option<Vec<[f64; 3]>>, Refusal> {
+    let obj = profile
+        .as_object()
+        .ok_or_else(|| refuse("a profile must be a dict"))?;
+    let ctype = obj.get("ctype").and_then(Value::as_str).unwrap_or("");
+    match ctype {
+        "circle" => Ok(None),
+        "polyline" => {
+            let mut pts = parse_point_list(obj.get("points"), "points")?;
+            if pts.len() < 4 || !smooth_points_eq(pts[0], pts[pts.len() - 1]) {
+                return Err(refuse(
+                    "Corners=Smooth requires a closed planar polygonal or circular profile",
+                ));
+            }
+            pts.pop();
+            Ok(Some(pts))
+        }
+        "nurbs" => {
+            let degree = obj.get("degree").and_then(Value::as_i64).unwrap_or(0);
+            if degree != 1 {
+                return Err(refuse(
+                    "Corners=Smooth requires a closed planar polygonal or circular profile",
+                ));
+            }
+            let mut pts = parse_point_list(obj.get("poles"), "poles")?;
+            if pts.len() < 4 || !smooth_points_eq(pts[0], pts[pts.len() - 1]) {
+                return Err(refuse(
+                    "Corners=Smooth requires a closed planar polygonal or circular profile",
+                ));
+            }
+            pts.pop();
+            Ok(Some(pts))
+        }
+        "polycurve" => {
+            let segments = obj
+                .get("segments")
+                .and_then(Value::as_array)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| refuse("a 'polycurve' profile has no segments"))?;
+            let mut pts: Vec<[f64; 3]> = Vec::new();
+            for seg in segments {
+                let seg_obj = seg
+                    .as_object()
+                    .ok_or_else(|| refuse("a polycurve segment must be a dict"))?;
+                match seg_obj.get("ctype").and_then(Value::as_str).unwrap_or("") {
+                    "line" => {
+                        let a = vec3(seg_obj.get("a"), "a")?;
+                        let b = vec3(seg_obj.get("b"), "b")?;
+                        if pts.is_empty() {
+                            pts.push(a);
+                        } else if !smooth_points_eq(pts[pts.len() - 1], a) {
+                            return Err(refuse(
+                                "Corners=Smooth requires a continuous closed polygonal profile",
+                            ));
+                        }
+                        pts.push(b);
+                    }
+                    "polyline" => {
+                        let seq = parse_point_list(seg_obj.get("points"), "points")?;
+                        if seq.len() < 2 {
+                            return Err(refuse("Corners=Smooth: degenerate polyline segment"));
+                        }
+                        if pts.is_empty() {
+                            pts.extend_from_slice(&seq);
+                        } else if !smooth_points_eq(pts[pts.len() - 1], seq[0]) {
+                            return Err(refuse(
+                                "Corners=Smooth requires a continuous closed polygonal profile",
+                            ));
+                        } else {
+                            pts.extend_from_slice(&seq[1..]);
+                        }
+                    }
+                    _ => {
+                        return Err(refuse(
+                            "Corners=Smooth requires a closed planar polygonal or circular profile",
+                        ));
+                    }
+                }
+            }
+            if pts.len() < 4 || !smooth_points_eq(pts[0], pts[pts.len() - 1]) {
+                return Err(refuse(
+                    "Corners=Smooth requires a closed planar polygonal or circular profile",
+                ));
+            }
+            pts.pop();
+            Ok(Some(pts))
+        }
+        _ => Err(refuse(
+            "Corners=Smooth requires a closed planar polygonal or circular profile",
+        )),
+    }
+}
+
+/// OURS: Degree-5 G2 smooth corner planner for `ExtrudeCrvTapered Corners=Smooth`.
+/// Mirrors `narwhal_pure_core::tapered_smooth_corners::plan_tapered_smooth` so native
+/// recipe replay produces identical exact degree-(5, 1) G2 corner blend control nets.
+fn compute_smooth_corner_poles(
+    raw_points: &[[f64; 3]],
+    d: [f64; 3],
+    length: f64,
+    alpha: f64,
+    inward: bool,
+) -> Result<(Vec<f64>, usize), Refusal> {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let add = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let scale = |a: [f64; 3], s: f64| [a[0] * s, a[1] * s, a[2] * s];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |a: [f64; 3]| dot(a, a).sqrt();
+
+    let d_hat = scale(d, 1.0 / length);
+    let mut cleaned: Vec<[f64; 3]> = Vec::with_capacity(raw_points.len());
+    for &p in raw_points {
+        if let Some(&prev) = cleaned.last() {
+            if norm(sub(p, prev)) <= 1e-12 {
+                continue;
+            }
+        }
+        cleaned.push(p);
+    }
+    while cleaned.len() > 1 && norm(sub(cleaned[0], cleaned[cleaned.len() - 1])) <= 1e-12 {
+        cleaned.pop();
+    }
+    if cleaned.len() < 3 {
+        return Err(refuse(
+            "Corners=Smooth: profile has fewer than 3 distinct vertices",
+        ));
+    }
+    let origin = cleaned[0];
+    for &p in &cleaned[1..] {
+        if dot(sub(p, origin), d_hat).abs() > 1e-6 {
+            return Err(refuse(
+                "Corners=Smooth: profile must be planar and perpendicular to extrusion direction",
+            ));
+        }
+    }
+
+    let n_clean = cleaned.len();
+    let mut verts: Vec<[f64; 3]> = Vec::with_capacity(n_clean);
+    for i in 0..n_clean {
+        let prev = cleaned[(i + n_clean - 1) % n_clean];
+        let curr = cleaned[i];
+        let next = cleaned[(i + 1) % n_clean];
+        let l_in = norm(sub(curr, prev));
+        let l_out = norm(sub(next, curr));
+        if l_in <= 1e-12 || l_out <= 1e-12 {
+            return Err(refuse(
+                "Corners=Smooth: profile contains a zero-length edge",
+            ));
+        }
+        let t_in = scale(sub(curr, prev), 1.0 / l_in);
+        let t_out = scale(sub(next, curr), 1.0 / l_out);
+        let sin_turn = dot(cross(t_in, t_out), d_hat);
+        let cos_turn = dot(t_in, t_out);
+        if sin_turn.abs() <= 1e-6 && cos_turn > 0.0 {
+            continue;
+        }
+        if sin_turn.abs() <= 1e-6 && cos_turn <= 0.0 {
+            return Err(refuse(
+                "Corners=Smooth: profile contains a 180-degree foldback",
+            ));
+        }
+        verts.push(curr);
+    }
+    if verts.len() < 3 {
+        return Err(refuse(
+            "Corners=Smooth: profile has fewer than 3 non-collinear corners",
+        ));
+    }
+
+    let ref_vec = if d_hat[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u_raw = cross(d_hat, ref_vec);
+    let u_len = norm(u_raw);
+    if u_len <= 1e-12 {
+        return Err(refuse("Corners=Smooth: invalid extrusion direction"));
+    }
+    let u_axis = scale(u_raw, 1.0 / u_len);
+    let v_raw = cross(d_hat, u_axis);
+    let v_len = norm(v_raw);
+    if v_len <= 1e-12 {
+        return Err(refuse("Corners=Smooth: invalid extrusion direction"));
+    }
+    let v_axis = scale(v_raw, 1.0 / v_len);
+
+    let m = verts.len();
+    let mut signed_area2 = 0.0_f64;
+    for i in 0..m {
+        let a = sub(verts[i], origin);
+        let b = sub(verts[(i + 1) % m], origin);
+        signed_area2 += dot(a, u_axis) * dot(b, v_axis) - dot(a, v_axis) * dot(b, u_axis);
+    }
+    if !signed_area2.is_finite() || signed_area2.abs() <= 1e-12 {
+        return Err(refuse("Corners=Smooth: profile has zero area"));
+    }
+    if signed_area2 < 0.0 {
+        verts.reverse();
+    }
+
+    let mut tangents = Vec::with_capacity(m);
+    let mut normals = Vec::with_capacity(m);
+    let mut base_lens = Vec::with_capacity(m);
+    for i in 0..m {
+        let edge = sub(verts[(i + 1) % m], verts[i]);
+        let len = norm(edge);
+        if !len.is_finite() || len <= 1e-9 {
+            return Err(refuse("Corners=Smooth: degenerate profile edge"));
+        }
+        let t = scale(edge, 1.0 / len);
+        let n_raw = cross(t, d_hat);
+        let n_len = norm(n_raw);
+        if n_len <= 1e-12 {
+            return Err(refuse("Corners=Smooth: degenerate profile normal"));
+        }
+        tangents.push(t);
+        normals.push(scale(n_raw, 1.0 / n_len));
+        base_lens.push(len);
+    }
+
+    let delta = length * alpha.tan();
+    let s_tap = if inward { -1.0 } else { 1.0 };
+    let lift = scale(d_hat, length);
+    let mut top_verts = Vec::with_capacity(m);
+    for i in 0..m {
+        let i_prev = (i + m - 1) % m;
+        let t0 = tangents[i_prev];
+        let n0 = normals[i_prev];
+        let t1 = tangents[i];
+        let n1 = normals[i];
+        let p0 = add(verts[i], scale(n0, s_tap * delta));
+        let p1 = add(verts[i], scale(n1, s_tap * delta));
+        let rhs = sub(p1, p0);
+        let t0x = dot(t0, u_axis);
+        let t0y = dot(t0, v_axis);
+        let t1x = dot(t1, u_axis);
+        let t1y = dot(t1, v_axis);
+        let rx = dot(rhs, u_axis);
+        let ry = dot(rhs, v_axis);
+        let det = t0x * (-t1y) - t0y * (-t1x);
+        if !det.is_finite() || det.abs() <= 1e-6 {
+            return Err(refuse("Corners=Smooth: degenerate corner intersection"));
+        }
+        let u_param = (rx * (-t1y) - ry * (-t1x)) / det;
+        if !u_param.is_finite() {
+            return Err(refuse(
+                "Corners=Smooth: draft angle collapses the top profile",
+            ));
+        }
+        top_verts.push(add(add(p0, scale(t0, u_param)), lift));
+    }
+
+    let mut top_lens = Vec::with_capacity(m);
+    for i in 0..m {
+        let proj = dot(sub(top_verts[(i + 1) % m], top_verts[i]), tangents[i]);
+        if !proj.is_finite() || proj <= 1e-9 {
+            return Err(refuse(
+                "Corners=Smooth: draft angle collapses the top profile",
+            ));
+        }
+        top_lens.push(proj);
+    }
+
+    let mut flat = Vec::with_capacity(m * 36);
+    for i in 0..m {
+        let i_prev = (i + m - 1) % m;
+        let r0 = delta.min(0.25 * base_lens[i_prev].min(base_lens[i]));
+        let r1 = delta.min(0.25 * top_lens[i_prev].min(top_lens[i]));
+        if !r0.is_finite() || !r1.is_finite() || r0 <= 1e-9 || r1 <= 1e-9 {
+            return Err(refuse(
+                "Corners=Smooth: draft angle collapses the top profile",
+            ));
+        }
+        let t_in = tangents[i_prev];
+        let t_out = tangents[i];
+        for (vtx, r) in [(verts[i], r0), (top_verts[i], r1)] {
+            let poles = [
+                sub(vtx, scale(t_in, r)),
+                sub(vtx, scale(t_in, (2.0 * r) / 3.0)),
+                sub(vtx, scale(t_in, r / 3.0)),
+                add(vtx, scale(t_out, r / 3.0)),
+                add(vtx, scale(t_out, (2.0 * r) / 3.0)),
+                add(vtx, scale(t_out, r)),
+            ];
+            for p in poles {
+                flat.extend_from_slice(&p);
+            }
+        }
+    }
+    Ok((flat, m))
+}
+
+fn eval_tapered_extrusion_smooth(
+    replay: &Replay,
+    profile: &Value,
+    d: [f64; 3],
+    length: f64,
+    alpha: f64,
+    inward: bool,
+    solid: bool,
+) -> Result<bool, Refusal> {
+    match extract_closed_polygon(profile)? {
+        None => {
+            // Smooth corner-free profile (circle): exact cone frustum via MakeDraft.
+            push_curve(replay, profile)?;
+            let v = [
+                d[0] / length,
+                d[1] / length,
+                d[2] / length,
+                alpha,
+                length / alpha.cos(),
+            ];
+            let mut needs_cap = 0u32;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_draft(
+                    replay.context(),
+                    v.as_ptr(),
+                    0,
+                    u32::from(inward),
+                    u32::from(solid),
+                    &mut needs_cap,
+                )
+            };
+            replay.check(status, "extrusion")?;
+            if needs_cap == 1 {
+                require_supervised(replay, "extrusion")?;
+                let shell = top_bytes(replay, "extrusion")?;
+                let capped = exact_cap(&shell, CAP_DEFAULT_TOLERANCE)?;
+                pop(replay, 1, "extrusion")?;
+                push_bytes(replay, &capped, "extrusion")?;
+            }
+            Ok(true)
+        }
+        Some(raw_points) => {
+            let (poles, corner_count) =
+                compute_smooth_corner_poles(&raw_points, d, length, alpha, inward)?;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_draft_smooth(
+                    replay.context(),
+                    poles.as_ptr(),
+                    corner_count,
+                    u32::from(solid),
+                )
+            };
+            replay.check(status, "extrusion")?;
+            Ok(true)
+        }
+    }
 }
 
 /// The supervised-worker transport: serialize the replayed subtree and read it back,
