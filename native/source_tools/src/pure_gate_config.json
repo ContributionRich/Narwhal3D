@@ -154,6 +154,7 @@
       "native/pure_core/tests/surface_display_host_cases.rs",
       "native/pure_core/tests/planar_area_host_cases.rs",
       "native/pure_core/tests/fixtures/offset_fit_witnesses.txt",
+      "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
       "native/pure_core/tests/fixtures/surface_offset_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
@@ -720,16 +721,6 @@
     "samples_sha256": "78a35f571627aefe38991bba4f30944ea537f9b58dac1b04f4caad5d1be8a819"
   },
   "PURE_CORE_OFFSET_FIT_EXPORT": "narwhal_pure_core_offset_fit",
-  "PURE_CORE_OFFSET_FIT_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_OFFSET_FIT_IDENTITY": {
     "export": "narwhal_pure_core_offset_fit",
     "unrecognised_record_status": 1,

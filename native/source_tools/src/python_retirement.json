@@ -258,19 +258,28 @@
       "bytes": 15634,
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/offset.rs narwhal_pure_core_offset_fit",
-      "status": "twin",
-      "reachable": "non-NurbsCurve input, platforms outside linux-x86_64, a failed parity witness, a missing library, an exception, or a Rust hand-back all run Python",
+      "status": "retired",
+      "reachable": "none: offset._compact_offset calls only the Rust export; a curve Rust cannot decide (no tangent from either derivative, a non-finite evaluation, too many spans or pieces) is refused by name, a missing library raises, and the platform gate and runtime parity witnesses are gone",
       "evidence": {
         "tests": [
-          "spike/test_offset_fit.py",
           "native/pure_core/tests/offset_fit_host_cases.rs",
+          "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
+          "spike/test_offset_fit.py",
           "spike/test_offset_compact.py",
           "spike/test_offset_fit_native.py"
         ],
         "mutants": [
-          "spike/test_offset_compact.py mutation controls"
+          "native/pure_core/src/offset.rs tangent_at l'Hopital branch removed: a_zero_first_derivative_takes_the_lhopital_tangent RED, and frozen random-curve row 254 RED",
+          "native/pure_core/src/offset.rs l'Hopital end-reversal dropped: a_zero_first_derivative_takes_the_lhopital_tangent RED",
+          "native/pure_core/src/offset.rs smooth acceptance tolerance*0.8 -> tolerance: frozen random-curve fixture RED",
+          "native/pure_core/src/offset.rs cusp boundaries dropped: an_offset_past_the_curvature_radius_is_split_at_its_cusps RED",
+          "native/pure_core/src/offset_boundary.rs inner apex trim disabled: both frozen fixtures RED (witness row 2, random row 120)",
+          "native/pure_core/src/offset.rs -0.0 boundary declined again: a_corner_at_negative_zero_is_fitted_like_one_at_zero RED",
+          "narwhal3d/native_nearest.py DECLINED mapped to no fit: spike/test_offset_fit.py named-refusal and no-control-polygon checks RED",
+          "narwhal3d/native_nearest.py ROOM refetch removed: spike/test_offset_fit.py RED (protocol error)"
         ]
       },
+      "note": "The retired route's answers on all 258 curves the old parity suite routed (100 smooth random curves, seed 20261124; 150 with corners, cusps and kinked seams, seed 20261125; 8 fixtures) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): 257 equal bit for bit; row 253 (three coincident control points, where TangentAt is the zero vector) is now declined by name instead of fitted around a zero tangent. openNURBS's l'Hopital tangent was ported, so a zero first derivative is fitted in Rust. Also retired in narwhal3d/native_nearest.py: _offset_witnesses, _offset_bits, _offset_parity, offset_capability, OFFSET_QUALIFIED_PLATFORMS; and offset._line_line_point. Generators backed up locally.",
       "issue": 309
     },
     {

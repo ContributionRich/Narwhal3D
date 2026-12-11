@@ -11,8 +11,8 @@
 //!
 //! The arithmetic is `offset.py`'s, with Python float semantics, and rhino3dm's calls are the
 //! openNURBS ports in `offset` and `nurbs_trim`, so the result is bit-identical to the Python
-//! route wherever rhino3dm does not fuse a multiply-add. Anything not decided exactly is
-//! Declined and Python runs the route.
+//! route on rhino3dm 8.35.0 Linux x86_64. Anything not decided is Declined, and the host
+//! refuses the offset by name.
 
 use crate::interpolate;
 use crate::nearest::Nurbs;
@@ -24,7 +24,7 @@ use crate::python_norm::dist3;
 
 /// The per-piece interpolation counts of `_compact_offset_boundaries`.
 const COUNTS: [usize; 10] = [3, 5, 8, 12, 16, 24, 36, 48, 64, 96];
-/// More pieces than this go to Python: each costs up to ten fits and their checks.
+/// More pieces than this are Declined: each costs up to ten fits and their checks.
 pub(crate) const MAX_PIECES: usize = 4096;
 /// Bisection steps of `_inner_trim_param`.
 const TRIM_BISECTIONS: usize = 80;
@@ -171,8 +171,7 @@ fn fit_piece(
         if !pts.iter().all(|&p| finite(p)) {
             return Err(Declined);
         }
-        // `native_interpolate.interpolate(pts, 3, "Uniform")`; where it would refuse, Python
-        // runs its own interpolator.
+        // `native_interpolate.interpolate(pts, 3, "Uniform")`; a refusal is Declined.
         let (cvs, full, degree) = interpolate::solve(&pts, 3, 0).map_err(|_| Declined)?;
         if degree != 3
             || cvs.len() != pts.len()
