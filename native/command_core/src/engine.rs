@@ -210,8 +210,9 @@ impl CommandId {
                     })
                 })
                 .clone(),
-            // MEASURED: commands.py LineCmd (steps, options and their order). Only the
-            // two-point line and BothSides run natively; the host performs the modes in
+            // MEASURED: commands.py LineCmd (steps, options and their order). Plain
+            // two-point, BothSides, Vertical, Angled, FourPoint and Bisector run
+            // natively; the host performs the curve/surface query modes in
             // LINE_HOST_MODES (`Unsupported` before the start point).
             Self::Line => LINE
                 .get_or_init(|| {
@@ -584,6 +585,8 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// Line: active native mode (`Vertical`, `Angled`, `FourPoint`, `Bisector`), if any.
+    line_mode: Option<LineMode>,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -625,6 +628,7 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            line_mode: None,
         };
         session.after(0, step)
     }
@@ -723,12 +727,12 @@ impl Session {
                             let reply = self.reply(request, Transition::Prompt, None, false);
                             return (self, reply);
                         }
-                        LineEnd::NotFinite => {
+                        LineEnd::Refused(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
                                 request,
                                 Transition::Cancelled,
-                                Some("Line: the line is not finite".into()),
+                                Some(reason),
                                 clear_selection,
                             );
                             return (self, reply);
@@ -835,7 +839,10 @@ impl Session {
             return (self.protocol.step_index == 2 && !self.copies.is_empty())
                 .then_some("Point to copy to. Press Enter when done:");
         }
-        (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
+        (self.command == Some(CommandId::Line)
+            && self.line_mode.is_none()
+            && self.protocol.step_index == 0
+            && both)
             .then_some("Middle of line:")
     }
 
@@ -1036,24 +1043,28 @@ impl Session {
         }
     }
 
-    /// MEASURED `LineCmd.execute` (plain line): `math.dist(p1, p2) <= 0` re-prompts the
-    /// end; BothSides mirrors the start through the picked middle (`2 * p1 - p2`).
-    /// OURS: a line whose ends or length are not finite is refused, never created
-    /// (Python builds a NaN curve there).
+    /// MEASURED `LineCmd.execute` (plain line and native modes Vertical/Angled/FourPoint/
+    /// Bisector): zero-length re-prompts the end silently; BothSides mirrors the start
+    /// through the origin (`2 * origin - end`). OURS: a line whose ends or length are not
+    /// finite is refused, never created (Python builds a NaN curve there).
     fn line(&self) -> LineEnd {
+        let both_sides = matches!(
+            self.protocol.option_value("BothSides"),
+            Some(Value::Bool(true))
+        );
+        if let Some(mode) = self.line_mode {
+            return self.line_with_mode(mode, both_sides);
+        }
         let (Some(Arg::Point(p1)), Some(Arg::Point(p2))) =
             (self.protocol.args.first(), self.protocol.args.get(1))
         else {
-            unreachable!("Line's two steps are points")
+            return LineEnd::Refused("Line: the line is not finite".into());
         };
         let (mut p1, p2) = (*p1, *p2);
         if text::dist(p1, p2) <= 0.0 {
             return LineEnd::ZeroLength;
         }
-        if matches!(
-            self.protocol.option_value("BothSides"),
-            Some(Value::Bool(true))
-        ) {
+        if both_sides {
             p1 = [
                 2.0 * p1[0] - p2[0],
                 2.0 * p1[1] - p2[1],
@@ -1061,9 +1072,96 @@ impl Session {
             ];
         }
         if !p1.iter().all(|v| v.is_finite()) || !text::dist(p1, p2).is_finite() {
-            return LineEnd::NotFinite;
+            return LineEnd::Refused("Line: the line is not finite".into());
         }
         LineEnd::Line(p1, p2)
+    }
+
+    /// MEASURED `LineCmd._direction` + `native_line_modes.project_end` for Vertical,
+    /// Angled, FourPoint and Bisector.
+    fn line_with_mode(&self, mode: LineMode, both_sides: bool) -> LineEnd {
+        let args = &self.protocol.args;
+        let (origin, dir) = match mode {
+            LineMode::Vertical => match args.first() {
+                Some(Arg::Point(p0)) => (*p0, self.normal),
+                _ => return LineEnd::Refused("Line: the line is not finite".into()),
+            },
+            LineMode::Angled => {
+                let (Some(Arg::Point(b0)), Some(Arg::Point(b1)), Some(Arg::Number(deg))) =
+                    (args.first(), args.get(1), args.get(2))
+                else {
+                    return LineEnd::Refused("Line: the line is not finite".into());
+                };
+                let delta = sub(*b1, *b0);
+                if !delta.iter().all(|v| v.is_finite()) {
+                    return LineEnd::Refused("Line: the line is not finite".into());
+                }
+                let Some(base) = normalize_cplane(delta) else {
+                    return LineEnd::Refused("Line: the base line has no length".into());
+                };
+                let n = self.normal;
+                let t = *deg * (std::f64::consts::PI / 180.0);
+                let (c, s) = (t.cos(), t.sin());
+                let k = dot(n, base);
+                let cr = cross(n, base);
+                let d = [
+                    base[0] * c + cr[0] * s + n[0] * k * (1.0 - c),
+                    base[1] * c + cr[1] * s + n[1] * k * (1.0 - c),
+                    base[2] * c + cr[2] * s + n[2] * k * (1.0 - c),
+                ];
+                (*b0, d)
+            }
+            LineMode::FourPoint => {
+                let (Some(Arg::Point(b0)), Some(Arg::Point(b1)), Some(Arg::Point(start))) =
+                    (args.first(), args.get(1), args.get(2))
+                else {
+                    return LineEnd::Refused("Line: the line is not finite".into());
+                };
+                let delta = sub(*b1, *b0);
+                if !delta.iter().all(|v| v.is_finite()) {
+                    return LineEnd::Refused("Line: the line is not finite".into());
+                }
+                let Some(base) = normalize_cplane(delta) else {
+                    return LineEnd::Refused("Line: the base line has no length".into());
+                };
+                (*start, base)
+            }
+            LineMode::Bisector => {
+                let (Some(Arg::Point(v0)), Some(Arg::Point(a1)), Some(Arg::Point(a2))) =
+                    (args.first(), args.get(1), args.get(2))
+                else {
+                    return LineEnd::Refused("Line: the line is not finite".into());
+                };
+                let d1 = sub(*a1, *v0);
+                let d2 = sub(*a2, *v0);
+                if !d1.iter().all(|v| v.is_finite()) || !d2.iter().all(|v| v.is_finite()) {
+                    return LineEnd::Refused("Line: the line is not finite".into());
+                }
+                let (Some(u), Some(v)) = (normalize_cplane(d1), normalize_cplane(d2)) else {
+                    return LineEnd::Refused("Line: an arm of the angle has no length".into());
+                };
+                let sum = [u[0] + v[0], u[1] + v[1], u[2] + v[2]];
+                let Some(d) = normalize_cplane(sum) else {
+                    return LineEnd::Refused(
+                        "Line: a straight (180 degree) angle has no single bisector".into(),
+                    );
+                };
+                (*v0, d)
+            }
+        };
+        let (end_input, is_point) = match args.last() {
+            Some(Arg::Point(p)) => (*p, true),
+            Some(Arg::Number(len)) => ([*len, 0.0, 0.0], false),
+            _ => return LineEnd::Refused("Line: the line is not finite".into()),
+        };
+        match narwhal_pure_core::line_modes::project_end(
+            origin, dir, end_input, is_point, both_sides,
+        ) {
+            Ok((p1, p2)) => LineEnd::Line(p1, p2),
+            Err(2) => LineEnd::ZeroLength,
+            Err(1) => LineEnd::Refused(format!("Line: degenerate direction for {}", mode.name())),
+            Err(_) => LineEnd::Refused("Line: the line is not finite".into()),
+        }
     }
 
     /// MEASURED `CircleCmd.execute` (centre and radius): `typed <= 0` ends with "Radius must
@@ -1203,13 +1301,32 @@ impl Session {
                 clear_selection: false,
             },
             Input::Enter => next.protocol.feed_text("", ctx),
-            Input::Text(t) => match self.host_mode(t, ctx) {
-                // The host performs this mode: refuse before the start point (nothing
-                // changes) so it runs its compatibility path; afterwards answer exactly
-                // as Python's `on_mode` does.
-                Some(_) if self.protocol.args.is_empty() => return Err(Error::Unsupported),
-                Some(mode) => Step {
+            Input::Text(t) => match self.line_mode_option(t, ctx) {
+                // Host curve/surface modes: refuse before the start point (nothing
+                // changes) so the host runs its compatibility path; afterwards answer
+                // exactly as Python's `on_mode` does.
+                Some(LineModeChoice::Host(_)) if self.protocol.args.is_empty() => {
+                    return Err(Error::Unsupported);
+                }
+                Some(LineModeChoice::Host(mode)) => Step {
                     message: Some(format!("Line: {mode} is chosen before the start point")),
+                    next: Next::Continue,
+                    clear_selection: false,
+                },
+                Some(LineModeChoice::Native(mode)) if self.protocol.args.is_empty() => {
+                    next.line_mode = Some(mode);
+                    next.protocol.set_steps(mode.steps());
+                    Step {
+                        message: mode.switch_message().map(str::to_owned),
+                        next: Next::Continue,
+                        clear_selection: false,
+                    }
+                }
+                Some(LineModeChoice::Native(mode)) => Step {
+                    message: Some(format!(
+                        "Line: {} is chosen before the start point",
+                        mode.name()
+                    )),
                     next: Next::Continue,
                     clear_selection: false,
                 },
@@ -1239,13 +1356,20 @@ impl Session {
         })
     }
 
-    /// The Line mode `text` selects when the host, not this crate, performs it.
-    fn host_mode(&self, text: &str, ctx: &Context) -> Option<&'static str> {
+    /// The Line mode `text` selects (native pure-point-arithmetic or host curve/surface).
+    fn line_mode_option(&self, text: &str, ctx: &Context) -> Option<LineModeChoice> {
         if self.command != Some(CommandId::Line) {
             return None;
         }
         let mode = self.protocol.peek_mode(text, ctx)?;
-        LINE_HOST_MODES.iter().copied().find(|m| *m == mode)
+        if let Some(native) = LineMode::from_name(mode) {
+            return Some(LineModeChoice::Native(native));
+        }
+        LINE_HOST_MODES
+            .iter()
+            .copied()
+            .find(|m| *m == mode)
+            .map(LineModeChoice::Host)
     }
 
     /// A native executor takes exclusive charge of the pending effect before
@@ -1584,18 +1708,95 @@ fn scaling(p: [f64; 3], f: f64) -> [[f64; 3]; 4] {
     columns
 }
 
-/// MEASURED `LineCmd.on_mode`: the Line modes the host performs (its compatibility
-/// path) when chosen before the start point.
-pub const LINE_HOST_MODES: [&str; 8] = [
-    "Normal",
-    "Vertical",
-    "Angled",
-    "FourPoint",
-    "Bisector",
-    "Perpendicular",
-    "Tangent",
-    "Extension",
-];
+/// `cplane.normalize`: unit vector, or `None` when length < 1e-9 (or non-finite).
+fn normalize_cplane(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).powf(0.5);
+    if !length.is_finite() || length < 1e-9 {
+        return None;
+    }
+    let u = [v[0] / length, v[1] / length, v[2] / length];
+    u.iter().all(|c| c.is_finite()).then_some(u)
+}
+
+/// MEASURED `LineCmd.on_mode`: the Line modes that need a host curve/surface query,
+/// refused with `Unsupported` before the start point so the host runs its compatibility
+/// path. Vertical, Angled, FourPoint and Bisector run natively (#219).
+pub const LINE_HOST_MODES: [&str; 4] = ["Normal", "Perpendicular", "Tangent", "Extension"];
+
+/// Native `Line` construction modes (#219): pure point arithmetic, ported from
+/// `commands.py` `LineCmd`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineMode {
+    Vertical,
+    Angled,
+    FourPoint,
+    Bisector,
+}
+
+enum LineModeChoice {
+    Native(LineMode),
+    Host(&'static str),
+}
+
+impl LineMode {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Vertical" => Some(Self::Vertical),
+            "Angled" => Some(Self::Angled),
+            "FourPoint" => Some(Self::FourPoint),
+            "Bisector" => Some(Self::Bisector),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Vertical => "Vertical",
+            Self::Angled => "Angled",
+            Self::FourPoint => "FourPoint",
+            Self::Bisector => "Bisector",
+        }
+    }
+
+    /// MEASURED `LineCmd._MODE_STEPS` + `_parse_distance` (the last step takes
+    /// a typed length or a picked point projected onto the mode's direction).
+    fn steps(self) -> Vec<(String, StepKind)> {
+        match self {
+            Self::Vertical => vec![
+                ("Start of line:".into(), StepKind::Point),
+                ("End of line:".into(), StepKind::DistanceOrPoint),
+            ],
+            Self::Angled => vec![
+                ("Start of base line:".into(), StepKind::Point),
+                ("End of base line:".into(), StepKind::Point),
+                ("Pivot angle:".into(), StepKind::Number),
+                ("End of line:".into(), StepKind::DistanceOrPoint),
+            ],
+            Self::FourPoint => vec![
+                ("Start of base line:".into(), StepKind::Point),
+                ("End of base line:".into(), StepKind::Point),
+                ("Start of line:".into(), StepKind::Point),
+                ("End of line:".into(), StepKind::DistanceOrPoint),
+            ],
+            Self::Bisector => vec![
+                ("Start of bisector line:".into(), StepKind::Point),
+                ("Start of angle to bisect:".into(), StepKind::Point),
+                ("End of angle to bisect:".into(), StepKind::Point),
+                ("End of line:".into(), StepKind::DistanceOrPoint),
+            ],
+        }
+    }
+
+    /// MEASURED `LineCmd.on_mode`: Vertical announces itself; the others are silent.
+    fn switch_message(self) -> Option<&'static str> {
+        match self {
+            Self::Vertical => {
+                Some("Line: Vertical mode -- pick the start, then the end or a length.")
+            }
+            Self::Angled | Self::FourPoint | Self::Bisector => None,
+        }
+    }
+}
 
 /// MEASURED `CircleCmd`: the options the host performs (its compatibility path) at any
 /// step: Deformable (Python stores it and still draws the exact circle), the 2Point,
@@ -1617,7 +1818,7 @@ pub const CIRCLE_HOST_OPTIONS: [&str; 10] = [
 enum LineEnd {
     Line([f64; 3], [f64; 3]),
     ZeroLength,
-    NotFinite,
+    Refused(String),
 }
 
 /// MEASURED (Research13 #160, #161, #181): Hide/Lock are silent; Show/Unlock count.

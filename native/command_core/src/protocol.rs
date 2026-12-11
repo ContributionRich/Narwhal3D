@@ -262,6 +262,8 @@ pub struct Protocol {
     pending_multi: Vec<String>,
     /// The last step's kind after an implemented mode switch.
     last_step_kind: Option<StepKind>,
+    /// Override step list after a mode switch that replaces the command's steps.
+    steps: Option<Vec<(String, StepKind)>>,
 }
 
 /// Python `str.strip()` whitespace: Unicode White_Space plus U+001C..U+001F.
@@ -333,7 +335,18 @@ impl Protocol {
             mode: None,
             pending_multi: Vec::new(),
             last_step_kind: None,
+            steps: None,
         }
+    }
+
+    fn active_steps(&self) -> &[(String, StepKind)] {
+        self.steps.as_deref().unwrap_or(&self.desc.steps)
+    }
+
+    /// Replace the command's step list (e.g. a mode switch such as Line's
+    /// Vertical/Angled/FourPoint/Bisector).
+    pub fn set_steps(&mut self, steps: Vec<(String, StepKind)>) {
+        self.steps = Some(steps);
     }
 
     pub fn descriptor(&self) -> &Descriptor {
@@ -397,7 +410,7 @@ impl Protocol {
             base.to_owned()
         } else if self.desc.variable_points {
             format!("{} Point {}:", self.desc.name, self.args.len() + 1)
-        } else if let Some((prompt, _)) = self.desc.steps.get(self.step_index) {
+        } else if let Some((prompt, _)) = self.active_steps().get(self.step_index) {
             prompt.clone()
         } else {
             return String::new();
@@ -413,9 +426,10 @@ impl Protocol {
     }
 
     fn kind(&self) -> Option<StepKind> {
-        let kind = self.desc.steps.get(self.step_index).map(|s| s.1)?;
+        let steps = self.active_steps();
+        let kind = steps.get(self.step_index).map(|s| s.1)?;
         Some(match self.last_step_kind {
-            Some(k) if self.step_index + 1 == self.desc.steps.len() => k,
+            Some(k) if self.step_index + 1 == steps.len() => k,
             _ => kind,
         })
     }
@@ -666,7 +680,7 @@ impl Protocol {
     fn advance(&mut self, arg: Arg) -> Step {
         self.args.push(arg);
         self.step_index += 1;
-        if self.step_index >= self.desc.steps.len() {
+        if self.step_index >= self.active_steps().len() {
             Step::execute()
         } else {
             Step::stay(None)
@@ -675,12 +689,12 @@ impl Protocol {
 
     /// `Command.begin` (selection-state bookkeeping and curve sub-objects excluded).
     pub fn begin(&mut self, ctx: &Context) -> Step {
-        if self.desc.steps.is_empty() && !self.desc.variable_points {
+        if self.active_steps().is_empty() && !self.desc.variable_points {
             return Step::execute();
         }
         let mut clear = self.take_preselection(ctx);
         clear |= self.take_objects_selection(ctx);
-        if self.step_index >= self.desc.steps.len() && !self.desc.variable_points {
+        if self.step_index >= self.active_steps().len() && !self.desc.variable_points {
             return Step {
                 clear_selection: clear,
                 ..Step::execute()
@@ -808,7 +822,7 @@ impl Protocol {
                 Err(e) => Step::stay(Some(e)),
             };
         }
-        if self.desc.steps.is_empty() {
+        if self.active_steps().is_empty() {
             if text.is_empty() {
                 return Step::execute();
             }
