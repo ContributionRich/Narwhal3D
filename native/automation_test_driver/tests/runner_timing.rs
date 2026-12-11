@@ -331,8 +331,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 const REVIEWED_DISPATCH_SHA: &str =
-    "371bb61ad3b279aa1b669739d7ce9a5341126c9840c00685fd9595482f1bad72";
-const REVIEWED_ADDITIONS: [&str; 80] = [
+    "597e4690abe0a43e4d64dcc9697452837a70bdae2ea0a21a013b2c7e4debca6b";
+const REVIEWED_ADDITIONS: [&str; 81] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -551,6 +551,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core keymap policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_keymap_policy.py
+"#,
+    r#"    run "Rust UI-core selection gesture" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_selection_gesture.py
 "#,
     r#"    run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_curve_pass.py

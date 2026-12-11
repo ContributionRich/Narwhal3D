@@ -116,6 +116,7 @@ UI_CORE_EXPORTS = (
     "narwhal_transcript_abi", "narwhal_transcript_apply", "narwhal_transcript_capabilities",
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
+    "narwhal_ui_click_policy_v1",
     "narwhal_ui_cmdbar_abi", "narwhal_ui_cmdbar_apply",
     "narwhal_ui_cmdbar_hit", "narwhal_ui_cmdbar_read",
     "narwhal_ui_color_convert",
@@ -129,16 +130,19 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_draw_list_line_width", "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_projected", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text", "narwhal_ui_draw_list_text_clip", "narwhal_ui_draw_list_text_raw",
     "narwhal_ui_draw_list_tris", "narwhal_ui_draw_list_validate",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
+    "narwhal_ui_group_candidates_v1",
     "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
     "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
+    "narwhal_ui_selection_drag_eval_v1", "narwhal_ui_selection_gesture_abi",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
     "narwhal_ui_text_metrics_create", "narwhal_ui_text_metrics_destroy",
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
     "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
     "narwhal_ui_theme_abi", "narwhal_ui_theme_query",
+    "narwhal_ui_trim_drag_plan_v1", "narwhal_ui_trim_excluded_v1",
 )
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
@@ -153,6 +157,7 @@ UI_CORE_REQUIRED_SOURCE = (
     "src/popup_tests.rs", "src/transcript.rs", "src/transcript_ffi.rs", "src/transcript_tests.rs",
     'src/content.rs',
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
+    'src/selection_gesture.rs', 'src/selection_gesture_ffi.rs', 'src/selection_gesture_tests.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
@@ -191,6 +196,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/keymap_policy_trace.provenance.json",
     "tests/data/curve_pass_golden.json",
     "tests/data/curve_pass_golden.provenance.json",
+    "tests/data/selection_gesture_trace.json",
+    "tests/data/selection_gesture_trace.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -358,6 +365,10 @@ lib.narwhal_ui_theme_abi.argtypes = []
 lib.narwhal_ui_theme_abi.restype = c.c_uint32
 if lib.narwhal_ui_theme_abi() != 1:
     raise RuntimeError("ui-core theme ABI mismatch")
+lib.narwhal_ui_selection_gesture_abi.argtypes = []
+lib.narwhal_ui_selection_gesture_abi.restype = c.c_uint32
+if lib.narwhal_ui_selection_gesture_abi() != 1:
+    raise RuntimeError("ui-core selection gesture ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

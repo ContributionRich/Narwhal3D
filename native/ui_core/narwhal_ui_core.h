@@ -420,6 +420,59 @@ uint32_t narwhal_ui_curve_pass_call(uint64_t handle, uint32_t op,
     const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
     size_t *required);
 
+/* Selection Gesture ABI 1 (#385): selection drag gesture, trim drag sampling
+ * and latch transitions, click-select policy, group candidate collapsing, and
+ * lone-cutter exclusion. Buffers are caller-owned, valid, aligned, and pairwise
+ * non-overlapping. Status 0 OK, 1 INVALID, 3 SHORT. */
+typedef struct NarwhalSelectionDragInput {
+    double start_x, start_y, now_x, now_y;
+    uint32_t op, flags;
+} NarwhalSelectionDragInput;
+typedef struct NarwhalSelectionDragOutput {
+    double min_x, min_y, max_x, max_y;
+    uint32_t is_click, active, has_rect, drag_mode, action, outcome;
+} NarwhalSelectionDragOutput;
+typedef struct NarwhalTrimDragInput {
+    double start_x, start_y, last_x, last_y, now_x, now_y, sample_px;
+    uint32_t op, flags;
+} NarwhalTrimDragInput;
+typedef struct NarwhalTrimSamplePoint {
+    double rx, ry;
+} NarwhalTrimSamplePoint;
+typedef struct NarwhalTrimDragOutput {
+    double min_x, min_y, max_x, max_y;
+    uint64_t sample_count;
+    uint32_t active, next_latched, should_feed, has_rect, drag_mode, reserved;
+} NarwhalTrimDragOutput;
+typedef struct NarwhalClickPolicyInput {
+    double region_x, region_y, rx, ry;
+    uint32_t op, flags;
+    int32_t step_index;
+    uint32_t steps_len, mode, subobject_kind, count_a, count_b;
+} NarwhalClickPolicyInput;
+typedef struct NarwhalClickPolicyOutput {
+    double anchor_x, anchor_y;
+    uint32_t allowed, action, clear_subobjects, fallback_to_object, route, reserved;
+} NarwhalClickPolicyOutput;
+typedef struct NarwhalGroupedCandidateOut {
+    uint32_t target_slot, is_primary, group_size;
+} NarwhalGroupedCandidateOut;
+uint32_t narwhal_ui_selection_gesture_abi(void);
+uint32_t narwhal_ui_selection_drag_eval_v1(
+    const NarwhalSelectionDragInput *input, NarwhalSelectionDragOutput *output);
+uint32_t narwhal_ui_trim_drag_plan_v1(
+    const NarwhalTrimDragInput *input, NarwhalTrimSamplePoint *out_samples,
+    size_t out_capacity, NarwhalTrimDragOutput *out_result);
+uint32_t narwhal_ui_click_policy_v1(
+    const NarwhalClickPolicyInput *input, NarwhalClickPolicyOutput *output);
+uint32_t narwhal_ui_group_candidates_v1(
+    const uint32_t *group_keys, const uint32_t *group_sizes, size_t count,
+    NarwhalGroupedCandidateOut *out_entries, size_t out_capacity,
+    size_t *out_count);
+uint32_t narwhal_ui_trim_excluded_v1(
+    const uint8_t *names, size_t names_len, const uint32_t *offsets,
+    const uint32_t *lens, size_t count, int32_t *out_index);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,421 @@
+{
+  "drag_cases": [
+    {
+      "start": [
+        10.0,
+        20.0
+      ],
+      "now": [
+        10.0,
+        20.0
+      ],
+      "shift": false,
+      "ctrl": false,
+      "was_active": false,
+      "is_click": true,
+      "update_active": false,
+      "end_is_click": true,
+      "drag_mode": "window",
+      "rect": [
+        10.0,
+        20.0,
+        10.0,
+        20.0
+      ],
+      "action": "replace"
+    },
+    {
+      "start": [
+        10.0,
+        20.0
+      ],
+      "now": [
+        13.0,
+        23.0
+      ],
+      "shift": false,
+      "ctrl": false,
+      "was_active": false,
+      "is_click": true,
+      "update_active": false,
+      "end_is_click": true,
+      "drag_mode": "window",
+      "rect": [
+        10.0,
+        20.0,
+        13.0,
+        23.0
+      ],
+      "action": "replace"
+    },
+    {
+      "start": [
+        10.0,
+        20.0
+      ],
+      "now": [
+        13.01,
+        20.0
+      ],
+      "shift": false,
+      "ctrl": false,
+      "was_active": false,
+      "is_click": false,
+      "update_active": true,
+      "end_is_click": true,
+      "drag_mode": "window",
+      "rect": [
+        10.0,
+        20.0,
+        13.01,
+        20.0
+      ],
+      "action": "replace"
+    },
+    {
+      "start": [
+        100.0,
+        50.0
+      ],
+      "now": [
+        200.0,
+        150.0
+      ],
+      "shift": false,
+      "ctrl": false,
+      "was_active": true,
+      "is_click": false,
+      "update_active": true,
+      "end_is_click": false,
+      "drag_mode": "window",
+      "rect": [
+        100.0,
+        50.0,
+        200.0,
+        150.0
+      ],
+      "action": "replace"
+    },
+    {
+      "start": [
+        200.0,
+        150.0
+      ],
+      "now": [
+        100.0,
+        50.0
+      ],
+      "shift": true,
+      "ctrl": false,
+      "was_active": true,
+      "is_click": false,
+      "update_active": true,
+      "end_is_click": false,
+      "drag_mode": "crossing",
+      "rect": [
+        100.0,
+        50.0,
+        200.0,
+        150.0
+      ],
+      "action": "add"
+    },
+    {
+      "start": [
+        100.0,
+        50.0
+      ],
+      "now": [
+        100.0,
+        120.0
+      ],
+      "shift": false,
+      "ctrl": true,
+      "was_active": true,
+      "is_click": false,
+      "update_active": true,
+      "end_is_click": false,
+      "drag_mode": "window",
+      "rect": [
+        100.0,
+        50.0,
+        100.0,
+        120.0
+      ],
+      "action": "remove"
+    },
+    {
+      "start": [
+        50.0,
+        50.0
+      ],
+      "now": [
+        20.0,
+        80.0
+      ],
+      "shift": true,
+      "ctrl": true,
+      "was_active": true,
+      "is_click": false,
+      "update_active": true,
+      "end_is_click": false,
+      "drag_mode": "crossing",
+      "rect": [
+        20.0,
+        50.0,
+        50.0,
+        80.0
+      ],
+      "action": "remove"
+    },
+    {
+      "start": [
+        10.0,
+        10.0
+      ],
+      "now": [
+        12.0,
+        12.0
+      ],
+      "shift": true,
+      "ctrl": false,
+      "was_active": true,
+      "is_click": true,
+      "update_active": false,
+      "end_is_click": true,
+      "drag_mode": "window",
+      "rect": [
+        10.0,
+        10.0,
+        12.0,
+        12.0
+      ],
+      "action": "add"
+    }
+  ],
+  "trim_cases": [
+    {
+      "start": [
+        0.0,
+        0.0
+      ],
+      "last": [
+        0.0,
+        0.0
+      ],
+      "now": [
+        2.5,
+        2.5
+      ],
+      "sample_px": 6.0,
+      "active": false,
+      "next_active": false,
+      "samples": []
+    },
+    {
+      "start": [
+        0.0,
+        0.0
+      ],
+      "last": [
+        0.0,
+        0.0
+      ],
+      "now": [
+        40.0,
+        0.0
+      ],
+      "sample_px": 6.0,
+      "active": false,
+      "next_active": true,
+      "samples": [
+        [
+          5.714285714285714,
+          0.0
+        ],
+        [
+          11.428571428571429,
+          0.0
+        ],
+        [
+          17.142857142857142,
+          0.0
+        ],
+        [
+          22.857142857142858,
+          0.0
+        ],
+        [
+          28.571428571428573,
+          0.0
+        ],
+        [
+          34.285714285714285,
+          0.0
+        ],
+        [
+          40.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "start": [
+        0.0,
+        0.0
+      ],
+      "last": [
+        10.0,
+        0.0
+      ],
+      "now": [
+        10.0,
+        0.0
+      ],
+      "sample_px": 6.0,
+      "active": true,
+      "next_active": true,
+      "samples": [
+        [
+          10.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "start": [
+        10.0,
+        20.0
+      ],
+      "last": [
+        10.0,
+        20.0
+      ],
+      "now": [
+        10.0,
+        50.0
+      ],
+      "sample_px": 10.0,
+      "active": true,
+      "next_active": true,
+      "samples": [
+        [
+          10.0,
+          30.0
+        ],
+        [
+          10.0,
+          40.0
+        ],
+        [
+          10.0,
+          50.0
+        ]
+      ]
+    }
+  ],
+  "trim_excluded_cases": [
+    {
+      "cutters": [],
+      "excluded": []
+    },
+    {
+      "cutters": [
+        "CurveA"
+      ],
+      "excluded": [
+        "CurveA"
+      ]
+    },
+    {
+      "cutters": [
+        "CurveA",
+        "CurveA"
+      ],
+      "excluded": [
+        "CurveA"
+      ]
+    },
+    {
+      "cutters": [
+        "CurveA",
+        "CurveB"
+      ],
+      "excluded": []
+    }
+  ],
+  "group_cases": [
+    {
+      "group_keys": [
+        1,
+        1,
+        2
+      ],
+      "group_sizes": [
+        2,
+        2,
+        1
+      ],
+      "expected": [
+        {
+          "target_slot": 0,
+          "is_primary": true,
+          "group_size": 2
+        },
+        {
+          "target_slot": 0,
+          "is_primary": false,
+          "group_size": 2
+        },
+        {
+          "target_slot": 1,
+          "is_primary": true,
+          "group_size": 1
+        }
+      ]
+    },
+    {
+      "group_keys": [
+        10,
+        20,
+        10,
+        30,
+        20
+      ],
+      "group_sizes": [
+        3,
+        2,
+        3,
+        1,
+        2
+      ],
+      "expected": [
+        {
+          "target_slot": 0,
+          "is_primary": true,
+          "group_size": 3
+        },
+        {
+          "target_slot": 1,
+          "is_primary": true,
+          "group_size": 2
+        },
+        {
+          "target_slot": 0,
+          "is_primary": false,
+          "group_size": 3
+        },
+        {
+          "target_slot": 2,
+          "is_primary": true,
+          "group_size": 1
+        },
+        {
+          "target_slot": 1,
+          "is_primary": false,
+          "group_size": 2
+        }
+      ]
+    }
+  ]
+}
