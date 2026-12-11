@@ -22,7 +22,9 @@
 //! polycurve with such a segment) is answered NOT_RECOGNISED and the host keeps its
 //! callback search for that curve.
 
-use crate::curvex::{span_index, Polyline, ON_EPSILON, ON_ZERO_TOLERANCE};
+use crate::curvex::{
+    on_is_valid, span_index, Polyline, ON_EPSILON, ON_UNSET_VALUE, ON_ZERO_TOLERANCE,
+};
 use crate::nearest::{
     callback_breaks, finite_result, region, search_with, separate, Nurbs, MAX_CALLBACKS,
     MAX_SEARCH_SPANS, MAX_SEARCH_TARGETS, MAX_SEARCH_WORK, SAMPLES_PER_SPAN,
@@ -45,12 +47,12 @@ const ARC_CURVE_UUID: [u8; 16] = [
 /// An `ON_ArcCurve`: `m_arc` (plane origin and axes, radius, angle interval) and `m_t`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Arc {
-    origin: P3,
-    xaxis: P3,
-    yaxis: P3,
-    radius: f64,
-    angle: (f64, f64),
-    t: (f64, f64),
+    pub(crate) origin: P3,
+    pub(crate) xaxis: P3,
+    pub(crate) yaxis: P3,
+    pub(crate) radius: f64,
+    pub(crate) angle: (f64, f64),
+    pub(crate) t: (f64, f64),
 }
 
 /// The arc in one encoded `ON_ArcCurve` record, or None. The payload
@@ -84,8 +86,35 @@ pub(crate) fn read_arc(data: &[u8]) -> Option<Arc> {
 }
 
 impl Arc {
+    /// `m_arc.DomainRadians().ParameterAt(m_t.NormalizedParameterAt(t))`, unset values and
+    /// all (`m_t` increases, so `NormalizedParameterAt` never takes its empty-interval
+    /// branch).
+    fn angle_at(&self, t: f64) -> f64 {
+        let (t0, t1) = self.t;
+        let (a0, a1) = self.angle;
+        let x = if !on_is_valid(t) {
+            ON_UNSET_VALUE
+        } else if t == t1 {
+            1.0
+        } else {
+            (t - t0) / (t1 - t0)
+        };
+        let x = if a0 == a1 { 0.0 } else { x };
+        if on_is_valid(x) {
+            (1.0 - x) * a0 + x * a1
+        } else {
+            ON_UNSET_VALUE
+        }
+    }
+
+    /// `ON_ArcCurve::PointAt(t)`: `Evaluate(t, 0, ...)`, whose point does not depend on the
+    /// derivative count.
+    pub(crate) fn point(&self, t: f64) -> P3 {
+        self.evaluate(t)[0]
+    }
+
     /// `ON_ArcCurve::Evaluate(t, 2, 3, v, 0, nullptr)`.
-    fn evaluate(&self, t: f64) -> [P3; 3] {
+    pub(crate) fn evaluate(&self, t: f64) -> [P3; 3] {
         // ON_PI is f64's pi; the evaluator snaps a cosine or sine this small to zero.
         let sin_of_pi = (4.0 * std::f64::consts::PI)
             .sin()
@@ -98,12 +127,7 @@ impl Arc {
         let (t0, t1) = self.t;
         let (a0, a1) = self.angle;
         let rat = (a1 - a0) / (t1 - t0);
-        let x = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
-        let a = if a0 == a1 {
-            a0
-        } else {
-            (1.0 - x) * a0 + x * a1
-        };
+        let a = self.angle_at(t);
         let (mut c, mut s) = (a.cos(), a.sin());
         if c.abs() <= cos_of_pi_over_2 {
             c = 0.0;
@@ -126,6 +150,19 @@ impl Arc {
             *slot = std::array::from_fn(|k| (c * xa[k] + s * ya[k]) * scale);
         }
         v
+    }
+}
+
+/// `ON_LineCurve::PointAt(t)` for `m_line` (`from`, then `to`) on the increasing `m_t`
+/// `(t0, t1)`: `ON_Line::PointAt` at the normalized parameter.
+pub(crate) fn line_point(line: &[f64; 6], t0: f64, t1: f64, t: f64) -> P3 {
+    let (from, to) = (&line[..3], &line[3..]);
+    let s = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
+    if s < 0.5 {
+        std::array::from_fn(|k| from[k] + s * (to[k] - from[k]))
+    } else {
+        let r = 1.0 - s;
+        std::array::from_fn(|k| to[k] + r * (from[k] - to[k]))
     }
 }
 
@@ -281,14 +318,7 @@ impl Eval<'_> {
         match self {
             Eval::Line(line, t0, t1) => {
                 let (from, to) = (&line[..3], &line[3..]);
-                let s = if t == *t1 { 1.0 } else { (t - t0) / (t1 - t0) };
-                // ON_Line::PointAt
-                let p = if s < 0.5 {
-                    std::array::from_fn(|k| from[k] + s * (to[k] - from[k]))
-                } else {
-                    let r = 1.0 - s;
-                    std::array::from_fn(|k| to[k] + r * (from[k] - to[k]))
-                };
+                let p = line_point(line, *t0, *t1, t);
                 let dt = t1 - t0;
                 [p, std::array::from_fn(|k| (to[k] - from[k]) / dt), [0.0; 3]]
             }
@@ -468,6 +498,45 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_on_curve_record(
 #[cfg(test)]
 #[allow(clippy::needless_range_loop)]
 mod tests {
+    /// `LineCurve(Point3d(0.1, -3.7, 2.9), Point3d(7.3, 1.1, -0.3))` on `Interval(-1.3, 2.9)`:
+    /// `PointAt` bits from rhino3dm 8.35.0 Linux x86_64. The normalized parameters are past
+    /// 0.5, where `ON_Line::PointAt` runs from `to`; `from + s * (to - from)` rounds most of
+    /// these differently.
+    #[test]
+    fn line_point_is_on_line_point_at_bit_for_bit() {
+        let line = [0.1, -3.7, 2.9, 7.3, 1.1, -0.3];
+        let rows: [(u64, [u64; 3]); 6] = [
+            (
+                0x3ff50f1a39588249,
+                [0x401256edfb51d170, 0xbfe6b8e8a17ed634, 0x3fed03ce4987c1fe],
+            ),
+            (
+                0x3ffd0c4f57cfcb75,
+                [0x4015c372761739f0, 0xbfc1d8984add4e28, 0x3fe0d74c9502c03a],
+            ),
+            (
+                0x4000518977199186,
+                [0x40174d33ffaf840c, 0x3fbdef1103a71308, 0x3fd6be8e3b1fe339],
+            ),
+            (
+                0x4005442e2c226480,
+                [0x401b8ae5bf6defbd, 0x3fea5c40c9c1cb68, 0xbfbda7bfefc54de6],
+            ),
+            (
+                0x3ffcebd2baad5437,
+                [0x4015b58632bf4ffa, 0xbfc3019de78622a8, 0x3fe108cd847438fa],
+            ),
+            (
+                0x4004971218d37fb4,
+                [0x401af6848a4ee27c, 0x3fe744e503c6da0e, 0xbfaa56579fc08d68],
+            ),
+        ];
+        for (t, want) in rows {
+            let p = line_point(&line, -1.3, 2.9, f64::from_bits(t));
+            assert_eq!(p.map(f64::to_bits), want, "t = {}", f64::from_bits(t));
+        }
+    }
+
     use super::*;
 
     fn central(curve: &Eval, t: f64, h: f64, k: usize) -> P3 {

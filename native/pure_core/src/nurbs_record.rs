@@ -47,6 +47,7 @@ const TCODE_CLASS: u32 = 0x0002_7FFA;
 const TCODE_CLASS_UUID: u32 = 0x0002_FFFB;
 const TCODE_CLASS_DATA: u32 = 0x0002_FFFC;
 const TCODE_CLASS_END: u32 = 0x8002_7FFF;
+const TCODE_CLASS_USERDATA: u32 = 0x0002_7FFD;
 /// 4ED7D4DD-E947-11d3-BFE5-0010830122F0, as the archive stores it.
 const NURBS_CURVE_UUID: [u8; 16] = [
     0xdd, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
@@ -56,7 +57,7 @@ const POLYLINE_CURVE_UUID: [u8; 16] = [
     0xe6, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
 ];
 /// 4ED7D4DB-E947-11d3-BFE5-0010830122F0, as the archive stores it.
-const LINE_CURVE_UUID: [u8; 16] = [
+pub(crate) const LINE_CURVE_UUID: [u8; 16] = [
     0xdb, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
 ];
 /// 4ED7D4E0-E947-11d3-BFE5-0010830122F0, as the archive stores it.
@@ -80,6 +81,8 @@ pub struct Record<'a> {
     pub cv_count: usize,
     knots: &'a [u8],
     cvs: &'a [u8],
+    /// `m_dim`: 3, or 2 for [`read_dim2`].
+    dim: usize,
 }
 
 impl Record<'_> {
@@ -89,19 +92,23 @@ impl Record<'_> {
     }
 
     /// Copy the knots to `knots[..knot_count]` and the homogeneous control points to
-    /// `cvs[..cv_doubles()]`.
+    /// `cvs[..cv_doubles()]`. A 2-D curve's points get z = 0, as `ChangeDimension(3)` gives
+    /// them (the weight moves to the fourth place).
     pub(crate) fn write(&self, knots: &mut [f64], cvs: &mut [f64]) {
         for (k, b) in knots.iter_mut().zip(self.knots.chunks_exact(8)) {
             *k = f64::from_le_bytes(b.try_into().unwrap());
         }
-        let size = if self.rational { 4 } else { 3 };
+        let size = self.dim + usize::from(self.rational);
         for (cv, b) in cvs.chunks_exact_mut(4).zip(self.cvs.chunks_exact(8 * size)) {
-            for (v, d) in cv.iter_mut().zip(b.chunks_exact(8)) {
-                *v = f64::from_le_bytes(d.try_into().unwrap());
+            let mut d = [0.0f64; 4];
+            for (v, c) in d.iter_mut().zip(b.chunks_exact(8)) {
+                *v = f64::from_le_bytes(c.try_into().unwrap());
             }
-            if !self.rational {
-                cv[3] = 1.0;
+            cv[..self.dim].copy_from_slice(&d[..self.dim]);
+            if self.dim == 2 {
+                cv[2] = 0.0;
             }
+            cv[3] = if self.rational { d[self.dim] } else { 1.0 };
         }
     }
 }
@@ -197,7 +204,12 @@ impl<'a> Cursor<'a> {
 
 /// The curve in one encoded record, or None for anything this does not recognise.
 pub fn read(data: &[u8]) -> Option<Record<'_>> {
-    read_payload(class_payload(data, &NURBS_CURVE_UUID)?)
+    read_payload(class_payload(data, &NURBS_CURVE_UUID)?, 3)
+}
+
+/// The 2-D curve (an extrusion profile) in one encoded `ON_NurbsCurve` record, or None.
+pub(crate) fn read_dim2(data: &[u8]) -> Option<Record<'_>> {
+    read_payload(class_payload(data, &NURBS_CURVE_UUID)?, 2)
 }
 
 /// The checked `TCODE_OPENNURBS_CLASS_DATA` payload of a whole record of class `uuid`.
@@ -206,9 +218,51 @@ pub(crate) fn class_payload<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<&'a [
     (crc32(payload) == crc).then_some(payload)
 }
 
+/// The record without its `TCODE_OPENNURBS_CLASS_USERDATA` chunks (user data never changes
+/// how the object evaluates), framed as `WriteObject` frames a record without user data; the
+/// record itself when it has none, or None when the framing is not a class record's. The
+/// class readers check the rest.
+pub(crate) fn without_user_data(data: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let header = |at: usize| -> Option<(u32, usize)> {
+        let h = data.get(at..at.checked_add(HEADER)?)?;
+        let tcode = u32::from_le_bytes(h[..4].try_into().ok()?);
+        let len = usize::try_from(i64::from_le_bytes(h[4..].try_into().ok()?)).ok()?;
+        Some((tcode, len))
+    };
+    let (tcode, len) = header(0)?;
+    if tcode != TCODE_CLASS || len != data.len().checked_sub(HEADER)? {
+        return None;
+    }
+    // The class id chunk and the class data chunk.
+    let mut at = HEADER;
+    for _ in 0..2 {
+        at = at.checked_add(HEADER)?.checked_add(header(at)?.1)?;
+    }
+    let kept = at;
+    while let Some((TCODE_CLASS_USERDATA, len)) = header(at) {
+        at = at.checked_add(HEADER)?.checked_add(len)?;
+    }
+    if at == kept {
+        return Some(std::borrow::Cow::Borrowed(data));
+    }
+    let end = data.get(at..)?;
+    if header(at)?.0 != TCODE_CLASS_END {
+        return None;
+    }
+    let mut out = Vec::with_capacity(kept + end.len());
+    out.extend_from_slice(&TCODE_CLASS.to_le_bytes());
+    out.extend_from_slice(&((kept - HEADER + end.len()) as i64).to_le_bytes());
+    out.extend_from_slice(&data[HEADER..kept]);
+    out.extend_from_slice(end);
+    Some(std::borrow::Cow::Owned(out))
+}
+
 /// The `TCODE_OPENNURBS_CLASS_DATA` payload of a whole record of class `uuid` and the CRC-32
 /// stored after it, which the caller checks.
-fn class_payload_and_crc<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<(&'a [u8], u32)> {
+pub(crate) fn class_payload_and_crc<'a>(
+    data: &'a [u8],
+    uuid: &[u8; 16],
+) -> Option<(&'a [u8], u32)> {
     let mut r = Cursor { data, at: 0 };
     if r.chunk(TCODE_CLASS)? != data.len().checked_sub(HEADER)? {
         return None;
@@ -250,6 +304,12 @@ impl PolylineRecord<'_> {
 /// The polyline in one encoded `ON_PolylineCurve` record, or None for anything this does
 /// not recognise.
 pub fn read_polyline(data: &[u8]) -> Option<PolylineRecord<'_>> {
+    read_polyline_dim(data, 3)
+}
+
+/// [`read_polyline`] of a curve whose `m_dim` is `dim` (2 for an extrusion profile; its
+/// points are stored with z all the same).
+pub(crate) fn read_polyline_dim(data: &[u8], dim: i32) -> Option<PolylineRecord<'_>> {
     let mut p = Cursor {
         data: class_payload(data, &POLYLINE_CURVE_UUID)?,
         at: 0,
@@ -263,7 +323,7 @@ pub fn read_polyline(data: &[u8]) -> Option<PolylineRecord<'_>> {
         return None;
     }
     let params = p.bytes(point_count.checked_mul(8)?)?;
-    if p.i32()? != 3 || !p.done() {
+    if p.i32()? != dim || !p.done() {
         return None;
     }
     Some(PolylineRecord {
@@ -284,6 +344,11 @@ pub struct LineRecord {
 /// recognise. The payload (opennurbs_linecurve.cpp, `ON_LineCurve::Write`) is chunk
 /// version 1.0, `m_line` (6 doubles), `m_t` (2 doubles) and `m_dim`, which must be 3.
 pub fn read_line(data: &[u8]) -> Option<LineRecord> {
+    read_line_dim(data, 3)
+}
+
+/// [`read_line`] of a curve whose `m_dim` is `dim` (2 for an extrusion profile).
+pub(crate) fn read_line_dim(data: &[u8], dim: i32) -> Option<LineRecord> {
     let mut p = Cursor {
         data: class_payload(data, &LINE_CURVE_UUID)?,
         at: 0,
@@ -295,7 +360,7 @@ pub fn read_line(data: &[u8]) -> Option<LineRecord> {
     for v in &mut values {
         *v = f64::from_le_bytes(p.bytes(8)?.try_into().ok()?);
     }
-    if p.i32()? != 3 || !p.done() {
+    if p.i32()? != dim || !p.done() {
         return None;
     }
     Some(LineRecord {
@@ -368,7 +433,7 @@ pub fn read_polycurve(data: &[u8]) -> Option<PolyCurveRecord<'_>> {
 }
 
 /// `ON_NurbsCurve::Write`'s payload, every byte of it.
-fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
+fn read_payload(payload: &[u8], want_dim: i32) -> Option<Record<'_>> {
     let mut p = Cursor {
         data: payload,
         at: 0,
@@ -379,7 +444,7 @@ fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
     }
     let (dim, is_rat) = (p.i32()?, p.i32()?);
     let (order, cv_count) = (p.count()?, p.count()?);
-    if dim != 3 || !(is_rat == 0 || is_rat == 1) || order < 2 || cv_count < order {
+    if dim != want_dim || !(is_rat == 0 || is_rat == 1) || order < 2 || cv_count < order {
         return None;
     }
     if p.i32()? != 0 || p.i32()? != 0 {
@@ -395,7 +460,7 @@ fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
         return None;
     }
     let rational = is_rat == 1;
-    let size = if rational { 4 } else { 3 };
+    let size = dim as usize + usize::from(rational);
     let cvs = p.bytes(cv_count.checked_mul(8 * size)?)?;
     if version == 0x11 && p.u8()? > 1 {
         return None; // the SubD-friendly bool
@@ -407,6 +472,7 @@ fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
         cv_count,
         knots,
         cvs,
+        dim: dim as usize,
     })
 }
 

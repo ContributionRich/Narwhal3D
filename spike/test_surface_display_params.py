@@ -1,33 +1,26 @@
 #!/usr/bin/env python3
-"""Surface display grid lines placed in Rust: the same parameters, bit for bit.
+"""Surface display grid lines are placed in Rust only; a surface Rust refuses draws no grid.
 
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_surface_display_params.py
 
 `bridge._surface_axis_params` places the lines of a surface's display grid (and of each curved
-brep face OCCT does not tessellate) along one direction: a count from the middle iso-curve's
-length, a line on every interior knot, and, where three iso-curves turn too far between lines,
-lines placed by their turn and chord needs and bisected until they do not. Rust
-(narwhal_pure_core_surface_display_params, native/pure_core/src/surface_display.rs) reads a
-NurbsSurface's Encode() record with openNURBS's ON_NurbsSurface::IsoCurve and IsClosed ported.
-A BrepFace goes through its underlying surface only where the face has its domains and closure
-and evaluates as it, since openNURBS can hold a face's surface transposed and rhino3dm does not
-say so; a face shows Python no knots, so none are lines there either. The route needs a platform
-in `native_nearest.SURFACE_DISPLAY_QUALIFIED_PLATFORMS` AND the loaded rhino3dm passing the
-parity check against `bridge._python_surface_axis_params` on its witnesses. Malformed calls go
-to the export in a child process.
+brep face OCCT does not tessellate) along one direction through
+narwhal_pure_core_surface_display_params (native/pure_core/src/surface_display.rs). The Python
+twin is retired: its answers on every surface the old parity suite routed and on every face of
+the app's own producers are frozen as Rust fixtures
+(native/pure_core/tests/surface_records_frozen.rs). This suite checks the host adapter: that
+every call reaches Rust, the second call with more room, the named refusals (and that the
+display then draws no grid for that face and says why), the required library and the probe.
 """
 import base64
+import ctypes
 import importlib.util
-import json
+import logging
 import math
 import os
-import platform
 import random
-import struct
-import subprocess
 import sys
-import time
 import types
 from unittest.mock import patch
 
@@ -57,7 +50,6 @@ for name in ("nurbs_data", "native_nearest", "bridge"):
 native = sys.modules["narwhal3d.native_nearest"]
 bridge = sys.modules["narwhal3d.bridge"]
 TOL = bridge.CURVE_CHORD_TOL
-reference = bridge._python_surface_axis_params
 checks = []
 
 
@@ -66,105 +58,85 @@ def check(ok, label):
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
 
 
-def bits(values):
-    return struct.pack(f"<{len(values)}d", *values)
-
-
-qualified = (sys.platform, platform.machine()) in native.SURFACE_DISPLAY_QUALIFIED_PLATFORMS
-
-
 def routed(surface, direction):
     before = native._native_surface_display_calls
     got = bridge._surface_axis_params(surface, direction, TOL)
     return got, native._native_surface_display_calls == before + 1
 
 
-def random_surface(rng, kind):
-    if kind == "sphere":
-        return r3.Sphere(r3.Point3d(rng.uniform(-5, 5), rng.uniform(-5, 5), 0),
-                         rng.uniform(0.2, 30)).ToNurbsSurface()
-    if kind == "cylinder":
-        return r3.Cylinder(r3.Circle(r3.Point3d(rng.uniform(-3, 3), 0, 0), rng.uniform(0.1, 40)),
-                           rng.uniform(0.5, 30)).ToNurbsSurface()
-    if kind == "revolved":
-        points = [r3.Point3d(rng.uniform(1, 4) + 2 * math.sin(k), 0, k * rng.uniform(0.5, 2))
-                  for k in range(5)]
-        profile = r3.NurbsCurve.Create(False, 3, points)
-        axis = r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1))
-        return r3.RevSurface.Create(profile, axis, 0, rng.uniform(1, 2 * math.pi)).ToNurbsSurface()
-    rational = kind == "rational"
+def refusal(fn):
+    try:
+        fn()
+    except native.SurfaceDisplayRefused as exc:
+        return str(exc)
+    return None
+
+
+def random_surface(rng):
+    rational = rng.random() < 0.5
     ou, ov = rng.randint(2, 5), rng.randint(2, 5)
     nu, nv = rng.randint(ou, ou + 9), rng.randint(ov, ov + 9)
     s = r3.NurbsSurface.Create(3, rational, ou, ov, nu, nv)
     amp = rng.choice([0.0, 0.3, 2.0, 8.0])
-    sx, sy = rng.uniform(0.2, 5), rng.uniform(0.2, 5)
     for i in range(nu):
         for j in range(nv):
             w = rng.uniform(0.5, 2.0) if rational else 1.0
-            z = amp * math.sin(i * rng.uniform(0.5, 2.0)) * math.cos(j * 0.8) \
-                + rng.uniform(-0.1, 0.1) * amp
-            s.Points[i, j] = r3.Point4d(i * sx * w, j * sy * w, z * w, w)
+            z = amp * math.sin(i * rng.uniform(0.5, 2.0)) * math.cos(j * 0.8)
+            s.Points[i, j] = r3.Point4d(i * 1.3 * w, j * 0.9 * w, z * w, w)
     for knots, o, n in ((s.KnotsU, ou, nu), (s.KnotsV, ov, nv)):
-        a, b = rng.uniform(-9, 0), rng.uniform(1, 9)
         inner = sorted(rng.uniform(0.3, 9.7) for _ in range(n - o))
-        if inner and rng.random() < 0.3:      # a repeated interior knot
-            inner[len(inner) // 2:len(inner) // 2 + 1] = [inner[len(inner) // 2]] * min(o - 1, 2)
-            inner = sorted(inner)[:n - o]
         for i, k in enumerate([0.0] * (o - 1) + inner + [10.0] * (o - 1)):
-            knots[i] = a + (b - a) * k / 10.0
+            knots[i] = k
     return s
 
 
-print("\n-- the route is live where qualified --")
-start = time.perf_counter()
-capability = native.surface_display_capability(reference, TOL)
-cost = time.perf_counter() - start
-if qualified:
-    check(capability == "qualified",
-          f"{sys.platform}/{platform.machine()} qualifies (one-time parity check {cost * 1e3:.0f} ms)")
-else:
-    check(capability.startswith("not qualified"), f"{capability!r} on an unqualified platform")
+print("\n-- every surface and face is placed by Rust --")
+rng = random.Random(20261210)
+placed, total = 0, 0
+for trial in range(40):
+    surface = random_surface(rng)
+    target = r3.Brep.CreateFromSurface(surface).Faces[0] if trial % 2 else surface
+    for direction in (0, 1):
+        got, by_rust = routed(target, direction)
+        total += 1
+        placed += (by_rust and got is not None and len(got) >= 2
+                   and got == sorted(got) and all(map(math.isfinite, got)))
+check(placed == total, f"Rust placed every random direction, bare and as a face: {placed}/{total}")
 
-print("\n-- random surfaces and brep faces: Rust's lines are the Python route's, bit for bit --")
-rng = random.Random(20261125)
-KINDS = ("sphere", "cylinder", "revolved", "bump", "rational", "rational")
-real_verify = bridge._surface_turn_verify
-reached = {"turn route": 0, "bisected": 0, "pole skipped": 0, "closed iso-curves": 0}
+sphere = r3.Sphere(r3.Point3d(1, 0, 0), 3).ToNurbsSurface()
+face = r3.Brep.CreateFromSurface(sphere).Faces[0]
+profile = r3.PolyCurve()
+profile.Append(r3.LineCurve(r3.Point3d(2, 0, 0), r3.Point3d(2, 0, 3)))
+profile.Append(r3.LineCurve(r3.Point3d(2, 0, 3), r3.Point3d(1, 0, 4)))
+tagged = r3.RevSurface.Create(profile, r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0, 6.0)
+tagged.SetUserString("k", "v")
+for label, analytic in (
+        ("a PlaneSurface", r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))),
+        ("a cylinder wall (RevSurface face)", r3.Brep.CreateFromCylinder(
+            r3.Cylinder(r3.Circle(r3.Point3d(1, 2, 0), 2.5), 4.0), True, True).Faces[0]),
+        ("a sphere (RevSurface face)", r3.Brep.CreateFromSphere(
+            r3.Sphere(r3.Point3d(0, 1, 2), 3.0)).Faces[0]),
+        ("an Extrusion", r3.Extrusion.Create(
+            r3.Circle(r3.Point3d(1, 0, 0), 2.0).ToNurbsCurve(), 5.0, True)),
+        ("a RevSurface with a PolyCurve profile and a user string", tagged),
+        ("a plain Surface holding a NurbsSurface", face.UnderlyingSurface())):
+    got = [routed(analytic, d) for d in (0, 1)]
+    check(all(g is not None and by_rust for g, by_rust in got), f"{label} is placed by Rust")
 
-
-def counting_verify(isos, params):
-    out = real_verify(isos, params)
-    reached["turn route"] += 1
-    reached["bisected"] += len(out) != len(params)
-    reached["pole skipped"] += len(isos) < bridge.SURFACE_TURN_ISOS
-    reached["closed iso-curves"] += any(iso.IsClosed for iso in isos)
-    return out
-
-
-mismatches, decided, total = [], {"surface": 0, "face": 0}, {"surface": 0, "face": 0}
-rust_s = python_s = 0.0
-with patch.object(bridge, "_surface_turn_verify", counting_verify):
-    for trial in range(120):
-        surface = random_surface(rng, KINDS[trial % len(KINDS)])
-        as_face = trial % 3 == 2
-        target = r3.Brep.CreateFromSurface(surface).Faces[0] if as_face else surface
-        for direction in (0, 1):
-            t = time.perf_counter()
-            got, by_rust = routed(target, direction)
-            rust_s += time.perf_counter() - t
-            t = time.perf_counter()
-            want = reference(target, direction, TOL)
-            python_s += time.perf_counter() - t
-            if bits(got) != bits(want):
-                mismatches.append((trial, direction))
-            decided["face" if as_face else "surface"] += by_rust
-            total["face" if as_face else "surface"] += 1
-check(not mismatches, f"240 directions (spheres with poles, cylinders, revolved profiles, rational "
-      f"and non-rational bumps with repeated knots; bare and as brep faces) give the Python "
-      f"route's bits (mismatches: {mismatches})")
-check(not qualified or decided == total, f"Rust placed every one: {decided} of {total}")
-check(all(reached.values()), f"every branch is reached: {reached}")
-print(f"  Rust route {rust_s * 1e3:.0f} ms, Python route {python_s * 1e3:.0f} ms in total")
+# A NurbsSurface shows its knots and puts a line on each; the same surface as a face does not.
+# Flat, so the only lines past the ends are the knots.
+flat = r3.NurbsSurface.Create(3, False, 3, 2, 6, 2)
+for i in range(6):
+    for j in range(2):
+        flat.Points[i, j] = r3.Point4d(i * 1.0, j * 2.0, 0.0, 1.0)
+for i, k in enumerate((0.0, 0.0, 1.0, 2.5, 3.0, 4.0, 4.0)):
+    flat.KnotsU[i] = k
+flat.KnotsV[0], flat.KnotsV[1] = 0.0, 1.0
+bare = bridge._surface_axis_params(flat, 0, TOL)
+as_face = bridge._surface_axis_params(r3.Brep.CreateFromSurface(flat).Faces[0], 0, TOL)
+check({1.0, 2.5, 3.0} <= set(bare) and as_face == [0.0, 4.0],
+      f"a NurbsSurface puts a line on every interior knot ({bare}); its face, which shows no "
+      f"knots, does not ({as_face})")
 
 print("\n-- a knot-dense surface needs a second call with more room --")
 dense = r3.NurbsSurface.Create(3, False, 4, 2, 1400, 2)
@@ -175,149 +147,19 @@ for k in range(len(dense.KnotsU)):
     dense.KnotsU[k] = min(max(k - 2, 0), 1397) * 0.1 + (k % 7) * 1e-4 * (0 < k - 2 < 1397)
 dense.KnotsV[0], dense.KnotsV[1] = 0.0, 1.0
 got, by_rust = routed(dense, 0)
-want = reference(dense, 0, TOL)
-check(len(want) > 1024 and bits(got) == bits(want) and (by_rust or not qualified),
-      f"{len(want)} parameters (over the first call's 1024) through Rust, the Python route's bits")
+check(by_rust and got is not None and len(got) > 1024,
+      f"{len(got or [])} parameters (over the first call's 1024) through Rust")
 
-print("\n-- what keeps the Python route --")
-sphere = r3.Sphere(r3.Point3d(1, 0, 0), 3).ToNurbsSurface()
-face = r3.Brep.CreateFromSurface(sphere).Faces[0]
+print("\n-- named refusals: no grid, and the reason --")
 real_point = r3.BrepFace.PointAt
 with patch.object(r3.BrepFace, "PointAt", lambda self, u, v: real_point(self, v, u)):
-    before = native._native_surface_display_calls
-    got = native.surface_display_params(face, 0, TOL, reference)
-check(got is None and native._native_surface_display_calls == before,
-      "a face read transposed from its surface is left to the Python route")
+    why = refusal(lambda: native.surface_display_params(face, 0, TOL))
+check(why == native.SURFACE_DISPLAY_TRANSPOSED, "a face read transposed from its surface is refused")
 real_closed = r3.BrepFace.IsClosed
 with patch.object(r3.BrepFace, "IsClosed", lambda self, d: not real_closed(self, d)):
-    got = native.surface_display_params(face, 0, TOL, reference)
-check(got is None, "a face that closes differently from its surface is left to the Python route")
-plane = r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))
-check(native.surface_display_params(plane, 0, TOL, reference) is None,
-      "a PlaneSurface (not a NURBS record) is left to the Python route")
-plain = face.UnderlyingSurface()
-got, by_rust = routed(plain, 1)
-check(type(plain) is r3.Surface and bits(got) == bits(reference(plain, 1, TOL))
-      and (by_rust or not qualified),
-      "a plain Surface holding a NurbsSurface shows no knots, through Rust as through Python")
-
-print("\n-- bridge.surface_to_bmesh: the display mesh is unchanged --")
-
-
-class Verts:
-    def __init__(self):
-        self.made = []
-
-    def new(self, co):
-        vert = types.SimpleNamespace(co=tuple(co), normal=None)
-        self.made.append(vert)
-        return vert
-
-
-class Faces:
-    def __init__(self):
-        self.made = []
-
-    def new(self, verts):
-        self.made.append(tuple(id(v) for v in verts))
-
-
-def mesh(surface):
-    bm = types.SimpleNamespace(verts=Verts(), faces=Faces())
-    us, vs = (bridge._surface_axis_params(surface, d, TOL) for d in (0, 1))
-    bridge._build_grid(bm, surface, us, vs)
-    ids = {id(v): k for k, v in enumerate(bm.verts.made)}
-    return ([(v.co, tuple(v.normal)) for v in bm.verts.made],
-            [tuple(ids[i] for i in f) for f in bm.faces.made])
-
-
-for label, surface in (("sphere", sphere), ("sphere face", face),
-                       ("rational bump", random_surface(rng, "rational"))):
-    before = native._native_surface_display_calls
-    fast = mesh(surface)
-    used = native._native_surface_display_calls == before + 2
-    with patch.object(native, "surface_display_params", lambda *args: None):
-        slow = mesh(surface)
-    check(fast == slow and (used or not qualified),
-          f"{label}: {len(fast[0])} vertices and {len(fast[1])} quads, the same as through Python")
-
-print("\n-- qualification: the probe, the platform set, and the parity check --")
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
-import check_pure_core as gate  # noqa: E402
-
-library = os.environ["NARWHAL_PURE_CORE"]
-try:
-    identity = gate.probe_pure_core_surface_display(gate.Path(library))
-except ValueError as exc:
-    identity = str(exc)
-check(identity == gate.PURE_CORE_SURFACE_DISPLAY_IDENTITY,
-      "the probe gives the pinned witness parameters, and the refusals their pinned statuses")
-witness_bits = b""
-for obj, _source, _visible in native._surface_display_witnesses():
-    for direction in (0, 1):
-        params = reference(obj, direction, TOL)
-        witness_bits += struct.pack(f"<Q{len(params)}d", len(params), *params)
-check(__import__("hashlib").sha256(witness_bits).hexdigest()
-      == gate.PURE_CORE_SURFACE_DISPLAY_IDENTITY["params_sha256"],
-      "the pinned digest is the Python route's on the loaded rhino3dm")
-records = gate.probe_witness_records("PURE_CORE_SURFACE_DISPLAY_PROBE")
-records = records.replace('"\n    "', "")
-check(all(base64.b64decode(s.Encode()["data"]).hex() in records
-          for s in (*(w[0] for w in native._surface_offset_witnesses()),
-                    native._surface_display_wave())),
-      "the probe's records are the runtime witnesses as rhino3dm encodes them")
-libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
-                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
-if libm:
-    try:
-        gate.probe_pure_core_surface_display(gate.Path(libm))
-        refused = False
-    except ValueError:
-        refused = True
-    check(refused, "libm, which lacks the pure-core exports, is refused by the probe")
-check(native.SURFACE_DISPLAY_QUALIFIED_PLATFORMS
-      == gate.PURE_CORE_SURFACE_DISPLAY_QUALIFIED_PLATFORMS,
-      "the runtime platform set equals the qualification record in check_pure_core")
-real_platform, real_machine = sys.platform, platform.machine
-try:
-    for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-        sys.platform, platform.machine = plat, (lambda m=machine: m)
-        native._surface_display_state = None
-        check(native.surface_display_capability(reference, TOL).startswith(
-                  f"not qualified on {plat}/{machine}")
-              and native.surface_display_params(sphere, 0, TOL, reference) is None,
-              f"{plat}/{machine} keeps the Python route")
-finally:
-    sys.platform, platform.machine = real_platform, real_machine
-    native._surface_display_state = None
-
-
-def nudged(surface, direction, tolerance):
-    params = reference(surface, direction, tolerance)
-    params[1] = math.nextafter(params[1], math.inf)
-    return params
-
-
-native._surface_display_state = None
-check("differs" in native.surface_display_capability(nudged, TOL)
-      and native.surface_display_params(sphere, 0, TOL, nudged) is None,
-      "an SDK whose Python route rounds one parameter differently keeps the Python route")
-native._surface_display_state = None
-
-
-def signed_zero(surface, direction, tolerance):
-    params = reference(surface, direction, tolerance)
-    return [-0.0 if p == 0.0 and math.copysign(1.0, p) > 0 else p for p in params]
-
-
-check(not qualified or "differs" in native.surface_display_capability(signed_zero, TOL),
-      "an SDK differing only in a signed zero keeps the Python route")
-native._surface_display_state = None
-check(native.surface_display_capability(reference, TOL) == "qualified" or not qualified,
-      "the parity check passes again with the real SDK")
-
-# Face domains feed parameter placement, so equal floats with different zero bits
-# cannot be substituted even when all interior point probes agree.
+    why = refusal(lambda: native.surface_display_params(face, 0, TOL))
+check(why == native.SURFACE_DISPLAY_TRANSPOSED,
+      "a face that closes differently from its surface is refused")
 zero_surface = r3.NurbsSurface.Create(3, False, 2, 2, 2, 2)
 for i in range(2):
     for j in range(2):
@@ -334,11 +176,98 @@ def signed_zero_domain(self, direction):
 
 
 with patch.object(r3.BrepFace, "Domain", signed_zero_domain):
-    check(native.surface_display_params(zero_face, 0, TOL, reference) is None,
-          "a face whose domain differs only in signed zero keeps its own parameters")
+    why = refusal(lambda: native.surface_display_params(zero_face, 0, TOL))
+check(why == native.SURFACE_DISPLAY_TRANSPOSED,
+      "a face whose domain differs only in signed zero is refused")
+# A bare ON_Extrusion whose profile is a 2-D arc is a record Rust does not read (the display
+# draws an extrusion through its brep form, whose faces it does read).
+host = r3.RevSurface.Create(r3.LineCurve(r3.Point3d(3, 0, 0), r3.Point3d(3, 0, 1)),
+                            r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0, 2.0)
+arc_extrusion = r3.Extrusion.Create(host.IsoCurve(0, 0.0), 5.0, False)
+check(refusal(lambda: native.surface_display_params(arc_extrusion, 0, TOL))
+      == native.SURFACE_DISPLAY_UNREAD, "an extrusion of a 2-D arc is refused as unread")
+arc_brep = arc_extrusion.ToBrep(True)
+check(all(routed(arc_brep.Faces[k], d)[1] for k in range(len(arc_brep.Faces)) for d in (0, 1)),
+      "...while every face of its brep form, which the display draws, is placed by Rust")
+
+print("\n-- the display draws no grid for a refused face, and logs why --")
+cylinder = r3.Brep.CreateFromCylinder(r3.Cylinder(r3.Circle(r3.Point3d(0, 0, 0), 2.0), 4.0),
+                                      True, True)
+whole = bridge.brep_to_bmesh(cylinder, 8, 8, trim_planar=True, adaptive=True)
+records = []
+
+
+class Grab(logging.Handler):
+    def emit(self, record):
+        records.append(record.getMessage())
+
+
+handler = Grab()
+logging.getLogger("narwhal3d.display").addHandler(handler)
+real_params = native.surface_display_params
+
+
+def refuse_curved(surface, direction, tolerance):
+    if isinstance(surface, r3.BrepFace) and not surface.IsPlanar():
+        raise native.SurfaceDisplayRefused(native.SURFACE_DISPLAY_TRANSPOSED)
+    return real_params(surface, direction, tolerance)
+
+
+with patch.object(native, "surface_display_params", refuse_curved):
+    bridge._surface_display_refusal = None
+    partial = bridge.brep_to_bmesh(cylinder, 8, 8, trim_planar=True, adaptive=True)
+    tris = bridge._brep_face_triangles(cylinder, cylinder.Faces[0])
+    lone = bridge.surface_to_bmesh(cylinder.Faces[0])
+logging.getLogger("narwhal3d.display").removeHandler(handler)
+check(0 < len(partial.faces) < len(whole.faces),
+      f"the refused wall draws no grid; its caps still draw ({len(partial.faces)} of "
+      f"{len(whole.faces)} faces)")
+check(tris == [] and len(lone.faces) == 0 and len(lone.verts) == 0,
+      "a refused face gives no hit triangles and no surface mesh, not a guessed grid")
+check(bridge.last_surface_display_refusal() == native.SURFACE_DISPLAY_TRANSPOSED
+      and native.SURFACE_DISPLAY_TRANSPOSED in records,
+      "the refusal is logged and kept by name")
+
+print("\n-- the library is required --")
+saved_fn, saved_env = native._surface_display_fn, os.environ["NARWHAL_PURE_CORE"]
+libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
+                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
+try:
+    native._surface_display_fn = None
+    os.environ["NARWHAL_PURE_CORE"] = libm or "/nonexistent/libnarwhal_pure_core.so"
+    try:
+        bridge._surface_axis_params(sphere, 0, TOL)
+        raised = False
+    except native.NativeNearestError as exc:
+        raised = "required surface display export missing" in str(exc)
+    check(raised, "a library without the export raises; there is no fallback route")
+finally:
+    native._surface_display_fn, os.environ["NARWHAL_PURE_CORE"] = saved_fn, saved_env
+check(not hasattr(bridge, "_python_surface_axis_params")
+      and not hasattr(native, "SURFACE_DISPLAY_QUALIFIED_PLATFORMS")
+      and not hasattr(native, "surface_display_capability"),
+      "the Python twin, its platform gate and its parity check are gone")
+
+print("\n-- the probe --")
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import check_pure_core as gate  # noqa: E402
+
+library = os.environ["NARWHAL_PURE_CORE"]
+try:
+    identity = gate.probe_pure_core_surface_display(gate.Path(library))
+except ValueError as exc:
+    identity = str(exc)
+check(identity == gate.PURE_CORE_SURFACE_DISPLAY_IDENTITY,
+      "the probe gives the pinned witness parameters, and the refusals their pinned statuses")
+if libm:
+    try:
+        gate.probe_pure_core_surface_display(gate.Path(libm))
+        refused = False
+    except ValueError:
+        refused = True
+    check(refused, "libm, which lacks the pure-core exports, is refused by the probe")
 
 print("\n-- adapter allocation and response bounds --")
-import ctypes
 
 
 def malformed_count(record, size, direction, tolerance, visible, out, capacity, count):
@@ -346,7 +275,8 @@ def malformed_count(record, size, direction, tolerance, visible, out, capacity, 
     return 0
 
 
-check(native._surface_display_call(malformed_count, sphere, 0, TOL, True) is None,
+check(refusal(lambda: native._surface_display_call(malformed_count, sphere, 0, TOL, True))
+      == native.SURFACE_DISPLAY_BAD_RESPONSE,
       "a success count beyond the buffer is refused, not silently truncated")
 real_double = ctypes.c_double
 
@@ -365,10 +295,11 @@ def malformed_room(record, size, direction, tolerance, visible, out, capacity, c
 
 with patch.object(ctypes, "c_double", BoundedDouble()):
     try:
-        refused_room = native._surface_display_call(malformed_room, sphere, 0, TOL, True) is None
+        why = refusal(lambda: native._surface_display_call(malformed_room, sphere, 0, TOL, True))
     except AssertionError:
-        refused_room = False
-check(refused_room, "an oversized ROOM count is refused before allocating")
+        why = None
+check(why == native.SURFACE_DISPLAY_BAD_RESPONSE,
+      "an oversized ROOM count is refused before allocating")
 
 
 def malformed_value(record, size, direction, tolerance, visible, out, capacity, count):
@@ -377,13 +308,18 @@ def malformed_value(record, size, direction, tolerance, visible, out, capacity, 
     return 0
 
 
-check(native._surface_display_call(malformed_value, sphere, 0, TOL, True) is None,
-      "nonfinite success parameters are refused")
-native._surface_display_state = None
-native.surface_display_capability(reference, float("nan"))
-check(not qualified or native.surface_display_capability(reference, TOL) == "qualified",
-      "a malformed first-call tolerance cannot poison fixed SDK qualification")
-native._surface_display_state = None
+check(refusal(lambda: native._surface_display_call(malformed_value, sphere, 0, TOL, True))
+      == native.SURFACE_DISPLAY_BAD_RESPONSE, "nonfinite success parameters are refused")
+try:
+    native.surface_display_params(sphere, 0, float("nan"))
+    bad_tol = False
+except ValueError as exc:
+    bad_tol = not isinstance(exc, native.SurfaceDisplayRefused)
+check(bad_tol, "a non-finite tolerance is a caller error, not a refusal")
+fake = types.SimpleNamespace(Encode=lambda: {"data": base64.b64encode(b"\0" * 64).decode()})
+check(refusal(lambda: native._surface_display_call(native._surface_display_binding(), fake, 0,
+                                                   TOL, False))
+      == native.SURFACE_DISPLAY_UNREAD, "a record the export does not recognise is refused as unread")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

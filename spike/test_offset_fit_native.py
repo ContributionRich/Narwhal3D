@@ -325,8 +325,10 @@ check(native_dev > 1e-3, f"cusp: the smooth legacy fit deviates {native_dev:.3e}
 res_cusp = off.curve_offset(CUSP, 0.2, CUSP_NORMAL, "Sharp", 1e-3)
 check(res_cusp.curve is not None and res_cusp.max_deviation <= 1e-3,
       f"cusp: the offset is within tolerance ({res_cusp.max_deviation:.6e})")
-check(len(off._cusp_parameters(CUSP, 0.2, CUSP_NORMAL)) > 0,
-      "cusp: the offset side has true cusp parameters")
+interior = [k for k in set(res_cusp.curve.Knots)
+            if res_cusp.curve.Domain.T0 < k < res_cusp.curve.Domain.T1]
+check(any(list(res_cusp.curve.Knots).count(k) >= 3 for k in interior),
+      "cusp: the offset keeps its true cusps as kinks (full-multiplicity knots)")
 
 # ---------------------------------------------------------------------------
 # 5. fallbacks: a missing native library, and a mid-run decline, both give the legacy result

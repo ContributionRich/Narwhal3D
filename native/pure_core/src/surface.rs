@@ -150,8 +150,16 @@ pub unsafe extern "C" fn narwhal_pure_core_corner_problem(
     if corners.is_null() || pair.is_null() {
         return ERR_NULL;
     }
-    if count > 16 || !tolerance.is_finite() || tolerance < 0.0 {
+    if !tolerance.is_finite() || tolerance < 0.0 {
         return ERR_INPUT;
+    }
+    if count > 16 {
+        // Reason 1 (not 3 or 4 corners), without reading a buffer this long.
+        let Some(out) = crate::checked_slice_mut(pair, 2) else {
+            return ERR_NULL;
+        };
+        out.fill(0);
+        return 1;
     }
     let Some(c) = points(corners, count) else {
         return ERR_INPUT;

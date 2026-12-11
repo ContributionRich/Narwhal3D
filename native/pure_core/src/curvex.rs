@@ -77,8 +77,8 @@ pub(crate) const ON_ZERO_TOLERANCE: f64 = 2.3283064365386962890625e-10;
 /// fallback literal 2.22507385850720200e-308 is one ulp larger.
 const ON_DBL_MIN: f64 = f64::MIN_POSITIVE;
 #[allow(clippy::excessive_precision)]
-const ON_UNSET_POSITIVE_VALUE: f64 = 1.23432101234321e+308;
-const ON_UNSET_VALUE: f64 = -ON_UNSET_POSITIVE_VALUE;
+pub(crate) const ON_UNSET_POSITIVE_VALUE: f64 = 1.23432101234321e+308;
+pub(crate) const ON_UNSET_VALUE: f64 = -ON_UNSET_POSITIVE_VALUE;
 
 type P3 = [f64; 3];
 
@@ -571,7 +571,7 @@ fn point_list_bbox(mut points: impl Iterator<Item = Option<P3>>) -> Option<(P3, 
 // ---------------------------------------------------------------------------
 
 /// `ON_IS_VALID`: strictly between the unset values (so never NaN).
-fn on_is_valid(x: f64) -> bool {
+pub(crate) fn on_is_valid(x: f64) -> bool {
     x > ON_UNSET_VALUE && x < ON_UNSET_POSITIVE_VALUE
 }
 
@@ -1379,7 +1379,7 @@ fn line_point_at(from: P3, to: P3, t: f64) -> P3 {
 }
 
 /// `ON_Line::ClosestPointTo(point)` (not clamped to the chord).
-fn line_closest_point(from: P3, to: P3, p: P3) -> P3 {
+pub(crate) fn line_closest_point(from: P3, to: P3, p: P3) -> P3 {
     let d: P3 = std::array::from_fn(|i| to[i] - from[i]);
     let dod = dot(d, d);
     let t = if dod > 0.0 {

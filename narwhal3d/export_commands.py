@@ -206,36 +206,13 @@ def _mesh_message(kind, path, n, ntri, tolerance, angle_deg, model, skipped):
 
 
 def _approx_points(curve, tol, t0, t1):
-    """Points along `curve` from t0 to t1 whose chords stay within `tol`: Rust
-    (`native_nearest.dxf_approx_points`) where qualified, otherwise `_python_approx_points`,
-    with the same bits."""
+    """Points along `curve` from t0 to t1 whose chords stay within `tol` (checked at the
+    quarter, half and three-quarter points of every chord), in Rust
+    (`native_nearest.dxf_approx_points`). Raises `native_nearest.DxfApproxRefused` for a curve
+    it refuses."""
     from . import native_nearest
 
-    got = native_nearest.dxf_approx_points(curve, tol, t0, t1, _python_approx_points)
-    if got is not None:
-        return got
-    return _python_approx_points(curve, tol, t0, t1)
-
-
-def _python_approx_points(curve, tol, t0, t1, depth=0):
-    """Points along `curve` from t0 to t1 whose chords stay within `tol` (checked at the
-    quarter, half and three-quarter points of every chord)."""
-    a, b = curve.PointAt(t0), curve.PointAt(t1)
-    worst = 0.0
-    for f in (0.25, 0.5, 0.75):
-        p = curve.PointAt(t0 + (t1 - t0) * f)
-        # distance from p to the chord a-b
-        ab = (b.X - a.X, b.Y - a.Y, b.Z - a.Z)
-        ap = (p.X - a.X, p.Y - a.Y, p.Z - a.Z)
-        L2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2
-        s = 0.0 if L2 == 0 else max(0.0, min(1.0, sum(x * y for x, y in zip(ab, ap)) / L2))
-        worst = max(worst, math.dist((p.X, p.Y, p.Z),
-                                     (a.X + ab[0] * s, a.Y + ab[1] * s, a.Z + ab[2] * s)))
-    if worst <= tol or depth >= 18:
-        return [(a.X, a.Y, a.Z), (b.X, b.Y, b.Z)]
-    tm = (t0 + t1) / 2.0
-    left = _python_approx_points(curve, tol, t0, tm, depth + 1)
-    return left[:-1] + _python_approx_points(curve, tol, tm, t1, depth + 1)
+    return native_nearest.dxf_approx_points(curve, tol, t0, t1)
 
 
 def _dxf_entities(curve, tol, k):
@@ -297,14 +274,20 @@ def _export_dxf(model, objs, path, tolerance):
     from . import dxf_writer
 
     _unit_mm, unit = print2d.model_unit_mm(model)
-    entities, approx, skipped, layers = [], [], [], {}
+    from . import native_nearest
+
+    entities, approx, skipped, layers, refused = [], [], [], {}, {}
     for obj in objs:
         geom = obj.Geometry
         name = obj.Attributes.Name or "object"
         if not isinstance(geom, r3.Curve):
             skipped.append(name)
             continue
-        es, exact = _dxf_entities(geom, float(tolerance), 1.0)
+        try:
+            es, exact = _dxf_entities(geom, float(tolerance), 1.0)
+        except native_nearest.DxfApproxRefused as exc:
+            refused.setdefault(str(exc), []).append(name)
+            continue
         try:
             layer_record = model.file.Layers[int(obj.Attributes.LayerIndex)]
             layer = layer_record.Name or "0"
@@ -326,6 +309,9 @@ def _export_dxf(model, objs, path, tolerance):
         if not exact:
             approx.append(name)
     if not entities:
+        if refused:
+            raise ValueError("nothing to export -- " + "; ".join(
+                f"{why}: {', '.join(names)}" for why, names in refused.items()))
         raise ValueError("nothing to export -- DXF export writes curves, and no curve "
                          "was selected (surfaces and solids are not written to DXF yet)")
     tmp = f"{path}.saving-{os.getpid()}.tmp"
@@ -340,6 +326,8 @@ def _export_dxf(model, objs, path, tolerance):
                 + ", ".join(approx))
     if skipped:
         msg += ". NOT written (DXF export writes curves only): " + ", ".join(skipped)
+    for why, names in refused.items():
+        msg += f". {why[0].upper()}{why[1:]}: " + ", ".join(names)
     return msg
 
 

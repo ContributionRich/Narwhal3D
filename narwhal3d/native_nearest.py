@@ -769,33 +769,57 @@ def _polycurve_samples(curve, n):
 # Free-form offsets (narwhal_pure_core_offset_fit, native/pure_core/src/offset.rs and
 # offset_boundary.rs): `offset._compact_offset` for a NurbsCurve read from its Encode() record,
 # both the smooth interpolate-and-check loop and the boundary-preserving fit for a C0 corner,
-# an offset cusp or a kinked closed seam. The loops' PointAt / TangentAt / CurvatureAt calls
-# are openNURBS's Evaluate, EvTangent and EvCurvature (eb92af3) in Rust, and so are Trim, the
-# Sharp apex's line-line intersection, and the fit's SetDomain, IsValid and IsClosed; an SDK
-# build that fuses a multiply-add in any of them rounds differently. So the route needs BOTH a
-# platform in OFFSET_QUALIFIED_PLATFORMS and the loaded rhino3dm passing `_offset_parity`: the
-# Python route on its own SDK gives Rust's answer, bit for bit, on the witness curves. Rust
-# refuses whatever it does not decide exactly (a degenerate tangent, a near-singular apex,
-# ...), and the Python route runs.
-OFFSET_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
+# an offset cusp or a kinked closed seam. This is the only route: the Python twin is retired,
+# and its answers on rhino3dm 8.35.0 Linux x86_64 are frozen as Rust fixtures
+# (native/pure_core/tests/offset_fit_host_cases.rs). The library is required; a curve Rust
+# cannot decide is refused by name, never fitted another way.
 OFFSET_MAX_FIT_CVS = 125        # a closed cubic through 122 points; offset.rs MAX_FIT_CVS
 OFFSET_MAX_FIT_KNOTS = 127
 _OFFSET_ROOM_LIMIT = 1 << 22    # control points of the largest fit taken from the export
-_OFFSET_FIT, _OFFSET_NO_FIT, _OFFSET_REFUSED, _OFFSET_ROOM = 0, 2, 3, 4
-_OFFSET_WITNESS_SEED = 20261124
-_offset_state = None            # (signature, binding or None, capability text)
+_OFFSET_FIT, _OFFSET_DECLINED, _OFFSET_NO_FIT, _OFFSET_REFUSED, _OFFSET_ROOM = 0, 1, 2, 3, 4
+_OFFSET_TOO_LARGE = -3
+OFFSET_DECLINED = ("free-form offset refused: the curve has a point where neither derivative "
+                   "defines a tangent, or an evaluation that is not finite")
+OFFSET_TOO_LARGE = "free-form offset refused: the curve has too many spans or pieces"
+_offset_fn = None
 _native_offset_calls = 0
 
 
-def _offset_call(fn, curve, distance, n, tolerance):
-    """``(fit, deviation)``; ``()`` when no smooth fit meets the tolerance; ``(None, 0.0)``
-    when the boundary-preserving fit refuses; or None when the export leaves the decision to
-    Python."""
+def _offset_binding():
+    global _offset_fn
+    fn = _offset_fn
+    if fn is not None:
+        return fn
+    with _lock:
+        if _offset_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_offset_fit
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required offset fit export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, _D,
+                           ctypes.c_double, _D, ctypes.c_size_t, _D, ctypes.c_size_t,
+                           ctypes.POINTER(ctypes.c_uint64), _D]
+            fn.restype = ctypes.c_int32
+            _offset_fn = fn
+        return _offset_fn
+
+
+def offset_fit(curve, distance, n, tolerance):
+    """`offset._compact_offset` for a free-form `NurbsCurve`, in Rust: ``(fit, deviation)``;
+    ``()`` when no smooth fit meets the tolerance; or ``(None, warning)`` when the offset is
+    refused (the boundary-preserving fit's refusal, or a curve Rust cannot decide)."""
+    global _native_offset_calls
     distance, tolerance = float(distance), float(tolerance)
     n = tuple(float(c) for c in n)
     if (len(n) != 3 or not all(math.isfinite(c) for c in n) or not math.isfinite(distance)
             or abs(distance) < 1e-15 or math.isnan(tolerance)):
-        return None
+        raise ValueError("offset fit needs a finite non-zero distance, a finite normal "
+                         "and a tolerance")
+    fn = _offset_binding()
     record = base64.b64decode(curve.Encode()["data"])
     room = (OFFSET_MAX_FIT_CVS, OFFSET_MAX_FIT_KNOTS)
     for _ in range(2):
@@ -811,15 +835,20 @@ def _offset_call(fn, curve, distance, n, tolerance):
             break
         m, k = counts[0], counts[1]
         if not room[0] < m <= _OFFSET_ROOM_LIMIT or k != m + 2:
-            return None
+            raise NativeNearestError(f"offset fit room protocol {m}/{k}")
         room = (m, k)
+    _native_offset_calls += 1
     if code == _OFFSET_NO_FIT:
         return ()
     if code == _OFFSET_REFUSED:
-        return None, 0.0
+        return None, None
+    if code == _OFFSET_DECLINED:
+        return None, OFFSET_DECLINED
+    if code == _OFFSET_TOO_LARGE:
+        return None, OFFSET_TOO_LARGE
     m, k = counts[0], counts[1]
     if code != _OFFSET_FIT or not 4 <= m <= room[0] or k != m + 2:
-        return None
+        raise NativeNearestError(f"offset fit protocol status {code}")
     # As `interpolate.interpolate_curve` builds it; the knots are already in the source domain.
     fit = r3.NurbsCurve(3, False, 4, m)
     for i in range(m):
@@ -827,137 +856,6 @@ def _offset_call(fn, curve, distance, n, tolerance):
     for i in range(k):
         fit.Knots[i] = knots[i]
     return fit, deviation.value
-
-
-def _offset_witnesses():
-    """``(curve, distance, n, tolerance)``: irregular doubles, where a fused multiply-add would
-    round most products differently. An open cubic on a shifted domain in a tilted plane (its
-    weighted points are divided out, as it is not rational), and a closed periodic cubic, each
-    offset without a cusp; a rational cubic of three
-    pieces whose C0 corners turn a few degrees left then right, so the offset trims two pieces
-    back to one Sharp apex and adds two straight segments to the other; and a wave offset
-    past its radius of curvature, which cusps twice."""
-    rng = random.Random(_OFFSET_WITNESS_SEED)
-    p = r3.Point3d
-    wave = r3.NurbsCurve.CreateControlPointCurve(
-        [p(i * 3.0 + rng.uniform(-0.3, 0.3), rng.uniform(-0.8, 0.8), rng.uniform(-0.1, 0.1))
-         for i in range(5)], 3)
-    for i in range(1, 4):
-        q = wave.Points[i]
-        w = rng.uniform(0.6, 1.6)
-        wave.Points[i] = r3.Point4d(q.X * w, q.Y * w, q.Z * w, w)
-    wave.Domain = r3.Interval(rng.uniform(-9.0, -1.0), rng.uniform(1.0, 9.0))
-    tilt = (rng.uniform(-0.02, 0.02), rng.uniform(-0.02, 0.02), 1.0)
-    m = math.sqrt(tilt[0] * tilt[0] + tilt[1] * tilt[1] + tilt[2] * tilt[2])
-    loop = r3.NurbsCurve.Create(True, 3, [
-        p(math.cos(2 * math.pi * i / 7) * rng.uniform(9.0, 11.0),
-          math.sin(2 * math.pi * i / 7) * rng.uniform(9.0, 11.0), 0.0) for i in range(7)])
-    witnesses = [(wave, rng.uniform(-0.5, -0.3), tuple(c / m for c in tilt), 0.05),
-                 (loop, rng.uniform(0.8, 1.0), (0.0, 0.0, 1.0), 0.05)]
-    corners = [(0.0, 0.0)]
-    heading = 0.0
-    for turn in (0.0, rng.uniform(5.0, 7.0), -rng.uniform(5.0, 7.0)):
-        heading += math.radians(turn)
-        for k in range(3):
-            step = rng.uniform(2.5, 3.5)
-            bend = math.radians(rng.uniform(-0.3, 0.3)) if k == 1 else 0.0
-            x, y = corners[-1]
-            corners.append((x + step * math.cos(heading + bend),
-                            y + step * math.sin(heading + bend)))
-    zigzag = r3.NurbsCurve(3, True, 4, len(corners))
-    for i, (x, y) in enumerate(corners):
-        w = 1.0 if i % 3 == 0 else rng.uniform(0.8, 1.25)
-        zigzag.Points[i] = r3.Point4d(x * w, y * w, 0.0, w)
-    for i, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0)):
-        zigzag.Knots[i] = k
-    zigzag.Domain = r3.Interval(rng.uniform(-5.0, -1.0), rng.uniform(2.0, 6.0))
-    crests = r3.NurbsCurve.CreateControlPointCurve(
-        [p(i * 10.0 + rng.uniform(-1.0, 1.0), math.sin(i * 0.7) * rng.uniform(6.0, 8.0), 0.0)
-         for i in range(6)], 3)
-    return witnesses + [(zigzag, rng.uniform(0.6, 0.9), (0.0, 0.0, 1.0), 0.05),
-                        (crests, -rng.uniform(40.0, 50.0), (0.0, 0.0, 1.0), 0.05)]
-
-
-def _offset_bits(curve, deviation):
-    return (b"".join(struct.pack("<3d", p.X, p.Y, p.Z) for p in curve.Points)
-            + struct.pack(f"<{len(curve.Knots)}d", *curve.Knots)
-            + struct.pack("<d", deviation))
-
-
-def _offset_parity(fn, reference):
-    """True when `reference` (the Python route) on the loaded rhino3dm gives Rust's fit, bit
-    for bit, on every witness curve."""
-    try:
-        for curve, distance, n, tolerance in _offset_witnesses():
-            got = _offset_call(fn, curve, distance, n, tolerance)
-            want = reference(curve, distance, n, tolerance)
-            if (not got or got[0] is None or want is None or want.curve is None
-                    or _offset_bits(*got) != _offset_bits(want.curve, want.max_deviation)):
-                return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
-
-
-def _offset_binding(reference):
-    global _offset_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _offset_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _offset_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn, text = None, "offset fit export unavailable; offsets use the Python route"
-        if signature[1] not in OFFSET_QUALIFIED_PLATFORMS:
-            text = "not qualified on {}/{}; offsets use the Python route".format(*signature[1])
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_offset_fit
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, _D,
-                               ctypes.c_double, _D, ctypes.c_size_t, _D, ctypes.c_size_t,
-                               ctypes.POINTER(ctypes.c_uint64), _D]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None and not _offset_parity(fn, reference):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} differs from the Rust "
-                        "offset fit on the witness curves; offsets use the Python route")
-            elif fn is not None:
-                text = "qualified"
-        _offset_state = signature, fn, text
-        return fn
-
-
-def offset_capability(reference):
-    """``"qualified"`` when free-form offsets are fitted in Rust, otherwise the reason.
-    `reference` is the Python route the one-time parity check compares with."""
-    _offset_binding(reference)
-    return _offset_state[2]
-
-
-def offset_fit(curve, distance, n, tolerance, reference):
-    """`offset._compact_offset` for a free-form `NurbsCurve` through Rust: ``(fit, deviation)``,
-    ``()`` where it returns None, ``(None, 0.0)`` where it returns the boundary-preserving
-    fit's refusal, or None where `reference` (the Python route) must decide."""
-    global _native_offset_calls
-    if not isinstance(curve, r3.NurbsCurve):
-        return None
-    fn = _offset_binding(reference)
-    if fn is None:
-        return None
-    try:
-        got = _offset_call(fn, curve, distance, n, tolerance)
-    except Exception:  # noqa: BLE001 -- the Python route decides
-        return None
-    if got is not None:
-        _native_offset_calls += 1
-    return got
 
 
 # Surface offsets (narwhal_pure_core_surface_offset, native/pure_core/src/surface_offset.rs):
@@ -1276,29 +1174,61 @@ def surface_grid(surface, us, vs):
 
 # Surface display parameters (narwhal_pure_core_surface_display_params,
 # native/pure_core/src/surface_display.rs): `bridge._surface_axis_params`, the display grid
-# lines of a NurbsSurface along one direction, read from its Encode() record with openNURBS's
-# IsoCurve / IsClosed / Evaluate ported. A BrepFace goes through its UnderlyingSurface only
-# where the face evaluates and closes as that surface (openNURBS may hold it transposed).
-# Gated by SURFACE_DISPLAY_QUALIFIED_PLATFORMS and the loaded rhino3dm passing
-# `_surface_display_parity` against the Python route on the surface offset witnesses.
-SURFACE_DISPLAY_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-_SURFACE_DISPLAY_ROOM = 4
+# lines of a NurbsSurface, PlaneSurface, RevSurface or Extrusion along one direction, read from
+# its Encode() record with openNURBS's IsoCurve / IsClosed / Evaluate ported. This is the only
+# route: the Python twin is retired, and its answers on rhino3dm 8.35.0 Linux x86_64 are frozen
+# as Rust fixtures (native/pure_core/tests/surface_records_frozen.rs). The library is required;
+# a surface Rust cannot place is refused by name, and the display draws no grid for it.
+# A BrepFace goes through its UnderlyingSurface only where the face evaluates and closes as
+# that surface (openNURBS may hold it transposed).
+_SURFACE_DISPLAY_NOT_RECOGNISED, _SURFACE_DISPLAY_ROOM = 1, 4
 # Host allocation bound: source CVs/knots are bounded at 2**20, with at most
 # one rounded segment count per span plus the existing 200 turn samples.
 _SURFACE_DISPLAY_MAX_PARAMS = (3 << 20) + 1024
-_SURFACE_DISPLAY_WITNESS_TOLERANCE = 0.01
-_SURFACE_DISPLAY_WITNESS_SEED = 3
-_surface_display_state = None       # (signature, binding or None, capability text)
+SURFACE_DISPLAY_UNREAD = ("no display grid: the surface record is not a NURBS, plane, "
+                          "revolved or extrusion surface the display reads, or Rust cannot "
+                          "place its lines exactly")
+SURFACE_DISPLAY_TRANSPOSED = ("no display grid: the face does not evaluate or close as its "
+                              "underlying surface (held transposed)")
+SURFACE_DISPLAY_BAD_RESPONSE = "no display grid: the surface display export answered out of bounds"
+_surface_display_fn = None
 _native_surface_display_calls = 0
 
 
+class SurfaceDisplayRefused(ValueError):
+    """A surface whose display grid lines Rust refuses; the message names why."""
+
+
+def _surface_display_binding():
+    global _surface_display_fn
+    fn = _surface_display_fn
+    if fn is not None:
+        return fn
+    with _lock:
+        if _surface_display_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_display_params
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required surface display export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                           ctypes.c_double, ctypes.c_uint8, _D, ctypes.c_size_t,
+                           ctypes.POINTER(ctypes.c_size_t)]
+            fn.restype = ctypes.c_int32
+            _surface_display_fn = fn
+        return _surface_display_fn
+
+
 def _surface_display_call(fn, surface, direction, tolerance, knots_visible):
-    """The parameters for `surface` (whose record must be an ON_NurbsSurface) along
-    `direction`, or None."""
+    """The parameters for `surface` (an ON_NurbsSurface, ON_PlaneSurface, ON_RevSurface or
+    ON_Extrusion record) along `direction`; raises SurfaceDisplayRefused, by name."""
     # ctypes allocation/response validation must remain on the host side.
     tolerance = float(tolerance)
     if direction not in (0, 1) or knots_visible not in (0, 1) or not math.isfinite(tolerance):
-        return None
+        raise ValueError(f"surface display: bad direction {direction!r} or tolerance {tolerance!r}")
     record = base64.b64decode(surface.Encode()["data"])
     capacity = 1024
     for _attempt in range(2):
@@ -1308,116 +1238,23 @@ def _surface_display_call(fn, surface, direction, tolerance, knots_visible):
                   out, capacity, ctypes.byref(count))
         if code == 0:
             if not 2 <= count.value <= capacity:
-                return None
+                break
             values = list(out[:count.value])
-            return values if all(math.isfinite(t) for t in values) else None
+            if not all(math.isfinite(t) for t in values):
+                break
+            return values
+        if code == _SURFACE_DISPLAY_NOT_RECOGNISED:
+            raise SurfaceDisplayRefused(SURFACE_DISPLAY_UNREAD)
         if code != _SURFACE_DISPLAY_ROOM:
-            return None
+            raise NativeNearestError(f"surface display export failed with status {code}")
         if not capacity < count.value <= _SURFACE_DISPLAY_MAX_PARAMS:
-            return None
+            break
         capacity = count.value
-    return None
-
-
-def _surface_display_wave():
-    """A rational quadratic-by-cubic wave on irregular doubles, steep enough that both
-    directions take the turn route. Its u knots are two Bezier spans and its v knots single,
-    with no knot at either domain's middle, so the middle iso-curves come from openNURBS's
-    de Casteljau and NURBS span evaluations rather than copied control points."""
-    rng = random.Random(_SURFACE_DISPLAY_WITNESS_SEED)
-    wave = r3.NurbsSurface.Create(3, True, 3, 4, 5, 7)
-    for i in range(5):
-        for j in range(7):
-            w = rng.uniform(0.6, 1.4)
-            x, y = i * rng.uniform(1.6, 2.4), j * rng.uniform(1.6, 2.4)
-            z = 3.0 * math.sin(i * 1.7 + 0.3) * math.cos(j * 1.1) + rng.uniform(-0.5, 0.5)
-            wave.Points[i, j] = r3.Point4d(x * w, y * w, z * w, w)
-    a, b, br = rng.uniform(-5.0, -1.0), rng.uniform(2.0, 6.0), rng.uniform(0.15, 0.35)
-    for i, k in enumerate((0.0, 0.0, br, br, 1.0, 1.0)):
-        wave.KnotsU[i] = a + (b - a) * k
-    a, b = rng.uniform(-5.0, -1.0), rng.uniform(2.0, 6.0)
-    inner = sorted([rng.uniform(0.1, 0.4)] + [rng.uniform(0.6, 0.9) for _ in range(2)])
-    for i, k in enumerate([0.0] * 3 + inner + [1.0] * 3):
-        wave.KnotsV[i] = a + (b - a) * k
-    return wave
-
-
-def _surface_display_witnesses():
-    """``(object, underlying surface, knots visible)``: the surface offset witnesses (a
-    rational sphere whose poles give point iso-curves and whose rows are closed circles, and a
-    cubic-by-quadratic bump on non-uniform knots in shifted domains), the wave, and the wave as
-    a BrepFace, which shows Python no knots."""
-    sphere, bump = (w[0] for w in _surface_offset_witnesses())
-    wave = _surface_display_wave()
-    face = r3.Brep.CreateFromSurface(wave).Faces[0]
-    return [(sphere, sphere, True), (bump, bump, True), (wave, wave, True),
-            (face, face.UnderlyingSurface(), False)]
-
-
-def _surface_display_parity(fn, reference, tolerance):
-    """True when `reference` (the Python route) on the loaded rhino3dm gives Rust's parameters,
-    bit for bit, in both directions of every witness."""
-    try:
-        for obj, source, visible in _surface_display_witnesses():
-            for direction in (0, 1):
-                got = _surface_display_call(fn, source, direction, tolerance, visible)
-                want = reference(obj, direction, tolerance)
-                if got is None or _packed_floats(got) != _packed_floats(want):
-                    return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
+    raise SurfaceDisplayRefused(SURFACE_DISPLAY_BAD_RESPONSE)
 
 
 def _packed_floats(values):
     return struct.pack(f"<{len(values)}d", *values)
-
-
-def _surface_display_binding(reference, tolerance):
-    global _surface_display_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _surface_display_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _surface_display_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn = None
-        text = "surface display export unavailable; surface grid lines use the Python route"
-        if signature[1] not in SURFACE_DISPLAY_QUALIFIED_PLATFORMS:
-            text = ("not qualified on {}/{}; surface grid lines use the Python route"
-                    .format(*signature[1]))
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_display_params
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
-                               ctypes.c_double, ctypes.c_uint8, _D, ctypes.c_size_t,
-                               ctypes.POINTER(ctypes.c_size_t)]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None and not _surface_display_parity(
-                    fn, reference, _SURFACE_DISPLAY_WITNESS_TOLERANCE):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} differs from the Rust "
-                        "surface grid lines on the witness surfaces; surface grid lines use "
-                        "the Python route")
-            elif fn is not None:
-                text = "qualified"
-        _surface_display_state = signature, fn, text
-        return fn
-
-
-def surface_display_capability(reference, tolerance):
-    """``"qualified"`` when surface display grid lines are placed in Rust, otherwise the
-    reason. `reference` is the Python route the one-time parity check compares with, at
-    the fixed witness tolerance; caller tolerances cannot poison admission."""
-    _surface_display_binding(reference, tolerance)
-    return _surface_display_state[2]
 
 
 def _face_is_its_surface(face, source):
@@ -1438,51 +1275,75 @@ def _face_is_its_surface(face, source):
     return True
 
 
-def surface_display_params(surface, direction, tolerance, reference):
-    """`reference(surface, direction, tolerance)` (`bridge._python_surface_axis_params`)
-    through Rust for a NurbsSurface, or a BrepFace that evaluates as its underlying
-    NurbsSurface; None where the Python route must run."""
+def surface_display_params(surface, direction, tolerance):
+    """The display grid lines of a NurbsSurface, PlaneSurface, RevSurface or Extrusion, or of a
+    BrepFace that evaluates as its underlying surface, along `direction`, placed in Rust.
+    Raises SurfaceDisplayRefused, by name, for a surface Rust cannot place; there is no
+    fallback route."""
     global _native_surface_display_calls
-    fn = _surface_display_binding(reference, tolerance)
-    if fn is None:
-        return None
-    try:
-        face = isinstance(surface, r3.BrepFace)
-        # rhino3dm hands a face's surface back as a plain Surface; its record still names its
-        # class, and the export reads only ON_NurbsSurface records.
-        source = surface.UnderlyingSurface() if face else surface
-        if not isinstance(source, r3.Surface):
-            return None
-        if face and not _face_is_its_surface(surface, source):
-            return None
-        # Python places a line on every knot only where the object exposes KnotsU / KnotsV.
-        got = _surface_display_call(fn, source, direction, tolerance,
-                                    isinstance(surface, r3.NurbsSurface))
-    except Exception:  # noqa: BLE001 -- the Python route decides
-        return None
-    if got is not None:
-        _native_surface_display_calls += 1
+    fn = _surface_display_binding()
+    face = isinstance(surface, r3.BrepFace)
+    # rhino3dm hands a face's surface back as a plain Surface; its record still names its
+    # class: the export reads NurbsSurface, PlaneSurface, RevSurface and Extrusion records.
+    source = surface.UnderlyingSurface() if face else surface
+    if not isinstance(source, (r3.Surface, r3.Extrusion)):
+        raise SurfaceDisplayRefused(SURFACE_DISPLAY_UNREAD)
+    if face and not _face_is_its_surface(surface, source):
+        raise SurfaceDisplayRefused(SURFACE_DISPLAY_TRANSPOSED)
+    # A line on every knot only where the object exposes KnotsU / KnotsV.
+    got = _surface_display_call(fn, source, direction, tolerance,
+                                isinstance(surface, r3.NurbsSurface))
+    _native_surface_display_calls += 1
     return got
 
 
-DXF_APPROX_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-
-
-_DXF_APPROX_ROOM = 4
-
-
-_DXF_APPROX_WITNESS_SEED = 20261125
-
-
-_dxf_approx_state = None            # (signature, binding or None, capability text)
-
-
+# DXF curve approximation (narwhal_pure_core_dxf_approx_points, native/pure_core/src/dxf_approx.rs):
+# `export_commands._approx_points` for a NurbsCurve, ArcCurve or LineCurve read from its Encode()
+# record. This is the only route: the Python twin is retired, and its answers on rhino3dm 8.35.0
+# Linux x86_64 are frozen as Rust fixtures (native/pure_core/tests/dxf_approx_frozen.rs). The
+# library is required; a curve Rust cannot approximate is refused by name.
+_DXF_APPROX_NOT_RECOGNISED, _DXF_APPROX_NOT_FINITE, _DXF_APPROX_ROOM = 1, 2, 4
+DXF_APPROX_UNREAD = ("not written: DXF approximation reads a 3-D NURBS curve, arc or line "
+                     "that evaluates, and this curve is not one")
+DXF_APPROX_NOT_FINITE = ("not written: DXF approximation refused a curve whose points or "
+                         "chords are not finite")
+_dxf_approx_fn = None
 _native_dxf_approx_calls = 0
 
 
-def _dxf_approx_call(fn, curve, tol, t0, t1):
-    """The points for `curve` (whose record must be an ON_NurbsCurve) as ``(x, y, z)``, or
-    None."""
+class DxfApproxRefused(ValueError):
+    """A curve the DXF approximation refuses; the message names why."""
+
+
+def _dxf_approx_binding():
+    global _dxf_approx_fn
+    fn = _dxf_approx_fn
+    if fn is not None:
+        return fn
+    with _lock:
+        if _dxf_approx_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_dxf_approx_points
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required DXF approximation export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double,
+                           ctypes.c_double, ctypes.c_double, _D, ctypes.c_size_t,
+                           ctypes.POINTER(ctypes.c_size_t)]
+            fn.restype = ctypes.c_int32
+            _dxf_approx_fn = fn
+        return _dxf_approx_fn
+
+
+def dxf_approx_points(curve, tol, t0, t1):
+    """`export_commands._approx_points` in Rust: the points ``(x, y, z)`` along `curve` from
+    `t0` to `t1` whose chords stay within `tol`. Raises DxfApproxRefused for a curve Rust
+    refuses, by name."""
+    global _native_dxf_approx_calls
+    fn = _dxf_approx_binding()
     record = base64.b64decode(curve.Encode()["data"])
     capacity = 4096
     for _attempt in range(2):
@@ -1491,117 +1352,17 @@ def _dxf_approx_call(fn, curve, tol, t0, t1):
         code = fn(record, len(record), float(tol), float(t0), float(t1),
                   (ctypes.c_double * len(out)).from_buffer(out), capacity, ctypes.byref(count))
         if code == 0:
+            _native_dxf_approx_calls += 1
             it = iter(out[:3 * count.value])
             return list(zip(it, it, it))
-        if code != _DXF_APPROX_ROOM:
-            return None
+        if code == _DXF_APPROX_NOT_RECOGNISED:
+            raise DxfApproxRefused(DXF_APPROX_UNREAD)
+        if code == _DXF_APPROX_NOT_FINITE:
+            raise DxfApproxRefused(DXF_APPROX_NOT_FINITE)
+        if code != _DXF_APPROX_ROOM or count.value <= capacity:
+            raise NativeNearestError(f"DXF approximation protocol status {code}")
         capacity = count.value
-    return None
-
-
-def _dxf_approx_witnesses():
-    """``(curve, tol, t0, t1)`` on irregular doubles, where a fused multiply-add in PointAt
-    would round most points differently: a cubic wave on non-uniform knots in a shifted
-    domain, over its whole domain and over an inner interval, a rational quadratic, and a
-    circle off the origin (rational Bezier spans), each at a tolerance that halves its
-    intervals several times."""
-    rng = random.Random(_DXF_APPROX_WITNESS_SEED)
-    wave = r3.NurbsCurve.Create(False, 3, [
-        r3.Point3d(i * rng.uniform(1.6, 2.4), math.sin(i * 0.9) * rng.uniform(2.0, 4.0),
-                   rng.uniform(-1.0, 1.0)) for i in range(11)])
-    inner = sorted(rng.uniform(0.05, 0.95) for _ in range(len(wave.Knots) - 6))
-    a, b = rng.uniform(-7.0, -1.0), rng.uniform(2.0, 9.0)
-    for i, k in enumerate([0.0] * 3 + inner + [1.0] * 3):
-        wave.Knots[i] = a + (b - a) * k
-    arc = r3.NurbsCurve(3, True, 3, 7)
-    for i in range(7):
-        w = rng.uniform(0.5, 1.5)
-        arc.Points[i] = r3.Point4d(math.cos(i * 0.8) * 5.0 * w, math.sin(i * 0.8) * 4.0 * w,
-                                   rng.uniform(-0.5, 0.5) * w, w)
-    inner = sorted(rng.uniform(0.1, 0.9) for _ in range(4))
-    for i, k in enumerate([0.0] * 2 + inner + [1.0] * 2):
-        arc.Knots[i] = 3.0 * k - 1.0
-    circle = r3.Circle(r3.Point3d(rng.uniform(-9.0, 9.0), rng.uniform(-9.0, 9.0),
-                                  rng.uniform(-3.0, 3.0)), rng.uniform(2.0, 7.0)).ToNurbsCurve()
-    d, e, f = wave.Domain, arc.Domain, circle.Domain
-    return [(wave, 1e-3, d.T0, d.T1),
-            (wave, 3e-4, d.T0 + (d.T1 - d.T0) * 0.3, d.T0 + (d.T1 - d.T0) * 0.8),
-            (arc, 1e-3, e.T0, e.T1), (circle, 1e-3, f.T0, f.T1)]
-
-
-def _dxf_approx_parity(fn, reference):
-    """True when `reference` (the Python route) on the loaded rhino3dm gives Rust's points,
-    bit for bit, on every witness."""
-    try:
-        for curve, tol, t0, t1 in _dxf_approx_witnesses():
-            got = _dxf_approx_call(fn, curve, tol, t0, t1)
-            if got is None or _packed(got) != _packed(reference(curve, tol, t0, t1)):
-                return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
-
-
-def _dxf_approx_binding(reference):
-    global _dxf_approx_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _dxf_approx_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _dxf_approx_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn, text = None, "DXF approximation export unavailable; DXF curves use the Python route"
-        if signature[1] not in DXF_APPROX_QUALIFIED_PLATFORMS:
-            text = ("not qualified on {}/{}; DXF curves use the Python route"
-                    .format(*signature[1]))
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_dxf_approx_points
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double,
-                               ctypes.c_double, ctypes.c_double, _D, ctypes.c_size_t,
-                               ctypes.POINTER(ctypes.c_size_t)]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None and not _dxf_approx_parity(fn, reference):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} differs from the Rust "
-                        "DXF approximation on the witness curves; DXF curves use the Python "
-                        "route")
-            elif fn is not None:
-                text = "qualified"
-        _dxf_approx_state = signature, fn, text
-        return fn
-
-
-def dxf_approx_capability(reference):
-    """``"qualified"`` when DXF curve approximation runs in Rust, otherwise the reason.
-    `reference` is the Python route the one-time parity check compares with."""
-    _dxf_approx_binding(reference)
-    return _dxf_approx_state[2]
-
-
-def dxf_approx_points(curve, tol, t0, t1, reference):
-    """`reference(curve, tol, t0, t1)` (`export_commands._python_approx_points`) through Rust
-    for a curve whose record is an ON_NurbsCurve; None where the Python route must run."""
-    global _native_dxf_approx_calls
-    if not isinstance(curve, r3.Curve):
-        return None
-    fn = _dxf_approx_binding(reference)
-    if fn is None:
-        return None
-    try:
-        got = _dxf_approx_call(fn, curve, tol, t0, t1)
-    except Exception:  # noqa: BLE001 -- the Python route decides
-        return None
-    if got is not None:
-        _native_dxf_approx_calls += 1
-    return got
+    raise NativeNearestError("DXF approximation room protocol")
 
 
 

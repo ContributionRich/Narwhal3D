@@ -860,8 +860,8 @@ check(len(cbm.verts) == 9 * 5,
 cbm.free()
 
 # --- adaptive surface density: round where it curves, coarse where straight --
-around = bridge._iso_segments(wall, 0, bridge.CURVE_CHORD_TOL)   # closed circumference
-height = bridge._iso_segments(wall, 1, bridge.CURVE_CHORD_TOL)   # straight height
+around = len(bridge._surface_axis_params(wall, 0, bridge.CURVE_CHORD_TOL)) - 1   # circumference
+height = len(bridge._surface_axis_params(wall, 1, bridge.CURVE_CHORD_TOL)) - 1   # straight height
 check(around >= 40,
       f"cylinder wall uses only {around} facets around (was a fixed 32) -- too "
       f"few to read round")

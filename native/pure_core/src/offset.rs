@@ -15,7 +15,8 @@
 //!
 //! * `PointAt` is `ON_NurbsCurve::Evaluate` as `nearest::Nurbs` ports it;
 //! * `TangentAt` is `ON_Curve::EvTangent` (opennurbs_curve.cpp): `Ev1Der`, then
-//!   `ON_3dVector::Unitize` (opennurbs_point.cpp), which divides by `ON_Length3d`;
+//!   `ON_3dVector::Unitize` (opennurbs_point.cpp), which divides by `ON_Length3d`, and
+//!   where that fails the l'Hopital branch on `Ev2Der` with `ON_GetParameterTolerance`;
 //! * `CurvatureAt` is `ON_Curve::EvCurvature`: `Ev2Der`, then `ON_EvCurvature`
 //!   (opennurbs_math.cpp);
 //! * `fit.Domain = ...` is `ON_NurbsCurve::SetDomain`, `IsValid` is
@@ -29,17 +30,17 @@
 //! CPython's `vector_norm`, `python_norm::dist3`), and the interpolation is the same
 //! `interpolate::solve` / `solve_periodic` the `interpolate` module calls. Every operation
 //! is one IEEE-754 multiply, add, subtract, divide or square root, and Rust never fuses
-//! them, so the fit is bit-identical to the Python route's wherever rhino3dm does not fuse
-//! them either. The adapter (`native_nearest.offset_fit`) admits only a qualified platform
-//! whose loaded rhino3dm reproduces the Python route on its witness curves.
+//! them, so the fit was bit-identical to the retired Python route on rhino3dm 8.35.0 Linux
+//! x86_64; its answers are frozen in tests/fixtures/offset_fit_witnesses.txt and
+//! offset_fit_random_linux.txt. This is the only route: there is no Python twin.
 //!
-//! Anything this does not decide exactly is NOT_RECOGNISED, and Python runs its own route
-//! from the start: a degenerate tangent (openNURBS then takes a parameter-tolerance branch),
-//! an evaluation that fails, an interpolation the solver refuses, a near-singular Sharp apex,
-//! or a fit that is not valid. The answer is a fitted approximation the host turns into a
-//! new curve; this never changes the source.
+//! Anything this cannot decide is DECLINED, and the host refuses the offset by name: a
+//! tangent that neither derivative defines, an evaluation that is not finite, an
+//! interpolation the solver refuses, a near-singular Sharp apex, or a fit that is not valid.
+//! The answer is a fitted approximation the host turns into a new curve; this never changes
+//! the source.
 
-use crate::curvex::{on_length3d, ON_ZERO_TOLERANCE};
+use crate::curvex::{on_length3d, ON_EPSILON, ON_ZERO_TOLERANCE};
 use crate::interpolate;
 use crate::nearest::{region, separate, Nurbs};
 use crate::nurbs_record;
@@ -50,8 +51,8 @@ use crate::python_norm::dist3;
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
 const ERR_SIZE: i32 = -3;
-/// Python runs `_compact_offset` itself.
-const NOT_RECOGNISED: i32 = 1;
+/// Not decided (or not a NurbsCurve record): the host refuses the offset by name.
+const DECLINED: i32 = 1;
 /// No smooth interpolant met the tolerance: `_compact_offset` returns None.
 const NO_FIT: i32 = 2;
 /// The boundary-preserving fit refused: `_compact_offset` returns an `OffsetResult` with
@@ -85,7 +86,7 @@ const UNITIZE_SCALE: f64 = f64::from_bits(0x7FE0_0000_0000_0000);
 
 pub(crate) type P3 = [f64; 3];
 
-/// A refusal that sends the whole offset to Python.
+/// A refusal of the whole offset: the export returns DECLINED.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Declined;
 
@@ -124,11 +125,74 @@ pub(crate) fn point_at(c: &Nurbs, t: f64) -> Result<P3, Declined> {
     finite(c.point(t))
 }
 
-/// `curve.TangentAt(t)`: `ON_Curve::EvTangent` where `Ev1Der` unitizes. A zero first
-/// derivative takes openNURBS's l'Hopital branch, which is not ported.
+/// `curve.TangentAt(t)`: `ON_Curve::EvTangent` with side 0. Where the first derivative does
+/// not unitize (a doubled control point, a stalled end), openNURBS's l'Hopital branch: the
+/// unitized second derivative, reversed when `D1 o D2` is <= 0 at all three nearby samples
+/// and < 0 at one. A second derivative that does not unitize either is Declined.
 pub(crate) fn tangent_at(c: &Nurbs, t: f64) -> Result<P3, Declined> {
     let [_, d1] = c.point_and_tangent(t);
-    on_unitize(finite(d1)?).ok_or(Declined)
+    if let Some(unit) = on_unitize(finite(d1)?) {
+        return Ok(unit);
+    }
+    let [_, _, d2] = c.derivatives(t);
+    let tangent = on_unitize(finite(d2)?).ok_or(Declined)?;
+    let (t0, t1) = c.domain();
+    // `domain.IsIncreasing()`; a NaN domain fails it too.
+    if t0.partial_cmp(&t1) != Some(std::cmp::Ordering::Less) {
+        return Ok(tangent);
+    }
+    // ON_GetParameterTolerance(t0, t1, t, &tminus, &tplus).
+    let tc = if t < t0 {
+        t0
+    } else if t > t1 {
+        t1
+    } else {
+        t
+    };
+    let mut dt = (t1 - t0) * 8.0 * ON_SQRT_EPSILON + (t0.abs() + t1.abs()) * ON_EPSILON;
+    if dt >= t1 - t0 {
+        dt = 0.5 * (t1 - t0);
+    }
+    let (tminus, tplus) = (tc - dt, tc + dt);
+    // ON_Interval::ParameterAt.
+    let at = |x: f64| (1.0 - x) * t0 + x * t1;
+    let mut eps = 0.0;
+    if t < t1 || t == t0 {
+        eps = tplus - t;
+        if eps <= 0.0 || t + eps > at(0.1) {
+            return Ok(tangent);
+        }
+    } else if t == t1 {
+        eps = tminus - t;
+        if eps >= 0.0 || t + eps < at(0.9) {
+            return Ok(tangent);
+        }
+    }
+    let (mut negative, mut zero) = (0, 0);
+    for _ in 0..3 {
+        let tt = t + eps;
+        if tt == t {
+            break;
+        }
+        let [_, a, b] = c.derivatives(tt);
+        if !a.iter().chain(&b).all(|v| v.is_finite()) {
+            break;
+        }
+        let d1od2 = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if d1od2 > 0.0 {
+            break;
+        }
+        if d1od2 < 0.0 {
+            negative += 1;
+        } else {
+            zero += 1;
+        }
+        eps *= 0.5;
+    }
+    if negative > 0 && negative + zero == 3 {
+        return Ok([-tangent[0], -tangent[1], -tangent[2]]);
+    }
+    Ok(tangent)
 }
 
 /// `curve.CurvatureAt(t)`: `ON_EvCurvature(Ev2Der(t))`.
@@ -415,15 +479,13 @@ pub struct Fit {
     pub deviation: f64,
 }
 
+/// Control points, openNURBS knots, and whether the fit is closed.
+type Interpolant = (Vec<P3>, Vec<f64>, bool);
+
 /// `interpolate.interpolate_curve(pts, style="Uniform")` or
 /// `interpolate_closed_curve(pts, "Uniform")`, then `fit.Domain = (t0, t1)`: the control
 /// points, the knots and whether the fit is closed.
-fn interpolant(
-    pts: &[P3],
-    closed: bool,
-    t0: f64,
-    t1: f64,
-) -> Result<(Vec<P3>, Vec<f64>, bool), Declined> {
+fn interpolant(pts: &[P3], closed: bool, t0: f64, t1: f64) -> Result<Interpolant, Declined> {
     let solved = if closed {
         interpolate::solve_periodic(pts, 0)
     } else {
@@ -468,7 +530,7 @@ pub(crate) enum Outcome {
 }
 
 /// `_compact_offset` with no boundary: the accepted fit, None where no count meets
-/// `tolerance * 0.8`, or Declined where Python must decide.
+/// `tolerance * 0.8`, or Declined.
 fn smooth_fit(off: &Offset, closed: bool, tolerance: f64) -> Result<Option<Fit>, Declined> {
     let (t0, t1) = off.curve.domain();
     let limit = tolerance * 0.8;
@@ -516,12 +578,14 @@ fn route(source: &Curve, distance: f64, n: P3, tolerance: f64) -> Result<Outcome
         .collect();
     let cusps = off.cusps(&breaks(knots, t0, t1))?;
     boundaries.extend(&cusps);
+    // -0.0 and 0.0 are one boundary: keep +0.0.
+    for b in boundaries.iter_mut() {
+        if *b == 0.0 {
+            *b = 0.0;
+        }
+    }
     boundaries.sort_by(f64::total_cmp);
     boundaries.dedup();
-    // A set keeps whichever of 0.0 and -0.0 it saw first; leave -0.0 to Python.
-    if boundaries.iter().any(|&b| b == 0.0 && b.is_sign_negative()) {
-        return Err(Declined);
-    }
     let closed = is_closed(&off.curve, &source.cvs, source.rational)?;
     let kinked = closed && dist3(tangent_at(&off.curve, t0)?, tangent_at(&off.curve, t1)?) > 1e-8;
     if !boundaries.is_empty() || kinked {
@@ -533,9 +597,9 @@ fn route(source: &Curve, distance: f64, n: P3, tolerance: f64) -> Result<Outcome
     })
 }
 
-/// The decision for one encoded `NurbsCurve`, or the status code Python acts on.
+/// The decision for one encoded `NurbsCurve`, or the status code the host refuses with.
 fn decide(record: &[u8], distance: f64, n: P3, tolerance: f64) -> Result<Outcome, i32> {
-    let rec = nurbs_record::read(record).ok_or(NOT_RECOGNISED)?;
+    let rec = nurbs_record::read(record).ok_or(DECLINED)?;
     if rec.knot_count > MAX_SPANS {
         return Err(ERR_SIZE);
     }
@@ -543,7 +607,7 @@ fn decide(record: &[u8], distance: f64, n: P3, tolerance: f64) -> Result<Outcome
     let mut cvs = vec![0.0; rec.cv_doubles()];
     rec.write(&mut knots, &mut cvs);
     if !knots.iter().chain(&cvs).all(|v| v.is_finite()) {
-        return Err(NOT_RECOGNISED);
+        return Err(DECLINED);
     }
     let source = Curve {
         order: rec.order,
@@ -551,7 +615,7 @@ fn decide(record: &[u8], distance: f64, n: P3, tolerance: f64) -> Result<Outcome
         knots,
         cvs,
     };
-    route(&source, distance, n, tolerance).map_err(|Declined| NOT_RECOGNISED)
+    route(&source, distance, n, tolerance).map_err(|Declined| DECLINED)
 }
 
 /// `offset._compact_offset(curve, distance, n, tolerance)` for the `NurbsCurve` encoded in
@@ -562,7 +626,7 @@ fn decide(record: &[u8], distance: f64, n: P3, tolerance: f64) -> Result<Outcome
 /// (`[cv_count, knot_count]`) and `out_deviation`; NO_FIT (2) when `_compact_offset`
 /// returns None; REFUSED (3) when it returns the boundary-preserving fit's refusal; ROOM (4)
 /// with only `out_counts` written when the fit needs more room than the capacities;
-/// NOT_RECOGNISED (1) when Python must run it; or a negative error. Nothing is written
+/// DECLINED (1) when it cannot be decided; or a negative error. Nothing is written
 /// otherwise unless it returns 0.
 ///
 /// # Safety
@@ -662,6 +726,54 @@ mod tests {
         // A subnormal vector is renormalised by 2^1023 first.
         let tiny = on_unitize([1e-310, 0.0, 0.0]).unwrap();
         assert_eq!(tiny, [1.0, 0.0, 0.0]);
+    }
+
+    /// rhino3dm 8.35.0 `TangentAt` (MEASURED) on cubics through (0,0), (4,3), (9,-1), (13,2)
+    /// with the first or the last control point doubled: the first derivative is zero there,
+    /// so openNURBS unitizes the second, and at the end reverses it (its D1 o D2 is negative
+    /// on the samples before the end), giving (0.8, 0.6, -0.0).
+    #[test]
+    fn a_zero_first_derivative_takes_the_lhopital_tangent() {
+        let knots = [0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0];
+        let xy: [[f64; 2]; 4] = [[0.0, 0.0], [4.0, 3.0], [9.0, -1.0], [13.0, 2.0]];
+        let flat = |pts: &[[f64; 2]]| -> Vec<f64> {
+            pts.iter().flat_map(|p| [p[0], p[1], 0.0, 1.0]).collect()
+        };
+        let start = flat(&[xy[0], xy[0], xy[1], xy[2], xy[3]]);
+        let end = flat(&[xy[0], xy[1], xy[2], xy[3], xy[3]]);
+        let bits = |v: P3| v.map(f64::to_bits);
+        let at_start = Nurbs::new(4, &knots, &start, false).unwrap();
+        let at_end = Nurbs::new(4, &knots, &end, false).unwrap();
+        let want = [0.8, 0.6, 0.0];
+        assert_eq!(bits(tangent_at(&at_start, 0.0).unwrap()), bits(want));
+        assert_eq!(
+            bits(tangent_at(&at_end, 2.0).unwrap()),
+            bits([0.8, 0.6, -0.0])
+        );
+        // Where D1 unitizes, the l'Hopital branch is not taken.
+        assert_eq!(bits(tangent_at(&at_start, 2.0).unwrap()), bits(want));
+    }
+
+    /// (0,0) (3,2) (6,0) (6,0) (6,0) (9,3) (12,1): at t = 2 both derivatives are zero
+    /// (MEASURED: rhino3dm's TangentAt is the zero vector), so the tangent is Declined.
+    #[test]
+    fn three_coincident_control_points_are_declined() {
+        let knots = [0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0];
+        let cvs: Vec<f64> = [
+            [0.0, 0.0],
+            [3.0, 2.0],
+            [6.0, 0.0],
+            [6.0, 0.0],
+            [6.0, 0.0],
+            [9.0, 3.0],
+            [12.0, 1.0],
+        ]
+        .iter()
+        .flat_map(|p| [p[0], p[1], 0.0, 1.0])
+        .collect();
+        let curve = Nurbs::new(4, &knots, &cvs, false).unwrap();
+        assert_eq!(tangent_at(&curve, 2.0), Err(Declined));
+        assert!(tangent_at(&curve, 1.0).is_ok());
     }
 
     #[test]
@@ -834,7 +946,7 @@ mod tests {
                 &mut counts,
                 &mut dev
             ),
-            NOT_RECOGNISED
+            DECLINED
         );
         assert_eq!(
             call(
@@ -948,6 +1060,23 @@ mod tests {
         assert!(fit.cvs.iter().any(|p| dist3(*p, want) < 1e-9));
         stays_parallel(&fit, 0.5, 1.0, 0.05);
         assert_eq!((fit.knots[0], fit.knots[fit.knots.len() - 1]), (0.0, 2.0));
+    }
+
+    /// The same corner at a knot of -0.0: one boundary, fitted as at +0.0 (the retired route
+    /// handed a -0.0 boundary back to Python).
+    #[test]
+    fn a_corner_at_negative_zero_is_fitted_like_one_at_zero() {
+        let (knots, cvs) = corner(0.5);
+        let shift = |zero: f64| -> Vec<f64> {
+            knots
+                .iter()
+                .map(|&k| if k == 1.0 { zero } else { k - 1.0 })
+                .collect()
+        };
+        let neg = fitted(&shift(-0.0), &cvs, 1.0, 0.05);
+        let pos = fitted(&shift(0.0), &cvs, 1.0, 0.05);
+        assert_eq!(joins(&neg), 1);
+        assert_eq!(neg, pos);
     }
 
     #[test]
