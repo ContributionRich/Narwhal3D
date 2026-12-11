@@ -28,7 +28,7 @@ PURE_ADDITIONS = (
     'test_document_runtime_identity.py',
     'test_curve_inputs.py', 'test_curve_consumer_inputs.py',
     'test_variable_edge_fillet.py', 'test_solid_commands.py', 'test_fillet_handle_input.py',
-    'test_colordialog.py', 'test_preferences.py', 'test_user_settings.py', 'test_window_overlay_patch.py',
+    'test_colordialog.py', 'test_preferences.py', 'test_window_overlay_patch.py',
     'test_windows_build.py', 'test_release_harness.py', 'test_meshed_master_transform.py',
     'test_automation_bridge.py', 'test_automation_host.py', 'test_ai_settings_popup.py',
     'test_extrude_preview.py', 'test_fillet_preview_latency.py',

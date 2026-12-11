@@ -13,6 +13,8 @@ pub use runtime_hash::{narwhal_runtime_hash_abi, narwhal_runtime_hash_file_v1};
 mod save_jobs;
 mod session;
 mod table;
+mod user_settings;
+pub use user_settings::{narwhal_user_settings_abi, narwhal_user_settings_json};
 mod wire;
 
 use serde::Serialize;

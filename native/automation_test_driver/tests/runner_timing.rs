@@ -326,8 +326,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
+// and user_settings (#520) retirement into application_core.
 const REVIEWED_DISPATCH_SHA: &str =
-    "921eec937e10c8f8629c98b526cf14f6d55bdb95e5008613991dc0e25c90821c";
+    "59a467d081e2046af04f640210e4619dc4c0ca4183be05a0ade0855bb49477e1";
 const REVIEWED_ADDITIONS: [&str; 76] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -548,7 +549,12 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 19] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+    // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
+    (
+        "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
+        "    spike/test_preferences.py\n    spike/test_user_settings.py\n    spike/test_grid_render.py\n",
+    ),
     // #518: the document user-text panel model and its import probe were deleted with the
     // dead models; the live user-text command suites remain.
     (

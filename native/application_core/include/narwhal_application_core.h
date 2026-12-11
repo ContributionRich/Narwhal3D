@@ -127,6 +127,15 @@ int32_t narwhal_master_store_object_stats_v1(uint64_t *bound);
 /* 1 in *equal when two snapshots hold the same (key, generation, recipe) entries and
  * the same object bindings. */
 int32_t narwhal_master_store_snapshot_equal_v1(uint64_t a, uint64_t b, uint8_t *equal);
+/* User settings file ABI1 (user_settings.rs): settings-path resolution,
+ * tolerant JSON object read (refusing unreadable non-NotFound files when
+ * for_write is true), and atomic same-directory temp+fsync+replace write.
+ * JSON input <=16 MiB, minimum output 4096, max output <=512 MiB.
+ * Same buffer validity/overlap/no-mutation-retry contract as session ABI1.
+ */
+uint32_t narwhal_user_settings_abi(void); /* 1 */
+ptrdiff_t narwhal_user_settings_json(const uint8_t *input, size_t length,
+                                     uint8_t *output, size_t capacity);
 #ifdef __cplusplus
 }
 #endif

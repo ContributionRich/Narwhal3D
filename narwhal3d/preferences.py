@@ -23,11 +23,94 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+import ctypes
+import json
 import math
+import os
+from pathlib import Path
+import platform
 import re
+import sys
 
-from . import ai_assistant, toolbar_data, uiscale, user_settings
-from .user_settings import settings_path
+from . import ai_assistant, toolbar_data, uiscale
+
+_ROOT = Path(__file__).resolve().parents[1]
+_MIN_CAPACITY = 4096
+_MAX_OUTPUT_BYTES = 512 * 1024 * 1024
+_ByteP = ctypes.POINTER(ctypes.c_ubyte)
+_native_cache = None
+
+
+class SettingsCoreUnavailable(RuntimeError):
+    """Raised when the required application-core user-settings ABI is missing or stale."""
+
+
+def _native_library_path():
+    explicit = os.environ.get("NARWHAL_APPLICATION_CORE")
+    if explicit is not None:
+        if not explicit:
+            raise SettingsCoreUnavailable("empty NARWHAL_APPLICATION_CORE path")
+        return Path(explicit).expanduser().resolve()
+    if sys.platform == "win32":
+        system, name = "windows", "narwhal_application_core.dll"
+    elif sys.platform.startswith("linux"):
+        system, name = "linux", "libnarwhal_application_core.so"
+    else:
+        raise SettingsCoreUnavailable(f"unsupported platform: {sys.platform}")
+    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+    for candidate in (_ROOT / "narwhal3d" / "native" / name,
+                      _ROOT / "artifacts" / "application-core" / f"{system}-{machine}" / name):
+        if candidate.exists():
+            return candidate.resolve()
+    raise SettingsCoreUnavailable("application-core library not installed")
+
+
+def _native_call(request, *, retry_read=False):
+    global _native_cache
+    lib_path = _native_library_path()
+    if _native_cache is None or _native_cache[0] != lib_path:
+        try:
+            lib = ctypes.CDLL(str(lib_path))
+            abi = lib.narwhal_user_settings_abi
+            abi.argtypes, abi.restype = [], ctypes.c_uint32
+            if abi() != 1:
+                raise SettingsCoreUnavailable("user-settings ABI must be 1")
+            fn = lib.narwhal_user_settings_json
+            fn.argtypes = [_ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t]
+            fn.restype = ctypes.c_ssize_t
+        except SettingsCoreUnavailable:
+            raise
+        except (AttributeError, OSError, TypeError, ctypes.ArgumentError) as exc:
+            raise SettingsCoreUnavailable(f"user-settings ABI unavailable in {lib_path}") from exc
+        _native_cache = (lib_path, fn)
+    fn = _native_cache[1]
+    raw = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    in_buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+    cap = _MIN_CAPACITY
+    for _ in range(2 if retry_read else 1):
+        out_buf = (ctypes.c_ubyte * cap)()
+        n = fn(in_buf, len(raw), out_buf, cap)
+        if n < 0:
+            raise RuntimeError("native user-settings descriptor rejected")
+        if n <= cap:
+            reply = json.loads(bytes(out_buf[:n]).decode("utf-8"))
+            if reply.get("status") == "ok":
+                return reply
+            code = reply.get("code", "unknown")
+            if code == "permission_denied":
+                raise PermissionError(code)
+            if code == "io_error":
+                raise OSError(code)
+            raise RuntimeError(f"native user-settings error: {code}")
+        if not retry_read or n > _MAX_OUTPUT_BYTES:
+            raise RuntimeError("native user-settings reply exceeded capacity")
+        cap = n
+    raise RuntimeError("native user-settings reply size changed")
+
+
+def settings_path():
+    """Shared application settings path; resolve the environment in Rust at call time."""
+    return Path(_native_call({"op": "settings_path"}, retry_read=True)["path"])
 
 # MEASURED app defaults: design.DEFAULT_THEME, UI toggles and DialogState. Keep
 # these independent of design/UI to avoid a startup import cycle.
@@ -181,7 +264,7 @@ def load():
     """Refresh validated preferences from the current path; return a copy."""
     global _cache, _cache_path
     path = settings_path().absolute()
-    values = _snapshot(user_settings._read_json(path))
+    values = _snapshot(_native_call({"op": "read_json", "path": str(path), "for_write": False}, retry_read=True)["data"])
     _cache, _cache_path = values, path
     return deepcopy(values)
 
@@ -207,9 +290,9 @@ def update(mapping):
     if not changes:
         return load()
     path = settings_path().absolute()
-    data = user_settings._read_json(path, for_write=True)
+    data = _native_call({"op": "read_json", "path": str(path), "for_write": True}, retry_read=True)["data"]
     data.update(changes)
     values = _snapshot(data)
-    user_settings._atomic_write(path, data)
+    _native_call({"op": "atomic_write", "path": str(path), "data": data})
     _cache, _cache_path = values, path
     return deepcopy(values)
