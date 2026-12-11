@@ -777,6 +777,239 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
         self.assertEqual(cmd2.step_index, 0)
         self.assertLess(cmd2.step_index, len(cmd2.steps))
 
+    def test_dupedge_dupborder_output_layer_sticky_and_missing_dll(self):
+        """#453: DupEdge/DupBorder OutputLayer=Current/Input via Rust DLL, stickiness,
+        trimmed-plane border routing, unimplemented-option refusal, and missing-DLL refusal.
+
+        Compiles the real `_selected_surface_edges`, `_DupEdgesBase`, `DupEdgeCmd`,
+        and `DupBorderCmd` AST from `narwhal3d/commands.py` against the real Rust
+        `native_project` and `options` adapters so exact production code runs on
+        Windows (no rhino3dm) and Linux CI alike.
+        """
+        from narwhal3d import options as real_opts
+
+        src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(ROOT / "narwhal3d" / "commands.py"))
+        wanted = {"_selected_surface_edges", "_DupEdgesBase", "DupEdgeCmd", "DupBorderCmd"}
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in wanted
+        ]
+        self.assertEqual({n.name for n in nodes}, wanted)
+        mod_ast = ast.Module(body=nodes, type_ignores=[])
+        ast.fix_missing_locations(mod_ast)
+
+        class _SubObjectError(Exception):
+            pass
+
+        class _BaseCommand:
+            def __init__(self):
+                self.steps = list(type(self).steps)
+                self.step_index = 0
+                self.args = []
+                self.opt = real_opts.defaults(self.options)
+                self.pending_option = None
+
+            def on_option_set(self, option, value, ctx):
+                return None
+
+            def feed_option(self, text, ctx):
+                m = real_opts.match(text, self.options, self.opt)
+                if m.status == real_opts.SET:
+                    self.opt[m.option.name] = m.value
+                    res = self.on_option_set(m.option, m.value, ctx)
+                    if res is not None:
+                        return res
+                    return f"{m.option.name}={m.value}", False
+                if m.status == real_opts.INVALID:
+                    return m.message, False
+                if m.status == real_opts.NEEDS_VALUE:
+                    self.pending_option = m.option
+                    return real_opts.value_prompt(m.option), False
+                return f"unexpected:{m.status}", False
+
+        # Solid on layer B (2): 2 open edges + 1 closed edge; TrimmedPlane on layer B (2): 1 closed rim.
+        geoms = {
+            "SolidB": {
+                "layer": 2,
+                "edges": [
+                    (1, types.SimpleNamespace(IsClosed=False, tag="open1")),
+                    (2, types.SimpleNamespace(IsClosed=False, tag="open2")),
+                    (3, types.SimpleNamespace(IsClosed=True, tag="closed1")),
+                ],
+            },
+            "TrimmedPlaneB": {
+                "layer": 2,
+                "edges": [
+                    (1, types.SimpleNamespace(IsClosed=True, tag="trimmed_rim")),
+                ],
+            },
+            "TrimmedPlaneC": {
+                "layer": 3,
+                "edges": [
+                    (1, types.SimpleNamespace(IsClosed=True, tag="trimmed_rim_c")),
+                    (2, types.SimpleNamespace(IsClosed=False, tag="open_c")),
+                ],
+            },
+        }
+
+        fake_bridge = types.SimpleNamespace(
+            SubObjectError=_SubObjectError,
+            subobject_parts=lambda g: {"edges": [(eid, ()) for eid, _c in g["edges"]]},
+            extract_subobject=lambda g, kind, eid: next(c for i, c in g["edges"] if i == eid),
+        )
+
+        class _Ctx:
+            def __init__(self, selected, current_layer=1):
+                self.current_layer = current_layer
+                self._selected = [types.SimpleNamespace(name=n) for n in selected]
+                self.added = []
+                self.changes = []
+
+            def selected_objects(self):
+                return list(self._selected)
+
+            def geom_by_name(self, name):
+                return geoms.get(name)
+
+            def note_change(self, label=None):
+                self.changes.append(label)
+
+            def add_geometry(self, geom, base_name, layer_index=None):
+                actual = self.current_layer if layer_index is None else layer_index
+                self.added.append((geom, base_name, layer_index, actual))
+                return len(self.added), f"{base_name}{len(self.added)}"
+
+        ns = {
+            "Command": _BaseCommand,
+            "OBJECTS_MULTI": "objects_multi",
+            "opts": real_opts,
+            "NarwhalContext": object,
+            "native_project": native_project,
+            "bridge": fake_bridge,
+            "_selection_names": lambda ctx: {o.name.lower(): o.name for o in ctx.selected_objects()},
+            "_layer_index_of": lambda ctx, nm: geoms[nm]["layer"],
+        }
+        exec(compile(mod_ast, str(ROOT / "narwhal3d" / "commands.py"), "exec"), ns)
+        _DupEdgesBase = ns["_DupEdgesBase"]
+        DupEdgeCmd = ns["DupEdgeCmd"]
+        DupBorderCmd = ns["DupBorderCmd"]
+
+        _DupEdgesBase._sticky_output_layer.clear()
+        try:
+            # 1. DupEdge default OutputLayer=Current (#196) -> layer A (1).
+            calls_before = native_project._native_calls
+            ctx = _Ctx(["SolidB"], current_layer=1)
+            cmd = DupEdgeCmd()
+            self.assertEqual(cmd.opt["OutputLayer"], "Current")
+            msg, done = cmd.execute(ctx)
+            self.assertTrue(done)
+            self.assertIn("3 curve(s)", msg)
+            self.assertEqual(len(ctx.added), 3)
+            self.assertTrue(all(raw is None and actual == 1 for _, _, raw, actual in ctx.added))
+            self.assertEqual(native_project._native_calls, calls_before + 3)
+
+            # 2. DupEdge OutputLayer=Input -> layer B (2), sticky on next instance.
+            ctx_in = _Ctx(["SolidB"], current_layer=1)
+            cmd_in = DupEdgeCmd()
+            opt_msg, opt_done = cmd_in.feed_option("OutputLayer=Input", ctx_in)
+            self.assertFalse(opt_done)
+            self.assertEqual(opt_msg, "OutputLayer=Input")
+            msg_in, done_in = cmd_in.execute(ctx_in)
+            self.assertTrue(done_in)
+            self.assertIn("3 curve(s)", msg_in)
+            self.assertTrue(all(raw == 2 and actual == 2 for _, _, raw, actual in ctx_in.added))
+
+            # Fresh DupEdgeCmd inherits sticky OutputLayer=Input.
+            ctx_sticky = _Ctx(["SolidB"], current_layer=1)
+            cmd_sticky = DupEdgeCmd()
+            self.assertEqual(cmd_sticky.opt["OutputLayer"], "Input")
+            cmd_sticky.execute(ctx_sticky)
+            self.assertTrue(all(actual == 2 for _, _, _, actual in ctx_sticky.added))
+
+            # Switching back to OutputLayer=Current restores layer A (1) and sticks.
+            ctx_back = _Ctx(["SolidB"], current_layer=1)
+            cmd_back = DupEdgeCmd()
+            cmd_back.feed_option("OutputLayer=Current", ctx_back)
+            cmd_back.execute(ctx_back)
+            self.assertTrue(all(raw is None and actual == 1 for _, _, raw, actual in ctx_back.added))
+            self.assertEqual(DupEdgeCmd().opt["OutputLayer"], "Current")
+
+            # 3. DupBorder on trimmed plane (layer B=2): default Current -> layer A (1),
+            #    OutputLayer=Input -> layer B (2), sticky across instances.
+            ctx_b_cur = _Ctx(["TrimmedPlaneB"], current_layer=1)
+            b_cur = DupBorderCmd()
+            self.assertEqual(b_cur.opt["OutputLayer"], "Current")
+            msg_b, done_b = b_cur.execute(ctx_b_cur)
+            self.assertTrue(done_b)
+            self.assertIn("1 curve(s)", msg_b)
+            self.assertEqual([(g.tag, raw, actual) for g, _, raw, actual in ctx_b_cur.added],
+                             [("trimmed_rim", None, 1)])
+
+            ctx_b_in = _Ctx(["TrimmedPlaneB"], current_layer=1)
+            b_in = DupBorderCmd()
+            b_in.feed_option("OutputLayer=Input", ctx_b_in)
+            msg_bi, done_bi = b_in.execute(ctx_b_in)
+            self.assertTrue(done_bi)
+            self.assertIn("1 curve(s)", msg_bi)
+            self.assertEqual([(g.tag, raw, actual) for g, _, raw, actual in ctx_b_in.added],
+                             [("trimmed_rim", 2, 2)])
+            self.assertEqual(DupBorderCmd().opt["OutputLayer"], "Input")
+
+            # 3b. Multi-object OutputLayer=Input: two surfaces on distinct layers (2 and 3)
+            #     in one DupEdge and one DupBorder call land on each source's own layer.
+            ctx_multi_e = _Ctx(["SolidB", "TrimmedPlaneC"], current_layer=1)
+            e_multi = DupEdgeCmd()
+            e_multi.feed_option("OutputLayer=Input", ctx_multi_e)
+            msg_me, done_me = e_multi.execute(ctx_multi_e)
+            self.assertTrue(done_me)
+            self.assertIn("5 curve(s)", msg_me)
+            by_tag_e = {g.tag: (raw, actual) for g, _, raw, actual in ctx_multi_e.added}
+            self.assertEqual(by_tag_e["open1"], (2, 2))
+            self.assertEqual(by_tag_e["closed1"], (2, 2))
+            self.assertEqual(by_tag_e["trimmed_rim_c"], (3, 3))
+            self.assertEqual(by_tag_e["open_c"], (3, 3))
+
+            ctx_multi_b = _Ctx(["TrimmedPlaneB", "TrimmedPlaneC"], current_layer=1)
+            b_multi = DupBorderCmd()
+            self.assertEqual(b_multi.opt["OutputLayer"], "Input")
+            msg_mb, done_mb = b_multi.execute(ctx_multi_b)
+            self.assertTrue(done_mb)
+            self.assertIn("2 curve(s)", msg_mb)
+            by_tag_b = {g.tag: (raw, actual) for g, _, raw, actual in ctx_multi_b.added}
+            self.assertEqual(by_tag_b, {"trimmed_rim": (2, 2), "trimmed_rim_c": (3, 3)})
+
+            # 4. Invalid OutputLayer and unimplemented mode options refuse by name.
+            bad_msg, bad_done = b_in.feed_option("OutputLayer=TargetObject", ctx_b_in)
+            self.assertFalse(bad_done)
+            self.assertIn("OutputLayer", bad_msg)
+            self.assertEqual(DupBorderCmd().opt["OutputLayer"], "Input")
+            mode_msg, mode_done = b_in.on_mode("SelChain", ctx_b_in)
+            self.assertFalse(mode_done)
+            self.assertIn("SelChain", mode_msg)
+            self.assertIn("not implemented yet", mode_msg)
+
+            # 5. Missing-DLL refusal: no Python fallback, no note_change, no added geometry.
+            old_env = os.environ.get("NARWHAL_PURE_CORE")
+            os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "nonexistent_narwhal_pure_core.dll")
+            native_project._reset_for_tests()
+            try:
+                ctx_missing = _Ctx(["TrimmedPlaneB"], current_layer=1)
+                cmd_missing = DupBorderCmd()
+                err_msg, err_done = cmd_missing.execute(ctx_missing)
+                self.assertTrue(err_done)
+                self.assertIn("narwhal_pure_core", err_msg)
+                self.assertEqual(ctx_missing.changes, [])
+                self.assertEqual(ctx_missing.added, [])
+            finally:
+                if old_env is None:
+                    os.environ.pop("NARWHAL_PURE_CORE", None)
+                else:
+                    os.environ["NARWHAL_PURE_CORE"] = old_env
+                native_project._reset_for_tests()
+        finally:
+            _DupEdgesBase._sticky_output_layer.clear()
+
 
 @unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm host environment")
 class ProjectCmdHostTests(unittest.TestCase):
@@ -1038,6 +1271,97 @@ class ProjectCmdHostTests(unittest.TestCase):
         self.assertEqual(hole_results[0][0], native_project.TRIM_STATUS_OUTSIDE_TRIM)
         self.assertEqual(hole_results[1][0], native_project.TRIM_STATUS_OUTSIDE_TRIM)
         self.assertEqual(hole_results[2][0], native_project.TRIM_STATUS_HIT)
+
+    def test_dupedge_dupborder_output_layer_trimmed_plane_undo_and_save_reload(self):
+        """#453 host integration: DupEdge & DupBorder OutputLayer=Current/Input,
+        trimmed plane on layer B, session stickiness, Undo/Redo, and .3dm save/reload."""
+        import tempfile
+
+        ctx, bridge, commands = self._make_ctx()
+        layer_a = ctx.model.add_layer("LayerA_Current")
+        layer_b = ctx.model.add_layer("LayerB_Input")
+        ctx.model.set_current_layer(layer_a)
+
+        box = bridge.make_box((0.0, 0.0, 0.0), (2.0, 3.0, 0.0), 4.0)
+        ctx.add_input(box, "BoxB", layer_index=layer_b)
+        trimmed = r3.Brep.CreateTrimmedPlane(
+            r3.Plane.WorldXY(), bridge.make_circle((0.0, 0.0, 0.0), 3.0)
+        )
+        ctx.add_input(trimmed, "TrimmedB", layer_index=layer_b)
+
+        def _obj_layer(name):
+            for obj in ctx.model.file.Objects:
+                if (obj.Attributes.Name or "").lower() == name.lower():
+                    return int(obj.Attributes.LayerIndex)
+            return None
+
+        commands._DupEdgesBase._sticky_output_layer.clear()
+        try:
+            # DupEdge default OutputLayer=Current -> Layer A.
+            ctx._selected = [types.SimpleNamespace(name="BoxB")]
+            cmd = commands.DupEdgeCmd()
+            msg, done = cmd.begin(ctx)
+            self.assertTrue(done, msg)
+            edge_names_cur = [d for _, b, _, d in ctx.added if b == "Edge"]
+            self.assertEqual(len(edge_names_cur), 12)
+            self.assertEqual({_obj_layer(n) for n in edge_names_cur}, {layer_a})
+
+            # DupEdge interactive OutputLayer=Input -> Layer B, sticky across runs.
+            ctx._selected = []
+            before_count = len(ctx.added)
+            cmd_in = commands.DupEdgeCmd()
+            cmd_in.begin(ctx)
+            msg_opt, done_opt = cmd_in.feed("OutputLayer=Input", ctx)
+            self.assertFalse(done_opt)
+            self.assertEqual(msg_opt, "OutputLayer=Input")
+            cmd_in.feed("BoxB", ctx)
+            msg_run, done_run = cmd_in.feed("", ctx)
+            self.assertTrue(done_run, msg_run)
+            edge_names_in = [d for _, b, _, d in ctx.added[before_count:] if b == "Edge"]
+            self.assertEqual(len(edge_names_in), 12)
+            self.assertEqual({_obj_layer(n) for n in edge_names_in}, {layer_b})
+            self.assertEqual(commands.DupEdgeCmd().opt["OutputLayer"], "Input")
+
+            # DupBorder on trimmed plane (Layer B) with OutputLayer=Input -> Layer B.
+            ctx._selected = []
+            before_border = len(ctx.added)
+            b_cmd = commands.DupBorderCmd()
+            b_cmd.begin(ctx)
+            b_cmd.feed("OutputLayer=Input", ctx)
+            b_cmd.feed("TrimmedB", ctx)
+            msg_b, done_b = b_cmd.feed("", ctx)
+            self.assertTrue(done_b, msg_b)
+            border_names = [d for _, b, _, d in ctx.added[before_border:] if b == "Border"]
+            self.assertEqual(len(border_names), 1)
+            self.assertEqual(_obj_layer(border_names[0]), layer_b)
+            self.assertEqual(commands.DupBorderCmd().opt["OutputLayer"], "Input")
+
+            # Undo removes border curve; Redo restores it on Layer B.
+            self.assertTrue(ctx.undo.can_undo)
+            self.assertIsNotNone(
+                ctx.undo.undo(ctx.model.snapshot(), restore=ctx.model.restore)
+            )
+            self.assertIsNone(_obj_layer(border_names[0]))
+            self.assertTrue(ctx.undo.can_redo)
+            self.assertIsNotNone(
+                ctx.undo.redo(ctx.model.snapshot(), restore=ctx.model.restore)
+            )
+            self.assertEqual(_obj_layer(border_names[0]), layer_b)
+
+            # Save and reload preserves exact layer assignments for Current and Input curves.
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "dupedge_layers.3dm")
+                ctx.model.file.Write(path, 7)
+                reloaded = r3.File3dm.Read(path)
+                by_name = {
+                    (o.Attributes.Name or ""): int(o.Attributes.LayerIndex)
+                    for o in reloaded.Objects
+                }
+                self.assertEqual(by_name[edge_names_cur[0]], layer_a)
+                self.assertEqual(by_name[edge_names_in[0]], layer_b)
+                self.assertEqual(by_name[border_names[0]], layer_b)
+        finally:
+            commands._DupEdgesBase._sticky_output_layer.clear()
 
 
 if __name__ == "__main__":
