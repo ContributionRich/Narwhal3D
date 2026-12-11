@@ -60,6 +60,11 @@ def _binding():
                           "bounding_box_union_v1"),
                 "box_points": ([_DP, _DP, ctypes.c_uint32, _DP, ctypes.c_size_t],
                                "bounding_box_points_v1"),
+                "face_rectangles": (
+                    [_DP, _DP, ctypes.c_uint32, ctypes.c_double,
+                     ctypes.POINTER(ctypes.c_size_t), _DP, ctypes.c_size_t],
+                    "bounding_box_face_rectangles_v1",
+                ),
             }
             fns = {}
             for name, (argtypes, symbol) in specs.items():
@@ -167,6 +172,42 @@ def box_points(bounds, frame):
     frame_buf = array.array("d", frame_vals)
     out = _call(fn, (_view(bounds_buf), _view(frame_buf), has_z), 7)
     return ((out[0], out[1], out[2]), (out[3], out[4], out[5]), out[6])
+
+
+def face_rectangles(bounds, frame, tol=1e-12):
+    """Return closed 5-point world-space face rectangles for a bounding box."""
+    global _native_calls
+    fn = _binding()["face_rectangles"]
+    minimum, maximum = bounds
+    bounds_buf = array.array("d", _vec3(minimum) + _vec3(maximum))
+    frame_vals, has_z = _frame_values(frame)
+    frame_buf = array.array("d", frame_vals)
+    count = ctypes.c_size_t(0xDEADBEEF)
+    out = array.array("d", [_SENTINEL]) * 90
+    try:
+        code = fn(_view(bounds_buf), _view(frame_buf), has_z, float(tol),
+                  ctypes.byref(count), _view(out), 90)
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeBoundingBoxError(f"BoundingBox native ABI call failed: {exc}") from exc
+    if code != 0:
+        if count.value != 0xDEADBEEF or any(
+                ctypes.c_uint64.from_buffer_copy(ctypes.c_double(v)).value != _SENTINEL_BITS
+                for v in out):
+            raise NativeBoundingBoxError("BoundingBox native error wrote output buffer")
+        if code == -2:
+            raise ValueError("invalid bounding-box coordinates or frame")
+        raise NativeBoundingBoxError(f"BoundingBox native protocol failure ({code})")
+    n = int(count.value)
+    if n > 6:
+        raise NativeBoundingBoxError(f"BoundingBox native returned invalid rectangle count ({n})")
+    used = n * 15
+    if not all(math.isfinite(out[i]) for i in range(used)):
+        raise NativeBoundingBoxError("BoundingBox native returned non-finite output")
+    _native_calls += 1
+    return tuple(
+        tuple((out[base + j], out[base + j + 1], out[base + j + 2]) for j in range(0, 15, 3))
+        for base in range(0, used, 15)
+    )
 
 
 def report(label, bounds):

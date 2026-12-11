@@ -15715,11 +15715,12 @@ class DistanceCmd(Command):
 
 
 class BoundingBoxCmd(Command):
-    """`BoundingBox` -- selection, coordinate system, cumulative mode and solids.
+    """`BoundingBox` -- selection, coordinate system, cumulative mode, solids and curves.
 
-    The source bounds are by ``analysis.bounding_box``.  Output boxes are
-    always made by the exact analytic box producer; Meshes and Curves are refused
-    explicitly rather than being silently approximated.
+    The source bounds are by ``analysis.bounding_box``.  ``Output=Solids`` uses
+    the exact analytic box producer; ``Output=Curves`` creates six grouped closed
+    face rectangles for a 3D box (or one closed rectangle for a flat box);
+    ``Output=Meshes`` is refused explicitly.
     """
 
     name = "BoundingBox"
@@ -15776,9 +15777,9 @@ class BoundingBoxCmd(Command):
         from . import cplane
 
         output = self.opt.get("Output", "Solids")
-        if output != "Solids":
+        if output not in ("Solids", "Curves"):
             return (f"BoundingBox: Output={output} is not implemented yet; "
-                    "only Solids are supported"), True
+                    "only Solids and Curves are supported"), True
 
         if getattr(self, "_selected_names", None):
             names = list(self._selected_names)
@@ -15803,6 +15804,43 @@ class BoundingBoxCmd(Command):
                 bounds for _name, bounds in measured))]
         else:
             groups = measured
+
+        if output == "Curves":
+            rect_groups = [
+                (label, bounds, bounding_boxes.face_rectangles(bounds, frame))
+                for label, bounds in groups
+            ]
+            if any(not rects for _label, _bounds, rects in rect_groups):
+                return ("BoundingBox: Output=Curves requires a non-degenerate "
+                        "planar or 3D bounding box"), True
+
+            def add_curves():
+                ctx.note_change(self.name)
+                file = ctx.model.file
+                reports = []
+                for _label, bounds, rects in rect_groups:
+                    created = [
+                        ctx.add_geometry(bridge.make_polyline(rect, degree=1), "BoundingBox")
+                        for rect in rects
+                    ]
+                    if len(created) > 1:
+                        n = 0
+                        while _group_index_by_name(file, f"Group{n}") is not None:
+                            n += 1
+                        group = r3.Group()
+                        group.Name = f"Group{n}"
+                        file.Groups.Add(group)
+                        gi = _group_index_by_name(file, group.Name)
+                        for obj_id, _display in created:
+                            fobj = file.Objects.FindId(str(obj_id))
+                            if fobj is not None:
+                                fobj.Attributes.AddToGroup(gi)
+                        reports.append(bounding_boxes.report(group.Name, bounds))
+                    else:
+                        reports.append(bounding_boxes.report(created[0][1], bounds))
+                return "\n".join(reports)
+
+            return self._recorded(ctx, add_curves), True
 
         def add_boxes():
             reports = []

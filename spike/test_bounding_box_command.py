@@ -222,6 +222,81 @@ class BoundingBoxNativeTests(unittest.TestCase):
             with self.assertRaisesRegex(bounding_boxes.NativeBoundingBoxError, "wrote output buffer"):
                 bounding_boxes.corners((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
 
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, NARWHAL_PURE_CORE=str(Path(tmp) / "missing_lib")):
+                bounding_boxes._reset_for_tests()
+                with self.assertRaises(bounding_boxes.NativeBoundingBoxError):
+                    bounding_boxes.face_rectangles(((0.0, 0.0, 0.0), (10.0, 4.0, 2.0)), cplane.CPlane())
+
+    def test_face_rectangles_3d_flat_rotated_and_degenerate(self):
+        world = cplane.CPlane()
+        before = bounding_boxes._native_calls
+        rects = bounding_boxes.face_rectangles(((0.0, 0.0, 0.0), (10.0, 4.0, 2.0)), world)
+        self.assertEqual(bounding_boxes._native_calls, before + 1)
+        self.assertEqual(len(rects), 6)
+
+        box_corners = set(bounding_boxes.corners((0.0, 0.0, 0.0), (10.0, 4.0, 2.0)))
+        areas = []
+        for rect in rects:
+            self.assertEqual(len(rect), 5)
+            self.assertEqual(rect[0], rect[4])
+            for pt in rect:
+                self.assertIn(pt, box_corners)
+            e1 = tuple(rect[1][i] - rect[0][i] for i in range(3))
+            e2 = tuple(rect[3][i] - rect[0][i] for i in range(3))
+            cx = e1[1] * e2[2] - e1[2] * e2[1]
+            cy = e1[2] * e2[0] - e1[0] * e2[2]
+            cz = e1[0] * e2[1] - e1[1] * e2[0]
+            areas.append(math.sqrt(cx * cx + cy * cy + cz * cz))
+        areas.sort()
+        for got, want in zip(areas, (8.0, 8.0, 20.0, 20.0, 40.0, 40.0)):
+            self.assertAlmostEqual(got, want, delta=1e-12)
+
+        # Flat 6x6 in XY at z=0 -> 1 closed rectangle
+        flat_xy = bounding_boxes.face_rectangles(((-3.0, -3.0, 0.0), (3.0, 3.0, 0.0)), world)
+        self.assertEqual(len(flat_xy), 1)
+        self.assertEqual(flat_xy[0][0], flat_xy[0][4])
+        for pt in flat_xy[0]:
+            self.assertAlmostEqual(pt[2], 0.0, delta=1e-12)
+
+        # Flat in XZ and YZ -> 1 closed rectangle each
+        self.assertEqual(
+            len(bounding_boxes.face_rectangles(((0.0, 2.0, 0.0), (4.0, 2.0, 5.0)), world)), 1)
+        self.assertEqual(
+            len(bounding_boxes.face_rectangles(((1.0, 0.0, 0.0), (1.0, 3.0, 5.0)), world)), 1)
+
+        # Rotated CPlane without host callbacks
+        s = math.sqrt(0.5)
+        rot = cplane.CPlane(origin=(1.0, 2.0, 0.0), xaxis=(s, s, 0.0), yaxis=(-s, s, 0.0))
+
+        class GuardedFrame:
+            origin = rot.origin
+            xaxis = rot.xaxis
+            yaxis = rot.yaxis
+            zaxis = rot.zaxis
+
+            def from_world(self, _point):
+                raise AssertionError("from_world callback must not be called")
+
+            def to_world(self, *_args):
+                raise AssertionError("to_world callback must not be called")
+
+        rot_rects = bounding_boxes.face_rectangles(((0.0, 0.0, 0.0), (4.0, 2.0, 3.0)), GuardedFrame())
+        self.assertEqual(len(rot_rects), 6)
+        for rect in rot_rects:
+            self.assertEqual(rect[0], rect[4])
+            for pt in rect:
+                u, v, w = rot.from_world(pt)
+                self.assertTrue(abs(u - 0.0) <= 1e-12 or abs(u - 4.0) <= 1e-12)
+                self.assertTrue(abs(v - 0.0) <= 1e-12 or abs(v - 2.0) <= 1e-12)
+                self.assertTrue(abs(w - 0.0) <= 1e-12 or abs(w - 3.0) <= 1e-12)
+
+        # Degenerate line and point -> 0 rectangles
+        self.assertEqual(
+            bounding_boxes.face_rectangles(((0.0, 0.0, 0.0), (5.0, 0.0, 0.0)), world), ())
+        self.assertEqual(
+            bounding_boxes.face_rectangles(((1.0, 2.0, 3.0), (1.0, 2.0, 3.0)), world), ())
+
 
 @unittest.skipUnless(_HAVE_RHINO3DM, "rhino3dm unavailable")
 class BoundingBoxCommandHostTests(unittest.TestCase):
@@ -390,6 +465,7 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
         cmd.opt["Output"] = "Meshes"
         msg, done = cmd.begin(ctx)
         self.assertTrue(done)
+        self.assertIn("Meshes", msg)
         self.assertIn("not implemented yet", msg)
         self.assertEqual(len(ctx.model.file.Objects), 1)
 
@@ -401,6 +477,137 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
         self.assertTrue(done3)
         self.assertIn("cancelled", msg3)
         self.assertEqual(len(ctx.model.file.Objects), 1)
+
+    def test_command_output_curves_3d_box_grouped_and_single_undo(self):
+        ctx = self._make_ctx()
+        box = self.bridge.make_box((0.0, 0.0, 0.0), (10.0, 4.0, 0.0), 2.0)
+        ctx.model.add_object(box, "Box10x4x2", 0)
+        ctx._selected = ["Box10x4x2"]
+
+        cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+        cmd.opt["CoordinateSystem"] = "World"
+        cmd.opt["Output"] = "Curves"
+        msg, done = cmd.begin(ctx)
+        self.assertTrue(done)
+        self.assertIn("Group0", msg)
+        self.assertEqual(len(ctx.model.file.Objects), 7)  # 1 source + 6 face curves
+        self.assertEqual(len(ctx.model.file.Groups), 1)
+
+        curves = [ctx.model.file.Objects[i] for i in range(1, 7)]
+        group_ids = set()
+        for fobj in curves:
+            crv = fobj.Geometry
+            self.assertTrue(crv.IsClosed)
+            self.assertTrue(crv.IsPlanar())
+            glist = list(fobj.Attributes.GetGroupList2() or [])
+            self.assertEqual(len(glist), 1)
+            group_ids.add(glist[0])
+        self.assertEqual(len(group_ids), 1)
+
+        # Single Undo removes all 6 created curves and the group
+        undo_msg, _ = copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+        self.assertIn("Undo", undo_msg)
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        self.assertEqual(len(ctx.model.file.Groups), 0)
+
+        # Redo restores all 6 curves in the same single group
+        redo_msg, _ = copy.deepcopy(self.commands.COMMANDS["redo"]).begin(ctx)
+        self.assertIn("Redo", redo_msg)
+        self.assertEqual(len(ctx.model.file.Objects), 7)
+        self.assertEqual(len(ctx.model.file.Groups), 1)
+        for i in range(1, 7):
+            self.assertEqual(len(list(ctx.model.file.Objects[i].Attributes.GetGroupList2() or [])), 1)
+
+    def test_command_output_curves_planar_circle_one_rectangle(self):
+        ctx = self._make_ctx()
+        circle = self.bridge.make_circle((0.0, 0.0, 0.0), 3.0)
+        ctx.model.add_object(circle, "CircleR3", 0)
+        ctx._selected = ["CircleR3"]
+
+        cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+        cmd.opt["CoordinateSystem"] = "World"
+        cmd.opt["Output"] = "Curves"
+        msg, done = cmd.begin(ctx)
+        self.assertTrue(done)
+        self.assertIn("6 x 6 x 0", msg)
+        self.assertEqual(len(ctx.model.file.Objects), 2)  # 1 circle + 1 rectangle
+        self.assertEqual(len(ctx.model.file.Groups), 0)
+
+        rect_obj = ctx.model.file.Objects[1]
+        self.assertTrue(rect_obj.Geometry.IsClosed)
+        self.assertTrue(rect_obj.Geometry.IsPlanar())
+        self._assert_brep_bbox(rect_obj.Geometry, (-3.0, -3.0, 0.0), (3.0, 3.0, 0.0))
+
+        copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+
+    def test_command_output_curves_rotated_cplane_and_cumulative_false(self):
+        s = math.sqrt(0.5)
+        rot_cplane = cplane.CPlane(origin=(1.0, 1.0, 0.0),
+                                   xaxis=(s, s, 0.0), yaxis=(-s, s, 0.0))
+        ctx = self._make_ctx()
+        b1 = self.bridge.make_box((0.0, 0.0, 0.0), (2.0, 1.0, 0.0), 3.0)
+        b2 = self.bridge.make_box(
+            (4.0, 2.0, 1.0), (5.0, 4.0, 1.0), 2.0,
+            plane=cplane.CPlane(origin=(0.0, 0.0, 1.0)),
+        )
+        ctx.model.add_object(b1, "B1", 0)
+        ctx.model.add_object(b2, "B2", 0)
+        ctx._cplane = rot_cplane
+        ctx._selected = ["B1"]
+
+        # Rotated CPlane single box -> 6 curves aligned to rotated CPlane in 1 group
+        cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+        cmd.opt["CoordinateSystem"] = "CPlane"
+        cmd.opt["Output"] = "Curves"
+        _msg, done = cmd.begin(ctx)
+        self.assertTrue(done)
+        self.assertEqual(len(ctx.model.file.Objects), 8)  # 2 sources + 6 curves
+        b1_cp = ((-2.0 * s, -2.0 * s, 0.0), (s, s, 3.0))
+        for i in range(2, 8):
+            crv = ctx.model.file.Objects[i].Geometry
+            self.assertTrue(crv.IsClosed)
+            self.assertTrue(crv.IsPlanar())
+            p = crv.PointAtStart
+            u, v, w = rot_cplane.from_world((p.X, p.Y, p.Z))
+            self.assertTrue(abs(u - b1_cp[0][0]) <= 1e-9 or abs(u - b1_cp[1][0]) <= 1e-9)
+            self.assertTrue(abs(v - b1_cp[0][1]) <= 1e-9 or abs(v - b1_cp[1][1]) <= 1e-9)
+            self.assertTrue(abs(w - b1_cp[0][2]) <= 1e-9 or abs(w - b1_cp[1][2]) <= 1e-9)
+
+        copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+        self.assertEqual(len(ctx.model.file.Objects), 2)
+
+        # Cumulative=False with 2 boxes -> 12 curves in 2 distinct groups, 1 Undo removes all
+        ctx._selected = ["B1", "B2"]
+        cmd_nc = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+        cmd_nc.opt["CoordinateSystem"] = "World"
+        cmd_nc.opt["Cumulative"] = False
+        cmd_nc.opt["Output"] = "Curves"
+        _msg2, done2 = cmd_nc.begin(ctx)
+        self.assertTrue(done2)
+        self.assertEqual(len(ctx.model.file.Objects), 14)  # 2 + 6 + 6
+        g1 = {list(ctx.model.file.Objects[i].Attributes.GetGroupList2() or [])[0] for i in range(2, 8)}
+        g2 = {list(ctx.model.file.Objects[i].Attributes.GetGroupList2() or [])[0] for i in range(8, 14)}
+        self.assertEqual(len(g1), 1)
+        self.assertEqual(len(g2), 1)
+        self.assertNotEqual(g1, g2)
+        copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+        self.assertEqual(len(ctx.model.file.Objects), 2)
+
+    def test_command_output_curves_degenerate_refuses_cleanly(self):
+        ctx = self._make_ctx()
+        line = self.bridge.make_polyline([(0.0, 0.0, 0.0), (5.0, 0.0, 0.0)], degree=1)
+        ctx.model.add_object(line, "LineX", 0)
+        ctx._selected = ["LineX"]
+
+        cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+        cmd.opt["CoordinateSystem"] = "World"
+        cmd.opt["Output"] = "Curves"
+        msg, done = cmd.begin(ctx)
+        self.assertTrue(done)
+        self.assertIn("non-degenerate", msg)
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        self.assertEqual(len(ctx.model.file.Groups), 0)
 
 
 if __name__ == "__main__":
