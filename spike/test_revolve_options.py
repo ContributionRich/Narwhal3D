@@ -794,11 +794,11 @@ class RevolveExactKernelTests(unittest.TestCase):
         ft_no = self.ob.face_types(master_no)
         self.assertEqual(sum(ft_no.values()), 1)
         self.assertNotIn("PLANE", ft_no)
-        area_no = self.ob.mass_properties(master_no, solid=False)["area"]
-        self.assertLess(abs(area_no - want_area) / want_area, 1e-9)
+        _assert_tangent_revolve_geometry_exact(self, master_no)
         recipe_no = self.kernel.recipe_of(geom_no)
         reloaded_no = self.ob.from_recipe(recipe_no)
         self.assertEqual(self.ob.face_types(reloaded_no), ft_no)
+        _assert_tangent_revolve_geometry_exact(self, reloaded_no)
 
         # Undo / Redo in one step.
         self.assertEqual(ctx_no.undo.undo_names(), ["Revolve"])
@@ -817,6 +817,103 @@ class RevolveExactKernelTests(unittest.TestCase):
             self.assertTrue(dk, mk)
             mk_shape = self.kernel.master_of(ctx_k.geom_by_name("Revolved1"))
             self.assertEqual(self.ob.face_types(mk_shape), {"CYLINDER": 1, "TORUS": 1})
+
+
+def _assert_tangent_revolve_geometry_exact(test_case, shape, tol=1e-12):
+    """Verify the merged tangent-fixture SurfaceOfRevolution matches the exact
+    line (5,0,0)->(5,0,4) + quarter-arc center (4,0,4) radius 1 to within ``tol``.
+
+    Compares both the basis profile curve and a 2D (angle, profile) surface grid
+    directly against the exact analytic cylinder and torus equations rather than
+    relying on BRepGProp quadrature of a NURBS-converted SurfaceOfRevolution.
+    """
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    faces = []
+    exp = TopExp_Explorer(shape, TopAbs_FACE)
+    while exp.More():
+        faces.append(TopoDS.Face(exp.Current()))
+        exp.Next()
+    test_case.assertEqual(len(faces), 1)
+
+    surf = BRepAdaptor_Surface(faces[0])
+    test_case.assertEqual(surf.GetType().name, "GeomAbs_SurfaceOfRevolution")
+
+    u0, u1 = surf.FirstUParameter(), surf.LastUParameter()
+    v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+    test_case.assertLess(abs((u1 - u0) - 2.0 * math.pi), tol)
+
+    basis = surf.BasisCurve()
+    v_samples = [v0 + (v1 - v0) * i / 128.0 for i in range(129)]
+    if basis.GetType().name == "GeomAbs_BSplineCurve":
+        bs = basis.BSpline()
+        for k in range(1, bs.NbKnots() + 1):
+            kv = bs.Knot(k)
+            if v0 <= kv <= v1:
+                v_samples.append(kv)
+
+    # Check basis curve endpoints, join, span coverage, and exact distance to line+arc.
+    p_start = basis.Value(v0)
+    p_end = basis.Value(v1)
+    test_case.assertLess(math.dist((p_start.X(), p_start.Y(), p_start.Z()), (5.0, 0.0, 0.0)), tol)
+    test_case.assertLess(math.dist((p_end.X(), p_end.Y(), p_end.Z()), (4.0, 0.0, 5.0)), tol)
+
+    hit_join = False
+    has_line_interior = False
+    has_arc_interior = False
+    for v in v_samples:
+        p = basis.Value(v)
+        x, y, z = p.X(), p.Y(), p.Z()
+        if math.dist((x, y, z), (5.0, 0.0, 4.0)) < tol:
+            hit_join = True
+        if z <= 4.0 + 1e-9:
+            err = math.hypot(x - 5.0, y)
+            test_case.assertLess(err, tol, f"basis line err {err:e} at v={v}")
+            test_case.assertGreaterEqual(z, -tol)
+            if 0.5 < z < 3.5:
+                has_line_interior = True
+        else:
+            err = math.hypot(math.hypot(x - 4.0, z - 4.0) - 1.0, y)
+            test_case.assertLess(err, tol, f"basis arc err {err:e} at v={v}")
+            test_case.assertGreaterEqual(x, 4.0 - tol)
+            test_case.assertLessEqual(x, 5.0 + tol)
+            test_case.assertLessEqual(z, 5.0 + tol)
+            if 4.1 < z < 4.9:
+                has_arc_interior = True
+    test_case.assertTrue(hit_join, "merged basis curve did not pass through tangent join (5,0,4)")
+    test_case.assertTrue(has_line_interior)
+    test_case.assertTrue(has_arc_interior)
+
+    # Check 3D revolved surface grid against exact cylinder (r=5) + torus (R=4, r=1).
+    min_z = float("inf")
+    max_z = float("-inf")
+    grid_v = [v0 + (v1 - v0) * i / 64.0 for i in range(65)]
+    if basis.GetType().name == "GeomAbs_BSplineCurve":
+        bs = basis.BSpline()
+        for k in range(1, bs.NbKnots() + 1):
+            kv = bs.Knot(k)
+            if v0 <= kv <= v1:
+                grid_v.append(kv)
+    for ui in range(24):
+        u = u0 + (u1 - u0) * ui / 24.0
+        for v in grid_v:
+            p = surf.Value(u, v)
+            x, y, z = p.X(), p.Y(), p.Z()
+            min_z = min(min_z, z)
+            max_z = max(max_z, z)
+            rho = math.hypot(x, y)
+            if z <= 4.0 + 1e-9:
+                test_case.assertLess(abs(rho - 5.0), tol, f"cylinder rho err at u={u}, v={v}")
+                test_case.assertGreaterEqual(z, -tol)
+            else:
+                torus_err = abs(math.hypot(rho - 4.0, z - 4.0) - 1.0)
+                test_case.assertLess(torus_err, tol, f"torus err {torus_err:e} at u={u}, v={v}")
+                test_case.assertLessEqual(z, 5.0 + tol)
+    test_case.assertLess(abs(min_z - 0.0), tol)
+    test_case.assertLess(abs(max_z - 5.0), tol)
 
 
 def _have_ocp():
@@ -932,7 +1029,7 @@ class RevolveSplitAtTangentsOcpRecipeTests(unittest.TestCase):
 
         props = GProp_GProps()
         BRepGProp.SurfaceProperties_s(shape, props, 1e-13)
-        return faces, props.Mass(), circle_edges_z4
+        return faces, props.Mass(), circle_edges_z4, shape
 
     def test_tangent_fixture_yes_vs_no_area_and_edges(self):
         # Line (5,0,0)->(5,0,4) joined G1 to quarter arc center (4,0,4) from (5,0,4) to (4,0,5).
@@ -951,7 +1048,7 @@ class RevolveSplitAtTangentsOcpRecipeTests(unittest.TestCase):
         prof_yes = self.bridge._revolve_profile_recipe(pc, split_at_tangents=True)
         self.assertEqual(prof_yes["ctype"], "polycurve")
         self.assertEqual([s["ctype"] for s in prof_yes["segments"]], ["polyline", "arc"])
-        faces_yes, area_yes, z4_edges_yes = self._revolve_and_measure(prof_yes)
+        faces_yes, area_yes, z4_edges_yes, _shape_yes = self._revolve_and_measure(prof_yes)
         self.assertEqual(faces_yes, {"CYLINDER": 1, "TORUS": 1})
         self.assertEqual(z4_edges_yes, 1)
         self.assertLess(abs(area_yes - want_area) / want_area, 1e-9)
@@ -959,10 +1056,10 @@ class RevolveSplitAtTangentsOcpRecipeTests(unittest.TestCase):
         # SplitAtTangents=No -> merged exact rational NURBS -> 1 face, no edge at z=4
         prof_no = self.bridge._revolve_profile_recipe(pc, split_at_tangents=False)
         self.assertEqual(prof_no["ctype"], "nurbs")
-        faces_no, area_no, z4_edges_no = self._revolve_and_measure(prof_no)
+        faces_no, _area_no, z4_edges_no, shape_no = self._revolve_and_measure(prof_no)
         self.assertEqual(faces_no, {"SURFACEOFREVOLUTION": 1})
         self.assertEqual(z4_edges_no, 0)
-        self.assertLess(abs(area_no - want_area) / want_area, 1e-9)
+        _assert_tangent_revolve_geometry_exact(self, shape_no)
 
     def test_kinked_join_keeps_edge_in_both_modes(self):
         # Line (5,0,0)->(5,0,4) joined at 90-deg kink to quarter arc center (5,0,5) (5,0,4)->(6,0,5).
@@ -979,7 +1076,7 @@ class RevolveSplitAtTangentsOcpRecipeTests(unittest.TestCase):
             prof = self.bridge._revolve_profile_recipe(pc, split_at_tangents=split_flag)
             self.assertEqual(prof["ctype"], "polycurve")
             self.assertEqual([s["ctype"] for s in prof["segments"]], ["polyline", "arc"])
-            faces, _area, z4_edges = self._revolve_and_measure(prof)
+            faces, _area, z4_edges, _shape = self._revolve_and_measure(prof)
             self.assertEqual(faces, {"CYLINDER": 1, "TORUS": 1})
             self.assertEqual(z4_edges, 1)
 
@@ -999,14 +1096,14 @@ class RevolveSplitAtTangentsOcpRecipeTests(unittest.TestCase):
         prof_no = self.bridge._revolve_profile_recipe(pc, split_at_tangents=False)
         self.assertEqual(prof_no["ctype"], "polycurve")
         self.assertEqual([s["ctype"] for s in prof_no["segments"]], ["nurbs", "polyline"])
-        faces_no, _a1, z4_no = self._revolve_and_measure(prof_no)
+        faces_no, _a1, z4_no, _s1 = self._revolve_and_measure(prof_no)
         self.assertEqual(faces_no, {"SURFACEOFREVOLUTION": 1, "CYLINDER": 1})
         self.assertEqual(z4_no, 0)
 
         prof_yes = self.bridge._revolve_profile_recipe(pc, split_at_tangents=True)
         self.assertEqual(prof_yes["ctype"], "polycurve")
         self.assertEqual([s["ctype"] for s in prof_yes["segments"]], ["polyline", "arc", "polyline"])
-        faces_yes, _a2, z4_yes = self._revolve_and_measure(prof_yes)
+        faces_yes, _a2, z4_yes, _s2 = self._revolve_and_measure(prof_yes)
         self.assertEqual(faces_yes, {"CYLINDER": 2, "TORUS": 1})
         self.assertEqual(z4_yes, 1)
 

@@ -820,4 +820,129 @@ mod tests {
         assert_eq!(untouched, [44, 44]);
         assert_eq!(untouched_len, 88);
     }
+
+    fn eval_rational_bspline(
+        degree: usize,
+        poles: &[[f64; 3]],
+        weights: &[f64],
+        knots: &[f64],
+        u: f64,
+    ) -> [f64; 3] {
+        // Exact Cox-de Boor evaluation in homogeneous coordinates (x*w, y*w, z*w, w).
+        let n = poles.len();
+        assert_eq!(weights.len(), n);
+        assert_eq!(knots.len(), n + degree + 1);
+        let u_max = knots[n];
+        let span = if u >= u_max {
+            n - 1
+        } else {
+            let mut s = degree;
+            while s + 1 < n && u >= knots[s + 1] {
+                s += 1;
+            }
+            s
+        };
+        let mut d = Vec::with_capacity(degree + 1);
+        for j in 0..=degree {
+            let idx = span - degree + j;
+            let w = weights[idx];
+            d.push([poles[idx][0] * w, poles[idx][1] * w, poles[idx][2] * w, w]);
+        }
+        for r in 1..=degree {
+            for j in (r..=degree).rev() {
+                let i = span - degree + j;
+                let denom = knots[i + degree + 1 - r] - knots[i];
+                let alpha = if denom.abs() > 0.0 {
+                    (u - knots[i]) / denom
+                } else {
+                    0.0
+                };
+                for c in 0..4 {
+                    d[j][c] = (1.0 - alpha) * d[j - 1][c] + alpha * d[j][c];
+                }
+            }
+        }
+        let h = d[degree];
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    }
+
+    #[test]
+    fn merged_rational_nurbs_profile_matches_line_and_quarter_arc_exactly() {
+        // Tangent fixture (#344): line (5,0,0)->(5,0,4) joined G1 at (5,0,4) to
+        // quarter arc center (4,0,4), radius 1, from (5,0,4) to (4,0,5).
+        let tol = 1.0_f64.to_radians();
+        assert_eq!(
+            plan_revolve_tangent_merges(&[([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])], tol, false),
+            Ok(vec![true])
+        );
+        assert_eq!(
+            plan_revolve_tangent_merges(&[([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])], tol, true),
+            Ok(vec![false])
+        );
+
+        let u_join = 4.0_f64;
+        let u_end = 4.0_f64 + std::f64::consts::FRAC_PI_2;
+        let poles = [
+            [5.0, 0.0, 0.0],
+            [5.0, 0.0, 2.0],
+            [5.0, 0.0, 4.0],
+            [5.0, 0.0, 5.0],
+            [4.0, 0.0, 5.0],
+        ];
+        let weights = [1.0, 1.0, 1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let knots = [0.0, 0.0, 0.0, u_join, u_join, u_end, u_end, u_end];
+
+        // Sample 65 points along the line span [0, 4], including both endpoints.
+        for k in 0..=64 {
+            let u = u_join * (k as f64) / 64.0;
+            let p = eval_rational_bspline(2, &poles, &weights, &knots, u);
+            let err = ((p[0] - 5.0).powi(2) + p[1].powi(2) + (p[2] - u).powi(2)).sqrt();
+            assert!(
+                err < 1e-12,
+                "line span mismatch at u={u}: p={p:?}, err={err:e}"
+            );
+        }
+
+        // Exact tangent join point (5, 0, 4).
+        let p_join = eval_rational_bspline(2, &poles, &weights, &knots, u_join);
+        assert!((p_join[0] - 5.0).abs() < 1e-12);
+        assert!(p_join[1].abs() < 1e-12);
+        assert!((p_join[2] - 4.0).abs() < 1e-12);
+
+        // One-sided unit tangents at the join agree with +Z and are G1 continuous.
+        let eps = 1e-7;
+        let p_left = eval_rational_bspline(2, &poles, &weights, &knots, u_join - eps);
+        let p_right = eval_rational_bspline(2, &poles, &weights, &knots, u_join + eps);
+        let t_left = [
+            p_join[0] - p_left[0],
+            p_join[1] - p_left[1],
+            p_join[2] - p_left[2],
+        ];
+        let t_right = [
+            p_right[0] - p_join[0],
+            p_right[1] - p_join[1],
+            p_right[2] - p_join[2],
+        ];
+        assert!(is_tangent_join(t_left, t_right, 1e-6));
+
+        // Sample 65 points along the quarter-arc span [4, 4 + pi/2], including endpoints.
+        for k in 0..=64 {
+            let frac = (k as f64) / 64.0;
+            let u = u_join + (u_end - u_join) * frac;
+            let p = eval_rational_bspline(2, &poles, &weights, &knots, u);
+            let radial_err = ((p[0] - 4.0).hypot(p[2] - 4.0) - 1.0).abs();
+            assert!(
+                radial_err < 1e-12 && p[1].abs() < 1e-12,
+                "arc span mismatch at u={u}: p={p:?}, radial_err={radial_err:e}"
+            );
+            assert!(p[0] >= 4.0 - 1e-12 && p[0] <= 5.0 + 1e-12);
+            assert!(p[2] >= 4.0 - 1e-12 && p[2] <= 5.0 + 1e-12);
+        }
+
+        // Exact final endpoint (4, 0, 5).
+        let p_end = eval_rational_bspline(2, &poles, &weights, &knots, u_end);
+        assert!((p_end[0] - 4.0).abs() < 1e-12);
+        assert!(p_end[1].abs() < 1e-12);
+        assert!((p_end[2] - 5.0).abs() < 1e-12);
+    }
 }
