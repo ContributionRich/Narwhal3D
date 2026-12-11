@@ -340,6 +340,21 @@ impl Protocol {
         &self.desc
     }
 
+    /// Replace the active descriptor while preserving collected args and step state
+    /// (used when a command toggles an option/step label in place, such as Cylinder's
+    /// Radius <-> Diameter mode).
+    pub fn set_descriptor(&mut self, desc: Arc<Descriptor>) {
+        debug_assert_eq!(self.desc.steps.len(), desc.steps.len());
+        debug_assert_eq!(self.desc.options.len(), desc.options.len());
+        self.desc = desc;
+    }
+
+    /// Advance the current step directly with a pre-resolved argument (such as a
+    /// sticky default accepted by Enter).
+    pub fn advance_arg(&mut self, arg: Arg) -> Step {
+        self.advance(arg)
+    }
+
     pub fn option_value(&self, name: &str) -> Option<&Value> {
         let i = self.desc.options.iter().position(|o| o.name == name)?;
         self.values[i].as_ref()

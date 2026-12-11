@@ -22,7 +22,7 @@ use crate::protocol::{
     Value,
 };
 use crate::text;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Typed, stable command identifiers. Values are part of the C ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Cylinder = 14,
 }
 
 impl CommandId {
@@ -59,6 +60,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::Cylinder),
             _ => None,
         }
     }
@@ -356,6 +358,10 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py CylinderCmd (steps, options in order, sticky defaults
+            // Radius <1.000> and End of cylinder <5.000>, and Diameter/Radius toggle).
+            // Construction modes stay on the host compatibility path (`Unsupported`).
+            Self::Cylinder => cylinder_descriptor(false),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -458,6 +464,9 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// One exact cylinder (#488): `nc_session_effect_points` gives the centre, the frame's
+    /// x and y axes and `[radius, height, 0]`; the reply/claim `point` is the centre.
+    CreateCylinder = 13,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -478,6 +487,8 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Centre, radius, height and the frame's x and y axes (the active CPlane's).
+    CreateCylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +518,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::CreateCylinder(..) => EffectKind::CreateCylinder,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -584,6 +596,75 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// Cylinder (#488): sticky `(radius, height)` defaults snapshotted at session start.
+    cylinder_sticky: (f64, f64),
+    /// Cylinder (#488): true while `Diameter` size mode is active at the size step.
+    cylinder_diameter: bool,
+}
+
+/// MEASURED `CylinderCmd._sticky_defaults`: first-use defaults `(radius=1.0, height=5.0)`,
+/// updated when a Cylinder creation is acknowledged (`Outcome::Applied`).
+static CYLINDER_STICKY: Mutex<(f64, f64)> = Mutex::new((1.0, 5.0));
+
+/// Current sticky `(radius, height)` defaults for `CommandId::Cylinder`.
+pub fn cylinder_sticky() -> (f64, f64) {
+    *CYLINDER_STICKY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Set sticky `(radius, height)` defaults for `CommandId::Cylinder` (finite, positive).
+pub fn set_cylinder_sticky(radius: f64, height: f64) {
+    if radius.is_finite() && radius > 0.0 && height.is_finite() && height > 0.0 {
+        *CYLINDER_STICKY.lock().unwrap_or_else(|e| e.into_inner()) = (radius, height);
+    }
+}
+
+fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
+    static CYLINDER_RADIUS: OnceLock<Arc<Descriptor>> = OnceLock::new();
+    static CYLINDER_DIAMETER: OnceLock<Arc<Descriptor>> = OnceLock::new();
+    let build = |diameter_mode: bool| {
+        let mode = |name: &str| OptionSpec {
+            name: name.into(),
+            kind: OptionKind::Mode,
+            default: None,
+        };
+        let size_step = if diameter_mode {
+            "Diameter:"
+        } else {
+            "Radius:"
+        };
+        let size_opt = if diameter_mode { "Radius" } else { "Diameter" };
+        Arc::new(Descriptor {
+            name: "Cylinder".into(),
+            steps: vec![
+                ("Base of cylinder:".into(), StepKind::Point),
+                (size_step.into(), StepKind::Distance),
+                ("End of cylinder:".into(), StepKind::Distance),
+            ],
+            variable_points: false,
+            options: vec![
+                mode(size_opt),
+                mode("Circumference"),
+                mode("Area"),
+                mode("Vertical"),
+                mode("AroundCurve"),
+                mode("ProjectOsnap"),
+                mode("2Point"),
+                mode("3Point"),
+                mode("Tangent"),
+                mode("FitPoints"),
+            ],
+            preselect_names: 0,
+            cancel_on_empty_set: false,
+            silent_empty_cancel: false,
+            mode_switches: Vec::new(),
+            step_options: Vec::new(),
+        })
+    };
+    if diameter {
+        CYLINDER_DIAMETER.get_or_init(|| build(true)).clone()
+    } else {
+        CYLINDER_RADIUS.get_or_init(|| build(false)).clone()
+    }
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -625,6 +706,8 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cylinder_sticky: cylinder_sticky(),
+            cylinder_diameter: false,
         };
         session.after(0, step)
     }
@@ -661,7 +744,9 @@ impl Session {
             _ => None,
         };
         let prompt = if self.state == State::Active {
-            self.protocol.prompt_with_base(self.first_prompt())
+            let dynamic = self.cylinder_prompt();
+            self.protocol
+                .prompt_with_base(dynamic.as_deref().or_else(|| self.first_prompt()))
         } else {
             String::new()
         };
@@ -742,6 +827,21 @@ impl Session {
                         Err(reason) => {
                             // MEASURED `CircleCmd.execute`: "Radius must be positive" ENDS the
                             // command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Cylinder) => match self.cylinder() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            // MEASURED `CylinderCmd.execute`: "Radius and height must be positive"
+                            // ENDS the command (done=True) rather than re-prompting.
                             self.state = State::Finished;
                             let reply = self.reply(
                                 request,
@@ -837,6 +937,21 @@ impl Session {
         }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
+    }
+
+    /// MEASURED `CylinderCmd` + `_StickySizeMixin.prompt`: show `<r:.3f>` at the default
+    /// Radius step (suppressed in Diameter mode) and `<h:.3f>` at the End step.
+    fn cylinder_prompt(&self) -> Option<String> {
+        if self.command != Some(CommandId::Cylinder) {
+            return None;
+        }
+        match self.protocol.step_index {
+            1 if !self.cylinder_diameter => {
+                Some(format!("Radius <{:.3}>:", self.cylinder_sticky.0))
+            }
+            2 => Some(format!("End of cylinder <{:.3}>:", self.cylinder_sticky.1)),
+            _ => None,
+        }
     }
 
     /// The affine matrix (columns) of Rotate/Scale/Mirror from the collected answers, with
@@ -1089,6 +1204,38 @@ impl Session {
         Ok(Payload::CreateCircle(*center, radius, self.frame))
     }
 
+    /// MEASURED `CylinderCmd.execute` (default base -> radius/diameter -> height):
+    /// `typed <= 0` or `height <= 0` ends with "Radius and height must be positive";
+    /// otherwise the base circle lies in the active CPlane at `center` and extends
+    /// `height` along its normal.
+    fn cylinder(&self) -> Result<Payload, String> {
+        let (Some(Arg::Point(center)), Some(Arg::Number(typed)), Some(Arg::Number(height))) = (
+            self.protocol.args.first(),
+            self.protocol.args.get(1),
+            self.protocol.args.get(2),
+        ) else {
+            unreachable!("Cylinder's steps are a point and two distances")
+        };
+        let (typed, height) = (*typed, *height);
+        if typed <= 0.0 || height <= 0.0 {
+            return Err("Radius and height must be positive".into());
+        }
+        let radius = if self.cylinder_diameter {
+            typed / 2.0
+        } else {
+            typed
+        };
+        let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+        if !radius.is_finite()
+            || !height.is_finite()
+            || !finite(center)
+            || !self.frame.iter().all(finite)
+        {
+            return Err("Cylinder: the cylinder is not finite".into());
+        }
+        Ok(Payload::CreateCylinder(*center, radius, height, self.frame))
+    }
+
     /// The single OBJECTS_MULTI set a selection command collected.
     fn object_set(&self) -> Vec<String> {
         match self.protocol.args.first() {
@@ -1175,6 +1322,40 @@ impl Session {
                         };
                         return Ok(next.after(request, step));
                     }
+                    // MEASURED `SizeStepMixin.on_mode` for Cylinder: `Diameter` toggles the
+                    // size step to diameter (swapping the option to `Radius` so it toggles back).
+                    if self.command == Some(CommandId::Cylinder)
+                        && !self.cylinder_diameter
+                        && option == "Diameter"
+                    {
+                        next.cylinder_diameter = true;
+                        next.protocol.set_descriptor(cylinder_descriptor(true));
+                        let step = Step {
+                            message: Some(
+                                "Cylinder: size mode is now diameter -- type a diameter value at the next prompt."
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if self.command == Some(CommandId::Cylinder)
+                        && self.cylinder_diameter
+                        && option == "Radius"
+                    {
+                        next.cylinder_diameter = false;
+                        next.protocol.set_descriptor(cylinder_descriptor(false));
+                        let step = Step {
+                            message: Some(
+                                "Cylinder: size mode is now radius -- type a radius value at the next prompt."
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
                 }
             }
             if self.awaiting_second && input != Input::Cancel {
@@ -1187,6 +1368,22 @@ impl Session {
                 || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
             if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
                 return Err(Error::Unsupported);
+            }
+            // MEASURED `CylinderCmd` + `_StickySizeMixin._enter_default`: Enter at the
+            // default Radius step (not Diameter) or the End step accepts the sticky value.
+            if self.command == Some(CommandId::Cylinder) && blank {
+                if self.protocol.step_index == 1 && !self.cylinder_diameter {
+                    let step = next
+                        .protocol
+                        .advance_arg(Arg::Number(next.cylinder_sticky.0));
+                    return Ok(next.after(request, step));
+                }
+                if self.protocol.step_index == 2 {
+                    let step = next
+                        .protocol
+                        .advance_arg(Arg::Number(next.cylinder_sticky.1));
+                    return Ok(next.after(request, step));
+                }
             }
         }
         if self.command == Some(CommandId::Copy)
@@ -1235,6 +1432,7 @@ impl Session {
             CommandId::Scale => &["Copy", "Rigid"],
             CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
+            CommandId::Cylinder => &CYLINDER_HOST_OPTIONS,
             _ => return None,
         })
     }
@@ -1332,6 +1530,9 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::CreateCylinder(center, radius, height, [x, y]) => {
+                vec![center, x, y, [radius, height, 0.0]]
+            }
             _ => Vec::new(),
         })
     }
@@ -1361,7 +1562,10 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreateCylinder
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }
@@ -1452,6 +1656,9 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
+                if let Payload::CreateCylinder(_, radius, height, _) = pending.payload {
+                    set_cylinder_sticky(radius.abs(), height.abs());
+                }
                 let message = if let Payload::CreateCircle(_, radius, _) = pending.payload {
                     // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
                     format!("Created {text} (r={})", text::format_g(radius))
@@ -1612,6 +1819,19 @@ pub const CIRCLE_HOST_OPTIONS: [&str; 10] = [
     "Radius/Diameter",
     "Circumference",
     "Area",
+];
+
+/// MEASURED `CylinderCmd`: the construction modes and non-diameter size modes that stay
+/// on the host compatibility path (`Unsupported`, nothing changed). `Diameter`/`Radius`
+/// are native; `Tangent` and `ProjectOsnap` keep refusing by name natively.
+pub const CYLINDER_HOST_OPTIONS: [&str; 7] = [
+    "Circumference",
+    "Area",
+    "Vertical",
+    "AroundCurve",
+    "2Point",
+    "3Point",
+    "FitPoints",
 ];
 
 enum LineEnd {

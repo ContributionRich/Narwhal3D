@@ -2505,3 +2505,286 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+// ------------------------------------------------------------------ Cylinder (#488)
+// MEASURED from commands.py CylinderCmd + _StickySizeMixin + SizeStepMixin:
+// base -> radius/Diameter -> end height, sticky defaults <1.000>/<5.000> accepted by Enter,
+// Diameter toggle (halving typed value), positive check, Esc cancel, and host hand-off for
+// construction modes.
+static CYLINDER_STICKY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn cylinder(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(14, revision, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert!(
+        first.prompt.starts_with("Base of cylinder ( Diameter "),
+        "{}",
+        first.prompt
+    );
+    s
+}
+
+#[test]
+fn cylinder_radius_and_diameter_produce_the_same_effect_and_update_sticky() {
+    let _guard = CYLINDER_STICKY_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
+
+    // Base (0,0,0), radius 5, end height 10 -> r=5, h=10.
+    let s = cylinder(0);
+    let r1 = feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert!(
+        r1.prompt.starts_with("Radius <1.000> ( Diameter "),
+        "{}",
+        r1.prompt
+    );
+    let r2 = feed(s, &text(2, 0, "5")).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <5.000> ( Diameter "),
+        "{}",
+        r2.prompt
+    );
+    let e = feed(s, &text(3, 0, "10")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    assert_eq!(e.point, [0.0, 0.0, 0.0]);
+    let pts_r = effect_points(s, 3, e.effect).unwrap();
+    assert_eq!(
+        pts_r,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [5.0, 10.0, 0.0],
+        ]
+    );
+    let done = resolve(s, &outcome(3, e.effect, 1, OUTCOME_APPLIED, "Cylinder1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Cylinder1")
+    );
+    nc_session_destroy(s);
+
+    // Typed Diameter 10 produces the exact same r=5, h=10 effect.
+    let s = cylinder(1);
+    let r1 = feed(s, &text(1, 1, "0,0,0")).unwrap();
+    assert!(
+        r1.prompt.starts_with("Radius <5.000> ( Diameter "),
+        "previous run updated sticky radius: {}",
+        r1.prompt
+    );
+    let d_toggle = feed(s, &text(2, 1, "Diameter")).unwrap();
+    assert_eq!(
+        d_toggle.message,
+        "Cylinder: size mode is now diameter -- type a diameter value at the next prompt."
+    );
+    assert!(
+        d_toggle.prompt.starts_with("Diameter ( Radius "),
+        "Diameter mode suppresses sticky <...> and swaps option to Radius: {}",
+        d_toggle.prompt
+    );
+    // Toggle back to Radius and back to Diameter to prove both directions work.
+    let back = feed(s, &text(3, 1, "r")).unwrap();
+    assert_eq!(
+        back.message,
+        "Cylinder: size mode is now radius -- type a radius value at the next prompt."
+    );
+    assert!(
+        back.prompt.starts_with("Radius <5.000> ( Diameter "),
+        "{}",
+        back.prompt
+    );
+    let d_again = feed(s, &text(4, 1, "d")).unwrap();
+    assert!(
+        d_again.prompt.starts_with("Diameter ( Radius "),
+        "{}",
+        d_again.prompt
+    );
+    let r2 = feed(s, &text(5, 1, "10")).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <10.000> ( Radius "),
+        "{}",
+        r2.prompt
+    );
+    let e = feed(s, &text(6, 1, "10")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    let pts_d = effect_points(s, 6, e.effect).unwrap();
+    assert_eq!(
+        pts_d, pts_r,
+        "diameter 10 must produce the same effect as radius 5"
+    );
+    let done = resolve(s, &outcome(6, e.effect, 2, OUTCOME_APPLIED, "Cylinder2")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Cylinder2")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_enter_reuses_sticky_radius_and_height_from_previous_run() {
+    let _guard = CYLINDER_STICKY_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
+
+    // First run with diameter 14 (radius 7) and height 12.
+    let s = cylinder(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "Diameter")).unwrap();
+    feed(s, &text(3, 0, "14")).unwrap();
+    let e = feed(s, &text(4, 0, "12")).unwrap();
+    assert_eq!(effect_points(s, 4, e.effect).unwrap()[3], [7.0, 12.0, 0.0]);
+    resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Cylinder1")).unwrap();
+    nc_session_destroy(s);
+
+    // Second run: Enter at Radius reuses sticky 7.0, Enter at End reuses sticky 12.0.
+    let s = cylinder(1);
+    let r1 = feed(s, &text(1, 1, "1,2,3")).unwrap();
+    assert!(r1.prompt.starts_with("Radius <7.000>"), "{}", r1.prompt);
+    let r2 = feed(s, &input(2, 1, INPUT_ENTER)).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <12.000>"),
+        "{}",
+        r2.prompt
+    );
+    let e = feed(s, &text(3, 1, "  ")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    assert_eq!(
+        effect_points(s, 3, e.effect).unwrap(),
+        vec![
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [7.0, 12.0, 0.0],
+        ]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_zero_or_negative_dimensions_refused_and_escape_cancels_cleanly() {
+    let _guard = CYLINDER_STICKY_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
+
+    for (rad, h) in [("0", "10"), ("-2", "10"), ("5", "0"), ("5", "-4")] {
+        let s = cylinder(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        feed(s, &text(2, 0, rad)).unwrap();
+        let r = feed(s, &text(3, 0, h)).unwrap();
+        assert_eq!(
+            (r.transition, r.effect, r.message.as_str()),
+            (4, 0, "Radius and height must be positive"),
+            "rad={rad} h={h}"
+        );
+        assert_eq!(feed(s, &text(4, 0, "1")).err(), Some(CLOSED));
+        nc_session_destroy(s);
+    }
+
+    // Esc at any step cancels with no effect and leaves sticky defaults untouched.
+    for step in 0..3 {
+        let s = cylinder(0);
+        if step >= 1 {
+            feed(s, &text(1, 0, "0,0,0")).unwrap();
+        }
+        if step >= 2 {
+            feed(s, &text(2, 0, "9")).unwrap();
+        }
+        let esc = feed(s, &input((step + 1) as u64, 0, INPUT_CANCEL)).unwrap();
+        assert_eq!(
+            (esc.transition, esc.effect, esc.message.as_str()),
+            (4, 0, "Cylinder cancelled")
+        );
+        nc_session_destroy(s);
+    }
+    assert_eq!(
+        narwhal_command_core::engine::cylinder_sticky(),
+        (1.0, 5.0),
+        "refused and cancelled runs must not change sticky defaults"
+    );
+
+    // Enter at Base cancels; Enter in Diameter mode cancels (no sticky default in Diameter).
+    let s = cylinder(0);
+    let r = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (4, "Cylinder cancelled")
+    );
+    nc_session_destroy(s);
+
+    let s = cylinder(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "Diameter")).unwrap();
+    let r = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (4, "Cylinder cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_picked_end_point_cplane_frame_and_host_mode_handoff() {
+    let _guard = CYLINDER_STICKY_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
+
+    // Picked radius point and picked end point on a tilted CPlane.
+    let ctx = tilted();
+    let s = cylinder(0);
+    feed(s, &with_context(point(1, 0, [1.0, 2.0, 3.0]), &ctx)).unwrap();
+    feed(s, &with_context(point(2, 0, [4.0, 6.0, 3.0]), &ctx)).unwrap(); // dist = 5
+    let e = feed(s, &with_context(point(3, 0, [1.0, 2.0, 13.0]), &ctx)).unwrap(); // dist = 10
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    assert_eq!(
+        effect_points(s, 3, e.effect).unwrap(),
+        vec![
+            [1.0, 2.0, 3.0],
+            [0.6, 0.8, 0.0],
+            [0.0, 0.0, 1.0],
+            [5.0, 10.0, 0.0],
+        ]
+    );
+    nc_session_destroy(s);
+
+    // Construction modes and Circumference/Area hand off via UNSUPPORTED without mutating state.
+    for opt in [
+        "Circumference",
+        "Area",
+        "Vertical",
+        "AroundCurve",
+        "2Point",
+        "3Point",
+        "FitPoints",
+    ] {
+        let s = cylinder(0);
+        assert_eq!(
+            feed(s, &text(1, 0, opt)).err(),
+            Some(UNSUPPORTED),
+            "{opt} should hand off to host"
+        );
+        // State unchanged: same request id 1 still accepted for base point.
+        let r = feed(s, &text(1, 0, "0,0,0")).unwrap();
+        assert_eq!(r.transition, 1);
+        nc_session_destroy(s);
+    }
+
+    // Unbuilt options Tangent and ProjectOsnap refuse natively by name.
+    let s = cylinder(0);
+    for unbuilt in ["Tangent", "ProjectOsnap"] {
+        let r = feed(
+            s,
+            &text(if unbuilt == "Tangent" { 1 } else { 2 }, 0, unbuilt),
+        )
+        .unwrap();
+        assert_eq!(r.transition, 1);
+        assert_eq!(
+            r.message,
+            format!("Cylinder: the {unbuilt} option is not implemented yet")
+        );
+    }
+    nc_session_destroy(s);
+}
