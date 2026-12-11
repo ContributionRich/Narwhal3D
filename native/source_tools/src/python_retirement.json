@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "command-field-text-layout-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_command_bar"
+      ],
+      "bytes": 460,
+      "native_adapter": "narwhal3d/native_text_layout.py",
+      "native_replacement": "native/ui_core/src/text_metrics_ffi.rs narwhal_ui_text_caret_xy and narwhal_ui_text_selection_rects (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_command_bar routes single-line command field caret and selection layout fail-closed through narwhal_ui_core Text Layout ABI 1 via native_text_layout.SingleLineTextLayout with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/text_metrics.rs",
+          "spike/test_ui_core_text_metrics.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/text_metrics.rs verify_epoch returns Ok(()) on mismatch: every_epoch_component_invalidates_and_stale_epoch_fails_closed and test_every_epoch_component_invalidates_and_fails_closed_when_stale RED"
+        ]
+      },
+      "issue": 213,
+      "inline": true,
+      "note": "Retired inline Python command-field slice measurement (_text_width(field.text[:left/right/caret])) inside draw_command_bar; qualified against Blender 5.1.1 BLF on Windows across kerning, ligatures, combining marks, CJK, and DPI scales 1.0/1.25/1.5/2.0 (steady-state callbacks 1500 -> 2 over 500 redraws). Linux Blender BLF qualification remains to be confirmed in Linux CI."
     }
   ]
 }

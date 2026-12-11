@@ -55,6 +55,7 @@ from . import ui_icon_data
 from . import ai_transport
 from . import ai_settings_popup
 from . import textfield
+from . import native_text_layout
 from . import glyphs
 from . import shell_popup
 from . import selection_menu
@@ -387,6 +388,10 @@ def _draw_centered_panel_text(rect, text, size, color):
     width, height = blf.dimensions(_DEFAULT_FONT_ID, text)
     _draw_text((rect[0]+rect[2]-width)/2, (rect[1]+rect[3]-height)/2,
                text, size, color)
+
+
+#: Persistent native single-line text layout session for the command bar (#213).
+_command_field_layout = native_text_layout.SingleLineTextLayout()
 
 
 def _text_width(text, size=13.0, font_id=_DEFAULT_FONT_ID) -> float:
@@ -2336,16 +2341,20 @@ def draw_command_bar(context=None):
         # command execution replaces the input buffer externally.
         field = shell_input.sync(st.input_buffer)
         input_font = _fpx(design.CONSOLE_INPUT_FONT)
-        selected = field.selection()
-        if selected is not None:
-            left, right = selected
+        caret_x, sel_rect = _command_field_layout.layout_field(
+            field,
+            size=input_font,
+            dpi_scale=_ui_scale(),
+            font_id=_DEFAULT_FONT_ID,
+        )
+        if sel_rect is not None:
             _alpha_blend()
             shader.bind()
-            fill(x + _text_width(field.text[:left], input_font), prompt_y - 2,
-                 x + _text_width(field.text[:right], input_font), prompt_y + input_font,
+            fill(x + sel_rect[0], prompt_y - 2,
+                 x + sel_rect[1], prompt_y + input_font,
                  design.rgb01(design.ACCENT_SOFT))
         _draw_text(x, prompt_y, field.text, input_font, design.rgb01(design.CONSOLE_INPUT))
-        x += _text_width(field.text[:field.caret], input_font)
+        x += caret_x
 
         # caret (block after the input text), placed by real measured width
         if _input_active:
