@@ -405,9 +405,13 @@ commands.Command._feed = _no_py_feed
 try:
     cc = type(commands.COMMANDS["cylinder"])()
     cc.begin(cyl_ctx)
+    check(cc.axis_constraint(FRONT) is None, "native Cylinder: no axis_constraint at step 0")
     cc.feed("Diameter", cyl_ctx)
     cc.feed("w1,2,3", cyl_ctx)
+    check(cc.axis_constraint(FRONT) is None, "native Cylinder: no axis_constraint at step 1")
     cc.feed("6", cyl_ctx)
+    check(cc.axis_constraint(FRONT) == ((1.0, 2.0, 3.0), tuple(float(c) for c in FRONT.zaxis)),
+          f"native Cylinder: axis_constraint at height step ({cc.axis_constraint(FRONT)})")
     msg, done = cc.feed("4", cyl_ctx)
     check(done and msg == "Created Cylinder1" and len(cyl_objs()) == 1,
           f"native Cylinder Diameter in FRONT CPlane ({msg!r})")

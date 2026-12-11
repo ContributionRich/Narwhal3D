@@ -4847,6 +4847,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
     _native = None
     _publication = None
     _typed = None
+    _native_base = None
     _synthetic_rev = 0
 
     def _revision(self, ctx):
@@ -4859,6 +4860,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
         if model is not None:
             selection_state.begin_command(model)
         self._typed = []
+        self._native_base = None
         self._synthetic_rev = 0
         self._native = native_command.Session(
             native_command.COMMAND_CYLINDER, self._revision(ctx),
@@ -4875,6 +4877,14 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             if base.startswith(label + " ") or base.startswith(label + ":"):
                 return f"{label} <{self._sticky_store()[idx]:.3f}>" + base[len(label):]
         return base
+
+    def axis_constraint(self, plane, resolve=None):
+        if self._native is None:
+            return super().axis_constraint(plane, resolve)
+        if (self._native_base is None or plane is None
+                or not self._native_prompt.startswith("End of cylinder")):
+            return None
+        return (self._native_base, tuple(float(c) for c in plane.zaxis))
 
     def feed(self, text: str, ctx):
         if self._native is None:
@@ -4909,10 +4919,12 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             try:
                 result = self._feed_native(line, text, ctx)
             except native_command.Unsupported:
-                ctx.undo.abandon()
+                if hasattr(getattr(ctx, "undo", None), "abandon"):
+                    ctx.undo.abandon()
                 return self._replay_host(text, ctx)
             except BaseException:
-                ctx.undo.abandon()
+                if hasattr(getattr(ctx, "undo", None), "abandon"):
+                    ctx.undo.abandon()
                 if self._native is not None:
                     self._native.close()
                     self._native = None
@@ -4933,6 +4945,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
         if self._native is not None:
             self._native.close()
             self._native = None
+        self._native_base = None
         typed = list(self._typed or ())
         super().begin(ctx)
         for prev in typed:
@@ -4941,10 +4954,18 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
 
     def _feed_native(self, line, raw_text, ctx):
         session = self._native
+        was_base_step = self._native_prompt.startswith("Base of cylinder")
+        active_plane = self._active_cplane(ctx)
         reply = session.feed(native_command.INPUT_TEXT, line, self._revision(ctx),
-                             self._active_cplane(ctx), coords.MODEL_UNIT)
+                             active_plane, coords.MODEL_UNIT)
         self._native_prompt = reply.prompt
         if reply.transition == native_command.PROMPT:
+            if was_base_step and not reply.prompt.startswith("Base of cylinder"):
+                try:
+                    pt = parse_point(line, active_plane)
+                    self._native_base = tuple(float(c) for c in pt)
+                except ValueError:
+                    self._native_base = None
             self._typed.append(raw_text)
             return reply.message, False
         if reply.transition != native_command.EFFECT:
