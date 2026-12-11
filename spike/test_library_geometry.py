@@ -271,14 +271,15 @@ class LibraryTests(unittest.TestCase):
 
     def test_material_snapshot_restore_ids_indices_and_layer_refs(self):
         ctx = self.fixture(); m = ctx.model
-        before = m.snapshot(); expected = signature(m)
+        ctx.undo.begin('Materials'); ctx.undo.capture(m.snapshot()); expected = signature(m)
         first_id = m.file.Materials[0].Id
         m.file.Materials[0].Name = 'Changed definition'
         m.file.Materials[0].DiffuseColor = (1, 2, 3, 255)
         extra = r3.Material(); extra.Name = 'Added'; m.file.Materials.Add(extra)
         m.file.Layers[1].RenderMaterialIndex = 1
         m.snapshot()
-        m.restore(before)
+        ctx.undo.end()
+        self.assertEqual(ctx.undo_last(), 'Materials')
         self.assertEqual(signature(m), expected)
         self.assertEqual(m.file.Materials[0].Id, first_id)
         self.assertEqual(m.file.Layers[1].RenderMaterialIndex, 0)
@@ -359,12 +360,16 @@ class LibraryTests(unittest.TestCase):
     def test_material_only_edit_does_not_reuse_stale_definitions(self):
         m = NarwhalModel(); material = r3.Material(); material.Name = 'Before'
         m.file.Materials.Add(material)
-        first = m.snapshot()
+        from narwhal3d.undo import UndoStack
+        stack = UndoStack(); stack.begin('Rename')
+        first = m.snapshot(); stack.capture(first)
         m.file.Materials[0].Name = 'After'
+        stack.end()
         second = m.snapshot()
         self.assertNotEqual(first.materials, second.materials)
-        m.restore(first); self.assertEqual(m.file.Materials[0].Name, 'Before')
-        m.restore(second); self.assertEqual(m.file.Materials[0].Name, 'After')
+        stack.undo(second, restore=m.restore); self.assertEqual(m.file.Materials[0].Name, 'Before')
+        stack.redo(m.snapshot(), restore=m.restore)
+        self.assertEqual(m.file.Materials[0].Name, 'After')
 
     def test_capture_subset_immutable_and_reload_independent(self):
         ctx = self.fixture(); before = signature(ctx.model)

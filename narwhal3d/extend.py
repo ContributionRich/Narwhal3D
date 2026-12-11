@@ -54,9 +54,9 @@ WHAT IS NOT IMPLEMENTED, and must not look implemented
   neither of which is a length. Guessing a radius (from the end curvature, say)
   would be `Smooth` wearing `Arc`'s name.
 * `Center`, `ToPoint`, boundary-object extension ("Select a boundary object"),
-  extending to multiple boundaries, and the `Join`=`Yes`/`No` variants are not
-  implemented either. `Join` is fixed at the documented default (Merge where the
-  kinds match, joined otherwise).
+  and extending to multiple boundaries are not implemented in this module.
+  `Join` supports ``Merge`` (the default), ``Yes`` (PolyCurve of untouched
+  original plus extension), and ``No`` (extension segment only).
 
 A trap worth naming
 -------------------
@@ -73,13 +73,17 @@ import math
 import rhino3dm as r3
 
 try:                                  # normal import, inside the addon package
-    from . import units
+    from . import native_extend, units
 except ImportError:                   # supports direct file-path loading
+    import native_extend
     import units
 
 
 #: The `Type` values documented by the reference CAD application.
 STYLES = ("Natural", "Line", "Arc", "Smooth")
+
+#: The `Join` values supported by `Extend`.
+JOIN_MODES = ("Merge", "Yes", "No")
 
 #: Which end to extend. the reference CAD application picks this from where you clicked ("Select a curve
 #: or an surface edge near the end"); a command must resolve the click to one of
@@ -139,22 +143,30 @@ def natural_style_for(curve, end="End"):
 # the public entry point
 # ---------------------------------------------------------------------------
 
-def extend_curve(curve, end, length, style="Natural", tolerance=None):
-    """Extend `curve` at `end` ("Start" or "End") by `length`, using `style`.
+def plan_extend_output(end, join="Merge"):
+    """Return the Rust output-assembly plan for `(end, join)`."""
+    return native_extend.plan_output(_normalise_end(end), _normalise_join(join))
 
-    Returns a new curve; the input is never mutated. Where the reference CAD application's default
-    ``Join=Merge`` applies -- a line extending a line, a same-radius arc
-    extending an arc -- the result is ONE curve (a longer line / polyline, or a
-    wider arc on the same circle), exactly as measured. Otherwise the tangent
-    line extension is joined on as a `PolyCurve` segment.
+
+def extend_curve(curve, end, length, style="Natural", tolerance=None, join="Merge"):
+    """Extend `curve` at `end` ("Start" or "End") by `length`, using `style` and `join`.
+
+    Returns a new curve; the input is never mutated.
+    - ``join="Merge"`` (default): merges when the extension is the same kind of
+      geometry as the curve end, or joins as a `PolyCurve` otherwise.
+    - ``join="Yes"``: returns a `PolyCurve` containing the untouched original
+      curve and the extension segment in continuous order.
+    - ``join="No"``: returns only the extension segment curve.
 
     Raises ValueError for: a non-positive length, a closed curve (it has no end),
-    an unknown end or style, `Smooth` (not implemented -- see the module
+    an unknown end, style, or join mode, `Smooth` (not implemented -- see the module
     docstring), `Natural` resolving to `Smooth`, `Arc` on a curve whose end is
     not an arc, and an arc extension that would wrap past a full turn.
     """
     tol = default_tolerance() if tolerance is None else float(tolerance)
     which = _normalise_end(end)
+    join_mode = _normalise_join(join)
+    plan = native_extend.plan_output(which, join_mode)
     length = float(length)
 
     if not length > 0.0:
@@ -176,9 +188,9 @@ def extend_curve(curve, end, length, style="Natural", tolerance=None):
     if resolved == "Smooth":
         raise ValueError(_SMOOTH_MESSAGE)
     if resolved == "Line":
-        return _extend_by_line(curve, which, length, tol)
+        return _extend_by_line(curve, which, length, tol, plan)
     if resolved == "Arc":
-        return _extend_by_arc(curve, which, length, tol)
+        return _extend_by_arc(curve, which, length, tol, plan, join_mode)
     raise ValueError(f"unknown Extend type {style!r}; valid: {', '.join(STYLES)}")
 
 
@@ -186,22 +198,25 @@ def extend_curve(curve, end, length, style="Natural", tolerance=None):
 # Line
 # ---------------------------------------------------------------------------
 
-def _extend_by_line(curve, which, length, tol):
+def _extend_by_line(curve, which, length, tol, plan):
     """"Makes a line extension tangent to the original curve." (MEASURED)
 
-    A line or polyline MERGES: the end vertex simply moves out along the end
-    segment's own direction, which is also the tangent there, so the result is one
-    seamless curve with the same vertex count. Anything else gets the tangent line
-    joined on as a segment, because Merge is defined only "when the extension is
-    the same kind of geometry as the curve end".
+    With `Join=Merge`, a line or polyline MERGES: the end vertex simply moves
+    out along the end segment's own direction, so the result is one seamless
+    curve. With `Join=Yes`, the untouched original and the oriented tangent line
+    extension are joined into a `PolyCurve`. With `Join=No`, only the oriented
+    tangent line extension is returned.
     """
-    verts = _polyline_verts(curve)
-    if verts is not None and len(verts) >= 2:
-        return _extend_polyline(verts, which, length)
+    if plan.build_mode == native_extend.BUILD_MERGED:
+        verts = _polyline_verts(curve)
+        if verts is not None and len(verts) >= 2:
+            return _extend_polyline(verts, which, length)
 
     p, d = _end_point_and_outward_tangent(curve, which)
     ext = _line_extension(p, d, length, which)
-    return _joined(curve, which, ext, tol)
+    if plan.build_mode == native_extend.BUILD_EXTENSION_ONLY:
+        return ext
+    return _joined(curve, ext, tol, plan.prepend_extension)
 
 
 def _extend_polyline(verts, which, length):
@@ -230,43 +245,40 @@ def _extend_polyline(verts, which, length):
 
 
 def _line_extension(p, d, length, which):
-    """The tangent line segment, oriented so it JOINS the curve at `which`.
-
-    Extending the End, the extension must START at the curve's end; extending the
-    Start, it must END there. Getting that backwards makes `PolyCurve.Append`
-    report a gap.
-    """
-    far = (p[0] + d[0] * length, p[1] + d[1] * length, p[2] + d[2] * length)
-    if which == "End":
-        return r3.LineCurve(r3.Point3d(*p), r3.Point3d(*far))
-    return r3.LineCurve(r3.Point3d(*far), r3.Point3d(*p))
+    """The tangent line segment, oriented by Rust so it JOINS the curve at `which`."""
+    start, end = native_extend.line_extension_segment(p, d, length, which)
+    return r3.LineCurve(r3.Point3d(*start), r3.Point3d(*end))
 
 
 # ---------------------------------------------------------------------------
 # Arc
 # ---------------------------------------------------------------------------
 
-def _extend_by_arc(curve, which, length, tol):
+def _extend_by_arc(curve, which, length, tol, plan, join_mode):
     """"Arcs ... are extended by same radius arc." (MEASURED)
 
-    A whole-curve arc MERGES: the same circle, the same centre, the same radius,
-    a wider angle span. `Arc.AngleDomain` is assignable (MEASURED) and widening it
-    leaves `Radius` and `Center` bit-identical, so the merge is exact.
-
-    A polycurve whose end SEGMENT is an arc gets a continuation arc -- same centre
-    and radius, starting where the segment stops -- joined on as a segment. That
-    is the measured "polycurves with arc at the end to extend" case; merging it
-    into the segment would need surgery on the polycurve and is not attempted.
+    With `Join=Merge`, a whole-curve arc MERGES into a wider arc on the same
+    circle. With `Join=Yes`, the untouched original arc and a continuation arc
+    are joined into a `PolyCurve`. With `Join=No`, only the continuation arc is
+    returned.
     """
     arc = _try(curve, "TryGetArc")
     if arc is not None:
-        return _widen_arc(curve, arc, which, length, tol)
+        if plan.build_mode == native_extend.BUILD_MERGED:
+            return _widen_arc(curve, arc, which, length, tol)
+        ext = _continuation_arc(curve, arc, which, length, tol, join_mode)
+        if plan.build_mode == native_extend.BUILD_EXTENSION_ONLY:
+            return ext
+        return _joined(curve, ext, tol, plan.prepend_extension)
 
     seg = _end_segment(curve, which)
     seg_arc = _try(seg, "TryGetArc")
     if seg_arc is not None:
-        ext = _continuation_arc(seg, seg_arc, which, length, tol)
-        return _joined(curve, which, ext, tol)
+        cont_mode = "Yes" if join_mode == "Merge" else join_mode
+        ext = _continuation_arc(seg, seg_arc, which, length, tol, cont_mode)
+        if plan.build_mode == native_extend.BUILD_EXTENSION_ONLY:
+            return ext
+        return _joined(curve, ext, tol, plan.prepend_extension)
 
     raise ValueError(
         "Extend Type=Arc needs the end being extended to BE an arc. "
@@ -286,29 +298,13 @@ def _arc_geometry(arc):
     return r, float(dom.T0), float(dom.T1)
 
 
-def _check_span(span, delta, length, radius):
-    total = abs(span) + delta
-    if total >= MAX_ARC_SPAN:
-        raise ValueError(
-            f"extending this arc by {length!r} adds {math.degrees(delta):.3f} "
-            f"degrees to a {math.degrees(abs(span)):.3f}-degree arc of radius "
-            f"{radius!r}, giving {math.degrees(total):.3f} degrees -- a full turn "
-            f"or more. That is a circle or a self-overlapping arc, not an "
-            f"extension; the reference CAD application's help does not say what it does here, so this is "
-            f"refused rather than silently clamped")
-
-
 def _widen_arc(curve, arc, which, length, tol):
     """Same circle, wider angle span. The MERGE case, and exact."""
     radius, a0, a1 = _arc_geometry(arc)
-    delta = length / radius
-    _check_span(a1 - a0, delta, length, radius)
-
+    lo, hi = native_extend.arc_extension_angles(radius, a0, a1, length, which, "Merge")
     if which == "End":
-        lo, hi = a0, a1 + delta
         keep_point, keep_which = _pt(curve.PointAtStart), "start"
     else:
-        lo, hi = a0 - delta, a1
         keep_point, keep_which = _pt(curve.PointAtEnd), "end"
 
     arc.AngleDomain = r3.Interval(lo, hi)
@@ -318,17 +314,13 @@ def _widen_arc(curve, arc, which, length, tol):
     return _orient(out, keep_point, keep_which, tol, "widened arc")
 
 
-def _continuation_arc(seg, arc, which, length, tol):
+def _continuation_arc(seg, arc, which, length, tol, join_mode="Yes"):
     """The next piece of the SAME circle, starting where `seg` stops."""
     radius, a0, a1 = _arc_geometry(arc)
-    delta = length / radius
-    _check_span(a1 - a0, delta, length, radius)
-
+    lo, hi = native_extend.arc_extension_angles(radius, a0, a1, length, which, join_mode)
     if which == "End":
-        lo, hi = a1, a1 + delta
         keep_point, keep_which = _pt(seg.PointAtEnd), "start"
     else:
-        lo, hi = a0 - delta, a0
         keep_point, keep_which = _pt(seg.PointAtStart), "end"
 
     arc.AngleDomain = r3.Interval(lo, hi)
@@ -364,17 +356,17 @@ def _orient(crv, point, which, tol, what):
 # joining
 # ---------------------------------------------------------------------------
 
-def _joined(curve, which, extension, tol):
-    """`PolyCurve` of the curve and its extension, in the right order.
+def _joined(curve, extension, tol, prepend_extension):
+    """`PolyCurve` of the curve and its extension, in the order planned by Rust.
 
-    the reference CAD application joins the extension to the original curve. `PolyCurve.Append` provides that
-    operation, while `RemoveNesting`
-    flattens the result when the input was itself a polycurve, so a curve
-    extended twice does not grow a tree of nested polycurves.
+    `PolyCurve.Append` joins the extension to the untouched original curve,
+    while `RemoveNesting` flattens the result when the input was itself a
+    polycurve, so a curve extended twice does not grow a tree of nested
+    polycurves.
     """
     pc = r3.PolyCurve()
-    first, second = ((curve, extension) if which == "End"
-                     else (extension, curve))
+    first, second = ((extension, curve) if prepend_extension
+                     else (curve, extension))
     for part in (first, second):
         if not pc.Append(part):
             raise ValueError(
@@ -414,6 +406,14 @@ def _normalise_style(style):
         if name.lower() == key:
             return name
     raise ValueError(f"unknown Extend type {style!r}; valid: {', '.join(STYLES)}")
+
+
+def _normalise_join(join):
+    key = str(join).strip().lower()
+    for name in JOIN_MODES:
+        if name.lower() == key:
+            return name
+    raise ValueError(f"unknown Extend Join {join!r}; valid: {', '.join(JOIN_MODES)}")
 
 
 def _end_segment(curve, which):

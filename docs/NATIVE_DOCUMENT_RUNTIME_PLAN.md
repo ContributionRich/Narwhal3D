@@ -131,25 +131,46 @@ wrapper type and the recipe tree. Python holds only handles and a decoded-shape 
 a changed object (Move, Rotate, edit) always gets a NEW key, never a rewritten entry. A
 document object (16-byte UUID) is bound to the handle its geometry names, in the same store.
 
-**Undo/Redo.** Each Undo record payload carries an O(1) copy-on-write capture of the
-entries and bindings. Since this slice the **native history owns that capture**
-(`attach_masters`, see `native/application_core/HISTORY.md`): the payload's registration
-in `native_history.py` transfers ownership and detaches the Python release, and Rust
-releases the capture when the payload retires (drop, garbage, close). A restore takes the
-target payload's capture and reinstates the exact entries and bindings, so Undo/Redo
-never depends on the Python cache or on the live entry still existing. One Undo history.
+**Undo/Redo.** Each Undo record payload owns an O(1) copy-on-write capture of the
+entries and bindings, taken by the native history itself when the payload is registered
+(`take_masters`, see `native/application_core/HISTORY.md`); no host ever holds a capture
+handle. A pre-command baseline that becomes a record's `before` only after the command
+ran (a failed publication keeping an external edit) carries its command's rollback scope
+(`NarwhalModel.baseline`), and the history adopts a copy of that scope's capture: the
+baseline's state, never the state at record time. Rust releases the capture when the
+payload retires (drop, garbage, close). A restore takes the target payload's capture and
+reinstates the exact entries and bindings, so Undo/Redo never depends on the Python cache
+or on the live entry still existing. A snapshot no history registered has no master route
+and its restore is refused by name (`masters_not_history_owned`). One Undo history.
 
 **Save/reload (audit gate 6).** Saving writes each solid's recipe tree; reload rebuilds the
 master in OCCT from it (`narwhal_document.commit_masters`), registers a fresh key and binds
 the object. Nothing process-local is trusted across a reload.
 
-**What Python keeps (glue only).** Taking the capture at a record boundary
-(`_snapshot_document`), naming which keys/objects a restore touches, decoding bytes into a
-shape for OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
-1. restore driven by the history itself (`restore_masters` on prepare/commit nav, binary
-   key/object lists, not JSON) instead of the Python handle call;
-2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`;
-3. rollback values (registry rollback, not history payloads) owned natively too;
+**What Python keeps (glue only).** Naming which payload or rollback scope a capture
+comes from, naming which keys/objects a restore touches, decoding bytes into a shape for
+OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
+1. DONE: restore driven by the history itself (`narwhal_history_restore_masters_v1`,
+   by payload, binary key/object lists, not JSON); an adopted capture has no other
+   restore route, and a refusal raises by name;
+2. DONE: captures taken in Rust (`take_masters`) when a payload registers;
+   `MasterStoreSnapshot` and the handle restore ABI (`narwhal_master_store_snapshot_v1`,
+   `restore_v1`, `restore_objects_v1`, `release_v1`) are removed. The six publication
+   baselines that may become a record's `before` late (guarded add, Boolean, Join, Cap,
+   Sweep1 alignment and Freeform) carry their rollback scope; a closed scope
+   (`masters_rollback_closed`) or a re-registered retired snapshot
+   (`masters_capture_retired`) is refused by name. Proven byte-identical (SHA256) per
+   state across Boolean, Move, Fillet, Undo x3, Redo x3 and the failing-command chain
+   (`spike/test_native_master_store.py`);
+3. DONE: command rollback owned natively. A failed command (paste/fragment, library
+   insert, Point, native edits, CurveThroughPolyline, Project) and every registry
+   rollback value (`master_registry_snapshot`) take a scoped rollback token
+   (`narwhal_master_rollback_take/restore/release_v1`): application_core owns the
+   capture, `model.restore(snap, rollback)` restores only from it, and Rust frees it
+   when the scope closes; closing a scope also frees every scope opened inside it, so
+   a leaked nested token never waits on Python garbage collection. A history adopts
+   only a COPY of an open scope's capture (step 2), never the token itself, and a
+   history release never frees one (13);
 4. object bindings driven by native document edits (S5), not `model.py` table hooks;
 5. then retire the Python capture/restore glue and its mutants, with Windows qualification.
 

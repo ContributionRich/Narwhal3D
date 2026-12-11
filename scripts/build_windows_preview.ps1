@@ -1209,6 +1209,16 @@ application.narwhal_runtime_hash_abi.restype = ctypes.c_uint32
 if application.narwhal_runtime_hash_abi() != 1:
     raise SystemExit("application-core runtime hash ABI mismatch")
 getattr(application, "narwhal_runtime_hash_file_v1")
+application.narwhal_clipboard_envelope_abi.argtypes = []
+application.narwhal_clipboard_envelope_abi.restype = ctypes.c_uint32
+if application.narwhal_clipboard_envelope_abi() != 1:
+    raise SystemExit("application-core clipboard envelope ABI mismatch")
+getattr(application, "narwhal_clipboard_envelope_json")
+application.narwhal_recent_files_abi.argtypes = []
+application.narwhal_recent_files_abi.restype = ctypes.c_uint32
+if application.narwhal_recent_files_abi() != 1:
+    raise SystemExit("application-core recent files ABI mismatch")
+getattr(application, "narwhal_recent_files_json")
 application.nc_abi_version.argtypes = []
 application.nc_abi_version.restype = ctypes.c_uint32
 if application.nc_abi_version() != 1:

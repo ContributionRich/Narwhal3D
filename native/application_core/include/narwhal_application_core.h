@@ -99,10 +99,10 @@ int64_t narwhal_master_store_read_v1(const uint8_t *key, size_t key_len, uint32_
 int32_t narwhal_master_store_drop_v1(const uint8_t *key, size_t key_len,
                                      uint64_t expected_generation);
 int32_t narwhal_master_store_clear_v1(void);
-int32_t narwhal_master_store_snapshot_v1(uint64_t *handle);
-int32_t narwhal_master_store_restore_v1(uint64_t handle, const uint8_t *keys,
-                                        size_t keys_len, uint64_t *restored);
-int32_t narwhal_master_store_release_v1(uint64_t handle);
+/* Exact-master captures have no host handle: an Undo record's capture is taken and
+ * owned by the history (`take_masters`) and restored only through
+ * narwhal_history_restore_masters_v1; a failed command's only through its rollback
+ * scope below. */
 int32_t narwhal_master_store_stats_v1(uint64_t *entries, uint64_t *snapshots,
                                       uint64_t *data_bytes);
 /* ABI2 object identity. A document object (16-byte UUID, never nil) is bound to the
@@ -111,9 +111,6 @@ int32_t narwhal_master_store_stats_v1(uint64_t *entries, uint64_t *snapshots,
  * the key length, copying when it fits, or a negated status; generation 0 when
  * none). copy_v1 binds target to source's handle (copies stay independent: a changed
  * object is rebound to a NEW key). drop_v1 on a key a live object is bound to -> 9.
- * restore_objects_v1 takes `count` concatenated ids: each returns to its captured
- * binding (exact entry reinstated) or, if the capture had none, is unbound; validated
- * as a whole first. restore_v1 with NULL keys also restores every binding.
  */
 int32_t narwhal_master_store_bind_object_v1(const uint8_t *object, const uint8_t *key,
                                             size_t key_len, uint64_t generation);
@@ -121,10 +118,8 @@ int32_t narwhal_master_store_unbind_object_v1(const uint8_t *object);
 int32_t narwhal_master_store_copy_object_v1(const uint8_t *source, const uint8_t *target);
 int64_t narwhal_master_store_object_v1(const uint8_t *object, uint64_t *generation,
                                        uint8_t *key, size_t capacity);
-int32_t narwhal_master_store_restore_objects_v1(uint64_t handle, const uint8_t *objects,
-                                                size_t count, uint64_t *changed);
 int32_t narwhal_master_store_object_stats_v1(uint64_t *bound);
-/* 1 in *equal when two snapshots hold the same (key, generation, recipe) entries and
+/* 1 in *equal when two rollback scopes hold the same (key, generation, recipe) entries and
  * the same object bindings. */
 int32_t narwhal_master_store_snapshot_equal_v1(uint64_t a, uint64_t b, uint8_t *equal);
 /* User settings file ABI1 (user_settings.rs): settings-path resolution,
@@ -143,6 +138,42 @@ ptrdiff_t narwhal_user_settings_json(const uint8_t *input, size_t length,
 uint32_t narwhal_selection_state_abi(void); /* 1 */
 ptrdiff_t narwhal_selection_state_json(const uint8_t *input, size_t length,
                                        uint8_t *output, size_t capacity);
+/* Command-rollback scopes (not Undo history captures). take_v1 opens a scope: an O(1)
+ * copy-on-write capture of every entry and binding that application_core owns.
+ * restore_v1 with whole=1 reinstates every captured entry and binding (keys/objects
+ * empty); whole=0 reinstates the '\n'-separated keys, then returns the `count`
+ * 16-byte objects to their captured bindings. release_v1 closes the scope and every
+ * scope opened after it that is still open; Rust frees each capture and writes how
+ * many (`freed` may be NULL). A history adopts a COPY of an open scope's capture when
+ * a pre-command baseline becomes a record's `before` (`take_masters` with `rollback`);
+ * the scope stays its command's. A history capture used here -> 13. At most 4096
+ * open scopes (5, limit).
+ */
+int32_t narwhal_master_rollback_take_v1(uint64_t *token);
+int32_t narwhal_master_rollback_restore_v1(uint64_t token, uint32_t whole,
+                                           const uint8_t *keys, size_t keys_len,
+                                           const uint8_t *objects, size_t count,
+                                           uint64_t *restored, uint64_t *changed);
+int32_t narwhal_master_rollback_release_v1(uint64_t token, uint64_t *freed);
+int32_t narwhal_master_rollback_stats_v1(uint64_t *open);
+/* Additive clipboard fragment envelope ABI1 (clipboard_envelope.rs).
+ * Stateless UTF-8 JSON encode/decode for Narwhal3D document-fragment envelopes
+ * (prefix, version gate, base64, streaming-bounded zlib, JSON schema + layer cycles).
+ * Returns -1 with zero writes on null input/output, overlapping buffers, or oversized
+ * descriptors; otherwise returns required byte length and copies only when <= capacity.
+ */
+uint32_t narwhal_clipboard_envelope_abi(void);
+ptrdiff_t narwhal_clipboard_envelope_json(const uint8_t *input, size_t length,
+                                          uint8_t *output, size_t capacity);
+/* Shared recent-files (MRU) ABI1 (#519): delegates to narwhal_startup::recent_files.
+ * UTF-8 JSON request/reply, same descriptor, overlap and minimum-output (4096) contract
+ * as narwhal_session_json. Input <=1 MiB. Operations:
+ *   {"op":"add","store":"...","path":"...","limit":10} -> {"status":"ok","path":"..."}
+ *   {"op":"items","store":"...","limit":10,"include_missing":false} -> {"status":"ok","items":[...]}
+ */
+uint32_t narwhal_recent_files_abi(void); /* 1 */
+ptrdiff_t narwhal_recent_files_json(const uint8_t *input, size_t length,
+                                    uint8_t *output, size_t capacity);
 #ifdef __cplusplus
 }
 #endif
