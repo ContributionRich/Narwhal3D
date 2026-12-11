@@ -205,6 +205,166 @@ impl Event {
     fn is_press(&self) -> bool {
         self.value == Value::Press
     }
+
+    /// Translate a normalized `host_core` `NhInputEvent` (ABI 1) directly into a
+    /// routing [`Event`] without Python or Blender string identifiers (#216).
+    ///
+    /// Returns `None` if `kind`, `value`, `modifiers`, or `text_utf8` violates the
+    /// `host_core::input` contract (unknown modifier bits, invalid/multi-scalar/control
+    /// UTF-8, or text attached to a non-key-press event).
+    pub fn from_native_input(
+        kind: u32,
+        value: u32,
+        code: u32,
+        modifiers: u32,
+        text_utf8: &[u8],
+        unicode16: bool,
+    ) -> Option<Event> {
+        // host_core::input constants (ABI 1): SHIFT=1, CTRL=2, ALT=4, META=8, HYPER=16.
+        // Note: SHIFT and CTRL are transposed relative to routing::{CTRL=1, SHIFT=2}.
+        const NH_KIND_KEY: u32 = 1;
+        const NH_KIND_BUTTON: u32 = 2;
+        const NH_KIND_MOTION: u32 = 3;
+        const NH_KIND_WHEEL: u32 = 4;
+        const NH_KIND_FOCUS: u32 = 5;
+        const NH_VAL_NONE: u32 = 0;
+        const NH_VAL_PRESS: u32 = 1;
+        const NH_VAL_RELEASE: u32 = 2;
+        const NH_VAL_REPEAT: u32 = 3;
+        const NH_VAL_DOUBLE: u32 = 4;
+        const NH_MOD_ALL: u32 = 1 | 2 | 4 | 8 | 16;
+
+        if modifiers & !NH_MOD_ALL != 0 {
+            return None;
+        }
+        let mut mods = 0u32;
+        if modifiers & 1 != 0 {
+            mods |= SHIFT;
+        }
+        if modifiers & 2 != 0 {
+            mods |= CTRL;
+        }
+        if modifiers & 4 != 0 {
+            mods |= ALT;
+        }
+        if modifiers & 8 != 0 {
+            mods |= OSKEY;
+        }
+
+        let (unicode, ascii) = if text_utf8.is_empty() {
+            (Text::Absent, Text::Absent)
+        } else {
+            if kind != NH_KIND_KEY || !matches!(value, NH_VAL_PRESS | NH_VAL_REPEAT) {
+                return None;
+            }
+            let s = std::str::from_utf8(text_utf8).ok()?;
+            let mut chars = s.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() || ch.is_control() {
+                return None;
+            }
+            let cp = [ch as u32];
+            let uni = Text::classify(&cp, unicode16);
+            let asc = if ch.is_ascii() { uni } else { Text::Absent };
+            (uni, asc)
+        };
+
+        let (key, val) = match kind {
+            NH_KIND_KEY => {
+                let val = match value {
+                    NH_VAL_PRESS => Value::Press,
+                    NH_VAL_RELEASE => Value::Release,
+                    NH_VAL_REPEAT => {
+                        mods |= REPEAT;
+                        Value::Press
+                    }
+                    _ => return None,
+                };
+                let key = match code {
+                    0x100 => Key::Esc,
+                    0x101 => Key::Ret,
+                    0x102 => Key::Tab,
+                    0x103 => Key::BackSpace,
+                    0x104 => Key::Del,
+                    0x105 => Key::Insert,
+                    0x106 => Key::Home,
+                    0x107 => Key::End,
+                    0x10A => Key::Left,
+                    0x10B => Key::Right,
+                    0x10C => Key::Up,
+                    0x10D => Key::Down,
+                    0x111 => Key::F2,
+                    0x130 => Key::LeftShift,
+                    0x131 => Key::RightShift,
+                    0x134 => Key::LeftAlt,
+                    0x135 => Key::RightAlt,
+                    0x14F => Key::NumpadEnter,
+                    0x20 => Key::Space,
+                    0x41 => Key::A,
+                    0x43 => Key::C,
+                    0x56 => Key::V,
+                    0x58 => Key::X,
+                    0x59 => Key::Y,
+                    0x5A => Key::Z,
+                    _ => Key::Other,
+                };
+                (key, val)
+            }
+            NH_KIND_BUTTON => {
+                let val = match value {
+                    NH_VAL_PRESS => Value::Press,
+                    NH_VAL_RELEASE => Value::Release,
+                    NH_VAL_DOUBLE => Value::DoubleClick,
+                    _ => return None,
+                };
+                let key = match code {
+                    1 => Key::LeftMouse,
+                    2 => Key::MiddleMouse,
+                    3 => Key::RightMouse,
+                    4..=7 => Key::Other,
+                    _ => return None,
+                };
+                (key, val)
+            }
+            NH_KIND_MOTION => {
+                if value != NH_VAL_NONE || code != 0 {
+                    return None;
+                }
+                (Key::MouseMove, Value::Other)
+            }
+            NH_KIND_WHEEL => {
+                if value != NH_VAL_PRESS {
+                    return None;
+                }
+                let key = match code {
+                    1 => Key::WheelUp,
+                    2 => Key::WheelDown,
+                    3..=4 => Key::Other,
+                    _ => return None,
+                };
+                (key, Value::Press)
+            }
+            NH_KIND_FOCUS => {
+                if code != 0 {
+                    return None;
+                }
+                match value {
+                    NH_VAL_PRESS => (Key::Other, Value::Other),
+                    NH_VAL_RELEASE => (Key::WindowDeactivate, Value::Other),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+
+        Some(Event {
+            key,
+            value: val,
+            mods,
+            unicode,
+            ascii,
+        })
+    }
 }
 
 // --------------------------------------------------------------------------------

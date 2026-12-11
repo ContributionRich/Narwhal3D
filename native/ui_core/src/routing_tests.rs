@@ -1028,3 +1028,91 @@ fn routing_overhead() {
     // Generous bound so debug builds pass; release measures far below it.
     assert!(ffi_ns < 20_000.0 && plan_ns < 20_000.0);
 }
+
+#[test]
+fn native_input_bridge_matches_modal_plan_and_console_route() {
+    // host_core::input constants: SHIFT=1, CTRL=2, ALT=4, META=8.
+    const NH_KEY: u32 = 1;
+    const NH_PRESS: u32 = 1;
+    const NH_RELEASE: u32 = 2;
+    const NH_REPEAT: u32 = 3;
+    const NH_SHIFT: u32 = 1;
+    const NH_CTRL: u32 = 2;
+
+    // Enter / NumpadEnter submit; Esc / Tab route to head console actions.
+    let enter = Event::from_native_input(NH_KEY, NH_PRESS, 0x101, NH_SHIFT, b"", false).unwrap();
+    assert!(enter.shift() && !enter.ctrl());
+    assert_eq!(
+        stages(enter, GUMBALL_DRAG, 0),
+        [Stage::OfferPopups, Stage::Console(A::Submit)]
+    );
+    let pad_enter = Event::from_native_input(NH_KEY, NH_PRESS, 0x14F, 0, b"", false).unwrap();
+    assert_eq!(
+        console_route(&pad_enter, CONSOLE_FOCUSED).action,
+        A::PassThrough
+    );
+    assert_eq!(
+        stages(pad_enter, LAYER_RENAME, 0),
+        [
+            Stage::OfferPopups,
+            Stage::Field(Field::LayerRename, FieldKey::Enter)
+        ]
+    );
+    let esc = Event::from_native_input(NH_KEY, NH_PRESS, 0x100, 0, b"", false).unwrap();
+    assert_eq!(
+        stages(esc, EXIT_CONFIRM | FLYOUT_OPEN, 0),
+        [Stage::CancelExit]
+    );
+    let tab = Event::from_native_input(NH_KEY, NH_PRESS, 0x102, 0, b"", false).unwrap();
+    assert_eq!(console_route(&tab, 0).action, A::Tab);
+
+    // Modifier transposition: host_core CTRL=2 -> routing CTRL=1, SHIFT=1 -> routing SHIFT=2.
+    let ctrl_a =
+        Event::from_native_input(NH_KEY, NH_PRESS, b'A' as u32, NH_CTRL, b"", false).unwrap();
+    assert!(ctrl_a.ctrl() && !ctrl_a.shift());
+    assert_eq!(
+        console_route(&ctrl_a, CONSOLE_FOCUSED | TAIL).action,
+        A::SelectAll
+    );
+    let shift_left =
+        Event::from_native_input(NH_KEY, NH_PRESS, 0x10A, NH_SHIFT, b"", false).unwrap();
+    assert_eq!(
+        console_route(&shift_left, CONSOLE_FOCUSED | TAIL),
+        ConsoleRoute {
+            action: A::Left,
+            select: true,
+            text: TextSource::None,
+            shift: false,
+        }
+    );
+
+    // Multi-byte UTF-8 scalar ('é' / '€') routes as Unicode-only printable text (ascii=Absent).
+    let euro =
+        Event::from_native_input(NH_KEY, NH_PRESS, 0, 0, "\u{20ac}".as_bytes(), false).unwrap();
+    assert_eq!(euro.unicode, Text::Printable);
+    assert_eq!(euro.ascii, Text::Absent);
+    assert_eq!(
+        console_route(&euro, CONSOLE_FOCUSED | TAIL),
+        ConsoleRoute {
+            action: A::Insert,
+            select: false,
+            text: TextSource::Unicode,
+            shift: false,
+        }
+    );
+
+    // Repeat sets REPEAT flag while keeping Value::Press (matching Blender's event model).
+    let rep_back = Event::from_native_input(NH_KEY, NH_REPEAT, 0x103, 0, b"", false).unwrap();
+    assert!(rep_back.repeat());
+    assert_eq!(
+        console_route(&rep_back, CONSOLE_FOCUSED | TAIL).action,
+        A::Backspace
+    );
+
+    // Invalid shapes are rejected cleanly without panic.
+    assert!(Event::from_native_input(NH_KEY, NH_RELEASE, b'A' as u32, 0, b"a", false).is_none());
+    assert!(Event::from_native_input(NH_KEY, NH_PRESS, b'A' as u32, 0, b"ab", false).is_none());
+    assert!(Event::from_native_input(NH_KEY, NH_PRESS, b'A' as u32, 0, &[0xC3], false).is_none());
+    assert!(Event::from_native_input(NH_KEY, NH_PRESS, b'A' as u32, 0x20, b"", false).is_none());
+    assert!(Event::from_native_input(99, NH_PRESS, 0, 0, b"", false).is_none());
+}

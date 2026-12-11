@@ -33,14 +33,14 @@ impl EventHandler for DropTracker {
 fn conformance_suite_passes_against_fake_host() {
     let host = FakeHost::default();
     let report = run_conformance_suite(&host).expect("fake host conformance should pass");
-    assert_eq!(report.checks_passed, 7);
+    assert_eq!(report.checks_passed, 8);
 }
 
 #[test]
 fn conformance_suite_passes_against_real_host_core() {
     let backend = HostCoreBackend;
     let report = run_conformance_suite(&backend).expect("real host_core conformance should pass");
-    assert_eq!(report.checks_passed, 7);
+    assert_eq!(report.checks_passed, 8);
 }
 
 #[test]
@@ -446,5 +446,91 @@ fn review_codec_extremes_and_real_backend_scope_invalidation() {
         session.dispatch_redraw(window, |_| panic!("stale window hook invoked")),
         Err(SdkError::Stale)
     );
+    session.close_and_destroy().map_err(|(_, e)| e).unwrap();
+}
+
+#[derive(Clone, Default)]
+struct RecordingInput {
+    events: Vec<(u32, u32, String)>,
+}
+
+impl narwhal_host_sdk::InputHandler for RecordingInput {
+    fn on_input(
+        &mut self,
+        event: narwhal_host_sdk::InputEvent,
+    ) -> narwhal_host_sdk::InputDisposition {
+        let text = std::str::from_utf8(&event.text[..event.text_len as usize])
+            .unwrap_or("")
+            .to_string();
+        self.events.push((event.code, event.flags, text));
+        if event.code == narwhal_host_sdk::input_abi::KEY_ENTER {
+            narwhal_host_sdk::InputDisposition::Handled
+        } else {
+            narwhal_host_sdk::InputDisposition::Pass
+        }
+    }
+}
+
+#[test]
+fn native_input_registration_teardown_reregistration_and_busy_retry() {
+    use narwhal_host_sdk::{abi_input_key, input_abi};
+
+    let host = FakeHost::default();
+    let session = HostSession::open(&host).unwrap();
+    let doc = session.create_document().unwrap();
+    let win = session.create_window(doc).unwrap();
+
+    // Register, capture, deliver UTF-8 key, then force BUSY on unregister.
+    let reg = session
+        .register_input_handler(RecordingInput::default())
+        .unwrap();
+    reg.capture(win).unwrap();
+    let euro = abi_input_key(
+        win,
+        input_abi::VALUE_PRESS,
+        input_abi::KEY_UNMAPPED,
+        0,
+        "\u{20ac}",
+    )
+    .unwrap();
+    let res = session.dispatch_native_input(euro).unwrap();
+    assert_eq!((res.handled, res.delivered), (0, 1));
+
+    host.set_policy(|p| p.force_busy_on_unregister = true);
+    let (reg, err) = reg.unregister().err().unwrap();
+    assert_eq!(err, SdkError::Busy);
+
+    // Registration stayed alive after BUSY and can still receive events.
+    let enter = abi_input_key(win, input_abi::VALUE_PRESS, input_abi::KEY_ENTER, 0, "").unwrap();
+    let res2 = session.dispatch_native_input(enter).unwrap();
+    assert_eq!((res2.handled, res2.delivered), (1, 1));
+
+    // Clear BUSY: unregister now succeeds and recovers handler without leaks.
+    host.set_policy(|p| p.force_busy_on_unregister = false);
+    let old_handle = reg.handle();
+    let recovered = reg.unregister().map_err(|(_, e)| e).unwrap();
+    assert_eq!(
+        recovered.events,
+        vec![
+            (
+                input_abi::KEY_UNMAPPED,
+                input_abi::FLAG_CAPTURED,
+                "\u{20ac}".to_string()
+            ),
+            (
+                input_abi::KEY_ENTER,
+                input_abi::FLAG_CAPTURED,
+                String::new()
+            ),
+        ]
+    );
+
+    // Re-registration reuses the slot with strictly advancing generation.
+    let reg2 = session
+        .register_input_handler(RecordingInput::default())
+        .unwrap();
+    assert_eq!(reg2.handle().slot, old_handle.slot);
+    assert!(reg2.handle().generation > old_handle.generation);
+    let _ = reg2.unregister().map_err(|(_, e)| e).unwrap();
     session.close_and_destroy().map_err(|(_, e)| e).unwrap();
 }

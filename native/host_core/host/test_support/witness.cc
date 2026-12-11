@@ -270,6 +270,69 @@ static void input_case(bContext &c)
 extern "C" int32_t narwhal_host_core_service_register(NhCallback, uintptr_t,
                                                    NhCallbackHandle *) noexcept;
 extern "C" int32_t narwhal_host_core_service_unregister(NhCallbackHandle) noexcept;
+extern "C" int32_t narwhal_host_core_input_register(NhInputCallback, uintptr_t,
+                                                    NhCallbackHandle *) noexcept;
+extern "C" int32_t narwhal_host_core_input_unregister(NhCallbackHandle) noexcept;
+extern "C" int32_t narwhal_host_core_input_capture(NhCallbackHandle) noexcept;
+extern "C" int32_t narwhal_host_core_input_release(NhCallbackHandle) noexcept;
+static unsigned input_reg_calls = 0, input_reg_captured = 0;
+extern "C" uint32_t input_reg_callback(uintptr_t userdata, NhInputEvent event) noexcept
+{
+  assert(userdata == 99 && test_main_thread);
+  ++input_reg_calls;
+  if (event.flags & NH_INPUT_FLAG_CAPTURED) {
+    ++input_reg_captured;
+  }
+  if (event.kind == NH_INPUT_KEY && event.value == NH_INPUT_PRESS && event.code == NH_KEY_ENTER) {
+    return NH_INPUT_HANDLED;
+  }
+  return NH_INPUT_PASS;
+}
+// #216: external native input registration, capture, re-registration and teardown.
+static void input_registration_case(bContext &c)
+{
+  NhCallbackHandle h{};
+  assert(narwhal_host_core_input_register(input_reg_callback, 99, nullptr) == NH_MALFORMED);
+  assert(narwhal_host_core_input_register(nullptr, 99, &h) == NH_MALFORMED);
+  test_main_thread = false;
+  assert(narwhal_host_core_input_register(input_reg_callback, 99, &h) == NH_FAILED);
+  test_main_thread = true;
+  // Default session (no pilot flag): registration starts session lazily.
+  unsetenv("NARWHAL_HOST_CORE_PILOT");
+  unsetenv("NARWHAL_HOST_CORE_INPUT_PILOT");
+  assert(narwhal_host_core_input_register(input_reg_callback, 99, &h) == NH_OK && h.slot != 0);
+  // Capture before first tick (no window scope yet) is refused with NH_STALE.
+  assert(narwhal_host_core_input_capture(h) == NH_STALE);
+  WM_narwhal_host_core_tick(&c);
+  assert(narwhal_host_core_input_capture(h) == NH_OK);
+  const wmEvent enter = make_event(EVT_RETKEY, KM_PRESS);
+  assert(WM_narwhal_host_core_input(&c, c.win, &enter));
+  assert(input_reg_calls >= 1 && input_reg_captured >= 1);
+  assert(narwhal_host_core_input_release(h) == NH_OK);
+  assert(narwhal_host_core_input_release(h) == NH_STALE);
+  // Guarded replacement refuses registration/capture with NH_BUSY and drops old captures.
+  assert(narwhal_host_core_input_capture(h) == NH_OK);
+  assert(WM_narwhal_host_core_invalidate_begin());
+  NhCallbackHandle h_busy{};
+  assert(narwhal_host_core_input_register(input_reg_callback, 99, &h_busy) == NH_BUSY);
+  assert(narwhal_host_core_input_capture(h) == NH_BUSY);
+  WM_narwhal_host_core_invalidate_end();
+  WM_narwhal_host_core_tick(&c);
+  assert(narwhal_host_core_input_release(h) == NH_STALE);
+  // Unregister, double-unregister (STALE), then re-register with advancing generation.
+  assert(narwhal_host_core_input_unregister(h) == NH_OK);
+  assert(narwhal_host_core_input_unregister(h) == NH_STALE);
+  NhCallbackHandle h2{};
+  assert(narwhal_host_core_input_register(input_reg_callback, 99, &h2) == NH_OK);
+  assert(h2.slot == h.slot && h2.generation > h.generation);
+  assert(WM_narwhal_host_core_input(&c, c.win, &enter));
+  assert(WM_narwhal_host_core_exit());
+  assert(narwhal_host_core_input_unregister(h2) == NH_CLOSED);
+  assert(narwhal_host_core_input_register(input_reg_callback, 99, &h2) == NH_CLOSED);
+  assert(narwhal_host_core_input_capture(h2) == NH_CLOSED);
+  assert(narwhal_host_core_input_release(h2) == NH_CLOSED);
+  std::fprintf(stderr, "input_reg calls %u captured %u\n", input_reg_calls, input_reg_captured);
+}
 static unsigned service_ticks = 0, service_other = 0;
 extern "C" void service_callback(uintptr_t userdata, NhEvent event) noexcept
 {
@@ -346,6 +409,10 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && std::strcmp(argv[1], "service") == 0) {
     service_case(c);
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "input_reg") == 0) {
+    input_registration_case(c);
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "input") == 0) {
