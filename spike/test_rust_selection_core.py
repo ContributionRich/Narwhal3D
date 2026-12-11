@@ -85,6 +85,7 @@ NEWER_ARTIFACT_EXPORTS = [
     "narwhal_min_screen_rect_distances2_f64",
     "narwhal_nearest_projected_polylines_clipped_f64",
     "narwhal_nearest_projected_sample_f64",
+    "narwhal_occlusion_ray_f64",
     "narwhal_reached_aabb_indices_f64",
     "narwhal_reached_screen_rect_indices_f64",
     "narwhal_subobject_nearest_polyline_v1",
