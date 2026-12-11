@@ -2507,11 +2507,11 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
 }
 
 // ------------------------------------------------------------------ Cylinder (#488)
-// MEASURED from commands.py CylinderCmd + _StickySizeMixin + SizeStepMixin:
-// base -> radius/Diameter -> end height, sticky defaults <1.000>/<5.000> accepted by Enter,
-// Diameter toggle (halving typed value), positive check, Esc cancel, and host hand-off for
-// construction modes.
-static CYLINDER_STICKY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// MEASURED (research_all_13 #035, research_preview_14 P03):
+// base -> radius/Diameter -> end height, first-use sticky defaults <1.000>/<5.000>
+// accepted by Enter (and host-supplied per-session sticky defaults via
+// nc_session_set_cylinder_sticky), Diameter toggle (halving typed value), positive check,
+// Esc cancel, and host hand-off for construction modes and Circumference/Area.
 
 fn cylinder(revision: u64) -> SessionHandle {
     let (s, first) = create_command(14, revision, ptr::null());
@@ -2525,12 +2525,7 @@ fn cylinder(revision: u64) -> SessionHandle {
 }
 
 #[test]
-fn cylinder_radius_and_diameter_produce_the_same_effect_and_update_sticky() {
-    let _guard = CYLINDER_STICKY_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
-
+fn cylinder_radius_and_diameter_produce_the_same_effect() {
     // Base (0,0,0), radius 5, end height 10 -> r=5, h=10.
     let s = cylinder(0);
     let r1 = feed(s, &text(1, 0, "0,0,0")).unwrap();
@@ -2565,12 +2560,14 @@ fn cylinder_radius_and_diameter_produce_the_same_effect_and_update_sticky() {
     );
     nc_session_destroy(s);
 
-    // Typed Diameter 10 produces the exact same r=5, h=10 effect.
+    // Typed Diameter 10 produces the exact same r=5, h=10 effect; host-supplied sticky (5, 10)
+    // is shown at Radius and End prompts (suppressed in Diameter mode).
     let s = cylinder(1);
+    assert_eq!(nc_session_set_cylinder_sticky(s, 5.0, 10.0), OK);
     let r1 = feed(s, &text(1, 1, "0,0,0")).unwrap();
     assert!(
         r1.prompt.starts_with("Radius <5.000> ( Diameter "),
-        "previous run updated sticky radius: {}",
+        "host-supplied sticky radius: {}",
         r1.prompt
     );
     let d_toggle = feed(s, &text(2, 1, "Diameter")).unwrap();
@@ -2622,53 +2619,80 @@ fn cylinder_radius_and_diameter_produce_the_same_effect_and_update_sticky() {
 }
 
 #[test]
-fn cylinder_enter_reuses_sticky_radius_and_height_from_previous_run() {
-    let _guard = CYLINDER_STICKY_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
+fn cylinder_per_session_sticky_has_no_global_state_and_validates_contract() {
+    // Two concurrent Cylinder sessions carry independent sticky defaults (proving no global).
+    let s1 = cylinder(0);
+    let s2 = cylinder(0);
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 3.0, 7.0), OK);
+    assert_eq!(nc_session_set_cylinder_sticky(s2, 7.0, 12.0), OK);
 
-    // First run with diameter 14 (radius 7) and height 12.
-    let s = cylinder(0);
-    feed(s, &text(1, 0, "0,0,0")).unwrap();
-    feed(s, &text(2, 0, "Diameter")).unwrap();
-    feed(s, &text(3, 0, "14")).unwrap();
-    let e = feed(s, &text(4, 0, "12")).unwrap();
-    assert_eq!(effect_points(s, 4, e.effect).unwrap()[3], [7.0, 12.0, 0.0]);
-    resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Cylinder1")).unwrap();
-    nc_session_destroy(s);
+    // Invalid values are refused without mutating the session's sticky defaults.
+    for (r, h) in [
+        (0.0, 5.0),
+        (-1.0, 5.0),
+        (f64::NAN, 5.0),
+        (f64::INFINITY, 5.0),
+        (1.0, 0.0),
+        (1.0, -2.0),
+        (1.0, f64::NAN),
+    ] {
+        assert_eq!(nc_session_set_cylinder_sticky(s1, r, h), MALFORMED);
+    }
 
-    // Second run: Enter at Radius reuses sticky 7.0, Enter at End reuses sticky 12.0.
-    let s = cylinder(1);
-    let r1 = feed(s, &text(1, 1, "1,2,3")).unwrap();
+    // Non-Cylinder session returns UNSUPPORTED.
+    let (circle, _) = create_command(13, 0, ptr::null());
+    assert_eq!(nc_session_set_cylinder_sticky(circle, 2.0, 4.0), UNSUPPORTED);
+    nc_session_destroy(circle);
+
+    // s1 uses (3.0, 7.0) on Enter; s2 uses (7.0, 12.0) on Enter.
+    let r1 = feed(s1, &text(1, 0, "1,2,3")).unwrap();
+    assert!(r1.prompt.starts_with("Radius <3.000>"), "{}", r1.prompt);
+    let r2 = feed(s1, &input(2, 0, INPUT_ENTER)).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <7.000>"),
+        "{}",
+        r2.prompt
+    );
+    let e1 = feed(s1, &text(3, 0, "  ")).unwrap();
+    assert_eq!((e1.transition, e1.effect_kind), (2, 13));
+    assert_eq!(
+        effect_points(s1, 3, e1.effect).unwrap(),
+        vec![
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [3.0, 7.0, 0.0],
+        ]
+    );
+    // While an effect is pending -> BUSY; after resolve -> CLOSED; after destroy -> STALE.
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 2.0, 2.0), BUSY);
+    resolve(s1, &outcome(3, e1.effect, 1, OUTCOME_APPLIED, "Cylinder1")).unwrap();
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 2.0, 2.0), CLOSED);
+    nc_session_destroy(s1);
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 2.0, 2.0), STALE);
+
+    // s2 was untouched by s1's completion (no process-global mutation).
+    let r1 = feed(s2, &text(1, 0, "0,0,0")).unwrap();
     assert!(r1.prompt.starts_with("Radius <7.000>"), "{}", r1.prompt);
-    let r2 = feed(s, &input(2, 1, INPUT_ENTER)).unwrap();
+    let r2 = feed(s2, &input(2, 0, INPUT_ENTER)).unwrap();
     assert!(
         r2.prompt.starts_with("End of cylinder <12.000>"),
         "{}",
         r2.prompt
     );
-    let e = feed(s, &text(3, 1, "  ")).unwrap();
-    assert_eq!((e.transition, e.effect_kind), (2, 13));
-    assert_eq!(
-        effect_points(s, 3, e.effect).unwrap(),
-        vec![
-            [1.0, 2.0, 3.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [7.0, 12.0, 0.0],
-        ]
-    );
-    nc_session_destroy(s);
+    let e2 = feed(s2, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(effect_points(s2, 3, e2.effect).unwrap()[3], [7.0, 12.0, 0.0]);
+    nc_session_destroy(s2);
+
+    // A fresh session without set_cylinder_sticky starts at first-use defaults (1.0, 5.0).
+    let s3 = cylinder(0);
+    let r1 = feed(s3, &text(1, 0, "0,0,0")).unwrap();
+    assert!(r1.prompt.starts_with("Radius <1.000>"), "{}", r1.prompt);
+    nc_session_destroy(s3);
 }
 
 #[test]
 fn cylinder_zero_or_negative_dimensions_refused_and_escape_cancels_cleanly() {
-    let _guard = CYLINDER_STICKY_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
-
     for (rad, h) in [("0", "10"), ("-2", "10"), ("5", "0"), ("5", "-4")] {
         let s = cylinder(0);
         feed(s, &text(1, 0, "0,0,0")).unwrap();
@@ -2683,7 +2707,7 @@ fn cylinder_zero_or_negative_dimensions_refused_and_escape_cancels_cleanly() {
         nc_session_destroy(s);
     }
 
-    // Esc at any step cancels with no effect and leaves sticky defaults untouched.
+    // Esc at any step cancels with no effect.
     for step in 0..3 {
         let s = cylinder(0);
         if step >= 1 {
@@ -2699,11 +2723,6 @@ fn cylinder_zero_or_negative_dimensions_refused_and_escape_cancels_cleanly() {
         );
         nc_session_destroy(s);
     }
-    assert_eq!(
-        narwhal_command_core::engine::cylinder_sticky(),
-        (1.0, 5.0),
-        "refused and cancelled runs must not change sticky defaults"
-    );
 
     // Enter at Base cancels; Enter in Diameter mode cancels (no sticky default in Diameter).
     let s = cylinder(0);
@@ -2727,11 +2746,6 @@ fn cylinder_zero_or_negative_dimensions_refused_and_escape_cancels_cleanly() {
 
 #[test]
 fn cylinder_picked_end_point_cplane_frame_and_host_mode_handoff() {
-    let _guard = CYLINDER_STICKY_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    narwhal_command_core::engine::set_cylinder_sticky(1.0, 5.0);
-
     // Picked radius point and picked end point on a tilted CPlane.
     let ctx = tilted();
     let s = cylinder(0);

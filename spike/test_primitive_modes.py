@@ -632,6 +632,55 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 cmd_fail.feed("5", ctx_fail)
             self.assertIsNone(cmd_fail._native)
 
+    def test_cylinder_sticky_single_source_of_truth_native_compat_native(self):
+        """#488 review: native -> compat (Circumference) -> native Enter must share ONE sticky store."""
+        with _IsolatedCommandsEnv() as env:
+            # 1. Native run: r=4, h=6.
+            _, _ctx1, msg1, done1 = self._run(
+                env, env.commands.CylinderCmd, ["0,0,0", "4", "6"]
+            )
+            self.assertTrue(done1)
+            self.assertIn("Created Cylinder", msg1)
+
+            # 2. Compat run: Circumference 18.85 (r = 18.85 / (2*pi) ~= 3.000), h=7.
+            expected_r = 18.85 / (2.0 * math.pi)
+            expected_h = 7.0
+            _, _ctx2, msg2, done2 = self._run(
+                env, env.commands.CylinderCmd, ["0,0,0", "Circumference", "18.85", "7"]
+            )
+            self.assertTrue(done2)
+            self.assertIn("Created Cylinder", msg2)
+            store = env.commands.CylinderCmd()._sticky_store()
+            self.assertAlmostEqual(store[1], expected_r, places=9)
+            self.assertAlmostEqual(store[2], expected_h, places=9)
+
+            # 3. Native run with Enter defaults: must show <3.000> and <7.000> and build r~=3, h=7.
+            ctx3 = _FakeCtx(plane=env.cplane.WORLD_TOP)
+            cmd3 = env.commands.CylinderCmd()
+            cmd3.begin(ctx3)
+            _, done3 = cmd3.feed("0,0,0", ctx3)
+            self.assertFalse(done3)
+            self.assertIn(f"<{expected_r:.3f}>", cmd3.prompt)
+            _, done3 = cmd3.feed("", ctx3)
+            self.assertFalse(done3)
+            self.assertIn(f"<{expected_h:.3f}>", cmd3.prompt)
+            msg3, done3 = cmd3.feed("", ctx3)
+            self.assertTrue(done3)
+            self.assertIn("Created Cylinder", msg3)
+            if not env.using_real_r3:
+                kind, ctr, r, h, _pl = env.recorded_calls[-1]
+                self.assertEqual((kind, ctr), ("cylinder", (0.0, 0.0, 0.0)))
+                self.assertAlmostEqual(r, expected_r, places=9)
+                self.assertAlmostEqual(h, expected_h, places=9)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx3.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * expected_r ** 2 * expected_h,
+                    expected_bbox=(-expected_r, -expected_r, 0.0, expected_r, expected_r, expected_h),
+                )
+
     def test_2point_and_3point_all_three_primitives(self):
         with _IsolatedCommandsEnv() as env:
             # Sphere 2Point

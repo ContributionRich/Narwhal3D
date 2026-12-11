@@ -22,7 +22,7 @@ use crate::protocol::{
     Value,
 };
 use crate::text;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// Typed, stable command identifiers. Values are part of the C ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,9 +358,12 @@ impl CommandId {
                     })
                 })
                 .clone(),
-            // MEASURED: commands.py CylinderCmd (steps, options in order, sticky defaults
-            // Radius <1.000> and End of cylinder <5.000>, and Diameter/Radius toggle).
-            // Construction modes stay on the host compatibility path (`Unsupported`).
+            // MEASURED (research_all_13 #035, research_preview_14 P03): "Base of cylinder",
+            // "Radius <r>", "End of cylinder <5.000>"; radius and height each take a picked
+            // location or typed number; Diameter/Circumference/Area link to the circle-size
+            // spec where Area is the base circle's area (r = sqrt(A/pi)), not total surface
+            // area. Construction modes and Circumference/Area stay on the host compatibility
+            // path (`Unsupported`).
             Self::Cylinder => cylinder_descriptor(false),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
@@ -596,26 +599,11 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
-    /// Cylinder (#488): sticky `(radius, height)` defaults snapshotted at session start.
+    /// Cylinder (#488): per-session sticky `(radius, height)` defaults supplied by the host
+    /// (first-use defaults `(1.0, 5.0)`, MEASURED research_all_13 #035 / research_preview_14 P03).
     cylinder_sticky: (f64, f64),
     /// Cylinder (#488): true while `Diameter` size mode is active at the size step.
     cylinder_diameter: bool,
-}
-
-/// MEASURED `CylinderCmd._sticky_defaults`: first-use defaults `(radius=1.0, height=5.0)`,
-/// updated when a Cylinder creation is acknowledged (`Outcome::Applied`).
-static CYLINDER_STICKY: Mutex<(f64, f64)> = Mutex::new((1.0, 5.0));
-
-/// Current sticky `(radius, height)` defaults for `CommandId::Cylinder`.
-pub fn cylinder_sticky() -> (f64, f64) {
-    *CYLINDER_STICKY.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Set sticky `(radius, height)` defaults for `CommandId::Cylinder` (finite, positive).
-pub fn set_cylinder_sticky(radius: f64, height: f64) {
-    if radius.is_finite() && radius > 0.0 && height.is_finite() && height > 0.0 {
-        *CYLINDER_STICKY.lock().unwrap_or_else(|e| e.into_inner()) = (radius, height);
-    }
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -706,10 +694,31 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
-            cylinder_sticky: cylinder_sticky(),
+            cylinder_sticky: (1.0, 5.0),
             cylinder_diameter: false,
         };
         session.after(0, step)
+    }
+
+    /// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host
+    /// (single source of truth while the host compatibility path exists, #488).
+    pub fn set_cylinder_sticky(&self, radius: f64, height: f64) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        if self.command != Some(CommandId::Cylinder) {
+            return Err(Error::Unsupported);
+        }
+        if !radius.is_finite() || radius <= 0.0 || !height.is_finite() || height <= 0.0 {
+            return Err(Error::Malformed);
+        }
+        Ok(Self {
+            cylinder_sticky: (radius, height),
+            ..self.clone()
+        })
     }
 
     pub fn command(&self) -> Option<CommandId> {
@@ -939,8 +948,8 @@ impl Session {
             .then_some("Middle of line:")
     }
 
-    /// MEASURED `CylinderCmd` + `_StickySizeMixin.prompt`: show `<r:.3f>` at the default
-    /// Radius step (suppressed in Diameter mode) and `<h:.3f>` at the End step.
+    /// MEASURED (research_all_13 #035, research_preview_14 P03): show `<r:.3f>` at the
+    /// default Radius step (suppressed in Diameter mode) and `<h:.3f>` at the End step.
     fn cylinder_prompt(&self) -> Option<String> {
         if self.command != Some(CommandId::Cylinder) {
             return None;
@@ -1204,10 +1213,10 @@ impl Session {
         Ok(Payload::CreateCircle(*center, radius, self.frame))
     }
 
-    /// MEASURED `CylinderCmd.execute` (default base -> radius/diameter -> height):
-    /// `typed <= 0` or `height <= 0` ends with "Radius and height must be positive";
-    /// otherwise the base circle lies in the active CPlane at `center` and extends
-    /// `height` along its normal.
+    /// MEASURED (research_all_13 #035, research_preview_14 P03): default base ->
+    /// radius/diameter -> height. `typed <= 0` or `height <= 0` ends with "Radius and
+    /// height must be positive"; otherwise the base circle lies in the active CPlane at
+    /// `center` and extends `height` along its normal.
     fn cylinder(&self) -> Result<Payload, String> {
         let (Some(Arg::Point(center)), Some(Arg::Number(typed)), Some(Arg::Number(height))) = (
             self.protocol.args.first(),
@@ -1369,7 +1378,7 @@ impl Session {
             if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
                 return Err(Error::Unsupported);
             }
-            // MEASURED `CylinderCmd` + `_StickySizeMixin._enter_default`: Enter at the
+            // MEASURED (research_all_13 #035, research_preview_14 P03): Enter at the
             // default Radius step (not Diameter) or the End step accepts the sticky value.
             if self.command == Some(CommandId::Cylinder) && blank {
                 if self.protocol.step_index == 1 && !self.cylinder_diameter {
@@ -1656,9 +1665,6 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                if let Payload::CreateCylinder(_, radius, height, _) = pending.payload {
-                    set_cylinder_sticky(radius.abs(), height.abs());
-                }
                 let message = if let Payload::CreateCircle(_, radius, _) = pending.payload {
                     // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
                     format!("Created {text} (r={})", text::format_g(radius))

@@ -314,6 +314,46 @@ int main(void) {
     CHECK(cyl_out[0][0] == 0.0 && cyl_out[0][1] == 0.0 && cyl_out[0][2] == 0.0);
     CHECK(cyl_out[1][0] == 1.0 && cyl_out[2][1] == 1.0);
     CHECK(cyl_out[3][0] == 5.0 && cyl_out[3][1] == 10.0);
+    CHECK(nc_session_set_cylinder_sticky(created.session, 2.0, 2.0) == NC_BUSY);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Cylinder per-session sticky (#488): host supplies (3.0, 7.0); Enter uses them. */
+    r = reply();
+    created = nc_session_create(&cyl, &r);
+    CHECK(created.status == NC_OK);
+    CHECK(nc_session_set_cylinder_sticky(created.session, 0.0, 7.0) == NC_MALFORMED);
+    CHECK(nc_session_set_cylinder_sticky(created.session, 3.0, 7.0) == NC_OK);
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 1;
+    input.document_revision = 6;
+    input.kind = NC_INPUT_TEXT;
+    input.text = (const uint8_t *)"0,0,0";
+    input.text_len = 5;
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    for (uint64_t req = 2; req <= 3; ++req) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = req;
+        input.document_revision = 6;
+        input.kind = NC_INPUT_ENTER;
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_CYLINDER);
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 3;
+    points.effect = r.effect;
+    points.points = cyl_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(cyl_out[3][0] == 3.0 && cyl_out[3][1] == 7.0);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 

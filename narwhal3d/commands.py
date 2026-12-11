@@ -4851,6 +4851,8 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             self._native = native_command.Session(
                 native_command.COMMAND_CYLINDER, self._rev(ctx),
                 self._active_cplane(ctx), coords.MODEL_UNIT)
+            store = self._sticky_store()
+            self._native.set_cylinder_sticky(store[1], store[2])
             self._native_prompt = self._native.first.prompt
             self._native_base = None
             self._typed = []

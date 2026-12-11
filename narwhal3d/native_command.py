@@ -126,6 +126,8 @@ def _lib():
             lib.nc_session_effect_names.restype = ctypes.c_int32
             lib.nc_session_effect_points.argtypes = [_Session, ctypes.POINTER(_Points)]
             lib.nc_session_effect_points.restype = ctypes.c_int32
+            lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
+            lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -251,6 +253,13 @@ class Session:
                 raise CommandError(f"nc_session_effect_points failed ({status})")
             return [tuple(buffer[i]) for i in range(record.count)]
         raise CommandError("effect points exceeded their reported size")
+
+    def set_cylinder_sticky(self, radius, height):
+        """Pass the host's sticky `(radius, height)` defaults into a Cylinder session (#488)."""
+        status = _lib().nc_session_set_cylinder_sticky(self._handle, float(radius), float(height))
+        if status:
+            kind = Unsupported if status == UNSUPPORTED else CommandError
+            raise kind(f"nc_session_set_cylinder_sticky failed ({status})")
 
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""

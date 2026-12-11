@@ -739,6 +739,27 @@ pub unsafe extern "C" fn nc_session_effect_points(
     })
 }
 
+/// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host (#488).
+#[no_mangle]
+pub extern "C" fn nc_session_set_cylinder_sticky(
+    session: SessionHandle,
+    radius: f64,
+    height: f64,
+) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_cylinder_sticky(radius, height) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
 /// Destroys a session in any state. A pending effect is abandoned: the host must
 /// not publish it afterwards, and its outcome can no longer be reported.
 #[no_mangle]

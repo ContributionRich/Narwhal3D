@@ -78,8 +78,7 @@ extern "C" {
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
 /* One exact cylinder: nc_session_effect_points gives {centre, frame x axis, frame y axis,
- * {radius, height, 0}}; point[] = centre. APPLIED as CREATE_POINT and updates Cylinder's
- * sticky radius/height defaults. */
+ * {radius, height, 0}}; point[] = centre. APPLIED as CREATE_POINT. */
 #define NC_EFFECT_CREATE_CYLINDER 13u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
@@ -213,6 +212,12 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+/* Set per-session Cylinder sticky (radius, height) defaults supplied by the host
+ * (single source of truth while the host compatibility path exists, #488).
+ * Values must be finite and positive (else NC_MALFORMED). Returns NC_STALE for
+ * unknown handles, NC_UNSUPPORTED for non-Cylinder sessions, NC_BUSY while an
+ * effect is pending, NC_CLOSED if finished. */
+int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double height);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
