@@ -110,7 +110,7 @@ def chamfer_lines(line_a, line_b, dist_a, dist_b, trim=True):
     return CornerResult(seg, ta, tb)
 
 
-def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim=True):
+def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim=True, extend_arcs_by="Arc"):
     """Straight chamfer between two curves of any kind."""
     if dist_a < 0 or dist_b < 0:
         raise ValueError("chamfer distances must be non-negative")
@@ -118,6 +118,15 @@ def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim=True):
     pb = _primitive(curve_b)
     if pa is not None and pb is not None and pa[0] == "line" and pb[0] == "line":
         return chamfer_lines(curve_a, curve_b, dist_a, dist_b, trim)
+    if (extend_arcs_by == "Line" and pa is not None and pb is not None
+            and (pa[0] == "arc" or pb[0] == "arc")):
+        hits = [h for h in _intersect().curve_curve(curve_a, curve_b, 1e-6) if not h.overlap]
+        if not hits:
+            sol = _native().chamfer_primitives_ext(pa, pb, dist_a, dist_b, 1e-6, extend_arcs_by)
+            seg = r3.LineCurve(r3.Point3d(*sol.pa3), r3.Point3d(*sol.pb3))
+            ta = _trim_or_extend_input(curve_a, pa, sol.pa3, sol.ext_mode_a, sol.ext_anchor_a) if trim else curve_a
+            tb = _trim_or_extend_input(curve_b, pb, sol.pb3, sol.ext_mode_b, sol.ext_anchor_b) if trim else curve_b
+            return CornerResult(seg, ta, tb)
     return _chamfer_general(curve_a, curve_b, dist_a, dist_b, trim)
 
 
@@ -137,7 +146,7 @@ def _chamfer_general(curve_a, curve_b, dist_a, dist_b, trim, tol=1e-6):
     return CornerResult(seg, ca, cb)
 
 
-def fillet_curves(curve_a, curve_b, radius, trim=True, tol=1e-7):
+def fillet_curves(curve_a, curve_b, radius, trim=True, tol=1e-7, extend_arcs_by="Arc"):
     """Fillet arc of `radius` between two coplanar curves."""
     if radius <= 0:
         raise ValueError("fillet radius must be positive")
@@ -147,6 +156,17 @@ def fillet_curves(curve_a, curve_b, radius, trim=True, tol=1e-7):
         return _fillet_general(curve_a, curve_b, radius, trim, tol)
     if pa[0] == "line" and pb[0] == "line":
         return fillet_lines(curve_a, curve_b, radius, trim)
+    if extend_arcs_by == "Line" and (pa[0] == "arc" or pb[0] == "arc"):
+        sol = _native().fillet_primitives_ext(pa, pb, radius, tol, extend_arcs_by)
+        arc = r3.NurbsCurve.CreateFromArc(
+            r3.Arc(r3.Point3d(*sol.ta3), r3.Point3d(*sol.mid), r3.Point3d(*sol.tb3)))
+        if arc is None:
+            raise ValueError(
+                "fillet: the tangent points coincide (the curves are tangent, so there "
+                "is no corner to round at this radius)")
+        ta = _trim_or_extend_input(curve_a, pa, sol.ta3, sol.ext_mode_a, sol.ext_anchor_a) if trim else curve_a
+        tb = _trim_or_extend_input(curve_b, pb, sol.tb3, sol.ext_mode_b, sol.ext_anchor_b) if trim else curve_b
+        return CornerResult(arc, ta, tb)
     sol = _native().fillet_primitives(pa, pb, radius, tol)
     arc = r3.NurbsCurve.CreateFromArc(
         r3.Arc(r3.Point3d(*sol.ta3), r3.Point3d(*sol.mid), r3.Point3d(*sol.tb3)))
@@ -204,6 +224,24 @@ def _trim_at_point(curve, foot3, other_foot3, near, tol=1e-9):
         return math.dist(cand, other_foot3)
 
     return max(split[:2], key=far_end_dist)
+
+
+def _trim_or_extend_input(curve, prim, pt3, ext_mode, ext_anchor):
+    """Trim `curve` to `pt3`, or join a tangent line extension when `ext_mode != 0`."""
+    if ext_mode == 0:
+        return _trim_input(curve, prim, pt3)
+    if math.dist(ext_anchor, pt3) <= 1e-9:
+        return curve
+    at_end = math.dist(_pt(curve.PointAtEnd), ext_anchor) <= math.dist(_pt(curve.PointAtStart), ext_anchor)
+    seg = (r3.LineCurve(r3.Point3d(*ext_anchor), r3.Point3d(*pt3)) if at_end
+           else r3.LineCurve(r3.Point3d(*pt3), r3.Point3d(*ext_anchor)))
+    pc = r3.PolyCurve()
+    for part in ((curve, seg) if at_end else (seg, curve)):
+        if not pc.Append(part):
+            raise ValueError("could not join tangent-line arc extension")
+    if callable(getattr(pc, "RemoveNesting", None)):
+        pc.RemoveNesting()
+    return pc
 
 
 def _trim_input(curve, prim, tan3):
@@ -301,11 +339,11 @@ def corner_for_picks(segments, closed, p0, p1):
     return _native().pick_corner(d0, d1, bool(closed), starts, ends, p0, p1)
 
 
-def fillet_adjacent_segments(segments, closed, i, j, radius, trim=True, near=None):
+def fillet_adjacent_segments(segments, closed, i, j, radius, trim=True, near=None, extend_arcs_by="Arc"):
     """Fillet the corner between segments `i` and `j` of ONE joined curve."""
     n = len(segments)
     first, second = _native().validate_adjacent_pair(n, bool(closed), i, j)
-    res = fillet_curves(segments[first], segments[second], radius, trim)
+    res = fillet_curves(segments[first], segments[second], radius, trim, extend_arcs_by=extend_arcs_by)
     if closed and n == 2 and near is not None:
         c0 = _pt(segments[0].PointAtEnd)
         c1 = _pt(segments[1].PointAtEnd)

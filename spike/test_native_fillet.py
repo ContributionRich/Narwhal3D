@@ -113,6 +113,38 @@ inner = ("circle", (0.0, 0.0, 0.0), 3.0, XY_PLANE)
 msg = raises(ValueError, nf.fillet_primitives, circle, inner, 1.0)
 check(msg is not None and "concentric" in msg, f"concentric circles refused ({msg!r})")
 
+print("\n-- ExtendArcsBy=Line primitive fillet & chamfer (#503) --")
+short_arc = ("arc", (0.0, 0.0, 0.0), 10.0, XY_PLANE, 0.0, math.pi / 2.0)
+far_line = ("line", (-5.0, 20.0, 0.0), (-5.0, 30.0, 0.0))
+msg = raises(ValueError, nf.fillet_primitives_ext, short_arc, far_line, 1.0, 1e-7, "Arc")
+check(msg is not None and "does not fit" in msg, f"ExtendArcsBy=Arc unchanged refusal ({msg!r})")
+
+fext = nf.fillet_primitives_ext(short_arc, far_line, 1.0, 1e-7, "Line")
+check(pt_close(fext.centre, (-4.0, 11.0, 0.0), 1e-9), f"ExtendArcsBy=Line fillet centre (-4, 11): {fext.centre}")
+check(pt_close(fext.ta3, (-4.0, 10.0, 0.0), 1e-9), f"ExtendArcsBy=Line fillet ta3 (-4, 10): {fext.ta3}")
+check(pt_close(fext.tb3, (-5.0, 11.0, 0.0), 1e-9), f"ExtendArcsBy=Line fillet tb3 (-5, 11): {fext.tb3}")
+check(
+    fext.ext_mode_a == nf.EXT_MODE_ARC_END_LINE
+    and pt_close(fext.ext_anchor_a, (0.0, 10.0, 0.0), 1e-12)
+    and fext.ext_mode_b == nf.EXT_MODE_NONE,
+    f"ExtendArcsBy=Line fillet ext metadata: mode_a={fext.ext_mode_a}, anchor_a={fext.ext_anchor_a}",
+)
+
+cext = nf.chamfer_primitives_ext(short_arc, far_line, 1.0, 1.0, 1e-7, "Line")
+check(pt_close(cext.pa3, (-4.0, 10.0, 0.0), 1e-9), f"ExtendArcsBy=Line chamfer pa3 (-4, 10): {cext.pa3}")
+check(pt_close(cext.pb3, (-5.0, 11.0, 0.0), 1e-9), f"ExtendArcsBy=Line chamfer pb3 (-5, 11): {cext.pb3}")
+check(
+    cext.ext_mode_a == nf.EXT_MODE_ARC_END_LINE
+    and pt_close(cext.ext_anchor_a, (0.0, 10.0, 0.0), 1e-12)
+    and cext.ext_mode_b == nf.EXT_MODE_NONE,
+    f"ExtendArcsBy=Line chamfer ext metadata: mode_a={cext.ext_mode_a}, anchor_a={cext.ext_anchor_a}",
+)
+
+msg = raises(ValueError, nf.fillet_primitives_ext, short_arc, far_line, 1.0, 1e-7, "Smooth")
+check(msg is not None and "ExtendArcsBy" in msg, f"invalid ExtendArcsBy rejected ({msg!r})")
+msg = raises(ValueError, nf.chamfer_primitives_ext, short_arc, far_line, 999.0, 1.0, 1e-7, "Line")
+check(msg is not None and "exceed" in msg, f"chamfer dist > arm rejected ({msg!r})")
+
 print("\n-- general NURBS Newton fillet & chamfer --")
 knots = [0.0, 0.0, 1.0, 1.0]
 cvs_a = [0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0, 10.0, -3.0, 0.0, 1.0]

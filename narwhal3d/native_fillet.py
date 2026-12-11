@@ -17,6 +17,7 @@ _ENV = "NARWHAL_PURE_CORE"
 _ABI_VERSION = 1
 _D = C.POINTER(C.c_double)
 _SZ = C.POINTER(C.c_size_t)
+_U32 = C.POINTER(C.c_uint32)
 
 OK = 0
 ERR_NULL, ERR_INPUT, ERR_NONPOSITIVE_RADIUS, ERR_PARALLEL = -1, -2, -3, -4
@@ -24,6 +25,8 @@ ERR_RADIUS_TOO_LARGE, ERR_NEGATIVE_DIST, ERR_DIST_TOO_LARGE, ERR_CONCENTRIC = -5
 ERR_NO_FIT, ERR_COINCIDENT_TANGENTS, ERR_NO_CONVERGENCE, ERR_NO_HITS = -9, -10, -11, -12
 ERR_SAME_SEGMENT, ERR_NOT_ADJACENT, ERR_WRONG_CORNER, ERR_SHORT = -13, -14, -15, -16
 PRIM_LINE, PRIM_CIRCLE, PRIM_ARC = 0, 1, 2
+EXTEND_ARCS_ARC, EXTEND_ARCS_LINE = 0, 1
+EXT_MODE_NONE, EXT_MODE_ARC_START_LINE, EXT_MODE_ARC_END_LINE = 0, 1, 2
 
 
 class NativeFilletError(RuntimeError):
@@ -45,6 +48,19 @@ PrimitiveFilletResult = NamedTuple("PrimitiveFilletResult", [
     ("centre", tuple[float, float, float]), ("ta3", tuple[float, float, float]),
     ("mid", tuple[float, float, float]), ("tb3", tuple[float, float, float]),
     ("normal", tuple[float, float, float]), ("sweep", float),
+])
+PrimitiveFilletExtResult = NamedTuple("PrimitiveFilletExtResult", [
+    ("centre", tuple[float, float, float]), ("ta3", tuple[float, float, float]),
+    ("mid", tuple[float, float, float]), ("tb3", tuple[float, float, float]),
+    ("normal", tuple[float, float, float]), ("sweep", float),
+    ("ext_mode_a", int), ("ext_anchor_a", tuple[float, float, float]),
+    ("ext_mode_b", int), ("ext_anchor_b", tuple[float, float, float]),
+])
+PrimitiveChamferExtResult = NamedTuple("PrimitiveChamferExtResult", [
+    ("pa3", tuple[float, float, float]), ("pb3", tuple[float, float, float]),
+    ("arm_a", float), ("arm_b", float),
+    ("ext_mode_a", int), ("ext_anchor_a", tuple[float, float, float]),
+    ("ext_mode_b", int), ("ext_anchor_b", tuple[float, float, float]),
 ])
 PrimitiveCandidateResult = NamedTuple("PrimitiveCandidateResult", [
     ("centre", tuple[float, float, float]), ("ta3", tuple[float, float, float]),
@@ -68,7 +84,8 @@ GeneralChamferResult = NamedTuple("GeneralChamferResult", [
 _Bindings = NamedTuple("_Bindings", [
     ("signature", tuple[str, str | None]), ("library", C.CDLL),
     ("fillet_lines", object), ("chamfer_lines", object),
-    ("fillet_primitives", object), ("primitive_candidates", object),
+    ("fillet_primitives", object), ("fillet_primitives_ext", object),
+    ("chamfer_primitives_ext", object), ("primitive_candidates", object),
     ("fillet_general_nurbs", object), ("fillet_newton_nurbs", object),
     ("chamfer_general_nurbs", object), ("pick_corner", object), ("adjacent_pair", object),
 ])
@@ -128,6 +145,8 @@ def _bindings() -> _Bindings:
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_lines_v1", [_D, _D, _D, _D, C.c_double, _D]),
                 _bind_fn(lib, "narwhal_pure_core_curve_chamfer_lines_v1", [_D, _D, _D, _D, C.c_double, C.c_double, _D]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_primitives_v1", [C.c_uint32, _D, C.c_uint32, _D, C.c_double, C.c_double, _D]),
+                _bind_fn(lib, "narwhal_pure_core_curve_fillet_primitives_ext_v1", [C.c_uint32, _D, C.c_uint32, _D, C.c_double, C.c_double, C.c_uint32, _D, _U32]),
+                _bind_fn(lib, "narwhal_pure_core_curve_chamfer_primitives_ext_v1", [C.c_uint32, _D, C.c_uint32, _D, C.c_double, C.c_double, C.c_double, C.c_uint32, _D, _U32]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_primitive_candidates_v1", [C.c_uint32, _D, C.c_uint32, _D, C.c_double, C.c_double, _D, C.c_size_t, _SZ]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_general_nurbs_v1", na + na + [C.c_double, C.c_double, _D]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_newton_nurbs_v1", na + na + [C.c_double, _D, _D, _D, C.c_double, C.c_double, C.c_uint32, _D]),
@@ -243,6 +262,50 @@ def fillet_primitives(pa, pb, radius: float, tol: float = 1e-7) -> PrimitiveFill
     if rc == ERR_NO_FIT:
         raise ValueError(f"fillet radius {radius} does not fit between these curves (no tangent arc lands on both within their extents)")
     _raise_err(rc, "curve_fillet_primitives")
+
+
+def _extend_arcs_code(extend_arcs_by: str) -> int:
+    key = str(extend_arcs_by).strip().lower()
+    if key == "arc":
+        return EXTEND_ARCS_ARC
+    if key == "line":
+        return EXTEND_ARCS_LINE
+    raise ValueError(f"unsupported ExtendArcsBy mode: {extend_arcs_by!r}")
+
+
+def fillet_primitives_ext(pa, pb, radius: float, tol: float = 1e-7, extend_arcs_by: str = "Arc") -> PrimitiveFilletExtResult:
+    global _native_calls
+    ka, da = _pack_primitive(pa)
+    kb, db = _pack_primitive(pb)
+    out, modes = (C.c_double * 22)(), (C.c_uint32 * 2)()
+    rc = _bindings().fillet_primitives_ext(ka, da, kb, db, float(radius), float(tol), _extend_arcs_code(extend_arcs_by), out, modes)
+    _native_calls += 1
+    if rc == OK:
+        return PrimitiveFilletExtResult(
+            (out[0], out[1], out[2]), (out[3], out[4], out[5]), (out[6], out[7], out[8]),
+            (out[9], out[10], out[11]), (out[12], out[13], out[14]), out[15],
+            int(modes[0]), (out[16], out[17], out[18]), int(modes[1]), (out[19], out[20], out[21]),
+        )
+    if rc == ERR_NO_FIT:
+        raise ValueError(f"fillet radius {radius} does not fit between these curves (no tangent arc lands on both within their extents)")
+    _raise_err(rc, "curve_fillet_primitives_ext")
+
+
+def chamfer_primitives_ext(pa, pb, dist_a: float, dist_b: float, tol: float = 1e-7, extend_arcs_by: str = "Line") -> PrimitiveChamferExtResult:
+    global _native_calls
+    ka, da = _pack_primitive(pa)
+    kb, db = _pack_primitive(pb)
+    out, modes = (C.c_double * 14)(), (C.c_uint32 * 2)()
+    rc = _bindings().chamfer_primitives_ext(ka, da, kb, db, float(dist_a), float(dist_b), float(tol), _extend_arcs_code(extend_arcs_by), out, modes)
+    _native_calls += 1
+    if rc == OK:
+        return PrimitiveChamferExtResult(
+            (out[0], out[1], out[2]), (out[3], out[4], out[5]), out[6], out[7],
+            int(modes[0]), (out[8], out[9], out[10]), int(modes[1]), (out[11], out[12], out[13]),
+        )
+    if rc == ERR_DIST_TOO_LARGE:
+        raise ValueError(f"chamfer distances ({dist_a}, {dist_b}) exceed the available curve length")
+    _raise_err(rc, "curve_chamfer_primitives_ext")
 
 
 def primitive_candidates(pa, pb, radius: float, tol: float = 1e-7) -> list[PrimitiveCandidateResult]:

@@ -718,5 +718,365 @@ class BevelOptionsCommandWiringTests(unittest.TestCase):
             self.assertEqual(ctx.added, [])
 
 
+def _load_isolated_curve_fillet_commands():
+    """Load real ``narwhal3d.fillet`` plus real ``_TwoCurveCmd`` / ``FilletCmd`` / ``ChamferCmd``
+    from ``narwhal3d/commands.py`` backed by the real ``narwhal_pure_core`` DLL and a lightweight
+    in-memory ``rhino3dm`` geometry stub (runs identically with or without ``rhino3dm``).
+    """
+    import ast
+
+    pkg = sys.modules["narwhal3d"]
+    mod_names = ["rhino3dm", "narwhal3d.options", "narwhal3d.fillet", "narwhal3d.intersect"]
+    saved_modules = {name: sys.modules.get(name) for name in mod_names}
+    pkg_attrs = ["options", "fillet", "intersect"]
+    saved_pkg_attrs = {attr: getattr(pkg, attr, _MISSING) for attr in pkg_attrs}
+
+    class Point3d:
+        def __init__(self, x, y, z):
+            self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+    class Plane:
+        def __init__(self, origin=(0, 0, 0), x=(1, 0, 0), y=(0, 1, 0), z=(0, 0, 1)):
+            self.Origin = Point3d(*origin)
+            self.XAxis = Point3d(*x)
+            self.YAxis = Point3d(*y)
+            self.ZAxis = Point3d(*z)
+
+    class Curve:
+        IsClosed = False
+
+        def IsLinear(self):
+            return False
+
+        def TryGetArc(self):
+            return None
+
+    class LineCurve(Curve):
+        def __init__(self, p0, p1):
+            self.PointAtStart = p0
+            self.PointAtEnd = p1
+
+        def IsLinear(self):
+            return True
+
+    class Arc:
+        def __init__(self, p0, mid, p1, center=None, radius=None, plane=None, sa=0.0, ea=0.0):
+            if center is None:
+                # 3-point circle center in XY plane (exact for test verification)
+                ax, ay, az = p0.X, p0.Y, p0.Z
+                bx, by = mid.X, mid.Y
+                cx, cy = p1.X, p1.Y
+                d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+                if abs(d) < 1e-12:
+                    self._valid = False
+                    return
+                ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d
+                uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d
+                center = Point3d(ux, uy, az)
+                radius = math.hypot(ax - ux, ay - uy)
+                plane = Plane((ux, uy, az))
+                sa = math.atan2(ay - uy, ax - ux)
+                ea = math.atan2(cy - uy, cx - ux)
+            self._valid = True
+            self.Center = center
+            self.Radius = float(radius)
+            self.Plane = plane
+            self.StartAngle = float(sa)
+            self.EndAngle = float(ea)
+            self.IsCircle = False
+            self.StartPoint = p0
+            self.EndPoint = p1
+
+    class NurbsCurve(Curve):
+        def __init__(self, arc):
+            self._arc = arc
+            self.PointAtStart = arc.StartPoint
+            self.PointAtEnd = arc.EndPoint
+
+        @staticmethod
+        def CreateFromArc(arc):
+            if not getattr(arc, "_valid", True):
+                return None
+            return NurbsCurve(arc)
+
+        def TryGetArc(self):
+            return self._arc
+
+    class PolyCurve(Curve):
+        def __init__(self):
+            self.segments = []
+
+        def Append(self, seg):
+            self.segments.append(seg)
+            return True
+
+        def RemoveNesting(self):
+            return True
+
+        @property
+        def PointAtStart(self):
+            return self.segments[0].PointAtStart
+
+        @property
+        def PointAtEnd(self):
+            return self.segments[-1].PointAtEnd
+
+    r3_stub = types.ModuleType("rhino3dm")
+    r3_stub.Point3d = Point3d
+    r3_stub.Plane = Plane
+    r3_stub.Curve = Curve
+    r3_stub.LineCurve = LineCurve
+    r3_stub.Arc = Arc
+    r3_stub.NurbsCurve = NurbsCurve
+    r3_stub.PolyCurve = PolyCurve
+
+    opt_spec = importlib.util.spec_from_file_location("narwhal3d.options", ROOT / "narwhal3d" / "options.py")
+    opt_mod = importlib.util.module_from_spec(opt_spec)
+    opt_spec.loader.exec_module(opt_mod)
+
+    isc_stub = types.ModuleType("narwhal3d.intersect")
+    isc_stub.curve_curve = lambda a, b, tol=1e-6: []
+
+    sys.modules["rhino3dm"] = r3_stub
+    sys.modules["narwhal3d.options"] = opt_mod
+    sys.modules["narwhal3d.intersect"] = isc_stub
+    setattr(pkg, "options", opt_mod)
+    setattr(pkg, "intersect", isc_stub)
+
+    fillet_spec = importlib.util.spec_from_file_location("narwhal3d.fillet", ROOT / "narwhal3d" / "fillet.py")
+    fillet_mod = importlib.util.module_from_spec(fillet_spec)
+    sys.modules["narwhal3d.fillet"] = fillet_mod
+    setattr(pkg, "fillet", fillet_mod)
+    fillet_spec.loader.exec_module(fillet_mod)
+
+    # Extract real _TwoCurveCmd, FilletCmd, ChamferCmd from narwhal3d/commands.py
+    cmd_src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
+    tree = ast.parse(cmd_src, filename="commands.py")
+    wanted = {"_TwoCurveCmd", "FilletCmd", "ChamferCmd"}
+    extracted = ast.Module(
+        body=[n for n in tree.body if isinstance(n, ast.ClassDef) and n.name in wanted],
+        type_ignores=[],
+    )
+
+    class BaseCmd:
+        options = ()
+        steps = ()
+
+        def __init__(self):
+            self.opt = {o.name: o.default for o in self.options}
+            self.args = []
+            self.step_index = 0
+            self.pick_points = {}
+
+        def begin(self, ctx):
+            return "", False
+
+        def on_option_set(self, option, value, ctx):
+            return f"{self.name}: {option.name}={value}", False
+
+        def _autoclose_tolerance(self, ctx):
+            return 1e-6
+
+        def _feed_objects_step(self, text, ctx):
+            self.args.append(text)
+            self.step_index += 1
+            if self.step_index >= len(self.steps):
+                return self.execute(ctx)
+            return "", False
+
+        def _feed(self, text, ctx):
+            match = opt_mod.match(text, self.options, self.opt)
+            if match is not None and match.status != opt_mod.NONE:
+                if match.status == opt_mod.SET:
+                    self.opt[match.option.name] = match.value
+                    res = self.on_option_set(match.option, match.value, ctx)
+                    return res if res is not None else ("", False)
+                if match.status == opt_mod.BRANCH:
+                    return self.on_mode(match.option.name, ctx)
+                return match.message, False
+            return self._feed_objects_step(text, ctx)
+
+        def feed(self, text, ctx):
+            return self._feed(text, ctx)
+
+    bridge_ns = types.SimpleNamespace(
+        fillet_curves=fillet_mod.fillet_curves,
+        chamfer_curves=fillet_mod.chamfer_curves,
+    )
+
+    def _replace_curve(ctx, name, new_curves, base="Curve", keep_selection=False):
+        ctx.note_change(base)
+        oid = ctx.model.object_id_by_name(name)
+        if oid is not None:
+            ctx.model.remove_object(oid)
+        out_names = []
+        for g in new_curves:
+            _n, nm = ctx.add_geometry(g, base, 0)
+            out_names.append(nm)
+        return out_names
+
+    ns = {
+        "Command": BaseCmd,
+        "NarwhalContext": object,
+        "OBJECTS": "OBJECTS",
+        "NUMBER": "NUMBER",
+        "opts": opt_mod,
+        "r3": r3_stub,
+        "bridge": bridge_ns,
+        "_num": lambda v: f"{float(v):g}",
+        "_layer_index_of": lambda ctx, name: 0,
+        "_replace_curve": _replace_curve,
+    }
+    exec(compile(extracted, "commands.py", "exec"), ns)
+
+    def cleanup():
+        for full_name, orig in saved_modules.items():
+            if orig is None:
+                sys.modules.pop(full_name, None)
+            else:
+                sys.modules[full_name] = orig
+        for attr, orig in saved_pkg_attrs.items():
+            if orig is _MISSING:
+                if hasattr(pkg, attr):
+                    delattr(pkg, attr)
+            else:
+                setattr(pkg, attr, orig)
+
+    return ns, fillet_mod, r3_stub, cleanup
+
+
+class _UndoableCurveCtx(_FakeCtx):
+    """Context with real command-level Undo snapshot (coalescing per-command note_change)."""
+
+    def __init__(self, initial=()):
+        super().__init__(initial)
+        self._undo_stack = []
+        self._in_command = False
+
+    def begin_command(self):
+        self._in_command = False
+
+    def note_change(self, label=None):
+        if not self._in_command:
+            self._undo_stack.append(dict(self.model._objects))
+            self._in_command = True
+        self.undo_captures += 1
+
+    def undo(self):
+        self.model._objects = self._undo_stack.pop()
+
+
+class CurveFilletChamferExtendArcsByTests(unittest.TestCase):
+    def setUp(self):
+        self.ns, self.fillet, self.r3, cleanup = _load_isolated_curve_fillet_commands()
+        self.addCleanup(cleanup)
+
+    def _short_arc_and_line(self):
+        r3 = self.r3
+        arc = r3.Arc(
+            r3.Point3d(10.0, 0.0, 0.0),
+            r3.Point3d(10.0 * math.sqrt(0.5), 10.0 * math.sqrt(0.5), 0.0),
+            r3.Point3d(0.0, 10.0, 0.0),
+            center=r3.Point3d(0.0, 0.0, 0.0),
+            radius=10.0,
+            plane=r3.Plane(),
+            sa=0.0,
+            ea=math.pi / 2.0,
+        )
+        arc_crv = r3.NurbsCurve.CreateFromArc(arc)
+        line_crv = r3.LineCurve(r3.Point3d(-5.0, 20.0, 0.0), r3.Point3d(-5.0, 30.0, 0.0))
+        return arc_crv, line_crv
+
+    def test_fillet_cmd_extend_arcs_by_line_and_single_undo(self):
+        arc_crv, line_crv = self._short_arc_and_line()
+        ctx = _UndoableCurveCtx([("ArcA", arc_crv), ("LineB", line_crv)])
+        initial_names = list(ctx.model.names())
+
+        # ExtendArcsBy=Arc (default) remains unchanged and refuses the short arc.
+        cmd_arc = self.ns["FilletCmd"]()
+        cmd_arc.opt["Radius"] = 1.0
+        cmd_arc.args = ["ArcA", "LineB"]
+        msg_arc, done_arc = cmd_arc.execute(ctx)
+        self.assertTrue(done_arc)
+        self.assertIn("Unable to fillet", msg_arc)
+        self.assertEqual(ctx.model.names(), initial_names)
+
+        # Out-of-scope options stay explicitly refused by name.
+        cmd = self.ns["FilletCmd"]()
+        cmd.opt["Radius"] = 1.0
+        msg_other, done_other = cmd.feed("ExtendOtherCurvesBy=Arc", ctx)
+        self.assertFalse(done_other)
+        self.assertIn("ExtendOtherCurvesBy=Arc is not implemented yet", msg_other)
+        msg_dyn, done_dyn = cmd.feed("Dynamic=Yes", ctx)
+        self.assertFalse(done_dyn)
+        self.assertIn("Dynamic=True is not implemented yet", msg_dyn)
+
+        # ExtendArcsBy=Line succeeds, places fillet center at (-4, 11), extends arc with tangent line.
+        msg_opt, done_opt = cmd.feed("ExtendArcsBy=Line", ctx)
+        self.assertFalse(done_opt)
+        self.assertEqual(cmd.opt["ExtendArcsBy"], "Line")
+        ctx.begin_command()
+        cmd.args = ["ArcA", "LineB"]
+        msg, done = cmd.execute(ctx)
+        self.assertTrue(done)
+        self.assertIn("fillet R1", msg)
+
+        fillet_geom = ctx.added[-1][1]
+        c = fillet_geom.TryGetArc().Center
+        self.assertAlmostEqual(c.X, -4.0, delta=1e-9)
+        self.assertAlmostEqual(c.Y, 11.0, delta=1e-9)
+        self.assertAlmostEqual(c.Z, 0.0, delta=1e-9)
+
+        # Extended arc is a PolyCurve of [original arc, tangent line (0,10)->(-4,10)].
+        ext_arc = next(g for _, g in ctx.added if isinstance(g, self.r3.PolyCurve))
+        self.assertEqual(len(ext_arc.segments), 2)
+        seg_line = ext_arc.segments[1]
+        self.assertAlmostEqual(seg_line.PointAtStart.X, 0.0, delta=1e-9)
+        self.assertAlmostEqual(seg_line.PointAtStart.Y, 10.0, delta=1e-9)
+        self.assertAlmostEqual(seg_line.PointAtEnd.X, -4.0, delta=1e-9)
+        self.assertAlmostEqual(seg_line.PointAtEnd.Y, 10.0, delta=1e-9)
+
+        # Single Undo restores the exact original state.
+        self.assertEqual(len(ctx._undo_stack), 1)
+        ctx.undo()
+        self.assertEqual(ctx.model.names(), initial_names)
+        self.assertIs(ctx.geom_by_name("ArcA"), arc_crv)
+        self.assertIs(ctx.geom_by_name("LineB"), line_crv)
+
+    def test_chamfer_cmd_extend_arcs_by_line_and_single_undo(self):
+        arc_crv, line_crv = self._short_arc_and_line()
+        ctx = _UndoableCurveCtx([("ArcA", arc_crv), ("LineB", line_crv)])
+        initial_names = list(ctx.model.names())
+
+        cmd = self.ns["ChamferCmd"]()
+        cmd.distances = [1.0, 1.0]
+        msg_other, done_other = cmd.feed("ExtendOtherCurvesBy=Arc", ctx)
+        self.assertFalse(done_other)
+        self.assertIn("ExtendOtherCurvesBy=Arc is not implemented yet", msg_other)
+
+        msg_opt, done_opt = cmd.feed("ExtendArcsBy=Line", ctx)
+        self.assertFalse(done_opt)
+        self.assertEqual(cmd.opt["ExtendArcsBy"], "Line")
+        ctx.begin_command()
+        cmd.args = ["ArcA", "LineB"]
+        msg, done = cmd.execute(ctx)
+        self.assertTrue(done)
+        self.assertIn("chamfer 1,1", msg)
+
+        chamfer_seg = ctx.added[-1][1]
+        self.assertIsInstance(chamfer_seg, self.r3.LineCurve)
+        self.assertAlmostEqual(chamfer_seg.PointAtStart.X, -4.0, delta=1e-9)
+        self.assertAlmostEqual(chamfer_seg.PointAtStart.Y, 10.0, delta=1e-9)
+        self.assertAlmostEqual(chamfer_seg.PointAtEnd.X, -5.0, delta=1e-9)
+        self.assertAlmostEqual(chamfer_seg.PointAtEnd.Y, 11.0, delta=1e-9)
+
+        # Single Undo restores original state.
+        self.assertEqual(len(ctx._undo_stack), 1)
+        ctx.undo()
+        self.assertEqual(ctx.model.names(), initial_names)
+        self.assertIs(ctx.geom_by_name("ArcA"), arc_crv)
+        self.assertIs(ctx.geom_by_name("LineB"), line_crv)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
