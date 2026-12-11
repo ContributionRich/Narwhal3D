@@ -380,6 +380,8 @@ class NativePickTests(unittest.TestCase):
                 "narwhal_pure_core_pickconstraint_size_cursor_v1",
                 "narwhal_pure_core_pickconstraint_ortho_effective_v1",
                 "narwhal_pure_core_pickconstraint_prompt_policy_v1",
+                "narwhal_pure_core_polyline_helpers_v1",
+                "narwhal_pure_core_polyline_helpers_v1_capability",
             ):
                 lib = types.SimpleNamespace(
                     narwhal_pure_core_abi_version=Fn(1),
@@ -395,6 +397,10 @@ class NativePickTests(unittest.TestCase):
                     narwhal_pure_core_pickconstraint_size_cursor_v1_capability=Fn(1),
                     narwhal_pure_core_pickconstraint_ortho_effective_v1=Fn(0),
                     narwhal_pure_core_pickconstraint_prompt_policy_v1=Fn(0),
+                    narwhal_pure_core_polyline_helpers_v1=Fn(0),
+                    narwhal_pure_core_polyline_helpers_v1_capability=Fn(
+                        ctypes.sizeof(native.PolylineHelpersPacketV1)
+                    ),
                 )
                 delattr(lib, missing_attr)
                 with patch.object(ctypes, "CDLL", return_value=lib):
@@ -404,6 +410,183 @@ class NativePickTests(unittest.TestCase):
             if real is not None:
                 os.environ["NARWHAL_PURE_CORE"] = real
             self.assertIsNotNone(native.reload_binding())
+
+
+class PolylineHelpersHostTests(unittest.TestCase):
+    def close(self, a, b):
+        for x, y in zip(a, b):
+            self.assertTrue(math.isclose(x, y, rel_tol=2e-12, abs_tol=1e-9), (a, b))
+
+    def test_polyline_helpers_preview_and_snap_host_flow(self):
+        from narwhal3d import commands, preview
+
+        class _Ctx:
+            def __init__(self):
+                self.added = []
+                self.cplane = cplane.WORLD_TOP
+
+            def add_geometry(self, geom, name):
+                self.added.append((geom, name))
+                return None, f"{name}_{len(self.added)}"
+
+        ctx = _Ctx()
+
+        # Default Helpers=No: unchanged point and no extra preview tracking lines.
+        cmd_off = commands.PolylineCmd()
+        cmd_off.begin(ctx)
+        self.assertFalse(cmd_off.opt["Helpers"])
+        self.assertIn("Helpers=No", cmd_off.prompt)
+        cmd_off.feed("w0,0,0", ctx)
+        cmd_off.feed("w10,0,0", ctx)
+        segs_off = preview.segments(
+            "Polyline", cmd_off.args, (14.0, 0.2, 0.0), cplane.WORLD_TOP, cmd=cmd_off
+        )
+        self.assertEqual(len(segs_off), 1)
+        self.close(
+            cmd_off.apply_helper_snap((14.0, 0.2, 0.0), cplane.WORLD_TOP, 0.5),
+            (14.0, 0.2, 0.0),
+        )
+        self.assertEqual(len(ctx.added), 0)
+
+        # Enable Helpers=Yes: tangent and perpendicular tracking lines + snapping.
+        cmd_on = commands.PolylineCmd()
+        cmd_on.begin(ctx)
+        msg, done = cmd_on.feed("Helpers", ctx)
+        self.assertFalse(done)
+        self.assertIn("Helpers=Yes", msg)
+        self.assertTrue(cmd_on.opt["Helpers"])
+        cmd_on.feed("w0,0,0", ctx)
+        cmd_on.feed("w10,0,0", ctx)
+        self.assertEqual(len(ctx.added), 0)  # display-only before commit
+
+        # Preview returns chain + tangent tracking line + perpendicular tracking line.
+        segs_on = preview.segments(
+            "Polyline", cmd_on.args, (14.0, 0.2, 0.0), cplane.WORLD_TOP, cmd=cmd_on
+        )
+        self.assertEqual(len(segs_on), 3)
+        tan_a, tan_b = segs_on[1]
+        perp_a, perp_b = segs_on[2]
+        self.assertAlmostEqual(tan_a[1], 0.0, places=9)
+        self.assertAlmostEqual(tan_b[1], 0.0, places=9)
+        self.assertAlmostEqual(perp_a[0], 10.0, places=9)
+        self.assertAlmostEqual(perp_b[0], 10.0, places=9)
+
+        # Outside aperture stays unchanged.
+        self.close(
+            cmd_on.apply_helper_snap((14.0, 1.5, 0.0), cplane.WORLD_TOP, 0.5),
+            (14.0, 1.5, 0.0),
+        )
+
+        # Tangent snap within aperture -> accepted point equals (14, 0, 0).
+        snapped_tan = cmd_on.apply_helper_snap((14.0, 0.2, 0.0), cplane.WORLD_TOP, 0.5)
+        self.close(snapped_tan, (14.0, 0.0, 0.0))
+        cmd_on.feed(coords.format_world(snapped_tan), ctx)
+
+        # Perpendicular snap within aperture -> accepted point equals (14, 4, 0).
+        snapped_perp = cmd_on.apply_helper_snap((14.2, 4.0, 0.0), cplane.WORLD_TOP, 0.5)
+        self.close(snapped_perp, (14.0, 4.0, 0.0))
+        cmd_on.feed(coords.format_world(snapped_perp), ctx)
+
+        # Also explicitly check (10,4,0)-near-Y perpendicular snap on (0,0,0)->(10,0,0).
+        probe = commands.PolylineCmd()
+        probe.begin(ctx)
+        self.assertTrue(probe.opt["Helpers"])  # session persistence!
+        probe.feed("w0,0,0", ctx)
+        probe.feed("w10,0,0", ctx)
+        self.close(
+            probe.apply_helper_snap((10.2, 4.0, 0.0), cplane.WORLD_TOP, 0.5),
+            (10.0, 4.0, 0.0),
+        )
+
+        # Finish cmd_on and verify exact committed vertices on real rhino3dm PolylineCurve.
+        msg, done = cmd_on.feed("", ctx)
+        self.assertTrue(done)
+        self.assertEqual(len(ctx.added), 1)
+        geom = ctx.added[0][0]
+        pts = [(geom.Point(i).X, geom.Point(i).Y, geom.Point(i).Z) for i in range(geom.PointCount)]
+        self.assertEqual(len(pts), 4)
+        self.close(pts[0], (0.0, 0.0, 0.0))
+        self.close(pts[1], (10.0, 0.0, 0.0))
+        self.close(pts[2], (14.0, 0.0, 0.0))
+        self.close(pts[3], (14.0, 4.0, 0.0))
+
+        # Session persistence: toggling back to No persists to next Polyline invocation.
+        cmd_next = commands.PolylineCmd()
+        cmd_next.begin(ctx)
+        self.assertTrue(cmd_next.opt["Helpers"])
+        self.assertIn("Helpers=Yes", cmd_next.prompt)
+        cmd_next.feed("Helpers=No", ctx)
+        cmd_after = commands.PolylineCmd()
+        cmd_after.begin(ctx)
+        self.assertFalse(cmd_after.opt["Helpers"])
+        self.assertIn("Helpers=No", cmd_after.prompt)
+
+    def test_ui_apply_polyline_helpers_and_ortho_priority(self):
+        from narwhal3d import commands
+
+        source = ROOT / "narwhal3d/ui.py"
+        names = {"apply_polyline_helpers", "apply_ortho"}
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        self.assertEqual({n.name for n in nodes}, names)
+
+        ppu_box = [20.0]
+        ns = {
+            "ortho": ortho,
+            "_ortho_on": True,
+            "_ortho_angle": 90.0,
+            "_snap_settings": types.SimpleNamespace(radius_px=10.0),
+            "_pixels_per_unit": lambda region, rv3d, pt: ppu_box[0],
+            "get_cplane": lambda area: cplane.WORLD_TOP,
+            "_snap_base": lambda running: running._last_point(),
+        }
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), ns)
+        apply_helpers = ns["apply_polyline_helpers"]
+        apply_ortho = ns["apply_ortho"]
+
+        area = object()
+        space = types.SimpleNamespace(region_3d=object())
+        region = object()
+        ctx = types.SimpleNamespace(cplane=cplane.WORLD_TOP)
+
+        cmd = commands.PolylineCmd()
+        cmd.begin(ctx)
+        cmd.feed("Helpers=Yes", ctx)
+        cmd.feed("w0,0,0", ctx)
+        cmd.feed("w10,0,0", ctx)
+
+        # Pixel-to-world aperture scaling: radius_px=10 / ppu=20 => 0.5 world units.
+        self.close(apply_helpers(cmd, (14.0, 0.2, 0.0), area, space, region), (14.0, 0.0, 0.0))
+        self.assertIsNone(apply_helpers(cmd, (14.0, 0.8, 0.0), area, space, region))
+        ppu_box[0] = 10.0  # zoom out => world aperture becomes 1.0
+        self.close(apply_helpers(cmd, (14.0, 0.8, 0.0), area, space, region), (14.0, 0.0, 0.0))
+
+        # Alt suspension suppresses helper snapping.
+        self.assertIsNone(
+            apply_helpers(cmd, (14.0, 0.0, 0.0), area, space, region, suspend=True)
+        )
+
+        # Angled segment (0,0,0) -> (6,8,0) with Ortho=On / Shift held:
+        # cursor already *exact* on tangent line (9,12,0) must still return a hit
+        # (non-None) so ui.py does NOT fall through to apply_ortho.
+        ppu_box[0] = 20.0
+        angled = commands.PolylineCmd()
+        angled.begin(ctx)
+        angled.feed("w0,0,0", ctx)
+        angled.feed("w6,8,0", ctx)
+        exact_on_tan = (9.0, 12.0, 0.0)
+        helped = apply_helpers(angled, exact_on_tan, area, space, region, suspend=False)
+        self.assertIsNotNone(helped)
+        self.close(helped, exact_on_tan)
+        effective = helped if helped is not None else apply_ortho(angled, exact_on_tan, area, True)
+        self.close(effective, exact_on_tan)
+        # Confirm Ortho alone would have pulled it off the angled tangent line.
+        self.close(apply_ortho(angled, exact_on_tan, area, False), (6.0, 12.0, 0.0))
+
+        # Outside helper aperture on the angled segment falls through to Ortho.
+        far_pt = (9.0, 15.0, 0.0)
+        self.assertIsNone(apply_helpers(angled, far_pt, area, space, region, suspend=False))
+        self.close(apply_ortho(angled, far_pt, area, False), (6.0, 15.0, 0.0))
 
 
 if __name__ == "__main__":

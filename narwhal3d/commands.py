@@ -3561,9 +3561,8 @@ class PolylineCmd(Command):
     autoclose = True
     # (the command behavior, "Command-line options"): "Close -- The Close
     # option appears only after three points have been placed. Closes the curve."
-    # `Helpers` is the other documented option (dynamic tangent/ortho tracking
-    # lines); it is declared so it is visible and reports honestly, since tracking
-    # lines are a separate feature we have not built.
+    # `Helpers` enables dynamic tangent and ortho tracking lines (computed in
+    # `native/pure_core/src/polyline_helpers.rs`) and persists for the session.
     options = (
         opts.Option("Close", opts.MODE,
                     help=("Closes the curve. Appears only after three points "
@@ -3580,6 +3579,36 @@ class PolylineCmd(Command):
                     help=("Removes the last point picked, without cancelling "
                           "the command.")),
     )
+
+    def begin(self, ctx):
+        self.opt["Helpers"] = bool(getattr(ctx, "_polyline_helpers", False))
+        return super().begin(ctx)
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Helpers":
+            enabled = bool(value)
+            self.opt["Helpers"] = enabled
+            if ctx is not None:
+                ctx._polyline_helpers = enabled
+            return None
+        return super().on_option_set(option, value, ctx)
+
+    def helper_snap_hit(self, point, plane, aperture):
+        """Return snapped point when cursor hits an active helper line, else None."""
+        if (point is None or plane is None or aperture is None or aperture <= 0.0
+                or not self.opt.get("Helpers", False) or len(self.args) < 2):
+            return None
+        from . import native_pickconstraint
+        result = native_pickconstraint.polyline_helpers(
+            self.args[-2], self.args[-1], point, plane, aperture)
+        if result is None or result[1] == 0:
+            return None
+        return result[0]
+
+    def apply_helper_snap(self, point, plane, aperture):
+        """Snap a cursor point onto active tangent/ortho tracking lines via Rust."""
+        hit = self.helper_snap_hit(point, plane, aperture)
+        return point if hit is None else hit
 
     def variable_prompt(self, n):
         # MEASURED (research_preview_14 P11): "Start of polyline", "Next point of polyline",

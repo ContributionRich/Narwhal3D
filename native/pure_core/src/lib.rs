@@ -86,6 +86,7 @@ pub mod pipe_options;
 pub mod planar_area;
 pub mod pointdisplay;
 pub mod polycurve_breaks;
+pub mod polyline_helpers;
 pub mod preview_primitives;
 pub mod primitive_modes;
 pub mod print2d;

@@ -178,12 +178,18 @@ def preview_line(args, cursor, plane):
     return [[pts[0], cursor]]
 
 
-def preview_polyline(args, cursor, plane):
-    """`Polyline`: the chain so far, plus a segment to the cursor."""
+def preview_polyline(args, cursor, plane, cmd=None):
+    """`Polyline`: the chain so far, a segment to the cursor, and optional helper tracking lines."""
     pts = points_only(args)
     if not pts:
         return []
-    return [pts + [cursor]]
+    out = [pts + [cursor]]
+    if cmd is not None and len(pts) >= 2 and getattr(cmd, "opt", {}).get("Helpers", False):
+        from . import native_pickconstraint
+        res = native_pickconstraint.polyline_helpers(pts[-2], pts[-1], cursor, plane, 0.0)
+        if res is not None:
+            out.extend([list(seg) for seg in res[2]])
+    return out
 
 
 def preview_srfpt(args, cursor, plane):
@@ -1812,6 +1818,7 @@ PREVIEWS = {
 PREVIEWS_WITH_CMD = {
     "arc": preview_arc,
     "curve": preview_curve,
+    "polyline": preview_polyline,
     "polygon": preview_polygon,
     "pyramid": preview_pyramid,
     "catenary": preview_catenary,

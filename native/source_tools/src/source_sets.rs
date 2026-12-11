@@ -384,6 +384,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/pipe_options.rs",
             "native/pure_core/src/planar_area.rs",
             "native/pure_core/src/pointdisplay.rs",
+            "native/pure_core/src/polyline_helpers.rs",
             "native/pure_core/src/primitive_modes.rs",
             "native/pure_core/src/conic_modes.rs",
             "native/pure_core/src/project_ops.rs",

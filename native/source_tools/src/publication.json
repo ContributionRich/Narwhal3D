@@ -1470,6 +1470,7 @@
       "native/pure_core/src/cage.rs",
       "native/pure_core/src/gridsnap.rs",
       "native/pure_core/src/pickconstraint.rs",
+      "native/pure_core/src/polyline_helpers.rs",
       "native/pure_core/src/blend.rs",
       "native/pure_core/src/blend_crv.rs",
       "native/pure_core/src/options_owned.rs",
