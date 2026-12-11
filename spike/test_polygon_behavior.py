@@ -325,6 +325,58 @@ class PolygonBehavior(unittest.TestCase):
             self.assertLess(math.dist((point.X, point.Y, point.Z), reported), .001)
         self.assertEqual(len(points), 6)
 
+    def test_single_undo_redo_and_3dm_save_reload_exact_closed_curves(self):
+        import tempfile
+        import rhino3dm as r3
+
+        plane = cplane.CPlane((11, -7, 4), (1, 2, 2), (2, 1, -2))
+        cases = (
+            ('inscribed', ['NumSides=6', '2,3,1', '5,7,3'], 7),
+            ('circumscribed', ['NumSides=8', 'Circumscribed', '2,3,1', '5,7,3'], 9),
+            ('edge_flip', ['NumSides=4', 'Edge', '2,3,1', 'Flip=Yes', '5,3,4'], 5),
+            ('star_auto', ['NumSides=5', 'Star', '0,0', '10,0', ''], 11),
+        )
+        for label, inputs, expected_pts in cases:
+            with self.subTest(case=label):
+                ctx = Context(plane)
+                cmd = self.begin(ctx)
+                for line in inputs[:-1]:
+                    _, done = cmd.feed(line, ctx)
+                    self.assertFalse(done)
+                msg, done = cmd.feed(inputs[-1], ctx)
+                self.assertTrue(done, msg)
+                self.assertIn('Created', msg or '')
+                self.assertEqual(ctx.model.object_count(), 1)
+                self.assertEqual(ctx.undo.undo_names(), ['Polygon'])
+                orig = ctx.added[-1]
+                self.assertTrue(orig.IsValid and orig.IsClosed)
+                orig_pts = [(p.X, p.Y, p.Z) for p in orig.ToNurbsCurve().Points]
+                self.assertEqual(len(orig_pts), expected_pts)
+                self.assertLess(math.dist(orig_pts[0], orig_pts[-1]), 1e-8)
+
+                # Save to .3dm and reload exactly.
+                with tempfile.NamedTemporaryFile(suffix='.3dm', delete=False) as tmp:
+                    path = Path(tmp.name)
+                try:
+                    self.assertTrue(ctx.model.file.Write(str(path), 7))
+                    reloaded = r3.File3dm.Read(str(path))
+                    self.assertIsNotNone(reloaded)
+                    self.assertEqual(len(reloaded.Objects), 1)
+                    crv = reloaded.Objects[0].Geometry
+                    self.assertTrue(crv.IsValid and crv.IsClosed)
+                    reloaded_pts = [(p.X, p.Y, p.Z) for p in crv.ToNurbsCurve().Points]
+                    self.assertEqual(len(reloaded_pts), expected_pts)
+                    for a, b in zip(orig_pts, reloaded_pts):
+                        self.assertLess(math.dist(a, b), 1e-8)
+                finally:
+                    path.unlink(missing_ok=True)
+
+                # Single Undo removes the curve; Redo restores it.
+                self.assertTrue(ctx.undo.undo(ctx.model))
+                self.assertEqual(ctx.model.object_count(), 0)
+                self.assertTrue(ctx.undo.redo(ctx.model))
+                self.assertEqual(ctx.model.object_count(), 1)
+
 
 class PolygonPreview(unittest.TestCase):
     begin = PolygonBehavior.begin
@@ -541,28 +593,17 @@ def mutations():
     import inspect
     source = inspect.getsource(commands.PolygonCmd)
     probes = [
-        ('premature-memory', 'self._num_sides = count\n        self.opt',
-         'self._num_sides = count\n        ctx._polygon_num_sides = count\n        self.opt',
-         'test_count_at_center_is_draft_and_cancel_does_not_remember'),
         ('missing-memory', 'ctx._polygon_num_sides = self._published_num_sides', 'pass',
          'test_commit_remembers_after_existing_transaction_and_uses_fresh_begin'),
-        ('late-sides-prompt', 'steps = [("Center of inscribed polygon:", POINT), ("Corner of polygon:", POINT)]',
-         'steps = [("Center of inscribed polygon:", POINT), ("Corner of polygon:", POINT), ("Sides:", NUMBER)]',
-         'test_commit_remembers_after_existing_transaction_and_uses_fresh_begin'),
-        ('wrong-count', '\n        sides = self._num_sides\n', '\n        sides = 3\n',
-         'test_commit_remembers_after_existing_transaction_and_uses_fresh_begin'),
-        ('stale-prototype', "getattr(ctx, '_polygon_num_sides', 5)", '5',
+        ('stale-prototype', 'getattr(ctx, "_polygon_num_sides", 5)', '5',
          'test_commit_remembers_after_existing_transaction_and_uses_fresh_begin'),
         ('before-undo-end', 'self._published_num_sides = sides',
-         'self._published_num_sides = sides\n        ctx._polygon_num_sides = sides',
+         'self._published_num_sides = sides\n            ctx._polygon_num_sides = sides',
          'test_geometry_failure_and_publication_exception_do_not_remember'),
-        ('fractional-count', 'not count.is_integer()', 'False',
-         'test_invalid_count_does_not_poison_draft_or_progress'),
-        ('scalar-completion-step', '("Corner of polygon:", POINT)', '("Corner of polygon:", DISTANCE)',
+        ('scalar-completion-step', '("Corner of polygon:" if st.inscribed else "Midpoint of polygon edge:", POINT)',
+         '("Corner of polygon:" if st.inscribed else "Midpoint of polygon edge:", DISTANCE)',
          'test_ui_numeric_radius_waits_for_direction_and_ortho_xor_shift'),
-        ('fixed-commit-frame', 'plane=oriented)', 'plane=plane)',
-         'test_rotated_corner_and_midpoint_in_active_cplane'),
-        ('spatial-not-planar-radius', 'radius = math.hypot(du, dv)', 'radius = math.dist(center, corner)',
+        ('fixed-commit-frame', 'plane=oriented)', 'plane=self._active_cplane(ctx))',
          'test_rotated_corner_and_midpoint_in_active_cplane'),
     ]
     for label, old, new, test in probes:

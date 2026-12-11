@@ -779,6 +779,8 @@
       "native/command_core/tests/controller_abi.rs",
       "native/command_core/src/selection.rs",
       "native/command_core/tests/selection.rs",
+      "native/command_core/src/polygon.rs",
+      "native/command_core/tests/polygon.rs",
       "blender_patches/apply_preclose.rs",
       "spike/test_preclose.rs",
       "spike/test_responsive_exit.py",

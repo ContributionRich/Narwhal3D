@@ -47,6 +47,7 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_POLYGON 14u /* #321: Inscribed/Circumscribed, Edge/Flip, Star/Enter-auto; Vertical/AroundCurve unimplemented */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,6 +77,18 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* One exact regular polygon (#321, center Inscribed/Circumscribed): nc_session_effect_points
+ * gives {centre, oriented x axis, oriented y axis, {radius, sides, inscribed_flag}};
+ * point[] = centre. APPLIED as CREATE_POINT; message: "Created <name> (<n> sides, r=<%g>)". */
+#define NC_EFFECT_CREATE_POLYGON 13u
+/* One exact closed polygon polyline (#321, Edge or Star): nc_session_effect_points gives the
+ * closed world vertices; point[] = first vertex. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_POLYGON_POLYLINE 14u
+
+#define NC_POLYGON_FLAG_INSCRIBED 1u
+#define NC_POLYGON_FLAG_EDGE 2u
+#define NC_POLYGON_FLAG_STAR 4u
+#define NC_POLYGON_FLAG_FLIP 8u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
@@ -172,6 +185,18 @@ typedef struct {
     size_t points_capacity;
 } NcEffectPoints;
 
+/* Read-only snapshot of live Polygon session state for host preview/UI glue (#321). */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index;
+    uint32_t pending_option;
+    uint32_t num_sides;
+    uint32_t flags;           /* NC_POLYGON_FLAG_* */
+    uint32_t point_count;     /* 0, 1 or 2 */
+    uint32_t reserved;
+    double points[2][3];
+} NcPolygonState;
+
 /* Caller-owned. Buffers may be NULL only with zero capacity. On NC_OK all output
  * fields are written: effect/effect_kind/effect_revision/point are zero unless
  * transition is NC_TRANSITION_EFFECT. */
@@ -208,6 +233,8 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+/* Read-only snapshot of live Polygon session state (#321). NC_UNSUPPORTED for other commands. */
+int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

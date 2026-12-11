@@ -5718,13 +5718,12 @@ class EllipseCmd(Command):
 
 
 class PolygonCmd(Command):
-    # MEASURED: count changes at the initial point prompt; only a completed
-    # polygon updates remembered NumSides. Geometry remains in existing producers.
+    # #321: step/option policy, validation, transitions and active-CPlane frame/vertex
+    # computation run in native/command_core (polygon.rs). Python only mirrors live state
+    # for UI/preview glue, remembers completed NumSides on ctx, and calls the existing
+    # exact geometry producers (bridge.make_polygon / bridge.make_polyline / PolylineCurve).
     name = "Polygon"
     description = "Draw a regular polygon. Set NumSides, then pick its center and corner."
-    # MEASURED live reference (probe_f5d19b426b8d48419d5c642720df42d9): a submitted
-    # radius keeps the corner pick active. POINT lets the UI's existing numeric
-    # distance constraint preserve that radius while the cursor chooses direction.
     steps = [("Center of inscribed polygon:", POINT), ("Corner of polygon:", POINT)]
     options = (
         opts.Option("NumSides", opts.VALUE, default=5, value_kind="number",
@@ -5748,79 +5747,74 @@ class PolygonCmd(Command):
         opts.Option("Automatic", opts.TOGGLE, default=False,
                     help=("For 5 or more sides, creates a star where the size "
                           "of the outer and inner points are equal.")),
-        # MEASURED (research_preview_14 P16): the prompt shows "Mode=Inscribed"; the
-        # workspace buttons answer "Mode=Circumscribed". Inscribed / Circumscribed above stay
-        # typeable as the same choice.
         opts.Option("Mode", opts.ENUM, choices=("Inscribed", "Circumscribed"),
                     default="Inscribed", help="Corners or side midpoints on the radius."),
     )
     #: MEASURED (P16): "( NumSides=5  Mode=Inscribed  Edge  Star  Vertical  AroundCurve )"
     SHOWN_OPTIONS = ("NumSides", "Mode", "Edge", "Star", "Vertical", "AroundCurve")
-
-    @property
-    def prompt(self):
-        if self.pending_option is not None or self.step_index >= len(self.steps):
-            return super().prompt
-        shown = tuple(o for name in self.SHOWN_OPTIONS for o in self.options if o.name == name)
-        return opts.format_prompt(self.steps[self.step_index][0], shown, self.opt)
-
-    # OURS: bound interactive allocation rather than accept an unbounded count.
     MAX_SIDES = 10_000
+    _native = None
+    _native_prompt = ""
 
     def __init__(self):
         super().__init__()
         self._inscribed = True
         self._edge = False
-        self._num_sides = 5
+        self._star = False
         self._published_num_sides = None
 
+    @property
+    def prompt(self):
+        if self._native is not None:
+            return self._native_prompt
+        shown = tuple(o for name in self.SHOWN_OPTIONS for o in self.options if o.name == name)
+        return opts.format_prompt(self.steps[self.step_index][0], shown, self.opt)
+
+    def _sync_state(self):
+        st = self._native.polygon_state()
+        self.step_index = st.step_index
+        self.args = list(st.points)
+        self.pending_option = self.options[0] if st.pending_option else None
+        self._inscribed = st.inscribed
+        self._edge = st.edge
+        self._star = st.star
+        self.opt["NumSides"] = st.num_sides
+        self.opt["Mode"] = "Inscribed" if st.inscribed else "Circumscribed"
+        self.opt["Flip"] = st.flip
+        if st.edge:
+            self.steps = [("Start of edge:", POINT), ("End of edge:", POINT)]
+        elif st.star:
+            self.steps = [("Center of star:", POINT), ("Corner of star:", POINT),
+                          ("Second star radius. Press Enter for automatic:", DISTANCE)]
+        else:
+            self.steps = [
+                ("Center of inscribed polygon:" if st.inscribed else
+                 "Center of circumscribed polygon:", POINT),
+                ("Corner of polygon:" if st.inscribed else "Midpoint of polygon edge:", POINT),
+            ]
+
     def begin(self, ctx):
-        # Load at begin, not construction: the registry supplies deep-copied prototypes.
-        self._num_sides = self._validated_num_sides(getattr(ctx, '_polygon_num_sides', 5))
-        self.opt['NumSides'] = self._num_sides
-        return super().begin(ctx)
-
-    @classmethod
-    def _validated_num_sides(cls, value):
-        count = float(value)
-        if not math.isfinite(count) or not count.is_integer() or count < 3:
-            raise ValueError('Polygon: needs an integer count of at least 3 sides')
-        if count > cls.MAX_SIDES:
-            raise ValueError(f'Polygon: interactive side-count limit is {cls.MAX_SIDES}')
-        return int(count)
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == 'Mode':
-            return self.on_mode(str(value), ctx)
-        if option.name != 'NumSides':
-            return super().on_option_set(option, value, ctx)
-        try:
-            count = self._validated_num_sides(value)
-        except (TypeError, ValueError, OverflowError) as exc:
-            self.opt['NumSides'] = self._num_sides
-            return str(exc), False
-        self._num_sides = count
-        self.opt['NumSides'] = count
-        return f'NumSides={count}', False
-
-    def _feed(self, text, ctx):
-        text = text.strip()
-        if self.pending_option is not None and self.pending_option.name == 'NumSides' and text:
-            value, error = opts.coerce(self.pending_option, text)
-            if error:
-                return error, False
-            try:
-                self._validated_num_sides(value)
-            except (TypeError, ValueError, OverflowError) as exc:
-                return str(exc), False
-        elif self.pending_option is None and self.step_index == 0 and text:
-            try:
-                count = parse_number(text)
-            except ValueError:
-                pass
-            else:
-                return self._apply_option(opts.Match(opts.SET, self.options[0], count), ctx)
-        return super()._feed(text, ctx)
+        # Load remembered NumSides at begin, not construction: registry deep-copies prototypes.
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        plane = self._active_cplane(ctx)
+        rev = _registry_revision(ctx)
+        self._native = native_command.Session(
+            native_command.COMMAND_POLYGON, rev, plane, coords.MODEL_UNIT)
+        self._native_prompt = self._native.first.prompt
+        remembered = getattr(ctx, "_polygon_num_sides", 5)
+        if remembered != 5:
+            reply = self._native.feed(
+                native_command.INPUT_TEXT, f"NumSides={remembered}", rev, plane, coords.MODEL_UNIT)
+            self._native_prompt = reply.prompt
+            st = self._native.polygon_state()
+            if st.num_sides != remembered:
+                self._native.close()
+                self._native = None
+                raise ValueError(reply.message or "Polygon: invalid remembered NumSides")
+        self._sync_state()
+        return None, False
 
     def _recorded(self, ctx, work):
         self._published_num_sides = None
@@ -5831,138 +5825,47 @@ class PolygonCmd(Command):
         self._published_num_sides = None
         return result
 
-    def on_mode(self, name, ctx):
-        """`Inscribed` / `Circumscribed` ("Midpoints of the sides touch an imaginary
-        circle of a specified radius") and `Edge` ("Draws a polygon by defining one
-        edge") are built. Prompts are the reference CAD application's in the command UI: "Center of inscribed
-        polygon", "Center of circumscribed polygon", "Start of edge" / "End of edge"."""
-        if name in ("Inscribed", "Circumscribed"):
-            self._inscribed = name == "Inscribed"
-            self.opt["Mode"] = name
-            if not self._edge:
-                self.steps[1] = ("Corner of polygon:" if self._inscribed else
-                                 "Midpoint of polygon edge:", POINT)
-                if self.step_index == 0:
-                    self.steps[0] = (f"Center of {name.lower()} polygon:", POINT)
-            return f"Polygon: {name} -- the radius reaches the " + (
-                "corners" if self._inscribed else "midpoints of the sides"), False
-        if name == "Star":
-            # MEASURED (research_preview_14 R10 Polygon Star): "Center of star", "Corner of
-            # star", "Second star radius. Press Enter for automatic"; a typed inner radius
-            # finishes. Result: one closed polyline alternating outer corners and inner points.
-            if self.args:
-                return "Polygon: Star is chosen before the first point", False
-            self._star = True
-            self.steps = [("Center of star:", POINT), ("Corner of star:", POINT),
-                          ("Second star radius. Press Enter for automatic:", DISTANCE)]
-            return None, False
-        if name == "Edge":
-            if self.args:
-                return "Polygon: Edge is chosen before the first point", False
-            self._edge = True
-            self.steps = [("Start of edge:", POINT), ("End of edge:", POINT)]
-            return "Polygon: Edge mode -- pick the two ends of one side", False
-        return super().on_mode(name, ctx)
-
-    def _edge_polygon(self, ctx):
-        """Edge mode: a regular polygon with the picked side. it lies on the LEFT
-        of start -> end in the active CPlane (the reference CAD application uses the cursor's side); `Flip`
-        puts it on the right ("Flips the polygon about the edge you are drawing")."""
-        a, b = self.args
-        n = self._num_sides
-        if n < 3:
-            return "Polygon: needs at least 3 sides"
-        p = self._active_cplane(ctx)
-        au, av, aw = p.from_world(a)
-        bu, bv, _bw = p.from_world(b)
-        s = math.hypot(bu - au, bv - av)
-        if s <= 1e-12:
-            return "Polygon: the two ends of the edge are the same point"
-        ang = math.atan2(bv - av, bu - au)
-        turn = 2 * math.pi / n * (-1.0 if self.opt.get("Flip") else 1.0)
-        pts, cu, cv = [], au, av
-        for k in range(n):
-            pts.append(p.to_world(cu, cv, aw))
-            cu += s * math.cos(ang + k * turn)
-            cv += s * math.sin(ang + k * turn)
-        return bridge.make_polyline(pts + [pts[0]], degree=1)
-
-    def _distance_base(self):
-        if getattr(self, "_star", False) and self.args:
-            return self.args[0]                       # the inner radius is from the centre
-        return super()._distance_base()
-
-    def _enter_default(self, ctx):
-        if getattr(self, "_star", False) and self.step_index == 2 and len(self.args) == 2:
-            # DERIVED (help: Automatic "creates a star where the size of the outer and inner
-            # points are equal"): the regular star {n/2}, r2 = r1 cos(2 pi/n) / cos(pi/n).
-            # OURS: Enter's result was not measured.
-            n = int(self._num_sides)
-            r1 = math.dist(self.args[0], self.args[1])
-            return r1 * math.cos(2 * math.pi / n) / math.cos(math.pi / n) if n >= 5 else None
-        return super()._enter_default(ctx)
-
-    def _star_polygon(self, ctx):
-        center, corner, inner = self.args[:3]
-        n = int(self._num_sides)
-        plane = self._active_cplane(ctx)
-        cu, cv, _ = plane.from_world(center)
-        pu, pv, _ = plane.from_world(corner)
-        r1 = math.hypot(pu - cu, pv - cv)
-        r2 = abs(float(inner))
-        if n < 3 or r1 <= 0 or r2 <= 0:
-            return "Polygon: a star needs 3 or more sides and two non-zero radii"
-        a0 = math.atan2(pv - cv, pu - cu)
-        pts = []
-        for k in range(2 * n):
-            r = r1 if k % 2 == 0 else r2
-            a = a0 + math.pi * k / n
-            pts.append(plane.to_world(cu + r * math.cos(a), cv + r * math.sin(a), 0.0))
-        pts.append(pts[0])
-        return r3.PolylineCurve([r3.Point3d(*q) for q in pts])
-
-    def execute(self, ctx: NarwhalContext):
-        if getattr(self, "_star", False):
-            geom = self._star_polygon(ctx)
-            if isinstance(geom, str):
-                return geom, True
-            _, display_name = ctx.add_geometry(geom, "Polygon")
-            self._published_num_sides = self._num_sides
-            return f"Created {display_name} ({self._num_sides}-point star)", True
-        if self._edge:
-            geom = self._edge_polygon(ctx)
-            if isinstance(geom, str):
-                return geom, True
+    def _feed(self, text, ctx):
+        if self._native is None:
+            self.begin(ctx)
+        session = self._native
+        reply = session.feed(
+            native_command.INPUT_TEXT, text, _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._native_prompt = reply.prompt
+        self._sync_state()
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            session.close()
+            self._native = None
+            return reply.message, True
+        try:
+            pts = session.effect_points(reply)
+            if reply.effect_kind == native_command.EFFECT_CREATE_POLYGON:
+                center, x_axis, y_axis, meta = pts
+                radius, sides, inscribed = meta[0], int(meta[1]), bool(meta[2])
+                oriented = cplane.CPlane(center, x_axis, y_axis)
+                geom = bridge.make_polygon(
+                    center, radius, sides, inscribed=inscribed, plane=oriented)
+                if geom is None or not isinstance(geom, r3.Curve) or not geom.IsValid:
+                    raise ValueError("Polygon construction did not return a valid curve")
+            elif reply.effect_kind == native_command.EFFECT_CREATE_POLYGON_POLYLINE:
+                sides = int(self.opt["NumSides"])
+                geom = (r3.PolylineCurve([r3.Point3d(*q) for q in pts]) if self._star
+                        else bridge.make_polyline(pts, degree=1))
+            else:
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
             _, display_name = ctx.add_geometry(geom, "Polygon")
             if not display_name:
-                raise RuntimeError('Polygon publication did not return a display object')
-            self._published_num_sides = self._num_sides
-            return f"Created {display_name} ({self._num_sides} sides, by edge)", True
-        center, corner = self.args
-        sides = self._num_sides
-        plane = self._active_cplane(ctx)
-        cu, cv, _ = plane.from_world(center)
-        pu, pv, _ = plane.from_world(corner)
-        du, dv = pu - cu, pv - cv
-        radius = math.hypot(du, dv)
-        if not math.isfinite(radius) or radius <= 0:
-            return "Polygon: radius must be positive in the construction plane", True
-        sides = int(sides)
-        if sides < 3:
-            return "Polygon: needs at least 3 sides", True
-        # Frame adaptation only: reuse the exact producer, with +x pointing at
-        # the picked corner (or Circumscribed edge midpoint). No new geometry math.
-        oriented = cplane.CPlane(center, plane.vector_to_world(du / radius, dv / radius),
-                                 plane.vector_to_world(-dv / radius, du / radius))
-        geom = bridge.make_polygon(center, radius, sides, inscribed=self._inscribed,
-                                   plane=oriented)
-        if geom is None or not isinstance(geom, r3.Curve) or not geom.IsValid:
-            raise ValueError('Polygon construction did not return a valid curve')
-        _, display_name = ctx.add_geometry(geom, "Polygon")
-        if not display_name:
-            raise RuntimeError('Polygon publication did not return a display object')
-        self._published_num_sides = sides
-        return f"Created {display_name} ({sides} sides, r={radius:g})", True
+                raise RuntimeError("Polygon publication did not return a display object")
+            done = session.resolve(
+                reply, native_command.APPLIED, _registry_revision(ctx), display_name)
+            self._published_num_sides = sides
+            return done.message, True
+        finally:
+            session.close()
+            self._native = None
 
 
 class ArcCmd(Command):

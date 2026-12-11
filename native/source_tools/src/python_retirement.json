@@ -2716,6 +2716,36 @@
       "issue": 522,
       "note": "Inline retirement: Python WeakKeyDictionary dict state machine (_state, _entry, batch/created/previous/current lists) was deleted; thin wrappers remain to adapt weak per-model handles to narwhal_selection_state_json in native/application_core.",
       "inline": true
+    },
+    {
+      "id": "polygon-command-family",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PolygonCmd._validated_num_sides",
+        "PolygonCmd.on_option_set",
+        "PolygonCmd.on_mode",
+        "PolygonCmd._edge_polygon",
+        "PolygonCmd._distance_base",
+        "PolygonCmd._enter_default",
+        "PolygonCmd._star_polygon",
+        "PolygonCmd.execute"
+      ],
+      "bytes": 6890,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/polygon.rs nc_session_create/nc_session_feed/nc_session_polygon_state (CommandId::Polygon)",
+      "status": "retired",
+      "reachable": "none: PolygonCmd runs unconditionally through native_command.Session(COMMAND_POLYGON); missing or stale application_core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/polygon.rs",
+          "spike/test_polygon_behavior.py"
+        ],
+        "mutants": [
+          "native/command_core/src/polygon.rs drop active CPlane transform (cplane.vector_to_world replaced with world axes): polygon_mode_inscribed_circumscribed_and_tilted_cplane_frame and host tilted-CPlane tests RED"
+        ]
+      },
+      "issue": 321,
+      "note": "Retired PolygonCmd Python step/option policy, NumSides validation, Inscribed/Circumscribed/Edge/Star transitions, and CPlane vertex/frame computation into native/command_core/src/polygon.rs. Thin PolygonCmd host adapter remains for UI/preview state sync, ctx._polygon_num_sides memory, single Undo boundary, and exact rhino3dm curve creation via bridge.make_polygon / bridge.make_polyline."
     }
   ]
 }

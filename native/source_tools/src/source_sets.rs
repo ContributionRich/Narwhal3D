@@ -80,6 +80,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/controller_abi.rs",
     "native/command_core/src/selection.rs",
     "native/command_core/tests/selection.rs",
+    "native/command_core/src/polygon.rs",
+    "native/command_core/tests/polygon.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[

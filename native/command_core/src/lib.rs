@@ -9,6 +9,7 @@ pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
 pub mod engine;
+pub mod polygon;
 pub mod protocol;
 pub mod selection;
 pub mod text;
@@ -168,6 +169,21 @@ pub struct PointsRecord {
     pub reserved: u32,
     pub points: *mut [f64; 3],
     pub points_capacity: usize,
+}
+
+/// Read-only snapshot of live `Polygon` session state for host preview/UI glue.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PolygonStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub pending_option: u32,
+    pub num_sides: u32,
+    pub flags: u32,
+    pub point_count: u32,
+    pub reserved: u32,
+    pub points: [[f64; 3]; 2],
 }
 
 #[repr(C)]
@@ -368,7 +384,13 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 | engine::Payload::TranslateObjects(_, p)
                 | engine::Payload::CreateLine(p, _)
                 | engine::Payload::CreateCircle(p, ..) => *p,
-                engine::Payload::CopyObjects(_, vectors) => vectors[0],
+                engine::Payload::CreatePolygon { center, .. } => *center,
+                engine::Payload::CreatePolygonPolyline { points, .. } => {
+                    points.first().copied().unwrap_or([0.0; 3])
+                }
+                engine::Payload::CopyObjects(_, vectors) => {
+                    vectors.first().copied().unwrap_or([0.0; 3])
+                }
                 _ => [0.0; 3],
             };
         }
@@ -628,7 +650,13 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::TranslateObjects(_, p)
             | engine::Payload::CreateLine(p, _)
             | engine::Payload::CreateCircle(p, ..) => *p,
-            engine::Payload::CopyObjects(_, vectors) => vectors[0],
+            engine::Payload::CreatePolygon { center, .. } => *center,
+            engine::Payload::CreatePolygonPolyline { points, .. } => {
+                points.first().copied().unwrap_or([0.0; 3])
+            }
+            engine::Payload::CopyObjects(_, vectors) => {
+                vectors.first().copied().unwrap_or([0.0; 3])
+            }
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -733,6 +761,47 @@ pub unsafe extern "C" fn nc_session_effect_points(
             // SAFETY: capacity checked above; the caller guarantees the buffer.
             unsafe { std::ptr::copy_nonoverlapping(points.as_ptr(), record.points, points.len()) };
         }
+        OK
+    })
+}
+
+/// Read-only snapshot of live `Polygon` session state for host preview/UI glue (#321).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_polygon_state(
+    session: SessionHandle,
+    out: *mut PolygonStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<PolygonStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.polygon_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        record.step_index = snap.step_index;
+        record.pending_option = u32::from(snap.pending_option);
+        record.num_sides = snap.num_sides;
+        record.flags = snap.flags;
+        record.point_count = snap.point_count;
+        record.reserved = 0;
+        record.points = snap.points;
         OK
     })
 }

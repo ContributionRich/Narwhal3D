@@ -186,6 +186,17 @@ impl CPlane {
             x[2] * u + y[2] * v + z[2] * w,
         ]
     }
+
+    /// `cplane.CPlane.from_world`, with Python's exact evaluation order.
+    pub fn from_world(&self, pt: [f64; 3]) -> [f64; 3] {
+        let d = [
+            pt[0] - self.origin[0],
+            pt[1] - self.origin[1],
+            pt[2] - self.origin[2],
+        ];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
 }
 
 /// Host facts at the time of one input. The selection is object names, the same
@@ -227,21 +238,21 @@ pub struct Step {
 }
 
 impl Step {
-    fn stay(message: Option<String>) -> Self {
+    pub(crate) fn stay(message: Option<String>) -> Self {
         Self {
             message,
             next: Next::Continue,
             clear_selection: false,
         }
     }
-    fn finish(message: Option<String>) -> Self {
+    pub(crate) fn finish(message: Option<String>) -> Self {
         Self {
             message,
             next: Next::Finish,
             clear_selection: false,
         }
     }
-    fn execute() -> Self {
+    pub(crate) fn execute() -> Self {
         Self {
             message: None,
             next: Next::Execute,
@@ -303,7 +314,7 @@ fn format_value(v: &Value) -> String {
     }
 }
 
-enum Match {
+pub(crate) enum OptionHit {
     None,
     Message(String),
     Set(usize, Value),
@@ -345,6 +356,20 @@ impl Protocol {
         self.values[i].as_ref()
     }
 
+    pub(crate) fn set_option_value(&mut self, index: usize, value: Value) {
+        if let Some(slot) = self.values.get_mut(index) {
+            *slot = Some(value);
+        }
+    }
+
+    pub(crate) fn pending_option(&self) -> Option<usize> {
+        self.pending_option
+    }
+
+    pub(crate) fn set_pending_option(&mut self, index: Option<usize>) {
+        self.pending_option = index;
+    }
+
     /// The last successful MODE option (`active_modes`), if any.
     pub fn active_mode(&self) -> Option<&str> {
         self.mode.map(|i| self.desc.options[i].name.as_str())
@@ -374,6 +399,15 @@ impl Protocol {
     /// `prompt`, with `base` replacing the current step's prompt text (a command hook
     /// such as Line's "Middle of line"); a pending option sub-prompt still wins.
     pub fn prompt_with_base(&self, base: Option<&str>) -> String {
+        self.prompt_with_base_and_options(base, None)
+    }
+
+    /// `prompt_with_base`, optionally overriding which option indices are formatted.
+    pub(crate) fn prompt_with_base_and_options(
+        &self,
+        base: Option<&str>,
+        shown_override: Option<&[usize]>,
+    ) -> String {
         let cps = |s: &str| s.chars().map(u32::from).collect::<Vec<u32>>();
         let join = |segments: Vec<options_prompt::Segment>| {
             segments
@@ -402,8 +436,11 @@ impl Protocol {
         } else {
             return String::new();
         };
-        let fields: Vec<Vec<u32>> = self
-            .visible_options()
+        let shown = match shown_override {
+            Some(indices) => indices.to_vec(),
+            None => self.visible_options(),
+        };
+        let fields: Vec<Vec<u32>> = shown
             .into_iter()
             .map(|i| cps(&self.format_option(i)))
             .collect();
@@ -420,7 +457,7 @@ impl Protocol {
         })
     }
 
-    fn coerce(&self, i: usize, raw: &str) -> Result<Value, String> {
+    pub(crate) fn coerce(&self, i: usize, raw: &str) -> Result<Value, String> {
         let o = &self.desc.options[i];
         let t = strip(raw);
         let r = || text::repr(t);
@@ -476,17 +513,17 @@ impl Protocol {
     }
 
     /// `options.match`.
-    fn match_option(&self, text: &str) -> Match {
+    pub(crate) fn match_option(&self, text: &str) -> OptionHit {
         let raw = strip(text);
         if self.desc.options.is_empty() || raw.is_empty() {
-            return Match::None;
+            return OptionHit::None;
         }
         let (name_part, sep, value_part) = match raw.find('=') {
             Some(at) => (strip(&raw[..at]), true, strip(&raw[at + 1..])),
             None => (raw, false, ""),
         };
         if name_part.is_empty() {
-            return Match::None;
+            return OptionHit::None;
         }
         // Completion follows the options shown at this step; a hidden option is still reached
         // by its full name (so its refusal is unchanged) but never by an abbreviation.
@@ -496,10 +533,10 @@ impl Protocol {
             .map(|&k| ascii_name(&self.desc.options[k].name))
             .collect();
         let Some(q) = query(name_part) else {
-            return Match::None;
+            return OptionHit::None;
         };
         let Ok(hit) = owned::resolve(&names, &q) else {
-            return Match::None;
+            return OptionHit::None;
         };
         let hidden_exact = || {
             (0..self.desc.options.len()).find(|k| {
@@ -509,7 +546,7 @@ impl Protocol {
         let i = match hit.status {
             ResolveStatus::None => match hidden_exact() {
                 Some(k) => k,
-                None => return Match::None,
+                None => return OptionHit::None,
             },
             ResolveStatus::Ambiguous => {
                 let list: Vec<&str> = hit
@@ -517,7 +554,7 @@ impl Protocol {
                     .iter()
                     .map(|&k| self.desc.options[shown[k]].name.as_str())
                     .collect();
-                return Match::Message(format!(
+                return OptionHit::Message(format!(
                     "{} is ambiguous ({})",
                     text::repr(name_part),
                     list.join(", ")
@@ -528,35 +565,35 @@ impl Protocol {
         let o = &self.desc.options[i];
         if o.kind == OptionKind::Mode {
             return if sep {
-                Match::Message(format!("{} does not take a value", o.name))
+                OptionHit::Message(format!("{} does not take a value", o.name))
             } else {
-                Match::Branch(i)
+                OptionHit::Branch(i)
             };
         }
         if sep {
             return match self.coerce(i, value_part) {
-                Ok(v) => Match::Set(i, v),
-                Err(e) => Match::Message(e),
+                Ok(v) => OptionHit::Set(i, v),
+                Err(e) => OptionHit::Message(e),
             };
         }
         if o.kind == OptionKind::Toggle {
             let current = matches!(self.values[i], Some(Value::Bool(true)));
-            return Match::Set(i, Value::Bool(!current));
+            return OptionHit::Set(i, Value::Bool(!current));
         }
-        Match::NeedsValue(i)
+        OptionHit::NeedsValue(i)
     }
 
-    fn apply_option(&mut self, m: Match) -> Step {
+    pub(crate) fn apply_option(&mut self, m: OptionHit) -> Step {
         match m {
-            Match::Set(i, v) => {
+            OptionHit::Set(i, v) => {
                 self.values[i] = Some(v);
                 Step::stay(Some(self.format_option(i)))
             }
-            Match::NeedsValue(i) => {
+            OptionHit::NeedsValue(i) => {
                 self.pending_option = Some(i);
                 Step::stay(None)
             }
-            Match::Branch(i) => {
+            OptionHit::Branch(i) => {
                 let name = &self.desc.options[i].name;
                 if let Some(switch) = self.desc.mode_switches.iter().find(|m| &m.option == name) {
                     self.mode = Some(i);
@@ -570,8 +607,8 @@ impl Protocol {
                     self.desc.name, name
                 )))
             }
-            Match::Message(m) => Step::stay(Some(m)),
-            Match::None => unreachable!("callers handle Match::None"),
+            OptionHit::Message(m) => Step::stay(Some(m)),
+            OptionHit::None => Step::stay(None),
         }
     }
 
@@ -640,7 +677,7 @@ impl Protocol {
             return None;
         }
         match self.match_option(text) {
-            Match::Branch(i) | Match::Set(i, _) | Match::NeedsValue(i) => {
+            OptionHit::Branch(i) | OptionHit::Set(i, _) | OptionHit::NeedsValue(i) => {
                 Some(self.desc.options[i].name.as_str())
             }
             _ => None,
@@ -658,7 +695,7 @@ impl Protocol {
             return None;
         }
         match self.match_option(text) {
-            Match::Branch(i) => Some(self.desc.options[i].name.as_str()),
+            OptionHit::Branch(i) => Some(self.desc.options[i].name.as_str()),
             _ => None,
         }
     }
@@ -789,8 +826,8 @@ impl Protocol {
         if !self.desc.options.is_empty() && !text.is_empty() && !self.numeric_input_wins(text, ctx)
         {
             let m = self.match_option(text);
-            if !matches!(m, Match::None) {
-                if let Match::Branch(i) = m {
+            if !matches!(m, OptionHit::None) {
+                if let OptionHit::Branch(i) = m {
                     let _ = i; // base on_mode refuses; `_note_mode` records nothing
                 }
                 return self.apply_option(m);
