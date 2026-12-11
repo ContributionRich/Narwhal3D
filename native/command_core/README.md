@@ -242,6 +242,28 @@ session cancels. Measured parity of option resolution: `opts.match("o")` branche
 `"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
 overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
 
+## `Box` (#221)
+
+MEASURED from `commands.py` `BoxCmd`, `_LengthWidthMixin` and `HeightAxisMixin`: steps
+`"First corner of base:"`, `"Other corner of base or length:"`, optional `"Width. Press Enter
+to use length:"` (inserted when a number is typed as length), and `"Height. Press Enter to use
+width:"`.
+
+| input | result |
+|---|---|
+| two corners + height (number, point, or Enter = base width) | `Effect CREATE_BOX` (13) in the active CPlane |
+| first corner + typed length | asks `"Width. Press Enter to use length:"`; Enter uses `|length|`, number or point projected onto CPlane y |
+| zero length / zero width | re-prompts `"Box: the length must not be zero"` / `"Box: the width must not be zero"` |
+| height <= 0 / zero-area base | finishes `"Height must be positive"` / `"Box: the two corners must differ in both directions -- that rectangle would have no area"` |
+| Enter at step 0/1 or Esc | `Cancelled`, `"Box cancelled"` |
+| outcome APPLIED(label) | `Done`, `"Created <label>"` (the revision must advance) |
+
+`nc_session_effect_points` gives `{origin, frame x, frame y, frame z, {dx, dy, dz}}` where
+`origin` is the base min-corner in the active CPlane; the reply/claim `point` is `origin`.
+The host performs `CREATE_BOX` through the existing exact OCCT producer (`bridge.make_box`)
+inside one Undo record (as `Point` does, never routed through `native/document_adapter`,
+which refuses recipe-carrying solids). OURS: a non-finite length/width/box is refused cleanly.
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

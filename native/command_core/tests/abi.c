@@ -282,6 +282,42 @@ int main(void) {
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
+    /* Box (#221): base corners + height become one CREATE_BOX effect whose points are
+     * {origin, x, y, z, {dx, dy, dz}}; the reply/claim point is the base min-corner origin. */
+    NcSessionConfig boxing = {NC_ABI_VERSION, sizeof boxing, NC_COMMAND_BOX, 0, 5, NULL};
+    r = reply();
+    created = nc_session_create(&boxing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *box_answers[3] = {"1,2,0", "4,7,0", "6"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 5;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)box_answers[i];
+        input.text_len = strlen(box_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_BOX);
+    CHECK(r.point[0] == 1.0 && r.point[1] == 2.0 && r.point[2] == 0.0);
+    double box_out[5][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 3;
+    points.effect = r.effect;
+    points.points = box_out;
+    points.points_capacity = 5;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 5);
+    CHECK(box_out[0][0] == 1.0 && box_out[0][1] == 2.0 && box_out[0][2] == 0.0);
+    CHECK(box_out[1][0] == 1.0 && box_out[2][1] == 1.0 && box_out[3][2] == 1.0);
+    CHECK(box_out[4][0] == 3.0 && box_out[4][1] == 5.0 && box_out[4][2] == 6.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
                                  {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}};

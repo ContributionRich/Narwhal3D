@@ -2505,3 +2505,302 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+// ---------------------------------------------------------------------------
+// #221 Box family: corner/length/width/height, active CPlane, CREATE_BOX
+// ---------------------------------------------------------------------------
+
+fn box_session(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(14, revision, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.prompt, "First corner of base:");
+    assert_eq!(first.message, "");
+    s
+}
+
+#[test]
+fn box_creates_one_exact_box_through_an_acknowledged_effect() {
+    let s = box_session(6);
+    let r = feed(s, &text(1, 6, "4,7,0")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (1, "Other corner of base or length:", "")
+    );
+    let r = feed(s, &text(2, 6, "1,2,0")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (1, "Height. Press Enter to use width:", "")
+    );
+    let pending = feed(s, &text(3, 6, "6")).unwrap();
+    assert_eq!(
+        (
+            pending.transition,
+            pending.effect_kind,
+            pending.effect_revision,
+            pending.point,
+            pending.message.as_str()
+        ),
+        (2, 13, 6, [1.0, 2.0, 0.0], "")
+    );
+    let pts = effect_points(s, 3, pending.effect).unwrap();
+    assert_eq!(
+        pts,
+        vec![
+            [1.0, 2.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [3.0, 5.0, 6.0],
+        ]
+    );
+    let claimed = claim(s, 3, pending.effect, 6).unwrap();
+    assert_eq!((claimed.effect_kind, claimed.point), (13, [1.0, 2.0, 0.0]));
+    // APPLIED must advance the revision and supply a non-empty label.
+    assert_eq!(
+        resolve(s, &outcome(3, pending.effect, 6, OUTCOME_APPLIED, "Box1")).err(),
+        Some(MALFORMED)
+    );
+    assert_eq!(
+        resolve(s, &outcome(3, pending.effect, 7, OUTCOME_APPLIED, "")).err(),
+        Some(MALFORMED)
+    );
+    let done = resolve(s, &outcome(3, pending.effect, 7, OUTCOME_APPLIED, "Box1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Box1")
+    );
+    nc_session_destroy(s);
+
+    // FAILED and CANCELLED keep the base revision.
+    let s = box_session(4);
+    feed(s, &text(1, 4, "0,0,0")).unwrap();
+    feed(s, &text(2, 4, "2,3,0")).unwrap();
+    let pending = feed(s, &text(3, 4, "5")).unwrap();
+    let failed = resolve(
+        s,
+        &outcome(3, pending.effect, 4, OUTCOME_FAILED, "kernel refused"),
+    )
+    .unwrap();
+    assert_eq!(
+        (failed.transition, failed.message.as_str()),
+        (5, "Error: kernel refused")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn box_typed_length_width_and_enter_defaults_match_python() {
+    // MEASURED research_preview_14 P01: typed length -> Width prompt -> typed width -> Enter at Height = width.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(2, 0, "4")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (1, "Width. Press Enter to use length:", "")
+    );
+    let r = feed(s, &text(3, 0, "3")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (1, "Height. Press Enter to use width:", "")
+    );
+    let pending = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((pending.transition, pending.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, pending.effect).unwrap();
+    assert_eq!((pts[0], pts[4]), ([0.0, 0.0, 0.0], [4.0, 3.0, 3.0]));
+    nc_session_destroy(s);
+
+    // Enter at Width = |length| (square), Enter at Height = width -> cube 4x4x4.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "4")).unwrap();
+    let r = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(r.prompt, "Height. Press Enter to use width:");
+    let pending = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    let pts = effect_points(s, 4, pending.effect).unwrap();
+    assert_eq!((pts[0], pts[4]), ([0.0, 0.0, 0.0], [4.0, 4.0, 4.0]));
+    nc_session_destroy(s);
+
+    // MEASURED research_all_13 #013: two corners (0,0)-(3,5), Enter at Height -> height = 5.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "3,5,0")).unwrap();
+    let pending = feed(s, &text(3, 0, "  ")).unwrap();
+    let pts = effect_points(s, 3, pending.effect).unwrap();
+    assert_eq!((pts[0], pts[4]), ([0.0, 0.0, 0.0], [3.0, 5.0, 5.0]));
+    nc_session_destroy(s);
+
+    // Signed negative length/width shifts min-corner origin into negative quadrant.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "-4")).unwrap();
+    feed(s, &text(3, 0, "-3")).unwrap();
+    let pending = feed(s, &text(4, 0, "2")).unwrap();
+    let pts = effect_points(s, 4, pending.effect).unwrap();
+    assert_eq!((pts[0], pts[4]), ([-4.0, -3.0, 0.0], [4.0, 3.0, 2.0]));
+    nc_session_destroy(s);
+
+    // Picked points at width and height steps.
+    let s = box_session(0);
+    feed(s, &point(1, 0, [1.0, 2.0, 0.0])).unwrap();
+    feed(s, &text(2, 0, "4")).unwrap();
+    feed(s, &point(3, 0, [5.0, 5.0, 0.0])).unwrap(); // dy = 5 - 2 = 3
+    let pending = feed(s, &point(4, 0, [1.0, 2.0, 7.0])).unwrap(); // dist from c1 = 7
+    let pts = effect_points(s, 4, pending.effect).unwrap();
+    assert_eq!((pts[0], pts[4]), ([1.0, 2.0, 0.0], [4.0, 3.0, 7.0]));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn box_lies_in_the_active_cplane() {
+    // Front CPlane at (1, 2, 3): x=(1,0,0), y=(0,0,1), z=(0,-1,0).
+    let front = ContextRecord {
+        version: ABI_VERSION,
+        size: size_of::<ContextRecord>() as u32,
+        origin: [1.0, 2.0, 3.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 0.0, 1.0],
+        zaxis: [0.0, -1.0, 0.0],
+        model_unit: b"Millimeters".as_ptr(),
+        model_unit_len: 11,
+        selection: ptr::null(),
+        selection_len: 0,
+    };
+    let with_front = |req: u64, t: &str| InputRecord {
+        context: &front,
+        ..text(req, 0, t)
+    };
+    let s = box_session(0);
+    feed(s, &with_front(1, "0,0")).unwrap();
+    feed(s, &with_front(2, "3,5")).unwrap();
+    let pending = feed(s, &with_front(3, "4")).unwrap();
+    let pts = effect_points(s, 3, pending.effect).unwrap();
+    assert_eq!(
+        pts,
+        vec![
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0],
+            [3.0, 5.0, 4.0],
+        ]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn box_refuses_invalid_inputs_zero_dimensions_and_cancels_cleanly() {
+    // Zero length and zero width re-prompt with Python's exact messages.
+    let s = box_session(0);
+    let typo = feed(s, &text(1, 0, "abc")).unwrap();
+    assert_eq!(
+        (typo.transition, typo.prompt.as_str(), typo.message.as_str()),
+        (
+            1,
+            "First corner of base:",
+            "'abc' is not a number (unknown name: abc)"
+        )
+    );
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let zero_l = feed(s, &text(3, 0, "0")).unwrap();
+    assert_eq!(
+        (
+            zero_l.transition,
+            zero_l.prompt.as_str(),
+            zero_l.message.as_str()
+        ),
+        (
+            1,
+            "Other corner of base or length:",
+            "Box: the length must not be zero"
+        )
+    );
+    feed(s, &text(4, 0, "4")).unwrap();
+    let zero_w = feed(s, &text(5, 0, "0")).unwrap();
+    assert_eq!(
+        (
+            zero_w.transition,
+            zero_w.prompt.as_str(),
+            zero_w.message.as_str()
+        ),
+        (
+            1,
+            "Width. Press Enter to use length:",
+            "Box: the width must not be zero"
+        )
+    );
+    feed(s, &text(6, 0, "3")).unwrap();
+    // Non-positive height finishes without creating an effect.
+    let bad_h = feed(s, &text(7, 0, "-1")).unwrap();
+    assert_eq!(
+        (bad_h.transition, bad_h.effect, bad_h.message.as_str()),
+        (4, 0, "Height must be positive")
+    );
+    nc_session_destroy(s);
+
+    // Zero-area base finishes with Python's exact refusal.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "3,0,0")).unwrap();
+    let flat = feed(s, &text(3, 0, "4")).unwrap();
+    assert_eq!(
+        (flat.transition, flat.effect, flat.message.as_str()),
+        (
+            4,
+            0,
+            "Box: the two corners must differ in both directions -- that rectangle would have no area"
+        )
+    );
+    nc_session_destroy(s);
+
+    // Enter at height when base width is 0 cancels cleanly.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "3,0,0")).unwrap();
+    let cancelled = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (
+            cancelled.transition,
+            cancelled.effect,
+            cancelled.message.as_str()
+        ),
+        (4, 0, "Box cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Enter at step 0/1 and Cancel at any step cancel without an effect.
+    for (step, kind) in [
+        (0, INPUT_ENTER),
+        (0, INPUT_CANCEL),
+        (1, INPUT_ENTER),
+        (1, INPUT_CANCEL),
+        (2, INPUT_CANCEL),
+    ] {
+        let s = box_session(0);
+        let mut req = 1;
+        if step >= 1 {
+            feed(s, &text(req, 0, "0,0,0")).unwrap();
+            req += 1;
+        }
+        if step >= 2 {
+            feed(s, &text(req, 0, "4")).unwrap();
+            req += 1;
+        }
+        let done = feed(s, &input(req, 0, kind)).unwrap();
+        assert_eq!(
+            (done.transition, done.effect, done.message.as_str()),
+            (4, 0, "Box cancelled")
+        );
+        nc_session_destroy(s);
+    }
+
+    // Overflow height -> non-finite refusal.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "-1e308,0,0")).unwrap();
+    feed(s, &text(2, 0, "1e308,1,0")).unwrap();
+    let nf = feed(s, &text(3, 0, "5")).unwrap();
+    assert_eq!(
+        (nf.transition, nf.effect, nf.message.as_str()),
+        (4, 0, "Box: the box is not finite")
+    );
+    nc_session_destroy(s);
+}

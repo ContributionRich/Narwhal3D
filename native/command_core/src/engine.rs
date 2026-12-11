@@ -18,8 +18,8 @@
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::protocol::{
-    Arg, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step, StepKind,
-    Value,
+    Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step,
+    StepKind, Value,
 };
 use crate::text;
 use std::sync::{Arc, OnceLock};
@@ -41,6 +41,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Box = 14,
 }
 
 impl CommandId {
@@ -59,6 +60,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::Box),
             _ => None,
         }
     }
@@ -78,6 +80,7 @@ impl CommandId {
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOX: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -356,6 +359,30 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py BoxCmd (_LengthWidthMixin, HeightAxisMixin). Two base
+            // corners or typed length -> Width (Enter = length), then Height (Enter = width).
+            Self::Box => BOX
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "Box".into(),
+                        steps: vec![
+                            ("First corner of base:".into(), StepKind::Point),
+                            ("Other corner of base or length:".into(), StepKind::Distance),
+                            (
+                                "Height. Press Enter to use width:".into(),
+                                StepKind::Distance,
+                            ),
+                        ],
+                        variable_points: false,
+                        options: Vec::new(),
+                        preselect_names: 0,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -458,6 +485,10 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// One exact box solid (#221): `nc_session_effect_points` gives the base min-corner origin,
+    /// the frame's x/y/z axes and `[dx, dy, dz]` in the active CPlane; the reply/claim `point`
+    /// is the origin.
+    CreateBox = 13,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -478,6 +509,8 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Base min-corner origin, frame `[x, y, z]` axes, and `[dx, dy, dz]` dimensions.
+    CreateBox([f64; 3], [[f64; 3]; 3], [f64; 3]),
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +540,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::CreateBox(..) => EffectKind::CreateBox,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -584,6 +618,13 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// The active CPlane at the latest input (MEASURED: `BoxCmd.execute` builds the box in
+    /// `_active_cplane(ctx)` when the height arrives).
+    cplane: CPlane,
+    /// Box: signed length/width when typed at "Other corner of base or length:", and height.
+    box_length: Option<f64>,
+    box_width: Option<f64>,
+    box_height: Option<f64>,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -625,6 +666,10 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
+            box_length: None,
+            box_width: None,
+            box_height: None,
         };
         session.after(0, step)
     }
@@ -752,6 +797,21 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Box) => match self.box_effect() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            // MEASURED `BoxCmd.execute`: non-positive height or zero-area base
+                            // ENDS the command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) if c == CommandId::Mirror => {
@@ -834,6 +894,12 @@ impl Session {
             // MEASURED `CopyCmd.prompt`: after a placed copy the TO step says when to stop.
             return (self.protocol.step_index == 2 && !self.copies.is_empty())
                 .then_some("Point to copy to. Press Enter when done:");
+        }
+        if self.command == Some(CommandId::Box)
+            && self.protocol.step_index == 1
+            && self.box_length.is_some()
+        {
+            return Some("Width. Press Enter to use length:");
         }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
@@ -1089,6 +1155,190 @@ impl Session {
         Ok(Payload::CreateCircle(*center, radius, self.frame))
     }
 
+    /// The second base corner of `Box` in `plane` (`_LengthWidthMixin._corner2`).
+    fn box_corner2(&self, plane: &CPlane) -> Option<[f64; 3]> {
+        let Some(Arg::Point(c1)) = self.protocol.args.first() else {
+            return None;
+        };
+        let c1 = *c1;
+        if let (Some(length), Some(width)) = (self.box_length, self.box_width) {
+            return Some([
+                c1[0] + length * plane.x[0] + width * plane.y[0],
+                c1[1] + length * plane.x[1] + width * plane.y[1],
+                c1[2] + length * plane.x[2] + width * plane.y[2],
+            ]);
+        }
+        match self.protocol.args.get(1) {
+            Some(Arg::Point(c2)) => Some(*c2),
+            _ => None,
+        }
+    }
+
+    /// MEASURED `BoxCmd` / `_LengthWidthMixin` steps 1..3:
+    /// - "Other corner of base or length:": point -> corner 2, number -> length -> Width step
+    /// - "Width. Press Enter to use length:": Enter -> |length|, number or point projected onto y
+    /// - "Height. Press Enter to use width:": Enter -> base width along y, number or point distance
+    fn box_feed(&mut self, input: Input, ctx: &Context) -> Step {
+        let stay = |message: Option<String>| Step {
+            message,
+            next: Next::Continue,
+            clear_selection: false,
+        };
+        let cancel = || Step {
+            message: Some("Box cancelled".into()),
+            next: Next::Finish,
+            clear_selection: false,
+        };
+        let Some(Arg::Point(c1)) = self.protocol.args.first() else {
+            return cancel();
+        };
+        let c1 = *c1;
+        let typed = match input {
+            Input::Text(t) => crate::protocol::strip(t),
+            _ => "",
+        };
+        if self.protocol.step_index == 1 && self.box_length.is_none() {
+            match input {
+                Input::Point(p) => {
+                    self.protocol.args.push(Arg::Point(p));
+                    self.protocol.step_index = 2;
+                    return stay(None);
+                }
+                _ if typed.is_empty() => return cancel(),
+                _ => match text::parse_number(typed, ctx.model_unit) {
+                    Ok(v) => {
+                        if !v.is_finite() {
+                            return stay(Some("Box: the length is not finite".into()));
+                        }
+                        if v.abs() < 1e-12 {
+                            return stay(Some("Box: the length must not be zero".into()));
+                        }
+                        self.box_length = Some(v);
+                        return stay(None);
+                    }
+                    Err(_) => match text::parse_point(typed, &ctx.cplane, Some(c1), ctx.model_unit)
+                    {
+                        Ok(p) => {
+                            self.protocol.args.push(Arg::Point(p));
+                            self.protocol.step_index = 2;
+                            return stay(None);
+                        }
+                        Err(e) => return stay(Some(e)),
+                    },
+                },
+            }
+        }
+        if self.protocol.step_index == 1 {
+            let length = self.box_length.unwrap_or(0.0);
+            let value = match input {
+                Input::Point(p) => dot(sub(p, c1), ctx.cplane.y),
+                _ if typed.is_empty() => {
+                    self.box_width = Some(length.abs());
+                    self.protocol.step_index = 2;
+                    return stay(None);
+                }
+                _ => match text::parse_number(typed, ctx.model_unit) {
+                    Ok(v) => v,
+                    Err(_) => match text::parse_point(typed, &ctx.cplane, Some(c1), ctx.model_unit)
+                    {
+                        Ok(p) => dot(sub(p, c1), ctx.cplane.y),
+                        Err(e) => return stay(Some(e)),
+                    },
+                },
+            };
+            if !value.is_finite() {
+                return stay(Some("Box: the width is not finite".into()));
+            }
+            if value.abs() < 1e-12 {
+                return stay(Some("Box: the width must not be zero".into()));
+            }
+            self.box_width = Some(value);
+            self.protocol.step_index = 2;
+            return stay(None);
+        }
+        // Step 2: "Height. Press Enter to use width:"
+        let base = match self.protocol.args.get(1) {
+            Some(Arg::Point(c2)) => *c2,
+            _ => c1,
+        };
+        let height = match input {
+            Input::Point(p) => text::dist(base, p),
+            _ if typed.is_empty() => {
+                let Some(c2) = self.box_corner2(&ctx.cplane) else {
+                    return cancel();
+                };
+                let width = dot(sub(c2, c1), ctx.cplane.y).abs();
+                if width > 0.0 && width.is_finite() {
+                    width
+                } else {
+                    return cancel();
+                }
+            }
+            _ => match text::parse_number(typed, ctx.model_unit) {
+                Ok(v) => v,
+                Err(_) => match text::parse_point(typed, &ctx.cplane, Some(base), ctx.model_unit) {
+                    Ok(p) => text::dist(base, p),
+                    Err(e) => return stay(Some(e)),
+                },
+            },
+        };
+        self.box_height = Some(height);
+        Step {
+            message: None,
+            next: Next::Execute,
+            clear_selection: false,
+        }
+    }
+
+    /// MEASURED `BoxCmd.execute` + `bridge.make_box`: validate height > 0 and non-zero base
+    /// area in the active CPlane, then emit `CREATE_BOX` with the base min-corner origin,
+    /// CPlane frame `[x, y, z]`, and `[dx, dy, dz]` dimensions.
+    fn box_effect(&self) -> Result<Payload, String> {
+        let (Some(Arg::Point(c1)), Some(c2), Some(height)) = (
+            self.protocol.args.first(),
+            self.box_corner2(&self.cplane),
+            self.box_height,
+        ) else {
+            return Err("Box: the box is not finite".into());
+        };
+        let c1 = *c1;
+        if !height.is_finite() {
+            return Err("Box: the box is not finite".into());
+        }
+        if height <= 0.0 {
+            return Err("Height must be positive".into());
+        }
+        let d1 = sub(c1, self.cplane.origin);
+        let d2 = sub(c2, self.cplane.origin);
+        let (u1, v1) = (dot(d1, self.cplane.x), dot(d1, self.cplane.y));
+        let (u2, v2) = (dot(d2, self.cplane.x), dot(d2, self.cplane.y));
+        if !u1.is_finite() || !v1.is_finite() || !u2.is_finite() || !v2.is_finite() {
+            return Err("Box: the box is not finite".into());
+        }
+        if (u1 - u2).abs() < 1e-9 || (v1 - v2).abs() < 1e-9 {
+            return Err(
+                "Box: the two corners must differ in both directions -- that rectangle would have no area"
+                    .into(),
+            );
+        }
+        let (u0, u1_) = (u1.min(u2), u1.max(u2));
+        let (v0, v1_) = (v1.min(v2), v1.max(v2));
+        let origin = self.cplane.to_world(u0, v0, 0.0);
+        let dims = [u1_ - u0, v1_ - v0, height];
+        let axes = [self.cplane.x, self.cplane.y, self.cplane.z];
+        let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+        if !finite(&origin)
+            || !axes.iter().all(finite)
+            || !finite(&dims)
+            || dims[0] <= 0.0
+            || dims[1] <= 0.0
+            || dims[2] <= 0.0
+        {
+            return Err("Box: the box is not finite".into());
+        }
+        Ok(Payload::CreateBox(origin, axes, dims))
+    }
+
     /// The single OBJECTS_MULTI set a selection command collected.
     fn object_set(&self) -> Vec<String> {
         match self.protocol.args.first() {
@@ -1141,6 +1391,7 @@ impl Session {
             revision,
             normal: ctx.cplane.z,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
             ..self.clone()
         };
         if let Some(hosted) = self.host_options() {
@@ -1194,6 +1445,13 @@ impl Session {
             && input != Input::Cancel
         {
             let step = next.copy_to(input, ctx);
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Box)
+            && self.protocol.step_index >= 1
+            && input != Input::Cancel
+        {
+            let step = next.box_feed(input, ctx);
             return Ok(next.after(request, step));
         }
         let step = match input {
@@ -1332,6 +1590,9 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::CreateBox(origin, [x, y, z], dims) => {
+                vec![origin, x, y, z, dims]
+            }
             _ => Vec::new(),
         })
     }
@@ -1361,7 +1622,10 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreateBox
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }
