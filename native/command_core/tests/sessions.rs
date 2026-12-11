@@ -2505,3 +2505,411 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+// ------------------------------------------------------------------ Ellipse (#323)
+const ELLIPSE_OPTIONS: &str =
+    "( Deformable=No  Vertical  Corner  Diameter  FromFoci  MarkFoci=No  AroundCurve ):";
+
+fn ellipse_prompt(base: &str) -> String {
+    format!("{base} {ELLIPSE_OPTIONS}")
+}
+
+fn ellipse_session(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(14, revision, ptr::null());
+    assert_eq!(
+        (first.transition, first.prompt),
+        (1, ellipse_prompt("Ellipse center"))
+    );
+    s
+}
+
+fn collected_points(s: SessionHandle) -> Result<Vec<[f64; 3]>, i32> {
+    let mut buf = [[0.0; 3]; 8];
+    let mut rec = PointsRecord {
+        version: ABI_VERSION,
+        size: std::mem::size_of::<PointsRecord>() as u32,
+        request: 0,
+        effect: 0,
+        count: 0,
+        reserved: 0,
+        points: buf.as_mut_ptr(),
+        points_capacity: buf.len(),
+    };
+    let status = unsafe { nc_session_collected_points(s, &mut rec) };
+    if status != OK {
+        return Err(status);
+    }
+    Ok(buf[..rec.count as usize].to_vec())
+}
+
+fn approx3(got: [f64; 3], want: [f64; 3]) {
+    for i in 0..3 {
+        assert!(
+            (got[i] - want[i]).abs() < 1e-11,
+            "coord {i}: got {} want {}",
+            got[i],
+            want[i]
+        );
+    }
+}
+
+#[test]
+fn ellipse_default_trace_perpendicular_axis_and_acknowledged_effect() {
+    let s = ellipse_session(4);
+    assert_eq!(collected_points(s).unwrap(), Vec::<[f64; 3]>::new());
+
+    let r1 = feed(s, &text(1, 4, "1,1,0")).unwrap();
+    assert_eq!(
+        (r1.transition, r1.prompt, r1.message.as_str()),
+        (1, ellipse_prompt("End of first axis"), "")
+    );
+    assert_eq!(collected_points(s).unwrap(), vec![[1.0, 1.0, 0.0]]);
+
+    let r2 = feed(s, &text(2, 4, "4,1,0")).unwrap();
+    assert_eq!(
+        (r2.transition, r2.prompt, r2.message.as_str()),
+        (1, ellipse_prompt("End of second axis"), "")
+    );
+    assert_eq!(
+        collected_points(s).unwrap(),
+        vec![[1.0, 1.0, 0.0], [4.0, 1.0, 0.0]]
+    );
+
+    // Off-perpendicular pick (2,5,0): offset from first axis (1,1,0)->(4,1,0) is (0,4,0),
+    // so second axis end projects to (1,5,0) with a=3, b=4.
+    let pending = feed(s, &text(3, 4, "2,5,0")).unwrap();
+    assert_eq!(
+        (
+            pending.transition,
+            pending.effect_kind,
+            pending.effect_revision
+        ),
+        (2, 13, 4),
+        "NC_EFFECT_CREATE_ELLIPSE at bound revision"
+    );
+    assert_eq!(pending.point, [1.0, 1.0, 0.0]);
+    assert_eq!(pending.message, "");
+
+    let pts = effect_points(s, 3, pending.effect).unwrap();
+    assert_eq!(pts.len(), 3);
+    approx3(pts[0], [1.0, 1.0, 0.0]);
+    approx3(pts[1], [4.0, 1.0, 0.0]);
+    approx3(pts[2], [1.0, 5.0, 0.0]);
+
+    let c = claim(s, 3, pending.effect, 4).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (13, 4, [1.0, 1.0, 0.0])
+    );
+
+    // Revision must advance and display name must be non-empty.
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(3, pending.effect, 4, OUTCOME_APPLIED, "Ellipse1")
+        )
+        .unwrap_err(),
+        MALFORMED
+    );
+    assert_eq!(
+        resolve(s, &outcome(3, pending.effect, 5, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(
+        s,
+        &outcome(3, pending.effect, 5, OUTCOME_APPLIED, "Ellipse1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Ellipse1 (a=3, b=4)")
+    );
+    assert_eq!(feed(s, &text(4, 5, "0,0,0")).err(), Some(CLOSED));
+    nc_session_destroy(s);
+
+    // FAILED outcome reports reason without advancing revision.
+    let s = ellipse_session(2);
+    feed(s, &text(1, 2, "0,0,0")).unwrap();
+    feed(s, &text(2, 2, "3,0,0")).unwrap();
+    let e = feed(s, &text(3, 2, "0,2,0")).unwrap();
+    let failed = resolve(s, &outcome(3, e.effect, 2, OUTCOME_FAILED, "disk full")).unwrap();
+    assert_eq!(
+        (failed.transition, failed.message.as_str()),
+        (5, "Error: disk full")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_options_toggles_invalid_retry_and_enter_escape_cancel() {
+    let s = ellipse_session(0);
+    // Toggle Deformable and MarkFoci
+    let r = feed(s, &text(1, 0, "Deformable")).unwrap();
+    assert_eq!((r.transition, r.message.as_str()), (1, "Deformable=Yes"));
+    assert!(r.prompt.contains("Deformable=Yes"));
+    let r = feed(s, &text(2, 0, "MarkFoci")).unwrap();
+    assert_eq!((r.transition, r.message.as_str()), (1, "MarkFoci=Yes"));
+    assert!(r.prompt.contains("MarkFoci=Yes"));
+
+    // Invalid input re-prompts without advancing
+    let bad = feed(s, &text(3, 0, "not_a_point")).unwrap();
+    assert_eq!(bad.transition, 1);
+    assert!(!bad.message.is_empty());
+    assert!(bad.prompt.starts_with("Ellipse center "));
+    assert_eq!(collected_points(s).unwrap().len(), 0);
+
+    // Enter cancels cleanly without an effect
+    let cancelled = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "Ellipse cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Escape cancels mid-command after collecting points, with no effect
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "5,0,0")).unwrap();
+    let esc = feed(s, &input(3, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.message.as_str()),
+        (4, "Ellipse cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_corner_mode_on_non_world_cplane_and_refusals() {
+    let ctx = tilted();
+    let (s, _) = create_command(14, 1, &ctx);
+    let r = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(1, 1, "Corner")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str(), r.prompt),
+        (
+            1,
+            "Ellipse: Corner mode -- pick two opposite corners",
+            ellipse_prompt("First corner")
+        )
+    );
+    let r1 = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(2, 1, "0,0,0")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (r1.transition, r1.prompt),
+        (1, ellipse_prompt("Other corner"))
+    );
+
+    // Mode switch after first point is refused natively and stays at Other corner
+    let late = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(3, 1, "Diameter")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str(), late.prompt),
+        (
+            1,
+            "Ellipse: Diameter is chosen before the first point",
+            ellipse_prompt("Other corner")
+        )
+    );
+
+    // Second corner at CPlane (6, 4, 0) -> center (3, 2, 0), a1 (6, 2, 0), a2 (3, 4, 0) in tilted CPlane.
+    // tilted: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+    let e = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(4, 1, "6,4,0")
+        },
+    )
+    .unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts.len(), 3);
+    approx3(pts[0], [1.0 + 3.0 * 0.6, -2.0 + 3.0 * 0.8, 0.5 + 2.0]);
+    approx3(pts[1], [1.0 + 6.0 * 0.6, -2.0 + 6.0 * 0.8, 0.5 + 2.0]);
+    approx3(pts[2], [1.0 + 3.0 * 0.6, -2.0 + 3.0 * 0.8, 0.5 + 4.0]);
+    let done = resolve(s, &outcome(4, e.effect, 2, OUTCOME_APPLIED, "Ellipse1")).unwrap();
+    assert_eq!(done.message, "Created Ellipse1 (a=3, b=2)");
+    nc_session_destroy(s);
+
+    // Degenerate corners (same u) end with refusal and no effect
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "Corner")).unwrap();
+    feed(s, &text(2, 0, "1,0,0")).unwrap();
+    let deg = feed(s, &text(3, 0, "1,5,0")).unwrap();
+    assert_eq!(
+        (deg.transition, deg.message.as_str()),
+        (4, "Ellipse: the two corners must differ in both directions")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_diameter_vertical_and_from_foci_with_mark_foci() {
+    // Diameter: (-4,0,0) to (4,0,0), second axis (0,2,0) -> center (0,0,0), a=4, b=2
+    let s = ellipse_session(0);
+    let r = feed(s, &text(1, 0, "Diameter")).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str(), r.prompt),
+        (1, "", ellipse_prompt("Start of first axis"))
+    );
+    let r1 = feed(s, &text(2, 0, "-4,0,0")).unwrap();
+    assert_eq!(r1.prompt, ellipse_prompt("End of first axis"));
+    let r2 = feed(s, &text(3, 0, "4,0,0")).unwrap();
+    assert_eq!(r2.prompt, ellipse_prompt("End of second axis"));
+    let e = feed(s, &text(4, 0, "0,2,0")).unwrap();
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts.len(), 3);
+    approx3(pts[0], [0.0, 0.0, 0.0]);
+    approx3(pts[1], [4.0, 0.0, 0.0]);
+    approx3(pts[2], [0.0, 2.0, 0.0]);
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Ellipse1")).unwrap();
+    assert_eq!(done.message, "Created Ellipse1 (a=4, b=2)");
+    nc_session_destroy(s);
+
+    // Vertical: stands along CPlane z=(0,0,1)
+    let s = ellipse_session(0);
+    let r = feed(s, &text(1, 0, "Vertical")).unwrap();
+    assert_eq!(
+        r.message,
+        "Ellipse: Vertical mode -- the ellipse stands on the construction plane"
+    );
+    feed(s, &point(2, 0, [0.0, 0.0, 0.0])).unwrap();
+    feed(s, &point(3, 0, [3.0, 0.0, 0.0])).unwrap();
+    let e = feed(s, &point(4, 0, [0.0, 0.0, 2.0])).unwrap();
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    approx3(pts[0], [0.0, 0.0, 0.0]);
+    approx3(pts[1], [3.0, 0.0, 0.0]);
+    approx3(pts[2], [0.0, 0.0, 2.0]);
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Ellipse2")).unwrap();
+    assert_eq!(done.message, "Created Ellipse2 (a=3, b=2)");
+    nc_session_destroy(s);
+
+    // Vertical refusal when first axis lies along CPlane normal
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "Vertical")).unwrap();
+    feed(s, &point(2, 0, [0.0, 0.0, 0.0])).unwrap();
+    feed(s, &point(3, 0, [0.0, 0.0, 5.0])).unwrap();
+    let bad = feed(s, &point(4, 0, [1.0, 0.0, 0.0])).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Ellipse: pick the first axis away from the centre along the construction plane"
+        )
+    );
+    nc_session_destroy(s);
+
+    // FromFoci + MarkFoci: foci (-1.5,0,0), (1.5,0,0), on (0,2,0) -> c=1.5, a=2.5, b=2
+    let s = ellipse_session(0);
+    let r = feed(s, &text(1, 0, "FromFoci")).unwrap();
+    assert_eq!((r.transition, r.prompt), (1, ellipse_prompt("First focus")));
+    feed(s, &text(2, 0, "MarkFoci")).unwrap();
+    let r1 = feed(s, &text(3, 0, "-1.5,0,0")).unwrap();
+    assert!(r1.prompt.starts_with("Second focus "));
+    let r2 = feed(s, &text(4, 0, "1.5,0,0")).unwrap();
+    assert!(r2.prompt.starts_with("Point on ellipse "));
+    let e = feed(s, &text(5, 0, "0,2,0")).unwrap();
+    let pts = effect_points(s, 5, e.effect).unwrap();
+    assert_eq!(
+        pts.len(),
+        5,
+        "FromFoci + MarkFoci emits 3 ellipse points + 2 focus points"
+    );
+    approx3(pts[0], [0.0, 0.0, 0.0]);
+    approx3(pts[1], [2.5, 0.0, 0.0]);
+    approx3(pts[2], [0.0, 2.0, 0.0]);
+    approx3(pts[3], [-1.5, 0.0, 0.0]);
+    approx3(pts[4], [1.5, 0.0, 0.0]);
+    let done = resolve(s, &outcome(5, e.effect, 1, OUTCOME_APPLIED, "Ellipse3")).unwrap();
+    assert_eq!(done.message, "Created Ellipse3 (a=2.5, b=2)");
+    nc_session_destroy(s);
+
+    // FromFoci refusal when point lies on focal segment
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "FromFoci")).unwrap();
+    feed(s, &text(2, 0, "-2,0,0")).unwrap();
+    feed(s, &text(3, 0, "2,0,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Ellipse: the foci must differ and the point lie off the focal segment"
+        )
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_around_curve_hands_off_before_first_point_and_refuses_after() {
+    let s = ellipse_session(0);
+    assert_eq!(feed(s, &text(1, 0, "AroundCurve")).err(), Some(UNSUPPORTED));
+    assert_eq!(feed(s, &text(1, 0, "ar")).err(), Some(UNSUPPORTED));
+    // Hand-off leaves session unchanged so request 1 still succeeds natively
+    let r = feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert_eq!(r.transition, 1);
+    let after = feed(s, &text(2, 0, "AroundCurve")).unwrap();
+    assert_eq!(
+        (after.transition, after.message.as_str()),
+        (1, "Ellipse: AroundCurve is chosen before the first point")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_collected_points_checks_capacity_and_malformed_records() {
+    let s = ellipse_session(0);
+    feed(s, &point(1, 0, [1.0, 2.0, 3.0])).unwrap();
+    feed(s, &point(2, 0, [4.0, 5.0, 6.0])).unwrap();
+
+    // Capacity 1 -> CAPACITY with count == 2
+    let mut small = [[0.0; 3]; 1];
+    let mut rec = PointsRecord {
+        version: ABI_VERSION,
+        size: std::mem::size_of::<PointsRecord>() as u32,
+        request: 0,
+        effect: 0,
+        count: 0,
+        reserved: 0,
+        points: small.as_mut_ptr(),
+        points_capacity: 1,
+    };
+    assert_eq!(
+        unsafe { nc_session_collected_points(s, &mut rec) },
+        CAPACITY
+    );
+    assert_eq!(rec.count, 2);
+
+    // Nonzero request/effect or null record -> MALFORMED
+    rec.request = 1;
+    assert_eq!(
+        unsafe { nc_session_collected_points(s, &mut rec) },
+        MALFORMED
+    );
+    assert_eq!(
+        unsafe { nc_session_collected_points(s, ptr::null_mut()) },
+        MALFORMED
+    );
+
+    nc_session_destroy(s);
+    rec.request = 0;
+    assert_eq!(unsafe { nc_session_collected_points(s, &mut rec) }, STALE);
+}

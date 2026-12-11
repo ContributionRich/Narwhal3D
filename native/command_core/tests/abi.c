@@ -282,6 +282,50 @@ int main(void) {
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
+    /* Ellipse (#323): center + two axis ends become one CREATE_ELLIPSE effect whose
+     * points are {center, axis1, axis2}; nc_session_collected_points reports picks along the way. */
+    NcSessionConfig ellipsing = {NC_ABI_VERSION, sizeof ellipsing, NC_COMMAND_ELLIPSE, 0, 7, NULL};
+    r = reply();
+    created = nc_session_create(&ellipsing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *ellipse_answers[3] = {"1,1,0", "4,1,0", "2,5,0"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 7;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)ellipse_answers[i];
+        input.text_len = strlen(ellipse_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+        if (i == 1) {
+            double collected[3][3];
+            memset(&points, 0, sizeof points);
+            points.version = NC_ABI_VERSION;
+            points.size = sizeof points;
+            points.points = collected;
+            points.points_capacity = 3;
+            CHECK(nc_session_collected_points(created.session, &points) == NC_OK && points.count == 2);
+            CHECK(collected[0][0] == 1.0 && collected[1][0] == 4.0);
+        }
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_ELLIPSE);
+    CHECK(r.point[0] == 1.0 && r.point[1] == 1.0 && r.point[2] == 0.0);
+    double ellipse_out[3][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 3;
+    points.effect = r.effect;
+    points.points = ellipse_out;
+    points.points_capacity = 3;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 3);
+    CHECK(ellipse_out[0][0] == 1.0 && ellipse_out[1][0] == 4.0 && ellipse_out[2][0] == 1.0 && ellipse_out[2][1] == 5.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
                                  {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}};
