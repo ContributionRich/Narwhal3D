@@ -240,7 +240,7 @@ fn elf_export_entries(data: &[u8]) -> BTreeMap<String, ElfExport> {
     }
     let mut out = BTreeMap::new();
     for &(sh_type, _, dynsym_off, dynsym_size, str_idx, entsize) in &sections {
-        if sh_type != 11 {
+        if sh_type != 11 || entsize == 0 {
             continue;
         }
         let (_, _, str_off, str_size, _, _) = sections[str_idx];
@@ -388,7 +388,6 @@ fn no_write_round23_and_round24_exports_and_wrong_abi_versions_refused() {
     assert_eq!(u16::from_le_bytes(original[18..20].try_into().unwrap()), 62);
     let entries = elf_export_entries(&original);
     let scratch = Scratch::new();
-    let copied = scratch.0.join("patched.so");
 
     let no_write_exports: Vec<String> = [
         "vector_encode_v1",
@@ -414,7 +413,7 @@ fn no_write_round23_and_round24_exports_and_wrong_abi_versions_refused() {
     )
     .collect();
 
-    for symbol in &no_write_exports {
+    for (idx, symbol) in no_write_exports.iter().enumerate() {
         let mut data = original.clone();
         let entry = entries
             .get(symbol)
@@ -422,11 +421,12 @@ fn no_write_round23_and_round24_exports_and_wrong_abi_versions_refused() {
         assert!(entry.size >= 3, "{symbol} too small to patch");
         let offset = (entry.sec_offset + entry.value - entry.sec_addr) as usize;
         data[offset..offset + 3].copy_from_slice(b"\x31\xc0\xc3");
+        let copied = scratch.0.join(format!("no-write-{idx}.so"));
         fs::write(&copied, &data).unwrap();
         assert_parser_intact_and_retirement_refused(&copied);
     }
 
-    for (target_sym, redirect_sym) in [
+    for (idx, (target_sym, redirect_sym)) in [
         (
             "narwhal_pure_core_dxf_owned_abi_version",
             "narwhal_pure_core_abi_version",
@@ -435,12 +435,16 @@ fn no_write_round23_and_round24_exports_and_wrong_abi_versions_refused() {
             "narwhal_pure_core_dxf_reader24_abi_version",
             "narwhal_pure_core_dxf_owned_abi_version",
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut data = original.clone();
         let dst = entries[target_sym];
         let src = entries[redirect_sym];
         data[dst.entry_offset + 8..dst.entry_offset + 16].copy_from_slice(&src.value.to_le_bytes());
         data[dst.entry_offset + 16..dst.entry_offset + 24].copy_from_slice(&src.size.to_le_bytes());
+        let copied = scratch.0.join(format!("abi-redirect-{idx}.so"));
         fs::write(&copied, &data).unwrap();
         assert_parser_intact_and_retirement_refused(&copied);
     }
@@ -984,6 +988,20 @@ fn startup_admission_source_guards_and_mutations() {
         gate::verify_startup_admission_source(&source.replacen(pure_anchor, "    pass\n", 1))
             .is_err()
     );
+    let print_anchor =
+        "    print('[narwhal3d] required native startup checks passed', flush=True)\n";
+    assert_eq!(source.matches(print_anchor).count(), 1);
+    for call_anchor in [pure_anchor, anchor] {
+        let reordered = source.replacen(call_anchor, "", 1).replacen(
+            print_anchor,
+            &format!("{print_anchor}{call_anchor}"),
+            1,
+        );
+        assert!(
+            gate::verify_startup_admission_source(&reordered).is_err(),
+            "post-print ordering survived: {call_anchor}"
+        );
+    }
 
     // Developer script imports, check_pure_core, test_join, and dxf_reader.read_dxf must fail.
     for forbidden in [
