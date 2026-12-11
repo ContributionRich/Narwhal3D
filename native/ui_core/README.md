@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 56 editor/popup/transcript/content/route/modal/glyph/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports.
+The source/package contract requires all 61 editor/popup/transcript/content/route/modal/glyph/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass/layers-panel exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -252,7 +252,10 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_keymap_policy_tables_v1` (keymap-policy ABI1, `#366`), and viewport curve-pass
 fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_abi`,
 `narwhal_ui_curve_pass_create`, `narwhal_ui_curve_pass_destroy`, `narwhal_ui_curve_pass_call`
-(curve-pass ABI1, `#387`): **56 total exports** besides the 17 painter draw-list exports.
+(curve-pass ABI1, `#387`), and Layers panel layout/scroll/filter/interaction
+`narwhal_ui_layers_panel_abi`, `narwhal_ui_layers_panel_layout`, `narwhal_ui_layers_panel_hit`,
+`narwhal_ui_layers_panel_filter`, `narwhal_ui_layers_panel_interact` (layers-panel ABI1, `#374`):
+**61 total exports** besides the 17 painter draw-list exports.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

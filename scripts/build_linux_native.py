@@ -131,6 +131,9 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
     "narwhal_ui_keymap_policy_tables_v1",
+    "narwhal_ui_layers_panel_abi", "narwhal_ui_layers_panel_filter",
+    "narwhal_ui_layers_panel_hit", "narwhal_ui_layers_panel_interact",
+    "narwhal_ui_layers_panel_layout",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
@@ -158,6 +161,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
     'src/curve_pass.rs', 'src/curve_pass_ffi.rs', 'src/curve_pass_tests.rs',
+    'src/layers_panel.rs', 'src/layers_panel_ffi.rs', 'src/layers_panel_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
@@ -191,6 +195,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/keymap_policy_trace.provenance.json",
     "tests/data/curve_pass_golden.json",
     "tests/data/curve_pass_golden.provenance.json",
+    "tests/data/layers_panel_golden.json",
+    "tests/data/layers_panel_golden.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -350,6 +356,10 @@ lib.narwhal_ui_curve_pass_abi.argtypes = []
 lib.narwhal_ui_curve_pass_abi.restype = c.c_uint32
 if lib.narwhal_ui_curve_pass_abi() != 1:
     raise RuntimeError("ui-core curve_pass ABI mismatch")
+lib.narwhal_ui_layers_panel_abi.argtypes = []
+lib.narwhal_ui_layers_panel_abi.restype = c.c_uint32
+if lib.narwhal_ui_layers_panel_abi() != 1:
+    raise RuntimeError("ui-core layers_panel ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:
