@@ -242,6 +242,29 @@ session cancels. Measured parity of option resolution: `opts.match("o")` branche
 `"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
 overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
 
+## `Loft` (#230)
+
+MEASURED from `commands.py` `LoftCmd`: one OBJECTS_MULTI step "Select curves to loft:"
+(`preselect_names = 1`, `cancel_on_empty_set`), options `Style=Normal` (`Normal Loose Tight
+Straight Uniform`), `Closed=No` (toggle), and `Point` (mode for optional start and/or end
+taper points).
+
+| input | result |
+|---|---|
+| preselected or typed curves + Enter | `Effect CREATE_LOFT` (13) carrying curve names in pick order and validated options |
+| `Closed=Yes` + `Point` (either order) | refuses "Loft: Closed and Point cannot be used together", leaves `Closed=No` |
+| `Point` before curves -> point | sets start taper point, returns to "Select curves to loft:" |
+| `Point` after curves -> point | sets end taper point and emits `CREATE_LOFT` |
+| start point + Enter with no curves | `Cancelled`, "Loft: select at least one curve (all-point loft is invalid)" |
+| outcome APPLIED(label) | `Done`, "Created <label> (<Style>[, Closed], <n> curve(s)[, Point])" (revision must advance) |
+| outcome FAILED(reason) | `Failed`, "Error: <reason>" (revision must stay at base; no partial publication) |
+
+`nc_session_effect_names` gives the curve names in pick order; `nc_session_effect_points` gives
+`{{style_code, closed, point_flags}, [start_point], [end_point]}` where `style_code` is
+`0=Normal 1=Loose 2=Tight 3=Straight 4=Uniform`, `closed` is `0|1`, and `point_flags` has bit 0
+for start point and bit 1 for end point. The host builds the exact NURBS surface through
+`bridge.loft_brep` inside one Undo record and resolves APPLIED or FAILED.
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

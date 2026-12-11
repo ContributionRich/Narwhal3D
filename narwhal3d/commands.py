@@ -9050,12 +9050,9 @@ class RevolveCmd(Command):
 
 
 class LoftCmd(Command):
-    """`Loft` -- the command behavior: "Select the curves in the order in which the
-    surface should pass through them." Takes any number of sections in pick order,
-    aligns their directions and seams automatically, supports `Closed` (>= 3 curves,
-    periodic seam at the first curve) and `Point` (taper to a start and/or end apex
-    point), and builds every `LoftType` except the obsolete Developable as exact NURBS
-    with a durable recipe (`bridge.loft_brep`)."""
+    """`Loft` (#230): operand/option/Point policy runs in `native/command_core`
+    (`COMMAND_LOFT` -> `EFFECT_CREATE_LOFT`). Python owns only the exact NURBS
+    kernel build (`bridge.loft_brep`), document insertion, and one Undo record."""
     name = "Loft"
     description = "Loft a surface through curves (optionally closed or tapered to a point)."
     steps = [("Select curves to loft:", OBJECTS_MULTI)]
@@ -9071,144 +9068,205 @@ class LoftCmd(Command):
                     help="Continue the surface past the last curve back to the first."),
         opts.Option("Point", opts.MODE, help="Taper to a point at the start or end."),
     )
+    _native = None
+    _native_prompt = None
+    _point_active = False
 
     def __init__(self):
         super().__init__()
-        self._start_point = None
-        self._end_point = None
-        self._picking_point = None  # None | "start" | "end"
+        self._native = self._native_prompt = None
+        self._point_active, self._subobj_refs, self._rev = False, {}, 0
 
-    def _last_point(self):
-        if self._start_point is not None:
-            return self._start_point
-        return super()._last_point()
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
 
     def active_modes(self):
-        modes = {m for m in super().active_modes() if m != "Point"}
-        if self._start_point is not None or self._end_point is not None or self._picking_point is not None:
-            modes.add("Point")
-        return modes
+        return {"Point"} if self._point_active else set()
 
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Closed" and value and (
-                self._start_point is not None or self._end_point is not None
-                or self._picking_point is not None):
-            self.opt["Closed"] = False
-            return "Loft: Closed and Point cannot be used together", False
-        return super().on_option_set(option, value, ctx)
+    def _loft_revision(self, ctx):
+        model = getattr(ctx, "model", None)
+        return _registry_revision(ctx) if callable(getattr(model, "object_registry_revision", None)) else self._rev
 
-    def _capture_selected_curves_for_point(self, ctx):
+    def _loft_selection(self, ctx):
         if self.accepts_curve_subobjects:
-            try:
-                refs = self._curve_component_refs(ctx)
-            except curve_inputs.CurveInputError as exc:
-                return False, f"Loft: {exc}"
+            refs = self._curve_component_refs(ctx)
             if refs:
-                self._pending_multi.extend(refs)
-                self._clear_curve_input_selection(ctx)
-                return True, None
-        if self._pending_multi:
-            return True, None
+                tokens = [f"__subobj__:{len(self._subobj_refs) + i}" for i in range(len(refs))]
+                self._subobj_refs.update(zip(tokens, refs))
+                return tokens, True
         getter = getattr(ctx, "selected_objects", None)
         try:
-            selected = [o.name for o in (getter() or [])] if callable(getter) else []
+            return ([o.name for o in (getter() or [])] if callable(getter) else []), False
         except Exception:  # noqa: BLE001
-            selected = []
-        if selected:
-            self._pending_multi.extend(selected)
+            return [], False
+
+    def _sync_reply(self, reply):
+        self._native_prompt = reply.prompt
+        msg = reply.message or ""
+        if msg.startswith("Style="):
+            self.opt["Style"] = msg.split("=", 1)[1]
+        elif msg.startswith("Closed="):
+            self.opt["Closed"] = msg.split("=", 1)[1] == "Yes"
+        if reply.prompt.startswith(("Start point for loft", "End point for loft")) or msg.startswith("Loft start point set"):
+            self._point_active = True
+
+    def _close_session(self):
+        if self._native is not None:
+            self._native.close()
+            self._native = None
+
+    def _open_session(self, ctx, preselect=()):
+        cp, rev = self._active_cplane(ctx), self._loft_revision(ctx)
+        style, closed = self.opt.get("Style", "Normal"), bool(self.opt.get("Closed"))
+        preset = style != "Normal" or closed
+        self._native = native_command.Session(
+            native_command.COMMAND_LOFT, rev, cp, coords.MODEL_UNIT, () if preset else preselect)
+        reply = self._native.first
+        if preset:
+            if style != "Normal":
+                reply = self._native.feed(native_command.INPUT_TEXT, f"Style={style}", rev, cp, coords.MODEL_UNIT)
+            if closed:
+                reply = self._native.feed(native_command.INPUT_TEXT, "Closed=Yes", rev, cp, coords.MODEL_UNIT)
+            if preselect:
+                reply = self._native.feed(native_command.INPUT_ENTER, "", rev, cp, coords.MODEL_UNIT, preselect)
+        self._sync_reply(reply)
+        return reply
+
+    def begin(self, ctx):
+        if getattr(ctx, "model", None) is not None:
+            selection_state.begin_command(ctx.model)
+        try:
+            sel, is_sub = self._loft_selection(ctx)
+        except curve_inputs.CurveInputError as exc:
+            self._open_session(ctx)
+            return f"Loft: {exc}", False
+        reply = self._open_session(ctx, preselect=sel)
+        if is_sub or reply.clear_selection:
             self._clear_curve_input_selection(ctx)
-            return True, None
-        return False, None
+        return self._finish_step(ctx, reply)
 
-    def on_mode(self, name, ctx):
-        if name == "Point":
-            if self.opt.get("Closed"):
-                return "Loft: Closed and Point cannot be used together", False
-            if self._picking_point is not None:
-                return "Loft: pick the taper point or press Enter to cancel", False
-            has_curves, err = self._capture_selected_curves_for_point(ctx)
-            if err:
-                return err, False
-            if not has_curves:
-                if self._start_point is not None:
-                    return "Loft: select at least one curve before picking the end point", False
-                self._picking_point = "start"
-                self.steps = [("Start point for loft:", POINT)]
-                self.step_index = 0
-                return None, False
-            if self._end_point is not None:
-                return "Loft: an end point has already been picked", False
-            self._picking_point = "end"
-            self.steps = [("End point for loft:", POINT)]
-            self.step_index = 0
-            return None, False
-        return super().on_mode(name, ctx)
-
-    def _feed(self, text: str, ctx):
-        if self._picking_point is not None and self.pending_option is None:
-            raw = (text or "").strip()
-            if self.options and raw and not self._numeric_input_wins(raw):
-                m = opts.match(raw, self.options, self.opt)
-                if m.status != opts.NONE:
-                    return self._apply_option(m, ctx)
-            if not raw:
-                return "Loft cancelled", True
+    def feed(self, text: str, ctx):
+        cp = self._active_cplane(ctx)
+        if self._native is None:
+            self._open_session(ctx)
+        raw, sel, is_sub = (text or "").strip(), [], False
+        if not (self._native_prompt or "").startswith(("Start point for loft", "End point for loft")) and (
+                not raw or raw.lower().startswith("p")):
             try:
-                pt = self._parse(POINT, raw, ctx)
-            except ValueError as exc:
-                return str(exc), False
-            role = self._picking_point
-            self._picking_point = None
-            if role == "start":
-                self._start_point = pt
-                self.steps = [("Select curves to loft:", OBJECTS_MULTI)]
-                self.step_index = 0
-                return f"Loft start point set ({pt[0]:g}, {pt[1]:g}, {pt[2]:g}) -- select curves to loft", False
-            self._end_point = pt
-            self.args = [list(self._pending_multi)]
-            self._pending_multi = []
-            self.steps = [("Select curves to loft:", OBJECTS_MULTI)]
-            self.step_index = 1
-            return self.execute(ctx)
-        if (self._start_point is not None and not (text or "").strip()
-                and not self._pending_multi and self.pending_option is None
-                and self.step_index == 0):
-            has_curves, err = self._capture_selected_curves_for_point(ctx)
-            if err:
-                return err, False
-            if not has_curves:
-                return "Loft: select at least one curve (all-point loft is invalid)", True
-        return super()._feed(text, ctx)
+                sel, is_sub = self._loft_selection(ctx)
+            except curve_inputs.CurveInputError as exc:
+                return f"Loft: {exc}", False
+        if is_sub:
+            for tok in sel:
+                self._sync_reply(self._native.feed(
+                    native_command.INPUT_TEXT, tok, self._loft_revision(ctx), cp, coords.MODEL_UNIT))
+            self._clear_curve_input_selection(ctx)
+            sel = ()
+        reply = self._native.feed(native_command.INPUT_TEXT, text, self._loft_revision(ctx), cp, coords.MODEL_UNIT, sel)
+        self._sync_reply(reply)
+        if reply.clear_selection:
+            self._clear_curve_input_selection(ctx)
+        return self._finish_step(ctx, reply)
 
-    def execute(self, ctx: NarwhalContext):
-        names = list(self.args[0]) if self.args else []
+    def _finish_step(self, ctx, reply):
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._close_session()
+            return reply.message or None, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_LOFT:
+            self._close_session()
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        return self._apply_loft(ctx, reply)
+
+    def _build_loft(self, ctx, names, style, closed, start_point, end_point):
         try:
             curves, bad = _curves_named(ctx, names)
         except curve_inputs.CurveInputError as exc:
-            return f"Loft: {exc}", True
+            return None, 0, f"Loft: {exc}"
         if bad:
-            return f"Loft: only curves can be lofted ({', '.join(bad)})", True
-        closed_opt = bool(self.opt.get("Closed"))
-        has_point = self._start_point is not None or self._end_point is not None
-        style = self.opt.get("Style", "Normal")
+            return None, 0, f"Loft: only curves can be lofted ({', '.join(bad)})"
+        kwargs = {"style": style}
+        if closed:
+            kwargs["closed"] = True
+        if start_point is not None:
+            kwargs["start_point"] = start_point
+        if end_point is not None:
+            kwargs["end_point"] = end_point
         try:
-            kwargs = {"style": style}
-            if closed_opt:
-                kwargs["closed"] = True
-            if self._start_point is not None:
-                kwargs["start_point"] = self._start_point
-            if self._end_point is not None:
-                kwargs["end_point"] = self._end_point
-            brep = bridge.loft_brep([g for _n, g in curves], **kwargs)
+            return bridge.loft_brep([g for _n, g in curves], **kwargs), len(curves), None
         except (ValueError, RuntimeError) as e:
-            return f"Loft failed: {e}", True
+            return None, 0, f"Loft failed: {e}"
+
+    def _apply_loft(self, ctx, reply):
+        session = self._native
+        try:
+            refs = [self._subobj_refs.get(n, n) for n in session.effect_names(reply)]
+            pts = session.effect_points(reply)
+            style, closed, flags = native_command.LOFT_STYLES[int(pts[0][0])], bool(int(pts[0][1])), int(pts[0][2])
+            start_pt = pts[1] if (flags & 1) else None
+            end_pt = pts[2 if (flags & 1) else 1] if (flags & 2) else None
+            self.args = [refs]
+            brep, _count, err = self._build_loft(ctx, refs, style, closed, start_pt, end_pt)
+            if err is not None:
+                session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, err)
+                return err, True
+            has_undo = callable(getattr(ctx, "begin_undo", None)) and hasattr(ctx, "undo")
+            model = getattr(ctx, "model", None)
+            has_snap = callable(getattr(model, "snapshot", None))
+            owns = bool(has_undo and not getattr(ctx.undo, "recording", False))
+            if has_undo:
+                ctx.begin_undo(self.name)
+            record = getattr(ctx.undo, "_open", None) if has_undo else None
+            captured = getattr(ctx.undo, "captured", False) if has_undo else False
+            baseline = model.snapshot() if has_snap else None
+            rollback = model.rollback_scope() if callable(getattr(model, "rollback_scope", None)) else None
+            counter = ctx.counters.get("Loft") if hasattr(ctx, "counters") else None
+            created = selection_state.snapshot_created(model) if has_snap else None
+            try:
+                if callable(getattr(ctx, "note_change", None)):
+                    ctx.note_change(self.name)
+                _, display_name = ctx.add_geometry(brep, "Loft")
+                if not callable(getattr(model, "object_registry_revision", None)):
+                    self._rev += 1
+                done = session.resolve(reply, native_command.APPLIED, self._loft_revision(ctx), display_name)
+                if has_undo:
+                    ctx.end_undo()
+            except BaseException:
+                try:
+                    if has_snap and has_undo and getattr(ctx.undo, "_open", None) is record:
+                        if not NarwhalContext._same_publication_document(baseline, model.snapshot()):
+                            model.validate_restore(baseline)
+                            ctx._restore_document(baseline, rollback)
+                        if not captured and record is not None:
+                            record.before = None
+                        if hasattr(ctx, "counters"):
+                            ctx.counters.pop("Loft", None) if counter is None else ctx.counters.__setitem__("Loft", counter)
+                        if created is not None:
+                            selection_state.restore_created(model, created)
+                finally:
+                    try:
+                        if has_undo and getattr(ctx.undo, "recording", False):
+                            ctx.undo.abandon() if owns else ctx.end_undo()
+                    finally:
+                        if rollback is not None:
+                            rollback.release()
+                raise
+            if rollback is not None:
+                rollback.release()
+            return done.message, True
+        finally:
+            self._close_session()
+
+    def execute(self, ctx: NarwhalContext):
+        names = list(self.args[0]) if self.args else []
+        style, closed = self.opt.get("Style", "Normal"), bool(self.opt.get("Closed"))
+        brep, count, err = self._build_loft(ctx, names, style, closed, None, None)
+        if err is not None:
+            return err, True
         _, display_name = ctx.add_geometry(brep, "Loft")
-        tags = [style]
-        if closed_opt:
-            tags.append("Closed")
-        tags.append(f"{len(curves)} curve{'s' if len(curves) != 1 else ''}")
-        if has_point:
-            tags.append("Point")
+        tags = [style] + (["Closed"] if closed else []) + [f"{count} curve{'s' if count != 1 else ''}"]
         return f"Created {display_name} ({', '.join(tags)})", True
 
 
