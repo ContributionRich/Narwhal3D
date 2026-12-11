@@ -1,5 +1,5 @@
-"""Parity, C ABI boundary, refusal, and isolated command-wiring tests for
-Rust-backed ``OffsetSrf ThroughPoint`` and ``Shell EditThickness`` (#54).
+"""Parity, C ABI boundary, refusal, command-wiring, and real-OCCT tests for
+Rust-backed ``OffsetSrf ThroughPoint`` and ``Shell EditThickness`` (#54, #402).
 
 Standalone tests exercise ``narwhal3d.native_offset_shell`` and the C ABI
 exports ``narwhal_pure_core_through_point_distance_v1``,
@@ -7,41 +7,72 @@ exports ``narwhal_pure_core_through_point_distance_v1``,
 ``narwhal_pure_core_validate_shell_edit_v1`` directly against the compiled
 ``narwhal_pure_core`` shared library (DLL/SO).
 
-Isolated command-wiring tests verify ``OffsetSrfCmd`` (``ThroughPoint``) and
-``ShellCmd`` (``EditThickness`` and normal ``Shell``), including single-Undo
-recording, ``DeleteInput``, sticky ``Distance`` preservation, recipe replay
-with ``xform`` preservation, and clean refusal on invalid/non-shelled inputs.
-They run identically whether ``rhino3dm`` is installed (Linux CI ``PURE_SUITES``)
-or absent (Windows host).
+Command-wiring tests import ``narwhal3d.commands``, ``narwhal3d.bridge``,
+``narwhal3d.model``, and ``narwhal3d.undo`` directly (no AST extraction or
+``exec``) and verify ``ShellCmd`` (``EditThickness`` in-place replacement,
+identity/attribute preservation, ``DeleteInput`` independence, single-step
+Undo/Redo, normal ``Shell`` flow, and clean refusals) and ``OffsetSrfCmd``
+(``ThroughPoint``).
+
+Real-OCCT integration tests exercise the full ``bridge.make_box`` ->
+``bridge.shell_occt`` -> ``ShellCmd EditThickness`` -> Undo/Redo ->
+``.3dm`` save/reload pipeline with exact analytic volumes (424 -> 712)
+whenever ``geometry-core`` and the native document observer are installed.
 """
 from __future__ import annotations
 
 import ctypes
-import importlib.util
+import json
 import math
 import os
 from pathlib import Path
 import random
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-if "narwhal3d" not in sys.modules:
-    _pkg = types.ModuleType("narwhal3d")
-    _pkg.__path__ = [str(ROOT / "narwhal3d")]
-    _pkg.__package__ = "narwhal3d"
-    sys.modules["narwhal3d"] = _pkg
-_pkg = sys.modules["narwhal3d"]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from narwhal3d import native_offset_shell  # noqa: E402
 
 try:
-    import rhino3dm as _r3  # noqa: F401
+    import rhino3dm as r3
+    from narwhal3d import bridge as _bridge
+    from narwhal3d import commands as _commands
+    from narwhal3d import kernel as _kernel
+    from narwhal3d import model as _model
+    from narwhal3d import nearest as _nearest
+    from narwhal3d import offset as _offset
+    from narwhal3d import undo as _undo
+
     _HAVE_RHINO3DM = True
 except ImportError:
+    r3 = None
+    _bridge = _commands = _kernel = _model = _nearest = _offset = _undo = None
     _HAVE_RHINO3DM = False
+
+
+def _probe_real_occt_model():
+    if not _HAVE_RHINO3DM:
+        return False, "rhino3dm not installed"
+    try:
+        m = _model.NarwhalModel()
+        del m
+    except Exception as exc:  # noqa: BLE001
+        return False, f"NarwhalModel unavailable ({exc})"
+    try:
+        box = _bridge.make_box((0, 0, 0), (2, 2, 0), 2)
+        _bridge.shell_occt(box, [(1, 1, 2)], 0.25)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"OCCT geometry-core shell replay unavailable ({exc})"
+    return True, ""
+
+
+_HAVE_REAL_OCCT_MODEL, _REAL_OCCT_SKIP_REASON = _probe_real_occt_model()
 
 
 def _oracle_through_point_distance(point, foot, normal, tolerance=0.0):
@@ -284,141 +315,142 @@ class OffsetShellNativeTests(unittest.TestCase):
         native_offset_shell._reset_for_tests()
 
 
-class _FakeBrep:
-    """Minimal Brep stand-in carrying user strings and a single-face NURBS surface."""
-
-    def __init__(self, recipe=None, surface=None, single_surface=False):
-        self._strings = {}
-        if recipe is not None:
-            import json
-            self._strings["narwhal.recipe"] = json.dumps(recipe, sort_keys=True)
-        self.Faces = [_FakeFace(surface)] if surface is not None else []
-        self._single_surface = single_surface
-
-    def GetUserString(self, key):
-        return self._strings.get(key, "")
-
-    def SetUserString(self, key, value):
-        self._strings[key] = str(value)
-        return True
-
-    @classmethod
-    def CreateFromSurface(cls, srf):
-        return cls(surface=srf, single_surface=True)
+def _make_recipe_brep(recipe=None):
+    """Create a real rhino3dm Brep box optionally tagged with a JSON recipe."""
+    box = r3.Box(r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(10, 10, 10)))
+    brep = r3.Brep.CreateFromBox(box)
+    if recipe is not None:
+        brep.SetUserString("narwhal.recipe", json.dumps(recipe, sort_keys=True))
+    return brep
 
 
-class _FakeFace:
-    def __init__(self, srf):
-        self._srf = srf
-
-    def ToNurbsSurface(self):
-        return self._srf
+def _make_planar_surface_brep(z=0.0):
+    plane = r3.Plane(r3.Point3d(0, 0, z), r3.Vector3d(1, 0, 0), r3.Vector3d(0, 1, 0))
+    ps = r3.PlaneSurface(plane, r3.Interval(0, 4), r3.Interval(0, 4))
+    return r3.Brep.CreateFromSurface(ps)
 
 
-class _FakeVec:
-    def __init__(self, x, y, z):
-        self.X, self.Y, self.Z = float(x), float(y), float(z)
+class _File3dmModel:
+    """Real ``r3.File3dm``-backed document harness that delegates
+    ``replace_geometry`` directly to ``NarwhalModel.replace_geometry``.
+    Used when the native document observer is absent (e.g. Windows host)."""
 
-
-class _FakePlanarSurface:
-    def __init__(self, z=0.0, normal=(0.0, 0.0, 1.0)):
-        self.z = float(z)
-        self._normal = normal
-
-    def NormalAt(self, u, v):
-        return _FakeVec(*self._normal)
-
-
-class _FakeUndoStack:
     def __init__(self):
-        self.records = []
-        self._open = None
-        self._mutated = False
-
-    def begin(self, name):
-        self._open = name
-        self._mutated = False
-
-    def mark_mutated(self):
-        if self._open is not None:
-            self._mutated = True
-
-    def end(self):
-        if self._open is not None:
-            if self._mutated:
-                self.records.append(self._open)
-            self._open = None
-            self._mutated = False
-
-    def abandon(self):
-        self._open = None
-        self._mutated = False
-
-
-class _FakeModel:
-    def __init__(self, undo=None):
-        self._by_name = {}
-        self._id_by_name = {}
-        self._next_id = 1
+        self.file = r3.File3dm()
+        self.file.Settings.ModelAbsoluteTolerance = 1e-6
+        default_layer = r3.Layer()
+        default_layer.Name = "Default"
+        self.file.Layers.Add(default_layer)
+        self.before_change = None
         self.removed_ids = []
-        self.tolerance = 1e-6
-        self._undo = undo
 
-    def add(self, name, geom):
-        oid = self._next_id
-        self._next_id += 1
-        self._by_name[name] = geom
-        self._id_by_name[name] = oid
-        if self._undo is not None:
-            self._undo.mark_mutated()
-        return oid
+    def _will_change(self):
+        if self.before_change is not None:
+            self.before_change()
+
+    def absolute_tolerance(self):
+        return float(self.file.Settings.ModelAbsoluteTolerance)
+
+    def add_layer(self, name, color=(255, 255, 255)):
+        layer = r3.Layer()
+        layer.Name = name
+        layer.Color = (int(color[0]), int(color[1]), int(color[2]), 255)
+        return self.file.Layers.Add(layer)
+
+    def add_object(self, geom, name=None, layer_index=0, attributes=None):
+        self._will_change()
+        attr = r3.ObjectAttributes() if attributes is None else attributes
+        if name:
+            attr.Name = name
+        attr.LayerIndex = int(layer_index)
+        oid = self.file.Objects.Add(geom, attr)
+        return str(oid), attr
 
     def object_id_by_name(self, name):
-        return self._id_by_name.get(name)
+        low = name.lower()
+        for fobj in self.file.Objects:
+            if (fobj.Attributes.Name or "").lower() == low:
+                return str(fobj.Attributes.Id)
+        return None
 
-    def remove_object(self, oid):
-        self.removed_ids.append(oid)
-        if self._undo is not None:
-            self._undo.mark_mutated()
-        for k, v in list(self._id_by_name.items()):
-            if v == oid:
-                del self._id_by_name[k]
-                self._by_name.pop(k, None)
-                break
+    def remove_object(self, obj_id):
+        key = str(obj_id)
+        if self.file.Objects.FindId(key) is None:
+            return False
+        self._will_change()
+        self.removed_ids.append(key)
+        self.file.Objects.Delete(key)
+        return True
+
+    def replace_geometry(self, obj_id, geom):
+        return _model.NarwhalModel.replace_geometry(self, obj_id, geom)
+
+    def snapshot(self):
+        return self.file.Encode()
+
+    def restore(self, snap):
+        self.file = r3.File3dm.Decode(snap)
 
 
-class _FakeCtx:
-    def __init__(self, bpy_objects=None):
-        self.undo = _FakeUndoStack()
-        self.model = _FakeModel(undo=self.undo)
+class _DocCtx:
+    """Headless command context backed by a real ``r3.File3dm`` and Rust ``UndoStack``."""
+
+    def __init__(self):
+        self.model = _File3dmModel()
+        self.undo = _undo.UndoStack()
         self.selected = []
         self.added = []
-        self._bpy_objects = bpy_objects if bpy_objects is not None else {}
+        self.counters = {}
 
     def begin_undo(self, name):
-        self.undo.begin(name)
+        return self.undo.begin(name)
 
     def end_undo(self):
-        self.undo.end()
+        return self.undo.end()
 
-    def add(self, name, geom):
-        self.model.add(name, geom)
-        self._bpy_objects[name] = types.SimpleNamespace(name=name)
+    def note_change(self, name=None):
+        if not self.undo.enabled:
+            return False
+        if self.undo.recording and self.undo.captured:
+            return False
+        implicit = not self.undo.recording
+        if implicit:
+            self.undo.begin(name or "Change")
+        captured = self.undo.capture(self.model.snapshot())
+        if implicit:
+            self.undo.end()
+        return captured
+
+    def undo_last(self):
+        record = self.undo.undo(self.model.snapshot(), restore=self.model.restore)
+        return record.name if record is not None else None
+
+    def redo_last(self):
+        record = self.undo.redo(self.model.snapshot(), restore=self.model.restore)
+        return record.name if record is not None else None
 
     def geom_by_name(self, name):
-        return self.model._by_name.get(name)
+        low = name.lower()
+        for fobj in self.model.file.Objects:
+            if (fobj.Attributes.Name or "").lower() == low:
+                return fobj.Geometry
+        return None
 
-    def object_by_name(self, name):
-        return self._bpy_objects.get(name)
+    def fobj_by_name(self, name):
+        low = name.lower()
+        for fobj in self.model.file.Objects:
+            if (fobj.Attributes.Name or "").lower() == low:
+                return fobj
+        return None
 
-    def add_geometry(self, geom, base_name):
+    def add_geometry(self, geom, base_name, layer_index=0, attributes=None):
+        self.note_change()
         display = base_name
         idx = 1
-        while display in self.model._by_name:
+        while self.geom_by_name(display) is not None:
             display = f"{base_name}.{idx:03d}"
             idx += 1
-        oid = self.model.add(display, geom)
-        self._bpy_objects[display] = types.SimpleNamespace(name=display)
+        oid, _ = self.model.add_object(geom, name=display, layer_index=layer_index, attributes=attributes)
         self.added.append((display, geom))
         return oid, display
 
@@ -426,324 +458,101 @@ class _FakeCtx:
         return list(self.selected)
 
 
-class _IsolatedCommandsTestBase(unittest.TestCase):
-    """Load `narwhal3d.commands` and `narwhal3d.bridge` cleanly with isolated stubs
-    bound onto BOTH `sys.modules` and `narwhal3d` package attributes, restoring both
-    in `addCleanup` so the tests run identically with or without `rhino3dm`."""
+def _drive_cmd(cmd_cls, inputs, ctx, select=()):
+    cmd = cmd_cls()
+    ctx.selected = list(select)
+    if select and getattr(cmd, "preselect_names", 0):
+        cmd.args.append(select[0])
+        cmd.step_index = 1
+    msg, done = None, False
+    for line in inputs:
+        msg, done = cmd.feed(line, ctx)
+        if done:
+            break
+    return cmd, msg, done
 
-    def _install_stub(self, mod_name, module_obj):
-        had_sys = mod_name in sys.modules
-        prev_sys = sys.modules.get(mod_name)
-        sys.modules[mod_name] = module_obj
-        pkg_attr = None
-        had_attr = False
-        prev_attr = None
-        if mod_name.startswith("narwhal3d.") and "." not in mod_name[len("narwhal3d."):]:
-            pkg_attr = mod_name[len("narwhal3d."):]
-            had_attr = hasattr(_pkg, pkg_attr)
-            prev_attr = getattr(_pkg, pkg_attr, None)
-            setattr(_pkg, pkg_attr, module_obj)
 
-        def _restore():
-            if had_sys:
-                sys.modules[mod_name] = prev_sys
-            else:
-                sys.modules.pop(mod_name, None)
-            if pkg_attr is not None:
-                if had_attr:
-                    setattr(_pkg, pkg_attr, prev_attr)
-                elif hasattr(_pkg, pkg_attr):
-                    delattr(_pkg, pkg_attr)
+@unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm")
+class CommandWiringTests(unittest.TestCase):
+    """Exercises real ``narwhal3d.commands.ShellCmd``, ``OffsetSrfCmd``,
+    ``bridge.edit_shell_thickness_occt``, ``NarwhalModel.replace_geometry``,
+    and Rust ``UndoStack`` directly on the imported modules."""
 
-        self.addCleanup(_restore)
-        return module_obj
-
-    def _load_real_submodule(self, name):
-        full = f"narwhal3d.{name}"
-        had_sys = full in sys.modules
-        prev_sys = sys.modules.get(full)
-        had_attr = hasattr(_pkg, name)
-        prev_attr = getattr(_pkg, name, None)
-        spec = importlib.util.spec_from_file_location(full, ROOT / "narwhal3d" / f"{name}.py")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[full] = mod
-        setattr(_pkg, name, mod)
-
-        def _restore():
-            if had_sys:
-                sys.modules[full] = prev_sys
-            else:
-                sys.modules.pop(full, None)
-            if had_attr:
-                setattr(_pkg, name, prev_attr)
-            elif hasattr(_pkg, name):
-                delattr(_pkg, name)
-
-        self.addCleanup(_restore)
-        spec.loader.exec_module(mod)
-        return mod
-
-    def _load_isolated_commands(self):
-        # Provide minimal r3, bpy, bridge, nearest, offset, and kernel stubs so
-        # ShellCmd and OffsetSrfCmd execute real command logic without OCP/Blender.
-        fake_r3 = types.ModuleType("rhino3dm")
-        fake_r3.Brep = _FakeBrep
-        fake_r3.Point3d = lambda x=0, y=0, z=0: _FakeVec(x, y, z)
-        fake_r3.Vector3d = lambda x=0, y=0, z=0: _FakeVec(x, y, z)
-        fake_r3.Plane = types.SimpleNamespace(WorldXY=lambda: None)
-        fake_r3.Transform = types.SimpleNamespace(Identity=lambda: None)
-        fake_r3.File3dm = object
-        fake_r3.Curve = object
-        fake_r3.NurbsCurve = object
-        fake_r3.NurbsSurface = object
-        fake_r3.Mesh = object
-        fake_r3.Point = object
-        fake_r3.Polyline = object
-        fake_r3.PolylineCurve = object
-        fake_r3.LineCurve = object
-        fake_r3.ArcCurve = object
-        fake_r3.Circle = object
-        fake_r3.Arc = object
-        fake_r3.Line = object
-        fake_r3.Sphere = object
-        fake_r3.Cylinder = object
-        fake_r3.Cone = object
-        fake_r3.Box = object
-        fake_r3.BoundingBox = object
-        fake_r3.Interval = object
-        fake_r3.Extrusion = object
-        fake_r3.SubD = object
-        fake_r3.Surface = object
-        fake_r3.BrepFace = object
-        fake_r3.AnnotationBase = object
-        fake_r3.TextDot = object
-        fake_r3.ObjectAttributes = object
-        fake_r3.Layer = object
-        fake_r3.Group = object
-        fake_r3.Point4d = object
-        fake_r3.Point2d = object
-        self._install_stub("rhino3dm", fake_r3)
-
-        removed_scene_objects = []
-        fake_bpy_objects = {}
-        fake_bpy = types.ModuleType("bpy")
-        fake_bpy.data = types.SimpleNamespace(
-            objects=types.SimpleNamespace(
-                get=lambda display_name: fake_bpy_objects.get(display_name),
-                remove=lambda ob, do_unlink=True: (
-                    removed_scene_objects.append(ob.name),
-                    fake_bpy_objects.pop(ob.name, None),
-                ),
-            )
-        )
-        self._install_stub("bpy", fake_bpy)
-
-        # Execute the REAL production `edit_shell_thickness_occt` function from
-        # `narwhal3d/bridge.py` (never a copy of its logic), injecting only host
-        # kernel/OCCT handles so any bug in `bridge.edit_shell_thickness_occt` fails.
-        import ast
-
-        replayed_recipes = []
-        occt_fail = {"msg": None, "airtight": True, "missing": False}
+    def setUp(self):
+        native_offset_shell._reset_for_tests()
+        _commands.OffsetSrfCmd._sticky_distance[0] = 1.0
+        self.replayed_recipes = []
+        self.occt_fail = {"msg": None, "airtight": True, "missing": False}
+        self.offset_calls = []
+        self.shell_calls = []
 
         fake_occt = types.SimpleNamespace(
             from_recipe=lambda rec: (
-                (_ for _ in ()).throw(RuntimeError(occt_fail["msg"]))
-                if occt_fail["msg"]
-                else (replayed_recipes.append(dict(rec)) or {"shape": dict(rec)})
+                (_ for _ in ()).throw(RuntimeError(self.occt_fail["msg"]))
+                if self.occt_fail["msg"]
+                else (self.replayed_recipes.append(dict(rec)) or {"shape": dict(rec)})
             ),
-            is_airtight=lambda shape: occt_fail["airtight"],
+            is_airtight=lambda shape: self.occt_fail["airtight"],
         )
 
-        import json as _json
+        def _fake_recipe_of(geom):
+            raw = geom.GetUserString("narwhal.recipe") if geom is not None else ""
+            return json.loads(raw) if raw else None
 
-        fake_kernel = types.ModuleType("narwhal3d.kernel")
-        fake_kernel.recipe_of = lambda geom: (
-            _json.loads(geom.GetUserString("narwhal.recipe"))
-            if geom is not None and geom.GetUserString("narwhal.recipe")
-            else None
+        fake_kernel = types.SimpleNamespace(
+            recipe_of=_fake_recipe_of,
+            master_of=lambda _geom: None,
         )
-        self._install_stub("narwhal3d.kernel", fake_kernel)
 
-        offset_calls = []
-        shell_calls = []
-
-        bridge_src = (ROOT / "narwhal3d" / "bridge.py").read_text(encoding="utf-8")
-        bridge_tree = ast.parse(bridge_src, filename=str(ROOT / "narwhal3d" / "bridge.py"))
-        edit_nodes = [
-            node for node in bridge_tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "edit_shell_thickness_occt"
-        ]
-        self.assertEqual(len(edit_nodes), 1)
-        bridge_ns = {
-            "__name__": "narwhal3d.bridge",
-            "__package__": "narwhal3d",
-            "_occt": lambda: None if occt_fail["missing"] else fake_occt,
-            "_kernel": lambda: fake_kernel,
-            "occt_backed": lambda out_shape, rec: _FakeBrep(recipe=rec),
-        }
-        bridge_ast = ast.Module(body=edit_nodes, type_ignores=[])
-        ast.fix_missing_locations(bridge_ast)
-        exec(compile(bridge_ast, str(ROOT / "narwhal3d" / "bridge.py"), "exec"), bridge_ns)
-        _edit_shell_thickness_occt = bridge_ns["edit_shell_thickness_occt"]
-
-        def _shell_occt(geom, remove_points, thickness, remove_faces=()):
-            shell_calls.append((geom, list(remove_points), float(thickness), list(remove_faces)))
-            base = fake_kernel.recipe_of(geom) or {"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0}
+        def _fake_shell_occt(geom, remove_points, thickness, remove_faces=()):
+            self.shell_calls.append((geom, list(remove_points), float(thickness), list(remove_faces)))
+            base = _fake_recipe_of(geom) or {"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0}
             rem = list(remove_faces) or [1]
-            return _FakeBrep(recipe={"kind": "shell", "a": base, "remove": rem, "thickness": float(thickness)})
+            return _make_recipe_brep(
+                {"kind": "shell", "a": base, "remove": rem, "thickness": float(thickness)}
+            )
 
-        def _offset_surface_solid(geom, distance):
-            offset_calls.append(("solid", geom, float(distance)))
-            return _FakeBrep(recipe={"kind": "thick_surface", "distance": float(distance)})
+        def _fake_offset_surface_solid(geom, distance):
+            self.offset_calls.append(("solid", geom, float(distance)))
+            return _make_recipe_brep({"kind": "thick_surface", "distance": float(distance)})
 
-        fake_bridge = types.ModuleType("narwhal3d.bridge")
-        fake_bridge.is_single_surface = lambda geom: bool(getattr(geom, "_single_surface", False))
-        fake_bridge.offset_surface_solid = _offset_surface_solid
-        fake_bridge.shell_occt = _shell_occt
-        fake_bridge.edit_shell_thickness_occt = _edit_shell_thickness_occt
-        self._install_stub("narwhal3d.bridge", fake_bridge)
+        def _fake_surface_offset(ns, distance):
+            self.offset_calls.append(("surface", ns, float(distance)))
+            plane = r3.Plane(
+                r3.Point3d(0, 0, float(distance)),
+                r3.Vector3d(1, 0, 0),
+                r3.Vector3d(0, 1, 0),
+            )
+            return types.SimpleNamespace(
+                curve=r3.PlaneSurface(plane, r3.Interval(0, 4), r3.Interval(0, 4)),
+                warning="",
+            )
 
-        fake_nearest = types.ModuleType("narwhal3d.nearest")
-        fake_nearest.closest_point_on_surface = lambda ns, pt: types.SimpleNamespace(
-            u=0.5, v=0.5, point=(min(max(pt[0], 0.0), 4.0), min(max(pt[1], 0.0), 4.0), ns.z)
-        )
-        self._install_stub("narwhal3d.nearest", fake_nearest)
-
-        fake_offset = types.ModuleType("narwhal3d.offset")
-
-        def _surface_offset(ns, distance):
-            offset_calls.append(("surface", ns, float(distance)))
-            return types.SimpleNamespace(curve=_FakePlanarSurface(z=ns.z + float(distance)), warning="")
-
-        fake_offset.surface_offset = _surface_offset
-        self._install_stub("narwhal3d.offset", fake_offset)
-
-        # Load real options + numparse/coords if available; otherwise minimal compatible parser.
-        # Note: commands.py imports several lightweight submodules; we isolate ShellCmd and
-        # OffsetSrfCmd directly by loading real commands.py with only host-dependent modules stubbed.
-        fake_model_mod = types.ModuleType("narwhal3d.model")
-        fake_model_mod.NarwhalModel = _FakeModel
-        self._install_stub("narwhal3d.model", fake_model_mod)
-
-        fake_cplane = types.ModuleType("narwhal3d.cplane")
-        fake_cplane.WORLD_TOP = types.SimpleNamespace(
-            origin=(0.0, 0.0, 0.0), x=(1.0, 0.0, 0.0), y=(0.0, 1.0, 0.0), z=(0.0, 0.0, 1.0)
-        )
-        fake_cplane.CPlane = type("CPlane", (), {})
-        fake_cplane.to_world = lambda cp, pt: tuple(float(c) for c in pt)
-        fake_cplane.to_cplane = lambda cp, pt: tuple(float(c) for c in pt)
-        fake_cplane.normalize = lambda v: (
-            None if math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) <= 1e-12
-            else tuple(c / math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) for c in v)
-        )
-        fake_cplane.dot = lambda a, b: a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-        self._install_stub("narwhal3d.cplane", fake_cplane)
-
-        # Ensure real narwhal3d.options is loaded (or stubbed minimally if native deps missing).
-        # Let's load real options + commands via AST/exec or direct import:
-        # commands.py imports: options, coords, numparse, bridge, cplane, model, ...
-        # Let's check if native_coords/numparse work with NARWHAL_PURE_CORE; they do!
-        for sub in ("native_library", "native_platform", "native_pure", "native_coords",
-                    "numparse", "coords", "options"):
-            if (ROOT / "narwhal3d" / f"{sub}.py").exists():
-                try:
-                    self._load_real_submodule(sub)
-                except Exception:
-                    pass
-
-        # Stub remaining heavy/UI submodules that commands.py imports at top level.
-        for stub_name in (
-            "display_commands", "import_commands", "solid_commands", "surface_commands",
-            "native_command", "native_command_search", "native_history", "native_selection",
-            "native_document_session", "native_ui_content", "native_macro_plan",
-            "toolbar_macro_data", "history", "selection", "preview", "viewport",
-            "snaps", "grid", "units", "layers", "groups", "linetypes", "printwidths",
-            "dimensions", "annotation", "text_entities", "hatch", "block", "picture",
-            "mesh_ops", "subd_ops", "file_io", "export", "audit", "ai_agent",
-        ):
-            mod = types.ModuleType(f"narwhal3d.{stub_name}")
-            self._install_stub(f"narwhal3d.{stub_name}", mod)
-
-        # Extract ShellCmd, OffsetSrfCmd, and minimal Command harness by importing commands
-        # if possible, or fall back to extracting the real classes directly from commands.py
-        # (ensuring we always execute the REAL ShellCmd and OffsetSrfCmd source code).
-        cmd_src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
-        ns = {
-            "__name__": "narwhal3d.commands",
-            "__package__": "narwhal3d",
-            "r3": fake_r3,
-            "bridge": fake_bridge,
-            "cplane": fake_cplane,
-            "opts": sys.modules["narwhal3d.options"],
-            "OBJECTS": "objects",
-            "OBJECTS_MULTI": "objects_multi",
-            "SELECTION_KINDS": ("objects", "objects_multi"),
-            "POINT": "point",
-            "TEXT": "text",
-            "NUMBER": "number",
-            "DISTANCE": "distance",
-            "NarwhalContext": object,
-            "parse_number": lambda s: float(s),
-            "parse_point": lambda s, cp=None, base=None: tuple(float(p) for p in s.split(",")),
-            "_num": lambda v: f"{float(v):g}",
-            "_document_tolerance": lambda ctx: getattr(getattr(ctx, "model", None), "tolerance", 1e-6),
-            "_remove_object_from_scene": lambda ob: (
-                removed_scene_objects.append(ob.name),
-                fake_bpy_objects.pop(ob.name, None),
-            ),
-            "_sub3": lambda a, b: (a[0] - b[0], a[1] - b[1], a[2] - b[2]),
-        }
-
-        # Execute the real Command base class + ShellCmd + OffsetSrfCmd from commands.py AST
-        import ast
-
-        tree = ast.parse(cmd_src, filename=str(ROOT / "narwhal3d" / "commands.py"))
-        wanted = {"Command", "ShellCmd", "OffsetSrfCmd"}
-        selected_nodes = [
-            node for node in tree.body
-            if isinstance(node, ast.ClassDef) and node.name in wanted
+        patchers = [
+            patch.object(_bridge, "_occt", side_effect=lambda: None if self.occt_fail["missing"] else fake_occt),
+            patch.object(_bridge, "_kernel", return_value=fake_kernel),
+            patch.object(_bridge, "occt_backed", side_effect=lambda _shape, rec: _make_recipe_brep(rec)),
+            patch.object(_bridge, "shell_occt", side_effect=_fake_shell_occt),
+            patch.object(_bridge, "offset_surface_solid", side_effect=_fake_offset_surface_solid),
+            patch.object(_offset, "surface_offset", side_effect=_fake_surface_offset),
         ]
-        self.assertEqual({n.name for n in selected_nodes}, wanted)
-        mod_ast = ast.Module(body=selected_nodes, type_ignores=[])
-        ast.fix_missing_locations(mod_ast)
-        exec(compile(mod_ast, str(ROOT / "narwhal3d" / "commands.py"), "exec"), ns)
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
 
-        return types.SimpleNamespace(
-            ShellCmd=ns["ShellCmd"],
-            OffsetSrfCmd=ns["OffsetSrfCmd"],
-            replayed_recipes=replayed_recipes,
-            occt_fail=occt_fail,
-            offset_calls=offset_calls,
-            shell_calls=shell_calls,
-            removed_scene_objects=removed_scene_objects,
-            fake_bpy_objects=fake_bpy_objects,
-            bridge=fake_bridge,
-            kernel=fake_kernel,
+    def _add_styled_shell(self, ctx, name, recipe, layer_name="Brackets", color=(220, 40, 20, 255)):
+        layer_idx = ctx.model.add_layer(layer_name, color=(40, 120, 220))
+        attrs = r3.ObjectAttributes()
+        attrs.ObjectColor = color
+        attrs.ColorSource = r3.ObjectColorSource.ColorFromObject
+        attrs.SetUserString("part_no", "BRK-402")
+        oid, _ = ctx.model.add_object(
+            _make_recipe_brep(recipe), name=name, layer_index=layer_idx, attributes=attrs
         )
-
-
-class CommandWiringTests(_IsolatedCommandsTestBase):
-    def setUp(self):
-        native_offset_shell._reset_for_tests()
-        self.env = self._load_isolated_commands()
-        self.env.OffsetSrfCmd._sticky_distance[0] = 1.0
-
-    def _drive(self, cmd_cls, inputs, ctx, select=()):
-        cmd = cmd_cls()
-        ctx.selected = list(select)
-        if select and getattr(cmd, "preselect_names", 0):
-            cmd.args.append(select[0])
-            cmd.step_index = 1
-        msg, done = None, False
-        for line in inputs:
-            msg, done = cmd.feed(line, ctx)
-            if done:
-                break
-        return cmd, msg, done
+        return oid, layer_idx, color
 
     def test_shell_edit_thickness_preselected_replays_recipe_in_single_undo(self):
-        ctx = _FakeCtx(self.env.fake_bpy_objects)
+        ctx = _DocCtx()
         orig_recipe = {
             "kind": "shell",
             "a": {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0},
@@ -751,175 +560,217 @@ class CommandWiringTests(_IsolatedCommandsTestBase):
             "thickness": 1.0,
             "xform": [1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
         }
-        ctx.add("Shell", _FakeBrep(recipe=orig_recipe))
+        orig_id, layer_idx, color = self._add_styled_shell(ctx, "Bracket", orig_recipe)
 
-        cmd, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "2.5"], ctx, select=["Shell"])
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "2.5"], ctx, select=["Bracket"])
         self.assertTrue(done, msg)
-        self.assertIn("Updated", msg)
+        self.assertIn("Updated Bracket", msg)
         self.assertIn("2.5", msg)
+
         # Single Undo step recorded for the execution
-        self.assertEqual(ctx.undo.records, ["Shell"])
+        self.assertEqual(ctx.undo.undo_names(), ["Shell"])
         # Durable recipe replayed with sorted deduplicated faces, updated thickness, preserved xform
-        self.assertEqual(len(self.env.replayed_recipes), 1)
-        replayed = self.env.replayed_recipes[0]
+        self.assertEqual(len(self.replayed_recipes), 1)
+        replayed = self.replayed_recipes[0]
         self.assertEqual(replayed["kind"], "shell")
         self.assertEqual(replayed["remove"], [2, 6])
         self.assertEqual(replayed["thickness"], 2.5)
         self.assertEqual(replayed["xform"], orig_recipe["xform"])
-        # DeleteInput=True removed old object via model.remove_object(oid) and scene
-        self.assertEqual(len(ctx.model.removed_ids), 1)
-        self.assertEqual(self.env.removed_scene_objects, ["Shell"])
-        self.assertEqual(len(ctx.added), 1)
+
+        # In-place replacement: 1 object, no new add_geometry, Id + attributes preserved
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        self.assertEqual(ctx.added, [])
+        fobj = ctx.fobj_by_name("Bracket")
+        self.assertIsNotNone(fobj)
+        self.assertEqual(str(fobj.Attributes.Id), orig_id)
+        self.assertEqual(fobj.Attributes.Name, "Bracket")
+        self.assertEqual(fobj.Attributes.LayerIndex, layer_idx)
+        self.assertEqual(fobj.Attributes.ObjectColor, color)
+        self.assertEqual(fobj.Attributes.ColorSource, r3.ObjectColorSource.ColorFromObject)
+        self.assertEqual(fobj.Attributes.GetUserString("part_no"), "BRK-402")
+        self.assertEqual(json.loads(fobj.Geometry.GetUserString("narwhal.recipe"))["thickness"], 2.5)
+
+        # One Undo restores thickness 1.0 under the same Id and attributes; Redo restores 2.5
+        self.assertEqual(ctx.undo_last(), "Shell")
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        undone = ctx.fobj_by_name("Bracket")
+        self.assertEqual(str(undone.Attributes.Id), orig_id)
+        self.assertEqual(undone.Attributes.LayerIndex, layer_idx)
+        self.assertEqual(undone.Attributes.ObjectColor, color)
+        self.assertEqual(json.loads(undone.Geometry.GetUserString("narwhal.recipe"))["thickness"], 1.0)
+
+        self.assertEqual(ctx.redo_last(), "Shell")
+        redone = ctx.fobj_by_name("Bracket")
+        self.assertEqual(str(redone.Attributes.Id), orig_id)
+        self.assertEqual(redone.Attributes.LayerIndex, layer_idx)
+        self.assertEqual(redone.Attributes.ObjectColor, color)
+        self.assertEqual(json.loads(redone.Geometry.GetUserString("narwhal.recipe"))["thickness"], 2.5)
 
     def test_shell_edit_thickness_before_selection_and_delete_input_no(self):
-        ctx = _FakeCtx(self.env.fake_bpy_objects)
+        # Issue #402 (OURS): EditThickness always edits the shelled object in place
+        # regardless of DeleteInput (which governs shell creation only).
+        ctx = _DocCtx()
         orig_recipe = {
             "kind": "shell",
             "a": {"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0},
             "remove": [1],
             "thickness": 1.0,
         }
-        ctx.add("MyShell", _FakeBrep(recipe=orig_recipe))
+        orig_id, layer_idx, color = self._add_styled_shell(ctx, "MyShell", orig_recipe)
 
-        cmd, msg, done = self._drive(
-            self.env.ShellCmd, ["DeleteInput=No", "EditThickness", "MyShell", "0.5"], ctx
+        _, msg, done = _drive_cmd(
+            _commands.ShellCmd, ["DeleteInput=No", "EditThickness", "MyShell", "0.5"], ctx
         )
         self.assertTrue(done, msg)
-        self.assertEqual(self.env.replayed_recipes[-1]["thickness"], 0.5)
-        # DeleteInput=No preserves original object
-        self.assertEqual(ctx.model.removed_ids, [])
-        self.assertIsNotNone(ctx.geom_by_name("MyShell"))
-        self.assertEqual(len(ctx.added), 1)
+        self.assertIn("Updated MyShell", msg)
+        self.assertEqual(self.replayed_recipes[-1]["thickness"], 0.5)
+        # In-place replacement: still exactly 1 object (no duplicate), same Id and attributes
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        self.assertEqual(ctx.added, [])
+        fobj = ctx.fobj_by_name("MyShell")
+        self.assertIsNotNone(fobj)
+        self.assertEqual(str(fobj.Attributes.Id), orig_id)
+        self.assertEqual(fobj.Attributes.Name, "MyShell")
+        self.assertEqual(fobj.Attributes.LayerIndex, layer_idx)
+        self.assertEqual(fobj.Attributes.ObjectColor, color)
+        self.assertEqual(json.loads(fobj.Geometry.GetUserString("narwhal.recipe"))["thickness"], 0.5)
 
     def test_shell_edit_thickness_enter_uses_thickness_option_and_ignores_pick_face(self):
-        ctx = _FakeCtx(self.env.fake_bpy_objects)
+        ctx = _DocCtx()
         orig_recipe = {
             "kind": "shell",
             "a": {"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0},
             "remove": [3],
             "thickness": 1.0,
         }
-        ctx.add("Shell", _FakeBrep(recipe=orig_recipe))
+        orig_id, _, _ = self._add_styled_shell(ctx, "Shell", orig_recipe)
 
-        cmd, msg, done = self._drive(
-            self.env.ShellCmd, ["Thickness=1.75", "EditThickness"], ctx, select=["Shell"]
+        cmd, msg, done = _drive_cmd(
+            _commands.ShellCmd, ["Thickness=1.75", "EditThickness"], ctx, select=["Shell"]
         )
         self.assertFalse(done)
         self.assertIsNone(cmd.pick_face("Shell", 2, (0, 0, 0), ctx))
         self.assertEqual(cmd._faces, [])
         msg, done = cmd.feed("", ctx)
         self.assertTrue(done, msg)
-        self.assertEqual(self.env.replayed_recipes[-1]["thickness"], 1.75)
-        self.assertEqual(self.env.replayed_recipes[-1]["remove"], [3])
+        self.assertEqual(self.replayed_recipes[-1]["thickness"], 1.75)
+        self.assertEqual(self.replayed_recipes[-1]["remove"], [3])
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        self.assertEqual(str(ctx.fobj_by_name("Shell").Attributes.Id), orig_id)
 
     def test_shell_edit_thickness_refuses_non_shelled_and_invalid_thickness_without_mutation(self):
-        ctx = _FakeCtx(self.env.fake_bpy_objects)
-        ctx.add("PlainBox", _FakeBrep(recipe={"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0}))
-        ctx.add("NoRecipe", _FakeBrep(recipe=None))
-        ctx.add("Shell", _FakeBrep(recipe={
-            "kind": "shell", "a": {"kind": "box"}, "remove": [1], "thickness": 1.0
-        }))
+        ctx = _DocCtx()
+        ctx.model.add_object(_make_recipe_brep({"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0}), name="PlainBox")
+        ctx.model.add_object(_make_recipe_brep(None), name="NoRecipe")
+        shell_id, _, _ = self._add_styled_shell(
+            ctx,
+            "Shell",
+            {"kind": "shell", "a": {"kind": "box"}, "remove": [1], "thickness": 1.0},
+        )
+        initial_count = len(ctx.model.file.Objects)
 
         # Non-shelled solid refused cleanly
-        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "0.5"], ctx, select=["PlainBox"])
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "0.5"], ctx, select=["PlainBox"])
         self.assertTrue(done)
         self.assertIn("not created by Shell", msg)
-        self.assertIsNotNone(ctx.geom_by_name("PlainBox"))
-        self.assertEqual(ctx.added, [])
-        self.assertEqual(ctx.model.removed_ids, [])
+        self.assertEqual(len(ctx.model.file.Objects), initial_count)
+        self.assertEqual(ctx.undo.undo_names(), [])
 
         # Recipe-less object refused cleanly
-        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "0.5"], ctx, select=["NoRecipe"])
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "0.5"], ctx, select=["NoRecipe"])
         self.assertTrue(done)
         self.assertIn("not created by Shell", msg)
-        self.assertIsNotNone(ctx.geom_by_name("NoRecipe"))
-        self.assertEqual(ctx.added, [])
+        self.assertEqual(len(ctx.model.file.Objects), initial_count)
+        self.assertEqual(ctx.undo.undo_names(), [])
 
         # Non-positive thickness refused cleanly
-        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "-1"], ctx, select=["Shell"])
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "-1"], ctx, select=["Shell"])
         self.assertTrue(done)
         self.assertIn("positive", msg)
-        self.assertIsNotNone(ctx.geom_by_name("Shell"))
-        self.assertEqual(ctx.added, [])
+        self.assertEqual(len(ctx.model.file.Objects), initial_count)
+        self.assertEqual(ctx.undo.undo_names(), [])
 
         # Option Thickness=-2 refused immediately via Rust validation
-        cmd, msg, done = self._drive(self.env.ShellCmd, ["Thickness=-2"], ctx, select=["Shell"])
+        cmd, msg, done = _drive_cmd(_commands.ShellCmd, ["Thickness=-2"], ctx, select=["Shell"])
         self.assertFalse(done)
         self.assertIn("positive", msg)
         self.assertEqual(cmd.opt["Thickness"], 1.0)
 
         # Kernel failure (wall too thick) leaves input untouched
-        self.env.occt_fail["msg"] = "a 50 wall is too thick"
-        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "50"], ctx, select=["Shell"])
+        self.occt_fail["msg"] = "a 50 wall is too thick"
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "50"], ctx, select=["Shell"])
         self.assertTrue(done)
         self.assertIn("too thick", msg)
-        self.assertIsNotNone(ctx.geom_by_name("Shell"))
-        self.assertEqual(ctx.added, [])
-        self.env.occt_fail["msg"] = None
+        self.assertEqual(str(ctx.fobj_by_name("Shell").Attributes.Id), shell_id)
+        self.assertEqual(len(ctx.model.file.Objects), initial_count)
+        self.assertEqual(ctx.undo.undo_names(), [])
+        self.occt_fail["msg"] = None
 
         # Non-airtight replay result refused by name without document mutation
-        self.env.occt_fail["airtight"] = False
-        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "0.5"], ctx, select=["Shell"])
+        self.occt_fail["airtight"] = False
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "0.5"], ctx, select=["Shell"])
         self.assertTrue(done)
         self.assertIn("not a closed solid", msg)
-        self.assertIsNotNone(ctx.geom_by_name("Shell"))
-        self.assertEqual(ctx.added, [])
-        self.env.occt_fail["airtight"] = True
+        self.assertEqual(str(ctx.fobj_by_name("Shell").Attributes.Id), shell_id)
+        self.assertEqual(len(ctx.model.file.Objects), initial_count)
+        self.assertEqual(ctx.undo.undo_names(), [])
+        self.occt_fail["airtight"] = True
 
         # Missing OCCT kernel refused by name without document mutation
-        self.env.occt_fail["missing"] = True
-        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "0.5"], ctx, select=["Shell"])
+        self.occt_fail["missing"] = True
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "0.5"], ctx, select=["Shell"])
         self.assertTrue(done)
         self.assertIn("OCCT kernel", msg)
-        self.assertIsNotNone(ctx.geom_by_name("Shell"))
-        self.assertEqual(ctx.added, [])
-        self.env.occt_fail["missing"] = False
+        self.assertEqual(str(ctx.fobj_by_name("Shell").Attributes.Id), shell_id)
+        self.assertEqual(len(ctx.model.file.Objects), initial_count)
+        self.assertEqual(ctx.undo.undo_names(), [])
+        self.occt_fail["missing"] = False
 
     def test_normal_shell_flow_preserved(self):
-        ctx = _FakeCtx(self.env.fake_bpy_objects)
-        ctx.add("B", _FakeBrep(recipe={"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0}))
-        cmd, _, done = self._drive(self.env.ShellCmd, [], ctx, select=["B"])
+        ctx = _DocCtx()
+        ctx.model.add_object(_make_recipe_brep({"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 3.0}), name="B")
+        cmd, _, done = _drive_cmd(_commands.ShellCmd, [], ctx, select=["B"])
         self.assertFalse(done)
         ans = cmd.pick_face("B", 2, (2, 2, 3), ctx)
         self.assertEqual(ans, ("1 face(s) picked -- press Enter when done", False))
         msg, done = cmd.feed("", ctx)
         self.assertTrue(done, msg)
         self.assertIn("Created", msg)
-        self.assertEqual(len(self.env.shell_calls), 1)
-        self.assertEqual(self.env.shell_calls[0][3], [2])
+        self.assertEqual(len(self.shell_calls), 1)
+        self.assertEqual(self.shell_calls[0][3], [2])
 
     def test_offsetsrf_through_point_uses_rust_preserves_sticky_and_refuses_zero(self):
-        ctx = _FakeCtx(self.env.fake_bpy_objects)
-        ctx.add("S", _FakeBrep(surface=_FakePlanarSurface(z=0.0), single_surface=True))
-        self.env.OffsetSrfCmd._sticky_distance[0] = 2.0
+        ctx = _DocCtx()
+        ctx.model.add_object(_make_planar_surface_brep(z=0.0), name="S")
+        _commands.OffsetSrfCmd._sticky_distance[0] = 2.0
 
         # Off-edge point (9, 9, -1.5) -> signed normal projection is -1.5, sticky Distance stays 2.0
-        _, msg, done = self._drive(
-            self.env.OffsetSrfCmd, ["ThroughPoint", "9,9,-1.5"], ctx, select=["S"]
+        _, msg, done = _drive_cmd(
+            _commands.OffsetSrfCmd, ["ThroughPoint", "9,9,-1.5"], ctx, select=["S"]
         )
         self.assertTrue(done, msg)
-        self.assertEqual(self.env.offset_calls[-1][0], "solid")
-        self.assertAlmostEqual(self.env.offset_calls[-1][2], -1.5, places=12)
-        self.assertEqual(self.env.OffsetSrfCmd._sticky_distance[0], 2.0)
-        self.assertEqual(ctx.undo.records, ["OffsetSrf"])
+        self.assertEqual(self.offset_calls[-1][0], "solid")
+        self.assertAlmostEqual(self.offset_calls[-1][2], -1.5, places=12)
+        self.assertEqual(_commands.OffsetSrfCmd._sticky_distance[0], 2.0)
+        self.assertEqual(ctx.undo.undo_names(), ["OffsetSrf"])
         self.assertEqual(len(ctx.model.removed_ids), 1)
 
         # Solid=No path through point
-        ctx2 = _FakeCtx(self.env.fake_bpy_objects)
-        ctx2.add("S2", _FakeBrep(surface=_FakePlanarSurface(z=0.0), single_surface=True))
-        _, msg, done = self._drive(
-            self.env.OffsetSrfCmd, ["Solid=No", "ThroughPoint", "2,2,2.5"], ctx2, select=["S2"]
+        ctx2 = _DocCtx()
+        ctx2.model.add_object(_make_planar_surface_brep(z=0.0), name="S2")
+        _, msg, done = _drive_cmd(
+            _commands.OffsetSrfCmd, ["Solid=No", "ThroughPoint", "2,2,2.5"], ctx2, select=["S2"]
         )
         self.assertTrue(done, msg)
-        self.assertEqual(self.env.offset_calls[-1][0], "surface")
-        self.assertAlmostEqual(self.env.offset_calls[-1][2], 2.5, places=12)
-        self.assertEqual(self.env.OffsetSrfCmd._sticky_distance[0], 2.0)
+        self.assertEqual(self.offset_calls[-1][0], "surface")
+        self.assertAlmostEqual(self.offset_calls[-1][2], 2.5, places=12)
+        self.assertEqual(_commands.OffsetSrfCmd._sticky_distance[0], 2.0)
 
         # Point on surface refused by name with zero document change
-        ctx3 = _FakeCtx(self.env.fake_bpy_objects)
-        ctx3.add("S3", _FakeBrep(surface=_FakePlanarSurface(z=0.0), single_surface=True))
-        _, msg, done = self._drive(
-            self.env.OffsetSrfCmd, ["ThroughPoint", "2,2,0"], ctx3, select=["S3"]
+        ctx3 = _DocCtx()
+        ctx3.model.add_object(_make_planar_surface_brep(z=0.0), name="S3")
+        _, msg, done = _drive_cmd(
+            _commands.OffsetSrfCmd, ["ThroughPoint", "2,2,0"], ctx3, select=["S3"]
         )
         self.assertTrue(done)
         self.assertIn("lies on the surface", msg)
@@ -927,10 +778,94 @@ class CommandWiringTests(_IsolatedCommandsTestBase):
         self.assertEqual(ctx3.added, [])
 
         # Choosing ThroughPoint before selecting a surface is refused without activating the mode
-        cmd0, msg0, done0 = self._drive(self.env.OffsetSrfCmd, ["ThroughPoint"], ctx3)
+        cmd0, msg0, done0 = _drive_cmd(_commands.OffsetSrfCmd, ["ThroughPoint"], ctx3)
         self.assertFalse(done0)
         self.assertIn("first", msg0)
         self.assertEqual(cmd0.active_modes(), set())
+
+
+if _HAVE_RHINO3DM:
+    class _HeadlessNarwhalContext(_commands.NarwhalContext):
+        """Real NarwhalContext without Blender display rebuild."""
+
+        def rebuild_display(self):
+            pass
+
+
+@unittest.skipUnless(_HAVE_REAL_OCCT_MODEL, _REAL_OCCT_SKIP_REASON)
+class RealOcctShellEditThicknessTests(unittest.TestCase):
+    """End-to-end real-OCCT + real-NarwhalModel acceptance tests (#402)."""
+
+    def _make_bracket_ctx(self):
+        m = _model.NarwhalModel()
+        ctx = _HeadlessNarwhalContext(m)
+        box = _bridge.make_box((0, 0, 0), (10, 10, 0), 10)
+        shelled = _bridge.shell_occt(box, [(5, 5, 10)], 1.0)
+        occt = _bridge._occt()
+        vol_initial = occt.volume(_kernel.master_of(shelled))
+        self.assertLess(abs(vol_initial - 424.0) / 424.0, 1e-9)
+        self.assertTrue(occt.is_airtight(_kernel.master_of(shelled)))
+
+        layer_idx = m.add_layer("Brackets", color=(40, 120, 220))
+        self.assertGreaterEqual(layer_idx, 1)
+        color = (220, 40, 20, 255)
+        attrs = r3.ObjectAttributes()
+        attrs.ObjectColor = color
+        attrs.ColorSource = r3.ObjectColorSource.ColorFromObject
+        attrs.SetUserString("part_no", "BRK-402")
+        oid, _ = m.add_object(shelled, name="Bracket", layer_index=layer_idx, attributes=attrs)
+        return m, ctx, oid, layer_idx, color
+
+    def _assert_bracket(self, m, expected_id, layer_idx, color, expected_vol, expected_thickness):
+        objs = list(m.file.Objects)
+        self.assertEqual(len(objs), 1)
+        fobj = objs[0]
+        self.assertEqual(str(fobj.Attributes.Id), expected_id)
+        self.assertEqual(fobj.Attributes.Name, "Bracket")
+        self.assertEqual(fobj.Attributes.LayerIndex, layer_idx)
+        self.assertEqual(fobj.Attributes.ObjectColor, color)
+        self.assertEqual(fobj.Attributes.ColorSource, r3.ObjectColorSource.ColorFromObject)
+        self.assertEqual(fobj.Attributes.GetUserString("part_no"), "BRK-402")
+        master = _kernel.master_of(fobj.Geometry)
+        self.assertIsNotNone(master)
+        occt = _bridge._occt()
+        vol = occt.volume(master)
+        self.assertLess(abs(vol - expected_vol) / expected_vol, 1e-9, f"vol={vol}, want={expected_vol}")
+        self.assertTrue(occt.is_airtight(master))
+        recipe = _kernel.recipe_of(fobj.Geometry)
+        self.assertEqual(recipe["kind"], "shell")
+        self.assertAlmostEqual(recipe["thickness"], expected_thickness, places=12)
+
+    def test_edit_thickness_in_place_exact_volume_attributes_undo_redo_and_save_reload(self):
+        m, ctx, orig_id, layer_idx, color = self._make_bracket_ctx()
+
+        _, msg, done = _drive_cmd(_commands.ShellCmd, ["EditThickness", "Bracket", "2"], ctx)
+        self.assertTrue(done, msg)
+        self._assert_bracket(m, orig_id, layer_idx, color, 712.0, 2.0)
+
+        # Single Undo restores the 424 solid under the same Id and attributes
+        self.assertEqual(ctx.undo_last(), "Shell")
+        self._assert_bracket(m, orig_id, layer_idx, color, 424.0, 1.0)
+
+        # Redo restores 712 again under the same Id and attributes
+        self.assertEqual(ctx.redo_last(), "Shell")
+        self._assert_bracket(m, orig_id, layer_idx, color, 712.0, 2.0)
+
+        # Save + reload rebuilds from the updated recipe with volume 712
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bracket.3dm")
+            self.assertTrue(m.save(path))
+            reloaded = _model.NarwhalModel.load(path)
+            self._assert_bracket(reloaded, orig_id, layer_idx, color, 712.0, 2.0)
+
+    def test_edit_thickness_delete_input_no_still_replaces_in_place(self):
+        m, ctx, orig_id, layer_idx, color = self._make_bracket_ctx()
+
+        _, msg, done = _drive_cmd(
+            _commands.ShellCmd, ["DeleteInput=No", "EditThickness", "Bracket", "2"], ctx
+        )
+        self.assertTrue(done, msg)
+        self._assert_bracket(m, orig_id, layer_idx, color, 712.0, 2.0)
 
 
 if __name__ == "__main__":
