@@ -1,6 +1,8 @@
 //! Persistent, process-local document-metadata authority. See README.md for ABI v1.
 /// Native command sessions; linked so their `nc_*` exports ship in this library.
 pub use narwhal_command_core as command_core;
+pub mod clipboard_envelope;
+pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
 mod group_restore;
 mod history;
 mod load_jobs;

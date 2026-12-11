@@ -127,6 +127,15 @@ int32_t narwhal_master_store_object_stats_v1(uint64_t *bound);
 /* 1 in *equal when two snapshots hold the same (key, generation, recipe) entries and
  * the same object bindings. */
 int32_t narwhal_master_store_snapshot_equal_v1(uint64_t a, uint64_t b, uint8_t *equal);
+/* Additive clipboard fragment envelope ABI1 (clipboard_envelope.rs).
+ * Stateless UTF-8 JSON encode/decode for Narwhal3D document-fragment envelopes
+ * (prefix, version gate, base64, streaming-bounded zlib, JSON schema + layer cycles).
+ * Returns -1 with zero writes on null input/output, overlapping buffers, or oversized
+ * descriptors; otherwise returns required byte length and copies only when <= capacity.
+ */
+uint32_t narwhal_clipboard_envelope_abi(void);
+ptrdiff_t narwhal_clipboard_envelope_json(const uint8_t *input, size_t length,
+                                          uint8_t *output, size_t capacity);
 #ifdef __cplusplus
 }
 #endif

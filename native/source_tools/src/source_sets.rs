@@ -504,6 +504,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/application_core/src/master_store.rs",
             "native/application_core/src/master_store_tests.rs",
             "native/application_core/tests/master_store_protocol.rs",
+            "native/application_core/src/clipboard_envelope.rs",
+            "native/application_core/tests/clipboard_envelope_protocol.rs",
             "spike/test_native_master_store.py",
         ],
     ),

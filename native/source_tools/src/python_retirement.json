@@ -2446,6 +2446,58 @@
       },
       "issue": null,
       "note": "Parity MEASURED before deletion against the Python body on 8 cases (constant, three edges, variable law, reversed anchors, mismatched anchors, empty, mixed law, cylinder rim): identical results to 1e-12 and the same refusals. bytes = 3245 retired helpers + 1972 net shrink of bevel_edge_sections."
+    },
+    {
+      "id": "document-clipboard-envelope-unpack",
+      "python_file": "narwhal3d/document_clipboard.py",
+      "symbols": [
+        "_unpack"
+      ],
+      "bytes": 1466,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/clipboard_envelope.rs narwhal_clipboard_envelope_abi + narwhal_clipboard_envelope_json",
+      "status": "retired",
+      "reachable": "none: _unpack was deleted; decode_fragment and spike/test_document_clipboard.py now call decode_envelope over narwhal_application_core",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/clipboard_envelope_protocol.rs::golden_python_fixture_decodes_identically",
+          "native/application_core/tests/clipboard_envelope_protocol.rs::zlib_bomb_is_refused_before_unbounded_allocation",
+          "native/application_core/tests/clipboard_envelope_protocol.rs::ffi_safety_maybeuninit_overlap_null_capacity_and_bad_requests",
+          "spike/test_document_clipboard.py"
+        ],
+        "mutants": [
+          "native/application_core/src/clipboard_envelope.rs decompress_zlib_limited skips decompressed-size limit check: zlib_bomb_is_refused_before_unbounded_allocation RED",
+          "def _unpack reintroduced in narwhal3d/document_clipboard.py: ledger check RED"
+        ]
+      },
+      "issue": 478,
+      "note": "Golden fixture captured from unmodified document_clipboard.encode_fragment at dbd19c2e decodes identically through the Rust path. Prefix, version gate, strict base64, streaming-bounded zlib, JSON schema, and layer-cycle validation now run exclusively in Rust."
+    },
+    {
+      "id": "document-clipboard-envelope-inline",
+      "python_file": "narwhal3d/document_clipboard.py",
+      "symbols": [
+        "encode_fragment",
+        "decode_fragment"
+      ],
+      "inline": true,
+      "bytes": 2840,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/clipboard_envelope.rs narwhal_clipboard_envelope_abi + narwhal_clipboard_envelope_json",
+      "status": "retired",
+      "reachable": "none: inline zlib/base64 packing and table/cycle/attribute schema validation bodies were deleted from encode_fragment and decode_fragment; host wrappers remain only for rhino3dm CommonObject and ObjectAttributes marshalling",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/clipboard_envelope_protocol.rs::round_trip_fixture_fragment",
+          "native/application_core/tests/clipboard_envelope_protocol.rs::schema_and_layer_cycle_validation",
+          "spike/test_document_clipboard.py"
+        ],
+        "mutants": [
+          "native/application_core/src/clipboard_envelope.rs decompress_zlib_limited skips decompressed-size limit check: zlib_bomb_is_refused_before_unbounded_allocation RED"
+        ]
+      },
+      "issue": 478,
+      "note": "Inline retirement: Python zlib/base64 envelope packing and schema/layer-cycle validation bodies inside encode_fragment and decode_fragment were deleted; both functions remain as thin rhino3dm SDK wrappers over narwhal_clipboard_envelope_json."
     }
   ]
 }
