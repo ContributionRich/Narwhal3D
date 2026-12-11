@@ -319,7 +319,23 @@ pub(crate) fn point_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
 /// `surface.NormalAt(s, t)`: `ON_Surface::EvNormal` with side 0; the zero vector where it
 /// fails.
 fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
-    let [_, ds, dt, ..] = evaluate(srf, s, t, 1, 0)?;
+    let domains = (domain(srf, 0), domain(srf, 1));
+    ev_normal_at(s, t, domains, |der, side| evaluate(srf, s, t, der, side))
+}
+
+/// `ON_Surface::EvNormal(s, t, N)` (side 0, no hint) over a surface's `Evaluate`, given as
+/// `evaluate(der_count, side)` returning rows `P, Ds, Dt, Dss, Dst, Dtt`, and its domains:
+/// the unit cross product of the unit partials, or where they are short or parallel, on a
+/// domain edge `ON_EvNormal` from the second partials evaluated from the side that edge
+/// names, inside the domain a retry with a looser tolerance; the zero vector where openNURBS
+/// finds none. A surface that does not evaluate, or a non-finite normal, is declined.
+pub(crate) fn ev_normal_at(
+    s: f64,
+    t: f64,
+    domains: ((f64, f64), (f64, f64)),
+    mut evaluate: impl FnMut(usize, i32) -> Result<[P3; 6], Declined>,
+) -> Result<P3, Declined> {
+    let [_, ds, dt, ..] = evaluate(1, 0)?;
     let len_ds = length(ds);
     let len_dt = length(dt);
     let unit_cross = || on_unitize(cross(over(ds, len_ds), over(dt, len_dt)));
@@ -331,8 +347,7 @@ fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
     } else {
         let mut side = 0;
         let mut on_side = false;
-        let (s0, s1) = domain(srf, 0);
-        let (t0, t1) = domain(srf, 1);
+        let ((s0, s1), (t0, t1)) = domains;
         if s == s0 {
             side = if side >= 3 { 4 } else { 1 };
             on_side = true;
@@ -354,7 +369,7 @@ fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
                 None
             }
         } else {
-            let [_, du, dv, duu, duv, dvv] = evaluate(srf, s, t, 2, side)?;
+            let [_, du, dv, duu, duv, dvv] = evaluate(2, side)?;
             ev_normal(side, du, dv, duu, duv, dvv)
         }
     };
@@ -731,10 +746,12 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_offset(
 pub const MAX_GRID_NODES: usize = 1 << 20;
 
 /// `surface.PointAt(u, v)` and `surface.NormalAt(u, v)` at every node of `us` x `vs` for the
-/// `NurbsSurface` encoded in `record`: the display grid of `bridge._build_grid`.
+/// `NurbsSurface`, `PlaneSurface`, `RevSurface` or `Extrusion` encoded in `record` (user
+/// data ignored): the display grid of `bridge._build_grid`, its only route.
 ///
 /// Returns 0 with the points and normals (`x, y, z` each, node `(i, j)` at `i * nv + j`) in
-/// `out_points` / `out_normals`; NOT_RECOGNISED (1) when Python must evaluate it; -2 for a
+/// `out_points` / `out_normals`; NOT_RECOGNISED (1) for a record it does not read or a node
+/// it cannot evaluate exactly (the caller refuses the grid by name); -2 for a
 /// non-finite parameter, -3 for more than `MAX_GRID_NODES` nodes or a short buffer, or -1
 /// for a null, misaligned or overlapping pointer. Nothing is written unless it returns 0.
 ///
@@ -784,29 +801,45 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_grid(
     if !us.iter().chain(vs).all(|x| x.is_finite()) {
         return ERR_INPUT;
     }
-    let Some(srf) = read_surface(data) else {
+    // User data (a user string) never changes how the surface evaluates.
+    let Some(data) = crate::nurbs_record::without_user_data(data) else {
         return NOT_RECOGNISED;
     };
-    if !surface_is_valid(&srf)
-        || !srf
-            .knots
-            .iter()
-            .flatten()
-            .chain(&srf.cvs)
-            .all(|v| v.is_finite())
-    {
-        return NOT_RECOGNISED;
-    }
+    let data = &data[..];
     let mut points = Vec::with_capacity(3 * nodes);
     let mut normals = Vec::with_capacity(3 * nodes);
-    for &u in us {
-        for &v in vs {
-            let (Ok(p), Ok(n)) = (point_at(&srf, u, v), normal_at(&srf, u, v)) else {
-                return NOT_RECOGNISED;
-            };
-            points.extend(p);
-            normals.extend(n);
+    if let Some(srf) = read_surface(data) {
+        if !surface_is_valid(&srf)
+            || !srf
+                .knots
+                .iter()
+                .flatten()
+                .chain(&srf.cvs)
+                .all(|v| v.is_finite())
+        {
+            return NOT_RECOGNISED;
         }
+        for &u in us {
+            for &v in vs {
+                let (Ok(p), Ok(n)) = (point_at(&srf, u, v), normal_at(&srf, u, v)) else {
+                    return NOT_RECOGNISED;
+                };
+                points.extend(p);
+                normals.extend(n);
+            }
+        }
+    } else if let Some(srf) = crate::surface_record::read(data) {
+        for &u in us {
+            for &v in vs {
+                let (Ok(p), Ok(n)) = (srf.point(u, v), srf.normal(u, v)) else {
+                    return NOT_RECOGNISED;
+                };
+                points.extend(p);
+                normals.extend(n);
+            }
+        }
+    } else {
+        return NOT_RECOGNISED;
     }
     let (Some(po), Some(no)) = (
         (unsafe { crate::checked_slice_mut(out_points, 3 * nodes) }),

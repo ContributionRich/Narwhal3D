@@ -1132,6 +1132,8 @@
       "native/pure_core/tests/fixtures/surface_offset_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_random_linux.txt",
+      "native/pure_core/tests/fixtures/surface_grid_frozen_linux.txt",
+      "native/pure_core/tests/fixtures/surface_grid_poles_linux.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
       "native/pure_core/tests/fixtures/issue332_host_cases_provenance.txt",
       "native/pure_core/tests/svgpath_golden.rs",
