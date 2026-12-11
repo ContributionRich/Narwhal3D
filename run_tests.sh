@@ -937,6 +937,7 @@ PURE_SUITES=(
     spike/test_release_policy.py
     spike/test_release_harness.py
     spike/test_onbrep_public.py
+    spike/test_grid_settings_native.py
 )
 
 BLENDER_SUITES=(

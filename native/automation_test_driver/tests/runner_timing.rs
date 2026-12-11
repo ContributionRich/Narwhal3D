@@ -332,9 +332,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and PR #521 (Document Properties grid settings model in ui_core).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "84ec2b2b2faaab08fa9e5358c5907bdb8f8b2bab1838ad981e0a8a887d5c02a5";
+const REVIEWED_ADDITIONS: [&str; 82] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -560,6 +561,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_native_selection_state.py
 "#,
     r#"    spike/test_extend_join_modes.py
+"#,
+    r#"    spike/test_grid_settings_native.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

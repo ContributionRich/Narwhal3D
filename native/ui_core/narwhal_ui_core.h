@@ -442,6 +442,18 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Grid Settings ABI 1 (#521): Document Properties > Grid validation,
+ * serialization, application planning, and per-viewport settings store.
+ * Buffers are caller-owned, valid, aligned, and pairwise non-overlapping.
+ * Status 0 OK, 1 ERR_ARG, 2 ERR_HANDLE, 3 ERR_SHORT (writes needed bytes to
+ * *required, no mutation), 4 ERR_POISON. */
+uint32_t narwhal_ui_grid_settings_abi(void);
+uint32_t narwhal_ui_grid_settings_create(uint64_t *handle_out);
+uint32_t narwhal_ui_grid_settings_destroy(uint64_t handle);
+uint32_t narwhal_ui_grid_settings_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
+    size_t *required);
+
 #ifdef __cplusplus
 }
 #endif

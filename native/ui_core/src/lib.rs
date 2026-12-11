@@ -23,6 +23,10 @@ pub mod grid_render;
 mod grid_render_ffi;
 #[cfg(test)]
 mod grid_render_tests;
+pub mod grid_settings;
+mod grid_settings_ffi;
+#[cfg(test)]
+mod grid_settings_tests;
 pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]

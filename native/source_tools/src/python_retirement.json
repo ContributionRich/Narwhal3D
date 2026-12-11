@@ -2952,6 +2952,41 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "document-grid-settings-model",
+      "python_file": "narwhal3d/grid_settings.py",
+      "inline": true,
+      "symbols": [
+        "GridSettings.__post_init__",
+        "GridSettings.from_dict",
+        "GridSettings.application_plan",
+        "GridSettingsStore.__init__",
+        "GridSettingsStore.viewport_ids",
+        "GridSettingsStore.sync_viewports",
+        "GridSettingsStore.settings_for",
+        "GridSettingsStore.snapshot",
+        "GridSettingsStore.apply",
+        "GridSettingsStore.apply_snap_spacing",
+        "GridSettingsStore.undo",
+        "GridSettingsStore.undo_count"
+      ],
+      "bytes": 5496,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/grid_settings.rs GridSettings + GridSettingsStore and native/ui_core/src/grid_settings_ffi.rs narwhal_ui_grid_settings_abi/create/destroy/call",
+      "status": "retired",
+      "reachable": "none: narwhal3d/grid_settings.py is now a required fail-closed ctypes adapter over native/ui_core with no Python validation, planning, or store fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/grid_settings_tests.rs",
+          "spike/test_grid_settings_native.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/grid_settings.rs MAX_GRID_LINE_COUNT 100_000 -> 100_001: grid_settings_tests::defaults_and_boundary_line_count RED and spike/test_grid_settings_native.py RED"
+        ]
+      },
+      "issue": 521,
+      "note": "Exact deleted pure-Python method bodies (excluding signatures, docstrings, constants, copy, to_dict, and invalidate_grid_caches) from upstream/main:narwhal3d/grid_settings.py: GridSettings.__post_init__ (1251 B) + from_dict (670 B) + application_plan (711 B) + GridSettingsStore.__init__ (771 B) + viewport_ids (37 B) + sync_viewports (696 B) + settings_for (171 B) + snapshot (36 B) + apply (379 B) + apply_snap_spacing (629 B) + undo (114 B) + undo_count (31 B) = 5496 B. GridSettings and GridSettingsStore remain as thin required ctypes wrappers over native/ui_core alongside invalidate_grid_caches."
     }
   ]
 }
