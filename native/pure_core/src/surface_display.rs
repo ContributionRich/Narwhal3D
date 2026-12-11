@@ -101,7 +101,7 @@ fn sorted_set(values: impl IntoIterator<Item = f64>) -> Vec<f64> {
 }
 
 /// A surface whose display grid lines are placed here: an `ON_NurbsSurface`, or an
-/// `ON_PlaneSurface` or `ON_RevSurface` (`surface_record`).
+/// `ON_PlaneSurface`, `ON_RevSurface` or `ON_Extrusion` (`surface_record`).
 enum Shape {
     Nurbs(Surface),
     Analytic(Analytic),

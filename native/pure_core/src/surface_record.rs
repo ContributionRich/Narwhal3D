@@ -1,5 +1,5 @@
-//! `ON_PlaneSurface` and `ON_RevSurface` read from their `Encode()` records, with the parts of
-//! their openNURBS evaluation that `bridge._surface_axis_params` reaches.
+//! `ON_PlaneSurface`, `ON_RevSurface` and `ON_Extrusion` read from their `Encode()` records,
+//! with the parts of their openNURBS evaluation that `bridge._surface_axis_params` reaches.
 //!
 //! A cylinder's wall and a sphere are `ON_RevSurface`s and an extrusion's caps are
 //! `ON_PlaneSurface`s, so their display grid lines used to come only from the Python route.
@@ -19,12 +19,22 @@
 //!   own `Transform`: `ON_TransformPointList`, `ON_Line::Transform`, or `ON_Circle::Transform`
 //!   with `ON_Plane::CreateFromFrame` and `ON_Plane::IsValid`).
 //!
-//! The profile curve may be an `ON_LineCurve`, an `ON_ArcCurve`, an `ON_NurbsCurve`, read by
-//! their own readers, or an `ON_PolyCurve` of these (nested at most eight deep), evaluated as
+//! * `ON_Extrusion` (opennurbs_beam.cpp): `Read` (chunk version 1.3, the nested 2-D profile
+//!   record, the anonymous chunk's CRC over the fields), `Domain`, `IsClosed`, `Evaluate` and
+//!   `IsoCurve`: `ON_GetEndCapTransformation` at both ends of the path (`ON_Xform::Rotation`
+//!   from the world XY plane onto the end frame, then the miter rotation and scale when a
+//!   miter normal is set), blended along the path; along the path an `ON_LineCurve` between
+//!   the two transformed profile points, across it the profile under the blended transform.
+//!
+//! The profile curve may be an `ON_LineCurve`, an `ON_ArcCurve`, an `ON_NurbsCurve`, an
+//! `ON_PolylineCurve` (`ON_PolylineCurve::Evaluate`, `ON_Polyline::IsClosed(0)`), read by their
+//! own readers, or an `ON_PolyCurve` of these (nested at most eight deep), evaluated as
 //! `ON_PolyCurve::Evaluate` does (segment from `ON_NurbsSpanIndex`, the parameter mapped onto
 //! the segment, the chain rule on derivatives), closed as `ON_PolyCurve::IsClosed` decides
 //! (`ON_Curve::IsClosed`, then `HasGapAt` with its arc allowance) and transformed segment by
-//! segment. Any other class (a polyline segment, a 2-D curve) is not recognised. Nothing
+//! segment. An extrusion profile is 2-D and held as `ChangeDimension(3)` makes it; a 2-D arc
+//! is not recognised (openNURBS may convert one to NURBS to transform it), nor is any other
+//! class. Nothing
 //! is converted and nothing is approximated: each evaluator is the class's own formula on the
 //! class's own numbers. Anything not decided exactly is declined, and Python runs.
 
@@ -481,6 +491,8 @@ pub(crate) enum Curve {
     /// `ON_PolyCurve`: `m_t` (strictly increasing, one more than the segments) and the
     /// segments, each a curve of these classes.
     Poly { t: Vec<f64>, segments: Vec<Curve> },
+    /// `ON_PolylineCurve`: `m_pline` and `m_t` (strictly increasing, one per point).
+    Polyline { points: Vec<P3>, t: Vec<f64> },
 }
 
 /// Deepest segment nesting a polycurve record may have (Append of a PolyCurve nests it).
@@ -493,18 +505,35 @@ pub(crate) enum Evaluator<'a> {
     Nurbs(Nurbs<'a>, &'a [f64], bool),
     /// `m_t` and each segment with its `Domain()`.
     Poly(&'a [f64], Vec<(Evaluator<'a>, (f64, f64))>),
+    /// `m_pline` and `m_t`.
+    Polyline(&'a [P3], &'a [f64]),
 }
 
 impl Curve {
     /// The curve in one encoded record: an `ON_LineCurve`, `ON_ArcCurve`, `ON_NurbsCurve`, or
     /// an `ON_PolyCurve` of these nested at most [`MAX_NESTING`] deep.
     fn read(data: &[u8]) -> Option<Curve> {
-        Curve::read_at(data, 0)
+        Curve::read_at(data, 0, 3)
     }
 
-    fn read_at(data: &[u8], depth: usize) -> Option<Curve> {
+    /// The curve in one record of a curve of dimension `dim`: 3, or 2 for an extrusion
+    /// profile, held as `ChangeDimension(3)` makes it (a NURBS curve's points get z = 0; a
+    /// line or polyline keeps its points, whose z must then be 0). A 2-D arc is not read.
+    fn read_at(data: &[u8], depth: usize, dim: i32) -> Option<Curve> {
         let data = &nurbs_record::without_user_data(data)?[..];
-        if let Some(r) = nurbs_record::read_line(data) {
+        let flat = |z: &[f64]| dim == 3 || z.iter().all(|z| z.to_bits() == 0);
+        if let Some(r) = nurbs_record::read_polyline_dim(data, dim) {
+            let (points, t) = r.arrays();
+            let ok = points.len() >= 2
+                && points.iter().flatten().chain(&t).all(|v| v.is_finite())
+                && t.windows(2).all(|w| w[0] < w[1])
+                && flat(&points.iter().map(|p| p[2]).collect::<Vec<_>>());
+            return ok.then_some(Curve::Polyline { points, t });
+        }
+        if let Some(r) = nurbs_record::read_line_dim(data, dim) {
+            if !flat(&[r.line[2], r.line[5]]) {
+                return None;
+            }
             let ok = r
                 .line
                 .iter()
@@ -516,8 +545,10 @@ impl Curve {
                 t: r.domain,
             });
         }
-        if let Some(arc) = read_arc(data) {
-            return Some(Curve::Arc(arc));
+        if dim == 3 {
+            if let Some(arc) = read_arc(data) {
+                return Some(Curve::Arc(arc));
+            }
         }
         if let Some(r) = nurbs_record::read_polycurve(data) {
             let t = r.params();
@@ -530,12 +561,16 @@ impl Curve {
             let segments = r
                 .segments
                 .iter()
-                .map(|s| Curve::read_at(s, depth + 1))
+                .map(|s| Curve::read_at(s, depth + 1, dim))
                 .collect::<Option<Vec<_>>>()?;
             let curve = Curve::Poly { t, segments };
             return curve.evaluator().is_some().then_some(curve);
         }
-        let r = nurbs_record::read(data)?;
+        let r = if dim == 3 {
+            nurbs_record::read(data)?
+        } else {
+            nurbs_record::read_dim2(data)?
+        };
         let mut knots = vec![0.0; r.knot_count];
         let mut cvs = vec![0.0; r.cv_doubles()];
         r.write(&mut knots, &mut cvs);
@@ -572,6 +607,7 @@ impl Curve {
                     })
                     .collect::<Option<Vec<_>>>()?,
             ),
+            Curve::Polyline { points, t } => Evaluator::Polyline(points, t),
         })
     }
 
@@ -585,6 +621,7 @@ impl Curve {
                 _ => return Err(Declined),
             },
             Curve::Poly { t, .. } => (t[0], t[t.len() - 1]),
+            Curve::Polyline { t, .. } => (t[0], t[t.len() - 1]),
         })
     }
 
@@ -601,6 +638,7 @@ impl Curve {
                 .all(|v| v.is_finite()),
             Curve::Nurbs { cvs, .. } => cvs.iter().all(|v| v.is_finite()),
             Curve::Poly { segments, .. } => segments.iter().all(Curve::is_finite),
+            Curve::Polyline { points, .. } => points.iter().flatten().all(|v| v.is_finite()),
         }
     }
 
@@ -613,6 +651,39 @@ impl Curve {
         }
         let m = rotation(s, c, axis, center);
         self.transform(&m)
+    }
+
+    /// An extrusion profile's `Transform(xform)` (`ON_Extrusion::IsoCurve`): as
+    /// [`Curve::transform`], but `ON_TransformPointList` refuses a point whose weight row is 0,
+    /// which openNURBS answers by converting the curve; that is declined.
+    fn transform_points(&mut self, m: &Xform) -> Result<(), Declined> {
+        let zero_w = |p: &[f64]| m[3][0] * p[0] + m[3][1] * p[1] + m[3][2] * p[2] + m[3][3] == 0.0;
+        let refused = match &*self {
+            Curve::Nurbs {
+                cvs,
+                rational: false,
+                ..
+            } => cvs.chunks_exact(4).any(zero_w),
+            Curve::Polyline { points, .. } => points.iter().any(|p| zero_w(p)),
+            Curve::Nurbs { .. } | Curve::Line { .. } => false,
+            Curve::Arc(_) => true,
+            Curve::Poly { segments, .. } => {
+                let mut segments = segments.clone();
+                return {
+                    for s in &mut segments {
+                        s.transform_points(m)?;
+                    }
+                    if let Curve::Poly { segments: mine, .. } = self {
+                        *mine = segments;
+                    }
+                    Ok(())
+                };
+            }
+        };
+        if refused {
+            return Err(Declined);
+        }
+        self.transform(m)
     }
 
     /// The class's `Transform(xform)`; a polycurve transforms each segment
@@ -630,6 +701,17 @@ impl Curve {
             Curve::Poly { segments, .. } => {
                 for segment in segments {
                     segment.transform(m)?;
+                }
+            }
+            // `ON_TransformPointList(3, false, ...)` on `m_pline`.
+            Curve::Polyline { points, .. } => {
+                let mut flat: Vec<f64> = points
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                    .collect();
+                transform_point_list(m, false, &mut flat);
+                for (p, q) in points.iter_mut().zip(flat.chunks_exact(4)) {
+                    p.copy_from_slice(&q[..3]);
                 }
             }
         }
@@ -756,6 +838,7 @@ impl Evaluator<'_> {
                 let (i, s) = poly_segment(knots, segments, t);
                 segments[i].0.point(s)
             }
+            Evaluator::Polyline(points, knots) => polyline_evaluate(points, knots, t)[0],
         }
     }
 
@@ -784,6 +867,7 @@ impl Evaluator<'_> {
                 }
                 [p, v]
             }
+            Evaluator::Polyline(points, knots) => polyline_evaluate(points, knots, t),
         }
     }
 
@@ -817,8 +901,33 @@ impl Evaluator<'_> {
                 }
                 Ok(!segments.windows(2).any(|w| has_gap(&w[0], &w[1])))
             }
+            // `ON_Polyline::IsClosed(0.0)`.
+            Evaluator::Polyline(points, _) => {
+                let n = points.len() - 1;
+                let same = |a: &P3, b: &P3| points_are_coincident(3, false, a, b);
+                Ok(n >= 3
+                    && same(&points[0], &points[n])
+                    && points[1..n]
+                        .iter()
+                        .any(|p| !same(p, &points[0]) && !same(p, &points[n])))
+            }
         }
     }
+}
+
+/// `ON_PolylineCurve::Evaluate(t, 1, ...)` at side 0: the segment from
+/// `ON_NurbsSpanIndex(2, count, m_t, t, 0, 0)`, the point `(1-s)*P[i] + s*P[i+1]` and the
+/// derivative `1/(t1-t0) * (P[i+1] - P[i])`.
+fn polyline_evaluate(points: &[P3], knots: &[f64], t: f64) -> [P3; 2] {
+    let i = span_index(2, points.len(), knots, t, 0, 0);
+    let (t0, t1) = (knots[i], knots[i + 1]);
+    let s = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
+    let (a, b) = (points[i], points[i + 1]);
+    let r = 1.0 / (t1 - t0);
+    [
+        std::array::from_fn(|k| (1.0 - s) * a[k] + s * b[k]),
+        std::array::from_fn(|k| r * (b[k] - a[k])),
+    ]
 }
 
 /// `ON_PolyCurve::Evaluate`'s segment for `t` (`ON_NurbsSpanIndex(2, count + 1, m_t, t, 0, 0)`)
@@ -1112,6 +1221,292 @@ impl RevSurface {
 }
 
 // ---------------------------------------------------------------------------
+// ON_Extrusion
+// ---------------------------------------------------------------------------
+
+/// 36F53175-72B8-4D47-BF1F-B4E6FC24F4B9 (`ON_Extrusion`), as the archive stores it.
+const EXTRUSION_UUID: [u8; 16] = [
+    0x75, 0x31, 0xf5, 0x36, 0xb8, 0x72, 0x47, 0x4d, 0xbf, 0x1f, 0xb4, 0xe6, 0xfc, 0x24, 0xf4, 0xb9,
+];
+/// `TCODE_ANONYMOUS_CHUNK`.
+const TCODE_ANONYMOUS_CHUNK: u32 = 0x4000_8000;
+/// `ON_Extrusion::m_Nz_min`.
+const NZ_MIN: f64 = 1.0 / 64.0;
+
+/// An `ON_Extrusion`: the 2-D profile (held as `ChangeDimension(3)` makes it), `m_path`,
+/// `m_t`, `m_up`, the miter normals, `m_path_domain` and `m_bTransposed`.
+#[derive(Debug, Clone)]
+pub(crate) struct Extrusion {
+    profile: Curve,
+    path: [P3; 2],
+    t: (f64, f64),
+    up: P3,
+    normal: [Option<P3>; 2],
+    path_domain: (f64, f64),
+    transposed: bool,
+}
+
+/// The extrusion in one encoded `ON_Extrusion` record, or None. The class data
+/// (`ON_Extrusion::Write`, chunk version 1.3) is one anonymous chunk: major and minor version,
+/// the profile as a whole nested `WriteObject` record, `m_path`, `m_t`, `m_up`,
+/// `m_bHaveN[2]`, `m_N[2]`, `m_path_domain`, `m_bTransposed`, `m_profile_count`, `m_bCap[2]`
+/// and the mesh cache chunk. The anonymous chunk's CRC-32 covers the versions and the fields,
+/// not the nested chunks; nothing is written directly into the class data chunk. Recognised
+/// only with finite values, an increasing `m_path_domain`, and a profile this module reads.
+pub(crate) fn read_extrusion(data: &[u8]) -> Option<Extrusion> {
+    let (payload, crc) = class_payload_and_crc(data, &EXTRUSION_UUID)?;
+    if crc != crc32(&[]) {
+        return None;
+    }
+    let header = |b: &[u8], at: usize| -> Option<(u32, usize)> {
+        let h = b.get(at..at.checked_add(12)?)?;
+        let tcode = u32::from_le_bytes(h[..4].try_into().ok()?);
+        let len = usize::try_from(i64::from_le_bytes(h[4..].try_into().ok()?)).ok()?;
+        Some((tcode, len))
+    };
+    let (tcode, len) = header(payload, 0)?;
+    if tcode != TCODE_ANONYMOUS_CHUNK || len != payload.len().checked_sub(12)? || len < 4 {
+        return None;
+    }
+    let body = &payload[12..payload.len() - 4];
+    let crc = u32::from_le_bytes(payload[payload.len() - 4..].try_into().ok()?);
+    let int = |at: usize| -> Option<i32> {
+        Some(i32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?))
+    };
+    if int(0)? != 1 || int(4)? != 3 {
+        return None;
+    }
+    let (tcode, len) = header(body, 8)?;
+    if tcode != 0x0002_7FFA {
+        return None;
+    }
+    let profile_end = 8usize.checked_add(12)?.checked_add(len)?;
+    let profile = Curve::read_at(body.get(8..profile_end)?, 0, 2)?;
+    const FIXED: usize = 6 * 8 + 2 * 8 + 3 * 8 + 2 + 6 * 8 + 2 * 8 + 1 + 4 + 2;
+    let fixed = body.get(profile_end..profile_end.checked_add(FIXED)?)?;
+    let mut summed = body[..8].to_vec();
+    summed.extend_from_slice(fixed);
+    if crc32(&summed) != crc {
+        return None;
+    }
+    let mesh = profile_end + FIXED;
+    let (tcode, len) = header(body, mesh)?;
+    if tcode != TCODE_ANONYMOUS_CHUNK || mesh.checked_add(12)?.checked_add(len)? != body.len() {
+        return None;
+    }
+    let d = |i: usize| le_f64(fixed, i);
+    let flag = |at: usize| match fixed[at] {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    if !(0..14).all(|i| d(i).is_finite()) {
+        return None;
+    }
+    let have = [flag(88)?, flag(89)?];
+    let n_at = |k: usize| -> P3 { std::array::from_fn(|j| le_f64(&fixed[90..], 3 * k + j)) };
+    let (n0, n1) = (n_at(0), n_at(1));
+    let rest = &fixed[138..];
+    let path_domain = (le_f64(rest, 0), le_f64(rest, 1));
+    let transposed = match rest[16] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let profile_count = i32::from_le_bytes(rest[17..21].try_into().ok()?);
+    let ext = Extrusion {
+        profile,
+        path: [[d(0), d(1), d(2)], [d(3), d(4), d(5)]],
+        t: (d(6), d(7)),
+        up: [d(8), d(9), d(10)],
+        normal: [have[0].then_some(n0), have[1].then_some(n1)],
+        path_domain,
+        transposed,
+    };
+    let finite = n0
+        .iter()
+        .chain(&n1)
+        .chain([&path_domain.0, &path_domain.1])
+        .all(|v| v.is_finite());
+    (finite && profile_count >= 1 && is_increasing(path_domain) && rest[21] <= 1 && rest[22] <= 1)
+        .then_some(ext)
+}
+
+/// `ON_Xform * ON_Xform`, summed as openNURBS sums.
+fn mat_mul(a: &Xform, b: &Xform) -> Xform {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + a[i][3] * b[3][j]
+        })
+    })
+}
+
+/// `ON_3dVector::IsUnitVector`.
+fn is_unit_vector(v: P3) -> bool {
+    v.iter().all(|&x| x != ON_UNSET_VALUE) && (length(v) - 1.0).abs() <= ON_SQRT_EPSILON
+}
+
+/// `ON_GetEndCapTransformation(P, T, U, Normal, xform, 0, 0)`.
+fn end_cap_transformation(p: P3, t: P3, u: P3, normal: Option<P3>) -> Result<Xform, Declined> {
+    let unit = |v: P3| -> Result<P3, Declined> {
+        if is_unit_vector(v) {
+            Ok(v)
+        } else {
+            on_unitize(v).ok_or(Declined)
+        }
+    };
+    let (t, u) = (unit(t)?, unit(u)?);
+    let n = match normal {
+        Some(n) if is_unit_vector(n) => n,
+        Some(n) => on_unitize(n).unwrap_or([0.0; 3]),
+        None => [0.0; 3],
+    };
+    let mut x = cross(u, t);
+    if !is_unit_vector(x) {
+        x = unitize_or_zero(x).0;
+    }
+    // ON_Xform::Rotation(ON_xy_plane, p0): T1 * R * T0, R = F1 * F0.
+    let mut f0 = [[0.0; 4]; 4];
+    f0[0][0] = 1.0;
+    f0[1][1] = 1.0;
+    f0[2][2] = 1.0;
+    f0[3][3] = 1.0;
+    let mut f1 = [[0.0; 4]; 4];
+    for k in 0..3 {
+        f1[k][0] = x[k];
+        f1[k][1] = u[k];
+        f1[k][2] = t[k];
+    }
+    f1[3][3] = 1.0;
+    let r = mat_mul(&f1, &f0);
+    // T0 translates by Origin - (0, 0, 0), which is 0.0 in every place: the identity.
+    let t0 = identity();
+    let mut t1 = identity();
+    for k in 0..3 {
+        t1[k][3] = p[k] - 0.0;
+    }
+    let mut xform = mat_mul(&mat_mul(&t1, &r), &t0);
+    if n[2] > NZ_MIN && is_unit_vector(n) {
+        let cosa = n[2];
+        let a = [-n[1], n[0], 0.0];
+        let sina = length(a);
+        if a.iter().all(|&v| on_is_valid(v)) && on_is_valid(sina) {
+            if let Some(a) = on_unitize(a) {
+                let mut s = [[0.0; 4]; 4];
+                let c = 1.0 - 1.0 / cosa;
+                s[0][0] = 1.0 - c * a[1] * a[1];
+                s[0][1] = c * a[0] * a[1];
+                s[1][0] = s[0][1];
+                s[1][1] = 1.0 - c * a[0] * a[0];
+                s[2][2] = 1.0;
+                s[3][3] = 1.0;
+                let r = rotation(sina, cosa, a, [0.0; 3]);
+                xform = mat_mul(&mat_mul(&xform, &r), &s);
+            }
+        }
+    }
+    Ok(xform)
+}
+
+/// `ON_Line::PointAt(t)`.
+fn on_line_point_at(from: P3, to: P3, t: f64) -> P3 {
+    if t < 0.5 {
+        std::array::from_fn(|k| from[k] + t * (to[k] - from[k]))
+    } else {
+        std::array::from_fn(|k| to[k] + (1.0 - t) * (from[k] - to[k]))
+    }
+}
+
+impl Extrusion {
+    /// `PathParameter()`.
+    fn path_dir(&self) -> usize {
+        if self.transposed {
+            0
+        } else {
+            1
+        }
+    }
+
+    /// The transformation of the profile onto the end `end` of the path.
+    fn end_cap(&self, end: usize) -> Result<Xform, Declined> {
+        let [from, to] = self.path;
+        let t = line_tangent(from, to);
+        let at = if end == 0 { self.t.0 } else { self.t.1 };
+        end_cap_transformation(on_line_point_at(from, to, at), t, self.up, self.normal[end])
+    }
+
+    /// The 2-D profile point at `t`, z = 0.
+    fn profile_point(&self, t: f64) -> Result<P3, Declined> {
+        let p = finite(self.curve()?.point(t))?;
+        Ok([p[0], p[1], 0.0])
+    }
+
+    fn curve(&self) -> Result<Evaluator<'_>, Declined> {
+        self.profile.evaluator().ok_or(Declined)
+    }
+
+    /// `ON_Extrusion::Domain(dir)`.
+    fn domain(&self, dir: usize) -> Result<(f64, f64), Declined> {
+        if dir == self.path_dir() {
+            Ok(self.path_domain)
+        } else {
+            self.profile.domain()
+        }
+    }
+
+    /// `ON_Extrusion::IsClosed(dir)`.
+    fn is_closed(&self, dir: usize) -> Result<bool, Declined> {
+        if dir == 1 - self.path_dir() {
+            self.curve()?.is_closed()
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// `ON_Extrusion::Evaluate(u, v, 0, ...)`.
+    fn point(&self, u: f64, v: f64) -> Result<P3, Declined> {
+        let (u, v) = if self.transposed { (v, u) } else { (u, v) };
+        let p = self.profile_point(u)?;
+        let t1 = normalized_parameter_at(self.path_domain, v);
+        let t0 = 1.0 - t1;
+        let zero = [[0.0; 4]; 4];
+        let x0 = if t0 != 0.0 { self.end_cap(0)? } else { zero };
+        let x1 = if t1 != 0.0 { self.end_cap(1)? } else { zero };
+        let m = |i: usize, j: usize| t0 * x0[i][j] + t1 * x1[i][j];
+        finite(std::array::from_fn(|i| {
+            m(i, 0) * p[0] + m(i, 1) * p[1] + m(i, 3)
+        }))
+    }
+
+    /// `ON_Extrusion::IsoCurve(dir, c)`.
+    fn iso_curve(&self, dir: usize, c: f64) -> Result<Curve, Declined> {
+        let dir = if self.transposed { 1 - dir } else { dir };
+        let x0 = self.end_cap(0)?;
+        let x1 = self.end_cap(1)?;
+        let curve = if dir == 1 {
+            let p = self.profile_point(c)?;
+            let (a, b) = (xform_point(&x0, p), xform_point(&x1, p));
+            Curve::Line {
+                line: [a[0], a[1], a[2], b[0], b[1], b[2]],
+                t: self.path_domain,
+            }
+        } else {
+            let s1 = normalized_parameter_at(self.path_domain, c);
+            let s0 = 1.0 - s1;
+            let m: Xform =
+                std::array::from_fn(|i| std::array::from_fn(|j| s0 * x0[i][j] + s1 * x1[i][j]));
+            let mut curve = self.profile.clone();
+            curve.transform_points(&m)?;
+            curve
+        };
+        if !curve.is_finite() || curve.evaluator().is_none() {
+            return Err(Declined);
+        }
+        Ok(curve)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The surfaces surface_display reads
 // ---------------------------------------------------------------------------
 
@@ -1120,6 +1515,7 @@ impl RevSurface {
 pub(crate) enum Analytic {
     Plane(PlaneSurface),
     Rev(RevSurface),
+    Extrusion(Extrusion),
 }
 
 /// The plane or revolved surface in one encoded record, or None.
@@ -1127,7 +1523,10 @@ pub(crate) fn read(data: &[u8]) -> Option<Analytic> {
     if let Some(p) = read_plane(data) {
         return Some(Analytic::Plane(p));
     }
-    read_rev(data).map(Analytic::Rev)
+    if let Some(r) = read_rev(data) {
+        return Some(Analytic::Rev(r));
+    }
+    read_extrusion(data).map(Analytic::Extrusion)
 }
 
 impl Analytic {
@@ -1136,6 +1535,7 @@ impl Analytic {
         match self {
             Analytic::Plane(p) => Ok(p.domain[dir]),
             Analytic::Rev(r) => r.domain(dir),
+            Analytic::Extrusion(e) => e.domain(dir),
         }
     }
 
@@ -1144,6 +1544,7 @@ impl Analytic {
         match self {
             Analytic::Plane(_) => Ok(false),
             Analytic::Rev(r) => r.is_closed(dir),
+            Analytic::Extrusion(e) => e.is_closed(dir),
         }
     }
 
@@ -1152,6 +1553,7 @@ impl Analytic {
         match self {
             Analytic::Plane(p) => finite(p.point(s, t)),
             Analytic::Rev(r) => r.point(s, t),
+            Analytic::Extrusion(e) => e.point(s, t),
         }
     }
 
@@ -1160,6 +1562,7 @@ impl Analytic {
         match self {
             Analytic::Plane(_) => Err(Declined),
             Analytic::Rev(r) => r.iso_curve(dir, c),
+            Analytic::Extrusion(e) => e.iso_curve(dir, c),
         }
     }
 }
@@ -1167,6 +1570,85 @@ impl Analytic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// An extrusion record is read only as `ON_Extrusion::Write` (1.3) frames it: a field
+    /// changed without its CRC, another chunk version, a flag other than 0 or 1, or a broken
+    /// mesh cache chunk is declined.
+    #[test]
+    fn extrusion_records_are_read_only_when_framed_as_written() {
+        let rows = include_str!("../tests/fixtures/surface_records_more_linux.txt");
+        let row = rows
+            .lines()
+            .find(|l| l.starts_with("ext-circle\t"))
+            .unwrap();
+        let record = hex(row.split('\t').nth(2).unwrap());
+        assert!(read_extrusion(&record).is_some());
+        // The anonymous chunk's body starts at 68; the fixed fields follow the profile.
+        let len = |at: usize| i64::from_le_bytes(record[at..at + 8].try_into().unwrap()) as usize;
+        let fixed = 68 + 8 + 12 + len(68 + 8 + 4);
+        let refit = |r: &mut Vec<u8>| {
+            let mut summed = r[68..76].to_vec();
+            summed.extend_from_slice(&r[fixed..fixed + 161]);
+            let crc_at = 68 + len(60) - 4;
+            r[crc_at..crc_at + 4].copy_from_slice(&crc32(&summed).to_le_bytes());
+        };
+        let mut r = record.clone();
+        r[fixed] ^= 1;
+        assert!(read_extrusion(&r).is_none(), "field changed, CRC kept");
+        refit(&mut r);
+        assert!(read_extrusion(&r).is_some(), "CRC refitted");
+        let mut r = record.clone();
+        r[72] = 2;
+        refit(&mut r);
+        assert!(read_extrusion(&r).is_none(), "minor version 2");
+        for (at, what) in [(fixed + 88, "have N"), (fixed + 154, "transposed")] {
+            let mut r = record.clone();
+            r[at] = 2;
+            refit(&mut r);
+            assert!(read_extrusion(&r).is_none(), "{what} flag 2");
+        }
+        let mut r = record.clone();
+        r[fixed + 161] ^= 0xff;
+        assert!(read_extrusion(&r).is_none(), "mesh cache chunk");
+        let mut r = record.clone();
+        let crc_at = 68 + len(60);
+        r[crc_at] ^= 1;
+        assert!(read_extrusion(&r).is_none(), "class data CRC");
+    }
+
+    /// A 2-D line or polyline profile is read only when its stored z is 0, so its 2-D
+    /// evaluation and the 3-D curve `ChangeDimension(3)` makes of it agree.
+    #[test]
+    fn a_2d_profile_line_must_lie_at_z_zero() {
+        let line = |z: f64, dim: i32| {
+            let mut body = vec![0x10];
+            for v in [1.0, 2.0, z, 4.0, -1.0, 0.0, 0.0, 3.0] {
+                body.extend(f64::to_le_bytes(v));
+            }
+            body.extend(dim.to_le_bytes());
+            body.extend(crc32(&body).to_le_bytes());
+            nurbs_record::framed(&nurbs_record::LINE_CURVE_UUID, &body)
+        };
+        assert!(Curve::read_at(&line(0.0, 2), 0, 2).is_some());
+        assert!(Curve::read_at(&line(0.5, 2), 0, 2).is_none());
+        assert!(Curve::read_at(&line(-0.0, 2), 0, 2).is_none());
+        assert!(Curve::read_at(&line(0.5, 3), 0, 3).is_some());
+        assert!(
+            Curve::read_at(&line(0.0, 3), 0, 2).is_none(),
+            "a 3-D record as a profile"
+        );
+        assert!(
+            Curve::read_at(&line(0.0, 2), 0, 3).is_none(),
+            "a 2-D record as a 3-D curve"
+        );
+    }
 
     #[test]
     fn rotation_snaps_noise_and_keeps_the_center_fixed() {
@@ -1232,7 +1714,7 @@ mod tests {
     fn more_evaluations_match_rhino3dm_bit_for_bit() {
         let records = include_str!("../tests/fixtures/surface_records_more_linux.txt");
         let evals = include_str!("../tests/fixtures/surface_records_more_eval_linux.txt");
-        assert_eq!(evaluations(records, evals, 2), 101);
+        assert_eq!(evaluations(records, evals, 2), 173);
     }
 
     /// The rows of `evals` checked against `records`, whose record is field `field`.
@@ -1260,7 +1742,7 @@ mod tests {
             for (fu, fv) in [(0.0, 0.0), (0.3, 0.7), (1.0, 0.45)] {
                 vals.extend(srf.point(lerp(du, fu), lerp(dv, fv)).unwrap());
             }
-            if let Analytic::Rev(_) = srf {
+            if !matches!(srf, Analytic::Plane(_)) {
                 for d in 0..2 {
                     let (dom, oth) = (srf.domain(d).unwrap(), srf.domain(1 - d).unwrap());
                     for fc in [0.0, 0.37, 1.0] {

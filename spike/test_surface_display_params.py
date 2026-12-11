@@ -193,12 +193,26 @@ real_closed = r3.BrepFace.IsClosed
 with patch.object(r3.BrepFace, "IsClosed", lambda self, d: not real_closed(self, d)):
     got = native.surface_display_params(face, 0, TOL, reference)
 check(got is None, "a face that closes differently from its surface is left to the Python route")
+
+
+def _tagged_polycurve_rev():
+    profile = r3.PolyCurve()
+    profile.Append(r3.LineCurve(r3.Point3d(2, 0, 0), r3.Point3d(2, 0, 3)))
+    profile.Append(r3.LineCurve(r3.Point3d(2, 0, 3), r3.Point3d(1, 0, 4)))
+    rev = r3.RevSurface.Create(profile, r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0, 6.0)
+    rev.SetUserString("k", "v")
+    return rev
+
+
 for label, analytic in (
         ("a PlaneSurface", r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))),
         ("a cylinder wall (RevSurface face)", r3.Brep.CreateFromCylinder(
             r3.Cylinder(r3.Circle(r3.Point3d(1, 2, 0), 2.5), 4.0), True, True).Faces[0]),
         ("a sphere (RevSurface face)", r3.Brep.CreateFromSphere(
-            r3.Sphere(r3.Point3d(0, 1, 2), 3.0)).Faces[0])):
+            r3.Sphere(r3.Point3d(0, 1, 2), 3.0)).Faces[0]),
+        ("an Extrusion", r3.Extrusion.Create(
+            r3.Circle(r3.Point3d(1, 0, 0), 2.0).ToNurbsCurve(), 5.0, True)),
+        ("a RevSurface with a PolyCurve profile and a user string", _tagged_polycurve_rev())):
     got = [routed(analytic, d) for d in (0, 1)]
     check(all(bits(g) == bits(reference(analytic, d, TOL)) and (by_rust or not qualified)
               for d, (g, by_rust) in enumerate(got)),
