@@ -208,7 +208,10 @@ pub(crate) fn class_payload<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<&'a [
 
 /// The `TCODE_OPENNURBS_CLASS_DATA` payload of a whole record of class `uuid` and the CRC-32
 /// stored after it, which the caller checks.
-fn class_payload_and_crc<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<(&'a [u8], u32)> {
+pub(crate) fn class_payload_and_crc<'a>(
+    data: &'a [u8],
+    uuid: &[u8; 16],
+) -> Option<(&'a [u8], u32)> {
     let mut r = Cursor { data, at: 0 };
     if r.chunk(TCODE_CLASS)? != data.len().checked_sub(HEADER)? {
         return None;

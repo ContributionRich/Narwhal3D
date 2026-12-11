@@ -39,11 +39,12 @@ use crate::curvex::ON_ZERO_TOLERANCE;
 use crate::display::{
     need_positions, piece_needs, py_atan2, py_max, py_square, py_sum, CURVE_ANGLE_MIN_CHORD,
 };
-use crate::nearest::{basis, region, separate, Nurbs};
+use crate::nearest::{basis, region, separate};
 use crate::nurbs_record::read_surface;
 use crate::nurbs_trim::span_index;
-use crate::offset::{is_closed, knots_are_periodic, on_is_valid, points_are_coincident};
+use crate::offset::{knots_are_periodic, on_is_valid, points_are_coincident};
 use crate::surface_offset::{cv, domain, point_at, size, surface_is_valid, Surface};
+use crate::surface_record::{self, Analytic, Curve, Evaluator};
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -99,14 +100,46 @@ fn sorted_set(values: impl IntoIterator<Item = f64>) -> Vec<f64> {
     tagged.into_iter().map(|(v, _)| v).collect()
 }
 
-/// The surface's `PointAt` with `t` along `dir` and `c` across it.
-fn surface_point(srf: &Surface, dir: usize, t: f64, c: f64) -> Result<P3, Declined> {
-    let p = if dir == 0 {
-        point_at(srf, t, c)
-    } else {
-        point_at(srf, c, t)
-    };
-    p.map_err(|_| Declined)
+/// A surface whose display grid lines are placed here: an `ON_NurbsSurface`, or an
+/// `ON_PlaneSurface` or `ON_RevSurface` (`surface_record`).
+enum Shape {
+    Nurbs(Surface),
+    Analytic(Analytic),
+}
+
+impl Shape {
+    /// `Domain(dir)`.
+    fn domain(&self, dir: usize) -> Result<(f64, f64), Declined> {
+        match self {
+            Shape::Nurbs(srf) => Ok(domain(srf, dir)),
+            Shape::Analytic(a) => a.domain(dir).map_err(|_| Declined),
+        }
+    }
+
+    /// `IsClosed(dir)`.
+    fn is_closed(&self, dir: usize) -> Result<bool, Declined> {
+        match self {
+            Shape::Nurbs(srf) => Ok(surface_is_closed(srf, dir)),
+            Shape::Analytic(a) => a.is_closed(dir).map_err(|_| Declined),
+        }
+    }
+
+    /// `PointAt` with `t` along `dir` and `c` across it.
+    fn point(&self, dir: usize, t: f64, c: f64) -> Result<P3, Declined> {
+        let (s, t) = if dir == 0 { (t, c) } else { (c, t) };
+        match self {
+            Shape::Nurbs(srf) => point_at(srf, s, t).map_err(|_| Declined),
+            Shape::Analytic(a) => a.point(s, t).map_err(|_| Declined),
+        }
+    }
+
+    /// `IsoCurve(dir, c)`.
+    fn iso_curve(&self, dir: usize, c: f64) -> Result<Curve, Declined> {
+        match self {
+            Shape::Nurbs(srf) => iso_curve(srf, dir, c),
+            Shape::Analytic(a) => a.iso_curve(dir, c).map_err(|_| Declined),
+        }
+    }
 }
 
 /// `ON_ComparePoint(dim, is_rat, a, b)`.
@@ -223,15 +256,6 @@ fn surface_is_periodic(srf: &Surface, dir: usize) -> bool {
         .all(|j| points_are_coincident(3, srf.rational, at(order - 2 - j), at(count - 1 - j)))
 }
 
-/// An iso-curve as `ON_NurbsSurface::IsoCurve` builds it; `cvs` are homogeneous
-/// `(x*w, y*w, z*w, w)` (w = 1 when not rational).
-struct Iso {
-    order: usize,
-    knots: Vec<f64>,
-    cvs: Vec<f64>,
-    rational: bool,
-}
-
 /// `ON_EvaluateBezier(dim, false, order, dim, cv, t0, t1, 0, t, dim, v)`: de Casteljau.
 fn bezier_point(
     dim: usize,
@@ -297,8 +321,9 @@ fn span_point(dim: usize, order: usize, knot: &[f64], cv: &[f64], t: f64) -> Vec
     v
 }
 
-/// `ON_NurbsSurface::IsoCurve(dir, c)` of a valid surface.
-fn iso_curve(srf: &Surface, dir: usize, c: f64) -> Result<Iso, Declined> {
+/// `ON_NurbsSurface::IsoCurve(dir, c)` of a valid surface: an `ON_NurbsCurve` whose control
+/// points are homogeneous `(x*w, y*w, z*w, w)` (w = 1 when not rational).
+fn iso_curve(srf: &Surface, dir: usize, c: f64) -> Result<Curve, Declined> {
     let other = 1 - dir;
     let (o, n_other) = (srf.order[other], srf.count[other]);
     let span = span_index(o, n_other, &srf.knots[other], c, 1, 0).min(n_other - o);
@@ -329,18 +354,12 @@ fn iso_curve(srf: &Surface, dir: usize, c: f64) -> Result<Iso, Declined> {
     if !cvs.iter().all(|x| x.is_finite()) {
         return Err(Declined);
     }
-    Ok(Iso {
+    Ok(Curve::Nurbs {
         order: srf.order[dir],
         knots: srf.knots[dir].clone(),
         cvs,
         rational: srf.rational,
     })
-}
-
-impl Iso {
-    fn nurbs(&self) -> Result<Nurbs<'_>, Declined> {
-        Nurbs::new(self.order, &self.knots, &self.cvs, self.rational).ok_or(Declined)
-    }
 }
 
 fn finite(p: P3) -> Result<P3, Declined> {
@@ -387,14 +406,14 @@ fn curve_segments_for(length: f64, tolerance: f64) -> Result<usize, Declined> {
 }
 
 /// `bridge._iso_segments(face, direction, tolerance)`.
-fn iso_segments(srf: &Surface, dir: usize, tolerance: f64) -> Result<usize, Declined> {
-    let (t0, t1) = domain(srf, dir);
-    let (o0, o1) = domain(srf, 1 - dir);
+fn iso_segments(srf: &Shape, dir: usize, tolerance: f64) -> Result<usize, Declined> {
+    let (t0, t1) = srf.domain(dir)?;
+    let (o0, o1) = srf.domain(1 - dir)?;
     let mid = 0.5 * (o0 + o1);
     let mut pts = Vec::with_capacity(ISO_PROBE + 1);
     for k in 0..=ISO_PROBE {
         let t = t0 + (t1 - t0) * k as f64 / ISO_PROBE as f64;
-        pts.push(surface_point(srf, dir, t, mid)?);
+        pts.push(srf.point(dir, t, mid)?);
     }
     let mut length = 0.0;
     for w in pts.windows(2) {
@@ -406,7 +425,7 @@ fn iso_segments(srf: &Surface, dir: usize, tolerance: f64) -> Result<usize, Decl
     if length <= 1e-9 {
         return Ok(1);
     }
-    if !surface_is_closed(srf, dir) {
+    if !srf.is_closed(dir)? {
         let chord = dist3(pts[0], pts[ISO_PROBE]);
         if (length - chord) <= 1e-4 * length {
             return Ok(1);
@@ -465,14 +484,14 @@ fn vector_turn(a: P3, b: P3) -> f64 {
 
 /// An iso-curve ready to evaluate, with its `IsClosed`.
 struct Probe<'a> {
-    curve: Nurbs<'a>,
+    curve: Evaluator<'a>,
     closed: bool,
 }
 
 impl<'a> Probe<'a> {
-    fn new(iso: &'a Iso) -> Result<Self, Declined> {
-        let curve = iso.nurbs()?;
-        let closed = is_closed(&curve, &iso.cvs, iso.rational).map_err(|_| Declined)?;
+    fn new(iso: &'a Curve) -> Result<Self, Declined> {
+        let curve = iso.evaluator().ok_or(Declined)?;
+        let closed = curve.is_closed().map_err(|_| Declined)?;
         Ok(Self { curve, closed })
     }
 
@@ -540,14 +559,14 @@ fn turn_verify(isos: &[Probe], mut params: Vec<f64>) -> Result<Vec<f64>, Decline
 /// `bridge._surface_turn_params(surface, direction, tolerance, knots, base)`; `None` where
 /// Python returns None.
 fn turn_params(
-    srf: &Surface,
+    srf: &Shape,
     dir: usize,
     tolerance: f64,
     knots: &[f64],
     base: &[f64],
 ) -> Result<Option<Vec<f64>>, Declined> {
-    let (lo, hi) = domain(srf, dir);
-    let (o0, o1) = domain(srf, 1 - dir);
+    let (lo, hi) = srf.domain(dir)?;
+    let (o0, o1) = srf.domain(1 - dir)?;
     if hi <= lo {
         // `not hi > lo`; both are finite (the export checks)
         return Ok(None);
@@ -556,7 +575,7 @@ fn turn_params(
     let mut isos = Vec::with_capacity(SURFACE_TURN_ISOS);
     for j in 0..SURFACE_TURN_ISOS {
         let c = o0 + (o1 - o0) * j as f64 / (SURFACE_TURN_ISOS - 1).max(1) as f64;
-        isos.push(iso_curve(srf, dir, c)?);
+        isos.push(srf.iso_curve(dir, c)?);
     }
     let probes = isos.iter().map(Probe::new).collect::<Result<Vec<_>, _>>()?;
     if !turn_exceeds(&probes, base, SURFACE_SPLIT_DEG)? {
@@ -614,17 +633,16 @@ fn turn_params(
 /// the Python object has `KnotsU` / `KnotsV` (a NurbsSurface; a BrepFace or a plain Surface
 /// has none, and Python then places no line on a knot).
 fn axis_params(
-    srf: &Surface,
+    srf: &Shape,
     dir: usize,
     tolerance: f64,
     knots_visible: bool,
 ) -> Result<Vec<f64>, Declined> {
-    let (t0, t1) = domain(srf, dir);
+    let (t0, t1) = srf.domain(dir)?;
     let total = iso_segments(srf, dir, tolerance)?.clamp(1, SURFACE_MAX_SEGMENTS);
-    let knots = if knots_visible {
-        interior_knots(srf, dir)
-    } else {
-        Vec::new()
+    let knots = match srf {
+        Shape::Nurbs(nurbs) if knots_visible => interior_knots(nurbs, dir),
+        _ => Vec::new(),
     };
     let base = distribute_params(&knots, total, t0, t1);
     if total > 1 {
@@ -681,19 +699,27 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_display_params(
     let Some(data) = (unsafe { crate::checked_slice(record, record_len) }) else {
         return ERR_NULL;
     };
-    let Some(srf) = read_surface(data) else {
+    let srf = if let Some(srf) = read_surface(data) {
+        if !surface_is_valid(&srf)
+            || !srf
+                .knots
+                .iter()
+                .flatten()
+                .chain(&srf.cvs)
+                .all(|v| v.is_finite())
+        {
+            return NOT_RECOGNISED;
+        }
+        Shape::Nurbs(srf)
+    } else if let Some(analytic) = surface_record::read(data) {
+        // Only a NurbsSurface exposes KnotsU / KnotsV; these classes never do.
+        if knots_visible == 1 {
+            return NOT_RECOGNISED;
+        }
+        Shape::Analytic(analytic)
+    } else {
         return NOT_RECOGNISED;
     };
-    if !surface_is_valid(&srf)
-        || !srf
-            .knots
-            .iter()
-            .flatten()
-            .chain(&srf.cvs)
-            .all(|v| v.is_finite())
-    {
-        return NOT_RECOGNISED;
-    }
     let Ok(params) = axis_params(&srf, direction as usize, tolerance, knots_visible == 1) else {
         return NOT_RECOGNISED;
     };
@@ -861,11 +887,12 @@ mod tests {
                 let (t0, t1) = domain(&srf, dir);
                 for c in [o0, 0.37 * o0 + 0.63 * o1, o1] {
                     let iso = iso_curve(&srf, dir, c).unwrap();
-                    let curve = iso.nurbs().unwrap();
+                    let curve = iso.evaluator().unwrap();
+                    let shape = Shape::Nurbs(srf.clone());
                     for k in 0..=10 {
                         let t = t0 + (t1 - t0) * k as f64 / 10.0;
                         let p = curve.point(t);
-                        let q = surface_point(&srf, dir, t, c).unwrap();
+                        let q = shape.point(dir, t, c).unwrap();
                         assert!(dist3(p, q) < 1e-12, "{dir} {c} {t}: {p:?} {q:?}");
                     }
                 }
@@ -990,6 +1017,78 @@ mod tests {
             )
         };
         assert_eq!((code, count), (ERR_NULL, 0));
+    }
+
+    /// An `ON_PlaneSurface` record: the XY plane through z = 3, domains (0, 2) and (0, 3), and
+    /// extents `extents`.
+    fn plane_record(version: u8, extents: [f64; 4]) -> Vec<u8> {
+        let mut body = vec![version];
+        let values = [
+            [0.0, 0.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, -3.0, 0.0, 2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0],
+        ];
+        let mut doubles: Vec<f64> = values.concat()[..20].to_vec();
+        doubles.extend(extents);
+        for v in doubles {
+            body.extend(v.to_le_bytes());
+        }
+        body.extend(crate::nurbs_record::crc32(&body).to_le_bytes());
+        crate::nurbs_record::framed(&surface_record::PLANE_SURFACE_UUID, &body)
+    }
+
+    #[test]
+    fn a_plane_surface_is_one_segment_each_way_and_shows_no_knots() {
+        for extents in [[0.0, 2.0, 0.0, 3.0], [-5.0, 9.0, 1.0, 1.5]] {
+            let record = plane_record(0x11, extents);
+            for (dir, end) in [(0, 2.0), (1, 3.0)] {
+                let (code, out, count) = unsafe { call(&record, dir, 0.01, 0, 8) };
+                assert_eq!((code, count), (0, 2));
+                assert_eq!(&out[..2], &[0.0, end]);
+            }
+            // Only a NurbsSurface shows Python its knots.
+            let (code, _, count) = unsafe { call(&record, 0, 0.01, 1, 8) };
+            assert_eq!((code, count), (NOT_RECOGNISED, 99));
+        }
+        // Chunk version 1.0 (no extents) and an empty extent are not read.
+        for record in [
+            plane_record(0x10, [0.0, 2.0, 0.0, 3.0]),
+            plane_record(0x11, [1.0, 1.0, 0.0, 3.0]),
+        ] {
+            let (code, _, count) = unsafe { call(&record, 0, 0.01, 0, 8) };
+            assert_eq!((code, count), (NOT_RECOGNISED, 99));
+        }
+    }
+
+    /// The fixture's first record of `label`.
+    fn frozen_record(label: &str) -> Vec<u8> {
+        let text = include_str!("../tests/fixtures/surface_records_frozen_linux.txt");
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(&format!("{label}\t")))
+            .unwrap();
+        let hex = line.split('\t').nth(1).unwrap();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn flipped_rev_and_plane_records_never_panic() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        for label in ["brep-sphere", "rev-nurbs-T", "rev-line", "torus", "plane"] {
+            let record = frozen_record(label);
+            for _ in 0..300 {
+                let mut copy = record.clone();
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let at = (seed as usize) % copy.len();
+                copy[at] ^= 1 << (seed >> 61);
+                let (code, _, _) = unsafe { call(&copy, (seed & 1) as u32, 0.01, 0, 4096) };
+                assert!([0, NOT_RECOGNISED].contains(&code), "{label}: {code}");
+            }
+        }
     }
 
     #[test]

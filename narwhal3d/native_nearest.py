@@ -1191,8 +1191,8 @@ _native_surface_display_calls = 0
 
 
 def _surface_display_call(fn, surface, direction, tolerance, knots_visible):
-    """The parameters for `surface` (whose record must be an ON_NurbsSurface) along
-    `direction`, or None."""
+    """The parameters for `surface` (an ON_NurbsSurface, ON_PlaneSurface or ON_RevSurface
+    record) along `direction`, or None."""
     # ctypes allocation/response validation must remain on the host side.
     tolerance = float(tolerance)
     if direction not in (0, 1) or knots_visible not in (0, 1) or not math.isfinite(tolerance):
@@ -1338,8 +1338,8 @@ def _face_is_its_surface(face, source):
 
 def surface_display_params(surface, direction, tolerance, reference):
     """`reference(surface, direction, tolerance)` (`bridge._python_surface_axis_params`)
-    through Rust for a NurbsSurface, or a BrepFace that evaluates as its underlying
-    NurbsSurface; None where the Python route must run."""
+    through Rust for a NurbsSurface, PlaneSurface or RevSurface, or a BrepFace that evaluates as
+    its underlying surface; None where the Python route must run."""
     global _native_surface_display_calls
     fn = _surface_display_binding(reference, tolerance)
     if fn is None:
@@ -1347,7 +1347,7 @@ def surface_display_params(surface, direction, tolerance, reference):
     try:
         face = isinstance(surface, r3.BrepFace)
         # rhino3dm hands a face's surface back as a plain Surface; its record still names its
-        # class, and the export reads only ON_NurbsSurface records.
+        # class, and the export reads ON_NurbsSurface, ON_PlaneSurface and ON_RevSurface records.
         source = surface.UnderlyingSurface() if face else surface
         if not isinstance(source, r3.Surface):
             return None

@@ -47,12 +47,12 @@ const ARC_CURVE_UUID: [u8; 16] = [
 /// An `ON_ArcCurve`: `m_arc` (plane origin and axes, radius, angle interval) and `m_t`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Arc {
-    origin: P3,
-    xaxis: P3,
-    yaxis: P3,
-    radius: f64,
-    angle: (f64, f64),
-    t: (f64, f64),
+    pub(crate) origin: P3,
+    pub(crate) xaxis: P3,
+    pub(crate) yaxis: P3,
+    pub(crate) radius: f64,
+    pub(crate) angle: (f64, f64),
+    pub(crate) t: (f64, f64),
 }
 
 /// The arc in one encoded `ON_ArcCurve` record, or None. The payload
@@ -114,7 +114,7 @@ impl Arc {
     }
 
     /// `ON_ArcCurve::Evaluate(t, 2, 3, v, 0, nullptr)`.
-    fn evaluate(&self, t: f64) -> [P3; 3] {
+    pub(crate) fn evaluate(&self, t: f64) -> [P3; 3] {
         // ON_PI is f64's pi; the evaluator snaps a cosine or sine this small to zero.
         let sin_of_pi = (4.0 * std::f64::consts::PI)
             .sin()

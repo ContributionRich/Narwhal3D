@@ -9,7 +9,8 @@ brep face OCCT does not tessellate) along one direction: a count from the middle
 length, a line on every interior knot, and, where three iso-curves turn too far between lines,
 lines placed by their turn and chord needs and bisected until they do not. Rust
 (narwhal_pure_core_surface_display_params, native/pure_core/src/surface_display.rs) reads a
-NurbsSurface's Encode() record with openNURBS's ON_NurbsSurface::IsoCurve and IsClosed ported.
+NurbsSurface's Encode() record with openNURBS's ON_NurbsSurface::IsoCurve and IsClosed ported, and
+a PlaneSurface's or RevSurface's (native/pure_core/src/surface_record.rs).
 A BrepFace goes through its underlying surface only where the face has its domains and closure
 and evaluates as it, since openNURBS can hold a face's surface transposed and rhino3dm does not
 say so; a face shows Python no knots, so none are lines there either. The route needs a platform
@@ -192,9 +193,16 @@ real_closed = r3.BrepFace.IsClosed
 with patch.object(r3.BrepFace, "IsClosed", lambda self, d: not real_closed(self, d)):
     got = native.surface_display_params(face, 0, TOL, reference)
 check(got is None, "a face that closes differently from its surface is left to the Python route")
-plane = r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))
-check(native.surface_display_params(plane, 0, TOL, reference) is None,
-      "a PlaneSurface (not a NURBS record) is left to the Python route")
+for label, analytic in (
+        ("a PlaneSurface", r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))),
+        ("a cylinder wall (RevSurface face)", r3.Brep.CreateFromCylinder(
+            r3.Cylinder(r3.Circle(r3.Point3d(1, 2, 0), 2.5), 4.0), True, True).Faces[0]),
+        ("a sphere (RevSurface face)", r3.Brep.CreateFromSphere(
+            r3.Sphere(r3.Point3d(0, 1, 2), 3.0)).Faces[0])):
+    got = [routed(analytic, d) for d in (0, 1)]
+    check(all(bits(g) == bits(reference(analytic, d, TOL)) and (by_rust or not qualified)
+              for d, (g, by_rust) in enumerate(got)),
+          f"{label} is placed by Rust, the Python route's bits")
 plain = face.UnderlyingSurface()
 got, by_rust = routed(plain, 1)
 check(type(plain) is r3.Surface and bits(got) == bits(reference(plain, 1, TOL))

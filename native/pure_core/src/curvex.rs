@@ -1379,7 +1379,7 @@ fn line_point_at(from: P3, to: P3, t: f64) -> P3 {
 }
 
 /// `ON_Line::ClosestPointTo(point)` (not clamped to the chord).
-fn line_closest_point(from: P3, to: P3, p: P3) -> P3 {
+pub(crate) fn line_closest_point(from: P3, to: P3, p: P3) -> P3 {
     let d: P3 = std::array::from_fn(|i| to[i] - from[i]);
     let dod = dot(d, d);
     let t = if dod > 0.0 {
