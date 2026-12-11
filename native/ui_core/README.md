@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 56 editor/popup/transcript/content/route/modal/glyph/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports.
+The source/package contract requires all 58 editor/popup/transcript/content/route/modal/pointer/glyph/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -231,7 +231,8 @@ Content/menu ownership adds `narwhal_ui_content_abi` and
 Command-line modal routing adds `narwhal_ui_route_abi` and
 `narwhal_ui_route_console` (route ABI1) and the modal owner plan/release guard add
 `narwhal_ui_modal_abi`, `narwhal_ui_modal_plan`, `narwhal_ui_modal_guard` (modal ABI1,
-[ROUTING.md](ROUTING.md)), and batch panel glyph geometry adds
+[ROUTING.md](ROUTING.md)), pointer-claim / shell-chrome / pending-menu routing adds
+`narwhal_ui_pointer_abi`, `narwhal_ui_pointer_plan` (pointer ABI1, `#365`), and batch panel glyph geometry adds
 `narwhal_ui_glyph_abi`, `narwhal_ui_glyph_batch`, `narwhal_ui_glyph_bounds`
 (glyph ABI1), and bounded command-bar layout & immutable revisioned draw/hit-test
 snapshots add `narwhal_ui_cmdbar_abi`, `narwhal_ui_cmdbar_apply`,
@@ -252,7 +253,7 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_keymap_policy_tables_v1` (keymap-policy ABI1, `#366`), and viewport curve-pass
 fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_abi`,
 `narwhal_ui_curve_pass_create`, `narwhal_ui_curve_pass_destroy`, `narwhal_ui_curve_pass_call`
-(curve-pass ABI1, `#387`): **56 total exports** besides the 17 painter draw-list exports.
+(curve-pass ABI1, `#387`): **58 total exports** besides the 17 painter draw-list exports.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

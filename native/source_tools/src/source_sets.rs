@@ -108,6 +108,8 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/curve_pass_tests.rs",
     "native/ui_core/tests/data/curve_pass_golden.json",
     "native/ui_core/tests/data/curve_pass_golden.provenance.json",
+    "native/ui_core/tests/data/pointer_plan_golden.json",
+    "native/ui_core/tests/data/pointer_plan_golden.provenance.json",
     "spike/test_ui_curve_pass.py",
     "narwhal3d/native_text_layout.py",
     "narwhal3d/native_painter.py",

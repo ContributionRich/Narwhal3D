@@ -10041,216 +10041,194 @@ class NARWHAL_OT_command_input(Operator):
                 _tag_redraw_viewports()
                 return {"RUNNING_MODAL"}
 
-        # A MENU armed by a left PRESS opens on the RELEASE. See `_defer_menu` for
-        # why it cannot open on the press itself. Placed after every drag branch
-        # above (each of which is gated on its own in-progress state, so none can be
-        # active at the same time as a pending menu) and before the press handlers
-        # below, so nothing else consumes the release first.
+        # Pending-menu release, tab-strip wheel and left-press priority order are
+        # decided in Rust (routing.rs `pointer_plan`, #365); Python snapshots hits
+        # and executes the claimed action.
         if shell_input.PENDING_MENU in stages:
             _flush_pending_menu()
             if sidebar_press_clear():
                 _tag_redraw_bands()
             return {"RUNNING_MODAL"}
 
-        # WHEEL over the TAB STRIP cycles viewports. Verified: "Scroll the mouse
-        # wheel when it is over the tabs to cycle through the tabs." Everywhere else
-        # the wheel must still reach Blender's zoom, so this is the narrowest
-        # possible interception -- only when the pointer is actually on the strip,
-        # and it passes through otherwise.
-        #
-        # application-defined: which way is "forward". The help says "cycle" and names no direction;
-        # scrolling down advances, matching how the same gesture moves down a list.
         if event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE"):
-            if viewport_tab_at(event.mouse_x, event.mouse_y) is not None:
-                msg = viewport_tab_wheel(
-                    1 if event.type == "WHEELDOWNMOUSE" else -1)
-                if msg:
-                    st.log(msg)
-                    redraw_cmdbar()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            _note_view_wheel(False)
-            return {"PASS_THROUGH"}
+            mx, my = event.mouse_x, event.mouse_y
+            hits = shell_input.pointer_bits(viewport_tab=viewport_tab_at(mx, my) is not None)
+            for pkind, pdetail in shell_input.pointer_plan(
+                    shell_input.PHASE_MODAL_POINTER, event, hits):
+                if pkind == shell_input.PTR_TAB_STRIP_WHEEL:
+                    msg = viewport_tab_wheel(1 if pdetail & 1 else -1)
+                    if msg:
+                        st.log(msg)
+                        redraw_cmdbar()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                if pkind == shell_input.PTR_VIEW_WHEEL_PASS_THROUGH:
+                    _note_view_wheel(False)
+                    return {"PASS_THROUGH"}
 
-        # a click on the COMMAND BAR is a click on a button. the reference CAD application's
-        # bracketed options are clickable, and so is its autocomplete list, so
-        # this must be tested BEFORE the viewport branch (the bar is not a
-        # viewport, so that branch would only pass the click through to Blender).
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
-            # a click anywhere but the Layers search field gives the keyboard back
-            if layer_search_focused() and not layer_search_at(event.mouse_x, event.mouse_y):
-                layer_search_focus(False)
-            handled = _click_command_bar(event.mouse_x, event.mouse_y)
-            if handled is not None:
-                self._redraw()
-                return {"RUNNING_MODAL"}
-
-        # Left-click in the viewport supplies a point when the command is asking
-        # for one. The two input paths coexist exactly like the reference CAD application: typing
-        # still works, and clicking feeds the picked coordinate as if typed.
-        # find the pane under the mouse from the WINDOW coords, then pick
-        # on THAT pane's own construction plane (a Front/Right click now yields
-        # a real z instead of None).
-        if event.type == "LEFTMOUSE" and event.value == "PRESS":
+            mx, my = event.mouse_x, event.mouse_y
             cmd = st.active_command
-            # Status-bar clicks must be handled before viewport fallback. The trap is
-            # in `_view3d_under_mouse`, which falls back to
-            # the first pane when the point is in no viewport at all. So a click on the
-            # status bar (or the toolbar, or anywhere else that is not a pane) arrived
-            # here as a click in pane one, and the branches below consumed it with
-            # RUNNING_MODAL -- and a modal operator gets events BEFORE region UI
-            # handlers, so the status-bar button never saw the press.
-            #
-            # The fallback is deliberate for its other callers (a point pick started in
-            # a pane, say), so it stays; what was missing is this guard. A click that is
-            # in NO viewport is not ours, and must pass through to whatever editor owns
-            # those pixels.
-            #
-            # The docked Osnap panel is outside VIEW_3D. It used to be drawn inside the
-            # bottom-left viewport, so it was always on the
-            # viewport side of this guard. Now it lives in the left dock band, which is
-            # not a viewport -- so this guard passed its clicks straight through to
-            # Blender and the checkboxes went dead. The panel has to be claimed BEFORE
-            # the guard, exactly as the command bar is above.
-            #
-            # My gate did not catch it, and the reason is worth recording: it called
-            # `osnap_panel_at` + `osnap_panel_click` directly, so it tested the panel's
-            # own logic and not the route a mouse actually takes. That is the third time
-            # this project has been bitten by a gate that drives a helper instead of the
-            # production path.
-            osnap_row = osnap_panel_at(event.mouse_x, event.mouse_y)
-            if osnap_row is not None:
-                msg = osnap_panel_click(osnap_row)
-                if msg:
-                    st.log(msg)
-                _tag_redraw_viewports()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            # the SIDEBAR, in the band's upper half. Claimed here for
-            # exactly the same reason as the Osnap panel -- it is chrome in the dock
-            # band, which is NOT a viewport, so the guard below would pass its clicks
-            # through to Blender.
-            if left_header_at(event.mouse_x, event.mouse_y):
-                # a persistent popup opens on RELEASE, like the flyouts below
-                _defer_menu(show_category_menu)
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            side_action = sidebar_action_at(event.mouse_x, event.mouse_y)
-            if side_action is not None:
-                side_index, side_btn, part = side_action
-                if part == "flyout":
-                    # the reference CAD application opens a linked toolbar by clicking the black triangle.
-                    # Defer to RELEASE so Blender treats this as a persistent popup,
-                    # not a press-drag-release hold menu.
-                    sidebar_press_begin(side_index, part)
-                    _tag_redraw_bands()
-                    _defer_menu(lambda b=side_btn, i=side_index: show_sidebar_flyout(b, i))
-                else:
-                    msg = sidebar_click(side_btn)
+            osnap_row = osnap_panel_at(mx, my)
+            left_hdr = left_header_at(mx, my)
+            side_action = sidebar_action_at(mx, my)
+            tab_i = right_tab_at(mx, my)
+            display_hit = display_panel_hit(mx, my)
+            props_btn = properties_details_button_at(mx, my)
+            lsearch_hit = layer_search_at(mx, my)
+            lmenu_btn = layer_menu_button_at(mx, my)
+            lnew_btn = layer_new_button_at(mx, my)
+            lrow = layer_row_at(mx, my)
+            in_v3d = _point_in_view3d(mx, my)
+            area = sp = region = pick = vp_tab = p_title = p_corner = p_arrow = None
+            comp_box = False
+            if in_v3d:
+                area, sp, region = _view3d_under_mouse(mx, my)
+                if region is not None:
+                    pick = completion_overlay_at(mx, my)
+                    if pick is None and _completion_overlay_strip is not None:
+                        ox, oy_top, ow, _c = _completion_overlay_strip
+                        rows = _completion_overlay_boxes
+                        low = rows[-1][1] if rows else oy_top
+                        comp_box = ox <= mx < ox + ow and low <= my < oy_top
+                    vp_tab = viewport_tab_at(mx, my)
+                    p_title = pane_title_at(mx, my)
+                    p_corner = pane_corner_button_at(mx, my)
+                    p_arrow = pane_title_arrow_at(mx, my)
+            hits = shell_input.pointer_bits(
+                layer_search_focused=layer_search_focused(),
+                osnap_panel=osnap_row is not None,
+                left_header=bool(left_hdr),
+                sidebar_action=side_action is not None,
+                right_tab=tab_i is not None,
+                display_panel=display_hit is not None,
+                properties_details=bool(props_btn),
+                layer_search=bool(lsearch_hit),
+                layer_menu_button=bool(lmenu_btn),
+                layer_new_button=bool(lnew_btn),
+                layer_rename_editing=layer_rename_editing(),
+                layer_row=lrow is not None,
+                in_view3d=bool(in_v3d),
+                has_region=region is not None,
+                has_space=sp is not None,
+                active_command=cmd is not None,
+                wants_point=cmd is not None and _wants_point(cmd),
+                completion_item=pick is not None,
+                completion_box=comp_box,
+                viewport_tab=vp_tab is not None,
+                pane_title=p_title is not None,
+                pane_corner_button=p_corner is not None,
+                pane_title_arrow=p_arrow is not None,
+                gumball_numeric=gumball_numeric_active(),
+                at_selection_step=cmd is not None and _at_selection_step(cmd),
+            )
+            for pkind, _pdetail in shell_input.pointer_plan(
+                    shell_input.PHASE_MODAL_POINTER, event, hits):
+                if pkind == shell_input.PTR_UNFOCUS_LAYER_SEARCH:
+                    layer_search_focus(False)
+                elif pkind == shell_input.PTR_OFFER_COMMAND_BAR:
+                    if _click_command_bar(mx, my) is not None:
+                        self._redraw()
+                        return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_OSNAP_PANEL:
+                    msg = osnap_panel_click(osnap_row)
+                    if msg:
+                        st.log(msg)
+                    _tag_redraw_viewports()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_LEFT_HEADER:
+                    _defer_menu(show_category_menu)
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_SIDEBAR_ACTION:
+                    side_index, side_btn, part = side_action
+                    if part == "flyout":
+                        sidebar_press_begin(side_index, part)
+                        _tag_redraw_bands()
+                        _defer_menu(lambda b=side_btn, i=side_index: show_sidebar_flyout(b, i))
+                    else:
+                        msg = sidebar_click(side_btn)
+                        if msg:
+                            st.log(msg)
+                        redraw_cmdbar()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_RIGHT_TAB:
+                    msg = set_right_tab(tab_i)
                     if msg:
                         st.log(msg)
                     redraw_cmdbar()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            # the RIGHT dock band's tab strip. Claimed here for the third time
-            # for the same reason -- the band is not a viewport, so the guard below
-            # would pass these clicks to Blender and leave the tabs as dead chrome.
-            tab_i = right_tab_at(event.mouse_x, event.mouse_y)
-            if tab_i is not None:
-                msg = set_right_tab(tab_i)
-                if msg:
-                    st.log(msg)
-                redraw_cmdbar()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            # a row in the Layers list. Claimed here for the same
-            # reason as the tab strip and the Osnap panel before it -- the band is
-            # not a viewport, so the guard below would pass these clicks to Blender
-            # and the list would be dead chrome.
-            if ai_panel_click(event.mouse_x, event.mouse_y,
-                              shift=event.shift) is not None:
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            if bug_panel_click(event.mouse_x, event.mouse_y,
-                               shift=event.shift) is not None:
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            display_hit = display_panel_hit(event.mouse_x, event.mouse_y)
-            if display_hit is not None:
-                msg = display_panel_click(*display_hit)
-                if msg:
-                    st.log(msg)
-                redraw_cmdbar()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            if properties_details_button_at(event.mouse_x, event.mouse_y):
-                msg = properties_details()
-                if msg:
-                    st.log(msg)
-                _tag_redraw_bands()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            if layer_search_at(event.mouse_x, event.mouse_y):
-                layer_search_focus(True)
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            if layer_menu_button_at(event.mouse_x, event.mouse_y):
-                cur = getattr(getattr(st, "layers", None), "current", None)
-                if cur is not None:
-                    _defer_menu(lambda n=cur.name: show_layer_menu(n))
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            if layer_new_button_at(event.mouse_x, event.mouse_y):
-                from . import layer_commands
-
-                st.ctx.begin_undo("Layer")
-                try:
-                    st.log(layer_commands.new_layer()[1])
-                finally:
-                    st.ctx.end_undo()
-                _tag_redraw_bands()
-                redraw_cmdbar()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            lrow = layer_row_at(event.mouse_x, event.mouse_y)
-            if lrow is None and layer_rename_editing():
-                msg = layer_rename_commit()           # a click elsewhere accepts it
-                if msg:
-                    st.log(msg)
-            if lrow is not None:
-                msg = layer_panel_press(*lrow)
-                if msg:
-                    st.log(msg)
-                redraw_cmdbar()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            if not _point_in_view3d(event.mouse_x, event.mouse_y):
-                return {"PASS_THROUGH"}
-            area, sp, region = _view3d_under_mouse(event.mouse_x, event.mouse_y)
-            # clicking in a pane makes it the ACTIVE viewport, which is what
-            # decides the CPlane a typed point is read in. Do this even when no
-            # command is running, so the highlight always tracks where you work.
-            if set_active_pane(area):
-                _tag_redraw_viewports()
-            if cmd is not None and _wants_point(cmd):
-                if region is not None:
-                    rx = event.mouse_x - region.x
-                    ry = event.mouse_y - region.y
-                    # Edge-edit commands need the actual 3-D edge, not the active
-                    # CPlane point under the cursor. The same helper also handles their
-                    # first click, but subsequent edge picks arrive here directly.
-                    if _answer_edge_prompt_with_click(
-                            area, sp, region, rx, ry,
-                            shift=event.shift, ctrl=event.ctrl):
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_OFFER_AI_PANEL:
+                    if ai_panel_click(mx, my, shift=event.shift) is not None:
                         self._redraw()
                         return {"RUNNING_MODAL"}
-                    # Face prompts (Shell, MoveFace) take the face under the cursor.
+                elif pkind == shell_input.PTR_OFFER_BUG_PANEL:
+                    if bug_panel_click(mx, my, shift=event.shift) is not None:
+                        self._redraw()
+                        return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_DISPLAY_PANEL:
+                    msg = display_panel_click(*display_hit)
+                    if msg:
+                        st.log(msg)
+                    redraw_cmdbar()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_PROPERTIES_DETAILS:
+                    msg = properties_details()
+                    if msg:
+                        st.log(msg)
+                    _tag_redraw_bands()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_LAYER_SEARCH:
+                    layer_search_focus(True)
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_LAYER_MENU_BUTTON:
+                    cur = getattr(getattr(st, "layers", None), "current", None)
+                    if cur is not None:
+                        _defer_menu(lambda n=cur.name: show_layer_menu(n))
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_LAYER_NEW_BUTTON:
+                    from . import layer_commands
+                    st.ctx.begin_undo("Layer")
+                    try:
+                        st.log(layer_commands.new_layer()[1])
+                    finally:
+                        st.ctx.end_undo()
+                    _tag_redraw_bands()
+                    redraw_cmdbar()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_COMMIT_LAYER_RENAME:
+                    msg = layer_rename_commit()
+                    if msg:
+                        st.log(msg)
+                elif pkind == shell_input.PTR_LAYER_ROW:
+                    msg = layer_panel_press(*lrow)
+                    if msg:
+                        st.log(msg)
+                    redraw_cmdbar()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_ACTIVATE_PANE:
+                    if set_active_pane(area):
+                        _tag_redraw_viewports()
+                elif pkind == shell_input.PTR_OFFER_POINT_PICK:
+                    rx, ry = mx - region.x, my - region.y
+                    if _answer_edge_prompt_with_click(
+                            area, sp, region, rx, ry, shift=event.shift, ctrl=event.ctrl):
+                        self._redraw()
+                        return {"RUNNING_MODAL"}
                     if _answer_face_prompt_with_click(area, sp, region, rx, ry):
                         self._redraw()
                         return {"RUNNING_MODAL"}
                     axis_constraint = _command_axis_constraint(cmd, area)
-                    pt = pick_point(area, sp, region, rx, ry,
-                                    constraint=axis_constraint)
+                    pt = pick_point(area, sp, region, rx, ry, constraint=axis_constraint)
                     snapped = snap_at(area, sp, region, pt,
                                       first_point=_snap_base(cmd) is None,
                                       suspend=event.alt, base=_snap_base(cmd),
@@ -10269,50 +10247,24 @@ class NARWHAL_OT_command_input(Operator):
                         trim_drag_latched = (_trim_drag_command(cmd)
                                              and pick_curve_object(
                                                  area, sp, region, rx, ry) is not None)
-                        # if a snap is in range, THAT is the point. the reference CAD application:
-                        # "the object snaps constrain the marker to an exact
-                        # location on an object". Alt suspends snapping for this
-                        # pick, per the reference CAD application documentation.
                         if snapped is not None:
                             pt = snapped.point
                         else:
-                            # Shift (or the Ortho mode) restricts the
-                            # pick to ortho directions. Inferred: an object snap in
-                            # range wins -- it is an exact location on an object.
                             pt = apply_ortho(cmd, pt, area, event.shift)
-                        # the armed distance/angle/Tab constraint has the
-                        # last word -- it is what the marker showed. A length still
-                        # being TYPED counts too, and the click takes it with it.
                         typed_taken = pick_consumes_typed(cmd)
                         pt = constrain_pick(cmd, pt)
                         if typed_taken:
                             st.input_buffer = ""
-                        # a pick is ALREADY a world point, so it must be fed
-                        # as one. Bare text is read in the active CPlane (correct
-                        # for something the user typed), which transformed the
-                        # point a second time: a click at world (5,0,3) in Front
-                        # became (5,-3,0), dropping the centre onto z=0. Top's CPlane is
-                        # world XY, so the double transform was the identity there
-                        # and the bug only showed in Front/Right.
                         text = coords.format_world(pt)
                         st.history.append("> " + text)
                         st.feed_line(text)
                         if _trim_drag_command(st.active_command):
-                            _trim_drag_begin(
-                                area, sp, region, rx, ry,
-                                latched=trim_drag_latched)
+                            _trim_drag_begin(area, sp, region, rx, ry, latched=trim_drag_latched)
                         if clear_active_snap():
                             _tag_redraw_viewports()
                         self._redraw()
                         return {"RUNNING_MODAL"}
-            # THE FLOATING AUTOCOMPLETE LIST wins over everything in the viewport
-            #. It is chrome hanging over the scene, and the reference CAD application's list is
-            # clickable: "Press the Enter key or click the command name on the
-            # auto-complete list." Tested before the tab strip and the pane title
-            # because it is drawn on top of both.
-            if region is not None:
-                pick = completion_overlay_at(event.mouse_x, event.mouse_y)
-                if pick is not None:
+                elif pkind == shell_input.PTR_COMPLETION_ITEM:
                     st.input_buffer = ""
                     st.history.append("> " + pick)
                     st.feed_line(pick)
@@ -10320,223 +10272,119 @@ class NARWHAL_OT_command_input(Operator):
                     _tag_redraw_viewports()
                     self._redraw()
                     return {"RUNNING_MODAL"}
-                # a click INSIDE the list's box but on the blank divider, or on the
-                # box's padding, must not fall through into the scene and deselect
-                if _completion_overlay_strip is not None:
-                    ox, oy_top, ow, _c = _completion_overlay_strip
-                    rows = _completion_overlay_boxes
-                    low = rows[-1][1] if rows else oy_top
-                    if (ox <= event.mouse_x < ox + ow
-                            and low <= event.mouse_y < oy_top):
-                        return {"RUNNING_MODAL"}
-            # THE OSNAP PANEL is claimed EARLIER now -- above the `_point_in_view3d`
-            # guard -- because moved it out of the viewports and into the left dock
-            # band. The duplicate test that used to live here would never fire (the
-            # earlier one always wins) so it is gone rather than left to rot.
-            # THE TAB STRIP wins over everything below it, for the same reason the
-            # PANE TITLE does: it is chrome sitting on top of the scene, and the
-            # bottom edge of a pane is both. Tested before the title so a strip that
-            # overlaps nothing else cannot be shadowed.
-            if region is not None:
-                tab = viewport_tab_at(event.mouse_x, event.mouse_y)
-                if tab is not None:
-                    msg = viewport_tab_click(tab)
+                elif pkind == shell_input.PTR_COMPLETION_BOX:
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_VIEWPORT_TAB:
+                    msg = viewport_tab_click(vp_tab)
                     if msg:
                         st.log(msg)
                         redraw_cmdbar()
                     self._redraw()
                     return {"RUNNING_MODAL"}
-            # THE PANE TITLE wins over everything below, because it is CHROME
-            # sitting on top of the scene: the Gumball or an object can be under
-            # the same pixels, and in the reference CAD application clicking the title does the title's
-            # job. Verified: "Click the title of a viewport to activate the
-            # viewport WITHOUT DESELECTING objects" -- so it must never reach
-            # `narwhal_click_select`, which deselects by design -- and "Double-click
-            # a viewport title to maximize the viewport, or restore the
-            # multi-viewport layout".
-            #
-            # Only PRESS gets here (the enclosing condition filters on it), so
-            # Blender's own DOUBLE_CLICK event value never arrives and
-            # `title_click`'s timing is the only double-click detector. That is
-            # deliberate: acting on both would toggle maximize twice.
-            if (st.active_command is None and region is not None
-                    and pane_title_at(event.mouse_x, event.mouse_y) is not None):
-                if title_click(area, sp, region,
-                               event.mouse_x, event.mouse_y) == "activate":
-                    st.log(f"Activated the {pane_label(area)} viewport")
-                    redraw_cmdbar()
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            # The title's drop-down arrow opens its menu on a left click. Test it after
-            # the title chip and before
-            # everything else: the arrow sits just outside the chip so the two rects
-            # cannot both match, but it is still chrome and must win over the scene.
-            # The menu is, unchanged -- this is the affordance, not a second
-            # menu. Activating the pane first matches what clicking the title does,
-            # so the menu always acts on the pane you aimed at.
-            if (region is not None
-                    and pane_corner_button_at(event.mouse_x, event.mouse_y) is not None):
-                set_active_pane(area)
-                toggle_maximize(area)
-                _tag_redraw_viewports()
-                return {"RUNNING_MODAL"}
-            if (st.active_command is None and region is not None
-                    and pane_title_arrow_at(event.mouse_x, event.mouse_y)
-                    is not None):
-                if set_active_pane(area):
-                    _tag_redraw_viewports()
-                # ARMED, not opened: a menu raised while the button is still down
-                # becomes a hold-menu. See `_pending_menu`.
-                _defer_menu(lambda a=area: show_caption_menu(a))
-                return {"RUNNING_MODAL"}
-            # DOUBLE-CLICK on a move arrow or a Move-2D handle RELOCATES the
-            # widget. Double-clicking either an arrow or Move-2D handle begins the same
-            # relocation feature. Tested
-            # BEFORE `_gumball_begin` so the second press of the pair cannot start
-            # an ordinary transform drag.
-            #
-            # The FIRST press of the pair has already installed the numeric-entry
-            # prompt (clicking a handle without moving means "type a value"), so
-            # that prompt is the one command this path may displace -- otherwise the
-            # double-click could never be completed at all.
-            if region is not None and sp is not None and (
-                    st.active_command is None or gumball_numeric_active()):
-                _dc_hit = _gumball_hit(area, sp, region,
-                                       event.mouse_x, event.mouse_y)
-                if _gumball_is_double_click(
-                        _dc_hit.key if _dc_hit is not None else None):
-                    msg = _gumball_relocate_begin(area, sp, region,
-                                                  event.mouse_x, event.mouse_y)
-                    if msg:
-                        if gumball_numeric_active():
-                            st.active_command = None
-                            st.input_buffer = ""
-                        st.log(msg)
+                elif pkind == shell_input.PTR_PANE_TITLE:
+                    if title_click(area, sp, region, mx, my) == "activate":
+                        st.log(f"Activated the {pane_label(area)} viewport")
                         redraw_cmdbar()
+                    self._redraw()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_PANE_CORNER_BUTTON:
+                    set_active_pane(area)
+                    toggle_maximize(area)
+                    _tag_redraw_viewports()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_PANE_TITLE_ARROW:
+                    if set_active_pane(area):
+                        _tag_redraw_viewports()
+                    _defer_menu(lambda a=area: show_caption_menu(a))
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_OFFER_GUMBALL_RELOCATE:
+                    _dc_hit = _gumball_hit(area, sp, region, mx, my)
+                    if _gumball_is_double_click(_dc_hit.key if _dc_hit is not None else None):
+                        msg = _gumball_relocate_begin(area, sp, region, mx, my)
+                        if msg:
+                            if gumball_numeric_active():
+                                st.active_command = None
+                                st.input_buffer = ""
+                            st.log(msg)
+                            redraw_cmdbar()
+                            _tag_redraw_viewports()
+                            return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_OFFER_GUMBALL_BEGIN:
+                    if _gumball_begin(area, sp, region, mx, my,
+                                      shift=event.shift, ctrl=event.ctrl):
+                        if event.alt and _gumball_drag is not None:
+                            msg = _gumball_toggle_copy()
+                            if msg:
+                                st.log(msg)
+                                redraw_cmdbar()
                         _tag_redraw_viewports()
                         return {"RUNNING_MODAL"}
-            # not a point prompt (or no command) -> the Gumball gets first refusal
-            # on the click, then the viewport orbits. : pressing on a handle
-            # starts a transform drag; anywhere else falls through to Blender's
-            # own click-to-select, which is how the selection the widget follows
-            # gets made in the first place.
-            if st.active_command is None and _gumball_begin(
-                    area, sp, region, event.mouse_x, event.mouse_y,
-                    shift=event.shift, ctrl=event.ctrl):
-                # Alt already held at mouse-down starts the drag in copy mode.
-                # click on any handle -- copy with numeric input"). Its release is
-                # then a HOLD and ends copy mode, as tap/hold rule says.
-                if event.alt and _gumball_drag is not None:
-                    msg = _gumball_toggle_copy()
-                    if msg:
-                        st.log(msg)
-                        redraw_cmdbar()
-                _tag_redraw_viewports()
-                return {"RUNNING_MODAL"}
-            # Nothing else wanted the click, so it is a SELECTION click. the reference CAD application's
-            # rules, not Blender's: a plain click selects what it hit and clicking
-            # away deselects, Shift ADDS, Ctrl REMOVES
-            # (the reference CAD application documentation). Passing through to Blender used to
-            # be the behaviour here and it was wrong on all three counts -- Shift
-            # toggles in Blender and Ctrl does something else entirely.
-            if st.active_command is None and region is not None:
-                rx = event.mouse_x - region.x
-                ry = event.mouse_y - region.y
-                # SUB-OBJECT selection gets first refusal, because its chord is
-                # unambiguous. Verified (the reference CAD application keyboard documentation):
-                # "Ctrl (CMD) + Shift + Left mouse click" both selects AND
-                # deselects a sub-object part, so it toggles. It is checked before
-                # anything else so the combination can never fall through to the
-                # object rules, where Ctrl means REMOVE.
-                if (subobject.is_subobject_chord(shift=event.shift, ctrl=event.ctrl)
-                        or _shift_length_component_pick(area, sp, region, rx, ry,
-                                                        shift=event.shift, ctrl=event.ctrl)):
+                elif pkind == shell_input.PTR_SELECTION_IDLE:
+                    rx, ry = mx - region.x, my - region.y
                     if (subobject.is_subobject_chord(shift=event.shift, ctrl=event.ctrl)
-                            and _ctrl_shift_group_member_click(area, sp, region, rx, ry)):
-                        self._redraw()
-                        return {'RUNNING_MODAL'}
-                    if _open_selection_choices(area, sp, region, rx, ry, 'part',
-                                               shift=event.shift, ctrl=event.ctrl):
-                        self._redraw()
-                        return {'RUNNING_MODAL'}
-                    _sel, msg = subobject_click(area, sp, region, rx, ry)
-                    if msg:
-                        st.log(msg)
-                    self._redraw()
-                    return {"RUNNING_MODAL"}
-                # Clicking empty space deselects sub-objects. A plain
-                # click -- on empty space or on another object -- drops the sub-object
-                # selection, then selects as usual. Shift/Ctrl clicks edit the OBJECT
-                # selection and leave sub-objects alone.
-                # Defer dropping parts until an object is actually chosen; an
-                # overlap-menu cancellation must preserve the existing selection.
-                # Control points get FIRST refusal when they are shown: they are
-                # drawn on top of the curve that owns them, so a click near one
-                # means the grip, not the object underneath.
-                cp_hit = pick_control_point(area, sp, region, rx, ry)
-                if cp_hit is not None or selected_control_points():
-                    if cp_hit is not None:
-                        select_control_point(cp_hit, shift=event.shift,
-                                             ctrl=event.ctrl)
-                        if _cp_drag_begin(area, sp, region, rx, ry):
+                            or _shift_length_component_pick(area, sp, region, rx, ry,
+                                                            shift=event.shift, ctrl=event.ctrl)):
+                        if (subobject.is_subobject_chord(shift=event.shift, ctrl=event.ctrl)
+                                and _ctrl_shift_group_member_click(area, sp, region, rx, ry)):
                             self._redraw()
-                            return {"RUNNING_MODAL"}
-                    elif not (event.shift or event.ctrl):
-                        # clicking away clears the grip selection, as it does for
-                        # objects
-                        clear_control_point_selection()
+                            return {'RUNNING_MODAL'}
+                        if _open_selection_choices(area, sp, region, rx, ry, 'part',
+                                                   shift=event.shift, ctrl=event.ctrl):
+                            self._redraw()
+                            return {'RUNNING_MODAL'}
+                        _sel, msg = subobject_click(area, sp, region, rx, ry)
+                        if msg:
+                            st.log(msg)
+                        self._redraw()
+                        return {"RUNNING_MODAL"}
+                    cp_hit = pick_control_point(area, sp, region, rx, ry)
+                    if cp_hit is not None or selected_control_points():
+                        if cp_hit is not None:
+                            select_control_point(cp_hit, shift=event.shift, ctrl=event.ctrl)
+                            if _cp_drag_begin(area, sp, region, rx, ry):
+                                self._redraw()
+                                return {"RUNNING_MODAL"}
+                        elif not (event.shift or event.ctrl):
+                            clear_control_point_selection()
+                        self._redraw()
+                        return {"RUNNING_MODAL"}
+                    _sel_drag_begin(area, region, rx, ry, shift=event.shift, ctrl=event.ctrl)
                     self._redraw()
                     return {"RUNNING_MODAL"}
-                # A click and a window/crossing selection START IDENTICALLY -- you
-                # cannot tell them apart until the button comes up -- so the press
-                # only RECORDS, and the decision is made in _sel_drag_end on
-                # release. That is also why the reference CAD application cannot decide any earlier.
-                _sel_drag_begin(area, region, rx, ry,
-                                shift=event.shift, ctrl=event.ctrl)
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            # a command waiting at an OBJECT prompt takes the click through OUR
-            # selection rules too. It used to pass through to Blender's own select, so
-            # the pick location was lost and the step never advanced on the click.
-            if (st.active_command is not None and region is not None
-                    and _at_selection_step(st.active_command)
-                    and (subobject.is_subobject_chord(shift=event.shift, ctrl=event.ctrl)
-                         or _shift_length_component_pick(
-                             area, sp, region, event.mouse_x - region.x,
-                             event.mouse_y - region.y, shift=event.shift, ctrl=event.ctrl))):
-                component_route = getattr(st.active_command, 'begin_component_pick', None)
-                if (callable(getattr(st.active_command, 'begin_mouse_pick', None))
-                        and not (callable(component_route) and component_route())):
-                    st.active_command.invalidate_mouse_selection('interactive components are not implemented; use whole curves')
-                    st.log('Sweep1: interactive components are not implemented; use whole curves')
+                elif pkind == shell_input.PTR_SELECTION_COMMAND:
+                    rx, ry = mx - region.x, my - region.y
+                    if (subobject.is_subobject_chord(shift=event.shift, ctrl=event.ctrl)
+                            or _shift_length_component_pick(area, sp, region, rx, ry,
+                                                            shift=event.shift, ctrl=event.ctrl)):
+                        component_route = getattr(st.active_command, 'begin_component_pick', None)
+                        if (callable(getattr(st.active_command, 'begin_mouse_pick', None))
+                                and not (callable(component_route) and component_route())):
+                            st.active_command.invalidate_mouse_selection(
+                                'interactive components are not implemented; use whole curves')
+                            st.log('Sweep1: interactive components are not implemented; use whole curves')
+                            self._redraw()
+                            return {'RUNNING_MODAL'}
+                        if _open_selection_choices(area, sp, region, rx, ry, 'part',
+                                                   shift=event.shift, ctrl=event.ctrl):
+                            self._redraw()
+                            return {'RUNNING_MODAL'}
+                        before = set(selected_subobjects())
+                        _sel, msg = subobject_click(area, sp, region, rx, ry)
+                        if msg:
+                            st.log(msg)
+                        cmd = st.active_command
+                        added = set(_sel).difference(before)
+                        single = (cmd is not None and cmd.step_index < len(cmd.steps)
+                                  and cmd.steps[cmd.step_index][1] == commands.OBJECTS)
+                        if added and single and getattr(cmd, 'accepts_subobjects', False):
+                            st.feed_line('')
+                        self._redraw()
+                        return {"RUNNING_MODAL"}
+                    _sel_drag_begin(area, region, rx, ry, shift=event.shift, ctrl=event.ctrl)
                     self._redraw()
-                    return {'RUNNING_MODAL'}
-                # Ctrl+Shift picks a sub-object at a selection prompt; a command that
-                # takes sub-objects (`accepts_subobjects`) is then answered at once.
-                if _open_selection_choices(area, sp, region, event.mouse_x - region.x,
-                                           event.mouse_y - region.y, 'part',
-                                           shift=event.shift, ctrl=event.ctrl):
-                    self._redraw()
-                    return {'RUNNING_MODAL'}
-                before = set(selected_subobjects())
-                _sel, msg = subobject_click(area, sp, region, event.mouse_x - region.x,
-                                            event.mouse_y - region.y)
-                if msg:
-                    st.log(msg)
-                cmd = st.active_command
-                added = set(_sel).difference(before)
-                single = cmd is not None and cmd.step_index < len(cmd.steps) and cmd.steps[cmd.step_index][1] == commands.OBJECTS
-                if added and single and getattr(cmd, 'accepts_subobjects', False):
-                    st.feed_line('')
-                self._redraw()
-                return {"RUNNING_MODAL"}
-            if (st.active_command is not None and region is not None
-                    and _at_selection_step(st.active_command)):
-                _sel_drag_begin(area, region, event.mouse_x - region.x,
-                                event.mouse_y - region.y,
-                                shift=event.shift, ctrl=event.ctrl)
-                self._redraw()
-                return {"RUNNING_MODAL"}
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_PASS_THROUGH:
+                    return {"PASS_THROUGH"}
             return {"PASS_THROUGH"}
 
         # NOTE: Blender's event-type identifiers are BACK_SPACE and *_ARROW, not
@@ -11930,57 +11778,40 @@ def _layer_hover_update(x, y):
         _tag_redraw_bands()
 
 
-def _shell_scroll_at(x, y, direction, horizontal=False):
-    global _category_scroll, _layer_scroll
-    bar = _cmdbar_area()
-    if bar is not None:
-        r = _window_region(bar)
-        if r and r.x <= x < r.x + r.width and r.y + r.height - _toolbar_tab_row_h <= y < r.y + r.height:
-            _category_scroll = max(0, min(_category_scroll_max, _category_scroll + direction * _fpx(83)))
-            redraw_cmdbar()
-            return True
-    if _tool_scroll_layout is not None and _inside_box(x, y, _tool_scroll_layout['viewport']):
-        store = _tool_scroll_x if horizontal else _tool_scroll
-        maximum = _tool_scroll_layout['max_x_offset' if horizontal else 'max_offset']
-        store[toolbar_tab()] = max(0, min(maximum, store.get(toolbar_tab(), 0) + direction * _fpx(38) * 3))
-        _tag_redraw_bands()
-        return True
-    if (rightpanel.TABS[_right_tab].name == 'Layers' and _layer_scroll_layout is not None
-            and _inside_box(x, y, _layer_scroll_layout['viewport'])):
-        _layer_scroll = max(0, min(_layer_scroll_layout['max_offset'], _layer_scroll + direction * rightpanel.ROW_H * 3))
-        _tag_redraw_bands()
-        return True
-    return False
-
-
 _title_release_guard = False
 
 
 def _shell_title_doubleclick(event):
     """The second title press must win over the popup opened by the first click."""
     global _last_title_click, _pending_menu, _title_release_guard
-    if event.type != 'LEFTMOUSE':
-        return False
-    if event.value == 'RELEASE' and _title_release_guard:
-        _title_release_guard = False
-        return True
-    if event.value not in ('PRESS', 'DOUBLE_CLICK'):
-        return False
-    hit = None if pane_title_arrow_at(event.mouse_x, event.mouse_y) is not None else pane_title_at(event.mouse_x, event.mouse_y)
-    if hit is None:
-        _last_title_click = (0.0, None)
-        return False
     import time
+    mx, my = event.mouse_x, event.mouse_y
+    arrow = pane_title_arrow_at(mx, my)
+    hit = None if arrow is not None else pane_title_at(mx, my)
     when, key = _last_title_click
-    if key != _pane_key(hit[0]) or time.monotonic() - when > DOUBLE_CLICK_SECONDS:
-        return False
-    _last_title_click = (0.0, None)
-    _pending_menu = None
-    shell_popup.close()
-    _title_release_guard = True
-    set_active_pane(hit[0])
-    toggle_maximize(hit[0])
-    return True
+    dc_match = (hit is not None and key == _pane_key(hit[0])
+                and time.monotonic() - when <= DOUBLE_CLICK_SECONDS)
+    hits = shell_input.pointer_bits(
+        title_release_guard=_title_release_guard,
+        pane_title=hit is not None,
+        pane_title_arrow=arrow is not None,
+        title_double_click_match=dc_match,
+    )
+    for pkind, _ in shell_input.pointer_plan(shell_input.PHASE_TITLE_DOUBLECLICK, event, hits):
+        if pkind == shell_input.PTR_TITLE_RELEASE_GUARD:
+            _title_release_guard = False
+            return True
+        if pkind == shell_input.PTR_CLEAR_LAST_TITLE_CLICK:
+            _last_title_click = (0.0, None)
+        elif pkind == shell_input.PTR_TITLE_DOUBLE_CLICK:
+            _last_title_click = (0.0, None)
+            _pending_menu = None
+            shell_popup.close()
+            _title_release_guard = True
+            set_active_pane(hit[0])
+            toggle_maximize(hit[0])
+            return True
+    return False
 
 
 def _tool_scroll_pointer(x, y):
@@ -11993,34 +11824,42 @@ def _tool_scroll_pointer(x, y):
 
 def _tool_scroll_event(event):
     global _tool_scroll_drag
-    if _tool_scroll_drag is not None:
-        if event.type == 'MOUSEMOVE' and _tool_scroll_indicator is not None:
+    bar = _tool_scroll_indicator
+    mx, my = event.mouse_x, event.mouse_y
+    hits = shell_input.pointer_bits(
+        tool_scroll_drag=_tool_scroll_drag is not None,
+        tool_scroll_indicator=bar is not None,
+        tool_scroll_track=bar is not None and _inside_box(mx, my, bar['track']),
+        tool_scroll_thumb=bar is not None and _inside_box(mx, my, bar['thumb']),
+    )
+    for pkind, _ in shell_input.pointer_plan(shell_input.PHASE_TOOL_SCROLL, event, hits):
+        if pkind == shell_input.PTR_TOOL_SCROLL_DRAG_MOVE:
             start_y, offset, category = _tool_scroll_drag
-            travel = _tool_scroll_indicator['travel']
+            travel = bar['travel']
             if travel > 0 and category == toolbar_tab():
                 maximum = _tool_scroll_layout['max_offset']
                 _tool_scroll[category] = max(0, min(maximum, offset +
-                    (start_y - event.mouse_y) * maximum / travel))
+                    (start_y - my) * maximum / travel))
                 _tag_redraw_bands()
             return True
-        if (event.type == 'LEFTMOUSE' and event.value == 'RELEASE') or event.type == 'ESC':
+        if pkind == shell_input.PTR_TOOL_SCROLL_DRAG_END:
             _tool_scroll_drag = None
             _tag_redraw_bands()
             return True
-    bar = _tool_scroll_indicator
-    if (bar is None or event.type != 'LEFTMOUSE' or event.value != 'PRESS'
-            or not _inside_box(event.mouse_x, event.mouse_y, bar['track'])):
-        return False
-    category = toolbar_tab()
-    if _inside_box(event.mouse_x, event.mouse_y, bar['thumb']):
-        _tool_scroll_drag = (event.mouse_y, _tool_scroll.get(category, 0), category)
-    else:
-        page = _tool_scroll_layout['viewport'][3] - _tool_scroll_layout['viewport'][1]
-        direction = 1 if event.mouse_y < bar['thumb'][1] else -1
-        _tool_scroll[category] = max(0, min(_tool_scroll_layout['max_offset'],
-            _tool_scroll.get(category, 0) + direction * page * .9))
-    _tag_redraw_bands()
-    return True
+        if pkind == shell_input.PTR_TOOL_SCROLL_THUMB_PRESS:
+            category = toolbar_tab()
+            _tool_scroll_drag = (my, _tool_scroll.get(category, 0), category)
+            _tag_redraw_bands()
+            return True
+        if pkind == shell_input.PTR_TOOL_SCROLL_TRACK_PAGE:
+            category = toolbar_tab()
+            page = _tool_scroll_layout['viewport'][3] - _tool_scroll_layout['viewport'][1]
+            direction = 1 if my < bar['thumb'][1] else -1
+            _tool_scroll[category] = max(0, min(_tool_scroll_layout['max_offset'],
+                _tool_scroll.get(category, 0) + direction * page * .9))
+            _tag_redraw_bands()
+            return True
+    return False
 
 
 def _shell_chrome_event(event):
@@ -12031,67 +11870,94 @@ def _shell_chrome_event(event):
         return True
     if _ai_transcript_event(event):
         return True
-    if event.type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE'):
-        if event.value != 'PRESS':
-            return False
-        return _shell_scroll_at(event.mouse_x, event.mouse_y,
-                                1 if event.type == 'WHEELDOWNMOUSE' else -1,
-                                getattr(event, 'shift', False))
-    if event.value != 'PRESS':
-        return False
-    if event.type in ('LEFTMOUSE', 'RIGHTMOUSE'):
-        global _sidebar_tooltip_anchor
-        _sidebar_tooltip_anchor = None
-        _tag_redraw_bands()
-        _tag_redraw_viewports()
-    if event.type == 'RIGHTMOUSE':
-        flyout_button = sidebar_flyout_action_at(event.mouse_x, event.mouse_y)
-        if flyout_button is not None:
-            message = sidebar_click(flyout_button, right=True)
-            if message:
-                app_state.log(message)
-            redraw_cmdbar()
-            return True
-        hit = sidebar_action_at(event.mouse_x, event.mouse_y)
-        if hit is not None:
-            message = sidebar_click(hit[1], right=True)
-            if message:
-                app_state.log(message)
-            redraw_cmdbar()
-            return True
-        return False
-    if event.type != 'LEFTMOUSE':
-        return False
-    global _console_focus
+    global _category_scroll, _layer_scroll, _sidebar_tooltip_anchor, _console_focus, _last_title_click
+    mx, my = event.mouse_x, event.mouse_y
     bar = _cmdbar_area()
-    _console_focus = bool(bar and bar.x <= event.mouse_x < bar.x + bar.width
-                          and bar.y <= event.mouse_y < bar.y + bar.height - _toolbar_tab_row_h)
-    tab = viewport_tab_at(event.mouse_x, event.mouse_y)
-    if tab is not None:
-        message = viewport_tab_click(tab)
-        if message:
-            app_state.log(message)
-        return True
-    corner = pane_corner_button_at(event.mouse_x, event.mouse_y)
-    if corner is not None:
-        set_active_pane(corner[0])
-        toggle_maximize(corner[0])
-        return True
-    arrow = pane_title_arrow_at(event.mouse_x, event.mouse_y)
-    if arrow is not None:
-        # Only the chevron opens a menu; it is not part of the title double-click.
-        _defer_menu(lambda: show_caption_menu(arrow[0]))
-        set_active_pane(arrow[0])
-        return True
-    title = pane_title_at(event.mouse_x, event.mouse_y)
-    if title is not None:
-        import time
-        global _last_title_click
-        area, space, region = title
-        _last_title_click = (time.monotonic(), _pane_key(area))
-        set_active_pane(area)
-        _tag_redraw_viewports()
-        return True
+    r = _window_region(bar) if bar is not None else None
+    cmdbar_tab = bool(r and r.x <= mx < r.x + r.width
+                      and r.y + r.height - _toolbar_tab_row_h <= my < r.y + r.height)
+    tool_vp = bool(_tool_scroll_layout is not None
+                   and _inside_box(mx, my, _tool_scroll_layout['viewport']))
+    layer_vp = bool(rightpanel.TABS[_right_tab].name == 'Layers'
+                    and _layer_scroll_layout is not None
+                    and _inside_box(mx, my, _layer_scroll_layout['viewport']))
+    flyout_btn = sidebar_flyout_action_at(mx, my) if event.type == 'RIGHTMOUSE' else None
+    side_hit = sidebar_action_at(mx, my) if event.type == 'RIGHTMOUSE' else None
+    cmdbar_body = bool(bar and bar.x <= mx < bar.x + bar.width
+                       and bar.y <= my < bar.y + bar.height - _toolbar_tab_row_h)
+    tab = viewport_tab_at(mx, my) if event.type == 'LEFTMOUSE' else None
+    corner = pane_corner_button_at(mx, my) if event.type == 'LEFTMOUSE' else None
+    arrow = pane_title_arrow_at(mx, my) if event.type == 'LEFTMOUSE' else None
+    title = pane_title_at(mx, my) if event.type == 'LEFTMOUSE' else None
+    hits = shell_input.pointer_bits(
+        cmdbar_tab_row=cmdbar_tab,
+        tool_scroll_viewport=tool_vp,
+        layer_scroll_viewport=layer_vp,
+        sidebar_flyout_action=flyout_btn is not None,
+        sidebar_action=side_hit is not None,
+        cmdbar_body=cmdbar_body,
+        viewport_tab=tab is not None,
+        pane_corner_button=corner is not None,
+        pane_title_arrow=arrow is not None,
+        pane_title=title is not None,
+    )
+    for pkind, pdetail in shell_input.pointer_plan(shell_input.PHASE_SHELL_CHROME, event, hits):
+        if pkind == shell_input.PTR_SCROLL_CATEGORY_STRIP:
+            direction = 1 if pdetail & 1 else -1
+            _category_scroll = max(0, min(_category_scroll_max, _category_scroll + direction * _fpx(83)))
+            redraw_cmdbar()
+            return True
+        if pkind == shell_input.PTR_SCROLL_TOOL_BAND:
+            direction = 1 if pdetail & 1 else -1
+            horizontal = bool(pdetail & 2)
+            store = _tool_scroll_x if horizontal else _tool_scroll
+            maximum = _tool_scroll_layout['max_x_offset' if horizontal else 'max_offset']
+            store[toolbar_tab()] = max(0, min(maximum, store.get(toolbar_tab(), 0) + direction * _fpx(38) * 3))
+            _tag_redraw_bands()
+            return True
+        if pkind == shell_input.PTR_SCROLL_LAYER_LIST:
+            direction = 1 if pdetail & 1 else -1
+            _layer_scroll = max(0, min(_layer_scroll_layout['max_offset'], _layer_scroll + direction * rightpanel.ROW_H * 3))
+            _tag_redraw_bands()
+            return True
+        if pkind == shell_input.PTR_CLEAR_SIDEBAR_TOOLTIP:
+            _sidebar_tooltip_anchor = None
+            _tag_redraw_bands()
+            _tag_redraw_viewports()
+        elif pkind == shell_input.PTR_CHROME_RIGHT_FLYOUT:
+            message = sidebar_click(flyout_btn, right=True)
+            if message:
+                app_state.log(message)
+            redraw_cmdbar()
+            return True
+        elif pkind == shell_input.PTR_CHROME_RIGHT_SIDEBAR:
+            message = sidebar_click(side_hit[1], right=True)
+            if message:
+                app_state.log(message)
+            redraw_cmdbar()
+            return True
+        elif pkind == shell_input.PTR_UPDATE_CONSOLE_FOCUS:
+            _console_focus = bool(pdetail & 1)
+        elif pkind == shell_input.PTR_CHROME_VIEWPORT_TAB:
+            message = viewport_tab_click(tab)
+            if message:
+                app_state.log(message)
+            return True
+        elif pkind == shell_input.PTR_CHROME_PANE_CORNER:
+            set_active_pane(corner[0])
+            toggle_maximize(corner[0])
+            return True
+        elif pkind == shell_input.PTR_CHROME_PANE_TITLE_ARROW:
+            _defer_menu(lambda: show_caption_menu(arrow[0]))
+            set_active_pane(arrow[0])
+            return True
+        elif pkind == shell_input.PTR_CHROME_PANE_TITLE:
+            import time
+            area, _space, _region = title
+            _last_title_click = (time.monotonic(), _pane_key(area))
+            set_active_pane(area)
+            _tag_redraw_viewports()
+            return True
     return False
 
 
