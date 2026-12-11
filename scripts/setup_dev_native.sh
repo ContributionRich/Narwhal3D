@@ -53,7 +53,7 @@ esac
 if ((SELF_CHECK)); then
   [[ -f "$DEV_LOCK" && -f "$FETCHER" ]] || { echo "development lock or fetcher is missing" >&2; exit 2; }
   python3 "$FETCHER" --self-check >/dev/null
-  for script in check_application_core.py check_ui_core.py check_document_observer.py; do
+  for script in source_tools.sh check_ui_core.py check_document_observer.py; do
     [[ -f "$ROOT/scripts/$script" ]] || { echo "missing scripts/$script" >&2; exit 2; }
   done
   echo "setup_dev_native.sh self-check: OK"
@@ -173,7 +173,7 @@ cp "$ROOT/native/automation_core/target/release/libnarwhal_automation.so" \
    "$ROOT/native/automation_core/target/release/narwhal-automation" "$ROOT/artifacts/automation/linux-x86_64/"
 
 step "Application core (qualified and staged in artifacts/application-core)"
-"$PYTHON" "$ROOT/scripts/check_application_core.py" --stage-dev --target-dir "$CACHE/application-core-target"
+"$ROOT/scripts/source_tools.sh" app-gate --stage-dev --target-dir "$CACHE/application-core-target"
 
 step "UI core (qualified and staged in artifacts/ui-core)"
 "$PYTHON" "$ROOT/scripts/check_ui_core.py" --target-dir "$CACHE/ui-core-target"

@@ -333,7 +333,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "96cd56c98e08abba15ac9617e3667036084ed84577a86cd0080d1683c52d34d2";
+    "5d5e93c3712cefd5f38305d34c74551a57acc627ffcfb340996bfe2eed0d6d06";
 const REVIEWED_ADDITIONS: [&str; 82] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -566,7 +566,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 22] = [
     // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
     (
         "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
@@ -776,6 +776,44 @@ done
     (
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_pure_core_offset_fit_gate.py\n    spike/test_pure_core_surface_offset_gate.py\n    spike/test_native_coil_preview.py\n",
+    ),
+    // Issue #337: application-core source/provenance/gate contracts moved into
+    // native/source_tools/tests/app_gate.rs (run by scripts/source_tools.sh test).
+    (
+        r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
+    "$PYTHON" scripts/test_release_ui_core.py
+run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#,
+        r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
+    "$PYTHON" scripts/test_release_ui_core.py
+run "application-core source/provenance contracts" "$PYTHON" spike/test_application_core_source.py
+run "application-core build gate contracts" "$PYTHON" spike/test_application_core_gate.py
+run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#,
+    ),
+    // Issue #337: application-core source gate and registry mutation driver ported to
+    // scripts/source_tools.sh app-gate and scripts/source_tools.sh registry-mutations.
+    (
+        r#"gate_group app-core --after packaging --uses heavy
+run "Rust application-core source gate" scripts/source_tools.sh app-gate --stage-dev
+# Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
+# must not delay it. Each mutation mode builds in its own target, so the slices overlap.
+gate_group registry-mutations --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
+run "Rust object-registry compiled mutations" scripts/source_tools.sh registry-mutations
+run "Rust observation decoder mutations" scripts/source_tools.sh registry-mutations --observation
+gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
+run "Rust witnessed-registry mutations" scripts/source_tools.sh registry-mutations --witness
+run "Rust live-registry mutations" scripts/source_tools.sh registry-mutations --live
+run "Rust shared-witness mutations" scripts/source_tools.sh registry-mutations --sharing"#,
+        r#"gate_group app-core --after packaging --uses heavy
+run "Rust application-core source gate" "$PYTHON" scripts/check_application_core.py --stage-dev
+# Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
+# must not delay it. Each mutation mode builds in its own target, so the slices overlap.
+gate_group registry-mutations --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
+run "Rust object-registry compiled mutations" "$PYTHON" -B spike/test_document_registry_mutations.py
+run "Rust observation decoder mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --observation
+gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
+run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
+run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --live
+run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing"#,
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

@@ -319,7 +319,7 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(commands.count(gate), 1)
         self.assertEqual(commands.count(['pure-gate']), 1)
         self.assertLess(commands.index(['pure-gate']), commands.index(gate))
-        self.assertLess(commands.index(['scripts/check_application_core.py', '--stage-dev']), commands.index(gate))
+        self.assertLess(commands.index(['app-gate', '--stage-dev']), commands.index(gate))
         consumers = [row for row in rows if any(arg.startswith(('spike/test_ui_core_', 'spike/test_ui_transcript_',
                                                               'spike/test_desktop_native_startup.py'))
                                                and not arg.endswith('test_ui_core_gate.py') for arg in row['args'])]
@@ -440,7 +440,7 @@ class HarnessTests(unittest.TestCase):
         self.assert_host_contract(*self.execute('run_tests.sh', CARGO_BUILD_JOBS='2'))
 
     def test_source_failures_do_not_claim_success(self):
-        for name in ('pure-gate', 'scripts/check_application_core.py', 'scripts/check_ui_core.py',
+        for name in ('pure-gate', 'app-gate', 'scripts/check_ui_core.py',
                      'native/automation_core/Cargo.toml', 'spike/test_automation_mcp.py',
                      'spike/test_surfacing_integration.py'):
             with self.subTest(name=name):

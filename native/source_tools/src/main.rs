@@ -22,6 +22,20 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("gate-run") {
         std::process::exit(gate_runner::main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("app-gate") {
+        if let Err(e) = app_gate::run_cli(&args[1..]) {
+            eprintln!("APPLICATION CORE GATE FAILED: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("registry-mutations") {
+        if let Err(e) = registry_mutations::run_cli(&args[1..]) {
+            eprintln!("REGISTRY MUTATIONS FAILED: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("pure-gate") {
         let mut crate_path = "native/pure_core".to_string();
         let mut as_json = false;

@@ -76,7 +76,7 @@ never used as geometry and are never exported. A snapshot retains its private ho
 ## Build and package
 
 ```
-python3 -B scripts/check_application_core.py --stage-dev
+scripts/source_tools.sh app-gate --stage-dev
 python3 -B scripts/check_document_observer.py --stage-dev --mutations
 ```
 

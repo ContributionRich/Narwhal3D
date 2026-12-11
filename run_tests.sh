@@ -228,8 +228,6 @@ run "packaging: application-core coverage" "$PYTHON" scripts/test_release_applic
 run "packaging: native-only parser coverage" "$PYTHON" spike/test_pure_core_packaging.py
 run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" scripts/test_release_ui_core.py
-run "application-core source/provenance contracts" "$PYTHON" spike/test_application_core_source.py
-run "application-core build gate contracts" "$PYTHON" spike/test_application_core_gate.py
 run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" spike/test_ui_core_gate.py
 run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self-check
@@ -329,16 +327,16 @@ run "Rust pure-core source gate" scripts/source_tools.sh pure-gate
 PURE_CORE="$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so"
 export NARWHAL_PURE_CORE="$PURE_CORE"
 gate_group app-core --after packaging --uses heavy
-run "Rust application-core source gate" "$PYTHON" scripts/check_application_core.py --stage-dev
+run "Rust application-core source gate" scripts/source_tools.sh app-gate --stage-dev
 # Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
 # must not delay it. Each mutation mode builds in its own target, so the slices overlap.
 gate_group registry-mutations --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
-run "Rust object-registry compiled mutations" "$PYTHON" -B spike/test_document_registry_mutations.py
-run "Rust observation decoder mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --observation
+run "Rust object-registry compiled mutations" scripts/source_tools.sh registry-mutations
+run "Rust observation decoder mutations" scripts/source_tools.sh registry-mutations --observation
 gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
-run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
-run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --live
-run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing
+run "Rust witnessed-registry mutations" scripts/source_tools.sh registry-mutations --witness
+run "Rust live-registry mutations" scripts/source_tools.sh registry-mutations --live
+run "Rust shared-witness mutations" scripts/source_tools.sh registry-mutations --sharing
 export NARWHAL_APPLICATION_CORE="$ROOT/artifacts/application-core/linux-x86_64/libnarwhal_application_core.so"
 export NARWHAL_HISTORY_CORE="$NARWHAL_APPLICATION_CORE"
 gate_group observer-gate --after app-core --uses heavy
