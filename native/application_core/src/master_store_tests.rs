@@ -355,3 +355,48 @@ fn rollback_scopes_are_bounded() {
     }
     assert_eq!(store.rollback_take(), Err(LIMIT));
 }
+
+#[test]
+fn only_the_binding_owner_releases_objects_and_ids_parse_exactly() {
+    let (mut store, generation) = store_with("m-a", b"exact");
+    let one = object_id_of("00000000-0000-0000-0000-000000000001").unwrap();
+    let two = object_id_of("ffffffff-0000-0000-0000-0000000000a2").unwrap();
+    assert_eq!(two[0], 0xff);
+    assert_eq!(two[15], 0xa2);
+    for id in [one, two] {
+        store.bind_object(&id, b"m-a", generation).unwrap();
+    }
+    assert_eq!(
+        store.document_objects_removed(7, &[one]),
+        0,
+        "no owner named yet"
+    );
+    store.set_binding_owner(7);
+    assert_eq!(
+        store.document_objects_removed(8, &[one]),
+        0,
+        "another owner"
+    );
+    assert_eq!(store.document_objects_removed(0, &[one]), 0);
+    assert_eq!(store.document_objects_removed(7, &[one, one]), 1);
+    assert_eq!(store.object_master(&one), Err(ABSENT));
+    assert!(store.object_master(&two).is_ok());
+    store.registry_owner_closed(8);
+    assert_eq!(
+        store.document_objects_removed(7, &[two]),
+        1,
+        "only its own close"
+    );
+    store.bind_object(&two, b"m-a", generation).unwrap();
+    store.registry_owner_closed(7);
+    assert_eq!(store.document_objects_removed(7, &[two]), 0, "closed owner");
+    for bad in [
+        "",
+        "00000000-0000-0000-0000-000000000000",
+        "0000000000000000000000000000000001",
+        "00000000-0000-0000-0000-00000000000g",
+        "00000000+0000-0000-0000-000000000001",
+    ] {
+        assert_eq!(object_id_of(bad), None, "{bad}");
+    }
+}

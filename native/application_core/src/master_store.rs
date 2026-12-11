@@ -96,6 +96,9 @@ pub(crate) struct Store {
     rollbacks: Vec<u64>,
     next_generation: u64,
     next_snapshot: u64,
+    /// The object-registry owner whose document edits drive the bindings (0: none).
+    /// Exactly one document writes the bindings: a candidate model shares its UUIDs.
+    binding_owner: u64,
 }
 
 fn valid_object(object: &[u8]) -> Option<ObjectId> {
@@ -271,6 +274,42 @@ impl Store {
         }
         Arc::make_mut(&mut self.objects).remove(&id);
         Ok(())
+    }
+
+    /// Name the object-registry owner whose document edits drive the bindings
+    /// (0 releases the role). Bindings themselves are untouched.
+    pub(crate) fn set_binding_owner(&mut self, owner: u64) {
+        self.binding_owner = owner;
+    }
+
+    /// A native document edit of registry `owner` removed `ids` from its document:
+    /// each loses its binding when `owner` is the binding owner (A1 step 4). Another
+    /// owner's edits (a library or import candidate) never touch the bindings.
+    /// Returns how many bindings were released.
+    pub(crate) fn document_objects_removed(&mut self, owner: u64, ids: &[ObjectId]) -> u64 {
+        if owner == 0 || owner != self.binding_owner {
+            return 0;
+        }
+        if !ids.iter().any(|id| self.objects.contains_key(id)) {
+            return 0;
+        }
+        let objects = Arc::make_mut(&mut self.objects);
+        ids.iter()
+            .filter(|id| objects.remove(*id).is_some())
+            .count() as u64
+    }
+
+    /// The registry owner driving the bindings (0: none).
+    #[cfg(test)]
+    pub(crate) fn binding_owner(&self) -> u64 {
+        self.binding_owner
+    }
+
+    /// A registry owner closed: it no longer drives the bindings.
+    pub(crate) fn registry_owner_closed(&mut self, owner: u64) {
+        if owner != 0 && owner == self.binding_owner {
+            self.binding_owner = 0;
+        }
     }
 
     /// A copy (paste, Duplicate) binds `target` to `source`'s exact handle.
@@ -577,6 +616,38 @@ pub(crate) fn take_for_history(rollback: Option<u64>) -> Result<u64, i32> {
     })
 }
 
+/// A registry id (`xxxxxxxx-xxxx-...`, as the object registry admits) as the 16 UUID
+/// bytes the bindings key on; None for anything else (never guessed).
+pub(crate) fn object_id_of(text: &str) -> Option<ObjectId> {
+    let hex: Vec<u8> = text.bytes().filter(|b| *b != b'-').collect();
+    if hex.len() != 32 || text.len() != 36 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (i, pair) in hex.chunks(2).enumerate() {
+        let pair = std::str::from_utf8(pair).ok()?;
+        id[i] = u8::from_str_radix(pair, 16).ok()?;
+    }
+    valid_object(&id)
+}
+
+/// Process-store hook for the object registry: `owner`'s publication removed `ids`.
+pub(crate) fn document_objects_removed(owner: u64, ids: &[String]) -> Result<u64, i32> {
+    let ids: Vec<ObjectId> = ids
+        .iter()
+        .map(|id| object_id_of(id).ok_or(INVALID))
+        .collect::<Result<_, _>>()?;
+    with_store(|store| Ok(store.document_objects_removed(owner, &ids)))
+}
+
+/// Process-store hook for the object registry: `owner` closed.
+pub(crate) fn registry_owner_closed(owner: u64) {
+    let _ = with_store(|store| {
+        store.registry_owner_closed(owner);
+        Ok(())
+    });
+}
+
 /// Release capture `handle` on behalf of the history record payload that owned it.
 pub(crate) fn release_snapshot(handle: u64) -> Result<(), i32> {
     with_store(|store| store.release(handle))
@@ -850,6 +921,17 @@ pub unsafe extern "C" fn narwhal_master_store_unbind_object_v1(object: *const u8
         return INVALID;
     };
     code(with_store(|s| s.unbind_object(object)))
+}
+
+/// Name the object-registry owner whose native document edits drive the object
+/// bindings (A1 step 4); 0 releases the role. A removal that owner publishes (the
+/// `index`/`publish` operations) unbinds the removed objects natively.
+#[unsafe(no_mangle)]
+pub extern "C" fn narwhal_master_store_binding_owner_v1(owner: u64) -> i32 {
+    code(with_store(|s| {
+        s.set_binding_owner(owner);
+        Ok(())
+    }))
 }
 
 /// Bind `target` to the exact handle `source` is bound to (copy/paste).

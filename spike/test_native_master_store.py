@@ -502,6 +502,96 @@ class ProductionBindingTests(unittest.TestCase):
                         f'Undo/Redo did not restore keys and objects natively: {calls}')
         self.assertEqual(len(routed), 10)
 
+    def test_native_bindings_sha256_identical_across_full_edit_chain(self):
+        """A1 step 4 proof. Box + Cylinder -> BooleanDifference -> Move -> FilletEdge ->
+        Copy -> Delete (the native adapter's route: original delete, registry mark, the
+        published membership that unbinds natively, then the projection) -> Paste, then
+        Undo x6 and Redo x6. Every visited state has byte-identical (SHA256) exact masters
+        to the state it names, and every object is bound to exactly its own master."""
+        model = published()
+        ctx = HeadlessContext(model)
+        seen = set()
+
+        def state_of(step):
+            # An in-place edit (Move) rebinds at the next record boundary, by design.
+            model.snapshot()
+            self.assert_exact(model, seen, step)
+            out = []
+            for fobj in model.file.Objects:
+                entry = kernel.master_store_entry(fobj.Geometry)
+                if entry is not None:
+                    out.append((entry['sha256'], repr(summary(kernel.master_of(fobj.Geometry)))))
+            return tuple(sorted(out))
+
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        model.add_object(bridge.make_cylinder((3, 5, -1), 1, 12), 'cutter', 0)
+        states = [state_of('Box + Cylinder')]
+        boolean = commands.BooleanDifferenceCmd()
+        boolean.args = [['target'], ['cutter']]
+        boolean._recorded(ctx, lambda: boolean.execute(ctx))
+        name = next(n for n in self.ids(model) if n.startswith('Boolean_'))
+        oid = self.ids(model)[name]
+        states.append(state_of('BooleanDifference'))
+        ctx.selection = [name]
+        run_command(ctx, 'move', ['0,0,0', '25,0,0'])
+        states.append(state_of('Move'))
+        fillet = type(commands.COMMANDS['filletedge'])()
+
+        def apply_fillet():
+            filleted = bridge.bevel_edges_occt(model.file.Objects.FindId(oid).Geometry, 0.5,
+                                               edge_indices=[1])
+            self.assertIsNotNone(filleted, bridge.last_occt_decline())
+            ctx.note_change(fillet.name)
+            model.replace_geometry(oid, filleted)
+        fillet._recorded(ctx, apply_fillet)
+        states.append(state_of('FilletEdge'))
+        before = set(self.ids(model).values())
+        ctx.selection = [name]
+        # HeadlessContext.add_geometry skips the production note_change; take it here,
+        # before the document changes, as NarwhalContext.add_geometry does.
+        ctx.begin_undo('Copy')
+        ctx.note_change('Copy')
+        run_command(ctx, 'copy', ['0,0,0', '0,40,0', ''])
+        ctx.end_undo()
+        copied = sorted(set(self.ids(model).values()) - before)
+        self.assertEqual(len(copied), 1, 'Copy made no copy')
+        self.assertIsNotNone(kernel.object_master_handle(copied[0]))
+        states.append(state_of('Copy'))
+        delete = type(commands.COMMANDS['delete'])()
+
+        def native_delete():
+            ctx.note_change(delete.name)
+            model_module.SDK_ORIGINALS['delete'](model.file.Objects, copied[0])
+            model._object_registry.mark([copied[0]], moved=True)
+            model._object_registry.sync()          # the adapter's publication
+            self.assertIsNone(kernel.object_master_handle(copied[0]),
+                              'the native publication did not unbind the deleted copy')
+            model_module.note_native_edit([copied[0]], moved=True)
+        delete._recorded(ctx, native_delete)
+        states.append(state_of('Delete'))
+        ctx.selection = [name]
+        commands.CopyToClipboardCmd().execute(ctx)
+        paste = commands.PasteCmd()
+        paste.execute(ctx)
+        self.assertEqual(len(paste.pasted_names), 1)
+        states.append(state_of('Paste'))
+        # Deleting the copy returns exactly the FilletEdge masters; every other step
+        # changes them.
+        self.assertEqual(states[5], states[3], 'Delete did not leave the exact masters')
+        self.assertEqual(len(set(states)), len(states) - 1, 'a step left the masters alone')
+        self.assertEqual(ctx.undo.undo_names()[:6],
+                         ['Paste', 'Delete', 'Copy', 'FilletEdge', 'Move', 'BooleanDifference'])
+        visited = []
+        for step in range(6):
+            ctx.undo_last()
+            visited.append(state_of(f'Undo {step}'))
+        self.assertEqual(visited, states[-2::-1], 'Undo did not return each exact state')
+        visited = []
+        for step in range(6):
+            ctx.redo_last()
+            visited.append(state_of(f'Redo {step}'))
+        self.assertEqual(visited, states[1:], 'Redo did not return each exact state')
+
     def _rollback_chain(self):
         """Box + cylinder -> BooleanDifference -> FilletEdge -> Move, then a command that
         replaces the solid, deletes the live exact master and FAILS: its rollback must
@@ -729,16 +819,36 @@ class ProductionBindingTests(unittest.TestCase):
 
     def test_native_adapter_edits_release_bindings(self):
         """The #234 adapter deletes through rhino3dm's ORIGINAL callables (no table hook),
-        marks the registry natively, then projects the ids (`note_native_edit`)."""
+        marks the registry natively and PUBLISHES the new membership (the registry's
+        `index` operation, the same NWIDX01 witness the adapter sends). A1 step 4: that
+        publication itself unbinds the removed object in application_core; the Python
+        projection (`note_native_edit`) no longer writes any binding."""
         model = published()
         first, _ = model.add_object(drilled_box(), 'first', 0)
         second, _ = model.add_object(drilled_box(), 'second', 0)
+        third, _ = model.add_object(drilled_box(), 'third', 0)
         model.snapshot()
+        kept = kernel.object_master_handle(third)
         delete = model_module.SDK_ORIGINALS['delete']
         delete(model.file.Objects, first)
         model._object_registry.mark([first], moved=True)
-        model_module.note_native_edit([first], moved=True)
-        self.assertIsNone(kernel.object_master_handle(first), 'native edit projection')
+        self.assertIsNotNone(kernel.object_master_handle(first), 'unbound before publication')
+        model._object_registry.sync()                  # the adapter's publish_index
+        self.assertIsNone(kernel.object_master_handle(first),
+                          'the native publication did not release the binding')
+        stub = kernel.master_store()
+        writes = []
+        for name in ('bind_object', 'unbind_object', 'copy_object'):
+            original = getattr(stub, name)
+            setattr(stub, name, lambda *a, _n=name, _o=original: writes.append(_n) or _o(*a))
+        try:
+            model_module.note_native_edit([first], moved=True)
+        finally:
+            for name in ('bind_object', 'unbind_object', 'copy_object'):
+                delattr(stub, name)
+        self.assertEqual(writes, [], 'the Python projection still writes bindings')
+        self.assertNotIn(first, model_module._BINDINGS['live'])
+        self.assertEqual(kernel.object_master_handle(third), kept)
         # Unknown extent: reconciled at the next snapshot, before it captures bindings.
         delete(model.file.Objects, second)
         model._object_registry.mark([second], moved=True)
@@ -746,6 +856,27 @@ class ProductionBindingTests(unittest.TestCase):
         self.assertIsNotNone(kernel.object_master_handle(second))
         model.snapshot()
         self.assertIsNone(kernel.object_master_handle(second), 'snapshot reconciliation')
+        self.assertEqual(kernel.object_master_handle(third), kept)
+
+    def test_native_edit_naming_a_master_is_refused_by_name(self):
+        """The adapter refuses master-carrying geometry (NotNative); an object it
+        reports as added that names an exact master is a broken contract."""
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        with self.assertRaisesRegex(RuntimeError, 'native_edit_master_not_native'):
+            model_module.note_native_edit([oid], moved=True)
+
+    def test_candidate_publication_never_unbinds_the_document(self):
+        """A candidate shares the document's UUIDs; ITS native publication of a removal
+        must not release the document's bindings (only the binding owner's counts)."""
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        handle = kernel.object_master_handle(oid)
+        candidate = library_geometry._clone_subset(model)
+        model_module.SDK_ORIGINALS['delete'](candidate.file.Objects, oid)
+        candidate._object_registry.mark([oid], moved=True)
+        candidate._object_registry.sync()
+        self.assertEqual(kernel.object_master_handle(oid), handle)
 
     def test_candidate_models_never_rebind_the_document(self):
         model = published()
@@ -919,10 +1050,14 @@ MUTANTS = [
      '        if False:\n            pass'),
     # The snapshot keeps bindings of objects no longer in the document.
     ('narwhal3d/model.py', '                _unbind(binding, oid)', '                pass'),
-    # Native adapter edits are not projected onto the bindings.
-    ('narwhal3d/model.py', '                _unbind(kernel, oid)\n            else:\n'
-     '                _bind(kernel, oid, fobj.Geometry)',
-     '                pass\n            else:\n                pass'),
+    # -- A1 step 4: native document edits drive the bindings --
+    # The document never names its registry as the binding owner.
+    ('narwhal3d/model.py',
+     '    kernel.master_store().set_binding_owner(model._object_registry.native.handle)',
+     '    pass'),
+    # A native edit adding master-carrying geometry is accepted silently.
+    ('narwhal3d/model.py', '            elif kernel.master_key_of(fobj.Geometry) is not None:',
+     '            elif False:'),
     # Undo/Redo does not return objects to the record's bindings.
     ('narwhal3d/model.py', '            binding.master_store_restore(masters, (), objects=ever)',
      '            pass'),

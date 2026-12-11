@@ -425,8 +425,19 @@ pub(crate) struct Registry {
     owners: HashMap<u64, Owner>,
     next: u64,
     retained: Arc<AtomicUsize>,
+    /// The process registry: its owners' document edits drive the exact-master object
+    /// bindings (A1 step 4, `master_store::document_objects_removed`). A registry a
+    /// test builds on its own never touches the process store.
+    pub(crate) drives_bindings: bool,
 }
 impl Registry {
+    /// The process-wide registry, whose publications drive the master bindings.
+    pub(crate) fn process() -> Self {
+        Self {
+            drives_bindings: true,
+            ..Self::default()
+        }
+    }
     fn allocate(&mut self) -> Result<u64> {
         self.next = self.next.checked_add(1).ok_or("handle_exhausted")?;
         Ok(self.next)
@@ -678,6 +689,9 @@ impl Registry {
             }
             Request::Close { owner } => {
                 self.owners.remove(&owner).ok_or("invalid_owner")?;
+                if self.drives_bindings {
+                    crate::master_store::registry_owner_closed(owner);
+                }
                 Ok(json!({}))
             }
             Request::Info { owner } => Ok(self.owner(owner)?.info()),

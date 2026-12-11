@@ -115,6 +115,9 @@ int32_t narwhal_master_store_stats_v1(uint64_t *entries, uint64_t *snapshots,
 int32_t narwhal_master_store_bind_object_v1(const uint8_t *object, const uint8_t *key,
                                             size_t key_len, uint64_t generation);
 int32_t narwhal_master_store_unbind_object_v1(const uint8_t *object);
+/* The object-registry owner (0: none) whose native document edits drive the
+ * bindings: an index/publish removal by that owner unbinds the removed objects. */
+int32_t narwhal_master_store_binding_owner_v1(uint64_t owner);
 int32_t narwhal_master_store_copy_object_v1(const uint8_t *source, const uint8_t *target);
 int64_t narwhal_master_store_object_v1(const uint8_t *object, uint64_t *generation,
                                        uint8_t *key, size_t capacity);

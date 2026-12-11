@@ -1411,3 +1411,86 @@ fn canonical_fingerprint_frames_geometry_independently_of_record_lengths() {
         "canonical digest must frame fields even when record lengths are checked separately"
     );
 }
+
+/// A1 step 4: a removal the binding owner PUBLISHES (the native adapter's `index`
+/// operation) unbinds the removed objects in the process master store, natively.
+/// Another owner's removal of the same UUIDs (a library candidate) changes nothing,
+/// and a closed owner no longer drives the bindings.
+#[test]
+fn binding_owner_publication_releases_removed_objects_natively() {
+    use crate::master_store::{object_id_of, with_store};
+    let (a, b, c) = (0xa154_0001, 0xa154_0002, 0xa154_0003);
+    let id = |n: u64| object_id_of(row(n)["id"].as_str().unwrap()).unwrap();
+    let mut r = Registry::process();
+    let document = live_owner(&mut r);
+    let candidate = live_owner(&mut r);
+    for owner in [document, candidate] {
+        let revision = info(&mut r, owner)["revision"].clone();
+        observed(
+            &mut r,
+            json!({"op":"index","owner":owner,"revision":revision}),
+            &index(&[a, b, c]),
+        )
+        .unwrap();
+    }
+    let generation = with_store(|s| {
+        let (generation, _) = s.put(b"m-a1step4-binding", b"exact", b"TopoDS_Solid")?;
+        for n in [a, b, c] {
+            s.bind_object(&id(n), b"m-a1step4-binding", generation)?;
+        }
+        s.set_binding_owner(document);
+        Ok(generation)
+    })
+    .unwrap();
+    let bound = |n: u64| with_store(|s| s.object_master(&id(n))).ok();
+    let remove = |r: &mut Registry, owner: u64, gone: u64, keep: &[u64]| {
+        call(
+            r,
+            json!({"op":"mark","owner":owner,"ids":[row(gone)["id"]],"moved":true}),
+        )
+        .unwrap();
+        let revision = info(r, owner)["revision"].clone();
+        observed(
+            r,
+            json!({"op":"index","owner":owner,"revision":revision}),
+            &index(keep),
+        )
+        .unwrap();
+    };
+    // The candidate deletes `a` from ITS document: the document's binding stays.
+    remove(&mut r, candidate, a, &[b, c]);
+    assert!(
+        bound(a).is_some(),
+        "a candidate's removal unbound the document"
+    );
+    // The document's own native delete of `a` releases exactly `a`.
+    remove(&mut r, document, a, &[b, c]);
+    assert_eq!(bound(a), None, "a published removal left the object bound");
+    assert_eq!(bound(b).map(|h| h.1), Some(generation));
+    assert_eq!(bound(c).map(|h| h.1), Some(generation));
+    // A closed owner stops driving the bindings.
+    call(&mut r, json!({"op":"close","owner":candidate})).unwrap();
+    assert_eq!(
+        with_store(|s| Ok(s.binding_owner())),
+        Ok(document),
+        "another owner closed"
+    );
+    call(&mut r, json!({"op":"close","owner":document})).unwrap();
+    assert_eq!(
+        with_store(|s| Ok(s.binding_owner())),
+        Ok(0),
+        "a closed owner still drives"
+    );
+    with_store(|s| {
+        s.unbind_object(&id(b))?;
+        s.unbind_object(&id(c))?;
+        s.drop_key(b"m-a1step4-binding", generation)
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_test_registry_never_drives_the_process_bindings() {
+    assert!(!Registry::default().drives_bindings);
+    assert!(Registry::process().drives_bindings);
+}

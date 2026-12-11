@@ -184,6 +184,15 @@ impl Registry {
             return Err("transaction_pending");
         }
         let live: HashMap<_, _> = observed.iter().map(|row| (row.id, row)).collect();
+        // Objects this publication removes from the document: they lose their exact
+        // master bindings natively once it commits (A1 step 4).
+        let removed: Vec<String> = o
+            .state
+            .rows
+            .iter()
+            .filter(|row| !live.contains_key(row.id.as_str()))
+            .map(|row| row.id.clone())
+            .collect();
         let actual_order: Vec<_> = observed.iter().map(|row| row.id).collect();
         let physical_changed = actual_order
             .iter()
@@ -241,7 +250,7 @@ impl Registry {
                 o.physical_order = actual_order.iter().map(|id| (*id).to_owned()).collect();
             }
             o.initialized = true;
-            return Ok(());
+            return self.release_bindings(owner, &removed);
         }
         let mut rows = Vec::with_capacity(observed.len());
         let mut kept = HashSet::new();
@@ -285,6 +294,20 @@ impl Registry {
         o.initialized = true;
         o.physical_order = actual_order.into_iter().map(str::to_owned).collect();
         o.moved_since_index.clear();
+        self.release_bindings(owner, &removed)
+    }
+    /// The committed publication removed `removed`: unbind them in the process master
+    /// store (only the binding owner's removals count there). A store that cannot be
+    /// reached invalidates the owner and refuses by name: the bindings must never
+    /// silently outlive their objects.
+    fn release_bindings(&mut self, owner: u64, removed: &[String]) -> Result<()> {
+        if !self.drives_bindings || removed.is_empty() {
+            return Ok(());
+        }
+        if crate::master_store::document_objects_removed(owner, removed).is_err() {
+            self.execute(Request::Invalidate { owner })?;
+            return Err("master_bindings_unavailable");
+        }
         Ok(())
     }
     pub(super) fn live_capture(

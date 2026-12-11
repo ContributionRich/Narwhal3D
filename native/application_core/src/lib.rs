@@ -352,7 +352,7 @@ pub unsafe extern "C" fn narwhal_object_registry_json(
         let input = unsafe { std::slice::from_raw_parts(input, length) };
         dispatch_objects(
             input,
-            OBJECT_REGISTRY.get_or_init(|| Mutex::new(Default::default())),
+            OBJECT_REGISTRY.get_or_init(|| Mutex::new(object_registry::Registry::process())),
         )
     });
     let required = bytes.len();
@@ -411,7 +411,7 @@ pub unsafe extern "C" fn narwhal_object_registry_observe(
         };
         let mut bytes = Vec::with_capacity(MIN_OUTPUT_CAPACITY);
         let reply = match OBJECT_REGISTRY
-            .get_or_init(|| Mutex::new(Default::default()))
+            .get_or_init(|| Mutex::new(object_registry::Registry::process()))
             .lock()
         {
             Ok(mut registry) => registry.observe(request, observation),

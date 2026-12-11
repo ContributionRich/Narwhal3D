@@ -373,6 +373,7 @@ class _NativeMasterStore:
             'bind_object_v1': ([c.c_char_p, c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'unbind_object_v1': ([c.c_char_p], c.c_int32),
             'copy_object_v1': ([c.c_char_p, c.c_char_p], c.c_int32),
+            'binding_owner_v1': ([c.c_uint64], c.c_int32),
             'object_v1': ([c.c_char_p, u64p, c.c_void_p, c.c_size_t], c.c_int64),
             'object_stats_v1': ([u64p], c.c_int32),
             'snapshot_equal_v1': ([c.c_uint64, c.c_uint64, u8p], c.c_int32),
@@ -486,6 +487,11 @@ class _NativeMasterStore:
 
     def unbind_object(self, object_id):
         return self._unbind_object_v1(_object_bytes(object_id)) == 0
+
+    def set_binding_owner(self, owner):
+        """Name the object-registry owner whose native document edits drive the
+        bindings (0: none). Its published removals unbind natively (A1 step 4)."""
+        self._check(self._binding_owner_v1(int(owner)), 'refused the binding owner')
 
     def copy_object(self, source_id, target_id):
         self._check(self._copy_object_v1(_object_bytes(source_id), _object_bytes(target_id)),

@@ -100,6 +100,9 @@ def _claim_bindings(kernel, model):
         kernel.unbind_object(oid)
     live.clear()
     _BINDINGS["owner"] = _weakref.ref(model, _owner_released)
+    # application_core unbinds what this document's registry publishes as removed
+    # (native adapter edits); Python names only WHICH registry is the document.
+    kernel.master_store().set_binding_owner(model._object_registry.native.handle)
     for fobj in model.file.Objects:
         _bind(kernel, str(fobj.Attributes.Id), fobj.Geometry)
 
@@ -115,6 +118,10 @@ def _owner_released(ref):
     live = tuple(_BINDINGS["live"])
     _BINDINGS["live"].clear()
     if store is not None:
+        try:
+            store.set_binding_owner(0)
+        except Exception:  # noqa: BLE001 -- a GC callback must never raise
+            pass
         for oid in live:
             try:
                 store.unbind_object(oid)
@@ -367,17 +374,23 @@ def note_native_edit(ids, *, moved):
     else:
         for oid in ids:
             _journal(str(oid), moved)
-    # The adapter's rhino3dm originals bypass the table hooks. An unknown extent is
+    # The adapter's rhino3dm originals bypass the table hooks. Its publication already
+    # unbound every removed object natively (application_core: the binding owner's
+    # `index`/`publish` removals, A1 step 4); `live` only forgets them. The adapter
+    # refuses master-carrying geometry (NotNative), so an object it added or changed
+    # naming a master is a broken contract, refused by name. An unknown extent is
     # reconciled at the next snapshot (`_snapshot_document`).
     document = _binding_document()
     kernel = _binding_kernel(document) if ids is not None and document is not None else None
     if kernel is not None:
+        live = _BINDINGS["live"]
         for oid in map(str, ids):
             fobj = document.file.Objects.FindId(oid)
             if fobj is None:
-                _unbind(kernel, oid)
-            else:
-                _bind(kernel, oid, fobj.Geometry)
+                live.discard(oid)
+            elif kernel.master_key_of(fobj.Geometry) is not None:
+                raise RuntimeError(f'native_edit_master_not_native: {oid} names an exact '
+                                   'master the native adapter must refuse')
     for m in list(_WATCHERS):
         m._mirror_event("native_edit")
 
