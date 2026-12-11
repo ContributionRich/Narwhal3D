@@ -492,22 +492,31 @@
       "id": "arclength-inversion",
       "python_file": "narwhal3d/arclength.py",
       "symbols": [
-        "_invert"
+        "_invert",
+        "_length_to"
       ],
       "bytes": 1043,
       "native_adapter": "narwhal3d/native_arclength.py",
-      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths",
-      "status": "twin",
-      "reachable": "every non-NurbsCurve, every length Rust marks PYTHON, a missing library or any exception",
+      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths_record",
+      "status": "retired",
+      "reachable": "none: PreparedLength.parameters_at calls only the Rust record export for every curve class (NurbsCurve, ArcCurve, LineCurve, PolylineCurve, PolyCurve), which answers the table's end branch itself; a length outside the curve is refused by name (ValueError), a curve Rust does not read by native_arclength.ArcLengthRefused, and a missing library raises NativeArcLengthError",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/arclength_record_frozen.rs",
+          "native/pure_core/tests/fixtures/arclength_record_frozen_linux.txt",
+          "native/pure_core/tests/arclength_golden.rs",
           "spike/test_native_arclength.py",
-          "native/pure_core/tests/arclength_golden.rs"
+          "spike/test_rebuild_performance.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/arclength.rs record export hands the end branch back: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/arclength.rs analytic total ignored in length_of: retired_route_answers_match_bit_for_bit RED",
+          "narwhal3d/arclength.py outside length not refused: spike/test_native_arclength.py three checks RED",
+          "narwhal3d/native_arclength.py unread record not named: spike/test_native_arclength.py 2-D curve check RED"
+        ]
       },
       "issue": 331,
-      "note": "Shared with the normal path for non-NURBS curves; retirement needs native coverage of those classes first."
+      "note": "The retired route's answers on 254 rows (127 curves at tolerances 1e-3 and 1e-7, seed 20261212: 84 ArcCurve, 26 LineCurve, 34 PolylineCurve, 84 PolyCurve and 26 NurbsCurve rows, with user strings and read from a .3dm; 20 lengths each including the ends, lengths within the tolerance of them and just outside: 5,080 lengths, 510 outside) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): all equal bit for bit. A local re-check of every curve in the owner's sample files and their polycurve segments (600,516 lengths: 454,527 NurbsCurve, 61,758 PolylineCurve, 42,624 PolyCurve, 30,501 LineCurve, 11,106 ArcCurve) matched the retired route bit for bit with no refusal. Generators backed up locally."
     },
     {
       "id": "command-search-matching",

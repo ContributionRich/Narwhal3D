@@ -123,8 +123,11 @@ fn dropping_any_adapter_entry_is_red() {
         );
     }
     // Each retirement removes an adapter's fallback; pin the exact count so the loop is
-    // never vacuous and a new fallback adapter is noticed (6 -> 5: native_display retired).
-    assert_eq!(adapters_seen, 5, "fallback adapters exercised: {adapters_seen}");
+    // never vacuous and a new fallback adapter is noticed (6 -> 5 -> 4: native_display, native_arclength retired).
+    assert_eq!(
+        adapters_seen, 4,
+        "fallback adapters exercised: {adapters_seen}"
+    );
 }
 
 #[test]
