@@ -159,7 +159,7 @@ int main(void) {
     entry.name_capacity = sizeof cname;
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
-    CHECK(nc_catalog_count() == 194);
+    CHECK(nc_catalog_count() == 195);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
@@ -172,9 +172,9 @@ int main(void) {
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.provider == NC_PROVIDER_SOLID);
     CHECK(nc_catalog_resolve((const uint8_t *)"bxo", 3, &entry) == NC_NOT_FOUND);
     /* the module that did not load follows the reported ones */
-    CHECK(nc_catalog_entry(193, &entry) == NC_OK && entry.name_len == 7 && memcmp(cname, "Pyramid", 7) == 0);
+    CHECK(nc_catalog_entry(194, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
-    CHECK(nc_catalog_entry(194, &entry) == NC_NOT_FOUND);
+    CHECK(nc_catalog_entry(195, &entry) == NC_NOT_FOUND);
     char options[32], amessage[96];
     NcCatalogAlias alias;
     memset(&alias, 0, sizeof alias);

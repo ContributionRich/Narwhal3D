@@ -70,7 +70,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Curve": 48,
     "Surface": 13,
     "SubD": 0,
-    "Solid": 18,
+    "Solid": 19,
     "Mesh": 0,
     "Drafting": 2,
     "Transform": 16,
@@ -137,14 +137,14 @@ def _():
 
 @check("live bare-package registry includes all sibling providers")
 def _():
-    assert len(registered) == 194, len(registered)
+    assert len(registered) == 195, len(registered)
     assert {
         "import", "filletedge", "saveas", "print", "export", "setdisplaymode",
         "changelayer",
     } <= registered
 
 
-@check("all 194 registered commands appear exactly once")
+@check("all 195 registered commands appear exactly once")
 def _():
     runnable = [command for _menu, _path, _label, command in leaves()
                 if command in registered]
@@ -286,7 +286,7 @@ def _():
         "menus": len(EXPECTED_MENUS),
         "source": "original",
     }, (data.REPORT, counts)
-    assert counts == {"items": 556, "separators": 21, "popups": 57}, counts
+    assert counts == {"items": 557, "separators": 21, "popups": 57}, counts
 
 
 @check("resource source retains original provenance")

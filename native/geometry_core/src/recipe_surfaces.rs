@@ -781,4 +781,27 @@ mod tests {
         );
         assert!(replay_recipe(iso_all.as_bytes(), 0).is_ok());
     }
+
+    #[test]
+    fn polyhedron_frustum_solid_open_and_twisted() {
+        use crate::recipe::replay_recipe;
+        use crate::ERROR_POLICY_REFUSED;
+        // Square frustum: base side 2 (area 4), top side 1 (area 1), height 3 (volume 7).
+        let verts = "[[1,-1,0],[1,1,0],[-1,1,0],[-1,-1,0],[0.5,-0.5,3],[0.5,0.5,3],[-0.5,0.5,3],[-0.5,-0.5,3]]";
+        let solid = format!(
+            r#"{{"kind":"polyhedron","vertices":{verts},"faces":[[[4,3,2,1]],[[5,6,7,8]],[[1,2,6,5]],[[2,3,7,6]],[[3,4,8,7]],[[4,1,5,8]]]}}"#
+        );
+        assert!(replay_recipe(solid.as_bytes(), 0).is_ok());
+        let open = format!(
+            r#"{{"kind":"polyhedron","vertices":{verts},"open":true,"faces":[[[1,2,6,5]],[[2,3,7,6]],[[3,4,8,7]],[[4,1,5,8]]]}}"#
+        );
+        assert!(replay_recipe(open.as_bytes(), 0).is_ok());
+        // Top polygon twisted by pi/4: side quads are non-planar and must be refused.
+        let twisted_verts = "[[1,-1,0],[1,1,0],[-1,1,0],[-1,-1,0],[0.7071067811865476,0,3],[0,0.7071067811865476,3],[-0.7071067811865476,0,3],[0,-0.7071067811865476,3]]";
+        let twisted = format!(
+            r#"{{"kind":"polyhedron","vertices":{twisted_verts},"faces":[[[4,3,2,1]],[[5,6,7,8]],[[1,2,6,5]],[[2,3,7,6]],[[3,4,8,7]],[[4,1,5,8]]]}}"#
+        );
+        let err = replay_recipe(twisted.as_bytes(), 0).expect_err("twisted frustum must refuse");
+        assert_eq!(err.code, ERROR_POLICY_REFUSED);
+    }
 }

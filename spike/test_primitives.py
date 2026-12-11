@@ -54,9 +54,10 @@ def check(cond, label):
         failures.append(label)
 
 
-for key in ("torus", "ellipsoid", "truncatedcone", "tube", "pyramid"):
+for key in ("torus", "ellipsoid", "truncatedcone", "tube", "pyramid", "truncatedpyramid"):
     check(key in commands.COMMANDS, f"{key!r} is a registered command")
-for fn in ("make_torus", "make_ellipsoid", "make_truncated_cone", "make_tube", "make_pyramid"):
+for fn in ("make_torus", "make_ellipsoid", "make_truncated_cone", "make_tube", "make_pyramid",
+           "make_truncated_pyramid"):
     check(hasattr(bridge, fn), f"bridge.{fn} exists")
 if failures or not ob.available():
     print(f"\n{checks - len(failures)}/{checks} checks passed")
@@ -167,13 +168,53 @@ solid(bridge.make_pyramid(C, 2.0, 5, 3.0, True, FRONT), {"PLANE": 6}, area5 * 3 
       label="pentagonal pyramid, inscribed r2, h3")
 solid(bridge.make_pyramid(C, 2.0, 4, -3.0, False), {"PLANE": 5}, 16 * 3 / 3,
       label="square pyramid, circumscribed r2 (side 4), pointing DOWN")
+# TruncatedPyramid: square frustum (NumSides=4, inscribed r1=sqrt(2) -> side 2, area 4;
+# top r2=sqrt(2)/2 -> side 1, area 1; height 3 -> volume 3/3*(4+1+2) = 7 exactly).
+_tp_sq = bridge.make_truncated_pyramid(C, math.sqrt(2.0), math.sqrt(2.0) / 2.0, 4, 3.0, True,
+                                       FRONT)
+solid(_tp_sq, {"PLANE": 6}, 7.0, tol=1e-9,
+      label="square truncated pyramid, inscribed r1=sqrt(2), r2=sqrt(2)/2, h3 (volume 7)")
+# NumSides=5 with Circumscribed: base side midpoints lie on the radius circle.
+_tp_pent = bridge.make_truncated_pyramid((0.0, 0.0, 0.0), 2.0, 1.0, 5, 3.0, False)
+_a1_5 = 5.0 * 4.0 * math.tan(math.pi / 5.0)
+_a2_5 = 5.0 * 1.0 * math.tan(math.pi / 5.0)
+_v_pent = 3.0 / 3.0 * (_a1_5 + _a2_5 + math.sqrt(_a1_5 * _a2_5))
+_m_pent = solid(_tp_pent, {"PLANE": 7}, _v_pent, tol=1e-9,
+                label="pentagonal truncated pyramid, circumscribed r1=2, r2=1, h3")
+_pent_verts, _pent_faces, _pent_edges = ob.planar_polyhedron(_m_pent)
+_base_pts = [p for p in _pent_verts if abs(p[2]) < 1e-9]
+_base_pts.sort(key=lambda p: math.atan2(p[1], p[0]))
+_mid_radii = [math.hypot(0.5 * (_base_pts[i][0] + _base_pts[(i + 1) % 5][0]),
+                         0.5 * (_base_pts[i][1] + _base_pts[(i + 1) % 5][1]))
+              for i in range(5)]
+check(len(_base_pts) == 5 and all(abs(r - 2.0) < 1e-9 for r in _mid_radii),
+      f"TruncatedPyramid NumSides=5 Circumscribed: base side midpoints lie on r=2 ({_mid_radii})")
+# Equal radii (prism) is allowed and still {PLANE: n+2}.
+solid(bridge.make_truncated_pyramid(C, math.sqrt(2.0), math.sqrt(2.0), 4, 3.0, True, FRONT),
+      {"PLANE": 6}, 4.0 * 3.0, tol=1e-9,
+      label="truncated pyramid with equal radii (square prism, volume 12)")
+# Solid=No: {PLANE: 4} for square base, open (not airtight), no base or top face.
+_tp_open = bridge.make_truncated_pyramid(C, math.sqrt(2.0), math.sqrt(2.0) / 2.0, 4, 3.0, True,
+                                         FRONT, solid=False)
+_m_tp_open = kernel.master_of(_tp_open)
+check(_m_tp_open is not None and ob.face_types(_m_tp_open) == {"PLANE": 4}
+      and not ob.is_airtight(_m_tp_open) and ob.is_valid(_m_tp_open)
+      and kernel.honesty_problem(_tp_open) is None
+      and (kernel.recipe_of(_tp_open) or {}).get("open") is True,
+      f"make_truncated_pyramid(solid=False): 4 side planes, open "
+      f"({_m_tp_open is not None and ob.face_types(_m_tp_open)})")
 
 print("\n-- refused by name --")
 for fn, args, words in ((bridge.make_torus, (C, 2.0, 2.0), "spindle"),
                         (bridge.make_truncated_cone, (C, 2.0, 2.0, 3.0), "DIFFERENT"),
                         (bridge.make_tube, (C, 2.0, 2.0, 3.0), "inner radius < outer"),
                         (bridge.make_ellipsoid, (C, 1.0, 0.0, 1.0), "positive"),
-                        (bridge.make_pyramid, (C, 1.0, 2, 1.0), "at least 3 sides")):
+                        (bridge.make_pyramid, (C, 1.0, 2, 1.0), "at least 3 sides"),
+                        (bridge.make_truncated_pyramid, (C, 2.0, 0.0, 4, 3.0), "Pyramid"),
+                        (bridge.make_truncated_pyramid, (C, 2.0, -1.0, 4, 3.0), "positive"),
+                        (bridge.make_truncated_pyramid, (C, -2.0, 1.0, 4, 3.0), "positive"),
+                        (bridge.make_truncated_pyramid, (C, 2.0, 1.0, 2, 3.0), "at least 3 sides"),
+                        (bridge.make_truncated_pyramid, (C, 2.0, 1.0, 4, 0.0), "non-zero")):
     try:
         fn(*args)
         ok, msg = False, "no error"
@@ -263,6 +304,23 @@ open_pyr = bridge.make_pyramid(C, 2.0, 4, 3.0, True, FRONT, solid=False)
 mo = kernel.master_of(open_pyr)
 check(mo is not None and ob.face_types(mo) == {"PLANE": 4} and not ob.is_airtight(mo),
       "make_pyramid(solid=False): 4 sides of a square pyramid, open")
+g, m, msg, c = run("truncatedpyramid",
+                   ["NumSides=4", "0,0,0", str(math.sqrt(2.0)), "", "3",
+                    str(math.sqrt(2.0) / 2.0)])
+solid(g, {"PLANE": 6}, 7.0, tol=1e-9, label=f"TruncatedPyramid NumSides=4 ({msg})")
+g, m, msg, c = run("truncatedpyramid",
+                   ["NumSides=4", "Solid=No", "0,0,0", "1,1,0", "3", "0.5,0.5,3"])
+check(m is not None and ob.face_types(m) == {"PLANE": 4} and not ob.is_airtight(m)
+      and ob.is_valid(m) and kernel.honesty_problem(g) is None
+      and c.opt.get("Solid") is False,
+      f"TruncatedPyramid Solid=No + picked top radius from top centre ({msg}; "
+      f"{m is not None and ob.face_types(m)})")
+g, m, msg, c = run("truncatedpyramid", ["NumSides=4", "0,0,0", "1,1,0", "3", "0.5,0.5,3"])
+solid(g, {"PLANE": 6}, 7.0, tol=1e-9,
+      label=f"TruncatedPyramid picked corner & picked top radius ({msg})")
+g, m, msg, c = run("truncatedpyramid", ["NumSides=4", "0,0,0", "2", "", "3", "0"])
+check(g is None and "Pyramid" in (msg or ""),
+      f"TruncatedPyramid top radius 0 refused with pointer to Pyramid ({msg!r})")
 
 print("\n-- Box: the prompts and Enter = width (MEASURED research_all_13 #013) --")
 check([p for p, _k in type(commands.COMMANDS["box"])().steps]
@@ -329,6 +387,10 @@ for key, lines, words in (("truncatedcone", ["Vertical"], "not implemented"),
                           ("tube", ["WallThickness"], "not implemented"),
                           ("ellipsoid", ["FromFoci"], "not implemented"),
                           ("pyramid", ["NumSides=2"], ">= 3"),
+                          ("truncatedpyramid", ["NumSides=2"], ">= 3"),
+                          ("truncatedpyramid", ["DirectionConstraint"], "not implemented"),
+                          ("truncatedpyramid", ["Vertical"], "not implemented"),
+                          ("truncatedpyramid", ["AroundCurve"], "not implemented"),
                           ("tube", ["0,0,0", "2", "2", "3"], "same radius")):
     g, m, msg, c = run(key, lines)
     check(words in (msg or "") and g is None, f"{key} {lines[-1]}: {msg!r}")
@@ -338,7 +400,11 @@ made = [bridge.make_torus(C, 5.0, 1.5, FRONT), bridge.make_ellipsoid(C, 3.0, 2.0
         bridge.make_truncated_cone(C, 3.0, 1.0, 4.0), bridge.make_tube(C, 1.0, 3.0, 4.0),
         bridge.make_pyramid(C, 2.0, 5, 3.0, True, FRONT),
         bridge.make_pyramid(C, 2.0, 5, 3.0, True, FRONT, solid=False),
-        bridge.make_truncated_cone(C, 3.0, 1.0, 4.0, FRONT, solid=False)]
+        bridge.make_truncated_cone(C, 3.0, 1.0, 4.0, FRONT, solid=False),
+        bridge.make_truncated_pyramid(C, math.sqrt(2.0), math.sqrt(2.0) / 2.0, 4, 3.0, True,
+                                      FRONT),
+        bridge.make_truncated_pyramid(C, math.sqrt(2.0), math.sqrt(2.0) / 2.0, 4, 3.0, True,
+                                      FRONT, solid=False)]
 want = [(ob.face_types(kernel.master_of(g)), round(area(kernel.master_of(g)), 7))
         for g in made]
 f3 = r3.File3dm()
@@ -351,15 +417,30 @@ back = [o.Geometry for o in r3.File3dm.Read(path).Objects]
 restored, lost = bridge.rehydrate_document(back)
 got = [(ob.face_types(kernel.master_of(g)), round(area(kernel.master_of(g)), 7))
        if kernel.master_of(g) is not None else None for g in back]
-check(restored == 7 and lost == 0 and got == want, f"all seven rebuild ({restored}/{lost})")
+check(restored == 9 and lost == 0 and got == want, f"all nine rebuild ({restored}/{lost})")
 check(not ob.is_airtight(kernel.master_of(back[5])),
       "the reloaded Solid=No pyramid is still open")
 check(open_truncated_cone_problem(back[6], 3.0, 1.0, 4.0) is None,
       "the reloaded Solid=No truncated cone is still one open conical face")
+check(rel(ob.volume(kernel.master_of(back[7])), 7.0) < 1e-9,
+      "the reloaded TruncatedPyramid keeps its exact volume 7")
+check(ob.face_types(kernel.master_of(back[8])) == {"PLANE": 4}
+      and not ob.is_airtight(kernel.master_of(back[8])),
+      "the reloaded Solid=No truncated pyramid is still 4 open planes")
 cut = bridge.boolean_occt(back[0], bridge.make_box((-10, -10, 0), (10, 10, 0), 20),
                           "INTERSECT")
 check(cut is not None and kernel.master_of(cut) is not None,
       f"a reloaded torus still booleans analytically ({bridge.last_occt_decline()})")
+_tp_union = bridge.boolean_occt(
+    bridge.make_truncated_pyramid((0.0, 0.0, 0.0), math.sqrt(2.0), math.sqrt(2.0) / 2.0,
+                                  4, 3.0, True),
+    bridge.make_box((0.0, -0.5, 0.0), (2.0, 0.5, 0.0), 1.0),
+    "UNION")
+_m_union = kernel.master_of(_tp_union) if _tp_union is not None else None
+check(_m_union is not None and ob.is_airtight(_m_union)
+      and set(ob.face_types(_m_union)) == {"PLANE"},
+      f"TruncatedPyramid BooleanUnion with Box stays all-PLANE and airtight "
+      f"({_m_union is not None and ob.face_types(_m_union)})")
 
 print("\n-- the open truncated cone is one Undo step --")
 bridge.refresh_display_objects = lambda ctx, changes: True      # no display to refresh
@@ -390,6 +471,24 @@ check(len(objects()) == 0, "one Undo removes it")
 real.redo_last()
 check(len(objects()) == 1 and open_truncated_cone_problem(objects()[0], 3.0, 1.0, 4.0) is None,
       "one Redo brings back the same open truncated cone")
+
+print("\n-- TruncatedPyramid is one Undo step --")
+real_tp = HeadlessContext(model.NarwhalModel())
+real_tp.selected_objects = lambda: []
+real_tp.rebuild_display = lambda: None
+real_tp.select_by_names = lambda names: None
+cmd_tp = type(commands.COMMANDS["truncatedpyramid"])()
+cmd_tp.begin(real_tp)
+for line in ("NumSides=4", "0,0,0", str(math.sqrt(2.0)), "", "3", str(math.sqrt(2.0) / 2.0)):
+    cmd_tp.feed(line, real_tp)
+tp_objects = lambda: [o.Geometry for o in real_tp.model.file.Objects]
+check(len(tp_objects()) == 1 and rel(ob.volume(kernel.master_of(tp_objects()[0])), 7.0) < 1e-9,
+      "TruncatedPyramid adds exactly one frustum (volume 7)")
+real_tp.undo_last()
+check(len(tp_objects()) == 0, "TruncatedPyramid: one Undo removes it")
+real_tp.redo_last()
+check(len(tp_objects()) == 1 and rel(ob.volume(kernel.master_of(tp_objects()[0])), 7.0) < 1e-9,
+      "TruncatedPyramid: one Redo brings back the same frustum")
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:

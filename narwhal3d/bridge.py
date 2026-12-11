@@ -3417,6 +3417,71 @@ def make_pyramid(center, radius, side_count, height, inscribed=True, plane=None,
     return _occt_primitive("Pyramid", {"kind": "polyhedron", "vertices": pts, "faces": faces})
 
 
+def make_truncated_pyramid(center, base_radius, top_radius, side_count, height,
+                           inscribed=True, plane=None, solid=True):
+    """a TRUNCATED PYRAMID (exact planar-faced frustum): base polygon in `plane` at
+    `center` (Inscribed or Circumscribed), top polygon `height` along the plane normal.
+    OURS: the top polygon has the same side count, the same rotation, and the same
+    Inscribed/Circumscribed rule as the base, centred on the axis at `height`.
+
+    `solid=True`: `{PLANE: n + 2}`, airtight, volume h / 3 * (A_1 + A_2 + sqrt(A_1 A_2)).
+    `solid=False`: `{PLANE: n}`, open side band (no base or top face), recipe `polyhedron`
+    with `open: True`. Top radius 0 is refused with a pointer to `Pyramid`; equal radii
+    produce an exact prism (`{PLANE: n + 2}`)."""
+    n = int(side_count)
+    r1, r2, h = float(base_radius), float(top_radius), float(height)
+    if n < 3:
+        raise ValueError(f"TruncatedPyramid needs at least 3 sides (got {n})")
+    if not (math.isfinite(r1) and math.isfinite(r2) and math.isfinite(h)):
+        raise ValueError(
+            f"TruncatedPyramid needs finite radii and height (got {r1}, {r2}, {h})")
+    if r1 <= 0.0:
+        raise ValueError(f"TruncatedPyramid: base radius must be positive (got {r1})")
+    if r2 == 0.0:
+        raise ValueError(
+            "TruncatedPyramid: top radius must be positive; use Pyramid for a pointed apex")
+    if r2 < 0.0:
+        raise ValueError(f"TruncatedPyramid: top radius must be positive (got {r2})")
+    if h == 0.0:
+        raise ValueError("TruncatedPyramid: height must be non-zero")
+    c_base = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), r1)
+    pl_base = (r3.Polyline.CreateInscribedPolygon(c_base, n) if inscribed
+               else r3.Polyline.CreateCircumscribedPolygon(c_base, n))
+    c_top = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), r2)
+    pl_top = (r3.Polyline.CreateInscribedPolygon(c_top, n) if inscribed
+              else r3.Polyline.CreateCircumscribedPolygon(c_top, n))
+    xf = _plane_xform(center, plane)
+    pts = []
+    for i in range(n):                       # the polyline repeats its first point
+        p = r3.Point3d(pl_base[i].X, pl_base[i].Y, 0.0)
+        p.Transform(xf)
+        pts.append([p.X, p.Y, p.Z])
+    for i in range(n):
+        p = r3.Point3d(pl_top[i].X, pl_top[i].Y, h)
+        p.Transform(xf)
+        pts.append([p.X, p.Y, p.Z])
+    up = h > 0.0
+    base = list(range(n, 0, -1)) if up else list(range(1, n + 1))
+    top = list(range(n + 1, 2 * n + 1)) if up else list(range(2 * n, n, -1))
+    sides = ([[i + 1, (i + 1) % n + 1, n + (i + 1) % n + 1, n + i + 1]
+              if up else [(i + 1) % n + 1, i + 1, n + i + 1, n + (i + 1) % n + 1]
+              for i in range(n)])
+    if not solid:
+        occt = _occt()
+        if occt is None:
+            raise ValueError("TruncatedPyramid needs the OCCT kernel, which is not installed")
+        recipe = {"kind": "polyhedron", "vertices": pts, "faces": [[s] for s in sides],
+                  "open": True}
+        try:
+            shape = occt.from_recipe(recipe)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"TruncatedPyramid: {e}") from e
+        return occt_backed(shape, recipe)
+    faces = [[base], [top]] + [[s] for s in sides]
+    return _occt_primitive("TruncatedPyramid",
+                           {"kind": "polyhedron", "vertices": pts, "faces": faces})
+
+
 def make_rectangle(corner1, corner2, plane=None):
     """A closed rectangle from two OPPOSITE corners, lying in `plane`.
 
