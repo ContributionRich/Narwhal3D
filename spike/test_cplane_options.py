@@ -306,6 +306,28 @@ def _run_native_and_history_tests():
             th_ovf = True
         check(th_ovf, "DLL Through refuses overflowing coordinate offsets cleanly")
 
+        # 5b. Move origin (All=Yes / Origin) preserves orientation to 1e-12 & rejects non-finite
+        for label, base_pl in (
+            ("Top", cplane.WORLD_TOP),
+            ("Front", cplane.WORLD_FRONT),
+            ("Right", cplane.WORLD_RIGHT),
+        ):
+            mv = native_ops.cplane_move_origin(base_pl, (3.0, 4.0, 5.0))
+            check(
+                _is_orthonormal(mv, tol=1e-12)
+                and _vec_close(mv.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                and _vec_close(mv.xaxis, base_pl.xaxis, tol=1e-12)
+                and _vec_close(mv.yaxis, base_pl.yaxis, tol=1e-12)
+                and _vec_close(mv.zaxis, base_pl.zaxis, tol=1e-12),
+                f"DLL move_origin moves {label} origin to (3,4,5) keeping axes to 1e-12",
+            )
+        mv_nan = False
+        try:
+            native_ops.cplane_move_origin(cplane.WORLD_TOP, (3.0, float("nan"), 5.0))
+        except ValueError:
+            mv_nan = True
+        check(mv_nan, "DLL move_origin refuses non-finite target origin")
+
         # 6. Missing library refuses explicitly with no Python fallback (frame ops & history)
         saved_env = os.environ.get("NARWHAL_PURE_CORE")
         try:
@@ -1037,6 +1059,23 @@ def _run_command_tests():
                 self.planes[self.vp] = plane
                 return True
 
+            def all_viewport_cplanes(self):
+                if self.reject_set:
+                    return []
+                return list(self.planes.items())
+
+            def set_all_cplane_origins(self, origin):
+                if self.reject_set or not self.planes:
+                    return []
+                ops = commands.CPlaneCmd._native_cplane_ops()
+                updates = [
+                    (key, prev, ops.cplane_move_origin(prev, origin))
+                    for key, prev in self.planes.items()
+                ]
+                for key, _prev, nxt in updates:
+                    self.planes[key] = nxt
+                return updates
+
             def active_view_frame(self):
                 return self.view_frame
 
@@ -1053,7 +1092,7 @@ def _run_command_tests():
                 msg, done = cmd.feed(line, ctx)
             return cmd, msg, done
 
-        # 1. Exact prompt & World identity & All=Yes refusal preserved
+        # 1. Exact prompt & World identity & All=Yes toggle acceptance
         ctx = _MockCtx(cplane.WORLD_TOP)
         cmd, msg, done = drive([], ctx)
         p0 = cmd.prompt
@@ -1065,10 +1104,11 @@ def _run_command_tests():
                 "Undo  Redo ):"
             )
             and not d_all
-            and "All=Yes" in (m_all or "")
-            and not cmd.opt["All"]
+            and m_all == "All=Yes"
+            and cmd.opt["All"] is True
+            and "All=Yes" in cmd.prompt
             and ctx.active_cplane() == cplane.WORLD_TOP,
-            "CPlane prompt matches measured contract and All=Yes explicitly refuses",
+            "CPlane prompt matches measured contract and All=Yes toggles on without premature change",
         )
 
         # 2. 3Point + Undo + Redo sequence
@@ -1423,6 +1463,83 @@ def _run_command_tests():
             and d_nredo and ctx_ncp.active_cplane() == cplane.WORLD_TOP,
             "NamedCPlane Restore records in shared Rust CPlaneHistory, clears stale Redo, and Undo restores Front",
         )
+
+        # 12. Issue #509: CPlane All=Yes moves origin across all 4 standard viewports
+        std_frames = {
+            "Top": cplane.WORLD_TOP,
+            "Front": cplane.WORLD_FRONT,
+            "Right": cplane.WORLD_RIGHT,
+            "Perspective": cplane.WORLD_TOP,
+        }
+        ctx_all = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_all.planes = dict(std_frames)
+        _, m_all_yes, d_all_yes = drive(["All=Yes", "3,4,5"], ctx_all)
+        all_ok = d_all_yes and m_all_yes is None
+        for vp_name, orig_frame in std_frames.items():
+            got = ctx_all.planes[vp_name]
+            all_ok = (
+                all_ok
+                and _is_orthonormal(got, tol=1e-12)
+                and _vec_close(got.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                and _vec_close(got.xaxis, orig_frame.xaxis, tol=1e-12)
+                and _vec_close(got.yaxis, orig_frame.yaxis, tol=1e-12)
+                and _vec_close(got.zaxis, orig_frame.zaxis, tol=1e-12)
+            )
+        check(
+            all_ok,
+            "CPlane All=Yes moves all 4 standard viewports' origins to (3,4,5) preserving axes to 1e-12",
+        )
+
+        # Per-viewport Undo after All=Yes restores that viewport without altering others
+        ctx_all.vp = "Front"
+        _, m_all_undo, d_all_undo = drive(["Undo"], ctx_all)
+        check(
+            d_all_undo
+            and _vec_close(ctx_all.planes["Front"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Front"].xaxis, cplane.WORLD_FRONT.xaxis, tol=1e-12)
+            and _vec_close(ctx_all.planes["Front"].yaxis, cplane.WORLD_FRONT.yaxis, tol=1e-12)
+            and _vec_close(ctx_all.planes["Top"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Right"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Perspective"].origin, (3.0, 4.0, 5.0), tol=1e-12),
+            "CPlane Undo in Front after All=Yes restores Front only while other viewports keep (3,4,5)",
+        )
+
+        # All=No moves ONLY the active viewport
+        ctx_single = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_single.planes = dict(std_frames)
+        _, m_no, d_no = drive(["All=No", "3,4,5"], ctx_single)
+        check(
+            d_no and m_no is None
+            and _vec_close(ctx_single.planes["Perspective"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Top"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Front"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Right"].origin, (0.0, 0.0, 0.0), tol=1e-12),
+            "CPlane All=No moves only the active viewport origin",
+        )
+
+        # Headless (no viewport) with All=Yes reports no viewport and claims nothing
+        ctx_headless = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_headless.planes = dict(std_frames)
+        ctx_headless.reject_set = True
+        _, m_hl, d_hl = drive(["All=Yes", "3,4,5"], ctx_headless)
+        check(
+            d_hl and "no active viewport" in (m_hl or "")
+            and all(ctx_headless.planes[k] == v for k, v in std_frames.items()),
+            "CPlane All=Yes headless refuses with no active viewport and changes nothing",
+        )
+
+        # All=Yes combined with unimplemented modes (Rotate, Through, Object) refuses by name
+        ctx_modes = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_modes.planes = dict(std_frames)
+        for mode_name in ("Rotate", "Through", "Object"):
+            _, m_mode, d_mode = drive(["All=Yes", mode_name], ctx_modes)
+            check(
+                d_mode
+                and "All=Yes" in (m_mode or "")
+                and mode_name in (m_mode or "")
+                and all(ctx_modes.planes[k] == v for k, v in std_frames.items()),
+                f"CPlane All=Yes combined with {mode_name} refuses by name and changes nothing",
+            )
 
 
 def main():

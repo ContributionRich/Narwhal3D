@@ -1548,6 +1548,40 @@ class NarwhalContext:
         except Exception:  # noqa: BLE001
             return False
 
+    def all_viewport_cplanes(self):
+        """`[(viewport_key, CPlane), ...]` for every live viewport, or `[]` when headless."""
+        try:
+            from . import ui
+        except Exception:  # noqa: BLE001
+            return []
+        try:
+            return list(ui.all_viewport_cplanes())
+        except Exception:  # noqa: BLE001
+            return []
+
+    def set_all_cplane_origins(self, origin):
+        """Move every live viewport's CPlane origin to `origin`, preserving orientation.
+
+        Returns `[(viewport_key, previous_plane, new_plane), ...]` for every updated
+        viewport, or `[]` when no viewport is available (headless).
+        """
+        from . import native_cplane_ops
+
+        pairs = self.all_viewport_cplanes()
+        if not pairs:
+            return []
+        updates = [
+            (key, prev, native_cplane_ops.cplane_move_origin(prev, origin))
+            for key, prev in pairs
+        ]
+        try:
+            from . import ui
+            if not ui.set_all_cplanes({key: nxt for key, _prev, nxt in updates}):
+                return []
+        except Exception:  # noqa: BLE001
+            return []
+        return updates
+
     def active_view_frame(self):
         """The ACTIVE viewport's camera view plane as a `cplane.CPlane`, or None."""
         try:
@@ -21630,9 +21664,9 @@ class CPlaneCmd(Command):
     # viewport's construction plane (the command behavior). the reference CAD application's own words:
     # "Pick a new origin point or choose an option." So the DEFAULT action is a
     # point (the variable-point path), and the documented options are what is in
-    # `options`. `All=Yes` remains explicitly refused until multi-viewport CPlane
-    # synchronization is designed; all other declared options compute frames via
-    # Rust (`native_cplane_ops`) or query host viewport/gumball/history state.
+    # `options`. `All=Yes` moves the origin across every live viewport while
+    # preserving each viewport's orientation; all frame math runs in Rust
+    # (`native_cplane_ops`).
     name = "CPlane"
     description = ("Set the origin and orientation of the active viewport's "
                    "construction plane. Pick a new origin point or choose an "
@@ -21646,8 +21680,7 @@ class CPlaneCmd(Command):
     WORLD_CHOICES = ("Back", "Bottom", "Front", "Left", "Right", "Top")
     options = (
         opts.Option("All", opts.TOGGLE, default=False,
-                    help="Move the origin of the construction planes in ALL viewports "
-                         "(not implemented yet)."),
+                    help="Move the origin of the construction planes in ALL viewports."),
         opts.Option("Curve", opts.MODE, help="Orient the CPlane perpendicular to a curve."),
         opts.Option("Elevation", opts.VALUE, value_kind="number",
                     help="Move the origin along the plane's normal (up positive)."),
@@ -21768,11 +21801,30 @@ class CPlaneCmd(Command):
                     "in", True)
         return None, False
 
+    def _apply_all_origins(self, point, ctx):
+        setter = getattr(ctx, "set_all_cplane_origins", None)
+        if not callable(setter):
+            return ("CPlane: no active viewport to set the construction plane "
+                    "in", True)
+        try:
+            updates = setter(point)
+        except (ValueError, RuntimeError) as exc:
+            return f"CPlane: Origin failed ({exc})", True
+        if not updates:
+            return ("CPlane: no active viewport to set the construction plane "
+                    "in", True)
+        hist = self._history(ctx)
+        for vp_key, prev, nxt in updates:
+            hist.record(vp_key, prev, nxt)
+        return None, True
+
     def on_option_set(self, option, value, ctx):
-        if option.name == "All" and value:
+        if option.name == "All" and value and self.mode is not None:
             self.opt["All"] = False
-            return "CPlane: All=Yes is not implemented yet", False
+            return f"CPlane: All=Yes with {self.mode} is not implemented yet", False
         if option.name == "Elevation":
+            if self.opt.get("All"):
+                return "CPlane: All=Yes with Elevation is not implemented yet", True
             plane = self._active_cplane(ctx).elevated(value)
             return self._apply(plane, ctx)
         return None          # mode options never reach here
@@ -21780,7 +21832,14 @@ class CPlaneCmd(Command):
     def on_point(self, point, ctx):
         # the reference CAD application's default action: "Pick a new origin point" -- move the origin
         # there, keeping orientation, and apply it.
-        plane = self._active_cplane(ctx).moved_to(point)
+        if self.opt.get("All"):
+            return self._apply_all_origins(point, ctx)
+        try:
+            plane = self._native_cplane_ops().cplane_move_origin(
+                self._active_cplane(ctx), point
+            )
+        except (ValueError, RuntimeError) as exc:
+            return f"CPlane: Origin failed ({exc})", True
         msg, _done = self._apply(plane, ctx)
         return msg, True                 # MEASURED (R7): the origin click ends CPlane
 
@@ -22038,6 +22097,8 @@ class CPlaneCmd(Command):
         raise ValueError("requires a planar face, planar curve, or point")
 
     def on_mode(self, name, ctx):
+        if self.opt.get("All"):
+            return f"CPlane: All=Yes with {name} is not implemented yet", True
         if name == "World":
             self._choosing_world = True
             return None, False
