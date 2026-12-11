@@ -10110,6 +10110,26 @@ class _NativeTransformCmd(_NativeEffectCommand):
     """
 
     _native_copies = False             # Mirror's default copies; Rotate/Scale act in place
+    _native_rigid = False              # Scale's Rigid translates each object by its bbox centre
+    _native_effects = None             # subclasses with multiple effect kinds set a tuple
+
+    def _native_step(self, ctx, reply):
+        if reply.transition == native_command.EFFECT and self._native_effects is not None:
+            if reply.effect_kind not in self._native_effects:
+                self._native.close()
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+            self._native_copies = reply.effect_kind in (
+                native_command.EFFECT_COPY_TRANSFORMED,
+                native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+            )
+            self._native_rigid = reply.effect_kind in (
+                native_command.EFFECT_RIGID_TRANSFORM_OBJECTS,
+                native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+            )
+            self._native_ids = "added" if self._native_copies else "moved"
+            self._native_moved = self._native_copies
+            return self._apply_native(ctx, reply), True
+        return super()._native_step(ctx, reply)
 
     def begin(self, ctx):
         if self._native_enabled():
@@ -10152,26 +10172,34 @@ class _NativeTransformCmd(_NativeEffectCommand):
                 setattr(xform, f"M{r}{c}", column[r])
         self._xform, self._defining = xform, points[4:]
         owner = ctx.model.object_registry_revision()["owner"]
-        try:
-            if not self._native_copies:
-                return module.apply_transform_objects(adapter, ctx.model.file, *session.executor_args(reply),
-                                                      owner, xform)
-            first, layer = ctx.counters.get(self.name, 0) + 1, _native_copy_layer(ctx, names)
-            if layer is None:
-                raise module.NotNative("sources on several layers")
-            done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply), owner,
-                                             self.name, first, layer, xform)
-            if done["names"]:
-                ctx.counters[self.name] = first - 1 + len(done["names"])   # as next_name would
-            self._made = (list(zip(done["added"], done["names"])), layer)
-            return done
-        except module.NotNative:
-            pass
-        # Python-owned geometry: the existing transform path performs the claimed effect.
+        if not self._native_rigid:
+            try:
+                if not self._native_copies:
+                    return module.apply_transform_objects(adapter, ctx.model.file, *session.executor_args(reply),
+                                                          owner, xform)
+                first, layer = ctx.counters.get(self.name, 0) + 1, _native_copy_layer(ctx, names)
+                if layer is None:
+                    raise module.NotNative("sources on several layers")
+                done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply), owner,
+                                                 self.name, first, layer, xform)
+                if done["names"]:
+                    ctx.counters[self.name] = first - 1 + len(done["names"])   # as next_name would
+                self._made = (list(zip(done["added"], done["names"])), layer)
+                return done
+            except module.NotNative:
+                pass
+        # Python-owned geometry (or Rigid, which translates each object by its bbox centre):
+        # the existing transform path performs the claimed effect in the same Undo record.
         previous = self._selection_names(ctx)
         ctx.select_by_names(names)
         try:
-            if self._native_copies:
+            if self._native_rigid:
+                if self._native_copies:
+                    made = _copy_set(ctx, names, lambda nm: self._rigid(xform, ctx.geom_by_name(nm)), self.name)
+                else:
+                    made = _apply_transform_to_selection(ctx, xform,
+                                                         per_object=lambda g, o: self._rigid(xform, g, o))
+            elif self._native_copies:
                 made = _copy_set(ctx, names, lambda _nm: xform, self.name)
             else:
                 made = _apply_transform_to_selection(ctx, xform)
@@ -11028,6 +11056,12 @@ class ScaleCmd(_NativeTransformCmd, _ScaleBase):
 
     _native_command_id = native_command.COMMAND_SCALE
     _native_effect = native_command.EFFECT_TRANSFORM_OBJECTS
+    _native_effects = (
+        native_command.EFFECT_TRANSFORM_OBJECTS,
+        native_command.EFFECT_COPY_TRANSFORMED,
+        native_command.EFFECT_RIGID_TRANSFORM_OBJECTS,
+        native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+    )
     _native_ids, _native_moved = "moved", False
 
     @property
@@ -11039,14 +11073,19 @@ class ScaleCmd(_NativeTransformCmd, _ScaleBase):
         return base
 
     def feed(self, text, ctx):
-        # MEASURED `_ScaleBase._feed`: a typed factor becomes the next Enter default.
-        factor = None
+        # MEASURED `_ScaleBase._feed`: a typed factor becomes the next Enter default;
+        # Enter at the factor prompt feeds that default natively.
+        line, factor = text, None
         if self._native is not None and self._native_prompt.startswith(self.FACTOR_PROMPT[:-1]):
-            try:
-                factor = float(parse_number((text or "").strip()))
-            except ValueError:
-                pass
-        result = super().feed(text, ctx)
+            stripped = (text or "").strip()
+            if not stripped:
+                line = repr(float(self._factor_default()))
+            else:
+                try:
+                    factor = float(parse_number(stripped))
+                except ValueError:
+                    pass
+        result = super().feed(line, ctx)
         if factor is not None:
             _ScaleBase._sticky_factor[self.name] = factor
         return result

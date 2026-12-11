@@ -458,6 +458,12 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// Rigid scaling in place (#226): `nc_session_effect_points` gives the scale matrix's four
+    /// columns; each object translates by the image of its bounding-box centre. APPLIED(count).
+    RigidTransformObjects = 13,
+    /// Rigid scaling copies (#226): `nc_session_effect_points` gives the scale matrix's four
+    /// columns; each copy translates by the image of its bounding-box centre. APPLIED(names).
+    CopyRigidTransformed = 14,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -478,6 +484,9 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Names and the scale matrix's columns for Rigid scaling in place / copied (#226).
+    RigidTransformObjects(Vec<String>, [[f64; 3]; 4]),
+    CopyRigidTransformed(Vec<String>, [[f64; 3]; 4]),
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +516,8 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::RigidTransformObjects(..) => EffectKind::RigidTransformObjects,
+            Payload::CopyRigidTransformed(..) => EffectKind::CopyRigidTransformed,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -754,12 +765,29 @@ impl Session {
                     },
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
-                            Ok(Some((m, defining))) if c == CommandId::Mirror => {
-                                let _ = defining;
-                                Payload::CopyTransformed(self.object_set(), m)
-                            }
                             Ok(Some((m, defining))) => {
-                                Payload::TransformObjects(self.object_set(), m, defining)
+                                let copy = matches!(
+                                    self.protocol.option_value("Copy"),
+                                    Some(Value::Bool(true))
+                                );
+                                let rigid = matches!(
+                                    self.protocol.option_value("Rigid"),
+                                    Some(Value::Bool(true))
+                                );
+                                if c == CommandId::Scale && rigid {
+                                    let _ = defining;
+                                    if copy {
+                                        Payload::CopyRigidTransformed(self.object_set(), m)
+                                    } else {
+                                        Payload::RigidTransformObjects(self.object_set(), m)
+                                    }
+                                } else if c == CommandId::Mirror || (c == CommandId::Scale && copy)
+                                {
+                                    let _ = defining;
+                                    Payload::CopyTransformed(self.object_set(), m)
+                                } else {
+                                    Payload::TransformObjects(self.object_set(), m, defining)
+                                }
                             }
                             Ok(None) => {
                                 // MEASURED `_TransformCmd.execute`: a reference point asks for
@@ -934,6 +962,11 @@ impl Session {
     /// POINT step, Scale's a number (the new size) or a point; relative input is read from
     /// the first reference point. Enter cancels, a typo re-prompts.
     fn second_reference(&mut self, input: Input, ctx: &Context) -> Step {
+        if let Input::Text(t) = input {
+            if let Some(step) = self.protocol.try_option(t, ctx) {
+                return step;
+            }
+        }
         let first = match self.protocol.args.get(2) {
             Some(Arg::Point(p)) => *p,
             _ => unreachable!("a second reference follows a first reference point"),
@@ -1177,17 +1210,18 @@ impl Session {
                     }
                 }
             }
-            if self.awaiting_second && input != Input::Cancel {
-                let step = next.second_reference(input, ctx);
-                return Ok(next.after(request, step));
-            }
-            // MEASURED `_ScaleBase._enter_default`: Enter at the factor step takes the
-            // session's last typed factor, which the host owns.
-            let blank = matches!(input, Input::Enter)
-                || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
-            if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
-                return Err(Error::Unsupported);
-            }
+        }
+        if self.awaiting_second && input != Input::Cancel {
+            let step = next.second_reference(input, ctx);
+            return Ok(next.after(request, step));
+        }
+        // MEASURED `_ScaleBase._enter_default`: Enter at the factor step takes the default
+        // factor (1.0 in a fresh session; the host substitutes its sticky factor as text).
+        let blank = matches!(input, Input::Enter)
+            || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
+        if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
+            let step = next.protocol.feed_text("1", ctx);
+            return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Copy)
             && self.protocol.step_index == 2
@@ -1232,7 +1266,6 @@ impl Session {
                 "UseLastDirection",
             ],
             CommandId::Rotate => &["Copy", "UseLastCenter"],
-            CommandId::Scale => &["Copy", "Rigid"],
             CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
             _ => return None,
@@ -1304,7 +1337,9 @@ impl Session {
             | Payload::TranslateObjects(names, _)
             | Payload::CopyObjects(names, _)
             | Payload::TransformObjects(names, ..)
-            | Payload::CopyTransformed(names, _) => names,
+            | Payload::CopyTransformed(names, _)
+            | Payload::RigidTransformObjects(names, _)
+            | Payload::CopyRigidTransformed(names, _) => names,
             _ => &[],
         })
     }
@@ -1328,7 +1363,9 @@ impl Session {
             Payload::TransformObjects(_, m, ref defining) => {
                 m.iter().chain(defining.iter()).copied().collect()
             }
-            Payload::CopyTransformed(_, m) => m.to_vec(),
+            Payload::CopyTransformed(_, m)
+            | Payload::RigidTransformObjects(_, m)
+            | Payload::CopyRigidTransformed(_, m) => m.to_vec(),
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
@@ -1367,12 +1404,15 @@ impl Session {
             Outcome::Applied { revision, text }
                 if matches!(
                     pending.kind(),
-                    EffectKind::CopyObjects | EffectKind::CopyTransformed
+                    EffectKind::CopyObjects
+                        | EffectKind::CopyTransformed
+                        | EffectKind::CopyRigidTransformed
                 ) =>
             {
                 let (names, sets) = match &pending.payload {
                     Payload::CopyObjects(names, vectors) => (names, vectors.len()),
-                    Payload::CopyTransformed(names, _) => (names, 1),
+                    Payload::CopyTransformed(names, _)
+                    | Payload::CopyRigidTransformed(names, _) => (names, 1),
                     _ => unreachable!("kind matches payload"),
                 };
                 // Text: the created display names, ", "-separated (MEASURED message).
@@ -1394,12 +1434,19 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                let verb = if pending.kind() == EffectKind::CopyTransformed {
-                    "Mirrored" // MEASURED `_TransformCmd._commit` with Copy (Mirror's verb)
-                } else {
-                    "Created"
+                let message = match (pending.kind(), self.command) {
+                    (EffectKind::CopyRigidTransformed, _) => {
+                        format!("Moved {made} copy(ies) rigidly: {text}")
+                    }
+                    (EffectKind::CopyTransformed, Some(CommandId::Mirror)) => {
+                        format!("Mirrored {made} copy(ies): {text}")
+                    }
+                    (EffectKind::CopyTransformed, Some(CommandId::Scale)) => {
+                        format!("Scaled {made} copy(ies): {text}")
+                    }
+                    _ => format!("Created {made} copy(ies): {text}"),
                 };
-                (Transition::Done, format!("{verb} {made} copy(ies): {text}"))
+                (Transition::Done, message)
             }
             Outcome::Applied { revision, text } if pending.kind() == EffectKind::DeleteObjects => {
                 let Payload::DeleteObjects(names) = &pending.payload else {
@@ -1426,17 +1473,21 @@ impl Session {
                     Payload::HideObjects(names)
                     | Payload::LockObjects(names)
                     | Payload::TranslateObjects(names, _)
-                    | Payload::TransformObjects(names, ..) => names.len(),
+                    | Payload::TransformObjects(names, ..)
+                    | Payload::RigidTransformObjects(names, _) => names.len(),
                     _ => usize::MAX,
                 };
                 if changed > bound || revision < pending.base_revision {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                let message = match self.command {
+                let message = match (pending.kind(), self.command) {
+                    (EffectKind::RigidTransformObjects, _) => {
+                        format!("Moved {changed} object(s) rigidly")
+                    }
                     // MEASURED `_TransformCmd._commit`: "<verb> <n> object(s)".
-                    Some(CommandId::Rotate) => format!("Rotated {changed} object(s)"),
-                    Some(CommandId::Scale) => format!("Scaled {changed} object(s)"),
+                    (_, Some(CommandId::Rotate)) => format!("Rotated {changed} object(s)"),
+                    (_, Some(CommandId::Scale)) => format!("Scaled {changed} object(s)"),
                     _ => mode_message(pending.kind(), changed),
                 };
                 (Transition::Done, message)
@@ -1497,6 +1548,7 @@ impl EffectKind {
                 | Self::UnlockLocked
                 | Self::TranslateObjects
                 | Self::TransformObjects
+                | Self::RigidTransformObjects
         )
     }
 }

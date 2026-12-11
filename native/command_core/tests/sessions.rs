@@ -1993,8 +1993,6 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         (10, "c", 0),
         (10, "UseLastCenter", 0),
         (10, "Copy=Yes", 1),
-        (11, "r", 0),
-        (11, "Copy", 1),
         (12, "3Point", 0),
         (12, "c", 0),
         (12, "x", 1),
@@ -2024,18 +2022,6 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         );
         nc_session_destroy(s);
     }
-    // Enter at Scale's factor step takes the host's last factor: Unsupported, unchanged.
-    let (s, _) = create_command(11, 0, &ctx);
-    feed(s, &with_context(text(1, 0, "1,2,0"), &ctx)).unwrap();
-    assert_eq!(
-        feed(s, &with_context(input(2, 0, INPUT_ENTER), &ctx)).err(),
-        Some(UNSUPPORTED)
-    );
-    assert_eq!(
-        feed(s, &with_context(text(2, 0, " "), &ctx)).err(),
-        Some(UNSUPPORTED)
-    );
-    nc_session_destroy(s);
     // Outcomes: in-place transforms resolve by count, Mirror's copies by names.
     for (command, text_, revision, message) in [
         (10, "1", 3, "Rotated 1 object(s)"),
@@ -2077,6 +2063,213 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         assert_eq!((done.transition, done.message.as_str()), (3, message));
         nc_session_destroy(s);
     }
+}
+
+#[test]
+fn scale_copy_rigid_and_enter_factor_traces_match_python() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+
+    // 1. Scale Copy=Yes (Rigid=No): COPY_TRANSFORMED (11), exact same matrix, "Scaled N copy(ies): ...".
+    let (s, e) = transform(11, &["1,2,0", "Copy", "2.5"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    let scale_matrix = effect_points(s, e.request, e.effect).unwrap();
+    assert_eq!(scale_matrix.len(), 4);
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "Scale1")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "a created copy must advance the revision"
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Scale1, Scale2")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "at most one copy per selected name"
+    );
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Scale1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Scaled 1 copy(ies): Scale1")
+    );
+    nc_session_destroy(s);
+
+    // 2. Scale Rigid=Yes (Copy=No): RIGID_TRANSFORM_OBJECTS (13), exact matrix, "Moved N object(s) rigidly".
+    let (s, e) = transform(11, &["r", "1,2,0", "2.5"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    assert_eq!(
+        effect_points(s, e.request, e.effect).unwrap(),
+        scale_matrix,
+        "Rigid carries the exact same scale matrix bitwise"
+    );
+    let c = claim(s, e.request, e.effect, 3).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (13, 3, [0.0; 3])
+    );
+    assert_eq!(
+        resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "2")).unwrap_err(),
+        MALFORMED,
+        "count bounded by selected names"
+    );
+    let done = resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Moved 1 object(s) rigidly")
+    );
+    nc_session_destroy(s);
+
+    // 3. Scale Copy=Yes + Rigid=Yes: COPY_RIGID_TRANSFORMED (14), "Moved N copy(ies) rigidly: ...".
+    let (s, e) = transform(11, &["Copy=Yes", "1,2,0", "Rigid=Yes", "2.5"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 14));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    assert_eq!(effect_points(s, e.request, e.effect).unwrap(), scale_matrix);
+    let c = claim(s, e.request, e.effect, 3).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (14, 3, [0.0; 3])
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "Scale1")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "a rigid copy must advance the revision"
+    );
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Scale1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Moved 1 copy(ies) rigidly: Scale1")
+    );
+    nc_session_destroy(s);
+
+    // 4. Toggling Copy/Rigid back to No returns to TRANSFORM_OBJECTS (10); toggling at Second reference point works.
+    let (s, begin) = create_command(11, 3, &ctx);
+    assert_eq!(
+        begin.prompt,
+        "Base point. Press Enter for automatic. ( Copy=No  Rigid=No  SubCrv ):"
+    );
+    let tog_c = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            tog_c.transition,
+            tog_c.message.as_str(),
+            tog_c.prompt.as_str()
+        ),
+        (
+            1,
+            "Copy=Yes",
+            "Base point. Press Enter for automatic. ( Copy=Yes  Rigid=No  SubCrv ):"
+        )
+    );
+    let tog_c_off = feed(s, &with_context(text(2, 3, "Copy=No"), &ctx)).unwrap();
+    assert_eq!(tog_c_off.message, "Copy=No");
+    feed(s, &with_context(text(3, 3, "1,2,0"), &ctx)).unwrap();
+    // First reference point enters "Second reference point" step.
+    let second = feed(s, &with_context(text(4, 3, "3,2,0"), &ctx)).unwrap();
+    assert_eq!(
+        (second.transition, second.prompt.as_str()),
+        (1, "Second reference point ( Copy=No  Rigid=No  SubCrv ):")
+    );
+    // Toggling Copy and Rigid at the added Second reference point step matches Python.
+    let at_second_c = feed(s, &with_context(text(5, 3, "Copy"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            at_second_c.transition,
+            at_second_c.message.as_str(),
+            at_second_c.prompt.as_str()
+        ),
+        (
+            1,
+            "Copy=Yes",
+            "Second reference point ( Copy=Yes  Rigid=No  SubCrv ):"
+        )
+    );
+    let at_second_r = feed(s, &with_context(text(6, 3, "r"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            at_second_r.transition,
+            at_second_r.message.as_str(),
+            at_second_r.prompt.as_str()
+        ),
+        (
+            1,
+            "Rigid=Yes",
+            "Second reference point ( Copy=Yes  Rigid=Yes  SubCrv ):"
+        )
+    );
+    let at_second_s = feed(s, &with_context(text(7, 3, "s"), &ctx)).unwrap();
+    assert_eq!(
+        (at_second_s.transition, at_second_s.message.as_str()),
+        (1, "Scale: the SubCrv option is not implemented yet")
+    );
+    // New size "5" -> factor 5/2 = 2.5, with Copy=Yes + Rigid=Yes -> effect 14, same matrix!
+    let eff = feed(s, &with_context(text(8, 3, "5"), &ctx)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 14));
+    assert_eq!(
+        effect_points(s, eff.request, eff.effect).unwrap(),
+        scale_matrix
+    );
+    nc_session_destroy(s);
+
+    // 5. Enter (and blank text) at Scale's factor prompt uses default factor 1.0 natively (identity matrix).
+    let identity = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ];
+    for (use_enter, with_copy, want_kind) in
+        [(true, false, 10), (false, false, 10), (true, true, 11)]
+    {
+        let (s, _) = create_command(11, 3, &ctx);
+        let mut req = 1;
+        if with_copy {
+            feed(s, &with_context(text(req, 3, "Copy"), &ctx)).unwrap();
+            req += 1;
+        }
+        feed(s, &with_context(text(req, 3, "1,2,0"), &ctx)).unwrap();
+        req += 1;
+        let inp = if use_enter {
+            with_context(input(req, 3, INPUT_ENTER), &ctx)
+        } else {
+            with_context(text(req, 3, "   "), &ctx)
+        };
+        let eff = feed(s, &inp).unwrap();
+        assert_eq!((eff.transition, eff.effect_kind), (2, want_kind));
+        assert_eq!(effect_points(s, eff.request, eff.effect).unwrap(), identity);
+        nc_session_destroy(s);
+    }
+
+    // 6. Enter at Scale's Second reference point still cancels.
+    let (s, _) = create_command(11, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "1,2,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 3, "3,2,0"), &ctx)).unwrap();
+    let cancel = feed(s, &with_context(input(3, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(
+        (cancel.transition, cancel.message.as_str()),
+        (4, "Scale cancelled")
+    );
+    nc_session_destroy(s);
 }
 
 // ------------------------------------------------------------------ Circle (#220)

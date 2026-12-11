@@ -44,7 +44,7 @@ extern "C" {
 #define NC_COMMAND_LINE 8u    /* #219: start, end, BothSides; other modes are the host's (NC_UNSUPPORTED) */
 #define NC_COMMAND_COPY 9u    /* #224: set, from, repeated to; every option is the host's (NC_UNSUPPORTED) */
 #define NC_COMMAND_ROTATE 10u /* #225: set, centre, angle or two reference points; Copy/UseLastCenter: host */
-#define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
+#define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
 
@@ -76,6 +76,11 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* Rigid scaling (#226): nc_session_effect_points gives the 3x4 scale matrix's four COLUMNS,
+ * like TRANSFORM_OBJECTS/COPY_TRANSFORMED, but each object translates by the image of its
+ * bounding-box centre rather than scaling its geometry. */
+#define NC_EFFECT_RIGID_TRANSFORM_OBJECTS 13u /* in place; APPLIED as TRANSLATE ("Moved <n> object(s) rigidly") */
+#define NC_EFFECT_COPY_RIGID_TRANSFORMED 14u  /* copies; APPLIED as COPY_OBJECTS ("Moved <n> copy(ies) rigidly: <names>") */
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
