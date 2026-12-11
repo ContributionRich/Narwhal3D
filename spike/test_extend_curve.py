@@ -122,6 +122,12 @@ class NativeExtendDllTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ne.parse_style("Cubic")
 
+            self.assertEqual(ne.parse_join("merge"), (ne.JOIN_MODE_MERGE, "Merge"))
+            self.assertEqual(ne.parse_join(" Yes "), (ne.JOIN_MODE_YES, "Yes"))
+            self.assertEqual(ne.parse_join("NO"), (ne.JOIN_MODE_NO, "No"))
+            with self.assertRaises(ValueError):
+                ne.parse_join("Maybe")
+
             self.assertEqual(ne.natural_style(ne.SEG_POLYLINE), "Line")
             self.assertEqual(ne.natural_style(ne.SEG_ARC), "Arc")
             self.assertEqual(ne.natural_style(ne.SEG_OTHER), "Smooth")
@@ -285,6 +291,7 @@ class NativeExtendDllTests(unittest.TestCase):
             "_orient",
             "_normalise_end",
             "_normalise_style",
+            "_normalise_join",
             "_end_point_and_outward_tangent",
             "_sub",
             "_dist",
@@ -352,7 +359,7 @@ class ExtendSdkAndCommandTests(unittest.TestCase):
         joined = extend.extend_curve(nurbs, "End", 2.0, style="Line", tolerance=1e-4)
         self.assertIsInstance(joined, r3.PolyCurve)
         self.assertEqual(joined.SegmentCount, 2)
-        self.assertEqual(joined.HasGap(), 0)
+        self.assertFalse(joined.HasGap)
 
         # 5. Arc full-turn refusal & closed curve refusal
         with self.assertRaisesRegex(ValueError, "full turn"):

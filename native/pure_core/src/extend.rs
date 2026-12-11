@@ -1816,7 +1816,12 @@ mod tests {
         })
         .unwrap();
         match arc_yes {
-            ExtendPlan::JoinArc { lo, hi, keep_end, join_order } => {
+            ExtendPlan::JoinArc {
+                lo,
+                hi,
+                keep_end,
+                join_order,
+            } => {
                 approx_eq(lo, FRAC_PI_2, 1e-12);
                 approx_eq(hi, FRAC_PI_2 + 0.5, 1e-12);
                 assert_eq!(keep_end, ExtendEnd::Start);
