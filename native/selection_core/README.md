@@ -17,8 +17,8 @@ segments produced for a viewport must never replace analytic OCCT/openNURBS geom
 Build and validate from the repository root:
 
 ```text
-tools/blender-patched/5.2/python/bin/python3.13 scripts/build_selection_core.py --reproducible
-tools/blender-patched/5.2/python/bin/python3.13 scripts/verify_selection_core.py artifacts/selection-core
+scripts/source_tools.sh selection-core build --reproducible
+scripts/source_tools.sh selection-core verify artifacts/selection-core
 tools/blender-patched/5.2/python/bin/python3.13 spike/test_rust_selection_core.py
 ```
 

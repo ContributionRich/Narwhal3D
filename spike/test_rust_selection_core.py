@@ -45,7 +45,7 @@ LIB_PATH = library_path()
 if not LIB_PATH.is_file():
     raise SystemExit(
         "Rust selection core is not built; run: "
-        "scripts/build_selection_core.py --reproducible"
+        "scripts/source_tools.sh selection-core build --reproducible"
     )
 
 lib = ctypes.CDLL(str(LIB_PATH))

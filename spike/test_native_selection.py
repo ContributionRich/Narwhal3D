@@ -38,7 +38,7 @@ LIBRARY = next((path for path in candidates if path is not None and path.is_file
 if not LIBRARY.is_file():
     raise SystemExit(
         "Rust selection core is not built; run "
-        "scripts/build_selection_core.py --reproducible"
+        "scripts/source_tools.sh selection-core build --reproducible"
     )
 
 checks = 0
