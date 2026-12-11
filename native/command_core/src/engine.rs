@@ -389,6 +389,7 @@ impl CommandId {
                         cancel_on_empty_set: false,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
+                        step_options: Vec::new(),
                     })
                 })
                 .clone(),

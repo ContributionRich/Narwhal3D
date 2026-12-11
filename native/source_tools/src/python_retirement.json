@@ -2976,7 +2976,10 @@
           "spike/test_curve_options.py"
         ],
         "mutants": [
-          "native/command_core/src/rectangle.rs axis_aligned_corners drops CPlane transform: Rust sessions.rs and Python test_rectangle_command_core.py RED"
+          "native/command_core/src/rectangle.rs axis_aligned_corners drops CPlane transform: Rust sessions.rs and Python test_rectangle_command_core.py RED",
+          "native/command_core/src/rectangle.rs snapshot permits_ortho disabled (false && permits_ortho): Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED",
+          "native/command_core/src/rectangle.rs build_payload r=0 check radius <= ZERO_TOL -> radius < -1.0: Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED (emits 5 points instead of 4)",
+          "native/command_core/src/rectangle.rs Vertical corners three_point_corners(a, b_proj, ...) -> (a, b, ...): Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED (pts[1] elevated instead of [4,0,0])"
         ]
       },
       "issue": 320,

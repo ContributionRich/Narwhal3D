@@ -5142,7 +5142,9 @@ class RectangleCmd(Command):
         except BaseException:
             self._unwind(ctx, owns)
             raise
-        self._publication = None
+        publication, self._publication = self._publication, None
+        if publication is not None and publication["rollback"] is not None:
+            publication["rollback"].release()
         return result
 
     def _apply_cursor_sign(self, text, plane, ctx):
@@ -5215,24 +5217,17 @@ class RectangleCmd(Command):
                 if len(pts) == 5 and pts[4][0] > 1e-12
                 else bridge.make_polyline([*corners, corners[0]], degree=1))
         if getattr(ctx, "undo", None) is not None:
-            entry = selection_state._state.get(ctx.model)
             self._publication = {
                 "baseline": ctx.model.snapshot(),
+                "rollback": ctx.model.rollback_scope(),
                 "record": ctx.undo._open,
                 "captured": ctx.undo.captured,
                 "counter": ctx.counters.get("Rectangle"),
-                "created": None if entry is None else (
-                    list(entry["created"]), list(entry["batch"]) if "batch" in entry else None),
+                "created": selection_state.snapshot_created(ctx.model),
             }
         _, display_name = ctx.add_geometry(geom, "Rectangle")
-        rev = _registry_revision(ctx)
-        if rev <= reply.effect_revision and hasattr(ctx.model, "snapshot"):
-            # Lightweight headless contexts (e.g. FakeCtx) call model.add_object
-            # without register_blender_object; observe the real object table so the
-            # registry revision reflects the actual document addition.
-            ctx.model.snapshot()
-            rev = _registry_revision(ctx)
-        done = session.resolve(reply, native_command.APPLIED, rev, display_name)
+        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
+                               display_name)
         session.close()
         return done.message, True
 
@@ -5244,28 +5239,26 @@ class RectangleCmd(Command):
                 baseline = publication["baseline"]
                 if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
                     ctx.model.validate_restore(baseline)
-                    ctx._restore_document(baseline)
+                    ctx._restore_document(baseline, publication["rollback"])
                 if not publication["captured"]:
                     publication["record"].before = None
                 if publication["counter"] is None:
                     ctx.counters.pop("Rectangle", None)
                 else:
                     ctx.counters["Rectangle"] = publication["counter"]
-                entry = selection_state._state.get(ctx.model)
-                if entry is not None and publication["created"] is not None:
-                    created, batch = publication["created"]
-                    entry["created"][:] = created
-                    if batch is None:
-                        entry.pop("batch", None)
-                    else:
-                        entry["batch"] = batch
+                if publication["created"] is not None:
+                    selection_state.restore_created(ctx.model, publication["created"])
         finally:
             try:
                 if stack.recording:
                     stack.abandon() if owns else ctx.end_undo()
             finally:
-                if self._native is not None:
-                    self._native.close()
+                try:
+                    if publication is not None and publication["rollback"] is not None:
+                        publication["rollback"].release()
+                finally:
+                    if self._native is not None:
+                        self._native.close()
 
     def execute(self, ctx: NarwhalContext):
         raise native_command.CommandError("Rectangle executes through its native session")
