@@ -160,6 +160,15 @@ int32_t narwhal_master_rollback_restore_v1(uint64_t token, uint32_t whole,
                                            uint64_t *restored, uint64_t *changed);
 int32_t narwhal_master_rollback_release_v1(uint64_t token, uint64_t *freed);
 int32_t narwhal_master_rollback_stats_v1(uint64_t *open);
+/* Additive clipboard fragment envelope ABI1 (clipboard_envelope.rs).
+ * Stateless UTF-8 JSON encode/decode for Narwhal3D document-fragment envelopes
+ * (prefix, version gate, base64, streaming-bounded zlib, JSON schema + layer cycles).
+ * Returns -1 with zero writes on null input/output, overlapping buffers, or oversized
+ * descriptors; otherwise returns required byte length and copies only when <= capacity.
+ */
+uint32_t narwhal_clipboard_envelope_abi(void);
+ptrdiff_t narwhal_clipboard_envelope_json(const uint8_t *input, size_t length,
+                                          uint8_t *output, size_t capacity);
 #ifdef __cplusplus
 }
 #endif
