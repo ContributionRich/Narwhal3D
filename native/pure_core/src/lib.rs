@@ -114,6 +114,7 @@ pub mod units_layer_states;
 pub mod user_text_policy;
 pub mod vector_export;
 pub mod weld;
+pub mod zoom_dynamic;
 
 use std::mem::{align_of, size_of};
 use std::slice;

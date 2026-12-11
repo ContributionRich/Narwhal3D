@@ -21208,7 +21208,7 @@ class ZoomCmd(Command):
     name = "Zoom"
     description = ("Frame objects in the viewport. "
                    "Options: Extents / Selected / All / 1to1 / Dynamic "
-                   "(Extents, Selected, and 1to1 implemented).")
+                   "(Extents, Selected, 1to1, and Dynamic implemented).")
     steps = []
     records_undo = False        # view change only, no document change
     options = (
@@ -21218,6 +21218,28 @@ class ZoomCmd(Command):
         opts.Option("1to1", opts.MODE, help="Parallel screen scale at assumed 96 DPI, not monitor-calibrated."),
         opts.Option("Dynamic", opts.MODE, help="Interactive zoom."),
     )
+
+    @property
+    def prompt(self):
+        if self.is_dynamic_active():
+            return "Zoom Dynamic (hold left mouse button and drag up/down, Esc to cancel):"
+        return super().prompt
+
+    def is_dynamic_active(self) -> bool:
+        return getattr(self, "_dynamic_state", None) is not None
+
+    def is_dynamic_dragging(self) -> bool:
+        st = getattr(self, "_dynamic_state", None)
+        return bool(st is not None and st.get("dragging"))
+
+    def _feed(self, text, ctx):
+        done_msg = getattr(self, "_dynamic_done_msg", None)
+        if done_msg is not None:
+            self._dynamic_done_msg = None
+            return done_msg, True
+        if self.is_dynamic_active() and not (text or "").strip():
+            return self.on_dynamic_release()
+        return super()._feed(text, ctx)
 
     def on_mode(self, name, ctx):
         if name == "All":
@@ -21232,10 +21254,131 @@ class ZoomCmd(Command):
         if name == "1to1":
             return self._zoom_1to1(ctx)
         if name == "Dynamic":
-            # OURS (#64): interactive dynamic drag zoom requires modal viewport input
-            # handling which is not built yet; keep refusing explicitly by name.
-            return "Zoom: the Dynamic option is not implemented yet", True
+            return self._begin_dynamic(ctx)
         return f"Zoom: the {name} option is not implemented yet", True
+
+    def _capture_dynamic_pane(self, area):
+        """Snapshot `area`'s starting camera state for Zoom Dynamic."""
+        import math
+        from . import views
+
+        sp = area.spaces.active if area and area.spaces else None
+        r3d = getattr(sp, "region_3d", None)
+        if r3d is None:
+            return None, "No 3D viewport"
+        persp = getattr(r3d, "view_perspective", "ORTHO")
+        if persp == "CAMERA":
+            return None, "Zoom Dynamic: camera views are not implemented yet; view unchanged"
+        try:
+            dist = float(r3d.view_distance)
+            loc = tuple(float(v) for v in getattr(r3d, "view_location", views.VIEW_TARGET))
+            rot = tuple(float(v) for v in getattr(r3d, "view_rotation", views.VIEW_TOP))
+        except (TypeError, ValueError):
+            return None, "Zoom Dynamic: invalid viewport camera state; view unchanged"
+        if not (math.isfinite(dist) and dist > 0.0 and len(loc) == 3
+                and all(math.isfinite(v) for v in loc)):
+            return None, "Zoom Dynamic: invalid viewport camera state; view unchanged"
+        try:
+            from . import ui
+            pane_key = ui.pane_label(area)
+        except Exception:  # noqa: BLE001
+            pane_key = views.quat_to_label(rot, persp) if len(rot) == 4 else persp
+        return {
+            "area": area,
+            "r3d": r3d,
+            "pane_key": pane_key,
+            "start_distance": dist,
+            "start_location": loc,
+            "start_rotation": rot,
+            "start_perspective": persp,
+            "dragging": False,
+            "drag_start_y": None,
+            "moved": False,
+        }, None
+
+    def _begin_dynamic(self, ctx: NarwhalContext):
+        """Enter interactive drag-zoom mode on the active viewport (#471)."""
+        import bpy
+
+        try:
+            from . import ui
+            area = ui.active_pane_area()
+        except Exception:  # noqa: BLE001
+            area = next((a for a in bpy.context.screen.areas if a.type == "VIEW_3D"), None)
+        if area is None:
+            return "No 3D viewport", True
+        state, err = self._capture_dynamic_pane(area)
+        if err is not None:
+            return err, True
+        self._dynamic_state = state
+        self._dynamic_done_msg = None
+        return "Zoom Dynamic: hold left mouse button and drag up/down to zoom (Esc to cancel)", False
+
+    def on_dynamic_press(self, mouse_y: float, area=None) -> bool:
+        """Begin a dynamic-zoom drag at screen coordinate `mouse_y`."""
+        st = getattr(self, "_dynamic_state", None)
+        if st is None:
+            return False
+        if area is not None and area is not st["area"]:
+            new_st, err = self._capture_dynamic_pane(area)
+            if err is not None:
+                return False
+            st = self._dynamic_state = new_st
+        st["dragging"] = True
+        st["drag_start_y"] = float(mouse_y)
+        return True
+
+    def on_dynamic_drag(self, mouse_y: float):
+        """Apply one pointer-y drag update via Rust `zoom_dynamic_step`."""
+        from . import views
+
+        st = getattr(self, "_dynamic_state", None)
+        if st is None or not st["dragging"] or st["drag_start_y"] is None:
+            return None
+        delta_y = float(mouse_y) - st["drag_start_y"]
+        new_dist, factor, target = views.zoom_dynamic_step(
+            st["start_distance"], st["start_location"], delta_y
+        )
+        st["r3d"].view_distance = new_dist
+        st["moved"] = True
+        st["area"].tag_redraw()
+        return new_dist, factor, target
+
+    def on_dynamic_release(self):
+        """Commit an interactive dynamic zoom and record one view-undo entry."""
+        from . import views
+
+        st = getattr(self, "_dynamic_state", None)
+        self._dynamic_state = None
+        if st is None:
+            return None, True
+        if st["moved"]:
+            views.push_view_undo(st["pane_key"], {
+                "location": st["start_location"],
+                "distance": st["start_distance"],
+                "rotation": st["start_rotation"],
+                "perspective": st["start_perspective"],
+            })
+        msg = "Zoom Dynamic complete" if st["moved"] else "Zoom Dynamic: view unchanged"
+        self._dynamic_done_msg = msg
+        return msg, True
+
+    def on_cancel(self):
+        """Esc restores the starting view without pushing a view-undo entry."""
+        st = getattr(self, "_dynamic_state", None)
+        self._dynamic_state = None
+        self._dynamic_done_msg = None
+        if st is None:
+            return
+        r3d = st["r3d"]
+        r3d.view_distance = st["start_distance"]
+        if hasattr(r3d, "view_location"):
+            r3d.view_location = st["start_location"]
+        if hasattr(r3d, "view_rotation"):
+            r3d.view_rotation = st["start_rotation"]
+        if hasattr(r3d, "view_perspective"):
+            r3d.view_perspective = st["start_perspective"]
+        st["area"].tag_redraw()
 
     def _zoom_1to1(self, ctx: NarwhalContext):
         """Set a 1:1 screen scale on the active viewport (or all parallel viewports if All).
