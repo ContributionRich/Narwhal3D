@@ -303,7 +303,7 @@ fn format_value(v: &Value) -> String {
     }
 }
 
-enum Match {
+pub(crate) enum Match {
     None,
     Message(String),
     Set(usize, Value),
@@ -476,7 +476,7 @@ impl Protocol {
     }
 
     /// `options.match`.
-    fn match_option(&self, text: &str) -> Match {
+    pub(crate) fn match_option(&self, text: &str) -> Match {
         let raw = strip(text);
         if self.desc.options.is_empty() || raw.is_empty() {
             return Match::None;
@@ -626,6 +626,32 @@ impl Protocol {
     pub fn retract(&mut self) {
         self.args.pop();
         self.step_index = self.args.len();
+    }
+
+    pub(crate) fn pending_option_index(&self) -> Option<usize> {
+        self.pending_option
+    }
+
+    pub(crate) fn set_pending_option(&mut self, index: Option<usize>) {
+        self.pending_option = index;
+    }
+
+    pub(crate) fn set_option_value(&mut self, index: usize, value: Option<Value>) {
+        if let Some(slot) = self.values.get_mut(index) {
+            *slot = value;
+        }
+    }
+
+    pub(crate) fn option_spec(&self, index: usize) -> Option<&OptionSpec> {
+        self.desc.options.get(index)
+    }
+
+    pub(crate) fn option_value_at(&self, index: usize) -> Option<&Value> {
+        self.values.get(index).and_then(|v| v.as_ref())
+    }
+
+    pub(crate) fn format_option_at(&self, index: usize) -> String {
+        self.format_option(index)
     }
 
     /// The option `line` would select in `feed_text` (a mode branch, a value set, or a

@@ -242,6 +242,25 @@ session cancels. Measured parity of option resolution: `opts.match("o")` branche
 `"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
 overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
 
+## `FilletEdge` and `ChamferEdge` (#232)
+
+MEASURED from `narwhal3d/solid_commands.py` (`_EdgeBevelCmd`, `FilletEdgeCmd`,
+`ChamferEdgeCmd`): two-phase edge selection (`SELECT_EDGES` -> `EDIT_HANDLES`) with
+per-edge `(r0, r1)` radius/distance laws, single-owner enforcement, `ShowRadius`/
+`ShowChamferDistance`, `NextRadius`/`NextChamferDistance`, `Preview`, `TrimAndJoin`,
+`SelectEdges`, and explicit `History` refusal.
+
+| input | result |
+|---|---|
+| `INPUT_POINT` `[edge_id, +1 / -1, 0]` with `selection=[owner]` | adds/removes `edge_id` on `owner` in `SELECT_EDGES`; cross-solid or wrong-phase picks refuse |
+| `INPUT_POINT` `[edge_id, 2/3/4, r]` with `selection=[owner]` | sets scalar (`2`) or endpoint `0`/`1` (`3`/`4`, fillet `EDIT_HANDLES` only) radius; non-positive refused |
+| Enter in `SELECT_EDGES` with edges | advances to `EDIT_HANDLES` |
+| Enter in `EDIT_HANDLES` | `Effect FILLET_EDGES` (13) / `CHAMFER_EDGES` (14): `effect_names=[owner]`, `effect_points=[[default_size, trim_and_join, count], [edge_id, r0, r1], ...]` |
+| `ChainEdges`, `AutoChain`, `ChainContinuity`, `Direction`, `AngleTolerance`, `GapTolerance`, `FaceEdges`, `PreviousEdgeSelection`, `Edit` | `NC_UNSUPPORTED`, nothing changed: the host replays into Python |
+| `History` | `"<Command>: History is not implemented yet"` |
+| `APPLIED(display)` (revision > base) | `Done`, `"Filleted/Chamfered <n> edge(s) of <owner> at radius/distance <r>: <display>"` |
+| `FAILED(reason)` (revision == base) | `Failed`, `"<Command>: unable to fillet/chamfer <owner> at radius/distance <r> -- <reason>. Nothing was changed."` |
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

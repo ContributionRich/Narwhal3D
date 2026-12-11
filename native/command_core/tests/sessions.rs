@@ -2505,3 +2505,291 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+#[test]
+fn fillet_edge_lifecycle_emits_typed_effect_and_acknowledges_applied() {
+    let box_sel = ["Box"];
+    let box_refs = refs(&box_sel);
+    let box_ctx = top(&box_refs);
+    let other_sel = ["OtherBox"];
+    let other_refs = refs(&other_sel);
+    let other_ctx = top(&other_refs);
+
+    let (s, first) = create_command(14, 10, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert_eq!(
+        first.prompt,
+        "Select edges to fillet. Press Enter when done ( ShowRadius=Yes  NextRadius=1  ChainEdges  FaceEdges  PreviousEdgeSelection  Preview=No  Edit ):"
+    );
+
+    // Enter with no edges selected stays in SELECT_EDGES.
+    let empty = feed(s, &input(1, 10, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (empty.transition, empty.message.as_str()),
+        (1, "FilletEdge: no edges selected")
+    );
+
+    // NextRadius inline, pending sub-prompt, and non-positive refusal.
+    let set_r = feed(s, &text(2, 10, "NextRadius=0.5")).unwrap();
+    assert_eq!(set_r.message, "FilletEdge: next edge radius 0.5");
+    let ask_r = feed(s, &text(3, 10, "NextRadius")).unwrap();
+    assert_eq!(ask_r.prompt, "Fillet radius <0.5>:");
+    let keep_r = feed(s, &input(4, 10, INPUT_ENTER)).unwrap();
+    assert!(
+        keep_r.prompt.contains("NextRadius=0.5"),
+        "{}",
+        keep_r.prompt
+    );
+    let bad_r = feed(s, &text(5, 10, "NextRadius=-2")).unwrap();
+    assert_eq!(
+        bad_r.message,
+        "FilletEdge: the radius must be positive and finite (got -2)"
+    );
+    assert!(bad_r.prompt.contains("NextRadius=1"), "reset to default");
+    feed(s, &text(6, 10, "NextRadius=0.5")).unwrap();
+
+    // Pick edges 1 and 3 on Box, reject a pick on OtherBox, remove & re-add edge 3.
+    let p1 = feed(s, &with_context(point(7, 10, [1.0, 1.0, 0.0]), &box_ctx)).unwrap();
+    assert_eq!(p1.message, "1 edge(s) selected -- press Enter when done");
+    let cross = feed(s, &with_context(point(8, 10, [2.0, 1.0, 0.0]), &other_ctx)).unwrap();
+    assert_eq!(
+        cross.message,
+        "FilletEdge: edge 2 belongs to OtherBox, but the first edge belongs to Box"
+    );
+    let p3 = feed(s, &with_context(point(9, 10, [3.0, 1.0, 0.0]), &box_ctx)).unwrap();
+    assert_eq!(p3.message, "2 edge(s) selected -- press Enter when done");
+    let rm3 = feed(s, &with_context(point(10, 10, [3.0, -1.0, 0.0]), &box_ctx)).unwrap();
+    assert_eq!(rm3.message, "1 edge(s) selected -- press Enter when done");
+    let rm_missing = feed(s, &with_context(point(11, 10, [3.0, -1.0, 0.0]), &box_ctx)).unwrap();
+    assert_eq!(rm_missing.message, "that edge is not selected");
+    feed(s, &with_context(point(12, 10, [3.0, 1.0, 0.0]), &box_ctx)).unwrap();
+
+    // First Enter enters EDIT_HANDLES.
+    let edit_handles = feed(s, &input(13, 10, INPUT_ENTER)).unwrap();
+    assert_eq!(edit_handles.transition, 1);
+    assert_eq!(
+        edit_handles.message,
+        "Edit radius handles, then press Enter to accept"
+    );
+    assert_eq!(
+        edit_handles.prompt,
+        "Select fillet handle to edit. Press Enter when done ( ShowRadius=Yes  Preview=No  TrimAndJoin=Yes  SelectEdges ):"
+    );
+
+    // Endpoint 1 radius edit on edge 1 -> variable (0.5, 1.25); non-positive refused.
+    let bad_h = feed(s, &with_context(point(14, 10, [1.0, 4.0, 0.0]), &box_ctx)).unwrap();
+    assert_eq!(
+        bad_h.message,
+        "FilletEdge: the radius must be finite and positive"
+    );
+    let ok_h = feed(s, &with_context(point(15, 10, [1.0, 4.0, 1.25]), &box_ctx)).unwrap();
+    assert_eq!(ok_h.message, "FilletEdge: radius 1.25");
+
+    // SelectEdges returns to SELECT_EDGES; scalar edit + pair restore (ops 5/6) keeps (0.5, 1.25).
+    let back = feed(s, &text(16, 10, "SelectEdges")).unwrap();
+    assert_eq!(back.message, "Select more edges. Press Enter when done.");
+    assert!(back.prompt.starts_with("Select edges to fillet."));
+    feed(s, &with_context(point(17, 10, [1.0, 2.0, 0.9]), &box_ctx)).unwrap();
+    feed(s, &with_context(point(18, 10, [1.0, 5.0, 0.5]), &box_ctx)).unwrap();
+    feed(s, &with_context(point(19, 10, [1.0, 6.0, 1.25]), &box_ctx)).unwrap();
+    feed(s, &input(20, 10, INPUT_ENTER)).unwrap();
+
+    // Second Enter emits NC_EFFECT_FILLET_EDGES (13).
+    let eff = feed(s, &input(21, 10, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    assert_eq!(eff.effect_revision, 10);
+    assert_eq!(eff.point, [0.5, 1.0, 2.0]);
+    assert_eq!(effect_names(s, 21, eff.effect).unwrap(), ["Box"]);
+    assert_eq!(
+        effect_points(s, 21, eff.effect).unwrap(),
+        [[0.5, 1.0, 2.0], [1.0, 0.5, 1.25], [3.0, 0.5, 0.5]]
+    );
+
+    let claimed = claim(s, 21, eff.effect, 10).unwrap();
+    assert_eq!((claimed.effect_kind, claimed.point), (13, [0.5, 1.0, 2.0]));
+    assert_eq!(claim(s, 21, eff.effect, 10).err(), Some(DUPLICATE));
+
+    // APPLIED must advance revision and provide a non-empty display name.
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(21, eff.effect, 10, OUTCOME_APPLIED, "Filleted_1")
+        )
+        .unwrap_err(),
+        MALFORMED
+    );
+    assert_eq!(
+        resolve(s, &outcome(21, eff.effect, 11, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(
+        s,
+        &outcome(21, eff.effect, 11, OUTCOME_APPLIED, "Filleted_1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (
+            3,
+            "Filleted 2 edge(s) of Box at radius 0.5..1.25: Filleted_1"
+        )
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn chamfer_edge_trim_and_join_no_and_endpoint_phase_refusal() {
+    let cube_sel = ["Cube"];
+    let cube_refs = refs(&cube_sel);
+    let cube_ctx = top(&cube_refs);
+
+    let (s, first) = create_command(15, 3, ptr::null());
+    assert_eq!(
+        first.prompt,
+        "Select edges to chamfer. Press Enter when done ( ShowChamferDistance=Yes  NextChamferDistance=1  ChainEdges  FaceEdges  PreviousEdgeSelection  Preview=No  Edit ):"
+    );
+    feed(s, &text(1, 3, "NextChamferDistance=0.75")).unwrap();
+    feed(s, &with_context(point(2, 3, [2.0, 1.0, 0.0]), &cube_ctx)).unwrap();
+    let handles = feed(s, &input(3, 3, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        handles.prompt,
+        "Select chamfer distance handle to edit. Press Enter when done ( ShowChamferDistance=Yes  Preview=No  TrimAndJoin=Yes  SelectEdges ):"
+    );
+    // Independent endpoint handles do not belong to ChamferEdge.
+    let bad_end = feed(s, &with_context(point(4, 3, [2.0, 3.0, 0.4]), &cube_ctx)).unwrap();
+    assert_eq!(
+        bad_end.message,
+        "ChamferEdge: handle does not belong to the current phase"
+    );
+    let ok_scalar = feed(s, &with_context(point(5, 3, [2.0, 2.0, 0.4]), &cube_ctx)).unwrap();
+    assert_eq!(ok_scalar.message, "ChamferEdge: distance 0.4");
+
+    let tj = feed(s, &text(6, 3, "TrimAndJoin=No")).unwrap();
+    assert_eq!(tj.message, "ChamferEdge: TrimAndJoin=No");
+
+    let eff = feed(s, &input(7, 3, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 14));
+    assert_eq!(eff.point, [0.75, 0.0, 1.0]);
+    assert_eq!(effect_names(s, 7, eff.effect).unwrap(), ["Cube"]);
+    assert_eq!(
+        effect_points(s, 7, eff.effect).unwrap(),
+        [[0.75, 0.0, 1.0], [2.0, 0.4, 0.4]]
+    );
+    let done = resolve(
+        s,
+        &outcome(7, eff.effect, 4, OUTCOME_APPLIED, "Chamfered_1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (
+            3,
+            "Chamfered 1 edge(s) of Cube at distance 0.4: Chamfered_1"
+        )
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn fillet_and_chamfer_kernel_refusal_surfaces_as_failed_at_base_revision() {
+    let box_sel = ["Box"];
+    let box_refs = refs(&box_sel);
+    let box_ctx = top(&box_refs);
+
+    let (s, _) = create_command(14, 7, ptr::null());
+    feed(s, &with_context(point(1, 7, [1.0, 1.0, 0.0]), &box_ctx)).unwrap();
+    feed(s, &input(2, 7, INPUT_ENTER)).unwrap();
+    let eff = feed(s, &input(3, 7, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+
+    // A failed outcome MUST stay at base revision (no partial publication).
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(3, eff.effect, 8, OUTCOME_FAILED, "radius too large")
+        )
+        .unwrap_err(),
+        MALFORMED
+    );
+    let failed = resolve(
+        s,
+        &outcome(
+            3,
+            eff.effect,
+            7,
+            OUTCOME_FAILED,
+            "radius exceeds adjacent face",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        (failed.transition, failed.message.as_str()),
+        (
+            5,
+            "FilletEdge: unable to fillet Box at radius 1 -- radius exceeds adjacent face. Nothing was changed."
+        )
+    );
+    nc_session_destroy(s);
+
+    // Cancelled outcome at base revision.
+    let (s, _) = create_command(15, 2, ptr::null());
+    feed(s, &with_context(point(1, 2, [1.0, 1.0, 0.0]), &box_ctx)).unwrap();
+    feed(s, &input(2, 2, INPUT_ENTER)).unwrap();
+    let eff = feed(s, &input(3, 2, INPUT_ENTER)).unwrap();
+    let cancelled = resolve(s, &outcome(3, eff.effect, 2, OUTCOME_CANCELLED, "")).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "ChamferEdge cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn fillet_and_chamfer_unported_options_return_unsupported_and_history_refuses() {
+    for (cmd_id, cmd_name) in [(14, "FilletEdge"), (15, "ChamferEdge")] {
+        let (s, _) = create_command(cmd_id, 0, ptr::null());
+        for opt in [
+            "ChainEdges",
+            "FaceEdges",
+            "PreviousEdgeSelection",
+            "Edit",
+            "AutoChain=No",
+            "ChainContinuity=Position",
+            "Direction=Forward",
+            "AngleTolerance=5",
+            "GapTolerance=0.01",
+        ] {
+            assert_eq!(
+                feed(s, &text(1, 0, opt)).unwrap_err(),
+                UNSUPPORTED,
+                "{cmd_name} {opt} must return NC_UNSUPPORTED without mutating state"
+            );
+        }
+        // State is unchanged: request 1 still succeeds natively.
+        let hist = feed(s, &text(1, 0, "History")).unwrap();
+        assert_eq!(
+            (hist.transition, hist.message.as_str()),
+            (
+                1,
+                format!("{cmd_name}: History is not implemented yet").as_str()
+            )
+        );
+        let free = feed(s, &text(2, 0, "0,0,0")).unwrap();
+        assert_eq!(
+            (free.transition, free.message.as_str()),
+            (
+                1,
+                format!(
+                    "{cmd_name}: select an edge in the viewport; whole-object and point input are not accepted"
+                )
+                .as_str()
+            )
+        );
+        let esc = feed(s, &input(3, 0, INPUT_CANCEL)).unwrap();
+        assert_eq!(
+            (esc.transition, esc.message.as_str()),
+            (4, format!("{cmd_name} cancelled").as_str())
+        );
+        nc_session_destroy(s);
+    }
+}

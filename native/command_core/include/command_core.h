@@ -47,6 +47,8 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_FILLET_EDGE 14u  /* #232: edge selection, radii, TrimAndJoin; ChainEdges/FaceEdges/PreviousEdgeSelection/Edit: host */
+#define NC_COMMAND_CHAMFER_EDGE 15u /* #232: edge selection, distances, TrimAndJoin; ChainEdges/FaceEdges/PreviousEdgeSelection/Edit: host */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,6 +78,12 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* Edge bevel effects (#232): nc_session_effect_names gives {owner_name}; nc_session_effect_points
+ * gives {[default_size, trim_and_join (1.0/0.0), edge_count], [edge_id, r0, r1], ...};
+ * point[] = [default_size, trim_and_join, edge_count]. APPLIED: revision > base, text = display
+ * name. FAILED: revision == base, text = kernel reason. */
+#define NC_EFFECT_FILLET_EDGES 13u
+#define NC_EFFECT_CHAMFER_EDGES 14u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
