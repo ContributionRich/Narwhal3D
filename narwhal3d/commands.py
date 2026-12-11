@@ -12023,20 +12023,29 @@ class _BooleanCmd(Command):
         cplane_cur = self._active_cplane(ctx)
         session = native_command.Session(cmd_id, self._bool_rev(ctx), cplane_cur, coords.MODEL_UNIT, ())
         self._native = session
-        reply = self._sync_preset_options(session, ctx, session.first)
-        if len(self.steps) == 2 and self.args and not all(isinstance(a, (list, tuple)) for a in self.args[:2]):
-            flat = self._operand_names()
-            groups = [flat[:1], flat[1:]]
-        else:
-            groups = [list(a) if isinstance(a, (list, tuple)) else [a] for a in self.args]
-        for group in groups:
-            if reply.transition != native_command.PROMPT:
-                break
-            for name in group:
-                reply = session.feed(native_command.INPUT_TEXT, name, self._bool_rev(ctx), cplane_cur, coords.MODEL_UNIT)
-            reply = session.feed(native_command.INPUT_ENTER, "", self._bool_rev(ctx), cplane_cur, coords.MODEL_UNIT)
-        self._native_prompt = reply.prompt
-        return self._handle_native_reply(ctx, reply)
+        try:
+            reply = self._sync_preset_options(session, ctx, session.first)
+            if len(self.steps) == 2 and self.args and not all(isinstance(a, (list, tuple)) for a in self.args[:2]):
+                flat = self._operand_names()
+                groups = [flat[:1], flat[1:]]
+            else:
+                groups = [list(a) if isinstance(a, (list, tuple)) else [a] for a in self.args]
+            for group in groups:
+                if reply.transition != native_command.PROMPT or not group:
+                    break
+                reply = session.feed(
+                    native_command.INPUT_ENTER, "", self._bool_rev(ctx),
+                    cplane_cur, coords.MODEL_UNIT, group)
+            if reply.transition == native_command.PROMPT:
+                if self.operation == "DIFFERENCE":
+                    return f"{self.name} needs target and cutter sets -- nothing changed", True
+                return f"{self.name} needs at least two objects ({len(self._operand_names())} given)", True
+            self._native_prompt = reply.prompt
+            return self._handle_native_reply(ctx, reply)
+        finally:
+            if self._native is not None:
+                self._native.close()
+                self._native = None
 
     def _run_fold_operands(self, ctx, names, delete_input):
         geoms = []
