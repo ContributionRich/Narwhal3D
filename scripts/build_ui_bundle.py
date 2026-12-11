@@ -44,8 +44,8 @@ ENTRY_POINTS = (
 )
 EXTRA_SOURCE = (
     "blender_patches/app_drawn.patch", "blender_patches/apply_app_drawn.py",
-    "blender_patches/apply_window_overlay.py",
-    "blender_patches/apply_statusbar_height.py",
+    "blender_patches/apply_window_overlay.rs",
+    "blender_patches/apply_statusbar_height.rs",
     "blender_patches/apply_deferred_first_present.py",
     "blender_patches/apply_narwhal3d_branding.py",
     "scripts/build_ui_bundle.py", "scripts/ui_bundle_export.py", "native/source_tools/src/publication.json",

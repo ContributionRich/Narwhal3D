@@ -10,7 +10,7 @@ and the startup/recording errors measured at `de201dc0` plus this change. Tags: 
 
 MEASURED in `narwhal3d/`, `launch/` and `blender_patches/` at `ae1327c4`.
 
-**The window-overlay boundary.** `blender_patches/apply_window_overlay.py` installs
+**The window-overlay boundary.** `blender_patches/apply_window_overlay.rs` installs
 `Window.draw_handler_add`; its native dispatcher checks `PyCallable_Check` (`:124`) and
 calls `PyObject_CallObject` (`:278`) for every registration in every window composition.
 `ui.py:25266` registers `_draw_window_chrome` (defined `ui.py:8336`), which paints three
@@ -269,7 +269,7 @@ in section 1 keeps its Python painter:
 | overlapping regions (`region.overlap`) | region layers are painted only for non-overlapping regions; an overlapping region is blended later and would need its own hook |
 | `native_text_layout.py` BLF callback | the native measurement service exists; switching `ui_core` callers to the function address needs their production activation (B) |
 | layout in `ui.py` | Rust layout for these components (B); Python still runs the layout and records the paint calls |
-| `apply_window_overlay.py` callback boundary | removable only after the last Python Window overlay registration moves |
+| `apply_window_overlay.rs` callback boundary | removable only after the last Python Window overlay registration moves |
 
 Windows and macOS runtimes are not built with this patch yet: the painter is qualified
 on the Linux runtime only.
@@ -313,5 +313,5 @@ still reach the host GPU branches:
 |---|---|
 | host GPU branches of `_draw_rect`, `_draw_text`, `_draw_tri`, `_draw_rects`, `_draw_glyph`, `_draw_round_rect`, `_draw_icon` | 2,089 |
 | `_image_shader`, `_disabled_icon_shader` (GLSL), `_uniform_color_shader`, `_alpha_blend`, `_paint_gpu`, `_paint_shader` | 3,670 |
-| `blender_patches/apply_window_overlay.py` (after the last Window overlay moves) | 16,779 |
-| its host-language tests (`test_window_overlay_patch.py`, `test_window_overlay_gui.py`) once replaced by Rust and painter qualification | 42,735 |
+| `blender_patches/apply_window_overlay.rs` (after the last Window overlay moves; ported from Python in #340) | 0 (Rust) |
+| its host GUI test (`test_window_overlay_gui.py`) once replaced by painter qualification (`test_window_overlay_patch.py` retired into `apply_window_overlay.rs` in #340) | 16,306 |

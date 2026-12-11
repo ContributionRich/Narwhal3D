@@ -9,7 +9,7 @@ This script MUST precede bootstrap to protect user preferences. A fresh temporar
 settings path is REQUIRED. NARWHAL_OVERLAY_MUTATION=regions must fail PIXEL coverage
 (with both themes exercised), not merely an API/registration assertion. Main must
 also reject asynchronous draw errors in the log. No second window/lifecycle stress:
-spike/test_window_overlay_patch.py owns that native CPython fixture coverage.
+blender_patches/apply_window_overlay.rs owns that native CPython fixture coverage.
 """
 import gc
 import json

@@ -24,8 +24,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = (
     'apply_narwhal3d_branding.py', 'apply_app_drawn.py', 'apply_cad_boundary_wires.py',
-    'apply_deferred_first_present.py', 'apply_statusbar_height.py',
-    'narwhal3d_app_icon.svg', 'narwhal3d_window_icons.json', 'apply_window_overlay.py',
+    'apply_deferred_first_present.py', 'apply_statusbar_height.rs',
+    'narwhal3d_app_icon.svg', 'narwhal3d_window_icons.json', 'apply_window_overlay.rs',
     'apply_preclose.rs',
 )
 
@@ -90,6 +90,9 @@ def run_checks(check):
         "'require current compiled runtime before resuming packaging'",
         "'verify packaged runtime matches compiled input provenance'",
         "'verify packaged native UI APIs'",
+        'function Invoke-StatusbarAndOverlayPatches([switch]$Check)',
+        'Invoke-StatusbarAndOverlayPatches',
+        'Invoke-StatusbarAndOverlayPatches -Check',
     ):
         check(token in script, 'PowerShell safety/integration guard: ' + token)
     check(script.index('Incremental CMake source/generator/configuration mismatch') <
@@ -176,17 +179,18 @@ def run_checks(check):
                 continue
             if name == 'apply_narwhal3d_branding.py':
                 body = 'def apply(source, icon):\n    log("branding", source, icon)\n    return []\n'
-            elif name in ('apply_statusbar_height.py', 'apply_window_overlay.py'):
-                body = (f'def apply(source):\n    log({name!r}, str(source))\n    return []\n'
-                        'def main():\n    raise AssertionError("argparse main must not be called")\n')
+            elif name.endswith('.rs') or name.endswith('.json'):
+                (patches / name).write_text('// stub\n')
+                continue
             else:
                 body = f'def main():\n    log({name!r}, SRC)\n'
             (patches / name).write_text(prelude + body)
         execute(codes['PatchDriver'], (source, patches))
         expected = [['branding', str(source), str(patches / NAMES[5])]] + [
-            [name, str(source / 'source/blender')] for name in (NAMES[1], NAMES[2], NAMES[3], NAMES[4], 'apply_window_overlay.py')]
+            [name, str(source / 'source/blender')] for name in (NAMES[1], NAMES[2], NAMES[3])
+        ]
         check([json.loads(line) for line in calls.read_text().splitlines()] == expected,
-              'driver applies all six patches in order with correct checkout/source-blender roots')
+              'driver applies all four Python patches in order with correct checkout/source-blender roots')
         # Run the original missing-deferred-patch bug against the same assertion.
         calls.unlink()
         broken = codes['PatchDriver'].replace(', "apply_deferred_first_present.py"', '')
@@ -204,8 +208,6 @@ def run_checks(check):
                 module = load(real)
                 for relative, _old, new in module.EDITS:
                     contents[relative].append(new)
-                if name == 'apply_window_overlay.py':
-                    contents[module.HEADER].append(module.HEADER_TEXT)
         for relative, chunks in contents.items():
             path = source / 'source/blender' / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -240,11 +242,6 @@ def run_checks(check):
         binary.write_bytes(original + b'new binary')
         refused('check', 'MUTATION RED: different compiled binary rejected')
         binary.write_bytes(original)
-        header = source / 'source/blender/python/BPY_window_draw.hh'
-        text = header.read_text()
-        header.write_text(text + '// stale')
-        refused('record', 'MUTATION RED: stale overlay header cannot be attested')
-        header.write_text(text)
         execute(codes['ProvenanceDriver'], ('check', *args))
         check(True, 'restored current inputs return GREEN')
 

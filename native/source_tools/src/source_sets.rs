@@ -833,9 +833,9 @@ mod host_core_provenance_tests {
             "blender_patches/apply_app_drawn.py",
             "blender_patches/apply_cad_boundary_wires.py",
             "blender_patches/apply_deferred_first_present.py",
-            "blender_patches/apply_statusbar_height.py",
+            "blender_patches/apply_statusbar_height.rs",
             "blender_patches/narwhal3d_app_icon.svg",
-            "blender_patches/apply_window_overlay.py",
+            "blender_patches/apply_window_overlay.rs",
             "blender_patches/apply_preclose.rs",
         ];
         let bundle = "blender_patches/narwhal3d_window_icons.json";

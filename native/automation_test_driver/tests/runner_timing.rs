@@ -332,9 +332,20 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and statusbar-height and window-overlay Blender patchers ported to Rust (#340).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "dc9fecbca63544dc83aed0b0a0a3f9ccda198432e18e400864790208459f7e45";
+const REVIEWED_ADDITIONS: [&str; 85] = [
+    r#"run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
+"#,
+    r#"run "Rust statusbar-height patcher tests" "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
+"#,
+    r#"run "Rust window-overlay patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_window_overlay.rs -o "$HOST_CORE_TEST_DIR/window-overlay-patcher"
+"#,
+    r#"run "Rust window-overlay patcher tests" "$HOST_CORE_TEST_DIR/window-overlay-patcher"
+"#,
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -564,7 +575,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 21] = [
     // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
     (
         "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
@@ -774,6 +785,12 @@ done
     (
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_pure_core_offset_fit_gate.py\n    spike/test_pure_core_surface_offset_gate.py\n    spike/test_native_coil_preview.py\n",
+    ),
+    // Issue #340: statusbar-height and window-overlay patcher suites moved into
+    // single-file Rust patcher tests (apply_statusbar_height.rs, apply_window_overlay.rs).
+    (
+        "    spike/test_deferred_present_patch.py\n    spike/test_native_runtime_provenance.py\n",
+        "    spike/test_deferred_present_patch.py\n    spike/test_statusbar_height_patch.py\n    spike/test_window_overlay_patch.py\n    spike/test_native_runtime_provenance.py\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

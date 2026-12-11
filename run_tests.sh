@@ -277,6 +277,12 @@ run "Rust native-startup patcher tests" "$HOST_CORE_TEST_DIR/startup-patcher"
 run "Rust native-painter patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_painter.rs -o "$HOST_CORE_TEST_DIR/painter-patcher"
 run "Rust native-painter patcher tests" "$HOST_CORE_TEST_DIR/painter-patcher"
+run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
+run "Rust statusbar-height patcher tests" "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
+run "Rust window-overlay patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_window_overlay.rs -o "$HOST_CORE_TEST_DIR/window-overlay-patcher"
+run "Rust window-overlay patcher tests" "$HOST_CORE_TEST_DIR/window-overlay-patcher"
 run "Rust host-core C++ witness compilation" rustc +1.95.0 --edition=2024 --test \
     native/host_core/host/tests.rs -o "$HOST_CORE_TEST_DIR/cpp-abi"
 run "C++ host-core shim and real Rust ABI witness" "$HOST_CORE_TEST_DIR/cpp-abi"
@@ -823,8 +829,6 @@ PURE_SUITES=(
     spike/test_boolean_delete_input.py
     spike/branding_test.py
     spike/test_deferred_present_patch.py
-    spike/test_statusbar_height_patch.py
-    spike/test_window_overlay_patch.py
     spike/test_native_runtime_provenance.py
     spike/test_welcome.py
     spike/test_welcome_v44.py
