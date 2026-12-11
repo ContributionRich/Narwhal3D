@@ -13346,7 +13346,8 @@ def _unit_items(self, context):
 # MEASURED: official Rebuild help and the captured Rebuild dialog (point count 10,
 # degree 3). Checkbox defaults below remain OURS; the capture did not record their state.
 _rebuild_window = None
-_rebuild_last = dict(PointCount=10, Degree=3, DeleteInput=True,
+_rebuild_last = dict(PointCount=10, Degree=3, PointCountU=10, DegreeU=3,
+                     PointCountV=10, DegreeV=3, DeleteInput=True,
                      CurrentLayer=False, PreserveTangents=False)
 
 
@@ -13356,8 +13357,17 @@ def _rebuild_counts_changed(self, context, last_set):
         return
     self._adjusting_counts = True
     try:
-        n, p = rebuild.normalize_counts(self.point_count, self.degree, last_set)
-        self.point_count, self.degree = n, p
+        if last_set in ("PointCountU", "DegreeU"):
+            role = "PointCount" if last_set == "PointCountU" else "Degree"
+            n, p = rebuild.normalize_counts(self.point_count_u, self.degree_u, role)
+            self.point_count_u, self.degree_u = n, p
+        elif last_set in ("PointCountV", "DegreeV"):
+            role = "PointCount" if last_set == "PointCountV" else "Degree"
+            n, p = rebuild.normalize_counts(self.point_count_v, self.degree_v, role)
+            self.point_count_v, self.degree_v = n, p
+        else:
+            n, p = rebuild.normalize_counts(self.point_count, self.degree, last_set)
+            self.point_count, self.degree = n, p
         if _rebuild_window is not None:
             _rebuild_window["preview"] = ()
             _rebuild_window["message"] = "Settings changed"
@@ -13367,9 +13377,13 @@ def _rebuild_counts_changed(self, context, last_set):
 
 
 def _rebuild_options(operator):
-    return dict(PointCount=operator.point_count, Degree=operator.degree,
-                DeleteInput=operator.delete_input, CurrentLayer=operator.current_layer,
-                PreserveTangents=operator.preserve_tangents)
+    out = dict(PointCount=operator.point_count, Degree=operator.degree,
+               DeleteInput=operator.delete_input, CurrentLayer=operator.current_layer,
+               PreserveTangents=operator.preserve_tangents)
+    if hasattr(operator, "point_count_u"):
+        out.update(PointCountU=operator.point_count_u, DegreeU=operator.degree_u,
+                   PointCountV=operator.point_count_v, DegreeV=operator.degree_v)
+    return out
 
 
 def _rebuild_source_current():
@@ -13389,12 +13403,27 @@ def _queue_rebuild_window(command, ctx):
     global _rebuild_window
     import rhino3dm as r3
     names = command.args[0] if command.args else []
-    if not names or any(not isinstance(ctx.geom_by_name(name), r3.Curve) for name in names):
-        return "Rebuild: the dialog supports curves only; rebuilding surfaces is not implemented yet", True
-    counts = [command._own_counts(ctx.geom_by_name(name)) for name in names]
-    _rebuild_window = dict(command=command, key=_doc_key(), preview=(),
-                           counts=counts, closed=all(ctx.geom_by_name(name).IsClosed for name in names),
-                           message="Click Preview to measure maximum deviation")
+    if not names:
+        return "Rebuild: nothing selected", True
+    geoms = [ctx.geom_by_name(name) for name in names]
+    if all(isinstance(g, r3.Curve) for g in geoms):
+        counts = [command._own_counts(g) for g in geoms]
+        _rebuild_window = dict(command=command, key=_doc_key(), preview=(), kind="curve",
+                               counts=counts, closed=all(g.IsClosed for g in geoms),
+                               message="Click Preview to measure maximum deviation")
+    else:
+        surfaces = []
+        for name, g in zip(names, geoms):
+            if isinstance(g, r3.Curve):
+                return "Rebuild: select either curves or surfaces for the dialog, not both", True
+            ns, reason = command._classify_surface(g)
+            if reason is not None:
+                return f"Rebuild: {name} ({reason})", True
+            surfaces.append(ns)
+        counts = [command._own_surface_counts(ns) for ns in surfaces]
+        _rebuild_window = dict(command=command, key=_doc_key(), preview=(), kind="surface",
+                               counts=counts, closed=False,
+                               message="Set U/V point counts and degrees, then click OK")
 
     def show():
         if _rebuild_source_current():
@@ -13468,6 +13497,14 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         update=lambda self, context: _rebuild_counts_changed(self, context, "PointCount"))
     degree: bpy.props.IntProperty(name="Degree", default=3, min=1, max=11,
         update=lambda self, context: _rebuild_counts_changed(self, context, "Degree"))
+    point_count_u: bpy.props.IntProperty(name="Point count U", default=10, min=2, max=256,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "PointCountU"))
+    degree_u: bpy.props.IntProperty(name="Degree U", default=3, min=1, max=11,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "DegreeU"))
+    point_count_v: bpy.props.IntProperty(name="Point count V", default=10, min=2, max=256,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "PointCountV"))
+    degree_v: bpy.props.IntProperty(name="Degree V", default=3, min=1, max=11,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "DegreeV"))
     delete_input: BoolProperty(name="Delete input", default=True)
     current_layer: BoolProperty(name="Create new object on current layer", default=False)
     preserve_tangents: BoolProperty(name="Preserve end tangent directions", default=False)
@@ -13478,6 +13515,10 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         self._adjusting_counts = True
         self.point_count = _rebuild_last["PointCount"]
         self.degree = _rebuild_last["Degree"]
+        self.point_count_u = _rebuild_last["PointCountU"]
+        self.degree_u = _rebuild_last["DegreeU"]
+        self.point_count_v = _rebuild_last["PointCountV"]
+        self.degree_v = _rebuild_last["DegreeV"]
         self.delete_input = _rebuild_last["DeleteInput"]
         self.current_layer = _rebuild_last["CurrentLayer"]
         self.preserve_tangents = _rebuild_last["PreserveTangents"]
@@ -13491,6 +13532,19 @@ class NARWHAL_OT_rebuild_dialog(Operator):
             col.label(text="Rebuild was cancelled")
             return
         counts = _rebuild_window["counts"]
+        if _rebuild_window.get("kind") == "surface":
+            cur = [str(counts[0][i]) if all(c[i] == counts[0][i] for c in counts) else "varies"
+                   for i in range(4)]
+            col.prop(self, "point_count_u", text=f"Point count U ({cur[0]})")
+            col.prop(self, "degree_u", text=f"Degree U ({cur[1]})")
+            col.prop(self, "point_count_v", text=f"Point count V ({cur[2]})")
+            col.prop(self, "degree_v", text=f"Degree V ({cur[3]})")
+            col.prop(self, "delete_input")
+            col.prop(self, "current_layer")
+            col.label(text=_rebuild_window["message"])
+            col.label(text="Master curve / SubD-friendly / trimmed surface rebuild:")
+            col.label(text="Not implemented yet", icon="INFO")
+            return
         current_n = str(counts[0][0]) if all(c[0] == counts[0][0] for c in counts) else "varies"
         current_p = str(counts[0][1]) if all(c[1] == counts[0][1] for c in counts) else "varies"
         col.prop(self, "point_count", text=f"Point count ({current_n})")
@@ -13501,7 +13555,7 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         col.label(text=f"Span count: {self.point_count if _rebuild_window["closed"] else max(1, self.point_count - self.degree)}")
         col.label(text=_rebuild_window["message"])
         col.operator("narwhal.rebuild_preview", text="Preview")
-        col.label(text="Master curve / SubD-friendly / surface rebuild:")
+        col.label(text="Master curve / SubD-friendly / trimmed surface rebuild:")
         col.label(text="Not implemented yet", icon="INFO")
 
     def execute(self, context):

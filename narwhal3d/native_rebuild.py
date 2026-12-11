@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 import array
+import base64
 import ctypes
 import os
 from pathlib import Path
@@ -15,9 +16,15 @@ _ENV = "NARWHAL_PURE_CORE"
 ERR_SINGULAR = -4
 #: the export's code for a fit past its unknown bound, refused before allocating
 ERR_TOO_LARGE = -5
+_SURFACE_NOT_RECOGNISED = 1
+_SURFACE_ROOM = 4
+_SURFACE_BUF_INIT = 1 << 19
+_SURFACE_BUF_LIMIT = 1 << 28
 _lock = threading.Lock()
 _binding = None
+_surface_binding = None
 _native_calls = 0
+_native_surface_calls = 0
 
 _D = ctypes.POINTER(ctypes.c_double)
 
@@ -169,3 +176,92 @@ def fit(points, params, n, p, closed, ends):
     _native_calls += 1
     return (list(zip(ctrl[0:3 * m:3], ctrl[1:3 * m:3], ctrl[2:3 * m:3])),
             knots[:m + p - 1].tolist())
+
+
+def _surface_fit_binding():
+    global _surface_binding
+    explicit = os.environ.get(_ENV)
+    signature = ("env", explicit) if explicit is not None else ("packaged", None)
+    binding = _surface_binding
+    if binding is not None and binding.signature == signature:
+        return binding
+    with _lock:
+        binding = _surface_binding
+        if binding is not None and binding.signature == signature:
+            return binding
+        path = (str(Path(explicit).expanduser()) if explicit else "") if explicit is not None else str(
+            Path(__file__).resolve().parent / "native" / _library_name())
+        try:
+            lib = ctypes.CDLL(path)
+        except OSError as exc:
+            raise NativeRebuildError(f"Rebuild surface native library unavailable: {signature}: {exc}") from exc
+        try:
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes = []
+            version.restype = ctypes.c_uint32
+            if version() != 1:
+                raise NativeRebuildError("Rebuild surface native library stale: requires core ABI 1")
+            fn = lib.narwhal_pure_core_rebuild_surface_v1
+        except AttributeError as exc:
+            raise NativeRebuildError("Rebuild surface native library stale: missing ABI or surface fit symbol") from exc
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                       ctypes.c_size_t, ctypes.c_size_t, ctypes.c_ubyte, ctypes.c_ubyte,
+                       ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64), _D]
+        fn.restype = ctypes.c_int32
+        _surface_binding = _Binding(signature, lib, fn)
+        return _surface_binding
+
+
+def fit_surface(surface, point_count_u, degree_u, point_count_v, degree_v, closed_u, closed_v):
+    """Rebuild a rhino3dm NurbsSurface via Rust `narwhal_pure_core_rebuild_surface_v1`.
+
+    Python handles only the rhino3dm Encode/Decode and ctypes C ABI boundary.
+    """
+    global _native_surface_calls
+    import rhino3dm as r3
+
+    if not isinstance(surface, r3.NurbsSurface):
+        raise ValueError("surface rebuild requires a NurbsSurface")
+    for val in (point_count_u, degree_u, point_count_v, degree_v):
+        if isinstance(val, bool) or int(val) != val or int(val) < 1:
+            raise ValueError("invalid surface Rebuild counts or degrees")
+    if closed_u not in (False, True) or closed_v not in (False, True):
+        raise ValueError("invalid surface Rebuild closure flags")
+    nu, pu = int(point_count_u), int(degree_u)
+    nv, pv = int(point_count_v), int(degree_v)
+    cu, cv = bool(closed_u), bool(closed_v)
+    binding = _surface_fit_binding()
+    encoded = surface.Encode()
+    record = base64.b64decode(encoded["data"])
+    room = _SURFACE_BUF_INIT
+    length = ctypes.c_uint64()
+    deviation = ctypes.c_double()
+    out = None
+    try:
+        for _ in range(2):
+            out = ctypes.create_string_buffer(room)
+            code = binding.function(record, len(record), nu, pu, nv, pv, int(cu), int(cv),
+                                    out, room, ctypes.byref(length), ctypes.byref(deviation))
+            if code != _SURFACE_ROOM:
+                break
+            if not room < length.value <= _SURFACE_BUF_LIMIT:
+                raise NativeRebuildError(f"Rebuild surface room protocol {length.value}")
+            room = length.value
+    except NativeRebuildError:
+        raise
+    except Exception as exc:
+        raise NativeRebuildError(f"Rebuild surface native runtime failure: {exc}") from exc
+    if code == ERR_SINGULAR:
+        return "singular"
+    if code == ERR_TOO_LARGE:
+        return "too large"
+    if code == _SURFACE_NOT_RECOGNISED:
+        return "unrecognised"
+    if code != 0 or not 0 < length.value <= room or not math.isfinite(deviation.value):
+        raise NativeRebuildError(f"Rebuild surface native runtime failure: status {code}")
+    result = r3.CommonObject.Decode({**encoded, "data": base64.b64encode(
+        out.raw[:length.value]).decode("ascii")})
+    if not isinstance(result, r3.NurbsSurface):
+        raise NativeRebuildError("Rebuild surface record did not decode to a NurbsSurface")
+    _native_surface_calls += 1
+    return result, float(deviation.value)
