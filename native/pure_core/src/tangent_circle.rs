@@ -898,6 +898,86 @@ mod tests {
     }
 
     #[test]
+    fn two_nurbs_candidate_selection_follows_picks() {
+        // Two crossing straight NURBS curves (x-axis and y-axis on [-10, 10]) yield
+        // four distinct radius-2 tangent circles at (+-2, +-2, 0). Verify that the
+        // multi-seed NURBS solver's `min_by` candidate selection picks the quadrant
+        // nearest each pick pair.
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let cvs_x = [
+            -10.0, 0.0, 0.0, 1.0, //
+            0.0, 0.0, 0.0, 1.0, //
+            10.0, 0.0, 0.0, 1.0,
+        ];
+        let cvs_y = [
+            0.0, -10.0, 0.0, 1.0, //
+            0.0, 0.0, 0.0, 1.0, //
+            0.0, 10.0, 0.0, 1.0,
+        ];
+        let nx = Nurbs::new(3, &knots, &cvs_x, false).unwrap();
+        let ny = Nurbs::new(3, &knots, &cvs_y, false).unwrap();
+        let r = 2.0;
+
+        for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+            let pick_a = [sx * 2.2, 0.0, 0.0];
+            let pick_b = [0.0, sy * 2.2, 0.0];
+            let sol = tangent_circle_two_nurbs(&nx, false, &ny, false, r, pick_a, pick_b, 1e-7)
+                .expect("two-NURBS quadrant tangent circle");
+            assert!((sol.radius - r).abs() < 1e-9);
+            assert_pt_close(sol.center, [sx * r, sy * r, 0.0], 1e-6, "nurbs center");
+            assert_pt_close(sol.tan_a, [sx * r, 0.0, 0.0], 1e-6, "nurbs tan_a");
+            assert_pt_close(sol.tan_b, [0.0, sy * r, 0.0], 1e-6, "nurbs tan_b");
+        }
+    }
+
+    #[test]
+    fn three_lines_candidate_selection_follows_picks() {
+        // 6-8-10 right triangle with extended segments so incircle and all three
+        // excircles are simultaneously valid candidates. Perturbed (non-exact) picks
+        // verify that `min_by` selects the circle whose tangent points are nearest.
+        let lines = [
+            ([-10.0, 0.0, 0.0], [16.0, 0.0, 0.0]), // y = 0
+            ([0.0, -8.0, 0.0], [0.0, 16.0, 0.0]),  // x = 0
+            ([-3.0, 12.0, 0.0], [9.0, -4.0, 0.0]), // 4x + 3y = 24
+        ];
+        let cases = [
+            (
+                "incircle",
+                [[2.3, 0.1, 0.0], [0.1, 2.3, 0.0], [3.0, 3.8, 0.0]],
+                [2.0, 2.0, 0.0],
+                2.0,
+            ),
+            (
+                "excircle opposite hypotenuse",
+                [[11.5, 0.2, 0.0], [0.2, 11.5, 0.0], [5.0, 2.2, 0.0]],
+                [12.0, 12.0, 0.0],
+                12.0,
+            ),
+            (
+                "excircle opposite x=0 leg",
+                [[-5.5, 0.2, 0.0], [-0.2, 6.4, 0.0], [-1.0, 9.4, 0.0]],
+                [-6.0, 6.0, 0.0],
+                6.0,
+            ),
+            (
+                "excircle opposite y=0 leg",
+                [[4.4, -0.2, 0.0], [0.2, -3.6, 0.0], [7.0, -1.4, 0.0]],
+                [4.0, -4.0, 0.0],
+                4.0,
+            ),
+        ];
+        for (label, picks, expected_center, expected_radius) in cases {
+            let sol = tangent_circle_three_lines(lines, picks, 1e-9).expect(label);
+            assert!(
+                (sol.radius - expected_radius).abs() < 1e-12,
+                "{label}: expected radius {expected_radius}, got {}",
+                sol.radius
+            );
+            assert_pt_close(sol.center, expected_center, 1e-12, label);
+        }
+    }
+
+    #[test]
     fn refusal_paths_all_return_named_errors() {
         let lx = Primitive3::Line {
             p0: [0.0, 0.0, 0.0],
