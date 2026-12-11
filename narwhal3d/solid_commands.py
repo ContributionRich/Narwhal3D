@@ -13,7 +13,10 @@ import types
 
 import rhino3dm as r3
 
-from . import bridge, commands, curve_inputs, native_bevel_options, native_solid_constraints
+from . import (
+    bridge, commands, curve_inputs, native_bevel_options, native_command,
+    native_solid_constraints,
+)
 from . import options as opts
 from .commands import OBJECTS, OBJECTS_MULTI, POINT, Command, _num
 
@@ -92,6 +95,28 @@ def _exact_or_none(out, require_airtight=True):
 # FilletEdge / ChamferEdge
 # ---------------------------------------------------------------------------
 
+def _bevel_revision(ctx):
+    model = getattr(ctx, "model", None)
+    fn = getattr(model, "object_registry_revision", None)
+    if callable(fn):
+        return int(fn()["revision"])
+    return int(getattr(model, "_next_id", 1))
+
+
+def _bevel_cplane(cmd, ctx):
+    fn = getattr(cmd, "_active_cplane", None)
+    if callable(fn):
+        return fn(ctx)
+    return types.SimpleNamespace(
+        origin=(0.0, 0.0, 0.0), xaxis=(1.0, 0.0, 0.0),
+        yaxis=(0.0, 1.0, 0.0), zaxis=(0.0, 0.0, 1.0),
+    )
+
+
+def _bevel_unit():
+    return getattr(getattr(commands, "coords", None), "MODEL_UNIT", "Millimeters")
+
+
 class _EdgeBevelCmd(Command):
     """Two-phase reference-compatible lifecycle for exact edge fillets and chamfers.
 
@@ -119,6 +144,8 @@ class _EdgeBevelCmd(Command):
     size_prompt = "Fillet radius"
     size_word = "radius"
     show_option = "ShowRadius"
+    _native_command_id = None
+    _native_effect = None
     _handle_input_options = tuple(
         opts.Option(name, opts.MODE, help="Not implemented yet.")
         for name in ("FromCurve", "FromTwoPoints"))
@@ -161,6 +188,25 @@ class _EdgeBevelCmd(Command):
         self._section_curves = ()
         self._section_lines = ()
         self._section_error = None
+        self._native = None
+        self._handed_off = False
+
+    def _session(self, ctx):
+        if self._native is None and not self._handed_off and self._native_command_id is not None:
+            self._native = native_command.Session(
+                self._native_command_id, _bevel_revision(ctx),
+                _bevel_cplane(self, ctx), _bevel_unit(),
+            )
+        return self._native
+
+    def _close_native(self):
+        session, self._native = self._native, None
+        if session is not None:
+            session.close()
+
+    def begin(self, ctx):
+        self._session(ctx)
+        return super().begin(ctx)
 
     @property
     def prompt(self):
@@ -249,7 +295,22 @@ class _EdgeBevelCmd(Command):
         self._edge_radii[session["id"][1]] = session["pair"]
         for name, value in zip(self._handle_cache_fields, session["cache"]):
             setattr(self, name, value)
+        if self._native is not None:
+            owner, edge_id, endpoint = session["id"]
+            r0, r1 = session["pair"]
+            if endpoint is None:
+                self._native_point(edge_id, 2.0, r0, owner, ctx)
+            else:
+                self._native_point(edge_id, 3.0 if endpoint == 0 else 4.0,
+                                   r0 if endpoint == 0 else r1, owner, ctx)
         return True
+
+    def _native_point(self, edge_id, op_code, value, owner, ctx):
+        return self._native.feed(
+            native_command.INPUT_POINT, "", _bevel_revision(ctx),
+            _bevel_cplane(self, ctx), _bevel_unit(), (owner,),
+            (float(edge_id), float(op_code), float(value)),
+        )
 
     def _solid(self, ctx):
         name = self._owner_name
@@ -443,6 +504,9 @@ class _EdgeBevelCmd(Command):
             pair[endpoint] = radius
         else:
             pair = [radius, radius]
+        if self._native is not None and not preview_only:
+            op_code = 2.0 if endpoint is None else (3.0 if endpoint == 0 else 4.0)
+            self._native_point(edge_id, op_code, radius, self._owner_name, ctx)
         self._edge_radii[edge_id] = tuple(pair)
         self._refresh_sections()
         if preview_only:
@@ -707,7 +771,11 @@ class _EdgeBevelCmd(Command):
         if type(edge_id) is not int:
             return f"{self.name}: edge id must be an integer", False
         if mode == "ctrl":
-            if self._owner_name is None or edge_id not in self._edge_points:
+            if self._native is not None:
+                reply = self._native_point(edge_id, -1.0, 0.0, name, ctx)
+                if self._owner_name is None or edge_id not in self._edge_points:
+                    return reply.message, False
+            elif self._owner_name is None or edge_id not in self._edge_points:
                 return "that edge is not selected", False
             del self._edge_points[edge_id]
             del self._edge_radii[edge_id]
@@ -724,6 +792,8 @@ class _EdgeBevelCmd(Command):
             except (LookupError, ValueError, RuntimeError) as e:
                 return f"{self.name}: {e}. Nothing was changed.", isinstance(e, LookupError)
             for picked, handle, anchors in picks:
+                if self._native is not None:
+                    self._native_point(picked, 1.0, 0.0, name, ctx)
                 self._edge_points[picked] = handle
                 self._edge_endpoints.setdefault(picked, tuple(tuple(p) for p in anchors))
                 size = float(self.opt[self.size_option])
@@ -877,6 +947,119 @@ class _EdgeBevelCmd(Command):
             self._refresh_candidate(ctx)
         return super().on_option_set(option, value, ctx)
 
+    def _sync_from_native(self, reply, ctx):
+        """Sync UI-mirror state (prompt_segments, Preview, TrimAndJoin, phase) from native reply."""
+        prompt = reply.prompt or ""
+        msg = reply.message or ""
+        if prompt.startswith(f"{self.size_prompt} <"):
+            self.pending_option = next(o for o in self.options if o.name == self.size_option)
+        else:
+            self.pending_option = None
+        if prompt.startswith("Select edges to "):
+            self.phase = self.SELECT_EDGES
+        elif prompt.startswith("Select "):
+            self.phase = self.EDIT_HANDLES
+            if self._candidate_key != self._state_key():
+                self._refresh_candidate(ctx)
+        prefix = f"{self.name}: "
+        if msg.startswith(prefix):
+            tail = msg[len(prefix):]
+            if tail.startswith(f"next edge {self.size_word} "):
+                self.opt[self.size_option] = float(tail.rsplit(" ", 1)[-1])
+            elif tail.startswith(f"the {self.size_word} must be positive and finite"):
+                self.opt[self.size_option] = 1.0
+                self._invalidate_candidate()
+                self._clear_sections()
+                self._candidate_key = self._state_key()
+                self._candidate_error = f"the {self.size_word} must be positive and finite"
+            elif "=" in tail:
+                opt_name, opt_val = tail.split("=", 1)
+                if opt_name in (self.show_option, "Preview", "TrimAndJoin") and opt_val in ("Yes", "No"):
+                    val = opt_val == "Yes"
+                    self.opt[opt_name] = val
+                    if opt_name == "TrimAndJoin":
+                        self._invalidate_candidate()
+                    if self.opt["Preview"] and self._edge_points and self._candidate_key != self._state_key():
+                        self._refresh_candidate(ctx)
+
+    def _apply_native_effect(self, ctx, reply):
+        """Execute the claimed native bevel effect inside one Undo boundary."""
+        session = self._native
+        try:
+            if reply.effect_kind != self._native_effect:
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+            owner = session.effect_names(reply)[0]
+            if not self._owner_is_current(ctx):
+                self._invalidate_candidate()
+                self._clear_sections()
+                done = session.resolve(
+                    reply, native_command.FAILED_OUTCOME, _bevel_revision(ctx),
+                    "the source document object changed",
+                )
+                return done.message, True
+            geom = ctx.geom_by_name(owner)
+            if not isinstance(geom, (r3.Brep, r3.Extrusion)):
+                done = session.resolve(
+                    reply, native_command.FAILED_OUTCOME, _bevel_revision(ctx),
+                    f"{owner!r} is not a polysurface",
+                )
+                return done.message, True
+            if self._candidate_key != self._state_key():
+                self._refresh_candidate(ctx)
+            out = self._candidate
+            if out is None:
+                why = self._candidate_error or "the kernel declined"
+                done = session.resolve(
+                    reply, native_command.FAILED_OUTCOME, _bevel_revision(ctx), why,
+                )
+                return done.message, True
+            try:
+                plan = native_bevel_options.plan_trim_and_join(
+                    bool(self.opt["TrimAndJoin"]),
+                    self._edit_target_name is not None,
+                    bool(self.chamfer),
+                    len(self._edge_points),
+                )
+            except ValueError as exc:
+                done = session.resolve(
+                    reply, native_command.FAILED_OUTCOME, _bevel_revision(ctx), str(exc),
+                )
+                return done.message, True
+            has_undo = hasattr(ctx, "undo") and callable(getattr(ctx, "begin_undo", None))
+            owns = has_undo and not ctx.undo.recording
+            baseline = ctx.model.snapshot() if has_undo and hasattr(ctx.model, "snapshot") else None
+            rollback = ctx.model.rollback_scope() if has_undo and hasattr(ctx.model, "rollback_scope") else None
+            if has_undo:
+                ctx.begin_undo(self.name)
+            try:
+                if plan["keep_previous_selection"]:
+                    self._record_previous_selection()
+                if plan["replace_input"]:
+                    display = _replace(ctx, owner, out, self.past)
+                else:
+                    layer = commands._layer_index_of(ctx, owner)
+                    _, display = ctx.add_geometry(out, self.past, layer)
+                done = session.resolve(
+                    reply, native_command.APPLIED, _bevel_revision(ctx), display,
+                )
+                if has_undo:
+                    ctx.end_undo()
+            except BaseException:
+                try:
+                    if baseline is not None and callable(getattr(ctx, "_restore_document", None)):
+                        ctx.model.validate_restore(baseline)
+                        ctx._restore_document(baseline, rollback)
+                finally:
+                    if has_undo and ctx.undo.recording:
+                        ctx.undo.abandon() if owns else ctx.end_undo()
+                raise
+            finally:
+                if rollback is not None:
+                    rollback.release()
+            return done.message, True
+        finally:
+            self._close_native()
+
     def _feed(self, text, ctx):
         raw = (text or "").strip()
         if self.handle_input_active():
@@ -902,6 +1085,24 @@ class _EdgeBevelCmd(Command):
             if self._candidate is not None:
                 self.finish_handle_input()
             return result
+        if self._session(ctx) is not None:
+            kind = native_command.INPUT_TEXT if raw else native_command.INPUT_ENTER
+            try:
+                reply = self._native.feed(
+                    kind, raw if raw else "", _bevel_revision(ctx),
+                    _bevel_cplane(self, ctx), _bevel_unit(),
+                )
+            except native_command.Unsupported:
+                self._close_native()
+                self._handed_off = True
+            else:
+                if reply.transition == native_command.EFFECT:
+                    return self._apply_native_effect(ctx, reply)
+                if reply.transition == native_command.PROMPT:
+                    self._sync_from_native(reply, ctx)
+                    return reply.message, False
+                self._close_native()
+                return reply.message, True
         if self.pending_option is not None:
             return super()._feed(raw, ctx)
         if self._edit_mode:
@@ -943,8 +1144,11 @@ class _EdgeBevelCmd(Command):
 
     def on_cancel(self):
         """OURS: Preserve the selected edge set for PreviousEdgeSelection on cancel."""
-        if self._edit_target_name is None:
-            self._record_previous_selection()
+        try:
+            if self._edit_target_name is None:
+                self._record_previous_selection()
+        finally:
+            self._close_native()
 
     def execute(self, ctx):
         if self.handle_input_active():
@@ -1059,6 +1263,8 @@ class FilletEdgeCmd(_EdgeBevelCmd):
     __doc__ = _EdgeBevelCmd.__doc__
     name = "FilletEdge"
     description = "Round the picked edges of a solid with an exact rolling-ball fillet."
+    _native_command_id = native_command.COMMAND_FILLET_EDGE
+    _native_effect = native_command.EFFECT_FILLET_EDGES
     options = _edge_options("ShowRadius", "NextRadius",
                             "Specifies the radius for the next edge.")
 
@@ -1074,6 +1280,8 @@ class ChamferEdgeCmd(_EdgeBevelCmd):
     size_prompt = "Chamfer distance"
     size_word = "distance"
     show_option = "ShowChamferDistance"
+    _native_command_id = native_command.COMMAND_CHAMFER_EDGE
+    _native_effect = native_command.EFFECT_CHAMFER_EDGES
     options = _edge_options("ShowChamferDistance", "NextChamferDistance",
                             "Specifies the chamfer distance for the next edge.")
 

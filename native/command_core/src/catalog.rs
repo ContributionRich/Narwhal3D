@@ -123,22 +123,24 @@ pub const LATE: &[(Provider, &[&str])] = &[
 ];
 
 /// The commands `command_core` really executes (`engine::CommandId`), keyed by the
-/// registry key of the `commands.py` class that drives them. A replacement from any
+/// provider and registry key of the class that drives them. A replacement from any
 /// other provider is not this executor, so it never inherits the claim.
-pub const NATIVE: &[(&str, CommandId)] = &[
-    ("point", CommandId::Point),
-    ("delete", CommandId::Delete),
-    ("hide", CommandId::Hide),
-    ("lock", CommandId::Lock),
-    ("show", CommandId::Show),
-    ("unlock", CommandId::Unlock),
-    ("move", CommandId::Move),
-    ("line", CommandId::Line),
-    ("copy", CommandId::Copy),
-    ("rotate", CommandId::Rotate),
-    ("scale", CommandId::Scale),
-    ("mirror", CommandId::Mirror),
-    ("circle", CommandId::Circle),
+pub const NATIVE: &[(Provider, &str, CommandId)] = &[
+    (Provider::Commands, "point", CommandId::Point),
+    (Provider::Commands, "delete", CommandId::Delete),
+    (Provider::Commands, "hide", CommandId::Hide),
+    (Provider::Commands, "lock", CommandId::Lock),
+    (Provider::Commands, "show", CommandId::Show),
+    (Provider::Commands, "unlock", CommandId::Unlock),
+    (Provider::Commands, "move", CommandId::Move),
+    (Provider::Commands, "line", CommandId::Line),
+    (Provider::Commands, "copy", CommandId::Copy),
+    (Provider::Commands, "rotate", CommandId::Rotate),
+    (Provider::Commands, "scale", CommandId::Scale),
+    (Provider::Commands, "mirror", CommandId::Mirror),
+    (Provider::Commands, "circle", CommandId::Circle),
+    (Provider::Solid, "filletedge", CommandId::FilletEdge),
+    (Provider::Solid, "chamferedge", CommandId::ChamferEdge),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.
@@ -231,8 +233,11 @@ fn lower(s: &str) -> String {
 }
 
 fn executor_for(provider: Provider, key: &str, document_adapter: bool) -> Executor {
-    if provider == Provider::Commands && document_adapter {
-        if let Some((_, id)) = NATIVE.iter().find(|(native, _)| *native == key) {
+    if document_adapter {
+        if let Some((_, _, id)) = NATIVE
+            .iter()
+            .find(|(p, native, _)| *p == provider && *native == key)
+        {
             return Executor::Native(*id);
         }
     }
