@@ -21644,16 +21644,20 @@ class PlanCmd(Command):
 
         try:
             from . import ui
-            area = ui.active_pane_area()
-        except Exception:  # noqa: BLE001
+        except ImportError:
             area = None
+        else:
+            area = ui.active_pane_area()
         if area is None:
             try:
                 import bpy
-                areas = [a for a in bpy.context.screen.areas if a.type == "VIEW_3D"]
-                area = areas[0] if areas else None
-            except Exception:  # noqa: BLE001
+            except ImportError:
                 area = None
+            else:
+                screen = getattr(bpy.context, "screen", None)
+                areas = ([a for a in screen.areas if a.type == "VIEW_3D"]
+                         if screen is not None else [])
+                area = areas[0] if areas else None
         if area is None:
             return "No 3D viewport", True
         sp = area.spaces.active if getattr(area, "spaces", None) else None
