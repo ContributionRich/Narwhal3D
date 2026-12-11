@@ -1195,7 +1195,7 @@ def run_mutations():
         ("null capture falsely refused", "return result[\"captured\"]", "return False if snapshot is None else result[\"captured\"]", RealHistory, "test_null_disabled_nested_and_noop"),
         ("retry mutation", "if op not in _READ_OPS:", "if False:", Protocol, "test_mutations_never_sizing_retry"),
         ("unbounded read retries", "range(_MAX_ATTEMPTS)", "range(_MAX_ATTEMPTS + 1)", Protocol, "test_read_retry_limit"),
-        ("wrong payload identity reuse", "payload = self._identity.get(id(value))", "payload = None", RealHistory, "test_identity_arena_and_refused_attach_cleanup"),
+        ("wrong payload identity reuse", "payload = self._identity.get(id(value))\n        if payload is not None:\n            return payload, False", "payload = None\n        if payload is not None:\n            return payload, False", RealHistory, "test_identity_arena_and_refused_attach_cleanup"),
         ("skip restore callback", "restore(target)", "pass", RealHistory, "test_navigation_failure_preserves_every_field_and_id"),
         ("commit before host restoration",
          'if restore is not None:\n                    restore(target)\n                self._request("commit_nav", ticket=nav["ticket"])',
