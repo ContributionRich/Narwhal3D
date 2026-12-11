@@ -842,6 +842,51 @@ impl Evaluator<'_> {
         }
     }
 
+    /// `Evaluate(t, der_count, ..., side)` for `der_count <= 2`: `[P, D1, D2]` with rows past
+    /// `der_count` zero.
+    pub(crate) fn evaluate(&self, t: f64, der_count: usize, side: i32) -> [P3; 3] {
+        match self {
+            Evaluator::Line(line, (t0, t1)) => {
+                let p = line_point(line, *t0, *t1, t);
+                let d1 = if der_count >= 1 {
+                    let dt = t1 - t0;
+                    std::array::from_fn(|k| (line[3 + k] - line[k]) / dt)
+                } else {
+                    [0.0; 3]
+                };
+                [p, d1, [0.0; 3]]
+            }
+            Evaluator::Arc(arc) => {
+                let [p, d1, d2] = arc.evaluate(t);
+                [
+                    p,
+                    if der_count >= 1 { d1 } else { [0.0; 3] },
+                    if der_count >= 2 { d2 } else { [0.0; 3] },
+                ]
+            }
+            Evaluator::Nurbs(n, ..) => n.evaluate_with_side(t, der_count, side),
+            Evaluator::Poly(knots, segments) => {
+                let (i, s) = poly_segment_with_side(knots, segments, t, side);
+                let (segment, (s0, s1)) = &segments[i];
+                let [p, mut v1, mut v2] = segment.evaluate(s, der_count, side);
+                let (t0, t1) = (knots[i], knots[i + 1]);
+                if der_count >= 1 && s1 - s0 != t1 - t0 && t0 != t1 {
+                    let d = (s1 - s0) / (t1 - t0);
+                    v1 = v1.map(|x| d * x);
+                    if der_count >= 2 {
+                        let d2 = d * d;
+                        v2 = v2.map(|x| d2 * x);
+                    }
+                }
+                [p, v1, v2]
+            }
+            Evaluator::Polyline(points, knots) => {
+                let [p, d1] = polyline_evaluate_with_side(points, knots, t, side);
+                [p, if der_count >= 1 { d1 } else { [0.0; 3] }, [0.0; 3]]
+            }
+        }
+    }
+
     /// `DerivativeAt(t, 1)`: the point and the first derivative.
     pub(crate) fn point_and_tangent(&self, t: f64) -> [P3; 2] {
         match self {
@@ -915,11 +960,11 @@ impl Evaluator<'_> {
     }
 }
 
-/// `ON_PolylineCurve::Evaluate(t, 1, ...)` at side 0: the segment from
-/// `ON_NurbsSpanIndex(2, count, m_t, t, 0, 0)`, the point `(1-s)*P[i] + s*P[i+1]` and the
+/// `ON_PolylineCurve::Evaluate(t, 1, ...)` at `side`: the segment from
+/// `ON_NurbsSpanIndex(2, count, m_t, t, side, 0)`, the point `(1-s)*P[i] + s*P[i+1]` and the
 /// derivative `1/(t1-t0) * (P[i+1] - P[i])`.
-fn polyline_evaluate(points: &[P3], knots: &[f64], t: f64) -> [P3; 2] {
-    let i = span_index(2, points.len(), knots, t, 0, 0);
+fn polyline_evaluate_with_side(points: &[P3], knots: &[f64], t: f64, side: i32) -> [P3; 2] {
+    let i = span_index(2, points.len(), knots, t, side, 0);
     let (t0, t1) = (knots[i], knots[i + 1]);
     let s = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
     let (a, b) = (points[i], points[i + 1]);
@@ -930,10 +975,19 @@ fn polyline_evaluate(points: &[P3], knots: &[f64], t: f64) -> [P3; 2] {
     ]
 }
 
-/// `ON_PolyCurve::Evaluate`'s segment for `t` (`ON_NurbsSpanIndex(2, count + 1, m_t, t, 0, 0)`)
+fn polyline_evaluate(points: &[P3], knots: &[f64], t: f64) -> [P3; 2] {
+    polyline_evaluate_with_side(points, knots, t, 0)
+}
+
+/// `ON_PolyCurve::Evaluate`'s segment for `t` (`ON_NurbsSpanIndex(2, count + 1, m_t, t, side, 0)`)
 /// and `t` mapped from `[m_t[i], m_t[i+1]]` onto the segment's domain as openNURBS maps it.
-fn poly_segment(knots: &[f64], segments: &[(Evaluator<'_>, (f64, f64))], t: f64) -> (usize, f64) {
-    let i = span_index(2, segments.len() + 1, knots, t, 0, 0);
+fn poly_segment_with_side(
+    knots: &[f64],
+    segments: &[(Evaluator<'_>, (f64, f64))],
+    t: f64,
+    side: i32,
+) -> (usize, f64) {
+    let i = span_index(2, segments.len() + 1, knots, t, side, 0);
     let (s0, s1) = segments[i].1;
     let (t0, t1) = (knots[i], knots[i + 1]);
     let s = if s0 == t0 && s1 == t1 {
@@ -960,6 +1014,10 @@ fn poly_segment(knots: &[f64], segments: &[(Evaluator<'_>, (f64, f64))], t: f64)
         b * s0 + a * s1
     };
     (i, s)
+}
+
+fn poly_segment(knots: &[f64], segments: &[(Evaluator<'_>, (f64, f64))], t: f64) -> (usize, f64) {
+    poly_segment_with_side(knots, segments, t, 0)
 }
 
 /// `ON_PolyCurve::HasGapAt`: the first segment's end and the next one's start are not
@@ -1047,6 +1105,33 @@ impl PlaneSurface {
         }
         let (o, x, y) = (self.origin, self.xaxis, self.yaxis);
         std::array::from_fn(|k| o[k] + s * x[k] + t * y[k])
+    }
+
+    /// `ON_PlaneSurface::Evaluate(s, t, der_count, ...)` for `der_count <= 2`:
+    /// `[P, Ds, Dt, Dss, Dst, Dtt]`.
+    fn evaluate(&self, mut s: f64, mut t: f64, der_count: usize) -> Result<[P3; 6], Declined> {
+        let (mut ds, mut dt) = (1.0, 1.0);
+        if intervals_differ(self.extents[0], self.domain[0]) {
+            s = parameter_at(self.extents[0], normalized_parameter_at(self.domain[0], s));
+            ds = interval_length(self.extents[0]) / interval_length(self.domain[0]);
+        }
+        if intervals_differ(self.extents[1], self.domain[1]) {
+            t = parameter_at(self.extents[1], normalized_parameter_at(self.domain[1], t));
+            dt = interval_length(self.extents[1]) / interval_length(self.domain[1]);
+        }
+        let (o, x, y) = (self.origin, self.xaxis, self.yaxis);
+        let p = finite(std::array::from_fn(|k| o[k] + s * x[k] + t * y[k]))?;
+        let d_s = if der_count >= 1 {
+            finite(std::array::from_fn(|k| ds * x[k]))?
+        } else {
+            [0.0; 3]
+        };
+        let d_t = if der_count >= 1 {
+            finite(std::array::from_fn(|k| dt * y[k]))?
+        } else {
+            [0.0; 3]
+        };
+        Ok([p, d_s, d_t, [0.0; 3], [0.0; 3], [0.0; 3]])
     }
 }
 
@@ -1139,23 +1224,92 @@ impl RevSurface {
 
     /// `ON_RevSurface::Evaluate(s, t, 0, ...)`.
     fn point(&self, s: f64, t: f64) -> Result<P3, Declined> {
-        let (mut s, t) = if self.transposed { (t, s) } else { (s, t) };
+        Ok(self.evaluate(s, t, 0, 0)?[0])
+    }
+
+    /// `ON_RevSurface::Evaluate(s, t, der_count, ..., side)` for `der_count <= 2`:
+    /// `[P, Ds, Dt, Dss, Dst, Dtt]`.
+    fn evaluate(&self, s: f64, t: f64, der_count: usize, side: i32) -> Result<[P3; 6], Declined> {
+        let (mut s, t, curve_side) = if self.transposed {
+            let cs = match side {
+                2 | 3 => -1,
+                1 | 4 => 1,
+                _ => 0,
+            };
+            (t, s, cs)
+        } else {
+            let cs = match side {
+                3 | 4 => -1,
+                1 | 2 => 1,
+                _ => 0,
+            };
+            (s, t, cs)
+        };
+        let mut ds = 1.0;
         if intervals_differ(self.t, self.angle) && self.t.1 != self.t.0 {
+            ds = interval_length(self.angle) / interval_length(self.t);
             s = parameter_at(self.angle, normalized_parameter_at(self.t, s));
         }
-        let (a, b) = (s.cos(), s.sin());
-        let c = finite(self.profile()?.point(t))?;
+        let (a0, b0) = (s.cos(), s.sin());
+        let c = self.profile()?.evaluate(t, der_count, curve_side);
+        let c0 = finite(c[0])?;
         let zaxis = line_tangent(self.from, self.to);
         let xaxis = unitize_or_zero(perpendicular_to(zaxis)).0;
         let yaxis = cross(zaxis, xaxis);
-        let pt = sub(c, self.from);
-        let (v0, v1, v2) = (dot(pt, xaxis), dot(pt, yaxis), dot(pt, zaxis));
-        let x = a * v0 - b * v1;
-        let y = b * v0 + a * v1;
-        let z = v2;
-        finite(std::array::from_fn(|k| {
-            x * xaxis[k] + y * yaxis[k] + z * zaxis[k] + self.from[k]
-        }))
+        let pt = sub(c0, self.from);
+        let (v0x, v0y, v0z) = (dot(pt, xaxis), dot(pt, yaxis), dot(pt, zaxis));
+        let p = finite({
+            let x = a0 * v0x - b0 * v0y;
+            let y = b0 * v0x + a0 * v0y;
+            let z = v0z;
+            std::array::from_fn(|k| x * xaxis[k] + y * yaxis[k] + z * zaxis[k] + self.from[k])
+        })?;
+        let mut out = [p, [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]];
+        if der_count >= 1 {
+            let c1 = finite(c[1])?;
+            let (v1x, v1y, v1z) = (dot(c1, xaxis), dot(c1, yaxis), dot(c1, zaxis));
+            let (a1, b1) = (-b0 * ds, a0 * ds);
+            let x = a1 * v0x - b1 * v0y;
+            let y = b1 * v0x + a1 * v0y;
+            let d_s = finite(std::array::from_fn(|k| {
+                x * xaxis[k] + y * yaxis[k] + 0.0 * zaxis[k]
+            }))?;
+            let x = a0 * v1x - b0 * v1y;
+            let y = b0 * v1x + a0 * v1y;
+            let d_t = finite(std::array::from_fn(|k| {
+                x * xaxis[k] + y * yaxis[k] + v1z * zaxis[k]
+            }))?;
+            out[1] = d_s;
+            out[2] = d_t;
+            if der_count >= 2 {
+                let c2 = finite(c[2])?;
+                let (v2x, v2y, v2z) = (dot(c2, xaxis), dot(c2, yaxis), dot(c2, zaxis));
+                let (a2, b2) = (-b1 * ds, a1 * ds);
+                let x = a2 * v0x - b2 * v0y;
+                let y = b2 * v0x + a2 * v0y;
+                let d_ss = finite(std::array::from_fn(|k| {
+                    x * xaxis[k] + y * yaxis[k] + 0.0 * zaxis[k]
+                }))?;
+                let x = a1 * v1x - b1 * v1y;
+                let y = b1 * v1x + a1 * v1y;
+                let d_st = finite(std::array::from_fn(|k| {
+                    x * xaxis[k] + y * yaxis[k] + 0.0 * zaxis[k]
+                }))?;
+                let x = a0 * v2x - b0 * v2y;
+                let y = b0 * v2x + a0 * v2y;
+                let d_tt = finite(std::array::from_fn(|k| {
+                    x * xaxis[k] + y * yaxis[k] + v2z * zaxis[k]
+                }))?;
+                out[3] = d_ss;
+                out[4] = d_st;
+                out[5] = d_tt;
+            }
+        }
+        if self.transposed {
+            out.swap(1, 2);
+            out.swap(3, 5);
+        }
+        Ok(out)
     }
 
     /// `ON_RevSurface::IsoCurve(dir, c)`.
@@ -1478,6 +1632,73 @@ impl Extrusion {
         }))
     }
 
+    /// `ON_Extrusion::Evaluate(u, v, der_count, ..., side)` for `der_count <= 2`:
+    /// `[P, Du, Dv, Duu, Duv, Dvv]`.
+    fn evaluate(&self, u: f64, v: f64, der_count: usize, side: i32) -> Result<[P3; 6], Declined> {
+        let (u, v, curve_side) = if self.transposed {
+            let cs = match side {
+                3 | 4 => -1,
+                1 | 2 => 1,
+                _ => 0,
+            };
+            (v, u, cs)
+        } else {
+            let cs = match side {
+                2 | 3 => -1,
+                1 | 4 => 1,
+                _ => 0,
+            };
+            (u, v, cs)
+        };
+        let c = self.curve()?.evaluate(u, der_count, curve_side);
+        let p0 = finite(c[0])?;
+        let t1 = normalized_parameter_at(self.path_domain, v);
+        let t0 = 1.0 - t1;
+        let zero = [[0.0; 4]; 4];
+        let x0 = if der_count > 0 || t0 != 0.0 {
+            self.end_cap(0)?
+        } else {
+            zero
+        };
+        let x1 = if der_count > 0 || t1 != 0.0 {
+            self.end_cap(1)?
+        } else {
+            zero
+        };
+        let m = |i: usize, j: usize| t0 * x0[i][j] + t1 * x1[i][j];
+        let p = finite(std::array::from_fn(|i| {
+            m(i, 0) * p0[0] + m(i, 1) * p0[1] + m(i, 3)
+        }))?;
+        let mut out = [p, [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]];
+        if der_count >= 1 {
+            let p1 = finite(c[1])?;
+            let dv_scale = 1.0 / interval_length(self.path_domain);
+            let du = finite(std::array::from_fn(|i| m(i, 0) * p1[0] + m(i, 1) * p1[1]))?;
+            let dv = finite(std::array::from_fn(|i| {
+                ((x1[i][0] - x0[i][0]) * p0[0]
+                    + (x1[i][1] - x0[i][1]) * p0[1]
+                    + (x1[i][3] - x0[i][3]))
+                    * dv_scale
+            }))?;
+            out[1] = du;
+            out[2] = dv;
+            if der_count >= 2 {
+                let p2 = finite(c[2])?;
+                let duu = finite(std::array::from_fn(|i| m(i, 0) * p2[0] + m(i, 1) * p2[1]))?;
+                let duv = finite(std::array::from_fn(|i| {
+                    ((x1[i][0] - x0[i][0]) * p1[0] + (x1[i][1] - x0[i][1]) * p1[1]) * dv_scale
+                }))?;
+                out[3] = duu;
+                out[4] = duv;
+            }
+        }
+        if self.transposed {
+            out.swap(1, 2);
+            out.swap(3, 5);
+        }
+        Ok(out)
+    }
+
     /// `ON_Extrusion::IsoCurve(dir, c)`.
     fn iso_curve(&self, dir: usize, c: f64) -> Result<Curve, Declined> {
         let dir = if self.transposed { 1 - dir } else { dir };
@@ -1554,6 +1775,22 @@ impl Analytic {
             Analytic::Plane(p) => finite(p.point(s, t)),
             Analytic::Rev(r) => r.point(s, t),
             Analytic::Extrusion(e) => e.point(s, t),
+        }
+    }
+
+    /// `Evaluate(s, t, der_count, ..., side)` for `der_count <= 2`:
+    /// `[P, Ds, Dt, Dss, Dst, Dtt]`.
+    pub(crate) fn evaluate(
+        &self,
+        s: f64,
+        t: f64,
+        der_count: usize,
+        side: i32,
+    ) -> Result<[P3; 6], Declined> {
+        match self {
+            Analytic::Plane(p) => p.evaluate(s, t, der_count),
+            Analytic::Rev(r) => r.evaluate(s, t, der_count, side),
+            Analytic::Extrusion(e) => e.evaluate(s, t, der_count, side),
         }
     }
 

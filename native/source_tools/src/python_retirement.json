@@ -334,17 +334,21 @@
       "bytes": 1320,
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid",
-      "status": "twin",
-      "reachable": "linux-x86_64 plus a runtime parity check; otherwise bridge._build_grid evaluates points/normals in Python. MEASURED 2026-12-10: also the SOLE route for every non-NURBS surface record, because the export reads only ON_NurbsSurface: the RevSurface walls of make_sphere, make_cylinder and make_cone, PlaneSurface faces of make_planar_srf, bare Extrusions, and 1,696 of 13,120 faces of local sample files. Where Rust answered (every other producer face and 11,424 sample faces, adaptive and 32x32 grids) it matched PointAt/NormalAt bit for bit",
+      "status": "retired",
+      "reachable": "none: bridge._build_grid calls only native_nearest.surface_grid, which evaluates NurbsSurface, PlaneSurface, RevSurface and Extrusion records (with user data stripped) in Rust; an unread record, transposed face or oversized grid is refused by name (SurfaceGridRefused), the display draws no grid and logs why, a missing library raises NativeNearestError, and the platform gate and runtime parity witnesses are gone",
       "evidence": {
         "tests": [
           "spike/test_surface_grid.py",
           "native/pure_core/tests/surface_display_host_cases.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/surface_record.rs RevSurface::evaluate ds scaling dropped ((a1, b1) = (-b0, a0)): analytic_and_userdata_surface_grids_match_frozen_captures RED on brep-sphere",
+          "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid without_user_data skipped: analytic_and_userdata_surface_grids_match_frozen_captures RED on ud-cyl (status 1)",
+          "narwhal3d/native_nearest.py surface_grid transposed-face refusal dropped: spike/test_surface_grid.py three transposed-face and logging checks RED"
+        ]
       },
       "issue": 311,
-      "note": "Not a true twin: retirement needs Rust PointAt/NormalAt (ON_Surface::EvNormal over ON_RevSurface::Evaluate and ON_PlaneSurface::Evaluate first derivatives, with the singular-point branch) for RevSurface and PlaneSurface records first."
+      "note": "narwhal_pure_core_surface_grid now reads ON_PlaneSurface, ON_RevSurface (with ON_Surface::EvNormal singular-point branch and profile derivatives up to order 2) and ON_Extrusion via surface_record.rs and strips user data via nurbs_record::without_user_data. Verified bit-identical against rhino3dm 8.35.0 on Windows MSVC across all 256 surface_records_frozen_linux.txt rows, all 284 surface_display_random_linux.txt rows, and frozen representative grids across PlaneSurface, RevSurface, Extrusion and user-data surfaces in surface_display_host_cases.rs. Also retired in narwhal3d/native_nearest.py: SURFACE_GRID_QUALIFIED_PLATFORMS (and its pure_gate_config.json key), surface_grid_capability, _surface_grid_state, _surface_offset_witnesses and _SURFACE_WITNESS_SEED."
     },
     {
       "id": "surface-display-params",

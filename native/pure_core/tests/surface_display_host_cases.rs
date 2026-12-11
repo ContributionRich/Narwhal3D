@@ -654,3 +654,305 @@ fn malformed_surface_grid_calls_refuse_without_writing() {
     assert!(pts[..36].iter().all(|&v| v != -9.0));
     assert!(pts[36..].iter().all(|&v| v == -9.0));
 }
+
+#[test]
+fn analytic_and_userdata_surface_grids_match_frozen_captures() {
+    // Rows from the already-frozen surface record fixtures evaluated on a 6x5 grid covering
+    // domain endpoints (including sphere poles and cone apices). Captured twice, byte-identical,
+    // against rhino3dm 8.35.0 on Windows MSVC; the non-transcendental cases (PlaneSurface,
+    // NURBS with user data, and linear/polyline/NURBS Extrusions) are also bit-identical across
+    // libm implementations.
+    let frozen_rows: Vec<&str> = include_str!("fixtures/surface_records_frozen_linux.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .collect();
+    let more_rows: Vec<&str> = include_str!("fixtures/surface_records_more_linux.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .collect();
+
+    type Row = (
+        bool,
+        usize,
+        &'static str,
+        (u64, u64),
+        (u64, u64),
+        &'static str,
+        &'static str,
+        bool,
+    );
+    // (from_more, row_idx, label, u_dom_bits, v_dom_bits, pts_sha, nrm_sha, libm_independent)
+    let cases: &[Row] = &[
+        (
+            false,
+            0,
+            "brep-cyl",
+            (0x0000_0000_0000_0000, 0x4029_21fb_5444_2d18),
+            (0x0000_0000_0000_0000, 0x4014_0000_0000_0000),
+            "1eea9c086d5c22b55745dee82a3349db568550381072a20837ef90ce05f91eed",
+            "672e757a18df7c26fd78b3aea8a2d1e2ffdfce751f9858a4396d9c40116e8e31",
+            false,
+        ),
+        (
+            false,
+            1,
+            "brep-sphere",
+            (0x0000_0000_0000_0000, 0x4032_d97c_7f33_21d2),
+            (0xc012_d97c_7f33_21d2, 0x4012_d97c_7f33_21d2),
+            "87b397788fe7eb4de19648436fd1d991ec0c8e0806b58dead180c79cd3dbf9c3",
+            "13406d9b7793bc81835e5a00d9c1b064fda63663093b2ffd7ef8ccdaa2a15e31",
+            false,
+        ),
+        (
+            false,
+            26,
+            "torus",
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            (0x0000_0000_0000_0000, 0x405c_9dd3_1c8d_e110),
+            "30e47fd03a6356d160fec85f3faca9fef88002cc27bcb185997c2f2a6ba8f6a9",
+            "503e9ed51a8fc28daacb5d13de6fdc2f87891ee0e5a9e4c297ad8c5de9088fc9",
+            false,
+        ),
+        (
+            false,
+            36,
+            "rev-line",
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            (0xbf31_f84d_b609_4702, 0x3faf_b8bc_e2c4_1114),
+            "9a339dce47c103147ed40d831f781f8e4a2f93f62e005c7fd9498310592e436d",
+            "f365d1fdcab98b867ba48b0d8716a9a3179e10b835515245383a223af0e13c59",
+            false,
+        ),
+        (
+            false,
+            37,
+            "rev-line-T",
+            (0xbf31_f84d_b609_4702, 0x3faf_b8bc_e2c4_1114),
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            "9ad7d1d909106473a364ac4bf8198e216ba1fb9966a6e73bfc0725c95ea48064",
+            "77061b6f6b4ca6fda968f0695f4ace4e347a8b68a6262e2397e4958cb7b4ad7c",
+            false,
+        ),
+        (
+            false,
+            38,
+            "rev-line_on_axis",
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            (0x0000_0000_0000_0000, 0x4031_c9d2_8d95_3178),
+            "3ebbcf3dd68cec07504cc8147e9b561b06ea6a5a1f9be07780be3057c21db309",
+            "75f4d10a4c6885cf3b34fe15133581c7d53f80dbbaec1916710eca97dde948fe",
+            false,
+        ),
+        (
+            false,
+            40,
+            "rev-arc",
+            (0x0000_0000_0000_0000, 0x3fd4_907a_596c_c4f5),
+            (0x0000_0000_0000_0000, 0x4022_65eb_a290_8868),
+            "c870370b4bf479802dc49fb1fbb10d6f4baf8b7fcd7794b1e1ce8bd467b323de",
+            "24836672c24c6d15a9d71306eabe5d37f439549b74569275771a3f5cdc419561",
+            false,
+        ),
+        (
+            false,
+            43,
+            "rev-nurbs",
+            (0x3f2d_2df8_3828_6918, 0x4050_991d_507b_3325),
+            (0xc048_8082_9e1d_d5da, 0xc048_5f8f_3e96_c0e0),
+            "649312febc0d42b1e67166c804d40aafa0c2922bc34974dadeab744575c23240",
+            "6e8aead200f56a840ac9403819b3c4997ff9aace01d651a3eabb329cfa9cfef7",
+            false,
+        ),
+        (
+            false,
+            45,
+            "rev-rational",
+            (0xbfed_53cf_740e_ae40, 0xbfdb_46a8_5836_1e9e),
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            "e084a34f724b8d93583cd43e43a34451c82390e5308b354b785e13948edb042c",
+            "217e545322aa45fd35cd24678055ed450aa3dc3b269a63877dc502a148931f15",
+            false,
+        ),
+        (
+            false,
+            214,
+            "plane",
+            (0x3f17_4511_f227_c3f0, 0x3fed_9b05_07d5_f1c1),
+            (0x0000_0000_0000_0000, 0x4046_f3de_2658_39e2),
+            "c658e9fa415400b657e8728868b7b4c855fe3d91d4d70994b0e400b42fa5a49e",
+            "4f5362fb16d5edbb860ee457032472f054cbe70f916a2deb3cd9bfb4b24e59c0",
+            true,
+        ),
+        (
+            true,
+            0,
+            "ud-cyl",
+            (0x0000_0000_0000_0000, 0x4048_341e_54fa_e4b8),
+            (0x0000_0000_0000_0000, 0x400f_f26a_3ead_9ece),
+            "eba85f7b94fce6bd66c578a06cccd31a0af07eeb8320a435840a3b7e442428ab",
+            "a893138145e81a2d3523f3b5fd2b34c1c08259fe3636e1c1eae11558a6ce16aa",
+            false,
+        ),
+        (
+            true,
+            1,
+            "ud-sphere",
+            (0x0000_0000_0000_0000, 0x4045_0a2d_cd3a_8d0f),
+            (0xc025_0a2d_cd3a_8d0f, 0x4025_0a2d_cd3a_8d0f),
+            "fbd4c80fac22a678323ef7cf9f98a1209dc0135244fde91744f10dd38a43fb7b",
+            "9e877b9ee45c05d63941d5581b398862fdeae8b0151ae208117ebd29fe1aaa11",
+            false,
+        ),
+        (
+            true,
+            2,
+            "ud-plane",
+            (0xbfcf_c263_6b18_2c00, 0x400f_9a77_fb15_43e0),
+            (0xc003_a9f3_4b6a_8a0b, 0x4006_8aed_de6e_2b38),
+            "870608a01c387c1bfe785ca18bc823f8e8b33ac99f18c279c47816d4a4105aaf",
+            "0a9650c4565e2073d49d2a2c7dfbe8d7a37b368ddf095e1c337ba5901b3fdd22",
+            true,
+        ),
+        (
+            true,
+            34,
+            "ud-nurbs",
+            (0x0000_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0x0000_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            "3531010ad787827a910890bad56bef9cc9c91785f9c1a95883e8c1146011bf04",
+            "99ddeff3537c1f9982c61395d2e9e50bb04e818b5b9fec34eba4643342948e59",
+            true,
+        ),
+        (
+            true,
+            38,
+            "poly-open",
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            (0x3ffd_e31d_a518_8e50, 0x4021_a140_dc4c_095e),
+            "f0ced97ae6474edee1764ae64741aacab5d1939eda08b09742885a790522a93e",
+            "a8e167eee49c359c687df4ff0a2bfd01d22ed0713c2c1a73cb8aa43b6ad7387a",
+            false,
+        ),
+        (
+            true,
+            59,
+            "poly-closed",
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            (0x0000_0000_0000_0000, 0x4034_27c4_ff0e_20ce),
+            "6a2982c5f5a1d4576dacc7de4ccac901a634cb1e360576f3bdea20b495b4aeca",
+            "3f1041645afd750a6e69c598a2e1444d45c37781920c1d17a8609869a64ef54a",
+            false,
+        ),
+        (
+            true,
+            105,
+            "ext-circle",
+            (0x0000_0000_0000_0000, 0x4019_21fb_5444_2d18),
+            (0x0000_0000_0000_0000, 0x4027_2746_1e95_62dc),
+            "03cdc9a150130d6b82c017558c55ab3043d256ee7998846b16df1892eff46e47",
+            "dd90fb17ee2e09a434af042e5a1732b09accdb29277d4c20b89cc48832ca81d6",
+            true,
+        ),
+        (
+            true,
+            110,
+            "ext-rect",
+            (0x0000_0000_0000_0000, 0x4010_0000_0000_0000),
+            (0x0000_0000_0000_0000, 0x4022_3487_5d39_2bb4),
+            "429953c965d86263c5409e1bc182c73589911ccbee1fc6b0f9fa47e9c717f8dc",
+            "f4fa9b5f1185561e5cb3b781117c2071f8be9dbdbdfdcc5798ac7565984fd5e0",
+            true,
+        ),
+        (
+            true,
+            115,
+            "ext-line",
+            (0x0000_0000_0000_0000, 0x4022_cd5b_8aa2_489b),
+            (0x0000_0000_0000_0000, 0x4004_2953_e8c7_d883),
+            "7b76cf992dd37e2651f84d274f83a40efba03f88f092bff5fad05da9eae7b364",
+            "8255dd50cfc6fccbcaacbad30f2fd781f88c39f9cbe1c6931f4e005619e8506a",
+            true,
+        ),
+        (
+            true,
+            120,
+            "ext-polyline",
+            (0x0000_0000_0000_0000, 0x4000_0000_0000_0000),
+            (0x0000_0000_0000_0000, 0x4017_db6e_1815_7c74),
+            "0918416eb4c815141ee7aec8e36c867f94d59ecf9ac7e22b0cbdc82e08b70852",
+            "19bb8f7d2c855b42d8801bf4081892ab51f4d03def5c1c9f72dfc61a886138bb",
+            true,
+        ),
+        (
+            true,
+            125,
+            "ext-wave",
+            (0x0000_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0x0000_0000_0000_0000, 0x4004_fc44_046b_397f),
+            "7d1b6c61557768e9ba772299460c02ae20177466b02a6a26f9c8ec12124129f8",
+            "81c584e717670e30b0126a8ffd039ac8739f5bf53cf052277a605a76ba6c2af7",
+            true,
+        ),
+    ];
+
+    for &(from_more, row_idx, label, (u0b, u1b), (v0b, v1b), exp_pts, exp_nrm, libm_indep) in cases
+    {
+        let fields: Vec<&str> = if from_more {
+            more_rows[row_idx].split('\t').collect()
+        } else {
+            frozen_rows[row_idx].split('\t').collect()
+        };
+        assert_eq!(fields[0], label, "fixture row {row_idx} label mismatch");
+        let rec = decode_hex(fields[if from_more { 2 } else { 1 }]);
+        let (u0, u1) = (f64::from_bits(u0b), f64::from_bits(u1b));
+        let (v0, v1) = (f64::from_bits(v0b), f64::from_bits(v1b));
+        let us: Vec<f64> = (0..=5).map(|i| u0 + (u1 - u0) * i as f64 / 5.0).collect();
+        let vs: Vec<f64> = (0..=4).map(|j| v0 + (v1 - v0) * j as f64 / 4.0).collect();
+        let nvals = us.len() * vs.len() * 3;
+        let mut pts = vec![-9.0f64; nvals + 6];
+        let mut nrm = vec![-9.0f64; nvals + 6];
+        let rc = unsafe {
+            narwhal_pure_core_surface_grid(
+                rec.as_ptr(),
+                rec.len(),
+                us.as_ptr(),
+                us.len(),
+                vs.as_ptr(),
+                vs.len(),
+                pts.as_mut_ptr(),
+                nrm.as_mut_ptr(),
+                pts.len(),
+            )
+        };
+        assert_eq!(rc, 0, "{label}: expected status 0");
+        assert!(
+            pts[..nvals].iter().all(|v| v.is_finite()),
+            "{label}: non-finite point"
+        );
+        assert!(
+            nrm[..nvals].iter().all(|v| v.is_finite()),
+            "{label}: non-finite normal"
+        );
+        for chunk in nrm[..nvals].chunks_exact(3) {
+            let len = (chunk[0] * chunk[0] + chunk[1] * chunk[1] + chunk[2] * chunk[2]).sqrt();
+            assert!(
+                (len - 1.0).abs() < 1e-12,
+                "{label}: expected unit normal (incl. poles/apex), got len={len}"
+            );
+        }
+        assert!(
+            pts[nvals..].iter().all(|&v| v == -9.0),
+            "{label}: overwrote pts sentinel"
+        );
+        assert!(
+            nrm[nvals..].iter().all(|&v| v == -9.0),
+            "{label}: overwrote nrm sentinel"
+        );
+        if libm_indep || cfg!(all(target_os = "windows", target_env = "msvc")) {
+            let pb = f64_slice_le_bytes(&pts[..nvals]);
+            let nb = f64_slice_le_bytes(&nrm[..nvals]);
+            assert_eq!(sha256_hex(&pb), exp_pts, "{label}: points digest");
+            assert_eq!(sha256_hex(&nb), exp_nrm, "{label}: normals digest");
+        }
+    }
+}

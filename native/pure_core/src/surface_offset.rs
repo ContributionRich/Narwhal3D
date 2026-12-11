@@ -325,8 +325,17 @@ pub(crate) fn point_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
 
 /// `surface.NormalAt(s, t)`: `ON_Surface::EvNormal` with side 0; the zero vector where it
 /// fails.
-fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
-    let [_, ds, dt, ..] = evaluate(srf, s, t, 1, 0)?;
+fn normal_at_with<F>(
+    dom0: (f64, f64),
+    dom1: (f64, f64),
+    s: f64,
+    t: f64,
+    mut eval: F,
+) -> Result<P3, Declined>
+where
+    F: FnMut(usize, i32) -> Result<[P3; 6], Declined>,
+{
+    let [_, ds, dt, ..] = eval(1, 0)?;
     let len_ds = length(ds);
     let len_dt = length(dt);
     let unit_cross = || on_unitize(cross(over(ds, len_ds), over(dt, len_dt)));
@@ -338,8 +347,8 @@ fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
     } else {
         let mut side = 0;
         let mut on_side = false;
-        let (s0, s1) = domain(srf, 0);
-        let (t0, t1) = domain(srf, 1);
+        let (s0, s1) = dom0;
+        let (t0, t1) = dom1;
         if s == s0 {
             side = if side >= 3 { 4 } else { 1 };
             on_side = true;
@@ -361,7 +370,7 @@ fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
                 None
             }
         } else {
-            let [_, du, dv, duu, duv, dvv] = evaluate(srf, s, t, 2, side)?;
+            let [_, du, dv, duu, duv, dvv] = eval(2, side)?;
             ev_normal(side, du, dv, duu, duv, dvv)
         }
     };
@@ -371,6 +380,14 @@ fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
     } else {
         Err(Declined)
     }
+}
+
+/// `surface.NormalAt(s, t)`: `ON_Surface::EvNormal` with side 0; the zero vector where it
+/// fails.
+fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
+    normal_at_with(domain(srf, 0), domain(srf, 1), s, t, |der, side| {
+        evaluate(srf, s, t, der, side)
+    })
 }
 
 /// `ON_DomainTolerance(a, b)`.
@@ -879,29 +896,51 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_grid(
     if !us.iter().chain(vs).all(|x| x.is_finite()) {
         return ERR_INPUT;
     }
-    let Some(srf) = read_surface(data) else {
+    let Some(data) = crate::nurbs_record::without_user_data(data) else {
         return NOT_RECOGNISED;
     };
-    if !surface_is_valid(&srf)
-        || !srf
-            .knots
-            .iter()
-            .flatten()
-            .chain(&srf.cvs)
-            .all(|v| v.is_finite())
-    {
-        return NOT_RECOGNISED;
-    }
     let mut points = Vec::with_capacity(3 * nodes);
     let mut normals = Vec::with_capacity(3 * nodes);
-    for &u in us {
-        for &v in vs {
-            let (Ok(p), Ok(n)) = (point_at(&srf, u, v), normal_at(&srf, u, v)) else {
-                return NOT_RECOGNISED;
-            };
-            points.extend(p);
-            normals.extend(n);
+    if let Some(srf) = read_surface(&data) {
+        if !surface_is_valid(&srf)
+            || !srf
+                .knots
+                .iter()
+                .flatten()
+                .chain(&srf.cvs)
+                .all(|v| v.is_finite())
+        {
+            return NOT_RECOGNISED;
         }
+        for &u in us {
+            for &v in vs {
+                let (Ok(p), Ok(n)) = (point_at(&srf, u, v), normal_at(&srf, u, v)) else {
+                    return NOT_RECOGNISED;
+                };
+                points.extend(p);
+                normals.extend(n);
+            }
+        }
+    } else if let Some(analytic) = crate::surface_record::read(&data) {
+        let (Ok(dom0), Ok(dom1)) = (analytic.domain(0), analytic.domain(1)) else {
+            return NOT_RECOGNISED;
+        };
+        for &u in us {
+            for &v in vs {
+                let Ok(p) = analytic.point(u, v) else {
+                    return NOT_RECOGNISED;
+                };
+                let Ok(n) = normal_at_with(dom0, dom1, u, v, |der, side| {
+                    analytic.evaluate(u, v, der, side).map_err(|_| Declined)
+                }) else {
+                    return NOT_RECOGNISED;
+                };
+                points.extend(p);
+                normals.extend(n);
+            }
+        }
+    } else {
+        return NOT_RECOGNISED;
     }
     let (Some(po), Some(no)) = (
         (unsafe { crate::checked_slice_mut(out_points, 3 * nodes) }),

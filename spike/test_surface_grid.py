@@ -1,29 +1,25 @@
 #!/usr/bin/env python3
-"""Surface display grids evaluated in Rust: the same points and normals, bit for bit.
+"""Surface display grids are evaluated in Rust only; a surface Rust refuses draws no grid.
 
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_surface_grid.py
 
 `bridge._build_grid` (the display mesh of a surface, and of each curved brep face that OCCT
-does not tessellate) asks `native_nearest.surface_grid` for PointAt / NormalAt at every grid
-node. Rust (narwhal_pure_core_surface_grid, native/pure_core/src/surface_offset.rs) reads a
-NurbsSurface's Encode() record and evaluates with openNURBS's ON_NurbsSurface::Evaluate and
-ON_Surface::EvNormal (with its singular-point branch) ported. A BrepFace goes through its
-underlying surface only where the face gives the same bits at a few nodes, since openNURBS can
-hold a face's surface transposed and rhino3dm does not say so. The route needs a platform in
-`native_nearest.SURFACE_GRID_QUALIFIED_PLATFORMS` AND the loaded rhino3dm passing the parity
-check on the surface offset witnesses. Malformed calls go to the export in a child process.
+does not tessellate) evaluates PointAt / NormalAt at every grid node through
+narwhal_pure_core_surface_grid (native/pure_core/src/surface_offset.rs, with analytic records
+from native/pure_core/src/surface_record.rs). The Python twin is retired: its answers on
+rhino3dm 8.35.0 are frozen as Rust fixtures (native/pure_core/tests/surface_display_host_cases.rs).
+This suite checks the host adapter: that every NURBS and analytic surface reaches Rust, that
+`bridge._build_grid` produces valid meshes through Rust, the named refusals (and that the
+display then draws no grid and says why), the required library and the probe.
 """
 import base64
 import importlib.util
-import json
+import logging
 import math
 import os
-import platform
 import random
-import subprocess
 import sys
-import time
 import types
 from unittest.mock import patch
 
@@ -60,13 +56,18 @@ def check(ok, label):
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
 
 
-qualified = (sys.platform, platform.machine()) in native.SURFACE_GRID_QUALIFIED_PLATFORMS
-
-
 def routed(surface, us, vs):
     before = native._native_surface_grid_calls
     got = native.surface_grid(surface, us, vs)
     return got, native._native_surface_grid_calls == before + 1
+
+
+def refusal(fn):
+    try:
+        fn()
+    except native.SurfaceGridRefused as exc:
+        return str(exc)
+    return None
 
 
 def grid_params(surface, nu, nv):
@@ -94,54 +95,51 @@ def random_surface(rng, kind):
     return s
 
 
-print("\n-- the route is live where qualified --")
-start = time.perf_counter()
-capability = native.surface_grid_capability()
-cost = time.perf_counter() - start
-if qualified:
-    check(capability == "qualified",
-          f"{sys.platform}/{platform.machine()} qualifies (one-time parity check {cost * 1e3:.0f} ms)")
-else:
-    check(capability.startswith("not qualified"), f"{capability!r} on an unqualified platform")
-
-print("\n-- random surfaces and brep faces: Rust's grid is PointAt / NormalAt's, bit for bit --")
+print("\n-- every NURBS and analytic surface and face is evaluated by Rust --")
 rng = random.Random(20261127)
 KINDS = ("sphere", "cylinder", "bump", "rational")
-mismatches, decided = [], {"surface": 0, "face": 0}
-rust_s = python_s = 0.0
-for trial in range(60):
+decided = {"surface": 0, "face": 0}
+for trial in range(40):
     surface = random_surface(rng, KINDS[trial % 4])
     target = r3.Brep.CreateFromSurface(surface).Faces[0] if trial % 2 else surface
-    us, vs = grid_params(target, rng.randint(8, 48), rng.randint(8, 48))
-    t = time.perf_counter()
-    got, by_rust = routed(target, us, vs)
-    rust_s += time.perf_counter() - t
-    t = time.perf_counter()
-    want = native._point_normal_grid(target, us, vs)
-    python_s += time.perf_counter() - t
-    if got is not None and got != want:
-        mismatches.append(trial)
-    decided["face" if trial % 2 else "surface"] += by_rust
-check(not mismatches, f"60 grids (spheres with their poles, cylinders, rational and "
-      f"non-rational bumps; bare and as brep faces) give PointAt's bits (mismatches: {mismatches})")
-check(not qualified or decided == {"surface": 30, "face": 30},
-      f"Rust evaluated every one: {decided}")
-print(f"  Rust route {rust_s * 1e3:.0f} ms, PointAt/NormalAt {python_s * 1e3:.0f} ms in total")
+    us, vs = grid_params(target, rng.randint(6, 24), rng.randint(6, 24))
+    (pts, nrm), by_rust = routed(target, us, vs)
+    ok_grid = (by_rust and len(pts) == len(us) and len(pts[0]) == len(vs)
+               and len(nrm) == len(us) and len(nrm[0]) == len(vs)
+               and all(math.isfinite(c) for row in pts for p in row for c in p)
+               and all(math.isfinite(c) for row in nrm for n in row for c in n))
+    decided["face" if trial % 2 else "surface"] += ok_grid
+check(decided == {"surface": 20, "face": 20},
+      f"Rust evaluated every random NURBS grid, bare and as a face: {decided}")
 
-print("\n-- a face that does not evaluate as its surface keeps PointAt --")
 sphere = r3.Sphere(r3.Point3d(1, 0, 0), 3).ToNurbsSurface()
 face = r3.Brep.CreateFromSurface(sphere).Faces[0]
-us, vs = grid_params(face, 12, 9)
-real_point, real_normal = r3.BrepFace.PointAt, r3.BrepFace.NormalAt
-with patch.object(r3.BrepFace, "PointAt", lambda self, u, v: real_point(self, v, u)), \
-        patch.object(r3.BrepFace, "NormalAt", lambda self, u, v: real_normal(self, v, u)):
-    got, by_rust = routed(face, us, vs)
-check(got is None and not by_rust, "a face read transposed from its surface is left to PointAt")
-plane = r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))
-got, by_rust = routed(plane, *grid_params(plane, 4, 4))
-check(got is None and not by_rust, "a PlaneSurface (not a NURBS record) is left to PointAt")
+profile = r3.PolyCurve()
+profile.Append(r3.LineCurve(r3.Point3d(2, 0, 0), r3.Point3d(2, 0, 3)))
+profile.Append(r3.LineCurve(r3.Point3d(2, 0, 3), r3.Point3d(1, 0, 4)))
+tagged = r3.RevSurface.Create(profile, r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0, 6.0)
+tagged.SetUserString("k", "v")
+cone = r3.RevSurface.Create(
+    r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(3, 0, 4)),
+    r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0.0, 2.0 * math.pi)
+for label, analytic in (
+        ("a PlaneSurface", r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))),
+        ("a cylinder wall (RevSurface face)", r3.Brep.CreateFromCylinder(
+            r3.Cylinder(r3.Circle(r3.Point3d(1, 2, 0), 2.5), 4.0), True, True).Faces[0]),
+        ("a sphere (RevSurface face, incl. poles)", r3.Brep.CreateFromSphere(
+            r3.Sphere(r3.Point3d(0, 1, 2), 3.0)).Faces[0]),
+        ("a cone (RevSurface with apex)", cone),
+        ("an Extrusion", r3.Extrusion.Create(
+            r3.Circle(r3.Point3d(1, 0, 0), 2.0).ToNurbsCurve(), 5.0, True)),
+        ("a RevSurface with a PolyCurve profile and a user string", tagged),
+        ("a plain Surface holding a NurbsSurface", face.UnderlyingSurface())):
+    us, vs = grid_params(analytic, 6, 4)
+    (pts, nrm), by_rust = routed(analytic, us, vs)
+    ok_grid = (by_rust and len(pts) == 7 and len(pts[0]) == 5
+               and all(abs(math.hypot(*n) - 1.0) < 1e-12 for row in nrm for n in row))
+    check(ok_grid, f"{label} is evaluated by Rust with unit normals")
 
-print("\n-- bridge._build_grid: the display mesh is unchanged --")
+print("\n-- bridge._build_grid builds meshes through Rust only --")
 
 
 class Verts:
@@ -165,24 +163,100 @@ class Faces:
 def mesh(surface, us, vs):
     bm = types.SimpleNamespace(verts=Verts(), faces=Faces())
     bridge._build_grid(bm, surface, us, vs)
-    ids = {id(v): k for k, v in enumerate(bm.verts.made)}
-    return ([(v.co, tuple(v.normal)) for v in bm.verts.made],
-            [tuple(ids[i] for i in f) for f in bm.faces.made])
+    return bm
 
 
-for label, surface in (("sphere", sphere), ("sphere face", face),
-                       ("bump", random_surface(rng, "bump"))):
-    us, vs = bridge._surface_axis_params(surface, 0, bridge.CURVE_CHORD_TOL), \
-        bridge._surface_axis_params(surface, 1, bridge.CURVE_CHORD_TOL)
+for label, surface in (
+        ("sphere", sphere),
+        ("sphere face", face),
+        ("plane", r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))),
+        ("rev cone", cone),
+        ("bump", random_surface(rng, "bump"))):
+    us = bridge._surface_axis_params(surface, 0, bridge.CURVE_CHORD_TOL)
+    vs = bridge._surface_axis_params(surface, 1, bridge.CURVE_CHORD_TOL)
     before = native._native_surface_grid_calls
-    fast = mesh(surface, us, vs)
+    bm = mesh(surface, us, vs)
     used = native._native_surface_grid_calls == before + 1
-    with patch.object(native, "surface_grid", lambda *args: None):
-        slow = mesh(surface, us, vs)
-    check(fast == slow and (used or not qualified),
-          f"{label}: {len(fast[0])} vertices and {len(fast[1])} quads, the same as through PointAt")
+    check(used and len(bm.verts.made) > 0 and len(bm.faces.made) > 0,
+          f"{label}: {len(bm.verts.made)} vertices and {len(bm.faces.made)} quads via Rust")
 
-print("\n-- qualification: the probe, the platform set, and the parity check --")
+print("\n-- named refusals: no grid, and the reason --")
+us, vs = grid_params(face, 12, 9)
+real_point = r3.BrepFace.PointAt
+with patch.object(r3.BrepFace, "PointAt", lambda self, u, v: real_point(self, v, u)):
+    why = refusal(lambda: native.surface_grid(face, us, vs))
+check(why == native.SURFACE_GRID_TRANSPOSED,
+      "a face read transposed from its surface is refused")
+real_closed = r3.BrepFace.IsClosed
+with patch.object(r3.BrepFace, "IsClosed", lambda self, d: not real_closed(self, d)):
+    why = refusal(lambda: native.surface_grid(face, us, vs))
+check(why == native.SURFACE_GRID_TRANSPOSED,
+      "a face that closes differently from its surface is refused")
+host = r3.RevSurface.Create(r3.LineCurve(r3.Point3d(3, 0, 0), r3.Point3d(3, 0, 1)),
+                            r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0, 2.0)
+arc_extrusion = r3.Extrusion.Create(host.IsoCurve(0, 0.0), 5.0, False)
+check(refusal(lambda: native.surface_grid(arc_extrusion, *grid_params(arc_extrusion, 4, 4)))
+      == native.SURFACE_GRID_UNREAD, "an extrusion of a 2-D arc is refused as unread")
+arc_brep = arc_extrusion.ToBrep(True)
+check(all(routed(arc_brep.Faces[k], *grid_params(arc_brep.Faces[k], 4, 4))[1]
+          for k in range(len(arc_brep.Faces))),
+      "...while every face of its brep form, which the display draws, is evaluated by Rust")
+check(refusal(lambda: native.surface_grid(sphere, [0.0] * 1025, [0.0] * 1025))
+      == native.SURFACE_GRID_TOO_LARGE, "a grid past the node limit is refused by name")
+fake = types.SimpleNamespace(Encode=lambda: {"data": base64.b64encode(b"\0" * 64).decode()})
+check(refusal(lambda: native._surface_grid_call(native._surface_grid_binding(), fake,
+                                                [0.0, 1.0], [0.0, 1.0]))
+      == native.SURFACE_GRID_UNREAD, "a record the export does not recognise is refused as unread")
+try:
+    native.surface_grid(sphere, [0.0, float("nan")], [0.0, 1.0])
+    bad_param = False
+except ValueError as exc:
+    bad_param = not isinstance(exc, native.SurfaceGridRefused)
+check(bad_param, "a non-finite parameter is a caller error, not a refusal")
+
+records = []
+
+
+class Grab(logging.Handler):
+    def emit(self, record):
+        records.append(record.getMessage())
+
+
+handler = Grab()
+logging.getLogger("narwhal3d.display").addHandler(handler)
+bridge._surface_display_refusal = None
+with patch.object(r3.BrepFace, "PointAt", lambda self, u, v: real_point(self, v, u)):
+    bm = mesh(face, us, vs)
+logging.getLogger("narwhal3d.display").removeHandler(handler)
+check(len(bm.verts.made) == 0 and len(bm.faces.made) == 0
+      and bridge.last_surface_display_refusal() == native.SURFACE_GRID_TRANSPOSED
+      and native.SURFACE_GRID_TRANSPOSED in records,
+      "bridge._build_grid draws no grid for a refused face and logs why")
+
+print("\n-- the library is required and the Python twin is gone --")
+saved_fn, saved_env = native._surface_grid_fn, os.environ["NARWHAL_PURE_CORE"]
+libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
+                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
+try:
+    native._surface_grid_fn = None
+    os.environ["NARWHAL_PURE_CORE"] = libm or "/nonexistent/libnarwhal_pure_core.so"
+    try:
+        native.surface_grid(sphere, [0.0, 1.0], [0.0, 1.0])
+        raised = False
+    except native.NativeNearestError as exc:
+        raised = "required surface grid export missing" in str(exc)
+    check(raised, "a library without the export raises; there is no fallback route")
+finally:
+    native._surface_grid_fn, os.environ["NARWHAL_PURE_CORE"] = saved_fn, saved_env
+check(not hasattr(native, "_point_normal_grid")
+      and not hasattr(native, "_grid_bits")
+      and not hasattr(native, "_surface_grid_parity")
+      and not hasattr(native, "SURFACE_GRID_QUALIFIED_PLATFORMS")
+      and not hasattr(native, "surface_grid_capability")
+      and not hasattr(native, "_surface_offset_witnesses"),
+      "the Python twin, its platform gate and its parity check are gone")
+
+print("\n-- the probe --")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import check_pure_core as gate  # noqa: E402
 
@@ -193,8 +267,6 @@ except ValueError as exc:
     identity = str(exc)
 check(identity == gate.PURE_CORE_SURFACE_GRID_IDENTITY,
       "the probe gives the pinned witness grids, and the refusals their pinned statuses")
-libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
-                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
 if libm:
     try:
         gate.probe_pure_core_surface_grid(gate.Path(libm))
@@ -202,65 +274,6 @@ if libm:
     except ValueError:
         refused = True
     check(refused, "libm, which lacks the pure-core exports, is refused by the probe")
-check(native.SURFACE_GRID_QUALIFIED_PLATFORMS == gate.PURE_CORE_SURFACE_GRID_QUALIFIED_PLATFORMS,
-      "the runtime platform set equals the qualification record in check_pure_core")
-us, vs = grid_params(sphere, 12, 9)
-real_platform, real_machine = sys.platform, platform.machine
-try:
-    for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-        sys.platform, platform.machine = plat, (lambda m=machine: m)
-        native._surface_grid_state = None
-        check(native.surface_grid_capability().startswith(f"not qualified on {plat}/{machine}")
-              and native.surface_grid(sphere, us, vs) is None,
-              f"{plat}/{machine} keeps PointAt")
-finally:
-    sys.platform, platform.machine = real_platform, real_machine
-    native._surface_grid_state = None
-real_grid = native._point_normal_grid
-
-
-def nudged(surface, us, vs):
-    points, normals = real_grid(surface, us, vs)
-    x, y, z = points[1][1]
-    points[1][1] = (math.nextafter(x, math.inf), y, z)
-    return points, normals
-
-
-native._point_normal_grid = nudged
-try:
-    native._surface_grid_state = None
-    check("differs" in native.surface_grid_capability()
-          and native.surface_grid(sphere, us, vs) is None,
-          "an SDK whose PointAt rounds differently on the witnesses keeps PointAt")
-finally:
-    native._point_normal_grid = real_grid
-    native._surface_grid_state = None
-check(native.surface_grid_capability() == "qualified" or not qualified,
-      "the parity check passes again with the real SDK")
-
-# Actual SDK qualification must distinguish signed zero, not just float equality.
-def signed_zero_grid(surface, us, vs):
-    grid = real_grid(surface, us, vs)
-    for matrix in grid:
-        for row in matrix:
-            for i, point in enumerate(row):
-                for k, value in enumerate(point):
-                    if value == 0.0:
-                        changed = list(point)
-                        changed[k] = math.copysign(0.0, -math.copysign(1.0, value))
-                        row[i] = tuple(changed)
-                        return grid
-    raise AssertionError("signed-zero witness has no zero coordinate")
-
-
-native._point_normal_grid = signed_zero_grid
-try:
-    native._surface_grid_state = None
-    check(not qualified or "differs" in native.surface_grid_capability(),
-          "an SDK differing only in signed zero keeps PointAt")
-finally:
-    native._point_normal_grid = real_grid
-    native._surface_grid_state = None
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

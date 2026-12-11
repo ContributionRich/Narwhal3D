@@ -19,7 +19,6 @@ import math
 import os
 from pathlib import Path
 import platform
-import random
 import struct
 import sys
 import threading
@@ -874,7 +873,6 @@ SURFACE_OFFSET_DECLINED = ("surface offset refused: the surface has a zero weigh
                            "not read")
 SURFACE_OFFSET_TOO_LARGE = ("surface offset refused: refining the surface would pass the "
                             "control point limit")
-_SURFACE_WITNESS_SEED = 20261126
 _surface_offset_fn = None
 _native_surface_offset_calls = 0
 
@@ -944,177 +942,100 @@ def surface_offset_fit(surface, distance, tolerance, max_refine):
     return result, deviation.value, code == _SURFACE_FIT
 
 
-def _surface_offset_witnesses():
-    """``(surface, distance, tolerance, max_refine)``: the surface witnesses of the grid and
-    display parity checks (and, with these parameters, rows of the frozen surface offset
-    fixture). Irregular doubles, where a fused multiply-add would round most products
-    differently. A rational sphere off the origin,
-    whose poles take EvNormal's singular-point branch, and a non-rational cubic-by-quadratic
-    bump on non-uniform knots in shifted domains, each refined at least once."""
-    rng = random.Random(_SURFACE_WITNESS_SEED)
-    sphere = r3.Sphere(r3.Point3d(rng.uniform(-3.0, 3.0), rng.uniform(-3.0, 3.0), 0.0),
-                       rng.uniform(4.0, 6.0)).ToNurbsSurface()
-    bump = r3.NurbsSurface.Create(3, False, 4, 3, 6, 5)
-    for i in range(6):
-        for j in range(5):
-            bump.Points[i, j] = r3.Point4d(i * rng.uniform(1.8, 2.2), j * rng.uniform(1.8, 2.2),
-                                           math.sin(i * 0.9) * math.cos(j * 0.7)
-                                           * rng.uniform(0.4, 0.6), 1.0)
-    for knots, order, count in ((bump.KnotsU, 4, 6), (bump.KnotsV, 3, 5)):
-        inner = sorted(rng.uniform(0.5, 9.5) for _ in range(count - order))
-        a, b = rng.uniform(-9.0, -1.0), rng.uniform(2.0, 9.0)
-        for i, k in enumerate([0.0] * (order - 1) + inner + [10.0] * (order - 1)):
-            knots[i] = a + (b - a) * k / 10.0
-    return [(sphere, rng.uniform(0.6, 0.9), 3e-2, 6),
-            (bump, -rng.uniform(0.3, 0.5), 6e-2, 6)]
-
-
 # Surface display grids (narwhal_pure_core_surface_grid, native/pure_core/src/surface_offset.rs):
-# `bridge._build_grid`'s PointAt / NormalAt at every node of a NurbsSurface's display grid, read
-# from its Encode() record with the same openNURBS ports as the surface offset. A BrepFace is
-# evaluated through its UnderlyingSurface only where the face itself gives the same bits at a
-# few nodes (openNURBS may hold a face's surface transposed, which rhino3dm does not expose).
-# Gated by SURFACE_GRID_QUALIFIED_PLATFORMS and the loaded rhino3dm passing
-# `_surface_grid_parity` on the surface offset witnesses.
-SURFACE_GRID_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
+# `bridge._build_grid`'s PointAt / NormalAt at every node of a NurbsSurface, PlaneSurface,
+# RevSurface or Extrusion display grid, read from its Encode() record with openNURBS's Evaluate
+# and EvNormal (including its singular-point branch) ported. This is the only route: the Python
+# twin is retired, and its answers on rhino3dm 8.35.0 are frozen as Rust fixtures
+# (native/pure_core/tests/surface_display_host_cases.rs). The library is required; a surface
+# Rust cannot evaluate is refused by name, and the display draws no grid for it. A BrepFace
+# goes through its UnderlyingSurface only where the face evaluates and closes as that surface
+# (openNURBS may hold it transposed).
 _SURFACE_GRID_MAX_NODES = 1 << 20
-_surface_grid_state = None          # (signature, binding or None, capability text)
+_SURFACE_GRID_NOT_RECOGNISED = 1
+_SURFACE_GRID_ERR_INPUT, _SURFACE_GRID_ERR_SIZE = -2, -3
+SURFACE_GRID_UNREAD = ("no display grid: the surface record is not a NURBS, plane, "
+                       "revolved or extrusion surface the display reads, or Rust cannot "
+                       "evaluate its grid exactly")
+SURFACE_GRID_TRANSPOSED = ("no display grid: the face does not evaluate or close as its "
+                           "underlying surface (held transposed)")
+SURFACE_GRID_TOO_LARGE = "no display grid: the surface grid exceeds the maximum node count"
+_surface_grid_fn = None
 _native_surface_grid_calls = 0
 
 
-def _point_normal_grid(surface, us, vs):
-    """The Python route: rhino3dm's PointAt / NormalAt at `us` x `vs`, as tuples."""
-    points, normals = [], []
-    for u in us:
-        prow, nrow = [], []
-        for v in vs:
-            p, n = surface.PointAt(u, v), surface.NormalAt(u, v)
-            prow.append((p.X, p.Y, p.Z))
-            nrow.append((n.X, n.Y, n.Z))
-        points.append(prow)
-        normals.append(nrow)
-    return points, normals
+class SurfaceGridRefused(ValueError):
+    """A surface whose display grid Rust refuses; the message names why."""
+
+
+def _surface_grid_binding():
+    global _surface_grid_fn
+    fn = _surface_grid_fn
+    if fn is not None:
+        return fn
+    with _lock:
+        if _surface_grid_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_grid
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required surface grid export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, _D, ctypes.c_size_t, _D,
+                           ctypes.c_size_t, _D, _D, ctypes.c_size_t]
+            fn.restype = ctypes.c_int32
+            _surface_grid_fn = fn
+        return _surface_grid_fn
 
 
 def _surface_grid_call(fn, surface, us, vs):
-    """``(points, normals)`` rows of ``(x, y, z)`` for `surface` when its record is an
-    ON_NurbsSurface, or None."""
+    """``(points, normals)`` rows of ``(x, y, z)`` for `surface` (an ON_NurbsSurface,
+    ON_PlaneSurface, ON_RevSurface or ON_Extrusion record); raises SurfaceGridRefused, by name."""
     us, vs = [float(u) for u in us], [float(v) for v in vs]
     nu, nv = len(us), len(vs)
-    if not nu or not nv or nu * nv > _SURFACE_GRID_MAX_NODES:
-        return None
+    if not nu or not nv or not all(math.isfinite(x) for x in us) or not all(
+            math.isfinite(x) for x in vs):
+        raise ValueError("surface grid: empty or non-finite parameter list")
+    if nu * nv > _SURFACE_GRID_MAX_NODES:
+        raise SurfaceGridRefused(SURFACE_GRID_TOO_LARGE)
     record = base64.b64decode(surface.Encode()["data"])
     points = array.array("d", bytes(24 * nu * nv))
     normals = array.array("d", bytes(24 * nu * nv))
     code = fn(record, len(record), (ctypes.c_double * nu)(*us), nu, (ctypes.c_double * nv)(*vs),
               nv, (ctypes.c_double * len(points)).from_buffer(points),
               (ctypes.c_double * len(normals)).from_buffer(normals), len(points))
+    if code == _SURFACE_GRID_NOT_RECOGNISED:
+        raise SurfaceGridRefused(SURFACE_GRID_UNREAD)
+    if code == _SURFACE_GRID_ERR_SIZE:
+        raise SurfaceGridRefused(SURFACE_GRID_TOO_LARGE)
+    if code == _SURFACE_GRID_ERR_INPUT:
+        raise ValueError("surface grid: invalid parameter input")
     if code != 0:
-        return None
+        raise NativeNearestError(f"surface grid export failed with status {code}")
+
     def rows(flat):
         it = iter(flat)
         nodes = list(zip(it, it, it))
         return [nodes[i * nv:(i + 1) * nv] for i in range(nu)]
+
     return rows(points), rows(normals)
 
 
-def _grid_bits(grid):
-    return _packed(p for matrix in grid for row in matrix for p in row)
-
-
-def _surface_grid_parity(fn):
-    """True when the loaded rhino3dm's PointAt / NormalAt give Rust's bits on the surface offset
-    witnesses, over grids that include their edges (the sphere's poles)."""
-    try:
-        for surface, *_ in _surface_offset_witnesses():
-            du, dv = surface.Domain(0), surface.Domain(1)
-            us = [du.T0 + (du.T1 - du.T0) * i / 7 for i in range(8)]
-            vs = [dv.T0 + (dv.T1 - dv.T0) * j / 5 for j in range(6)]
-            got = _surface_grid_call(fn, surface, us, vs)
-            if got is None or _grid_bits(got) != _grid_bits(_point_normal_grid(surface, us, vs)):
-                return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
-
-
-def _surface_grid_binding():
-    global _surface_grid_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _surface_grid_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _surface_grid_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn, text = None, "surface grid export unavailable; surface display uses PointAt"
-        if signature[1] not in SURFACE_GRID_QUALIFIED_PLATFORMS:
-            text = "not qualified on {}/{}; surface display uses PointAt".format(*signature[1])
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_grid
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, _D, ctypes.c_size_t, _D,
-                               ctypes.c_size_t, _D, _D, ctypes.c_size_t]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None and not _surface_grid_parity(fn):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} differs from the Rust "
-                        "surface grid on the witness surfaces; surface display uses PointAt")
-            elif fn is not None:
-                text = "qualified"
-        _surface_grid_state = signature, fn, text
-        return fn
-
-
-def surface_grid_capability():
-    """``"qualified"`` when surface display grids are evaluated in Rust, otherwise the reason."""
-    _surface_grid_binding()
-    return _surface_grid_state[2]
-
-
 def surface_grid(surface, us, vs):
-    """`_point_normal_grid(surface, us, vs)` through Rust for a NurbsSurface, or a BrepFace whose
-    underlying NurbsSurface gives the face's own bits; None where PointAt must run."""
+    """Point and normal grids of a NurbsSurface, PlaneSurface, RevSurface or Extrusion, or of
+    a BrepFace that evaluates as its underlying surface, computed in Rust. Raises
+    SurfaceGridRefused, by name, for a surface Rust cannot evaluate; there is no fallback."""
     global _native_surface_grid_calls
     fn = _surface_grid_binding()
-    if fn is None:
-        return None
-    try:
-        face = isinstance(surface, r3.BrepFace)
-        # rhino3dm hands a face's surface back as a plain Surface; its record still names
-        # its class, and the export reads only ON_NurbsSurface records.
-        source = surface.UnderlyingSurface() if face else surface
-        if not isinstance(source, r3.Surface):
-            return None
-        got = _surface_grid_call(fn, source, us, vs)
-        if got is None:
-            return None
-        if face:
-            # The face must evaluate as its surface: at an off-diagonal interior node and at
-            # the grid's corners and middle.
-            du, dv = surface.Domain(0), surface.Domain(1)
-            if (du.T0, du.T1, dv.T0, dv.T1) != tuple(
-                    x for d in (source.Domain(0), source.Domain(1)) for x in (d.T0, d.T1)):
-                return None
-            probe = ([du.T0 + (du.T1 - du.T0) * 0.3], [dv.T0 + (dv.T1 - dv.T0) * 0.7])
-            witness = _surface_grid_call(fn, source, *probe)
-            if witness is None or _grid_bits(witness) != _grid_bits(
-                    _point_normal_grid(surface, *probe)):
-                return None
-            nu, nv = len(us), len(vs)
-            for i, j in {(0, 0), (nu - 1, nv - 1), (nu // 2, nv // 3), (nu // 3, nv - 1)}:
-                p, n = surface.PointAt(us[i], vs[j]), surface.NormalAt(us[i], vs[j])
-                if _packed((got[0][i][j], got[1][i][j])) != _packed(
-                        ((p.X, p.Y, p.Z), (n.X, n.Y, n.Z))):
-                    return None
-    except Exception:  # noqa: BLE001 -- PointAt decides
-        return None
+    face = isinstance(surface, r3.BrepFace)
+    source = surface.UnderlyingSurface() if face else surface
+    if not isinstance(source, (r3.Surface, r3.Extrusion)):
+        raise SurfaceGridRefused(SURFACE_GRID_UNREAD)
+    if face and not _face_is_its_surface(surface, source):
+        raise SurfaceGridRefused(SURFACE_GRID_TRANSPOSED)
+    got = _surface_grid_call(fn, source, us, vs)
     _native_surface_grid_calls += 1
     return got
 

@@ -120,6 +120,13 @@ impl<'a> Nurbs<'a> {
         self.evaluate_span_index(self.span_index(t), t, der_count)
     }
 
+    /// `ON_NurbsCurve::Evaluate(t, der_count, ..., side, nullptr)`: rows `C, C', C''` up to
+    /// `der_count` (<= 2) with an explicit one-sided limit (`side` in `-1..=1`).
+    pub(crate) fn evaluate_with_side(&self, t: f64, der_count: usize, side: i32) -> [[f64; 3]; 3] {
+        let span = crate::nurbs_trim::span_index(self.order, self.count, self.knots, t, side, 0);
+        self.evaluate_span_index(span, t, der_count)
+    }
+
     /// `[C, C', C'']` at `t`, as `DerivativeAt(t, 2)`.
     pub fn derivatives(&self, t: f64) -> [[f64; 3]; 3] {
         self.evaluate(t, 2)

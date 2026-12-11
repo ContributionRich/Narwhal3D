@@ -764,16 +764,6 @@
     "surfaces_sha256": "6205d0311b01f7a5934e798d06f7d62426ccba18dcaf472c6d26820f785b52e3"
   },
   "PURE_CORE_SURFACE_GRID_EXPORT": "narwhal_pure_core_surface_grid",
-  "PURE_CORE_SURFACE_GRID_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_SURFACE_GRID_IDENTITY": {
     "export": "narwhal_pure_core_surface_grid",
     "unrecognised_record_status": 1,
