@@ -242,6 +242,29 @@ session cancels. Measured parity of option resolution: `opts.match("o")` branche
 `"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
 overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
 
+## `ExtrudeCrv` (#229)
+
+MEASURED from `commands.py` `ExtrudeCmd`: steps "Select curves to Extrude:" (`OBJECTS_MULTI`,
+`preselect_names = 1`, single typed name advances immediately to Distance) and "Extrusion
+distance:" (`DistanceOrPoint`, accepting a signed number, a typed CPlane coordinate or a picked
+world point). Options in order: `Output=Surface (Surface/SubD)`, `Direction`, `BothSides=No`,
+`Solid=Yes`, `DeleteInput=No`, `ToBoundary`, `SplitAtTangents=No`, `SetBasePoint`.
+
+| input | result |
+|---|---|
+| preselection or typed curve name, optional toggles, then distance/point | `Effect EXTRUDE_CRV` (13) with operand names (`nc_session_effect_names`) and `{{dist_or_0, flags, 0}, cplane_z, picked_pt}` (`nc_session_effect_points`) |
+| `BothSides`, `Solid`, `DeleteInput`, `SplitAtTangents` (bare or `Name=Value`) | toggled/set natively at either step |
+| `Output=SubD` (inline or via `Output` sub-prompt) | resets `Output=Surface`, stays prompting with "ExtrudeCrv: Output=SubD is not implemented yet" |
+| `Direction`, `ToBoundary`, `SetBasePoint`, or `_ToBoundary=_Yes`/`ToBoundary=No` | `NC_UNSUPPORTED`, nothing changed: the host replays into Python `ExtrudeCmd` |
+| Enter at curve step with empty selection | stays prompting with "Nothing selected" |
+| Enter at distance step (when host sticky default is 0) / Esc | `Cancelled`, "ExtrudeCrv cancelled" |
+| outcome APPLIED(`<names>` or `<names>\t<height>`) | `Done`, "Created `<name>` (h=`<%g>`)" or "Created `<n>` extrusions: `<names>` (h=`<%g>`)" (revision must advance) |
+| outcome FAILED(reason) | `Failed`, "Error: `<reason>`" at base revision (atomic, no document mutation) |
+
+The host performs the effect using the existing exact kernel route inside one Undo record (no
+kernel, recipe, or `bridge` changes: native exact publication is #234). OURS: non-finite
+distances or directions are refused ("ExtrudeCrv: the extrusion distance is not finite").
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

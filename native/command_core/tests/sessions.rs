@@ -2505,3 +2505,326 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+// ---------------------------------------------------------------------------
+// #229: ExtrudeCrv native session, options, effects, refusals and host handoff
+// ---------------------------------------------------------------------------
+
+fn extrude_prompt(step: &str, both: bool, solid: bool, delete: bool, split: bool) -> String {
+    let yn = |v| if v { "Yes" } else { "No" };
+    format!(
+        "{step} ( Output=Surface  Direction  BothSides={}  Solid={}  DeleteInput={}  ToBoundary  SplitAtTangents={}  SetBasePoint ):",
+        yn(both),
+        yn(solid),
+        yn(delete),
+        yn(split),
+    )
+}
+
+#[test]
+fn extrude_crv_typed_single_profile_and_scalar_distance_creates_acknowledged_effect() {
+    let (s, first) = create_command(14, 10, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert_eq!(
+        first.prompt,
+        extrude_prompt("Select curves to Extrude", false, true, false, false)
+    );
+    // Single typed profile name advances immediately to Extrusion distance (no extra Enter).
+    let step1 = feed(s, &text(1, 10, "Prof")).unwrap();
+    assert_eq!(
+        (step1.transition, step1.message.as_str(), step1.prompt),
+        (
+            1,
+            "",
+            extrude_prompt("Extrusion distance", false, true, false, false)
+        )
+    );
+    let eff = feed(s, &text(2, 10, "5")).unwrap();
+    assert_eq!(
+        (eff.transition, eff.effect_kind, eff.effect_revision),
+        (2, 13, 10)
+    );
+    assert_eq!(
+        eff.point,
+        [
+            5.0,
+            f64::from(narwhal_command_core::engine::EXTRUDE_SOLID),
+            0.0
+        ]
+    );
+    assert_eq!(effect_names(s, 2, eff.effect).unwrap(), vec!["Prof"]);
+    assert_eq!(
+        effect_points(s, 2, eff.effect).unwrap(),
+        vec![
+            [
+                5.0,
+                f64::from(narwhal_command_core::engine::EXTRUDE_SOLID),
+                0.0
+            ],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+        ]
+    );
+    // Claim works once, second claim is DUPLICATE.
+    let claimed = claim(s, 2, eff.effect, 10).unwrap();
+    assert_eq!((claimed.effect_kind, claimed.effect_revision), (13, 10));
+    assert_eq!(claim(s, 2, eff.effect, 10).err(), Some(DUPLICATE));
+    // APPLIED without advancing revision is refused as MALFORMED.
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(2, eff.effect, 10, OUTCOME_APPLIED, "Extrusion_1")
+        )
+        .err(),
+        Some(MALFORMED)
+    );
+    let done = resolve(
+        s,
+        &outcome(2, eff.effect, 11, OUTCOME_APPLIED, "Extrusion_1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.revision, done.message.as_str()),
+        (3, 11, "Created Extrusion_1 (h=5)")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_preselection_multi_profile_and_options_work_natively() {
+    let sel = [
+        TextRef {
+            text: "Outer".as_ptr(),
+            len: 5,
+        },
+        TextRef {
+            text: "Hole".as_ptr(),
+            len: 4,
+        },
+        TextRef {
+            text: "Open".as_ptr(),
+            len: 4,
+        },
+    ];
+    let ctx = top(&sel);
+    let (s, first) = create_command(14, 3, &ctx);
+    assert_eq!(first.transition, 1);
+    assert_eq!(
+        first.prompt,
+        extrude_prompt("Extrusion distance", false, true, false, false)
+    );
+    // Toggle options natively: BothSides, Solid=No, DeleteInput=Yes, SplitAtTangents=Yes.
+    let r = feed(s, &text(1, 3, "BothSides")).unwrap();
+    assert_eq!(r.message, "BothSides=Yes");
+    let r = feed(s, &text(2, 3, "Solid=No")).unwrap();
+    assert_eq!(r.message, "Solid=No");
+    let r = feed(s, &text(3, 3, "DeleteInput=Yes")).unwrap();
+    assert_eq!(r.message, "DeleteInput=Yes");
+    let r = feed(s, &text(4, 3, "SplitAtTangents=Yes")).unwrap();
+    assert_eq!(r.message, "SplitAtTangents=Yes");
+    assert_eq!(
+        r.prompt,
+        extrude_prompt("Extrusion distance", true, false, true, true)
+    );
+    // Output=SubD (inline and via sub-prompt) resets to Surface and reports honestly.
+    let r = feed(s, &text(5, 3, "Output=SubD")).unwrap();
+    assert_eq!(r.message, "ExtrudeCrv: Output=SubD is not implemented yet");
+    assert_eq!(
+        r.prompt,
+        extrude_prompt("Extrusion distance", true, false, true, true)
+    );
+    let sub = feed(s, &text(6, 3, "Output")).unwrap();
+    assert_eq!(sub.prompt, "Output ( Surface  SubD ):");
+    let r = feed(s, &text(7, 3, "SubD")).unwrap();
+    assert_eq!(r.message, "ExtrudeCrv: Output=SubD is not implemented yet");
+    assert_eq!(
+        r.prompt,
+        extrude_prompt("Extrusion distance", true, false, true, true)
+    );
+    let eff = feed(s, &text(8, 3, "2.5")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    assert_eq!(
+        effect_names(s, 8, eff.effect).unwrap(),
+        vec!["Outer", "Hole", "Open"]
+    );
+    let want_flags = f64::from(
+        narwhal_command_core::engine::EXTRUDE_BOTH_SIDES
+            | narwhal_command_core::engine::EXTRUDE_DELETE_INPUT
+            | narwhal_command_core::engine::EXTRUDE_SPLIT_AT_TANGENTS,
+    );
+    assert_eq!(
+        effect_points(s, 8, eff.effect).unwrap()[0],
+        [2.5, want_flags, 0.0]
+    );
+    let done = resolve(
+        s,
+        &outcome(
+            8,
+            eff.effect,
+            4,
+            OUTCOME_APPLIED,
+            "Extrusion_1, Extrusion_2\t-2.5",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created 2 extrusions: Extrusion_1, Extrusion_2 (h=-2.5)")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_picked_and_typed_point_distance_uses_active_cplane() {
+    let sel = [TextRef {
+        text: "Prof".as_ptr(),
+        len: 4,
+    }];
+    let front_ctx = ContextRecord {
+        origin: [0.0, 4.0, 0.0],
+        ..front("Millimeters", &sel)
+    };
+    let (s, _) = create_command(14, 0, &front_ctx);
+    let inp = with_context(text(1, 0, "3,5"), &front_ctx);
+    let eff = feed(s, &inp).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let want_flags = f64::from(
+        narwhal_command_core::engine::EXTRUDE_SOLID
+            | narwhal_command_core::engine::EXTRUDE_DISTANCE_POINT,
+    );
+    assert_eq!(
+        effect_points(s, 1, eff.effect).unwrap(),
+        vec![[0.0, want_flags, 0.0], [0.0, -1.0, 0.0], [3.0, 4.0, 5.0],]
+    );
+    // Point distance requires the host-resolved signed height after '\t'.
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(1, eff.effect, 1, OUTCOME_APPLIED, "Extrusion_1")
+        )
+        .err(),
+        Some(MALFORMED)
+    );
+    let done = resolve(
+        s,
+        &outcome(1, eff.effect, 1, OUTCOME_APPLIED, "Extrusion_1\t-4"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Extrusion_1 (h=-4)")
+    );
+    nc_session_destroy(s);
+
+    // Viewport pick (INPUT_POINT) also produces EXTRUDE_DISTANCE_POINT.
+    let (s, _) = create_command(14, 0, &front_ctx);
+    let eff = feed(s, &point(1, 0, [1.0, 2.0, 7.0])).unwrap();
+    assert_eq!(effect_points(s, 1, eff.effect).unwrap()[2], [1.0, 2.0, 7.0]);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_failed_kernel_refusal_stays_at_base_revision_and_cancel_leaves_no_effect() {
+    // Enter at step 0 with nothing selected stays prompting with "Nothing selected".
+    let (s, _) = create_command(14, 5, ptr::null());
+    let empty = feed(s, &input(1, 5, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (empty.transition, empty.message.as_str()),
+        (1, "Nothing selected")
+    );
+    // Esc cancels cleanly with no effect.
+    let cancelled = feed(s, &input(2, 5, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "ExtrudeCrv cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Enter at distance step cancels cleanly.
+    let (s, _) = create_command(14, 5, ptr::null());
+    feed(s, &text(1, 5, "Prof")).unwrap();
+    let cancelled = feed(s, &input(2, 5, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "ExtrudeCrv cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Kernel refusal: FAILED must keep base revision; advancing revision is MALFORMED.
+    let (s, _) = create_command(14, 5, ptr::null());
+    feed(s, &text(1, 5, "Prof")).unwrap();
+    let eff = feed(s, &text(2, 5, "5")).unwrap();
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(2, eff.effect, 6, OUTCOME_FAILED, "ExtrudeCrv: noncoplanar"),
+        )
+        .err(),
+        Some(MALFORMED)
+    );
+    let failed = resolve(
+        s,
+        &outcome(2, eff.effect, 5, OUTCOME_FAILED, "ExtrudeCrv: noncoplanar"),
+    )
+    .unwrap();
+    assert_eq!(
+        (failed.transition, failed.revision, failed.message.as_str()),
+        (5, 5, "Error: ExtrudeCrv: noncoplanar")
+    );
+    nc_session_destroy(s);
+
+    // Non-finite distance is refused natively by the parser (re-prompts, no effect).
+    let (s, _) = create_command(14, 5, ptr::null());
+    feed(s, &text(1, 5, "Prof")).unwrap();
+    let nf = feed(s, &text(2, 5, "1e309")).unwrap();
+    assert_eq!(
+        (nf.transition, nf.message.as_str()),
+        (1, "coordinate number outside finite range")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_unported_options_return_unsupported_and_change_nothing() {
+    for typed in [
+        "Direction",
+        "dir",
+        "ToBoundary",
+        "t",
+        "SetBasePoint",
+        "_ToBoundary=_Yes",
+        "ToBoundary=Yes",
+        "ToBoundary=No",
+        "_ToBoundary=_No",
+    ] {
+        for at_distance in [false, true] {
+            let (s, _) = create_command(14, 0, ptr::null());
+            let mut req = 1;
+            if at_distance {
+                feed(s, &text(req, 0, "Prof")).unwrap();
+                req += 1;
+            }
+            assert_eq!(
+                feed(s, &text(req, 0, typed)).err(),
+                Some(UNSUPPORTED),
+                "{typed} (at_distance={at_distance})"
+            );
+            // Nothing changed: the same request id still works natively.
+            let next = feed(s, &text(req, 0, if at_distance { "4" } else { "Prof" })).unwrap();
+            assert_eq!(next.transition, if at_distance { 2 } else { 1 });
+            nc_session_destroy(s);
+        }
+    }
+    // Shortcut "s" resolves natively to Solid (first S-option), never handed off.
+    let (s, _) = create_command(14, 0, ptr::null());
+    let solid = feed(s, &text(1, 0, "s")).unwrap();
+    assert_eq!((solid.transition, solid.message.as_str()), (1, "Solid=No"));
+    // "se" resolves to SetBasePoint -> UNSUPPORTED without changing Solid=No.
+    assert_eq!(feed(s, &text(2, 0, "se")).err(), Some(UNSUPPORTED));
+    let prof = feed(s, &text(2, 0, "Prof")).unwrap();
+    assert_eq!(
+        prof.prompt,
+        extrude_prompt("Extrusion distance", false, false, false, false)
+    );
+    nc_session_destroy(s);
+}

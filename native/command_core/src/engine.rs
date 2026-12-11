@@ -41,6 +41,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    ExtrudeCrv = 14,
 }
 
 impl CommandId {
@@ -59,6 +60,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::ExtrudeCrv),
             _ => None,
         }
     }
@@ -78,6 +80,7 @@ impl CommandId {
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static EXTRUDE_CRV: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -393,6 +396,53 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py ExtrudeCmd (steps, preselect_names = 1, options and
+            // their order; Solid defaults Yes per owner report 121). BothSides, Solid,
+            // DeleteInput, SplitAtTangents, and Output=Surface/SubD run natively; Direction,
+            // ToBoundary (including toolbar assignment `_ToBoundary=_Yes`) and SetBasePoint
+            // return `Unsupported` so the host replays into Python.
+            Self::ExtrudeCrv => EXTRUDE_CRV
+                .get_or_init(|| {
+                    let option =
+                        |name: &str, kind: OptionKind, default: Option<Value>| OptionSpec {
+                            name: name.into(),
+                            kind,
+                            default,
+                        };
+                    let mode = |name: &str| option(name, OptionKind::Mode, None);
+                    Arc::new(Descriptor {
+                        name: "ExtrudeCrv".into(),
+                        steps: vec![
+                            ("Select curves to Extrude:".into(), StepKind::ObjectsMulti),
+                            ("Extrusion distance:".into(), StepKind::DistanceOrPoint),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            option(
+                                "Output",
+                                OptionKind::Enum(vec!["Surface".into(), "SubD".into()]),
+                                Some(Value::Text("Surface".into())),
+                            ),
+                            mode("Direction"),
+                            option("BothSides", OptionKind::Toggle, Some(Value::Bool(false))),
+                            option("Solid", OptionKind::Toggle, Some(Value::Bool(true))),
+                            option("DeleteInput", OptionKind::Toggle, Some(Value::Bool(false))),
+                            mode("ToBoundary"),
+                            option(
+                                "SplitAtTangents",
+                                OptionKind::Toggle,
+                                Some(Value::Bool(false)),
+                            ),
+                            mode("SetBasePoint"),
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
         }
     }
 }
@@ -458,8 +508,54 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// Exact curve extrusion (#229): operand curve names via `nc_session_effect_names`;
+    /// `nc_session_effect_points` gives `[[distance_or_0, flags, 0], cplane_z, picked_pt]`.
+    ExtrudeCrv = 13,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
+}
+
+/// Bitmask flags carried in `points[0][1]` of `EffectKind::ExtrudeCrv`.
+pub const EXTRUDE_BOTH_SIDES: u32 = 1;
+pub const EXTRUDE_SOLID: u32 = 2;
+pub const EXTRUDE_DELETE_INPUT: u32 = 4;
+pub const EXTRUDE_SPLIT_AT_TANGENTS: u32 = 8;
+pub const EXTRUDE_DISTANCE_POINT: u32 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExtrudeDistance {
+    Scalar(f64),
+    Point([f64; 3]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtrudeOptions {
+    pub both_sides: bool,
+    pub solid: bool,
+    pub delete_input: bool,
+    pub split_at_tangents: bool,
+}
+
+impl ExtrudeOptions {
+    pub fn flags(self, distance_is_point: bool) -> u32 {
+        let mut bits = 0u32;
+        if self.both_sides {
+            bits |= EXTRUDE_BOTH_SIDES;
+        }
+        if self.solid {
+            bits |= EXTRUDE_SOLID;
+        }
+        if self.delete_input {
+            bits |= EXTRUDE_DELETE_INPUT;
+        }
+        if self.split_at_tangents {
+            bits |= EXTRUDE_SPLIT_AT_TANGENTS;
+        }
+        if distance_is_point {
+            bits |= EXTRUDE_DISTANCE_POINT;
+        }
+        bits
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -478,6 +574,14 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Operand curve names, distance (scalar or picked/typed world point), validated options,
+    /// and the active CPlane's normal at the distance input.
+    ExtrudeCrv {
+        names: Vec<String>,
+        distance: ExtrudeDistance,
+        options: ExtrudeOptions,
+        cplane_z: [f64; 3],
+    },
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +611,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::ExtrudeCrv { .. } => EffectKind::ExtrudeCrv,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -742,6 +847,19 @@ impl Session {
                         Err(reason) => {
                             // MEASURED `CircleCmd.execute`: "Radius must be positive" ENDS the
                             // command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::ExtrudeCrv) => match self.extrude_crv() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
                                 request,
@@ -1089,6 +1207,40 @@ impl Session {
         Ok(Payload::CreateCircle(*center, radius, self.frame))
     }
 
+    /// MEASURED `ExtrudeCmd`: collects operand curve names, a signed scalar distance or
+    /// world point, validated boolean options (`BothSides`, `Solid`, `DeleteInput`,
+    /// `SplitAtTangents`) and the active CPlane normal. Non-finite inputs are refused.
+    fn extrude_crv(&self) -> Result<Payload, String> {
+        let names = match self.protocol.args.first() {
+            Some(Arg::Names(names)) if !names.is_empty() => names.clone(),
+            _ => return Err("ExtrudeCrv: select curves to extrude".into()),
+        };
+        let distance = match self.protocol.args.get(1) {
+            Some(Arg::Number(d)) if d.is_finite() => ExtrudeDistance::Scalar(*d),
+            Some(Arg::Point(p)) if p.iter().all(|v| v.is_finite()) => ExtrudeDistance::Point(*p),
+            _ => return Err("ExtrudeCrv: the extrusion distance is not finite".into()),
+        };
+        if !self.normal.iter().all(|v| v.is_finite()) {
+            return Err("ExtrudeCrv: the extrusion direction is not finite".into());
+        }
+        let flag = |name: &str, default: bool| match self.protocol.option_value(name) {
+            Some(Value::Bool(v)) => *v,
+            _ => default,
+        };
+        let options = ExtrudeOptions {
+            both_sides: flag("BothSides", false),
+            solid: flag("Solid", true),
+            delete_input: flag("DeleteInput", false),
+            split_at_tangents: flag("SplitAtTangents", false),
+        };
+        Ok(Payload::ExtrudeCrv {
+            names,
+            distance,
+            options,
+            cplane_z: self.normal,
+        })
+    }
+
     /// The single OBJECTS_MULTI set a selection command collected.
     fn object_set(&self) -> Vec<String> {
         match self.protocol.args.first() {
@@ -1153,6 +1305,11 @@ impl Session {
                 {
                     return Err(Error::Unsupported);
                 }
+                // MEASURED `ExtrudeCmd._feed`: toolbar macro `_ToBoundary=_Yes` /
+                // `ToBoundary=No` is handled by the host's ToBoundary compatibility path.
+                if self.command == Some(CommandId::ExtrudeCrv) && is_to_boundary_assignment(t) {
+                    return Err(Error::Unsupported);
+                }
                 if let Some(option) = self.protocol.peek_option(t, ctx) {
                     if hosted.contains(&option) {
                         return Err(Error::Unsupported); // the host's compatibility path
@@ -1213,7 +1370,21 @@ impl Session {
                     next: Next::Continue,
                     clear_selection: false,
                 },
-                None => next.protocol.feed_text(t, ctx),
+                None => {
+                    let single_typed_multi = self.command == Some(CommandId::ExtrudeCrv);
+                    let mut step = next.protocol.feed_text_with(t, ctx, single_typed_multi);
+                    // MEASURED `ExtrudeCmd.on_option_set`: Output=SubD resets to Surface
+                    // and reports "ExtrudeCrv: Output=SubD is not implemented yet".
+                    if self.command == Some(CommandId::ExtrudeCrv)
+                        && next.protocol.option_value("Output") == Some(&Value::Text("SubD".into()))
+                    {
+                        next.protocol
+                            .set_option_value("Output", Value::Text("Surface".into()));
+                        step.message =
+                            Some("ExtrudeCrv: Output=SubD is not implemented yet".into());
+                    }
+                    step
+                }
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
@@ -1235,6 +1406,7 @@ impl Session {
             CommandId::Scale => &["Copy", "Rigid"],
             CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
+            CommandId::ExtrudeCrv => &EXTRUDE_CRV_HOST_OPTIONS,
             _ => return None,
         })
     }
@@ -1304,7 +1476,8 @@ impl Session {
             | Payload::TranslateObjects(names, _)
             | Payload::CopyObjects(names, _)
             | Payload::TransformObjects(names, ..)
-            | Payload::CopyTransformed(names, _) => names,
+            | Payload::CopyTransformed(names, _)
+            | Payload::ExtrudeCrv { names, .. } => names,
             _ => &[],
         })
     }
@@ -1331,6 +1504,22 @@ impl Session {
             Payload::CopyTransformed(_, m) => m.to_vec(),
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
+            }
+            Payload::ExtrudeCrv {
+                distance,
+                options,
+                cplane_z,
+                ..
+            } => {
+                let (dist, is_point, picked) = match distance {
+                    ExtrudeDistance::Scalar(d) => (d, false, [0.0; 3]),
+                    ExtrudeDistance::Point(p) => (0.0, true, p),
+                };
+                vec![
+                    [dist, f64::from(options.flags(is_point)), 0.0],
+                    cplane_z,
+                    picked,
+                ]
             }
             _ => Vec::new(),
         })
@@ -1400,6 +1589,40 @@ impl Session {
                     "Created"
                 };
                 (Transition::Done, format!("{verb} {made} copy(ies): {text}"))
+            }
+            Outcome::Applied { revision, text } if pending.kind() == EffectKind::ExtrudeCrv => {
+                let Payload::ExtrudeCrv { distance, .. } = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let (names_part, height) = match text.split_once('\t') {
+                    Some((names, h_str)) => {
+                        let h = h_str
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .ok_or(Error::Malformed)?;
+                        (names, h)
+                    }
+                    None => match distance {
+                        ExtrudeDistance::Scalar(h) => (text, *h),
+                        ExtrudeDistance::Point(_) => return Err(Error::Malformed),
+                    },
+                };
+                if names_part.is_empty() || names_part.split(", ").any(str::is_empty) {
+                    return Err(Error::Malformed);
+                }
+                let made = names_part.split(", ").count();
+                next.revision = revision;
+                let h = text::format_g(height);
+                let message = if made == 1 {
+                    format!("Created {names_part} (h={h})")
+                } else {
+                    format!("Created {made} extrusions: {names_part} (h={h})")
+                };
+                (Transition::Done, message)
             }
             Outcome::Applied { revision, text } if pending.kind() == EffectKind::DeleteObjects => {
                 let Payload::DeleteObjects(names) = &pending.payload else {
@@ -1613,6 +1836,30 @@ pub const CIRCLE_HOST_OPTIONS: [&str; 10] = [
     "Circumference",
     "Area",
 ];
+
+/// MEASURED `ExtrudeCmd`: the multi-step mode options the host's compatibility path
+/// performs (`Unsupported`, nothing changed): Direction, ToBoundary and SetBasePoint.
+pub const EXTRUDE_CRV_HOST_OPTIONS: [&str; 3] = ["Direction", "ToBoundary", "SetBasePoint"];
+
+/// MEASURED `commands._parse_to_boundary_assignment`: matches toolbar macro assignments
+/// such as `_ToBoundary=_Yes`, `ToBoundary=Yes`, `ToBoundary=No`, `_ToBoundary=_No`.
+fn is_to_boundary_assignment(text: &str) -> bool {
+    let raw = crate::protocol::strip(text);
+    let Some((key, val)) = raw.split_once('=') else {
+        return false;
+    };
+    let key = crate::protocol::strip(key).trim_start_matches('_');
+    if !key.eq_ignore_ascii_case("toboundary") {
+        return false;
+    }
+    let val = crate::protocol::strip(val)
+        .trim_start_matches('_')
+        .to_ascii_lowercase();
+    matches!(
+        val.as_str(),
+        "yes" | "y" | "on" | "true" | "1" | "no" | "n" | "off" | "false" | "0"
+    )
+}
 
 enum LineEnd {
     Line([f64; 3], [f64; 3]),
