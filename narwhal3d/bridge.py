@@ -8332,9 +8332,12 @@ def make_planar_srf(curves):
             raise ValueError("a curve could not be carried to the kernel")
         loops.append([d])
     pieces = []
-    for face_loops in occt.planar_regions(loops):
-        face = occt.face_from_curve_loops(face_loops)
-        pieces.append(_piece_geometry(face, None))
+    try:
+        for face_loops in occt.planar_regions(loops):
+            face = occt.face_from_curve_loops(face_loops)
+            pieces.append(_piece_geometry(face, None))
+    except occt.KernelError as e:
+        raise ValueError(str(e)) from e
     return pieces
 
 
