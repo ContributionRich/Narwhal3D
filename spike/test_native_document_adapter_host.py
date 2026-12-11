@@ -178,8 +178,7 @@ try:
         info = ctx.undo._info()
         return {"document": document(), "displays": displays()[0], "undo": info["undo_count"],
                 "redo": info["redo_count"], "open": info["open_record"], "counter": ctx.counters.get(base),
-                "created": {k: list(v) for k, v in commands.selection_state._state.get(model, {}).items()
-                            if k in ("created", "batch")},
+                "created": commands.selection_state.created_state(model),
                 "sessions": native_command._lib().nc_session_count()}
 
     def same(label, got, expected):

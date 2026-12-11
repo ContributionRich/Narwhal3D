@@ -11,6 +11,7 @@ mod ordinal_map;
 mod runtime_hash;
 pub use runtime_hash::{narwhal_runtime_hash_abi, narwhal_runtime_hash_file_v1};
 mod save_jobs;
+mod selection_state;
 mod session;
 mod table;
 mod wire;
@@ -369,6 +370,85 @@ pub unsafe extern "C" fn narwhal_object_registry_observe(
     required as isize
 }
 
+static SELECTION_STATE_REGISTRY: OnceLock<Mutex<selection_state::Registry>> = OnceLock::new();
+
+pub(crate) fn dispatch_selection_state(
+    input: &[u8],
+    registry: &Mutex<selection_state::Registry>,
+) -> Vec<u8> {
+    let text = match std::str::from_utf8(input) {
+        Ok(text) => text,
+        Err(_) => return error("invalid_utf8"),
+    };
+    let request: selection_state::Request = match serde_json::from_str(text) {
+        Ok(request) => request,
+        Err(e) => return error(wire::error_code(&e)),
+    };
+    let mut bytes = Vec::with_capacity(MIN_OUTPUT_CAPACITY);
+    let reply = match registry.lock() {
+        Ok(mut registry) => registry.execute(request),
+        Err(_) => return error("registry_poisoned"),
+    };
+    match reply {
+        Ok(mut value) => {
+            value["status"] = serde_json::Value::from("ok");
+            serde_json::to_writer(&mut bytes, &value).expect("closed selection_state reply");
+            bytes
+        }
+        Err(code) => error(code),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn narwhal_selection_state_abi() -> u32 {
+    1
+}
+
+/// Additive per-document `SelLast` / `SelPrev` selection-history ABI1.
+/// Mutations require at least 4096 output bytes; only read operations may
+/// negotiate a larger reply without side effects.
+///
+/// # Safety
+/// Same buffer validity, non-concurrent access, and overlap contract as
+/// `narwhal_session_json`. No caller pointers are retained. Output bytes are
+/// never read before writing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_selection_state_json(
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> isize {
+    if output.is_null() || capacity > MAX_OUTPUT_CAPACITY {
+        return -1;
+    }
+    let bytes = contain(|| {
+        if capacity < MIN_OUTPUT_CAPACITY {
+            return error("output_too_small");
+        }
+        if input.is_null() {
+            return error("null_input");
+        }
+        if length > selection_state::MAX_REQUEST {
+            return error("request_too_large");
+        }
+        // SAFETY: checked descriptors plus caller's readable-buffer contract.
+        let input = unsafe { std::slice::from_raw_parts(input, length) };
+        dispatch_selection_state(
+            input,
+            SELECTION_STATE_REGISTRY.get_or_init(|| Mutex::new(Default::default())),
+        )
+    });
+    let required = bytes.len();
+    if required <= capacity {
+        // SAFETY: source is owned and input borrow ended before this copy.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, required);
+        }
+    }
+    required as isize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,6 +475,18 @@ mod tests {
         }));
         assert_eq!(
             dispatch(br#"{"op":"create","rows":[]}"#, &mutex),
+            error("registry_poisoned")
+        );
+    }
+    #[test]
+    fn selection_state_poison_fails_closed() {
+        let mutex = Mutex::new(selection_state::Registry::default());
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("selection_state test-only poison");
+        }));
+        assert_eq!(
+            dispatch_selection_state(br#"{"op":"create"}"#, &mutex),
             error("registry_poisoned")
         );
     }

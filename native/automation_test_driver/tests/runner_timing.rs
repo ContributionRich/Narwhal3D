@@ -327,8 +327,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
 const REVIEWED_DISPATCH_SHA: &str =
-    "921eec937e10c8f8629c98b526cf14f6d55bdb95e5008613991dc0e25c90821c";
-const REVIEWED_ADDITIONS: [&str; 76] = [
+    "53e4c082b2aad6b262124726273a89c9914bcc07cac64e52e6d084c7a792d43d";
+const REVIEWED_ADDITIONS: [&str; 77] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -544,6 +544,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_curve_pass.py
+"#,
+    r#"    spike/test_native_selection_state.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

@@ -1209,11 +1209,7 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                     else:
                         ctx.counters.pop(base, None)
             from . import selection_state
-            entry = selection_state._state.get(model)
-            if entry is not None:
-                for field in ('created', 'batch'):
-                    if field in entry:
-                        entry[field][:] = [name for name in entry[field] if name not in created_names]
+            selection_state.remove_created(model, created_names)
             unchanged = (ctx._same_publication_document(baseline, model.snapshot())
                          if model.file is file else file.Encode() == baseline_encoded)
             if serial:
