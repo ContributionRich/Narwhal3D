@@ -113,7 +113,7 @@ Once `tools/blender-patched/` exists, run:
 The examples below build **0.4.7**. Use the audited public release source revision and the portable runtime containing all current native patches, plus matching native components and the locked appimagetool. The 0.4.7 portable Linux runtime and welcome have been built and verified; the current GLIBC 2.43 source-development runtime and welcome binary are separate inputs and must not ship. The historical 0.4.6 runtime cannot stand in for the new UI APIs. All bundled ELFs must pass the GLIBC 2.35 ceiling before assembly and after extraction.
 
 ```bash
-python3 scripts/fetch_locked.py \
+scripts/source_tools.sh fetch-locked \
   --cache-dir ~/.cache/narwhal3d/artifacts \
   appimagetool appimage-runtime
 

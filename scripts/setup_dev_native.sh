@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNTIME="$ROOT/tools/blender-5.2.2-linux-x64"
 PYTHON="$RUNTIME/5.2/python/bin/python3.13"
 DEV_LOCK="$ROOT/packaging/linux-x86_64-dev.lock.json"
-FETCHER="$ROOT/scripts/fetch_locked.py"
+FETCHER="$ROOT/scripts/source_tools.sh"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d"
 INCLUDE="$ROOT/tools/cpython-3.13-include/python3.13"
 CPYTHON_SOURCE="$ROOT/tools/cpython-3.13.13-src"
@@ -51,8 +51,8 @@ case "${1:-}" in
 esac
 
 if ((SELF_CHECK)); then
-  [[ -f "$DEV_LOCK" && -f "$FETCHER" ]] || { echo "development lock or fetcher is missing" >&2; exit 2; }
-  python3 "$FETCHER" --self-check >/dev/null
+  [[ -f "$DEV_LOCK" && -x "$FETCHER" ]] || { echo "development lock or fetcher is missing" >&2; exit 2; }
+  "$FETCHER" fetch-locked --self-check >/dev/null
   for script in source_tools.sh check_ui_core.py check_document_observer.py; do
     [[ -f "$ROOT/scripts/$script" ]] || { echo "missing scripts/$script" >&2; exit 2; }
   done
@@ -84,7 +84,7 @@ mkdir -p "$CACHE/artifacts"
 
 if [[ ! -f "$INCLUDE/Python.h" || ! -f "$INCLUDE/pyconfig.h" ]]; then
   step "CPython 3.13.13 headers"
-  python3 "$FETCHER" --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" cpython-source \
+  "$FETCHER" fetch-locked --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" cpython-source \
     --extract "cpython-source=$CPYTHON_SOURCE"
   build="$(mktemp -d)"
   staging="$(mktemp -d "$ROOT/tools/.cpython-include.XXXXXX")"
@@ -102,7 +102,7 @@ fi
 
 if [[ ! -x "$PATCHED/blender" ]]; then
   step "Patched application runtime (from the pinned published AppImage)"
-  appimage="$(python3 "$FETCHER" --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" narwhal-appimage-runtime | sed -n 's/^narwhal-appimage-runtime=//p')"
+  appimage="$("$FETCHER" fetch-locked --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" narwhal-appimage-runtime | sed -n 's/^narwhal-appimage-runtime=//p')"
   extract="$(mktemp -d "$ROOT/tools/.patched-runtime.XXXXXX")"
   (cd "$extract" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null)
   [[ -x "$extract/squashfs-root/usr/lib/narwhal3d/tools/blender-patched/blender" ]] || {
@@ -182,7 +182,7 @@ cp "$CACHE/ui-core-target/release/libnarwhal_ui_core.so" "$ROOT/artifacts/ui-cor
 cp "$CACHE/ui-core-target/release/ui-core-source.json" "$ROOT/artifacts/ui-core/linux-x86_64/" 2>/dev/null || true
 
 step "Document observer (qualified and staged in artifacts/document-observer)"
-python3 "$FETCHER" --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" rhino3dm-sdist >/dev/null
+"$FETCHER" fetch-locked --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" rhino3dm-sdist >/dev/null
 mkdir -p "$CACHE/document-observer"
 cp -n "$CACHE/artifacts/rhino3dm-8.35.0.tar.gz" "$CACHE/document-observer/" 2>/dev/null || true
 "$PYTHON" -B "$ROOT/scripts/check_document_observer.py" --python "$PYTHON" --python-include "$INCLUDE" \

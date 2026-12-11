@@ -330,10 +330,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and user_settings (#520) retirement into application_core.
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
-// and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
-// Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "5d5e93c3712cefd5f38305d34c74551a57acc627ffcfb340996bfe2eed0d6d06";
+    "17b74e11f8877744ac215b27a19dca018c8efb68b0adb2f02886b14585d557f1";
 const REVIEWED_ADDITIONS: [&str; 82] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -566,7 +565,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 22] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 23] = [
     // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
     (
         "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
@@ -814,6 +813,11 @@ gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-dri
 run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
 run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --live
 run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing"#,
+    ),
+    // Issue #341: fetch_locked.py retired into narwhal-source-tools fetch-locked.
+    (
+        "run \"packaging: fetch lock\" scripts/source_tools.sh fetch-locked --self-check\n",
+        "run \"packaging: fetch lock\" \"$PYTHON\" scripts/fetch_locked.py --self-check\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

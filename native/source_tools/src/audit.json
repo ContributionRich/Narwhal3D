@@ -1740,6 +1740,8 @@
       "native/source_tools/src/pure_gate_config.json",
       "native/source_tools/src/registry_mutations.rs",
       "native/source_tools/tests/app_gate.rs",
+      "native/source_tools/src/fetch_locked.rs",
+      "native/source_tools/tests/fetch_locked.rs",
       "native/source_tools/tests/gate_runner.rs",
       "native/source_tools/tests/pure_gate.rs",
       "native/source_tools/tests/pure_mutations.rs",
