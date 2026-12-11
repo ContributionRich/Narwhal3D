@@ -10572,21 +10572,50 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
     _native_moved = False
     _SELECT_PROMPT = "Select objects to move"
     _FROM_PROMPT = "Point to move from"
+    _NORMAL_SURFACE_PROMPT = "Select surface for normal direction"
+    _NORMAL_POINT_PROMPT = "Point on surface for normal direction"
 
     def begin(self, ctx):
         if self._native_enabled():
             self._typed = []
+            self._normal_surface_name = None
             return self._native_begin(ctx)
         return super().begin(ctx)
 
     def feed(self, text, ctx):
         if self._native is None:
             return super().feed(text, ctx)
+        stripped = (text or "").strip()
+        if self._native_prompt.startswith(self._NORMAL_POINT_PROMPT) and stripped:
+            try:
+                pt = parse_point(stripped, self._active_cplane(ctx), None)
+            except ValueError:
+                pt = None
+            if pt is not None:
+                origin, unit_normal, _axis_end, err = _surface_normal_at_point(
+                    self._normal_surface, pt, self._normal_surface_name
+                )
+                if err is not None:
+                    self._native.close()
+                    self._native = None
+                    return f"Move: {err}", True
+                from types import SimpleNamespace
+                plane = SimpleNamespace(
+                    origin=origin, xaxis=(1.0, 0.0, 0.0), yaxis=(0.0, 1.0, 0.0), zaxis=unit_normal
+                )
+                reply = self._native.feed(
+                    native_command.INPUT_POINT, "", _registry_revision(ctx), plane,
+                    coords.MODEL_UNIT, self._selection_names(ctx), origin,
+                )
+                self._native_prompt = reply.prompt
+                self._typed.append((False, text))
+                return self._native_step(ctx, reply)
         was_select_step = self._native_prompt.startswith(self._SELECT_PROMPT)
+        was_normal_surface = self._native_prompt.startswith(self._NORMAL_SURFACE_PROMPT)
         try:
             result = super().feed(text, ctx)
         except native_command.Unsupported:
-            # Normal is owned by the host: close the native session and replay typed lines.
+            # Compatibility handoff: close the native session and replay typed lines.
             # When objects were selected in the viewport post-begin, super().begin(ctx)
             # consumes ctx.selected_objects() and advances step_index past 0, so skip the
             # recorded step-0 selection inputs instead of replaying "" onto the FROM step.
@@ -10599,6 +10628,16 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
                 self.feed(line, ctx)
             return self.feed(text, ctx)
         self._typed.append((was_select_step, text))
+        if (was_normal_surface and not result[1] and self._native is not None
+                and self._native_prompt.startswith(self._NORMAL_POINT_PROMPT)):
+            surface_name = stripped or (self._selection_names(ctx)[0] if self._selection_names(ctx) else "")
+            geom = ctx.geom_by_name(surface_name)
+            if not _surface_faces(geom):
+                self._native.close()
+                self._native = None
+                return f"Move: {_surface_refusal_reason(geom, surface_name)}", True
+            self._normal_surface_name = surface_name
+            self._normal_surface = geom
         return result
 
     def _native_input(self, text, ctx):
@@ -11592,13 +11631,12 @@ class CopyCmd(_NativeEffectCommand, _FromToTransformCmd):
         made = _copy_sets(ctx, to_points)
         return f"Created {len(made)} copy(ies): {', '.join(made)}", True
 
-    # #224 (opt-in, NARWHAL_DOCUMENT_ADAPTER). The selection, FROM point and repeated TO
-    # points run in native/command_core; untagged, ungrouped points and curves are copied
-    # in native/document_adapter. Masters, recipes, tags, groups and every other type
-    # raise NotNative there and are copied below through `_copy_sets`, exactly as before.
-    # Every option (Vertical, InPlace, FromLastPoint, UseLastDistance, UseLastDirection)
-    # hands the command to this Python Copy, replaying the lines typed so far. Not
-    # projected in the native mode yet: the live copy preview -- none shows, never a wrong one.
+    # #224 (opt-in, NARWHAL_DOCUMENT_ADAPTER). The selection, FROM point, repeated TO
+    # points and all five options (Vertical, InPlace, FromLastPoint, UseLastDistance,
+    # UseLastDirection) run in native/command_core; untagged, ungrouped points and curves
+    # are copied in native/document_adapter. Masters, recipes, tags, groups and every other
+    # type raise NotNative there and are copied below through `_copy_sets`, exactly as before.
+    # Not projected in the native mode yet: the live copy preview -- none shows, never a wrong one.
     _native_command_id = native_command.COMMAND_COPY
     _native_effect = native_command.EFFECT_COPY_OBJECTS
     _native_apply = "apply_copy_objects"
@@ -11607,26 +11645,7 @@ class CopyCmd(_NativeEffectCommand, _FromToTransformCmd):
     _native_input = MoveCmd._native_input
 
     def begin(self, ctx):
-        if self._native_enabled():
-            self._typed = []
-            return self._native_begin(ctx)
-        return super().begin(ctx)
-
-    def feed(self, text, ctx):
-        if self._native is None:
-            return super().feed(text, ctx)
-        try:
-            result = super().feed(text, ctx)
-        except native_command.Unsupported:
-            # An option: the Python Copy takes over, its state replayed from the start.
-            self._native.close()
-            self._native = None
-            _FromToTransformCmd.begin(self, ctx)
-            for line in self._typed:
-                super().feed(line, ctx)
-            return super().feed(text, ctx)
-        self._typed.append(text)
-        return result
+        return self._native_begin(ctx) if self._native_enabled() else super().begin(ctx)
 
     def _apply_native(self, ctx, reply):
         return _keeping_last_created(ctx, lambda: super(CopyCmd, self)._apply_native(ctx, reply))

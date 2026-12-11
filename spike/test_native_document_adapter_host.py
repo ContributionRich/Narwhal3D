@@ -415,26 +415,29 @@ try:
         edit("Copy from the bbox centre", "Copy", ["", "w0.5,0,0", ""], "Created 1 copy(ies): Copy3",
              undo="Copy", inserts=1, expect=lambda: {"Copy3": translated("Line1", (0.5 - centre.X, -centre.Y,
                                                                                    -centre.Z))})
+        edit("Copy Vertical", "Copy", ["0,0,0", "Vertical", "3,0,2", ""], "Created 1 copy(ies): Copy4",
+             undo="Copy", inserts=1, expect=lambda: {"Copy4": translated("Line1", (0, 0, 2))})
+        edit("Copy InPlace", "Copy", ["InPlace"], "Created 1 copy(ies): Copy5",
+             undo="Copy", inserts=1, expect=lambda: {"Copy5": translated("Line1", (0, 0, 0))})
+        edit("Copy FromLastPoint", "Copy", ["FromLastPoint", "0,0,0", "5,0,0", "8,0,0", ""],
+             "Created 2 copy(ies): Copy6, Copy7", undo="Copy", inserts=2,
+             expect=lambda: {"Copy6": translated("Line1", (5, 0, 0)),
+                             "Copy7": translated("Line1", (3, 0, 0))})
+        edit("Copy UseLastDistance", "Copy", ["0,0,0", "3,4,0", "UseLastDistance", "0,10,0", ""],
+             "Created 2 copy(ies): Copy8, Copy9", undo="Copy", inserts=2,
+             expect=lambda: {"Copy8": translated("Line1", (3, 4, 0)),
+                             "Copy9": translated("Line1", (0, 5, 0))})
+        edit("Copy UseLastDirection", "Copy", ["0,0,0", "3,4,0", "UseLastDirection", "10,0,0", ""],
+             "Created 2 copy(ies): Copy10, Copy11", undo="Copy", inserts=2,
+             expect=lambda: {"Copy10": translated("Line1", (3, 4, 0)),
+                             "Copy11": translated("Line1", (6, 8, 0))})
         unchanged("Esc mid-Copy", "Copy", lambda: [run("Copy", "0,0,0", "1,0,0"), st.cancel()])
         unchanged("Copy without a destination", "Copy", lambda: run("Copy", "0,0,0", ""),
                   "Copy: no destination point given")
     obj("Line1").Geometry.SetUserString("Note", "x")   # Python-owned from here on
-    edit("tagged Copy (NotNative, Python path)", "Copy", ["0,0,4", "0,0,8", ""], "Created 1 copy(ies): Copy4",
+    edit("tagged Copy (NotNative, Python path)", "Copy", ["0,0,4", "0,0,8", ""], "Created 1 copy(ies): Copy12",
          undo="Copy", python=True)
-    check(obj("Copy4").Geometry.GetUserString("Note") == "x", "the Python copy carries the tag")
-    applied = monitored.applied
-    st.start_command("Copy")
-    for text in ("0,0,0", "Vertical"):
-        st.feed_line(text)
-    check(st.history[-1] == "Copy: Vertical -- copies are constrained along the CPlane normal"
-          and st.active_command._native is None, "Vertical handed to the Python Copy", st.history[-1])
-    for text in ("3,0,2", ""):
-        st.feed_line(text)
-    boxes = [tuple(v for p in (b.Min, b.Max) for v in (p.X, p.Y, p.Z))
-             for b in (obj(n).Geometry.GetBoundingBox() for n in ("Line1", "Copy5"))]
-    check(st.history[-1] == "Created 1 copy(ies): Copy5" and monitored.applied == applied
-          and boxes[1] == tuple(v + (2.0 if k in (2, 5) else 0.0) for k, v in enumerate(boxes[0])),
-          "the Python Copy finished the vertical copy (normal component only)", (st.history[-1], boxes))
+    check(obj("Copy12").Geometry.GetUserString("Note") == "x", "the Python copy carries the tag")
     ctx.select_by_names([])
 
     # ------------------------------------------------------------ Delete (#234 slice 2)
@@ -506,6 +509,10 @@ try:
              expect=lambda: {"Point2": translated("Point2", (9 - centre.X, 9 - centre.Y, 9 - centre.Z))})
         edit("Vertical Move", "Move", ["v", "0,0,0", "-2"], "Moved 1 object(s)", undo="Move",
              expect=lambda: {"Point2": translated("Point2", (0, 0, -2))})
+        unchanged("Move SubCrv refusal", "Move", lambda: [run("Move", "SubCrv"), st.cancel()],
+                  "Move cancelled")
+        unchanged("Move Normal + Vertical refusal", "Move", lambda: [run("Move", "Vertical", "Normal"), st.cancel()],
+                  "Move cancelled")
     obj("Point2").Geometry.SetUserString("Note", "x")
     edit("tagged Move (NotNative, Python path)", "Move", ["0,0,0", "0,5,0"], "Moved 1 object(s)", undo="Move",
          python=True, expect=lambda: {"Point2": translated("Point2", (0, 5, 0))})

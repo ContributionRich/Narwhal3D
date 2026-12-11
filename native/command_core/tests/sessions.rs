@@ -1122,17 +1122,12 @@ fn move_vertical_uses_the_cplane_normal_and_other_modes_refuse() {
     let e = feed(s, &to).unwrap();
     assert_eq!((e.transition, e.point), (2, [0.0, -4.0, 0.0]));
     nc_session_destroy(s);
-    // Normal is performed by the host (returns Unsupported without changing session state);
-    // declared-only SubCrv keeps refusing by name and changes nothing.
+    // Declared-only SubCrv refuses with MoveCmd.subcrv_refusal and changes nothing.
     let (s, _) = create_command(7, 0, &ctx);
-    assert_eq!(
-        feed(s, &with_context(text(1, 0, "Normal"), &ctx)).unwrap_err(),
-        UNSUPPORTED
-    );
     let refused = feed(s, &with_context(text(1, 0, "SubCrv"), &ctx)).unwrap();
     assert_eq!(
         refused.message,
-        "Move: the SubCrv option is not implemented yet"
+        "Move: SubCrv is not implemented yet (Move transforms document objects rather than an ephemeral sub-curve)"
     );
     feed(s, &with_context(text(2, 0, "0,0,0"), &ctx)).unwrap();
     let e = feed(s, &with_context(text(3, 0, "-2.5"), &ctx)).unwrap();
@@ -1140,6 +1135,92 @@ fn move_vertical_uses_the_cplane_normal_and_other_modes_refuse() {
         e.transition, 1,
         "without Vertical a bare number is not a point"
     );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn move_normal_handles_refusals_and_surface_normal_displacement() {
+    // Before objects are selected, Normal refuses cleanly and stays at step 0.
+    let (s, _) = create_command(7, 0, ptr::null());
+    let early = feed(s, &text(1, 0, "Normal")).unwrap();
+    assert_eq!(
+        (early.transition, early.message.as_str()),
+        (1, "Move: select the objects before Normal")
+    );
+    nc_session_destroy(s);
+
+    let selected = ["A"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    // Vertical + Normal refused, and Normal after FROM point refused.
+    let (s, _) = create_command(7, 0, &ctx);
+    feed(s, &with_context(text(1, 0, "Vertical"), &ctx)).unwrap();
+    let comb = feed(s, &with_context(text(2, 0, "Normal"), &ctx)).unwrap();
+    assert_eq!(
+        (comb.transition, comb.message.as_str()),
+        (1, "Move: Normal cannot be combined with Vertical")
+    );
+    nc_session_destroy(s);
+
+    let (s, _) = create_command(7, 0, &ctx);
+    feed(s, &with_context(text(1, 0, "0,0,0"), &ctx)).unwrap();
+    let late = feed(s, &with_context(text(2, 0, "Normal"), &ctx)).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Move: Normal is chosen before the point to move from")
+    );
+    nc_session_destroy(s);
+
+    // Full Move Normal flow: signed distance along a tilted surface normal (3,4,0)/5.
+    let (s, _) = create_command(7, 5, &ctx);
+    let mode = feed(s, &with_context(text(1, 5, "Normal"), &ctx)).unwrap();
+    assert_eq!(
+        (mode.transition, mode.message.as_str(), mode.prompt.as_str()),
+        (
+            1,
+            "Move: Normal -- select a surface and point to define the normal direction",
+            "Select surface for normal direction ( Vertical  Normal  SubCrv ):"
+        )
+    );
+    // Vertical cannot be combined with Normal.
+    let comb2 = feed(s, &with_context(text(2, 5, "Vertical"), &ctx)).unwrap();
+    assert_eq!(
+        (comb2.transition, comb2.message.as_str()),
+        (1, "Move: Vertical cannot be combined with Normal")
+    );
+    let srf = feed(s, &with_context(text(3, 5, "Wall"), &ctx)).unwrap();
+    assert_eq!(
+        (srf.transition, srf.prompt.as_str()),
+        (
+            1,
+            "Point on surface for normal direction ( Vertical  Normal  SubCrv ):"
+        )
+    );
+    let mut normal_ctx = top(&r);
+    normal_ctx.zaxis = [0.6, 0.8, 0.0];
+    let pt = feed(s, &with_context(point(4, 5, [1.0, 2.0, 3.0]), &normal_ctx)).unwrap();
+    assert_eq!(
+        (pt.transition, pt.prompt.as_str()),
+        (1, "Point to move to ( Vertical  Normal  SubCrv ):")
+    );
+    // Step 3 uses the real viewport CPlane (`ctx`), while displacement uses the captured surface normal.
+    let e = feed(s, &with_context(text(5, 5, "10"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 7));
+    assert_eq!(e.point, [6.0, 8.0, 0.0]);
+    assert_eq!(effect_names(s, 5, e.effect).unwrap(), ["A"]);
+    nc_session_destroy(s);
+
+    // Move Normal with a destination point projects (to - origin) onto the surface normal.
+    let (s, _) = create_command(7, 5, &ctx);
+    feed(s, &with_context(text(1, 5, "Normal"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 5, "Wall"), &ctx)).unwrap();
+    feed(s, &with_context(point(3, 5, [1.0, 2.0, 3.0]), &normal_ctx)).unwrap();
+    // target = (11, 2, 3) -> diff = (10, 0, 0) -> dot with (0.6, 0.8, 0) = 6 -> (3.6, 4.8, 0)
+    let e = feed(s, &with_context(text(4, 5, "11,2,3"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 7));
+    assert!((e.point[0] - 3.6).abs() < 1e-12);
+    assert!((e.point[1] - 4.8).abs() < 1e-12);
+    assert_eq!(e.point[2], 0.0);
     nc_session_destroy(s);
 }
 
@@ -1694,41 +1775,161 @@ fn copy_escape_cancels_with_destinations_collected() {
 }
 
 #[test]
-fn copy_options_are_the_hosts_and_ambiguity_answers_natively() {
+fn copy_vertical_inplace_and_toggle_options_run_natively() {
     let selected = ["A"];
     let r = refs(&selected);
     let ctx = top(&r);
-    for (at_to, typed) in [
-        (false, "Vertical"),
-        (false, "v"),
-        (false, "InPlace"),
-        (false, "f"),
-        (true, "FromLastPoint=Yes"),
-        (true, "UseLastDistance"),
-        (true, "UseLastDirection=No"),
-    ] {
-        let (s, _) = create_command(9, 0, &ctx);
-        let mut request = 1;
-        if at_to {
-            feed(s, &with_context(text(1, 0, "0,0,0"), &ctx)).unwrap();
-            feed(s, &with_context(text(2, 0, "1,0,0"), &ctx)).unwrap();
-            request = 3;
-        }
-        assert_eq!(
-            feed(s, &with_context(text(request, 0, typed), &ctx)).err(),
-            Some(UNSUPPORTED),
-            "{typed}"
-        );
-        // Unchanged: the same request is accepted afterwards.
-        feed(s, &with_context(text(request, 0, "0,0,0"), &ctx)).unwrap();
-        nc_session_destroy(s);
-    }
+    let fr = front("Millimeters", &r);
+
+    // 1. Copy Vertical projects each destination onto the active CPlane normal.
+    let (s, _) = create_command(9, 1, &ctx);
+    let v = feed(s, &with_context(text(1, 1, "Vertical"), &ctx)).unwrap();
+    assert_eq!(
+        (v.transition, v.message.as_str()),
+        (
+            1,
+            "Copy: Vertical -- copies are constrained along the CPlane normal"
+        )
+    );
+    feed(s, &with_context(text(2, 1, "0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(3, 1, "3,4,2"), &ctx)).unwrap();
+    // CPlane changes to Front (-Y normal) before the second copy.
+    feed(s, &with_context(point(4, 1, [9.0, -5.0, 7.0]), &fr)).unwrap();
+    let e = feed(s, &with_context(input(5, 1, INPUT_ENTER), &fr)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 9));
+    assert_eq!(
+        effect_points(s, 5, e.effect).unwrap(),
+        [[0.0, 0.0, 2.0], [0.0, -5.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // 2. Copy InPlace with preselection immediately emits a zero-delta copy.
+    let (s, _) = create_command(9, 2, &ctx);
+    let e = feed(s, &with_context(text(1, 2, "InPlace"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 9));
+    assert_eq!(effect_names(s, 1, e.effect).unwrap(), ["A"]);
+    assert_eq!(effect_points(s, 1, e.effect).unwrap(), [[0.0, 0.0, 0.0]]);
+    nc_session_destroy(s);
+
+    // 3. Copy InPlace before selection arms in-place mode and executes when selection finishes.
+    let (s, _) = create_command(9, 2, ptr::null());
+    let arm = feed(s, &text(1, 2, "InPlace")).unwrap();
+    assert_eq!(
+        (arm.transition, arm.message.as_str()),
+        (1, "Copy: InPlace -- duplicate at the original location")
+    );
+    feed(s, &text(2, 2, "A")).unwrap();
+    let e = feed(s, &input(3, 2, INPUT_ENTER)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 9));
+    assert_eq!(effect_names(s, 3, e.effect).unwrap(), ["A"]);
+    assert_eq!(effect_points(s, 3, e.effect).unwrap(), [[0.0, 0.0, 0.0]]);
+    nc_session_destroy(s);
+
+    // 4. Copy InPlace armed before selection is cleared by Vertical.
+    let (s, _) = create_command(9, 2, ptr::null());
+    feed(s, &text(1, 2, "InPlace")).unwrap();
+    feed(s, &text(2, 2, "Vertical")).unwrap();
+    feed(s, &text(3, 2, "A")).unwrap();
+    let from = feed(s, &input(4, 2, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        from.transition, 1,
+        "Vertical cleared InPlace so selection advances to FROM"
+    );
+    nc_session_destroy(s);
+
+    // 5. Copy FromLastPoint uses the previous destination as base (incremental displacement).
+    let (s, _) = create_command(9, 3, &ctx);
+    let flp = feed(s, &with_context(text(1, 3, "f"), &ctx)).unwrap();
+    assert_eq!(
+        (flp.transition, flp.message.as_str()),
+        (1, "FromLastPoint=Yes")
+    );
+    assert!(flp.prompt.contains("FromLastPoint=Yes"), "{}", flp.prompt);
+    feed(s, &with_context(text(2, 3, "0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(3, 3, "5,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(4, 3, "8,0,0"), &ctx)).unwrap();
+    // Toggle off mid-TO step.
+    let off = feed(s, &with_context(text(5, 3, "FromLastPoint=No"), &ctx)).unwrap();
+    assert_eq!(
+        (off.transition, off.message.as_str()),
+        (1, "FromLastPoint=No")
+    );
+    feed(s, &with_context(text(6, 3, "10,0,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(input(7, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 7, e.effect).unwrap(),
+        [[5.0, 0.0, 0.0], [3.0, 0.0, 0.0], [10.0, 0.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // 6. Copy UseLastDistance preserves the previous copy's length.
+    let (s, _) = create_command(9, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 3, "3,4,0"), &ctx)).unwrap();
+    let uld = feed(s, &with_context(text(3, 3, "UseLastDistance"), &ctx)).unwrap();
+    assert_eq!(
+        (uld.transition, uld.message.as_str()),
+        (1, "UseLastDistance=Yes")
+    );
+    feed(s, &with_context(text(4, 3, "0,10,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(input(5, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 5, e.effect).unwrap(),
+        [[3.0, 4.0, 0.0], [0.0, 5.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // 7. Copy UseLastDirection preserves the previous copy's direction.
+    let (s, _) = create_command(9, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 3, "3,4,0"), &ctx)).unwrap();
+    let uldr = feed(s, &with_context(text(3, 3, "UseLastDirection"), &ctx)).unwrap();
+    assert_eq!(
+        (uldr.transition, uldr.message.as_str()),
+        (1, "UseLastDirection=Yes")
+    );
+    feed(s, &with_context(text(4, 3, "10,0,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(input(5, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 5, e.effect).unwrap(),
+        [[3.0, 4.0, 0.0], [6.0, 8.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // 8. Copy UseLastDistance + UseLastDirection combined reproduces the previous vector.
+    let (s, _) = create_command(9, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 3, "3,4,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(3, 3, "UseLastDistance=Yes"), &ctx)).unwrap();
+    feed(s, &with_context(text(4, 3, "UseLastDirection=Yes"), &ctx)).unwrap();
+    feed(s, &with_context(text(5, 3, "0,10,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(input(6, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 6, e.effect).unwrap(),
+        [[3.0, 4.0, 0.0], [3.0, 4.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // 9. Ambiguity and invalid option values answer natively at both FROM and TO steps.
     let (s, _) = create_command(9, 0, &ctx);
     let ambiguous = feed(s, &with_context(text(1, 0, "Use"), &ctx)).unwrap();
     assert_eq!(
         ambiguous.message,
         "'Use' is ambiguous (UseLastDistance, UseLastDirection)"
     );
+    feed(s, &with_context(text(2, 0, "0,0,0"), &ctx)).unwrap();
+    let amb_to = feed(s, &with_context(text(3, 0, "Use"), &ctx)).unwrap();
+    assert_eq!(
+        amb_to.message,
+        "'Use' is ambiguous (UseLastDistance, UseLastDirection)"
+    );
+    let bad_val = feed(s, &with_context(text(4, 0, "FromLastPoint=maybe"), &ctx)).unwrap();
+    assert_eq!(
+        bad_val.message,
+        "FromLastPoint expects Yes or No (got 'maybe')"
+    );
+    let mode_val = feed(s, &with_context(text(5, 0, "Vertical=1"), &ctx)).unwrap();
+    assert_eq!(mode_val.message, "Vertical does not take a value");
     nc_session_destroy(s);
 }
 
