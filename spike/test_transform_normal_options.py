@@ -857,6 +857,81 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
                 self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
                 self.assertEqual(ctx.undo_changes, [])
 
+    def test_refuses_failed_recipe_replay_and_missing_kernel_without_silent_fallback(self):
+        # A geometry with a recipe whose replay fails (or whose kernel is unavailable)
+        # must refuse by name rather than silently falling back to untrimmed NormalAt.
+        untrimmed_cap = _StubBrepFace(_StubSurface((1.9, 1.9, 5.0), (0, 0, 1)), False)
+        cyl = _StubBrep([untrimmed_cap])
+        bridge_mod = sys.modules["narwhal3d.bridge"]
+
+        fake_kernel_recipe = types.SimpleNamespace(
+            master_of=lambda _g: None,
+            recipe_of=lambda g: {"op": "cylinder"} if g is cyl else None,
+        )
+
+        # 1. Recipe replay raises -> refused by name (no silent untrimmed fallback).
+        def _boom(_recipe):
+            raise RuntimeError("corrupt recipe")
+
+        occt_raises = types.SimpleNamespace(
+            closest_point_and_normal_on_shape=lambda _m, _p: (0.0, (1.9, 1.9, 5.0), (0.0, 0.0, 1.0)),
+            from_recipe=_boom,
+        )
+        # 2. Recipe replay returns None -> refused by name.
+        occt_none = types.SimpleNamespace(
+            closest_point_and_normal_on_shape=lambda _m, _p: (0.0, (1.9, 1.9, 5.0), (0.0, 0.0, 1.0)),
+            from_recipe=lambda _recipe: None,
+        )
+        for occt_case in (occt_raises, occt_none):
+            with patch.object(bridge_mod, "_occt", lambda c=occt_case: c, create=True), \
+                 patch.object(bridge_mod, "_kernel", lambda: fake_kernel_recipe, create=True):
+                for cls, opt in ((self.commands.MoveCmd, "Normal"), (self.commands.Rotate3DCmd, "SurfaceNormal")):
+                    ctx = _FakeCtx()
+                    ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+                    ctx.add("Cyl", cyl)
+                    _, msg, done = self._run(ctx, cls(), [opt, "Cyl", "1.9,1.9,5", "3"])
+                    self.assertTrue(done)
+                    self.assertEqual(msg, f"{cls.name}: the exact surface could not be rebuilt; Normal is refused")
+                    self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
+                    self.assertEqual(ctx.undo_changes, [])
+
+        # 3. Missing or failing OCCT / kernel when a recipe is present -> refused by name.
+        def _raise_kernel():
+            raise RuntimeError("kernel unavailable")
+
+        for occt_fn, kernel_fn in (
+            (lambda: None, lambda: fake_kernel_recipe),
+            (_raise_kernel, lambda: fake_kernel_recipe),
+            (lambda: occt_none, _raise_kernel),
+        ):
+            with patch.object(bridge_mod, "_occt", occt_fn, create=True), \
+                 patch.object(bridge_mod, "_kernel", kernel_fn, create=True):
+                for cls, opt in ((self.commands.MoveCmd, "Normal"), (self.commands.Rotate3DCmd, "SurfaceNormal")):
+                    ctx = _FakeCtx()
+                    ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+                    ctx.add("Cyl", cyl)
+                    _, msg, done = self._run(ctx, cls(), [opt, "Cyl", "1.9,1.9,5", "3"])
+                    self.assertTrue(done)
+                    self.assertEqual(msg, f"{cls.name}: the exact surface kernel is unavailable; Normal is refused")
+                    self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
+                    self.assertEqual(ctx.undo_changes, [])
+
+        # 4. Plain surface with NO master and NO recipe keeps the untrimmed NormalAt path
+        # even when OCCT is unavailable.
+        fake_kernel_empty = types.SimpleNamespace(
+            master_of=lambda _g: None,
+            recipe_of=lambda _g: None,
+        )
+        with patch.object(bridge_mod, "_occt", lambda: None, create=True), \
+             patch.object(bridge_mod, "_kernel", lambda: fake_kernel_empty, create=True):
+            ctx = _FakeCtx()
+            ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+            ctx.add("Plane", _StubSurface((0, 0, 0), (0, 0, 1)))
+            _, msg, done = self._run(ctx, self.commands.MoveCmd(), ["Normal", "Plane", "0,0,0", "3"])
+            self.assertTrue(done, msg)
+            self.assertEqual(_ends(ctx.geom_by_name("L")), [(1.0, 0.0, 3.0), (2.0, 0.0, 3.0)])
+            self.assertEqual(len(ctx.undo_changes), 1)
+
 
 class TransformNormalTrimmedCylinderOcctTests(unittest.TestCase):
     """Real rhino3dm + OCCT acceptance tests for #403 (trimmed cylinder + oriented normals)."""

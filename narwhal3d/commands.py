@@ -10424,30 +10424,45 @@ def _surface_refusal_reason(geom, name, *, command_name=None):
 
 
 def _occt_shape_for_surface(geom):
-    """Return ``(occt_mod, shape)`` for an exact OCCT-backed geometry, else ``(None, None)``."""
-    get_occt = getattr(bridge, "_occt", None)
+    """Return ``(occt_mod, shape, err)`` for an exact OCCT-backed geometry.
+
+    Returns ``(None, None, None)`` only when ``geom`` has neither a live master
+    nor a recipe (so the untrimmed ``NormalAt`` path is permitted). When a
+    master or recipe exists, a missing kernel or failed recipe replay refuses by
+    name instead of falling back to untrimmed ``NormalAt``.
+    """
     get_kernel = getattr(bridge, "_kernel", None)
-    if not callable(get_occt) or not callable(get_kernel):
-        return None, None
+    get_occt = getattr(bridge, "_occt", None)
+    if not callable(get_kernel) and not callable(get_occt):
+        return None, None, None
+    if not callable(get_kernel):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
     try:
-        occt_mod = get_occt()
         kernel_mod = get_kernel()
     except Exception:  # noqa: BLE001
-        return None, None
-    if (occt_mod is None or kernel_mod is None
-            or not hasattr(occt_mod, "closest_point_and_normal_on_shape")):
-        return None, None
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if kernel_mod is None:
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
     master = kernel_mod.master_of(geom)
+    recipe = None if master is not None else kernel_mod.recipe_of(geom)
+    if master is None and not recipe:
+        return None, None, None
+    if not callable(get_occt):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    try:
+        occt_mod = get_occt()
+    except Exception:  # noqa: BLE001
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if occt_mod is None or not hasattr(occt_mod, "closest_point_and_normal_on_shape"):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
     if master is None:
-        recipe = kernel_mod.recipe_of(geom)
-        if recipe is not None:
-            try:
-                master = occt_mod.from_recipe(recipe)
-            except Exception:  # noqa: BLE001
-                master = None
-    if master is None:
-        return None, None
-    return occt_mod, master
+        try:
+            master = occt_mod.from_recipe(recipe)
+        except Exception:  # noqa: BLE001
+            return None, None, "the exact surface could not be rebuilt; Normal is refused"
+        if master is None:
+            return None, None, "the exact surface could not be rebuilt; Normal is refused"
+    return occt_mod, master, None
 
 
 def _surface_normal_at_point(geom, point, name, tol=None):
@@ -10457,9 +10472,11 @@ def _surface_normal_at_point(geom, point, name, tol=None):
     and oriented face normal on the **trimmed** shape via
     ``occt_backend.closest_point_and_normal_on_shape`` and refuses points whose
     untrimmed surface foot lies outside the face's trim (beyond the document
-    absolute tolerance). Otherwise falls back to ``nearest.closest_point_on_surface``
-    and ``NormalAt`` on untrimmed surfaces. Normalizes and computes the unit
-    axis endpoint in Rust (``native_transform_normal.surface_normal_axis``).
+    absolute tolerance). Refuses by name if a master/recipe is present but the
+    exact surface cannot be rebuilt or the kernel is unavailable. Uses
+    ``nearest.closest_point_on_surface`` and ``NormalAt`` only for geometry with
+    no master and no recipe. Normalizes and computes the unit axis endpoint in
+    Rust (``native_transform_normal.surface_normal_axis``).
     Returns ``(origin, unit_normal, axis_end, None)`` on success or
     ``(None, None, None, error_message)`` on refusal.
     """
@@ -10474,7 +10491,9 @@ def _surface_normal_at_point(geom, point, name, tol=None):
         if best_untrimmed is None or foot.distance < best_untrimmed[0].distance:
             best_untrimmed = (foot, ns, rev)
 
-    occt_mod, master = _occt_shape_for_surface(geom)
+    occt_mod, master, occt_err = _occt_shape_for_surface(geom)
+    if occt_err is not None:
+        return None, None, None, occt_err
     if master is not None:
         hit = occt_mod.closest_point_and_normal_on_shape(master, point)
         if hit is None:
