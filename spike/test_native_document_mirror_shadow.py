@@ -81,6 +81,62 @@ def oversized_embedded_file(folder):
     return f
 
 
+def stop_jobs_on_cleanup(test):
+    """Record every bounded job the converter supervisor launches during `test`, and on
+    cleanup (which runs even when an assertion failed) kill each still-running
+    supervisor's process group and its job's own group, then reap the supervisor. A
+    mutant that unbounds the job would otherwise leave both running for its timeout."""
+    import signal
+    import types
+    from narwhal3d import converter_process
+    launched = []
+
+    def run(command, *, check=False, capture_output=False, text=False, errors=None, timeout=None):
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE if capture_output else None,
+                                stderr=subprocess.PIPE if capture_output else None,
+                                text=text, errors=errors, start_new_session=True)
+        launched.append(proc)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise
+        done = subprocess.CompletedProcess(command, proc.returncode, out, err)
+        if check:
+            done.check_returncode()
+        return done
+
+    shim = types.SimpleNamespace(**{k: getattr(subprocess, k) for k in dir(subprocess)
+                                    if not k.startswith("__")})
+    shim.run = run
+    patcher = mock.patch.object(converter_process, "subprocess", shim)
+    patcher.start()
+
+    def stop():
+        patcher.stop()
+        for proc in launched:
+            if proc.poll() is not None:
+                continue
+            children = []
+            for task in glob.glob(f"/proc/{proc.pid}/task/*/children"):
+                try:
+                    children += [int(c) for c in Path(task).read_text().split()]
+                except OSError:
+                    pass
+            for pid in children:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    test.addCleanup(stop)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.assertTrue(LIBRARY and SDK, "set NARWHAL_DOCUMENT_MIRROR and NARWHAL_DOCUMENT_MIRROR_SDK")
@@ -259,6 +315,7 @@ class Shadow(Base):
         self.assertEqual(scratch_left(), [])
 
     def test_native_hang_is_bounded_and_never_delays_the_save(self):
+        stop_jobs_on_cleanup(self)   # registered first: runs even if an assertion fails
         model = self.model()
         with mock.patch.dict(os.environ, {FAULT: "hang:build", ndm.TIMEOUT_ENV: "4"}):
             began = time.monotonic()
