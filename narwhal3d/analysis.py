@@ -149,22 +149,53 @@ def solid_volume(geom, nu: int = 64, nv: int = 64) -> float:
 # bounding boxes
 # ---------------------------------------------------------------------------
 
+class TightBoundingBoxError(RuntimeError):
+    """Exact tight bounding-box computation failed for an analytic master."""
+
+
+def _native_pure():
+    try:
+        from . import native_pure
+    except ImportError:                   # loaded raw, by file path
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import native_pure
+    return native_pure
+
+
+def _nurbs_data():
+    try:
+        from . import nurbs_data
+    except ImportError:                   # loaded raw, by file path
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import nurbs_data
+    return nurbs_data
+
+
 def bounding_box(geom):
     """(min_pt, max_pt) as Point3d, tight on the actual geometry.
 
     * a Brep with an analytic master or recipe -> the OCCT shape's tight box. The display
       proxy's box sits INSIDE the true one by up to the chord tolerance (MEASURED: a
-      cylinder proxy read y 2.0084..7.9916 for a true 2..8);
-    * a curve -> :func:`curve_bounding_box`. rhino3dm's `GetBoundingBox` on a NURBS curve
-      is the CONTROL-POINT hull, not the curve (MEASURED: y -4..6 for a true
-      -0.975..1.970), and `GetTightBoundingBox` is the same hull;
+      cylinder proxy read y 2.0084..7.9916 for a true 2..8); a failure raises
+      :class:`TightBoundingBoxError` rather than falling back to the proxy box;
+    * a curve -> required Rust tight NURBS bounding box (``native_pure.curve_bounding_box``).
+      rhino3dm's `GetBoundingBox` on a NURBS curve is the CONTROL-POINT hull, not the curve
+      (MEASURED: y -4..6 for a true -0.975..1.970), and `GetTightBoundingBox` is the same hull;
     * anything else -> `GetBoundingBox`, which is exact for it (a point, a mesh-derived
       brep whose facets ARE the geometry).
     """
     import rhino3dm as r3
 
     if isinstance(geom, r3.Curve):
-        lo, hi = curve_bounding_box(geom)
+        nc = geom if hasattr(geom, "Knots") else geom.ToNurbsCurve()
+        if nc is None:
+            raise ValueError("curve has no NURBS representation")
+        order, rational, knots, cvs = _nurbs_data().arrays(nc)
+        lo, hi = _native_pure().curve_bounding_box(order, knots, cvs, rational)
         return r3.Point3d(*lo), r3.Point3d(*hi)
     if isinstance(geom, r3.Brep):
         shape = occt_shape_of(geom)
@@ -172,52 +203,12 @@ def bounding_box(geom):
             try:
                 lo, hi = _kernel_mods()[1].tight_bbox(shape)
                 return r3.Point3d(*lo), r3.Point3d(*hi)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                raise TightBoundingBoxError(
+                    f"exact tight_bbox failed for analytic master: {exc}"
+                ) from exc
     bb = geom.GetBoundingBox()
     return bb.Min, bb.Max
-
-
-def curve_bounding_box(curve, samples_per_span: int = 32):
-    """``((xmin, ymin, zmin), (xmax, ymax, zmax))`` of `curve` ITSELF, to machine precision.
-
-    A coordinate's extremum is at a domain end, a knot (where a C0 kink can put a corner
-    extremum), or a zero of that coordinate's derivative inside a span. Each span is
-    sampled for sign changes of dC/dt and every bracket is bisected to convergence, so the
-    answer is the curve's true box, not its control hull.
-    """
-    nc = curve if hasattr(curve, "Knots") else curve.ToNurbsCurve()
-    d = nc.Domain
-    t0, t1 = d.T0, d.T1
-    breaks = sorted({t0, t1} | {k for k in nc.Knots.ToList() if t0 < k < t1})
-    cands = list(breaks)
-
-    def deriv(t, axis):
-        v = nc.DerivativeAt(t, 1)[1]
-        return (v.X, v.Y, v.Z)[axis]
-
-    for a, b in zip(breaks, breaks[1:]):
-        ts = [a + (b - a) * i / samples_per_span for i in range(samples_per_span + 1)]
-        for axis in range(3):
-            ds = [deriv(t, axis) for t in ts]
-            for (ta, da), (tb, db) in zip(zip(ts, ds), zip(ts[1:], ds[1:])):
-                if da == 0.0:
-                    cands.append(ta)
-                elif (da < 0.0) != (db < 0.0):
-                    lo, hi, flo = ta, tb, da
-                    for _ in range(80):
-                        mid = 0.5 * (lo + hi)
-                        fm = deriv(mid, axis)
-                        if (fm < 0.0) == (flo < 0.0):
-                            lo, flo = mid, fm
-                        else:
-                            hi = mid
-                    cands.append(0.5 * (lo + hi))
-    pts = [nc.PointAt(t) for t in cands]
-    xs = [p.X for p in pts]
-    ys = [p.Y for p in pts]
-    zs = [p.Z for p in pts]
-    return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
 
 
 # ---------------------------------------------------------------------------

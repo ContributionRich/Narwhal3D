@@ -1079,6 +1079,7 @@ def _reset_for_tests() -> None:
     global _jc_signature, _jc_binding, _native_joinchain_calls
     global _gs_signature, _gs_binding, _native_gridsnap_calls
     global _gs3_signature, _gs3_binding, _native_gridsnap3_calls
+    global _cbb_signature, _cbb_binding, _native_curve_bbox_calls
     with _lock:
         _signature = None
         _native_binding = None
@@ -1099,8 +1100,92 @@ def _reset_for_tests() -> None:
         _jc_signature = None
         _jc_binding = None
         _native_joinchain_calls = 0
+        _cbb_signature = None
+        _cbb_binding = None
+        _native_curve_bbox_calls = 0
         _cached_macro_json.cache_clear()
         _cached_macro_plan_json.cache_clear()
+
+
+class NativePureError(RuntimeError):
+    """Required native pure-core binding is missing, stale, or violated its protocol."""
+
+
+_CBB_SENTINEL_BITS = 0x7FF8000000000017
+_CBB_SENTINEL = ctypes.c_double.from_buffer_copy(
+    _CBB_SENTINEL_BITS.to_bytes(8, sys.byteorder)
+).value
+_cbb_signature: str | None = None
+_cbb_binding: Any = None
+_native_curve_bbox_calls = 0
+
+
+def _curve_bbox_binding():
+    """Return the required ABI-1 tight NURBS curve bounding-box export."""
+    global _cbb_signature, _cbb_binding
+    explicit = os.environ.get(_ENV_PATH)
+    signature = explicit or "<packaged>"
+    if _cbb_signature == signature and _cbb_binding is not None:
+        return _cbb_binding
+    path = Path(explicit).expanduser() if explicit else _PACKAGED_LIBRARY
+    with _lock:
+        if _cbb_signature == signature and _cbb_binding is not None:
+            return _cbb_binding
+        try:
+            library = ctypes.CDLL(str(path))
+            version = library.narwhal_pure_core_abi_version
+            version.argtypes = []
+            version.restype = ctypes.c_uint32
+            if version() != _ABI_VERSION:
+                raise NativePureError(f"native pure-core ABI mismatch: {path}")
+            fn = library.narwhal_pure_core_bounding_box_nurbs_curve_v1
+            fn.argtypes = [
+                ctypes.c_size_t, _DoubleP, ctypes.c_size_t,
+                _DoubleP, ctypes.c_size_t, ctypes.c_ubyte,
+                _DoubleP, ctypes.c_size_t,
+            ]
+            fn.restype = ctypes.c_int32
+        except (AttributeError, OSError) as exc:
+            raise NativePureError(
+                f"required pure-core curve bounding-box library missing or stale: {path}: {exc}"
+            ) from exc
+        _cbb_signature = signature
+        _cbb_binding = fn
+        return fn
+
+
+def curve_bounding_box(order: int, knots, cvs, rational: bool):
+    """Tight ``((min_x, min_y, min_z), (max_x, max_y, max_z))`` of a NURBS curve in Rust.
+
+    ``knots`` is the openNURBS knot sequence (``cv_count + order - 2`` values) and ``cvs``
+    is the flat homogeneous ``[x*w, y*w, z*w, w, ...]`` sequence. Required native route with
+    no Python fallback.
+    """
+    global _native_curve_bbox_calls
+    fn = _curve_bbox_binding()
+    k_buf = knots if isinstance(knots, array.array) and knots.typecode == "d" else array.array("d", knots)
+    c_buf = cvs if isinstance(cvs, array.array) and cvs.typecode == "d" else array.array("d", cvs)
+    if len(c_buf) % 4 != 0:
+        raise ValueError("curve control points must be a flat sequence of 4-tuples (x*w, y*w, z*w, w)")
+    cv_count = len(c_buf) // 4
+    out = array.array("d", [_CBB_SENTINEL]) * 6
+    k_view = (ctypes.c_double * len(k_buf)).from_buffer(k_buf) if k_buf else None
+    c_view = (ctypes.c_double * len(c_buf)).from_buffer(c_buf) if c_buf else None
+    out_view = (ctypes.c_double * 6).from_buffer(out)
+    try:
+        code = fn(int(order), k_view, len(k_buf), c_view, cv_count, 1 if rational else 0, out_view, 6)
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError, OverflowError) as exc:
+        raise NativePureError(f"curve bounding-box native ABI call failed: {exc}") from exc
+    if code != 0:
+        if any(ctypes.c_uint64.from_buffer_copy(ctypes.c_double(v)).value != _CBB_SENTINEL_BITS for v in out):
+            raise NativePureError("curve bounding-box native error wrote output buffer")
+        if code == -2:
+            raise ValueError("invalid NURBS curve data for tight bounding box")
+        raise NativePureError(f"curve bounding-box native protocol failure ({code})")
+    if not all(math.isfinite(v) for v in out):
+        raise NativePureError("curve bounding-box native returned non-finite output")
+    _native_curve_bbox_calls += 1
+    return (out[0], out[1], out[2]), (out[3], out[4], out[5])
 
 
 def remove_join_cv(order, knots, cvs, joint):

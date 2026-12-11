@@ -17735,7 +17735,7 @@ def _curve_under_pick(ctx, point, names=None, pick_fraction=0.05):
 def _within_pick_range(geom, d, pick_fraction):
     """``d <= max(pick_fraction * size, 1e-9)``, with `size` the diagonal of the curve's tight box.
 
-    The tight box is slow (analysis.curve_bounding_box), so two bounds decide first: the extent
+    The tight box is measured via `analysis.bounding_box` (Rust NURBS extremum solver), so two bounds decide first: the extent
     of sampled points is at most the true size, and the control-hull box is at least it. The
     tight box is measured only when those bounds disagree, so the answer is the tight-box test.
     """
