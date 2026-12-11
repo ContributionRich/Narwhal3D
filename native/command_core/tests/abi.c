@@ -282,6 +282,45 @@ int main(void) {
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
+    /* BooleanDifference (#228): two sets become NC_EFFECT_BOOLEAN_DIFFERENCE with
+     * point[] = {target_count, delete_input, delete_cutters} and names = targets + cutters. */
+    NcText target_sel[1] = {{(const uint8_t *)"Box1", 4}};
+    NcContext target_ctx = {NC_ABI_VERSION, sizeof target_ctx,
+                            {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1},
+                            (const uint8_t *)"Millimeters", 11, target_sel, 1};
+    NcSessionConfig bdiff = {NC_ABI_VERSION, sizeof bdiff, NC_COMMAND_BOOLEAN_DIFFERENCE, 0, 7, &target_ctx};
+    r = reply();
+    created = nc_session_create(&bdiff, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK((r.flags & NC_REPLY_CLEAR_SELECTION) != 0);
+    NcText cutter_sel[1] = {{(const uint8_t *)"Cyl1", 4}};
+    NcContext cutter_ctx = {NC_ABI_VERSION, sizeof cutter_ctx,
+                            {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1},
+                            (const uint8_t *)"Millimeters", 11, cutter_sel, 1};
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 1;
+    input.document_revision = 7;
+    input.kind = NC_INPUT_ENTER;
+    input.context = &cutter_ctx;
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_BOOLEAN_DIFFERENCE);
+    CHECK(r.point[0] == 1.0 && r.point[1] == 1.0 && r.point[2] == 0.0);
+    uint8_t bool_names_buf[32];
+    NcEffectNames bool_names;
+    memset(&bool_names, 0, sizeof bool_names);
+    bool_names.version = NC_ABI_VERSION;
+    bool_names.size = sizeof bool_names;
+    bool_names.request = 1;
+    bool_names.effect = r.effect;
+    bool_names.names = bool_names_buf;
+    bool_names.names_capacity = sizeof bool_names_buf;
+    CHECK(nc_session_effect_names(created.session, &bool_names) == NC_OK && bool_names.count == 2);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
                                  {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}};

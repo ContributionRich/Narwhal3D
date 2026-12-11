@@ -45,6 +45,7 @@ struct Seen {
     revision: u64,
     transition: u32,
     effect_kind: u32,
+    flags: u32,
     effect: u64,
     effect_revision: u64,
     point: [f64; 3],
@@ -58,6 +59,7 @@ fn seen(r: &ReplyRecord, b: &Buffers) -> Seen {
         revision: r.document_revision,
         transition: r.transition,
         effect_kind: r.effect_kind,
+        flags: r.flags,
         effect: r.effect,
         effect_revision: r.effect_revision,
         point: r.point,
@@ -2503,5 +2505,283 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     // Hand-off changed nothing: the same request id still completes natively.
     let done = feed(s, &text(4, 0, "4")).unwrap();
     assert_eq!(done.transition, 2);
+    nc_session_destroy(s);
+}
+
+fn create_bool(command: u32, revision: u64, names: &[&str]) -> (SessionHandle, Seen) {
+    let refs: Vec<TextRef> = names
+        .iter()
+        .map(|s| TextRef {
+            text: s.as_ptr(),
+            len: s.len(),
+        })
+        .collect();
+    let ctx = top(&refs);
+    let mut cfg = config(command, revision);
+    if !names.is_empty() {
+        cfg.context = &ctx;
+    }
+    let mut b = Buffers::new(512);
+    let mut r = b.record();
+    let result = unsafe { nc_session_create(&cfg, &mut r) };
+    assert_eq!(result.status, OK);
+    (result.session, seen(&r, &b))
+}
+
+fn feed_enter_with(s: SessionHandle, req: u64, rev: u64, names: &[&str]) -> Result<Seen, i32> {
+    let refs: Vec<TextRef> = names
+        .iter()
+        .map(|n| TextRef {
+            text: n.as_ptr(),
+            len: n.len(),
+        })
+        .collect();
+    let ctx = top(&refs);
+    feed(s, &with_context(input(req, rev, INPUT_ENTER), &ctx))
+}
+
+#[test]
+fn boolean_union_preselection_typed_dedupe_options_and_outcomes() {
+    // 1. Preselection of 2+ solids emits NC_EFFECT_BOOLEAN_UNION (13) at create.
+    let (s, first) = create_bool(14, 5, &["Box1", "Box2", "Box1"]);
+    assert_eq!(
+        (first.transition, first.effect_kind, first.effect_revision),
+        (2, 13, 5),
+        "BooleanUnion preselection emits NC_EFFECT_BOOLEAN_UNION"
+    );
+    assert_eq!(first.point, [2.0, 1.0, 0.0], "2 operands, DeleteInput=Yes");
+    assert_eq!(
+        effect_names(s, 0, first.effect).unwrap(),
+        vec!["Box1", "Box2"],
+        "operands are deduplicated in order"
+    );
+    assert_eq!(
+        effect_points(s, 0, first.effect).unwrap(),
+        vec![[2.0, 1.0, 0.0]]
+    );
+    let c = claim(s, 0, first.effect, 5).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (13, 5, [2.0, 1.0, 0.0])
+    );
+    // APPLIED requires revision > base and non-empty comma-separated names.
+    assert_eq!(
+        resolve(s, &outcome(0, first.effect, 5, OUTCOME_APPLIED, "Boolean1")).unwrap_err(),
+        MALFORMED
+    );
+    assert_eq!(
+        resolve(s, &outcome(0, first.effect, 6, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(
+        s,
+        &outcome(0, first.effect, 6, OUTCOME_APPLIED, "Boolean1, Boolean2"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Boolean1, Boolean2")
+    );
+    nc_session_destroy(s);
+
+    // 2. Empty Enter stays on prompt ("Nothing selected"); toggle DeleteInput=No; typed accumulation.
+    let (s, first) = create_bool(14, 10, &[]);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.prompt, "Select objects to union ( DeleteInput=Yes ):");
+    let empty = feed(s, &input(1, 10, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (empty.transition, empty.message.as_str()),
+        (1, "Nothing selected")
+    );
+    let toggled = feed(s, &text(2, 10, "DeleteInput")).unwrap();
+    assert_eq!(
+        (toggled.transition, toggled.message.as_str()),
+        (1, "DeleteInput=No")
+    );
+    assert_eq!(
+        toggled.prompt,
+        "Select objects to union ( DeleteInput=No ):"
+    );
+    let a = feed(s, &text(3, 10, "A")).unwrap();
+    assert_eq!(a.message, "A added (1 so far) -- press Enter when done");
+    let b = feed(s, &text(4, 10, "B")).unwrap();
+    assert_eq!(b.message, "B added (2 so far) -- press Enter when done");
+    let eff = feed(s, &input(5, 10, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    assert_eq!(
+        eff.point,
+        [2.0, 0.0, 0.0],
+        "DeleteInput=No carried in effect"
+    );
+    assert_eq!(effect_names(s, 5, eff.effect).unwrap(), vec!["A", "B"]);
+    // FAILED must preserve base revision (atomicity) and surface kernel refusal verbatim.
+    assert_eq!(
+        resolve(s, &outcome(5, eff.effect, 11, OUTCOME_FAILED, "refused")).unwrap_err(),
+        MALFORMED,
+        "failed boolean cannot advance revision"
+    );
+    let failed = resolve(
+        s,
+        &outcome(
+            5,
+            eff.effect,
+            10,
+            OUTCOME_FAILED,
+            "Boolean failed: exact boolean refused: operand B has no exact master or recipe -- nothing changed",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        (failed.transition, failed.message.as_str()),
+        (
+            5,
+            "Boolean failed: exact boolean refused: operand B has no exact master or recipe -- nothing changed"
+        )
+    );
+    nc_session_destroy(s);
+
+    // 3. Single operand finishes with count refusal and no effect.
+    let (s, r) = create_bool(14, 0, &["OnlyOne"]);
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "BooleanUnion needs at least two objects (1 given)")
+    );
+    nc_session_destroy(s);
+
+    // 4. Esc cancels without document mutation.
+    let (s, _) = create_bool(14, 0, &[]);
+    let esc = feed(s, &input(1, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.effect, esc.message.as_str()),
+        (4, 0, "BooleanUnion cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn boolean_difference_two_sets_options_overlap_and_atomicity() {
+    // 1. Preselection fills targets and requests clear_selection before cutters prompt.
+    let (s, first) = create_bool(15, 2, &["T1", "T2", "T1"]);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.flags, REPLY_CLEAR_SELECTION);
+    assert_eq!(
+        first.prompt,
+        "Select surfaces or polysurfaces to subtract with ( DeleteInput=Yes  DeleteCutters=No ):"
+    );
+
+    // 2. DeleteCutters=Yes is refused when DeleteInput=No without mutating DeleteCutters.
+    let di_no = feed(s, &text(1, 2, "DeleteInput=No")).unwrap();
+    assert_eq!(di_no.message, "DeleteInput=No");
+    let refused = feed(s, &text(2, 2, "DeleteCutters=Yes")).unwrap();
+    assert_eq!(
+        (refused.transition, refused.message.as_str()),
+        (
+            1,
+            "BooleanDifference: DeleteCutters requires DeleteInput=Yes"
+        )
+    );
+    assert_eq!(
+        refused.prompt,
+        "Select surfaces or polysurfaces to subtract with ( DeleteInput=No  DeleteCutters=No ):",
+        "DeleteCutters stays No on refusal"
+    );
+    // Bare toggle while DeleteInput=No also refuses cleanly.
+    let refused2 = feed(s, &text(3, 2, "DeleteCutters")).unwrap();
+    assert_eq!(
+        refused2.message,
+        "BooleanDifference: DeleteCutters requires DeleteInput=Yes"
+    );
+    // Re-enabling DeleteInput allows DeleteCutters=Yes.
+    feed(s, &text(4, 2, "DeleteInput=Yes")).unwrap();
+    let dc_yes = feed(s, &text(5, 2, "DeleteCutters")).unwrap();
+    assert_eq!(dc_yes.message, "DeleteCutters=Yes");
+
+    // 3. Cutters set strips names already in targets and preserves order.
+    let eff = feed_enter_with(s, 6, 2, &["T1", "C1", "C2", "C1"]).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 14));
+    assert_eq!(
+        eff.point,
+        [2.0, 1.0, 1.0],
+        "target_count=2, DeleteInput=Yes, DeleteCutters=Yes"
+    );
+    assert_eq!(
+        effect_names(s, 6, eff.effect).unwrap(),
+        vec!["T1", "T2", "C1", "C2"]
+    );
+    let done = resolve(
+        s,
+        &outcome(6, eff.effect, 3, OUTCOME_APPLIED, "Boolean1, Boolean2"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Boolean1, Boolean2")
+    );
+    nc_session_destroy(s);
+
+    // 4. Cutters overlapping all targets leaves empty cutter set -> refused without effect.
+    let (s, _) = create_bool(15, 0, &["A"]);
+    let r = feed_enter_with(s, 1, 0, &["A"]).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (
+            4,
+            0,
+            "BooleanDifference needs target and cutter sets -- nothing changed"
+        )
+    );
+    nc_session_destroy(s);
+
+    // 5. Setting DeleteCutters=Yes then DeleteInput=No clears effective delete_cutters in payload.
+    let (s, _) = create_bool(15, 0, &["A"]);
+    feed(s, &text(1, 0, "DeleteCutters=Yes")).unwrap();
+    feed(s, &text(2, 0, "DeleteInput=No")).unwrap();
+    let eff = feed_enter_with(s, 3, 0, &["B"]).unwrap();
+    assert_eq!(
+        eff.point,
+        [1.0, 0.0, 0.0],
+        "DeleteInput=No suppresses DeleteCutters"
+    );
+    let cancelled = resolve(s, &outcome(3, eff.effect, 0, OUTCOME_CANCELLED, "")).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "BooleanDifference cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn boolean_intersection_two_sets_dedupe_and_refusals() {
+    let (s, first) = create_bool(16, 4, &["A"]);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.flags, REPLY_CLEAR_SELECTION);
+    assert_eq!(
+        first.prompt,
+        "Select the second set of objects ( DeleteInput=Yes ):"
+    );
+    // Repeating the same object in set 2 leaves only 1 deduplicated operand -> refused.
+    let refused = feed_enter_with(s, 1, 4, &["A"]).unwrap();
+    assert_eq!(
+        (refused.transition, refused.effect, refused.message.as_str()),
+        (
+            4,
+            0,
+            "BooleanIntersection needs at least two objects (1 given)"
+        )
+    );
+    nc_session_destroy(s);
+
+    // Distinct second set emits NC_EFFECT_BOOLEAN_INTERSECTION (15).
+    let (s, _) = create_bool(16, 4, &["A"]);
+    feed(s, &text(1, 4, "DeleteInput=No")).unwrap();
+    let eff = feed_enter_with(s, 2, 4, &["B", "A", "C"]).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 15));
+    assert_eq!(eff.point, [3.0, 0.0, 0.0]);
+    assert_eq!(effect_names(s, 2, eff.effect).unwrap(), vec!["A", "B", "C"]);
+    let done = resolve(s, &outcome(2, eff.effect, 5, OUTCOME_APPLIED, "Boolean1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Boolean1")
+    );
     nc_session_destroy(s);
 }

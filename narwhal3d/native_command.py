@@ -17,12 +17,15 @@ ABI = 1
 COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
 COMMAND_CIRCLE = 13
+COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 14, 15, 16
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT = 1, 2, 3, 4
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
 EFFECT_TRANSLATE_OBJECTS, EFFECT_CREATE_LINE, EFFECT_COPY_OBJECTS = 7, 8, 9
 EFFECT_TRANSFORM_OBJECTS, EFFECT_COPY_TRANSFORMED, EFFECT_CREATE_CIRCLE = 10, 11, 12
+EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 13, 14, 15
+REPLY_CLEAR_SELECTION = 1
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
@@ -151,7 +154,7 @@ def _context(cplane, unit, selection=()):
 
 class Reply:
     __slots__ = ("request", "revision", "transition", "effect", "effect_kind",
-                 "effect_revision", "point", "prompt", "message")
+                 "effect_revision", "point", "prompt", "message", "clear_selection")
 
 
 def _call(fn, record_type, *args, again=None, **init):
@@ -184,6 +187,7 @@ def _reply(status, out, texts, what):
     reply.transition, reply.effect, reply.effect_kind = out.transition, out.effect, out.effect_kind
     reply.effect_revision, reply.point = out.effect_revision, tuple(out.point)
     reply.prompt, reply.message = texts[0], texts[1] or None
+    reply.clear_selection = bool(out.flags & REPLY_CLEAR_SELECTION)
     return reply
 
 

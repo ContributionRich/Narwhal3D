@@ -47,6 +47,9 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_BOOLEAN_UNION 14u        /* #228: one set, DeleteInput=Yes */
+#define NC_COMMAND_BOOLEAN_DIFFERENCE 15u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
+#define NC_COMMAND_BOOLEAN_INTERSECTION 16u /* #228: two sets, DeleteInput=Yes */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,6 +79,15 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* Exact Boolean operations (#228): nc_session_effect_names gives the ordered, deduplicated
+ * operand object names (for DIFFERENCE: targets followed by cutters). point[] (and the single
+ * point from nc_session_effect_points) carries {target_count, delete_input ? 1.0 : 0.0,
+ * delete_cutters ? 1.0 : 0.0}. APPLIED: revision > effect_revision, text = created display
+ * names joined by ", "; message is "Created <text>". FAILED: revision == effect_revision,
+ * text = exact kernel/host refusal reason (verbatim). */
+#define NC_EFFECT_BOOLEAN_UNION 13u
+#define NC_EFFECT_BOOLEAN_DIFFERENCE 14u
+#define NC_EFFECT_BOOLEAN_INTERSECTION 15u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 

@@ -242,6 +242,37 @@ session cancels. Measured parity of option resolution: `opts.match("o")` branche
 `"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
 overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
 
+## `BooleanUnion`, `BooleanDifference`, `BooleanIntersection` (#228)
+
+MEASURED from `commands.py` (`_BooleanCmd`, `BooleanUnionCmd`, `BooleanDifferenceCmd`,
+`BooleanIntersectionCmd`):
+- `BooleanUnion` (14): one `OBJECTS_MULTI` step "Select objects to union:", `preselect_names = 1`,
+  `cancel_on_empty_set = false`, option `DeleteInput=Yes`.
+- `BooleanDifference` (15): two `OBJECTS_MULTI` steps ("Select surfaces or polysurfaces to
+  subtract from:" / "... to subtract with:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
+  options `DeleteInput=Yes` and `DeleteCutters=No`. Setting `DeleteCutters=Yes` while
+  `DeleteInput=No` is refused without mutating `DeleteCutters`
+  ("BooleanDifference: DeleteCutters requires DeleteInput=Yes").
+- `BooleanIntersection` (16): two `OBJECTS_MULTI` steps ("Select the first set of objects:" /
+  "Select the second set of objects:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
+  option `DeleteInput=Yes`.
+
+| input / outcome | result |
+|---|---|
+| empty Enter with nothing selected | stays on prompt, "Nothing selected" |
+| Esc | `Cancelled`, "<Name> cancelled" |
+| Union / Intersection with < 2 deduplicated operands | `Cancelled`, "<Name> needs at least two objects (<n> given)" |
+| Difference with empty targets or cutters (after stripping targets from cutters) | `Cancelled`, "BooleanDifference needs target and cutter sets -- nothing changed" |
+| valid sets | `Effect BOOLEAN_UNION` (13) / `BOOLEAN_DIFFERENCE` (14) / `BOOLEAN_INTERSECTION` (15) |
+| outcome APPLIED(names) | `Done`, "Created <names>" (revision must advance; names `", "`-separated, non-empty) |
+| outcome FAILED(reason) | `Failed`, `<reason>` verbatim (revision must equal base revision: no partial publication) |
+
+`nc_session_effect_names` returns the ordered, deduplicated operand names (for Difference:
+targets followed by cutters). `reply.point` / `claim.point` (and `nc_session_effect_points`)
+carries `{target_count, delete_input ? 1.0 : 0.0, delete_cutters ? 1.0 : 0.0}`. The host performs
+the exact OCCT boolean through the existing kernel route inside one Undo record and acknowledges
+APPLIED or FAILED.
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

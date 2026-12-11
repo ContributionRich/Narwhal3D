@@ -11901,34 +11901,110 @@ def _solid_brep_from_extrusion(ext):
 
 
 class _BooleanCmd(Command):
-    """Apply an ordered Boolean operation and replace its operands with the result.
-
-    ``BooleanUnion`` consumes one complete selection set. ``BooleanDifference`` and
-    ``BooleanIntersection`` consume two ordered sets. Subclasses declare those steps, and
-    union/intersection fold left while difference applies cutters to each target.
-    Preselection fills the first set
-    without any special case for operand count.
-
-    ``DeleteInput`` is shared by all three commands and defaults to preserving the prior
-    behavior of deleting operands. Difference also supports conditional cutter deletion.
-    ``MergeCoplanarFaces`` is not implemented.
-    """
+    """Apply an exact Boolean operation; operand and option policy run in `native/command_core` (#228)."""
 
     name = "Boolean"
     operation = "UNION"
     steps = [("Select objects to combine:", OBJECTS_MULTI)]
-    # opt into the selection fill, so "select the solids, then run the command"
-    # works with ANY count -- which is the reference CAD application's normal flow and what the removed
-    # exactly-two shortcut was trying to approximate. 1 means "fill one SET step";
-    # a two-set command still prompts for its second set.
     preselect_names = 1
+    _native = None
+    _native_prompt = None
+
+    def _native_ids(self):
+        return {
+            "BooleanUnion": (native_command.COMMAND_BOOLEAN_UNION, native_command.EFFECT_BOOLEAN_UNION),
+            "BooleanDifference": (native_command.COMMAND_BOOLEAN_DIFFERENCE, native_command.EFFECT_BOOLEAN_DIFFERENCE),
+            "BooleanIntersection": (native_command.COMMAND_BOOLEAN_INTERSECTION, native_command.EFFECT_BOOLEAN_INTERSECTION),
+        }.get(self.name)
+
+    @staticmethod
+    def _bool_rev(ctx):
+        model = getattr(ctx, "model", None)
+        return _registry_revision(ctx) if model is not None and hasattr(model, "object_registry_revision") else 0
+
+    @staticmethod
+    def _sel_names(ctx):
+        try:
+            return [ob.name for ob in ctx.selected_objects()]
+        except Exception:  # noqa: BLE001
+            return []
+
+    @staticmethod
+    def _maybe_clear_selection(ctx, reply):
+        if reply.clear_selection and hasattr(ctx, "select_by_names"):
+            ctx.select_by_names([])
+
+    def _sync_preset_options(self, session, ctx, reply):
+        for option in self.options:
+            val = self.opt.get(option.name, option.default)
+            if val != option.default:
+                reply = session.feed(
+                    native_command.INPUT_TEXT, f"{option.name}={'Yes' if val else 'No'}",
+                    self._bool_rev(ctx), self._active_cplane(ctx), coords.MODEL_UNIT)
+        return reply
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def begin(self, ctx):
+        ids = self._native_ids()
+        if ids is None:
+            return super().begin(ctx)
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        pre = self._sel_names(ctx)
+        has_preset = any(self.opt.get(o.name, o.default) != o.default for o in self.options)
+        cmd_id, _ = ids
+        if has_preset and pre and len(self.steps) == 1:
+            self._native = native_command.Session(
+                cmd_id, self._bool_rev(ctx), self._active_cplane(ctx), coords.MODEL_UNIT, ())
+            reply = self._sync_preset_options(self._native, ctx, self._native.first)
+            reply = self._native.feed(
+                native_command.INPUT_ENTER, "", self._bool_rev(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT, pre)
+        else:
+            self._native = native_command.Session(
+                cmd_id, self._bool_rev(ctx), self._active_cplane(ctx), coords.MODEL_UNIT, pre)
+            reply = self._native.first
+            self._maybe_clear_selection(ctx, reply)
+            if has_preset and reply.transition == native_command.PROMPT:
+                reply = self._sync_preset_options(self._native, ctx, reply)
+        self._native_prompt = reply.prompt
+        return self._handle_native_reply(ctx, reply)
+
+    def feed(self, text: str, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        reply = self._native.feed(
+            native_command.INPUT_TEXT, text, self._bool_rev(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT, self._sel_names(ctx))
+        self._maybe_clear_selection(ctx, reply)
+        self._native_prompt = reply.prompt
+        return self._handle_native_reply(ctx, reply)
+
+    def _handle_native_reply(self, ctx, reply):
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        session = self._native
+        if reply.transition != native_command.EFFECT:
+            self._native = None
+            session.close()
+            return reply.message or None, True
+        _, expected = self._native_ids()
+        if reply.effect_kind != expected:
+            self._native = None
+            session.close()
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        try:
+            return self._apply_boolean_effect(ctx, session, reply), True
+        finally:
+            self._native = None
+            session.close()
 
     def _operand_names(self):
-        """Flatten `self.args` into an ordered, de-duplicated list of names.
-
-        ``args`` entries are lists, one per ``OBJECTS_MULTI`` step. A plain string is
-        also accepted so direct callers and macros can pass names positionally.
-        """
+        """Flatten `self.args` into an ordered, de-duplicated list of names (subclass/macro helper)."""
         out = []
         for a in self.args:
             for n in (a if isinstance(a, (list, tuple)) else [a]):
@@ -11936,30 +12012,33 @@ class _BooleanCmd(Command):
                     out.append(n)
         return out
 
-    def _difference_sets(self):
-        """(targets, cutters) for BooleanDifference, or None for a fold-left command.
-
-        Two `OBJECTS_MULTI` steps give the two sets directly. A flat positional call
-        (macros, direct callers) keeps its old meaning: the first name is the target and
-        every later name is a cutter.
-        """
-        if self.operation != "DIFFERENCE":
-            return None
-        if (len(self.args) >= 2 and all(isinstance(a, (list, tuple)) for a in self.args[:2])):
-            targets = list(dict.fromkeys(self.args[0]))
-            cutters = [n for n in dict.fromkeys(self.args[1]) if n not in targets]
-        else:
-            names = self._operand_names()
-            targets, cutters = names[:1], names[1:]
-        return targets, cutters
-
     def execute(self, ctx: NarwhalContext):
-        names = self._operand_names()
-        sets = self._difference_sets()
-        if sets is not None:
-            return self._execute_multi_difference(ctx, *sets)
-        if len(names) < 2:
-            return f"{self.name} needs at least two objects ({len(names)} given)", True
+        ids = self._native_ids()
+        if ids is None:
+            names = self._operand_names()
+            if len(names) < 2:
+                return f"{self.name} needs at least two objects ({len(names)} given)", True
+            return self._run_fold_operands(ctx, names, self.opt.get("DeleteInput", True))
+        cmd_id, _ = ids
+        cplane_cur = self._active_cplane(ctx)
+        session = native_command.Session(cmd_id, self._bool_rev(ctx), cplane_cur, coords.MODEL_UNIT, ())
+        self._native = session
+        reply = self._sync_preset_options(session, ctx, session.first)
+        if len(self.steps) == 2 and self.args and not all(isinstance(a, (list, tuple)) for a in self.args[:2]):
+            flat = self._operand_names()
+            groups = [flat[:1], flat[1:]]
+        else:
+            groups = [list(a) if isinstance(a, (list, tuple)) else [a] for a in self.args]
+        for group in groups:
+            if reply.transition != native_command.PROMPT:
+                break
+            for name in group:
+                reply = session.feed(native_command.INPUT_TEXT, name, self._bool_rev(ctx), cplane_cur, coords.MODEL_UNIT)
+            reply = session.feed(native_command.INPUT_ENTER, "", self._bool_rev(ctx), cplane_cur, coords.MODEL_UNIT)
+        self._native_prompt = reply.prompt
+        return self._handle_native_reply(ctx, reply)
+
+    def _run_fold_operands(self, ctx, names, delete_input):
         geoms = []
         for name in names:
             geom, refusal = self._solid(ctx, name)
@@ -11972,8 +12051,77 @@ class _BooleanCmd(Command):
                 results = bridge.boolean_breps(results, other, self.operation)
         except RuntimeError as exc:
             return f"Boolean failed: {exc} -- nothing changed", True
-        delete = names if self.opt.get("DeleteInput", True) else []
-        return self._publish_results(ctx, [(names[0], g) for g in results], delete)
+        ok, payload = self._publish_results(ctx, [(names[0], g) for g in results], names if delete_input else [], names)
+        return (f"Created {payload}" if ok else payload), True
+
+    def _apply_boolean_effect(self, ctx, session, reply):
+        names = session.effect_names(reply)
+        target_count = int(reply.point[0])
+        delete_input, delete_cutters = bool(reply.point[1]), bool(reply.point[2])
+        undo = getattr(ctx, "undo", None)
+        owns = undo is not None and not undo.recording
+        if owns:
+            ctx.begin_undo(self.name)
+        results, delete, refusal = self._compute_boolean(ctx, reply.effect_kind, names, target_count, delete_input, delete_cutters)
+        if refusal is not None:
+            done = session.resolve(reply, native_command.FAILED_OUTCOME, self._bool_rev(ctx), refusal)
+            if owns:
+                undo.abandon()
+            return done.message
+        ok, payload = self._publish_results(ctx, results, delete, names)
+        if ok:
+            done = session.resolve(reply, native_command.APPLIED, self._bool_rev(ctx), payload)
+            if owns:
+                ctx.end_undo()
+            return done.message
+        done = session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, payload)
+        if owns:
+            record = getattr(undo, "_open", None)
+            if record is not None and record.before is not None:
+                ctx.end_undo()
+            else:
+                undo.abandon()
+        return done.message
+
+    def _compute_boolean(self, ctx, effect_kind, names, target_count, delete_input, delete_cutters):
+        if effect_kind == native_command.EFFECT_BOOLEAN_DIFFERENCE:
+            targets, cutters = names[:target_count], names[target_count:]
+            cutter_geoms = []
+            for name in cutters:
+                geom, refusal = self._solid(ctx, name)
+                if refusal:
+                    return None, None, refusal
+                cutter_geoms.append(geom)
+            results = []
+            for name in targets:
+                geom, refusal = self._solid(ctx, name)
+                if refusal:
+                    return None, None, refusal
+                try:
+                    pieces = [geom]
+                    for cutter in cutter_geoms:
+                        pieces = bridge.boolean_breps(pieces, cutter, self.operation)
+                except RuntimeError as exc:
+                    return None, None, f"Boolean failed on {name}: {exc} -- nothing changed"
+                results.extend((name, piece) for piece in pieces)
+            delete = list(targets) if delete_input else []
+            if delete and delete_cutters:
+                delete += cutters
+            return results, delete, None
+        geoms = []
+        for name in names:
+            geom, refusal = self._solid(ctx, name)
+            if refusal:
+                return None, None, refusal
+            geoms.append(geom)
+        try:
+            results = [geoms[0]]
+            for other in geoms[1:]:
+                results = bridge.boolean_breps(results, other, self.operation)
+        except RuntimeError as exc:
+            return None, None, f"Boolean failed: {exc} -- nothing changed"
+        delete = list(names) if delete_input else []
+        return [(names[0], g) for g in results], delete, None
 
     def _solid(self, ctx, name):
         """(brep, None) for a usable solid operand, or (None, refusal message)."""
@@ -11990,34 +12138,7 @@ class _BooleanCmd(Command):
             return None, f"{name} is not a solid (brep)"
         return geom, None
 
-    def _execute_multi_difference(self, ctx, targets, cutters):
-        """Subtract the same cutters from each target, retaining every exact component."""
-        if not targets or not cutters:
-            return f"{self.name} needs target and cutter sets -- nothing changed", True
-        cutter_geoms = []
-        for name in cutters:
-            geom, refusal = self._solid(ctx, name)
-            if refusal:
-                return refusal, True
-            cutter_geoms.append(geom)
-        results = []
-        for name in targets:
-            geom, refusal = self._solid(ctx, name)
-            if refusal:
-                return refusal, True
-            try:
-                pieces = [geom]
-                for cutter in cutter_geoms:
-                    pieces = bridge.boolean_breps(pieces, cutter, self.operation)
-            except RuntimeError as exc:
-                return f"Boolean failed on {name}: {exc} -- nothing changed", True
-            results.extend((name, piece) for piece in pieces)
-        delete = list(targets) if self.opt.get("DeleteInput", True) else []
-        if delete and self.opt.get("DeleteCutters", False):
-            delete += cutters
-        return self._publish_results(ctx, results, delete)
-
-    def _publish_results(self, ctx, results, delete_names):
+    def _publish_results(self, ctx, results, delete_names, operand_names):
         """Host-only publication: stage all outputs before consuming any input.
 
         Rollback owns allocation handles/UUIDs, never a whole-document restore that
@@ -12031,7 +12152,7 @@ class _BooleanCmd(Command):
         record = getattr(stack, "_open", None)
         previous_before = record.before if record is not None else None
         counters = dict(getattr(ctx, "counters", {}))
-        sources = {name: model.object_id_by_name(name) for name in self._operand_names()}
+        sources = {name: model.object_id_by_name(name) for name in operand_names}
         made = []
 
         def check():
@@ -12052,7 +12173,6 @@ class _BooleanCmd(Command):
             if callable(note_change):
                 note_change(self.name)
             for source, geom in results:
-                # Actual-host guarded add tracks even allocations made by a raising writer.
                 if isinstance(ctx, NarwhalContext):
                     oid, name = ctx.add_geometry(geom, "Boolean", _layer_index_of(ctx, source),
                                                  publication_check=check)
@@ -12062,8 +12182,6 @@ class _BooleanCmd(Command):
                 mesh = getattr(ob, "data", None) if ob is not None else None
                 made.append((str(oid), name, ob, mesh, geom))
                 check()
-                # Copy complete source attributes through the qualified SDK boundary,
-                # retaining the newly allocated UUID/name and exact component recipe.
                 if isinstance(ctx, NarwhalContext):
                     holder = r3.File3dm()
                     attrs = model._object_registry.observer.copy_attributes(
@@ -12074,15 +12192,11 @@ class _BooleanCmd(Command):
                     file.Objects.Add(geom, attrs)
                     model.register_blender_object(str(oid), name)
             check()
-            # Run the ordinary mutation callback BEFORE any input deletion; recheck
-            # afterwards so reentrant source edits cannot select stale operands.
             hook = model.before_change
             if hook is not None:
                 hook()
             check()
         except Exception as exc:
-            # An add wrapper can raise AFTER the guarded add returned. Recover only
-            # our exact component bindings, never unrelated callback allocations.
             published = {oid for oid, _, _, _, _ in made}
             bindings = {kernel.master_key_of(g): g for _, g in results}
             for obj in list(file.Objects):
@@ -12114,36 +12228,15 @@ class _BooleanCmd(Command):
                 elif previous_before is None:
                     record.before = baseline
                     record.name = f"External change during {self.name}"
-            return f"Boolean failed: {exc} -- inputs retained", True
+            return False, f"Boolean failed: {exc} -- inputs retained"
 
-        # No callbacks between validation and consumption. All results already exist.
         for name in delete_names:
             oid = sources[name]
             file.Objects.Delete(str(oid))
             ob = ctx.object_by_name(name)
             if ob is not None:
                 _remove_object_from_scene(ob)
-        return f"Created {', '.join(name for _, name, _, _, _ in made)}", True
-
-    @staticmethod
-    def _faceted_note(result):
-        # Derive the note from the actual result rather than a fixed representation claim.
-        # ``kernel.describe`` reads the representation tag and verifies proxy masters, so
-        # the message remains consistent with the geometry.
-        note = ""
-        try:
-            from . import kernel
-
-            described = kernel.describe(result)
-            if "faceted" in described or "BROKEN" in described:
-                why = bridge.last_occt_decline()
-                note = (f" Note: this result is {described}"
-                        + (f" ({why})" if why else "")
-                        + " -- the analytic kernel declined, so it went through the mesh "
-                          "solver.")
-        except Exception:  # noqa: BLE001
-            note = ""
-        return note
+        return True, ", ".join(name for _, name, _, _, _ in made)
 
 
 class BooleanUnionCmd(_BooleanCmd):

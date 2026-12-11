@@ -41,6 +41,9 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    BooleanUnion = 14,
+    BooleanDifference = 15,
+    BooleanIntersection = 16,
 }
 
 impl CommandId {
@@ -59,6 +62,9 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::BooleanUnion),
+            15 => Some(Self::BooleanDifference),
+            16 => Some(Self::BooleanIntersection),
             _ => None,
         }
     }
@@ -78,6 +84,9 @@ impl CommandId {
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOOLEAN_UNION: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOOLEAN_DIFFERENCE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOOLEAN_INTERSECTION: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -393,6 +402,91 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py BooleanUnionCmd / BooleanDifferenceCmd / BooleanIntersectionCmd
+            // (_BooleanCmd: preselect 1, cancel_on_empty_set = False so empty Enter says
+            // "Nothing selected" and stays on the prompt).
+            Self::BooleanUnion => BOOLEAN_UNION
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "BooleanUnion".into(),
+                        steps: vec![("Select objects to union:".into(), StepKind::ObjectsMulti)],
+                        variable_points: false,
+                        options: vec![OptionSpec {
+                            name: "DeleteInput".into(),
+                            kind: OptionKind::Toggle,
+                            default: Some(Value::Bool(true)),
+                        }],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            Self::BooleanDifference => BOOLEAN_DIFFERENCE
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "BooleanDifference".into(),
+                        steps: vec![
+                            (
+                                "Select surfaces or polysurfaces to subtract from:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                            (
+                                "Select surfaces or polysurfaces to subtract with:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            OptionSpec {
+                                name: "DeleteInput".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(true)),
+                            },
+                            OptionSpec {
+                                name: "DeleteCutters".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(false)),
+                            },
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            Self::BooleanIntersection => BOOLEAN_INTERSECTION
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "BooleanIntersection".into(),
+                        steps: vec![
+                            (
+                                "Select the first set of objects:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                            (
+                                "Select the second set of objects:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                        ],
+                        variable_points: false,
+                        options: vec![OptionSpec {
+                            name: "DeleteInput".into(),
+                            kind: OptionKind::Toggle,
+                            default: Some(Value::Bool(true)),
+                        }],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
         }
     }
 }
@@ -458,6 +552,15 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// Exact Boolean union (#228): ordered deduplicated operand names via `nc_session_effect_names`;
+    /// `point` = `[operands.len(), delete_input, 0.0]`.
+    BooleanUnion = 13,
+    /// Exact Boolean difference (#228): targets followed by cutters via `nc_session_effect_names`;
+    /// `point` = `[target_count, delete_input, delete_cutters]`.
+    BooleanDifference = 14,
+    /// Exact Boolean intersection (#228): ordered deduplicated operand names via
+    /// `nc_session_effect_names`; `point` = `[operands.len(), delete_input, 0.0]`.
+    BooleanIntersection = 15,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -478,6 +581,24 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Ordered deduplicated operands and validated DeleteInput flag (#228).
+    BooleanUnion {
+        operands: Vec<String>,
+        delete_input: bool,
+    },
+    /// Targets followed by cutters (disjoint from targets), split at `target_count`,
+    /// with validated deletion flags (`delete_cutters` implies `delete_input`) (#228).
+    BooleanDifference {
+        names: Vec<String>,
+        target_count: usize,
+        delete_input: bool,
+        delete_cutters: bool,
+    },
+    /// Ordered deduplicated operands across both sets and validated DeleteInput flag (#228).
+    BooleanIntersection {
+        operands: Vec<String>,
+        delete_input: bool,
+    },
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +628,9 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::BooleanUnion { .. } => EffectKind::BooleanUnion,
+            Payload::BooleanDifference { .. } => EffectKind::BooleanDifference,
+            Payload::BooleanIntersection { .. } => EffectKind::BooleanIntersection,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -781,6 +905,23 @@ impl Session {
                             }
                         }
                     }
+                    Some(
+                        c @ (CommandId::BooleanUnion
+                        | CommandId::BooleanDifference
+                        | CommandId::BooleanIntersection),
+                    ) => match self.boolean(c) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -1097,6 +1238,94 @@ impl Session {
         }
     }
 
+    /// MEASURED `_BooleanCmd`: deduplicate operands in order, separate target/cutter sets
+    /// for Difference (stripping targets from cutters), enforce minimum operand counts,
+    /// and carry validated `DeleteInput`/`DeleteCutters` options into the typed payload.
+    fn boolean(&self, command: CommandId) -> Result<Payload, String> {
+        let delete_input = matches!(
+            self.protocol.option_value("DeleteInput"),
+            Some(Value::Bool(true))
+        );
+        let dedupe = |iter: &[String]| {
+            let mut out = Vec::new();
+            for name in iter {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            out
+        };
+        let set_at = |i: usize| match self.protocol.args.get(i) {
+            Some(Arg::Names(names)) => names.as_slice(),
+            _ => &[],
+        };
+        match command {
+            CommandId::BooleanUnion => {
+                let operands = dedupe(set_at(0));
+                if operands.len() < 2 {
+                    return Err(format!(
+                        "{} needs at least two objects ({} given)",
+                        self.name(),
+                        operands.len()
+                    ));
+                }
+                Ok(Payload::BooleanUnion {
+                    operands,
+                    delete_input,
+                })
+            }
+            CommandId::BooleanIntersection => {
+                let mut operands = dedupe(set_at(0));
+                for name in set_at(1) {
+                    if !operands.contains(name) {
+                        operands.push(name.clone());
+                    }
+                }
+                if operands.len() < 2 {
+                    return Err(format!(
+                        "{} needs at least two objects ({} given)",
+                        self.name(),
+                        operands.len()
+                    ));
+                }
+                Ok(Payload::BooleanIntersection {
+                    operands,
+                    delete_input,
+                })
+            }
+            CommandId::BooleanDifference => {
+                let targets = dedupe(set_at(0));
+                let mut cutters = Vec::new();
+                for name in set_at(1) {
+                    if !targets.contains(name) && !cutters.contains(name) {
+                        cutters.push(name.clone());
+                    }
+                }
+                if targets.is_empty() || cutters.is_empty() {
+                    return Err(format!(
+                        "{} needs target and cutter sets -- nothing changed",
+                        self.name()
+                    ));
+                }
+                let delete_cutters = delete_input
+                    && matches!(
+                        self.protocol.option_value("DeleteCutters"),
+                        Some(Value::Bool(true))
+                    );
+                let target_count = targets.len();
+                let mut names = targets;
+                names.extend(cutters);
+                Ok(Payload::BooleanDifference {
+                    names,
+                    target_count,
+                    delete_input,
+                    delete_cutters,
+                })
+            }
+            _ => Err(format!("{}: not a boolean command", self.name())),
+        }
+    }
+
     fn admit(&self, request: u64, revision: u64) -> Result<(), Error> {
         if self.state == State::Finished {
             return Err(Error::Closed);
@@ -1213,7 +1442,34 @@ impl Session {
                     next: Next::Continue,
                     clear_selection: false,
                 },
-                None => next.protocol.feed_text(t, ctx),
+                None => {
+                    let peeked = self.protocol.peek_option(t, ctx);
+                    let step = next.protocol.feed_text(t, ctx);
+                    // MEASURED `BooleanDifferenceCmd.on_option_set`: DeleteCutters=Yes
+                    // requires DeleteInput=Yes; refuse without changing DeleteCutters.
+                    if self.command == Some(CommandId::BooleanDifference)
+                        && peeked == Some("DeleteCutters")
+                        && matches!(
+                            next.protocol.option_value("DeleteCutters"),
+                            Some(Value::Bool(true))
+                        )
+                        && !matches!(
+                            next.protocol.option_value("DeleteInput"),
+                            Some(Value::Bool(true))
+                        )
+                    {
+                        next.protocol = self.protocol.clone();
+                        Step {
+                            message: Some(
+                                "BooleanDifference: DeleteCutters requires DeleteInput=Yes".into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        }
+                    } else {
+                        step
+                    }
+                }
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
@@ -1304,7 +1560,14 @@ impl Session {
             | Payload::TranslateObjects(names, _)
             | Payload::CopyObjects(names, _)
             | Payload::TransformObjects(names, ..)
-            | Payload::CopyTransformed(names, _) => names,
+            | Payload::CopyTransformed(names, _)
+            | Payload::BooleanUnion {
+                operands: names, ..
+            }
+            | Payload::BooleanDifference { names, .. }
+            | Payload::BooleanIntersection {
+                operands: names, ..
+            } => names,
             _ => &[],
         })
     }
@@ -1332,6 +1595,28 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::BooleanUnion {
+                ref operands,
+                delete_input,
+            }
+            | Payload::BooleanIntersection {
+                ref operands,
+                delete_input,
+            } => vec![[
+                operands.len() as f64,
+                f64::from(u8::from(delete_input)),
+                0.0,
+            ]],
+            Payload::BooleanDifference {
+                target_count,
+                delete_input,
+                delete_cutters,
+                ..
+            } => vec![[
+                target_count as f64,
+                f64::from(u8::from(delete_input)),
+                f64::from(u8::from(delete_cutters)),
+            ]],
             _ => Vec::new(),
         })
     }
@@ -1364,6 +1649,19 @@ impl Session {
             EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
         );
         let (transition, message) = match outcome {
+            Outcome::Applied { revision, text } if pending.kind().is_boolean() => {
+                // Boolean creation publishes at least one exact solid: revision must advance
+                // and `text` is the created display names joined by ", ".
+                if revision <= pending.base_revision
+                    || !valid_text(text)
+                    || text.is_empty()
+                    || text.split(", ").any(str::is_empty)
+                {
+                    return Err(Error::Malformed);
+                }
+                next.revision = revision;
+                (Transition::Done, format!("Created {text}"))
+            }
             Outcome::Applied { revision, text }
                 if matches!(
                     pending.kind(),
@@ -1467,12 +1765,21 @@ impl Session {
                 if revision != pending.base_revision || !valid_text(reason) {
                     return Err(Error::Malformed);
                 }
-                let reason = if reason.is_empty() {
-                    "the document refused the change"
+                if pending.kind().is_boolean() {
+                    let message = if reason.is_empty() {
+                        "Boolean failed: the document refused the change -- nothing changed".into()
+                    } else {
+                        reason.to_owned()
+                    };
+                    (Transition::Failed, message)
                 } else {
-                    reason
-                };
-                (Transition::Failed, format!("Error: {reason}"))
+                    let reason = if reason.is_empty() {
+                        "the document refused the change"
+                    } else {
+                        reason
+                    };
+                    (Transition::Failed, format!("Error: {reason}"))
+                }
             }
             Outcome::Cancelled { revision } => {
                 if revision != pending.base_revision {
@@ -1497,6 +1804,14 @@ impl EffectKind {
                 | Self::UnlockLocked
                 | Self::TranslateObjects
                 | Self::TransformObjects
+        )
+    }
+
+    /// The exact Boolean command effects (#228).
+    pub fn is_boolean(self) -> bool {
+        matches!(
+            self,
+            Self::BooleanUnion | Self::BooleanDifference | Self::BooleanIntersection
         )
     }
 }
