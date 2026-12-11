@@ -1441,6 +1441,7 @@
       "native/pure_core/src/sweep_options.rs",
       "native/pure_core/src/offset_corners.rs",
       "native/pure_core/src/solid_constraints.rs",
+      "native/pure_core/src/edgepick.rs",
       "native/pure_core/src/bevel_options.rs",
       "native/geometry_core/.gitignore",
       "native/geometry_core/Cargo.lock",

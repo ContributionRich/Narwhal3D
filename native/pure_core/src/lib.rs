@@ -44,6 +44,7 @@ pub mod display_modes;
 pub mod dxf;
 pub mod dxf_approx;
 pub mod earclip;
+pub mod edgepick;
 pub mod ellipse_around_curve;
 pub mod extrude_plan;
 pub mod fit;
