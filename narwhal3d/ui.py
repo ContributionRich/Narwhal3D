@@ -2500,13 +2500,16 @@ def all_viewport_cplanes():
 
 
 def set_all_cplanes(planes):
-    """Apply `{pane_key: CPlane}` to live VIEW_3D viewports. Returns True if any updated."""
+    """Apply `{pane_key: CPlane}` to live VIEW_3D viewports.
+
+    Returns the list of pane keys that were actually updated (empty when none).
+    """
     live = {_pane_key(area) for area in _view3d_areas()}
-    applied = False
+    applied = []
     for key, plane in planes.items():
         if key in live and plane is not None:
             _cplane_overrides[key] = plane
-            applied = True
+            applied.append(key)
     if applied:
         _tag_redraw_viewports()
     return applied

@@ -1548,22 +1548,33 @@ class NarwhalContext:
         except Exception:  # noqa: BLE001
             return False
 
-    def all_viewport_cplanes(self):
-        """`[(viewport_key, CPlane), ...]` for every live viewport, or `[]` when headless."""
+    @staticmethod
+    def _import_ui_for_viewports():
+        """Import `narwhal3d.ui` or return None when headless (no Blender runtime)."""
         try:
             from . import ui
-        except Exception:  # noqa: BLE001
+        except ModuleNotFoundError as exc:
+            name = exc.name or ""
+            if (
+                name in ("bpy", "blf", "gpu", "mathutils", "narwhal3d.ui")
+                or name.startswith("bpy.")
+            ):
+                return None
+            raise
+        return ui
+
+    def all_viewport_cplanes(self):
+        """`[(viewport_key, CPlane), ...]` for every live viewport, or `[]` when headless."""
+        ui = self._import_ui_for_viewports()
+        if ui is None:
             return []
-        try:
-            return list(ui.all_viewport_cplanes())
-        except Exception:  # noqa: BLE001
-            return []
+        return list(ui.all_viewport_cplanes())
 
     def set_all_cplane_origins(self, origin):
         """Move every live viewport's CPlane origin to `origin`, preserving orientation.
 
-        Returns `[(viewport_key, previous_plane, new_plane), ...]` for every updated
-        viewport, or `[]` when no viewport is available (headless).
+        Returns `[(viewport_key, previous_plane, new_plane), ...]` for every live
+        viewport that was updated, or `[]` when no viewport is available (headless).
         """
         from . import native_cplane_ops
 
@@ -1574,13 +1585,14 @@ class NarwhalContext:
             (key, prev, native_cplane_ops.cplane_move_origin(prev, origin))
             for key, prev in pairs
         ]
-        try:
-            from . import ui
-            if not ui.set_all_cplanes({key: nxt for key, _prev, nxt in updates}):
-                return []
-        except Exception:  # noqa: BLE001
+        ui = self._import_ui_for_viewports()
+        if ui is None:
             return []
-        return updates
+        applied = ui.set_all_cplanes({key: nxt for key, _prev, nxt in updates})
+        if not applied:
+            return []
+        applied_keys = set(applied)
+        return [item for item in updates if item[0] in applied_keys]
 
     def active_view_frame(self):
         """The ACTIVE viewport's camera view plane as a `cplane.CPlane`, or None."""

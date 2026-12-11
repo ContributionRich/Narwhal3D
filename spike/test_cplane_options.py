@@ -1541,6 +1541,153 @@ def _run_command_tests():
                 f"CPlane All=Yes combined with {mode_name} refuses by name and changes nothing",
             )
 
+        # 13. Real NarwhalContext.all_viewport_cplanes / set_all_cplane_origins
+        # with stubbed narwhal3d.ui (2+ panes, live-pane filtering, error propagation, headless)
+        pkg = sys.modules["narwhal3d"]
+        had_ui_mod = "narwhal3d.ui" in sys.modules
+        saved_ui_mod = sys.modules.get("narwhal3d.ui")
+        had_ui_attr = hasattr(pkg, "ui")
+        saved_ui_attr = getattr(pkg, "ui", None)
+        try:
+            panes = {
+                "Top": cplane.WORLD_TOP,
+                "Front": cplane.WORLD_FRONT,
+                "Right": cplane.WORLD_RIGHT,
+            }
+            live_keys = {"Top", "Front", "Right"}
+            ui_stub = types.ModuleType("narwhal3d.ui")
+            ui_stub.active_cplane = lambda: panes["Top"]
+            ui_stub.active_pane_key = lambda: "Top"
+            ui_stub.all_viewport_cplanes = lambda: list(panes.items())
+
+            def _stub_set_all(new_planes):
+                applied = []
+                for k, pl in new_planes.items():
+                    if k in live_keys and pl is not None:
+                        panes[k] = pl
+                        applied.append(k)
+                return applied
+
+            ui_stub.set_all_cplanes = _stub_set_all
+            sys.modules["narwhal3d.ui"] = ui_stub
+            pkg.ui = ui_stub
+
+            def _new_real_ctx():
+                obj = commands.NarwhalContext.__new__(commands.NarwhalContext)
+                obj.model = types.SimpleNamespace(_mirror_event=lambda *_a, **_k: None)
+                obj.counters = {}
+                obj.undo = types.SimpleNamespace(
+                    begin=lambda *_a, **_k: None,
+                    end=lambda *_a, **_k: None,
+                )
+                return obj
+
+            real_ctx = _new_real_ctx()
+            _, m_real, d_real = drive(["All=Yes", "3,4,5"], real_ctx)
+            hist_real = commands.CPlaneCmd._history(real_ctx)
+            real_ok = d_real and m_real is None
+            for k, orig in (("Top", cplane.WORLD_TOP), ("Front", cplane.WORLD_FRONT), ("Right", cplane.WORLD_RIGHT)):
+                got = panes[k]
+                real_ok = (
+                    real_ok
+                    and _vec_close(got.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                    and _vec_close(got.xaxis, orig.xaxis, tol=1e-12)
+                    and _vec_close(got.yaxis, orig.yaxis, tol=1e-12)
+                    and hist_real.peek_undo(k) is not None
+                )
+            check(
+                real_ok,
+                "Real NarwhalContext.set_all_cplane_origins updates all 3 stubbed ui panes and records history",
+            )
+
+            # Non-live pane skipped by ui.set_all_cplanes is excluded from updates and history
+            panes["Closed"] = cplane.WORLD_TOP
+            real_ctx2 = _new_real_ctx()
+            updates_live = real_ctx2.set_all_cplane_origins((7.0, 8.0, 9.0))
+            updated_keys = [k for k, _p, _n in updates_live]
+            _, m_live, d_live = drive(["All=Yes", "10,11,12"], real_ctx2)
+            hist_live = commands.CPlaneCmd._history(real_ctx2)
+            check(
+                updated_keys == ["Top", "Front", "Right"]
+                and "Closed" not in updated_keys
+                and d_live and m_live is None
+                and _vec_close(panes["Closed"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+                and hist_live.peek_undo("Closed") is None
+                and hist_live.peek_undo("Front") is not None,
+                "Non-live pane skipped by ui.set_all_cplanes is excluded from updates and history",
+            )
+            panes.pop("Closed", None)
+
+            # Real Rust error propagates (never swallowed as [] / 'no active viewport')
+            rust_err_raised = False
+            try:
+                real_ctx.set_all_cplane_origins((float("nan"), 0.0, 0.0))
+            except ValueError:
+                rust_err_raised = True
+            check(
+                rust_err_raised,
+                "Real NarwhalContext.set_all_cplane_origins propagates Rust ValueError instead of returning []",
+            )
+
+            # Real ui errors propagate (never swallowed as [] / 'no active viewport')
+            def _boom_query():
+                raise RuntimeError("ui query boom")
+
+            def _boom_apply(_planes):
+                raise RuntimeError("ui apply boom")
+
+            ui_stub.all_viewport_cplanes = _boom_query
+            query_err_ok = False
+            try:
+                real_ctx.all_viewport_cplanes()
+            except RuntimeError as exc:
+                query_err_ok = "ui query boom" in str(exc)
+            _, m_qerr, d_qerr = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                query_err_ok
+                and d_qerr
+                and "ui query boom" in (m_qerr or "")
+                and "no active viewport" not in (m_qerr or ""),
+                "Real ui.all_viewport_cplanes error propagates and is not reported as no active viewport",
+            )
+
+            ui_stub.all_viewport_cplanes = lambda: list(panes.items())
+            ui_stub.set_all_cplanes = _boom_apply
+            apply_err_ok = False
+            try:
+                real_ctx.set_all_cplane_origins((1.0, 2.0, 3.0))
+            except RuntimeError as exc:
+                apply_err_ok = "ui apply boom" in str(exc)
+            _, m_aerr, d_aerr = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                apply_err_ok
+                and d_aerr
+                and "ui apply boom" in (m_aerr or "")
+                and "no active viewport" not in (m_aerr or ""),
+                "Real ui.set_all_cplanes error propagates and is not reported as no active viewport",
+            )
+
+            # True headless case: ui reports no viewports -> [] and 'no active viewport'
+            ui_stub.all_viewport_cplanes = lambda: []
+            ui_stub.set_all_cplanes = _stub_set_all
+            _, m_empty, d_empty = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                real_ctx.all_viewport_cplanes() == []
+                and real_ctx.set_all_cplane_origins((1.0, 2.0, 3.0)) == []
+                and d_empty
+                and "no active viewport" in (m_empty or ""),
+                "True headless case (no live viewports) returns [] and reports no active viewport",
+            )
+        finally:
+            if had_ui_mod:
+                sys.modules["narwhal3d.ui"] = saved_ui_mod
+            else:
+                sys.modules.pop("narwhal3d.ui", None)
+            if had_ui_attr:
+                pkg.ui = saved_ui_attr
+            elif hasattr(pkg, "ui"):
+                delattr(pkg, "ui")
+
 
 def main():
     before_mods = set(sys.modules.keys())
