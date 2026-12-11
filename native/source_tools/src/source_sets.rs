@@ -414,6 +414,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_conic.py",
             "spike/test_conic_modes.py",
             "spike/test_cplane_options.py",
+            "spike/test_plan_gui.py",
             "spike/test_curve_options.py",
             "spike/test_curve_through_polyline.py",
             "spike/test_curve_through_pt.py",

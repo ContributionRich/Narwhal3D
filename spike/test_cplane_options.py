@@ -1424,6 +1424,118 @@ def _run_command_tests():
             "NamedCPlane Restore records in shared Rust CPlaneHistory, clears stale Redo, and Undo restores Front",
         )
 
+        # 12. PlanCmd (#359): parallel plan view aligned to active CPlane, view-only
+        class _FakeR3D:
+            def __init__(self, rot, loc, persp, dist):
+                self.view_rotation = rot
+                self.view_location = loc
+                self.view_perspective = persp
+                self.view_distance = dist
+
+        class _FakeArea:
+            type = "VIEW_3D"
+
+            def __init__(self, r3d):
+                self.spaces = types.SimpleNamespace(active=types.SimpleNamespace(region_3d=r3d))
+                self.redraws = 0
+
+            def tag_redraw(self):
+                self.redraws += 1
+
+        def _quat_rot(q, v):
+            w, qx, qy, qz = q
+            vx, vy, vz = v
+            tx = 2.0 * (qy * vz - qz * vy)
+            ty = 2.0 * (qz * vx - qx * vz)
+            tz = 2.0 * (qx * vy - qy * vx)
+            return (
+                vx + w * tx + (qy * tz - qz * ty),
+                vy + w * ty + (qz * tx - qx * tz),
+                vz + w * tz + (qx * ty - qy * tx),
+            )
+
+        VIEW_PERSP = (0.836518, 0.482962, 0.129406, 0.224139)
+        VIEW_RIGHT = (0.5, 0.5, 0.5, 0.5)
+        VIEW_TOP = (1.0, 0.0, 0.0, 0.0)
+        plan_proto = commands.COMMANDS.get("plan")
+        check(
+            plan_proto is not None and plan_proto.records_undo is False,
+            "Plan is registered in COMMANDS with records_undo=False",
+        )
+
+        saved_ui = sys.modules.get("narwhal3d.ui")
+        saved_pkg_ui = getattr(sys.modules["narwhal3d"], "ui", None)
+        try:
+            active_r3d = _FakeR3D(VIEW_PERSP, (12.0, -3.0, 4.0), "PERSP", 88.5)
+            other_r3d = _FakeR3D(VIEW_RIGHT, (1.0, 2.0, 3.0), "ORTHO", 31.494)
+            active_area = _FakeArea(active_r3d)
+            other_area = _FakeArea(other_r3d)
+            fake_ui = types.ModuleType("narwhal3d.ui")
+            fake_ui.active_pane_area = lambda: active_area
+            sys.modules["narwhal3d.ui"] = fake_ui
+            setattr(sys.modules["narwhal3d"], "ui", fake_ui)
+
+            # (a) World CPlane in a PERSP pane -> ORTHO, Top rotation, zoom kept, other pane untouched
+            ctx_plan = _MockCtx(cplane.WORLD_TOP)
+            msg_p1, done_p1 = type(plan_proto)().execute(ctx_plan)
+            check(
+                done_p1
+                and active_r3d.view_perspective == "ORTHO"
+                and all(abs(a - b) < 1e-9 for a, b in zip(active_r3d.view_rotation, VIEW_TOP))
+                and _vec_close(active_r3d.view_location, (0.0, 0.0, 0.0))
+                and abs(active_r3d.view_distance - 88.5) < 1e-12
+                and active_area.redraws == 1
+                and other_r3d.view_rotation == VIEW_RIGHT
+                and other_r3d.view_location == (1.0, 2.0, 3.0)
+                and other_r3d.view_perspective == "ORTHO"
+                and other_area.redraws == 0,
+                f"Plan on World CPlane switches PERSP -> ORTHO Top, preserves zoom & other panes ({msg_p1!r})",
+            )
+
+            # (b) CPlane rotated 90 deg about world X (Front-like): dir == -zaxis, up == yaxis
+            front_plane = cplane.CPlane((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+            ctx_front = _MockCtx(front_plane)
+            active_r3d.view_perspective = "PERSP"
+            active_r3d.view_rotation = VIEW_PERSP
+            _, done_p2 = type(plan_proto)().execute(ctx_front)
+            v_dir = _quat_rot(active_r3d.view_rotation, (0.0, 0.0, -1.0))
+            v_up = _quat_rot(active_r3d.view_rotation, (0.0, 1.0, 0.0))
+            neg_z = tuple(-c for c in front_plane.zaxis)
+            check(
+                done_p2
+                and active_r3d.view_perspective == "ORTHO"
+                and _vec_close(v_dir, neg_z, tol=1e-9)
+                and _vec_close(v_up, front_plane.yaxis, tol=1e-9),
+                f"Plan on Front-like CPlane aligns dir={v_dir} to -z={neg_z} and up={v_up} to y={front_plane.yaxis}",
+            )
+
+            # (c) CPlane origin (5, 5, 0) -> view target is (5, 5, 0)
+            shifted_plane = cplane.CPlane((5.0, 5.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+            ctx_shift = _MockCtx(shifted_plane)
+            _, done_p3 = type(plan_proto)().execute(ctx_shift)
+            check(
+                done_p3 and _vec_close(active_r3d.view_location, (5.0, 5.0, 0.0)),
+                f"Plan moves view_location to CPlane origin (5,5,0) (got {active_r3d.view_location})",
+            )
+
+            # (d) No 3D viewport -> explicit refusal
+            fake_ui.active_pane_area = lambda: None
+            msg_none, done_none = type(plan_proto)().execute(ctx_plan)
+            check(
+                done_none and "No 3D viewport" in (msg_none or ""),
+                f"Plan refuses cleanly when no active 3D viewport exists ({msg_none!r})",
+            )
+        finally:
+            if saved_ui is None:
+                sys.modules.pop("narwhal3d.ui", None)
+            else:
+                sys.modules["narwhal3d.ui"] = saved_ui
+            if saved_pkg_ui is None:
+                if hasattr(sys.modules["narwhal3d"], "ui"):
+                    delattr(sys.modules["narwhal3d"], "ui")
+            else:
+                setattr(sys.modules["narwhal3d"], "ui", saved_pkg_ui)
+
 
 def main():
     before_mods = set(sys.modules.keys())
