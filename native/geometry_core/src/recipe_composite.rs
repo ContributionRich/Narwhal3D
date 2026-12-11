@@ -686,6 +686,81 @@ fn extract_closed_polygon(profile: &Value) -> Result<Option<Vec<[f64; 3]>>, Refu
     }
 }
 
+fn smooth_segments_intersect_2d(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-9;
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let on_seg = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        r[0] >= p[0].min(q[0]) - EPS
+            && r[0] <= p[0].max(q[0]) + EPS
+            && r[1] >= p[1].min(q[1]) - EPS
+            && r[1] <= p[1].max(q[1]) + EPS
+    };
+    if a0[0].max(a1[0]) + EPS < b0[0].min(b1[0])
+        || b0[0].max(b1[0]) + EPS < a0[0].min(a1[0])
+        || a0[1].max(a1[1]) + EPS < b0[1].min(b1[1])
+        || b0[1].max(b1[1]) + EPS < a0[1].min(a1[1])
+    {
+        return false;
+    }
+    let o1 = orient(a0, a1, b0);
+    let o2 = orient(a0, a1, b1);
+    let o3 = orient(b0, b1, a0);
+    let o4 = orient(b0, b1, a1);
+    if ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
+        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
+    {
+        return true;
+    }
+    if o1.abs() <= EPS && on_seg(a0, a1, b0) {
+        return true;
+    }
+    if o2.abs() <= EPS && on_seg(a0, a1, b1) {
+        return true;
+    }
+    if o3.abs() <= EPS && on_seg(b0, b1, a0) {
+        return true;
+    }
+    if o4.abs() <= EPS && on_seg(b0, b1, a1) {
+        return true;
+    }
+    false
+}
+
+fn smooth_polygon_self_intersects_2d(
+    verts: &[[f64; 3]],
+    origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+) -> bool {
+    let m = verts.len();
+    if m < 4 {
+        return false;
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let pts2d: Vec<[f64; 2]> = verts
+        .iter()
+        .map(|&p| {
+            let rel = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+            [dot(rel, u_axis), dot(rel, v_axis)]
+        })
+        .collect();
+    for i in 0..m {
+        let i_next = (i + 1) % m;
+        for j in (i + 2)..m {
+            let j_next = (j + 1) % m;
+            if j_next == i {
+                continue;
+            }
+            if smooth_segments_intersect_2d(pts2d[i], pts2d[i_next], pts2d[j], pts2d[j_next]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// OURS: Degree-5 G2 smooth corner planner for `ExtrudeCrvTapered Corners=Smooth`.
 /// Mirrors `narwhal_pure_core::tapered_smooth_corners::plan_tapered_smooth` so native
 /// recipe replay produces identical exact degree-(5, 1) G2 corner blend control nets.
@@ -800,6 +875,9 @@ fn compute_smooth_corner_poles(
     if signed_area2 < 0.0 {
         verts.reverse();
     }
+    if smooth_polygon_self_intersects_2d(&verts, origin, u_axis, v_axis) {
+        return Err(refuse("Corners=Smooth: profile polygon self-intersects"));
+    }
 
     let mut tangents = Vec::with_capacity(m);
     let mut normals = Vec::with_capacity(m);
@@ -862,6 +940,11 @@ fn compute_smooth_corner_poles(
             ));
         }
         top_lens.push(proj);
+    }
+    if smooth_polygon_self_intersects_2d(&top_verts, add(origin, lift), u_axis, v_axis) {
+        return Err(refuse(
+            "Corners=Smooth: draft angle causes the top profile to self-intersect",
+        ));
     }
 
     let mut flat = Vec::with_capacity(m * 36);

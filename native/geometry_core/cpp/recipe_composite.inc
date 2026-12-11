@@ -209,8 +209,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_draft_smooth(
       ShapeFix_Solid fixer(make_solid.Solid());
       fixer.Perform();
       result = fixer.Solid();
-      if (!BRepCheck_Analyzer(result).IsValid()) return kKernelFailure;
     }
+    if (!BRepCheck_Analyzer(result).IsValid()) return kKernelFailure;
     replay.stack.push_back(result);
     return kOk;
   });

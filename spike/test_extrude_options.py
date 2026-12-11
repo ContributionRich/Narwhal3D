@@ -490,13 +490,7 @@ if m is not None:
     from OCP.BRepAdaptor import BRepAdaptor_Surface  # noqa: E402
     from OCP.BRepLProp import BRepLProp_SLProps  # noqa: E402
     from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Plane  # noqa: E402
-    from OCP.TopExp import TopExp, TopExp_Explorer  # noqa: E402
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE  # noqa: E402
-    from OCP.TopoDS import TopoDS  # noqa: E402
-    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape  # noqa: E402
     from OCP.gp import gp_Vec  # noqa: E402
-    ef_map = TopTools_IndexedDataMapOfShapeListOfShape()
-    TopExp.MapShapesAndAncestors_s(m, TopAbs_EDGE, TopAbs_FACE, ef_map)
     sm_degs = []
     max_ang = 0.0
     max_kn = 0.0

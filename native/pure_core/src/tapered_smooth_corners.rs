@@ -128,6 +128,80 @@ fn plane_basis(d_hat: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
     Some((u, v))
 }
 
+fn segments_intersect_2d(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-9;
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let on_seg = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        r[0] >= p[0].min(q[0]) - EPS
+            && r[0] <= p[0].max(q[0]) + EPS
+            && r[1] >= p[1].min(q[1]) - EPS
+            && r[1] <= p[1].max(q[1]) + EPS
+    };
+    if a0[0].max(a1[0]) + EPS < b0[0].min(b1[0])
+        || b0[0].max(b1[0]) + EPS < a0[0].min(a1[0])
+        || a0[1].max(a1[1]) + EPS < b0[1].min(b1[1])
+        || b0[1].max(b1[1]) + EPS < a0[1].min(a1[1])
+    {
+        return false;
+    }
+    let o1 = orient(a0, a1, b0);
+    let o2 = orient(a0, a1, b1);
+    let o3 = orient(b0, b1, a0);
+    let o4 = orient(b0, b1, a1);
+    if ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
+        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
+    {
+        return true;
+    }
+    if o1.abs() <= EPS && on_seg(a0, a1, b0) {
+        return true;
+    }
+    if o2.abs() <= EPS && on_seg(a0, a1, b1) {
+        return true;
+    }
+    if o3.abs() <= EPS && on_seg(b0, b1, a0) {
+        return true;
+    }
+    if o4.abs() <= EPS && on_seg(b0, b1, a1) {
+        return true;
+    }
+    false
+}
+
+fn polygon_self_intersects_2d(
+    verts: &[[f64; 3]],
+    origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+) -> bool {
+    let m = verts.len();
+    if m < 4 {
+        return false;
+    }
+    let pts2d: Vec<[f64; 2]> = verts
+        .iter()
+        .map(|&p| {
+            let rel = sub3(p, origin);
+            [dot3(rel, u_axis), dot3(rel, v_axis)]
+        })
+        .collect();
+    for i in 0..m {
+        let i_next = (i + 1) % m;
+        for j in (i + 2)..m {
+            let j_next = (j + 1) % m;
+            if j_next == i {
+                continue;
+            }
+            if segments_intersect_2d(pts2d[i], pts2d[i_next], pts2d[j], pts2d[j_next]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn corner_bezier_poles(v: [f64; 3], t_in: [f64; 3], t_out: [f64; 3], r: f64) -> [[f64; 3]; 6] {
     let one_third = r / 3.0;
     let two_thirds = (2.0 * r) / 3.0;
@@ -258,6 +332,9 @@ pub fn plan_tapered_smooth(
     if signed_area2 < 0.0 {
         verts.reverse();
     }
+    if polygon_self_intersects_2d(&verts, origin, u_axis, v_axis) {
+        return Err(ERR_DEGENERATE);
+    }
 
     // Compute edge unit tangents, base lengths, and outward unit normals in the profile plane.
     let mut tangents: Vec<[f64; 3]> = Vec::with_capacity(m);
@@ -331,6 +408,9 @@ pub fn plan_tapered_smooth(
             return Err(ERR_COLLAPSED);
         }
         top_lens.push(proj);
+    }
+    if polygon_self_intersects_2d(&top_verts, add3(origin, lift), u_axis, v_axis) {
+        return Err(ERR_COLLAPSED);
     }
 
     // Build degree-5 G2 corner blend pole pairs and exact adjacent plane normals.
@@ -515,9 +595,15 @@ pub unsafe extern "C" fn narwhal_pure_core_tapered_smooth_plan_v1(
     if out_required == out_corner_count {
         return ERR_INVALID;
     }
+    if !(3..=MAX_PROFILE_VERTICES).contains(&vertex_count) {
+        return ERR_DEGENERATE;
+    }
     let Some(in_len) = vertex_count.checked_mul(3) else {
         return ERR_INVALID;
     };
+    if out_capacity > 0 && !raw_span_is_valid(out_poles.cast_const(), out_capacity) {
+        return ERR_INVALID;
+    }
     if spans_overlap(points, in_len, out_poles, out_capacity)
         || spans_overlap(dir_vec, 3, out_poles, out_capacity)
         || spans_overlap(points, in_len, out_required, 1)
@@ -535,9 +621,6 @@ pub unsafe extern "C" fn narwhal_pure_core_tapered_smooth_plan_v1(
     let Some(dir_slice) = (unsafe { checked_slice(dir_vec, 3) }) else {
         return ERR_INVALID;
     };
-    if out_capacity > 0 && out_poles.is_null() {
-        return ERR_INVALID;
-    }
 
     let mut raw_points: Vec<[f64; 3]> = Vec::with_capacity(vertex_count);
     for chunk in pts_flat.chunks_exact(3) {
@@ -703,6 +786,77 @@ mod tests {
             ),
             Err(ERR_DEGENERATE)
         );
+        // Self-intersecting base bowtie polygon.
+        let bowtie = [
+            [0.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        assert_eq!(
+            plan_tapered_smooth(&bowtie, [0.0, 0.0, 5.0], 5.0, true),
+            Err(ERR_DEGENERATE)
+        );
+        // Concave V-notch whose outward draft causes the top offset polygon to self-intersect.
+        let v_notch = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [5.5, 10.0, 0.0],
+            [7.0, 2.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [4.5, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        assert_eq!(
+            plan_tapered_smooth(&v_notch, [0.0, 0.0, 5.0], 10.0, false),
+            Err(ERR_COLLAPSED)
+        );
+    }
+
+    #[test]
+    fn c_abi_fails_closed_on_misaligned_out_poles_and_oversized_vertex_count() {
+        let pts: Vec<f64> = square_10().iter().flatten().copied().collect();
+        let dir = [0.0, 0.0, 5.0];
+        let mut req = 777usize;
+        let mut corners = 888usize;
+        // Misaligned non-null out_poles with nonzero capacity must fail closed without writes.
+        let mut raw_bytes = [0u8; 4096];
+        let misaligned = unsafe { raw_bytes.as_mut_ptr().add(1) as *mut f64 };
+        let st_mis = unsafe {
+            narwhal_pure_core_tapered_smooth_plan_v1(
+                pts.as_ptr(),
+                4,
+                dir.as_ptr(),
+                5.0,
+                1,
+                misaligned,
+                4 * FLOATS_PER_CORNER,
+                &mut req,
+                &mut corners,
+            )
+        };
+        assert_eq!(st_mis, ERR_INVALID);
+        assert_eq!(req, 777);
+        assert_eq!(corners, 888);
+
+        // Oversized vertex_count rejected before slice/allocation.
+        let st_big = unsafe {
+            narwhal_pure_core_tapered_smooth_plan_v1(
+                pts.as_ptr(),
+                MAX_PROFILE_VERTICES + 1,
+                dir.as_ptr(),
+                5.0,
+                1,
+                std::ptr::null_mut(),
+                0,
+                &mut req,
+                &mut corners,
+            )
+        };
+        assert_eq!(st_big, ERR_DEGENERATE);
+        assert_eq!(req, 777);
+        assert_eq!(corners, 888);
     }
 
     #[test]
