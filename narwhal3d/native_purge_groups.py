@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import uuid
 
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
@@ -22,12 +23,20 @@ _I64_MAX = (1 << 63) - 1
 _SENTINEL_U32 = 0xA5A55A5A
 _SENTINEL_LEN = 0xDEAD_BEEF
 
+_U8P = ctypes.POINTER(ctypes.c_uint8)
 _I64P = ctypes.POINTER(ctypes.c_int64)
 _U32P = ctypes.POINTER(ctypes.c_uint32)
 _SIZEP = ctypes.POINTER(ctypes.c_size_t)
 
+# Canonical empty TCODE_LINETYPE_TABLE chunk for openNURBS archive v>=50.
+EMPTY_LINETYPE_TABLE_V50 = (
+    b"\x23\x00\x00\x10\x0c\x00\x00\x00\x00\x00\x00\x00"
+    b"\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00"
+)
+
 _lock = threading.Lock()
 _cache = None
+_lt_cache = None
 _native_calls = 0
 
 
@@ -186,10 +195,158 @@ def unused_linetype_indices(linetype_count, references):
 
 
 def _reset_for_tests():
-    global _cache, _native_calls
+    global _cache, _lt_cache, _native_calls
     with _lock:
         _cache = None
+        _lt_cache = None
         _native_calls = 0
+
+
+def _linetype_bindings():
+    """Bind the additive `.3dm` linetype-table exports on `narwhal_pure_core`."""
+    global _lt_cache
+    _binding()
+    lib = _cache[2]
+    if _lt_cache is not None and _lt_cache[0] is lib:
+        return _lt_cache[1]
+    with _lock:
+        if _lt_cache is not None and _lt_cache[0] is lib:
+            return _lt_cache[1]
+        try:
+            extract = lib.narwhal_pure_core_linetype_table_extract_v1
+            extract.argtypes = [_U8P, ctypes.c_size_t, _U8P, ctypes.c_size_t, _SIZEP]
+            extract.restype = ctypes.c_int32
+
+            validate = lib.narwhal_pure_core_linetype_table_validate_v1
+            validate.argtypes = [_U8P, ctypes.c_size_t]
+            validate.restype = ctypes.c_int32
+
+            ids = lib.narwhal_pure_core_linetype_table_ids_v1
+            ids.argtypes = [_U8P, ctypes.c_size_t, _U8P, ctypes.c_size_t, _SIZEP]
+            ids.restype = ctypes.c_int32
+
+            names = lib.narwhal_pure_core_linetype_table_names_v1
+            names.argtypes = [_U8P, ctypes.c_size_t, _U8P, ctypes.c_size_t, _SIZEP]
+            names.restype = ctypes.c_int32
+
+            splice = lib.narwhal_pure_core_linetype_table_splice_v1
+            splice.argtypes = [
+                _U8P, ctypes.c_size_t, _U8P, ctypes.c_size_t,
+                _U8P, ctypes.c_size_t, _SIZEP,
+            ]
+            splice.restype = ctypes.c_int32
+        except (AttributeError, OSError) as exc:
+            raise NativePurgeGroupsError(
+                f"required linetype-table native exports missing or stale: {exc}"
+            ) from exc
+        fns = (extract, validate, ids, names, splice)
+        _lt_cache = (lib, fns)
+        return fns
+
+
+def _u8_view(data):
+    if not isinstance(data, (bytes, bytearray)):
+        raise TypeError(f"expected bytes, got {type(data).__name__}")
+    raw = bytes(data)
+    if not raw:
+        return raw, None
+    buf = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
+    return buf, buf
+
+
+def linetype_table_extract(archive_bytes):
+    """Extract the raw `TCODE_LINETYPE_TABLE` chunk from `.3dm` bytes via Rust."""
+    extract = _linetype_bindings()[0]
+    _owner, ptr = _u8_view(archive_bytes)
+    out_len = ctypes.c_size_t(0)
+    rc = extract(ptr, len(archive_bytes), None, 0, ctypes.byref(out_len))
+    if rc == -1:
+        raise ValueError("invalid .3dm archive or missing linetype table")
+    if rc not in (0, 1):
+        raise NativePurgeGroupsError(f"linetype_table_extract protocol error ({rc})")
+    needed = out_len.value
+    if needed == 0:
+        return b""
+    out_buf = (ctypes.c_uint8 * needed)()
+    rc = extract(ptr, len(archive_bytes), out_buf, needed, ctypes.byref(out_len))
+    if rc != 0 or out_len.value != needed:
+        raise NativePurgeGroupsError(f"linetype_table_extract failed ({rc})")
+    return bytes(out_buf)
+
+
+def linetype_table_validate(table_bytes):
+    """Validate a saved `TCODE_LINETYPE_TABLE` chunk via Rust (raises ValueError)."""
+    validate = _linetype_bindings()[1]
+    _owner, ptr = _u8_view(table_bytes)
+    rc = validate(ptr, len(table_bytes))
+    if rc != 0:
+        raise ValueError("snapshot contains an invalid linetype table")
+
+
+def linetype_table_ids(table_bytes):
+    """Return linetype `uuid.UUID`s in table order from a table chunk (wrapper-free)."""
+    ids_fn = _linetype_bindings()[2]
+    _owner, ptr = _u8_view(table_bytes)
+    count = ctypes.c_size_t(0)
+    rc = ids_fn(ptr, len(table_bytes), None, 0, ctypes.byref(count))
+    if rc == -1:
+        raise ValueError("invalid linetype table")
+    if rc == 0 and count.value == 0:
+        return ()
+    if rc != 1:
+        raise NativePurgeGroupsError(f"linetype_table_ids protocol error ({rc})")
+    n = count.value
+    out_buf = (ctypes.c_uint8 * (n * 16))()
+    rc = ids_fn(ptr, len(table_bytes), out_buf, n * 16, ctypes.byref(count))
+    if rc != 0 or count.value != n:
+        raise NativePurgeGroupsError(f"linetype_table_ids failed ({rc})")
+    raw = bytes(out_buf)
+    return tuple(uuid.UUID(bytes_le=raw[i * 16:(i + 1) * 16]) for i in range(n))
+
+
+def linetype_table_names(table_bytes):
+    """Return linetype names in table order from a table chunk (wrapper-free)."""
+    names_fn = _linetype_bindings()[3]
+    _owner, ptr = _u8_view(table_bytes)
+    out_len = ctypes.c_size_t(0)
+    rc = names_fn(ptr, len(table_bytes), None, 0, ctypes.byref(out_len))
+    if rc == -1:
+        raise ValueError("invalid linetype table")
+    if rc == 0 and out_len.value == 0:
+        return ()
+    if rc != 1:
+        raise NativePurgeGroupsError(f"linetype_table_names protocol error ({rc})")
+    needed = out_len.value
+    out_buf = (ctypes.c_uint8 * needed)()
+    rc = names_fn(ptr, len(table_bytes), out_buf, needed, ctypes.byref(out_len))
+    if rc != 0 or out_len.value != needed:
+        raise NativePurgeGroupsError(f"linetype_table_names failed ({rc})")
+    raw = bytes(out_buf)
+    if not raw.endswith(b"\x00"):
+        raise NativePurgeGroupsError("linetype_table_names returned unterminated payload")
+    return tuple(part.decode("utf-8") for part in raw[:-1].split(b"\x00"))
+
+
+def linetype_table_splice(archive_bytes, table_bytes):
+    """Splice a saved `TCODE_LINETYPE_TABLE` chunk into `.3dm` bytes via Rust."""
+    splice = _linetype_bindings()[4]
+    _a_owner, a_ptr = _u8_view(archive_bytes)
+    _t_owner, t_ptr = _u8_view(table_bytes)
+    out_len = ctypes.c_size_t(0)
+    rc = splice(a_ptr, len(archive_bytes), t_ptr, len(table_bytes), None, 0, ctypes.byref(out_len))
+    if rc == -1:
+        raise ValueError("invalid .3dm archive or linetype table for splice")
+    if rc != 1:
+        raise NativePurgeGroupsError(f"linetype_table_splice protocol error ({rc})")
+    needed = out_len.value
+    out_buf = (ctypes.c_uint8 * needed)()
+    rc = splice(
+        a_ptr, len(archive_bytes), t_ptr, len(table_bytes),
+        out_buf, needed, ctypes.byref(out_len),
+    )
+    if rc != 0 or out_len.value != needed:
+        raise NativePurgeGroupsError(f"linetype_table_splice failed ({rc})")
+    return bytes(out_buf)
 
 
 def unused_material_indices(material_count, references):

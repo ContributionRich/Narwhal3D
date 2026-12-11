@@ -183,14 +183,16 @@ msg, done = purge(ctx, "Groups")
 check(done and "no unused groups" in msg, f"an empty group table: nothing to do ({msg!r})")
 
 print()
-print("Linetypes: unused ones are detected by Rust, deleting is refused by name")
+print("Linetypes: only a linetype no object or layer uses goes (wrapper-free + Undo)")
+import base64
+import tempfile
 
 
 def linetype_doc():
-    """Linetypes 0..3 (A-D); P1 uses 2 (C), the layer 'Used' uses 0 (A); P2 uses built-in -1."""
+    """Linetypes A-D (Dashed, Dots, Center, Border); P1 uses 2 (C), layer 'Used' uses 0 (A); P2 uses -1."""
     ctx = real_ctx()
-    for _ in range(4):
-        ctx.model.file.Linetypes.Add(r3.Linetype.Dashed)
+    for lt in (r3.Linetype.Dashed, r3.Linetype.Dots, r3.Linetype.Center, r3.Linetype.Border):
+        ctx.model.file.Linetypes.Add(lt)
     layer = r3.Layer()
     layer.Name = "Used"
     layer.LinetypeIndex = 0
@@ -202,35 +204,91 @@ def linetype_doc():
     return ctx
 
 
+def object_linetype_name(ctx, obj_name="P1"):
+    names = ctx.model.linetype_names()
+    fobj = next(o for o in ctx.model.file.Objects if o.Attributes.Name == obj_name)
+    idx = int(fobj.Attributes.LinetypeIndex)
+    return names[idx] if 0 <= idx < len(names) else None
+
+
+def layer_linetype_name(ctx, layer_name="Used"):
+    names = ctx.model.linetype_names()
+    layer = next(ctx.model.file.Layers[i] for i in range(len(ctx.model.file.Layers))
+                 if ctx.model.file.Layers[i].Name == layer_name)
+    idx = int(layer.LinetypeIndex)
+    return names[idx] if 0 <= idx < len(names) else None
+
+
 ctx = linetype_doc()
+orig_names = ctx.model.linetype_names()
+orig_ids = ctx.model.linetype_ids()
+check(orig_names == ("Dashed", "Dots", "Center", "Border"),
+      f"initial linetype table A-D read wrapper-free ({orig_names})")
 check(ctx.model.unused_linetype_indices() == [1, 3],
       f"object on C and layer on A: B and D are unused ({ctx.model.unused_linetype_indices()})")
-before = (len(ctx.model.file.Linetypes), [int(o.Attributes.LinetypeIndex) for o in ctx.model.file.Objects])
-undo_before = len(getattr(ctx.undo, "_undo", ()) or ()) if hasattr(ctx, "undo") else 0
+depth = len(ctx.undo._undo)
 msg, done = purge(ctx, "Linetypes")
-check(done and msg.startswith("Purge Linetypes: 2 unused linetype(s) found, none deleted")
-      and "not implemented yet" in msg and "Undo snapshot" in msg,
-      f"Linetypes names the two unused ones and refuses to delete ({msg!r})")
-check(before == (len(ctx.model.file.Linetypes), [int(o.Attributes.LinetypeIndex) for o in ctx.model.file.Objects])
-      and (len(getattr(ctx.undo, "_undo", ()) or ()) if hasattr(ctx, "undo") else 0) == undo_before,
-      "the refusal changes nothing and records no Undo step")
-ctx.model.file.Layers[1].LinetypeIndex = 1          # the layer now uses B instead of A
-check(ctx.model.unused_linetype_indices() == [0, 3],
-      f"layer on B, object on C: A and D are unused ({ctx.model.unused_linetype_indices()})")
-for fobj in ctx.model.file.Objects:
-    fobj.Attributes.LinetypeIndex = {"P1": 0, "P2": 3}[fobj.Attributes.Name]
-ctx.model.file.Layers[1].LinetypeIndex = 2
-ctx.model.file.Layers[0].LinetypeIndex = 1
-check(ctx.model.unused_linetype_indices() == [], "every linetype referenced: none unused")
+check(done and msg == "Purged 2 unused linetype(s)",
+      f"Linetypes deletes B and D and reports count ({msg!r})")
+check(ctx.model.linetype_names() == ("Dashed", "Center"),
+      f"A and C remain in order ({ctx.model.linetype_names()})")
+check(object_linetype_name(ctx) == "Center" and layer_linetype_name(ctx) == "Dashed",
+      f"P1 still names Center and layer Used still names Dashed "
+      f"({object_linetype_name(ctx)!r}, {layer_linetype_name(ctx)!r})")
+check(len(ctx.undo._undo) == depth + 1, "one Undo record for Purge Linetypes")
+
+fd, tmp = tempfile.mkstemp(suffix=".3dm")
+os.close(fd)
+try:
+    ctx.model.file.Write(tmp, 8)
+    reloaded = r3.File3dm.Read(tmp)
+    api = model._purge_groups_api()
+    reloaded_table = api.linetype_table_extract(base64.b64decode(reloaded.Encode()))
+    reloaded_names = api.linetype_table_names(reloaded_table)
+    reloaded_p1 = next(o for o in reloaded.Objects if o.Attributes.Name == "P1")
+    reloaded_layer = next(reloaded.Layers[i] for i in range(len(reloaded.Layers))
+                          if reloaded.Layers[i].Name == "Used")
+    check(reloaded_names == ("Dashed", "Center")
+          and reloaded_names[int(reloaded_p1.Attributes.LinetypeIndex)] == "Center"
+          and reloaded_names[int(reloaded_layer.LinetypeIndex)] == "Dashed",
+          f"save and reopen preserve purged linetype table and references ({reloaded_names})")
+finally:
+    os.remove(tmp)
+
+try:
+    ctx.undo_last()
+    undone_names = ctx.model.linetype_names()
+    undone_ids = ctx.model.linetype_ids()
+except Exception as exc:  # noqa: BLE001
+    undone_names = f"{type(exc).__name__}: {exc}"
+    undone_ids = ()
+check(undone_names == orig_names and undone_ids == orig_ids
+      and object_linetype_name(ctx) == "Center" and layer_linetype_name(ctx) == "Dashed",
+      f"Undo restores A-D with original ids and references ({undone_names})")
+p1_after_undo = next(o for o in ctx.model.file.Objects if o.Attributes.Name == "P1")
+check(int(p1_after_undo.Attributes.LinetypeIndex) == 2, "...P1's linetype index is 2 again")
+
+try:
+    ctx.redo_last()
+    redone_names = ctx.model.linetype_names()
+except Exception as exc:  # noqa: BLE001
+    redone_names = f"{type(exc).__name__}: {exc}"
+check(redone_names == ("Dashed", "Center")
+      and object_linetype_name(ctx) == "Center" and layer_linetype_name(ctx) == "Dashed",
+      f"Redo purges B and D again ({redone_names})")
+
+depth = len(ctx.undo._undo)
 msg, done = purge(ctx, "Linetypes")
-check(done and msg == "Purge Linetypes: no unused linetypes to delete", f"nothing unused says so ({msg!r})")
+check(done and msg == "Purge Linetypes: no unused linetypes to delete"
+      and len(ctx.undo._undo) == depth,
+      f"nothing unused says so and records no Undo step ({msg!r})")
 ctx = real_ctx()
 msg, done = purge(ctx, "Linetypes")
-check(done and msg == "Purge Linetypes: no unused linetypes to delete", f"an empty table: nothing to do ({msg!r})")
+check(done and msg == "Purge Linetypes: no unused linetypes to delete",
+      f"an empty table: nothing to do ({msg!r})")
 
 print()
 print("Materials: only a material no object or layer uses goes")
-import tempfile
 
 COLORS = {"A": (255, 0, 0, 255), "B": (0, 255, 0, 255), "C": (0, 0, 255, 255),
           "D": (255, 255, 0, 255)}

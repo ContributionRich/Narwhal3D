@@ -15442,7 +15442,7 @@ class DupBorderCmd(_DupEdgesBase):
 class PurgeCmd(Command):
     """Purge -- remove unused entries from the document.
 
-    the `Layers`, `Groups` and `Materials` options. The other seven options are DECLARED (so
+    the `Layers`, `Groups`, `Linetypes` and `Materials` options. The other six options are DECLARED (so
     the command's option list is faithful) but NOT built: picking one REFUSES
     by name (the explicit-refusal policy -- an unimplemented thing must never look implemented) rather
     than silently purging nothing or purging the wrong thing.
@@ -15469,7 +15469,7 @@ class PurgeCmd(Command):
     """
 
     name = "Purge"
-    description = "Purge unused layers, groups or materials (the other unused types are not implemented)."
+    description = "Purge unused layers, groups, linetypes or materials (the other unused types are not implemented)."
     steps = []
     records_undo = True        # deleting layers is a document change
     options = (
@@ -15501,12 +15501,12 @@ class PurgeCmd(Command):
         return ("Purge: choose what to purge "
                 "(Annotation Styles / Bitmaps / Block Definitions / Environments / "
                 "Groups / Hatch Patterns / Layers / Linetypes / Materials / Textures). "
-                "Only Layers, Groups and Materials are implemented."), False
+                "Only Layers, Groups, Linetypes and Materials are implemented."), False
 
     def execute(self, ctx):
         # A bare Enter with no option: nothing was chosen. Say so by name rather
         # than guessing (the explicit-refusal policy) -- a bare `Purge` must not purge everything.
-        return ("Purge: no type chosen; only the Layers, Groups and Materials options are implemented "
+        return ("Purge: no type chosen; only the Layers, Groups, Linetypes and Materials options are implemented "
                 "(the other types are not built yet)"), True
 
     def on_mode(self, name, ctx):
@@ -15525,19 +15525,13 @@ class PurgeCmd(Command):
         return f"Purge: the {name} option is not implemented yet", True
 
     def _purge_linetypes(self, ctx):
-        """Detect unused linetypes (Rust); deleting them is refused by name, document untouched.
-
-        MEASURED (rhino3dm 8.35): `Linetypes.Delete` plus a rewrite keeps every surviving
-        reference correct, but reading a table entry's id needs a `Linetype` wrapper whose
-        release crashes the process, and the Undo snapshot carries no linetype table, so
-        one Undo could not bring a purged linetype back."""
-        unused = ctx.model.unused_linetype_indices()
-        if not unused:
+        """Delete the linetypes no object or layer uses (Rust decides which and reads/restores
+        the table without Python `Linetype` wrappers; see `model.purge_unused_linetypes`).
+        One Undo step; nothing unused records nothing."""
+        if not ctx.model.unused_linetype_indices():
             return "Purge Linetypes: no unused linetypes to delete", True
-        return (f"Purge Linetypes: {len(unused)} unused linetype(s) found, none deleted -- "
-                "deleting linetype table entries is not implemented yet (this rhino3dm build "
-                "crashes when a linetype entry is released, and the Undo snapshot cannot "
-                "restore the linetype table)"), True
+        ctx.note_change(self.name)
+        return f"Purged {ctx.model.purge_unused_linetypes()} unused linetype(s)", True
 
     def _purge_materials(self, ctx):
         """Delete the materials no object or layer uses (Rust decides which; see
