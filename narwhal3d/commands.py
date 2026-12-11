@@ -7758,9 +7758,9 @@ class ExtrudeCrvTaperedCmd(ExtrudeCmd):
     by tracing the path of a curve in a straight line tapering in or out at a specified
     draft angle"; options Direction, DraftAngle, Solid, Corners (Sharp / Round / Smooth),
     DeleteInput, FlipAngle, ToBoundary, SetBasePoint, SplitAtTangents. Shares ExtrudeCrv's
-    code. Exact: OCCT MakeDraft (native `extrusion` recipe replay, recipe_composite.inc). DraftAngle
-    defaults 5 deg (no default is documented anywhere we hold); positive tapers INWARD;
-    Corners=Smooth (G2 blends) is not implemented and says so."""
+    code. Exact: OCCT MakeDraft (Sharp, Round) and exact degree-5 G2 corner blends (Smooth)
+    via native `extrusion` recipe replay (recipe_composite.inc). DraftAngle defaults 5 deg
+    (no default is documented anywhere we hold); positive tapers INWARD."""
     name = "ExtrudeCrvTapered"
     description = "Extrude a curve straight, tapering at a draft angle."
     _sticky_first = 1.0          # MEASURED (P37): "Extrusion distance <1>" on first use
@@ -7773,13 +7773,6 @@ class ExtrudeCrvTaperedCmd(ExtrudeCmd):
         opts.Option("FlipAngle", opts.TOGGLE, default=False,
                     help="Toggles the draft angle direction."),
     )
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Corners" and value == "Smooth":
-            self.opt["Corners"] = "Sharp"
-            return (f"{self.name}: Corners=Smooth (G2 blends) is not implemented yet -- "
-                    f"Sharp and Round are"), False
-        return super().on_option_set(option, value, ctx)
 
     def _draft(self):
         return float(self.opt.get("DraftAngle", 5.0))
