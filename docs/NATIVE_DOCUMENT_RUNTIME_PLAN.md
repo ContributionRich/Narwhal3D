@@ -121,6 +121,38 @@ narwhal-document-core shadow-evaluate ~/.local/share/narwhal3d/mirror-shadow   #
 (`narwhal-document-core` is `runtime/linux-x86_64/bin/narwhal-document-core` in a staged
 runtime, or `native/document_core/target/release/narwhal-document-core` in a checkout.)
 
+## S3: exact masters owned by application_core history (A1 design)
+
+**Where masters live.** `native/application_core/src/master_store.rs` owns every exact
+master: per key (`m-<uuid>`) the OCCT BinTools bytes, their SHA256 (verified on read), the
+wrapper type and the recipe tree. Python holds only handles and a decoded-shape cache.
+
+**Identity and versioning.** A master handle is `(key, generation)`. Keys are immutable;
+a changed object (Move, Rotate, edit) always gets a NEW key, never a rewritten entry. A
+document object (16-byte UUID) is bound to the handle its geometry names, in the same store.
+
+**Undo/Redo.** Each Undo record payload carries an O(1) copy-on-write capture of the
+entries and bindings. Since this slice the **native history owns that capture**
+(`attach_masters`, see `native/application_core/HISTORY.md`): the payload's registration
+in `native_history.py` transfers ownership and detaches the Python release, and Rust
+releases the capture when the payload retires (drop, garbage, close). A restore takes the
+target payload's capture and reinstates the exact entries and bindings, so Undo/Redo
+never depends on the Python cache or on the live entry still existing. One Undo history.
+
+**Save/reload (audit gate 6).** Saving writes each solid's recipe tree; reload rebuilds the
+master in OCCT from it (`narwhal_document.commit_masters`), registers a fresh key and binds
+the object. Nothing process-local is trusted across a reload.
+
+**What Python keeps (glue only).** Taking the capture at a record boundary
+(`_snapshot_document`), naming which keys/objects a restore touches, decoding bytes into a
+shape for OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
+1. restore driven by the history itself (`restore_masters` on prepare/commit nav, binary
+   key/object lists, not JSON) instead of the Python handle call;
+2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`;
+3. rollback values (registry rollback, not history payloads) owned natively too;
+4. object bindings driven by native document edits (S5), not `model.py` table hooks;
+5. then retire the Python capture/restore glue and its mutants, with Windows qualification.
+
 ## S5 (later)
 
 The native model becomes the live document; rhino3dm objects become read views for the

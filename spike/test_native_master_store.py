@@ -342,6 +342,71 @@ class ProductionBindingTests(unittest.TestCase):
             self.assert_exact(model, seen, f'Redo {step}')
         self.assertIsNotNone(kernel.object_master_handle(result))
 
+    def test_history_owns_exact_master_captures_box_cylinder_move(self):
+        """A1 slice: application_core HISTORY owns each record's exact master capture.
+
+        Box + cylinder creation, then Move (fresh exact masters), then Undo/Redo: every
+        record payload's capture is owned by the native history (`payload_masters`), the
+        Python release is detached, and each object returns to the byte-identical exact
+        master (SHA256 of the OCCT bytes) it had in that state. Clearing the history
+        releases the captures natively.
+        """
+        model = published()
+        ctx = HeadlessContext(model)
+        store = kernel.master_store()
+
+        def exact():
+            out = {}
+            for fobj in model.file.Objects:
+                entry = kernel.master_store_entry(fobj.Geometry)
+                if entry is None:
+                    continue
+                out[fobj.Attributes.Name] = (entry['sha256'],
+                                             summary(kernel.master_of(fobj.Geometry)))
+            return out
+
+        def owned_by_history():
+            stack = ctx.undo._backend
+            values = [v for v in stack._arena.values() if getattr(v, 'masters', None)]
+            self.assertTrue(values, 'no record carries a master capture')
+            for value in values:
+                handle = stack.payload_masters(value)
+                self.assertEqual(handle, value.masters.handle,
+                                 'the history does not own this record\'s capture')
+                self.assertFalse(value.masters._finalizer.alive,
+                                 'Python still releases a history-owned capture')
+
+        # box + cylinder creation, then BooleanDifference (the master-backed producer:
+        # 7 faces {PLANE:6, CYLINDER:1}), then Move -- each one Undo record.
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        model.add_object(bridge.make_cylinder((3, 5, -1), 1, 12), 'cutter', 0)
+        boolean = commands.BooleanDifferenceCmd()
+        boolean.args = [['target'], ['cutter']]
+        boolean._recorded(ctx, lambda: boolean.execute(ctx))
+        name = next(n for n in self.ids(model) if n.startswith('Boolean_'))
+        created = exact()
+        self.assertEqual(created[name][1][1], {'PLANE': 6, 'CYLINDER': 1})
+        self.assertTrue(created[name][1][2], 'not airtight')
+        ctx.selection = [name]
+        run_command(ctx, 'move', ['0,0,0', '25,0,0'])
+        moved = exact()
+        self.assertNotEqual(moved[name][0], created[name][0], 'the solid did not move')
+        self.assertEqual(moved[name][1], created[name][1], 'Move changed the shape')
+        before = store.stats()['snapshots']
+        self.assertEqual(ctx.undo_last(), 'Move')
+        owned_by_history()
+        self.assertEqual(exact(), created, 'Undo did not restore the exact masters')
+        self.assertEqual(ctx.redo_last(), 'Move')
+        self.assertEqual(exact(), moved, 'Redo did not restore the exact masters')
+        self.assertEqual(ctx.undo_last(), 'Move')
+        self.assertEqual(exact(), created)
+        owned_by_history()
+        self.assertGreaterEqual(store.stats()['snapshots'], before)
+        ctx.undo.clear()
+        gc.collect()
+        self.assertLess(store.stats()['snapshots'], before,
+                        'retired history payloads did not release their captures')
+
     def test_native_adapter_edits_release_bindings(self):
         """The #234 adapter deletes through rhino3dm's ORIGINAL callables (no table hook),
         marks the registry natively, then projects the ids (`note_native_edit`)."""
@@ -481,6 +546,11 @@ def reload_child(folder):
 
 
 MUTANTS = [
+    # The native history never adopts a record's exact master capture.
+    ('narwhal3d/native_history.py', '            self._adopt_masters(payload, value)',
+     '            pass'),
+    # Adoption keeps the Python release alive (the capture would be released twice).
+    ('narwhal3d/kernel/__init__.py', '        self._finalizer.detach()', '        pass'),
     # Undo no longer restores the record's native capture.
     ('narwhal3d/model.py', 'kernel.master_store_restore(snap.masters,',
      '(lambda *a: 0)(snap.masters,'),

@@ -56,6 +56,8 @@ Generations advance on logical mutations, not refcount-only reads/retains.
 |clear|none|null|
 |garbage|limit:u64 (1..128)|{payloads:[unused retired payload IDs]} (read)|
 |ack_garbage|payloads:[<=128 unique IDs]|null; validate all before removing any|
+|attach_masters|payload:u64,snapshot:u64|null; history adopts that exact master capture (`master_store` snapshot) for the payload; refuses `masters_attached`, `masters_owned`, `masters_unknown`|
+|payload_masters|payload:u64|{masters:u64|null} (read): the capture this payload owns|
 
 All history/record/payload/ticket/state IDs come from one monotonic non-reused history
 namespace. Invalid/cross-history IDs are refused without consuming another history's
@@ -79,6 +81,9 @@ removes it from that queue. Python uses a single arena (ID→actual opaque objec
 identity index; payload values are never copied/serialized. On failed attach it
 drops the unused registration. Cleanup batches are separate from mutating replies,
 so clearing a large redo branch cannot require replaying the clear operation.
+
+A payload may own one exact master capture (`attach_masters`). It is released in Rust
+exactly when the payload leaves the history: `drop_payload`, `ack_garbage` or `close`.
 
 ## Navigation
 

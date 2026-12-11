@@ -25,13 +25,14 @@ _MAX_OUTPUT = 8 * 1024 * 1024  # OURS: enough for all 100,000 IDs or one bounded
 _MAX_INPUT = 1024 * 1024
 _MAX_ATTEMPTS = 3
 _BYTE_P = ctypes.POINTER(ctypes.c_ubyte)
-_READ_OPS = frozenset(("info", "record", "records", "garbage", "names", "group_restore_plan"))
+_READ_OPS = frozenset(("info", "record", "records", "garbage", "names", "group_restore_plan",
+                       "payload_masters"))
 _FATAL_CODES = frozenset(("panic", "registry_poisoned", "invalid_history"))
 _CLEANUP_OPS = _READ_OPS | frozenset(("ack_garbage", "release_record",
                                    "retain_record", "drop_payload"))
 _NULL_OPS = frozenset(("info", "close", "drop_payload", "abandon", "enable",
                        "retain_record", "release_record", "set_before", "set_after",
-                       "set_name", "abort_nav", "clear", "ack_garbage"))
+                       "set_name", "abort_nav", "clear", "ack_garbage", "attach_masters"))
 _HEADER_UINT = frozenset(("generation", "state_id", "current_serial", "top_serial",
                           "next_serial", "depth", "undo_count", "redo_count",
                           "gc_pending", "record_count", "payload_count"))
@@ -124,6 +125,8 @@ def _validate(op, reply):
         valid_result = _shape(result, {key: lambda v: type(v) is list
                               and len(v) <= maximum and all(_id(i) for i in v)
                               and len(v) == len(set(v))})
+    elif op == "payload_masters":
+        valid_result = _shape(result, {"masters": _nullable_id})
     elif op == "names":
         valid_result = _shape(result, {"names": _names})
     elif op == "record":
@@ -499,6 +502,7 @@ class NativeUndoStack:
         try:
             self._arena[payload] = value
             self._identity[id(value)] = payload
+            self._adopt_masters(payload, value)
             return payload, True
         except BaseException:
             # A dict insertion may fail before OR after inserting. The argument
@@ -524,6 +528,26 @@ class NativeUndoStack:
             finally:
                 self._draining = was_draining
             raise  # Preserve the original allocation/insertion error.
+
+    def _adopt_masters(self, payload, value):
+        """Hand the record's exact master capture to application_core history.
+
+        Host glue only: the payload now OWNS the native capture, which Rust releases
+        when the payload retires (drop, garbage, close). The Python finalizer is
+        detached only after Rust accepted ownership, so it is released exactly once.
+        """
+        masters = getattr(value, "masters", None)
+        adopt = getattr(masters, "adopt_into_history", None)
+        if adopt is not None:
+            adopt(lambda handle: self._request("attach_masters", payload=payload,
+                                               snapshot=handle))
+
+    def payload_masters(self, value):
+        """The native master capture the history owns for `value`'s payload, or None."""
+        payload = self._identity.get(id(value))
+        if payload is None:
+            return None
+        return self._request("payload_masters", payload=payload)["result"]["masters"]
 
     def _forget(self, payload):
         value = self._arena[payload]

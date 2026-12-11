@@ -287,3 +287,139 @@ fn history_refcounts_match_fields_and_pending_without_snapshot_copy() {
         (0, 0, 0, 0)
     );
 }
+
+// ------------------------------------------------ A1: history-owned exact masters
+mod masters {
+    use super::*;
+    use crate::master_store::{self as ms, with_store};
+
+    fn bytes_of(object: &[u8; 16]) -> Vec<u8> {
+        with_store(|s| {
+            let (key, generation) = s.object_master(object)?;
+            s.read(key.as_bytes(), 0, generation)
+        })
+        .unwrap()
+    }
+    fn snapshot() -> u64 {
+        with_store(|s| s.snapshot()).unwrap()
+    }
+    fn attach(r: &mut Registry, h: u64, payload: u64, snapshot: u64) {
+        run(
+            r,
+            json!({"op":"attach_masters","history":h,"payload":payload,"snapshot":snapshot}),
+        );
+    }
+    fn owned(r: &mut Registry, h: u64, payload: u64) -> u64 {
+        run(
+            r,
+            json!({"op":"payload_masters","history":h,"payload":payload}),
+        )["result"]["masters"]
+            .as_u64()
+            .unwrap()
+    }
+    /// Undo/Redo one step: snapshot the present into a fresh payload the history owns,
+    /// then restore `object` from the TARGET payload's history-owned capture.
+    fn navigate(r: &mut Registry, h: u64, side: &str, object: &[u8; 16]) {
+        let current = payload(r, h);
+        attach(r, h, current, snapshot());
+        let p = run(
+            r,
+            json!({"op":"prepare_nav","history":h,"direction":side,"current":current}),
+        );
+        let target = p["result"]["target"].as_u64().unwrap();
+        let capture = owned(r, h, target);
+        with_store(|s| s.restore_objects(capture, object)).unwrap();
+        let ticket = p["result"]["ticket"].as_u64().unwrap();
+        run(r, json!({"op":"commit_nav","history":h,"ticket":ticket}));
+    }
+
+    /// Create (box master) -> Move (new exact master, old one dropped) -> Undo -> Redo
+    /// -> Undo: the object resolves to the exact bytes of each state, byte for byte,
+    /// even though the live store no longer holds the undone key.
+    #[test]
+    fn undo_redo_restores_exact_masters_from_history_owned_captures() {
+        let object = *b"a1-history-obj-1";
+        let (box_key, moved_key) = (b"m-a1h-box".as_slice(), b"m-a1h-moved".as_slice());
+        let (box_bytes, moved_bytes) = (b"BinTools box @0".to_vec(), b"BinTools box @dx".to_vec());
+        let mut r = Registry::default();
+        let h = create(&mut r);
+        let g = with_store(|s| s.put(box_key, &box_bytes, b"TopoDS_Solid"))
+            .unwrap()
+            .0;
+        with_store(|s| s.bind_object(&object, box_key, g)).unwrap();
+        // Move: one Undo record; before-capture owned by history.
+        begin(&mut r, h);
+        let before = payload(&mut r, h);
+        let s0 = snapshot();
+        attach(&mut r, h, before, s0);
+        run(&mut r, json!({"op":"capture","history":h,"payload":before}));
+        let g2 = with_store(|s| s.put(moved_key, &moved_bytes, b"TopoDS_Solid"))
+            .unwrap()
+            .0;
+        with_store(|s| s.bind_object(&object, moved_key, g2)).unwrap();
+        with_store(|s| s.drop_key(box_key, g)).unwrap(); // collected: only history has it
+        run(&mut r, json!({"op":"end","history":h}));
+        assert_eq!(bytes_of(&object), moved_bytes);
+        navigate(&mut r, h, "undo", &object);
+        assert_eq!(
+            bytes_of(&object),
+            box_bytes,
+            "Undo restores the exact box master"
+        );
+        navigate(&mut r, h, "redo", &object);
+        assert_eq!(
+            bytes_of(&object),
+            moved_bytes,
+            "Redo restores the exact moved master"
+        );
+        navigate(&mut r, h, "undo", &object);
+        assert_eq!(bytes_of(&object), box_bytes);
+        // Ownership: one capture per payload, never adopted twice, never unknown.
+        reject(
+            &mut r,
+            json!({"op":"attach_masters","history":h,"payload":before,"snapshot":s0}),
+            "masters_attached",
+        );
+        let spare = payload(&mut r, h);
+        reject(
+            &mut r,
+            json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":s0}),
+            "masters_owned",
+        );
+        reject(
+            &mut r,
+            json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":u64::MAX}),
+            "masters_unknown",
+        );
+        run(
+            &mut r,
+            json!({"op":"drop_payload","history":h,"payload":spare}),
+        );
+        // Retiring the records releases every capture they owned, natively.
+        let all: Vec<u64> = r.histories[&h].masters.values().copied().collect();
+        assert!(all.contains(&s0) && all.len() == 4);
+        run(&mut r, json!({"op":"clear","history":h}));
+        let garbage =
+            run(&mut r, json!({"op":"garbage","history":h,"limit":128}))["result"]["payloads"]
+                .clone();
+        run(
+            &mut r,
+            json!({"op":"ack_garbage","history":h,"payloads":garbage}),
+        );
+        assert!(
+            all.iter().all(|s| !ms::snapshot_exists(*s)),
+            "retired payloads release their masters"
+        );
+        // A dropped payload and a closed history release too.
+        let p = payload(&mut r, h);
+        let s = snapshot();
+        attach(&mut r, h, p, s);
+        run(&mut r, json!({"op":"drop_payload","history":h,"payload":p}));
+        assert!(!ms::snapshot_exists(s));
+        let p = payload(&mut r, h);
+        let s = snapshot();
+        attach(&mut r, h, p, s);
+        run(&mut r, json!({"op":"close","history":h}));
+        assert!(!ms::snapshot_exists(s));
+    }
+}
