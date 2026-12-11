@@ -208,6 +208,98 @@ class SelectionCoreRetirementTests(unittest.TestCase):
         with self.assertRaises(native_selection.SelectionCoreFault):
             native_selection.min_screen_rect_distances2(rects, (0.0, 0.0))
 
+    def test_unexpected_adapter_error_raises_selection_core_fault(self):
+        def boom(*_args):
+            raise RuntimeError("simulated adapter bug")
+
+        fake_lib = types.SimpleNamespace(
+            narwhal_screen_rects_from_aabbs_f64=boom,
+            narwhal_reached_screen_rect_indices_f64=boom,
+            narwhal_reached_aabb_indices_f64=boom,
+            narwhal_min_screen_rect_distances2_f64=boom,
+        )
+        native_selection._signature = os.environ["NARWHAL_SELECTION_CORE"]
+        native_selection._native_binding = (fake_lib, None, None, None, None, Path("boom.so"))
+        lo = np.zeros((1, 3), dtype=np.float64)
+        m = np.eye(4, dtype=np.float64)
+        rects = (np.zeros(1), np.zeros(1), np.ones(1), np.ones(1),
+                 np.zeros(1, dtype=bool), np.zeros(1, dtype=bool))
+        has_extent = np.ones(1, dtype=bool)
+        with self.assertRaisesRegex(native_selection.SelectionCoreFault, "adapter fault"):
+            native_selection.screen_rects_from_aabbs(lo, lo, m, 800.0, 600.0)
+        with self.assertRaisesRegex(native_selection.SelectionCoreFault, "adapter fault"):
+            native_selection.reached_screen_rect_indices(rects, has_extent, (0.0, 0.0), 10.0)
+        with self.assertRaisesRegex(native_selection.SelectionCoreFault, "adapter fault"):
+            native_selection.reached_aabb_indices(lo, lo, m, 800.0, 600.0, (400.0, 300.0), 10.0)
+        with self.assertRaisesRegex(native_selection.SelectionCoreFault, "adapter fault"):
+            native_selection.min_screen_rect_distances2(rects, (0.0, 0.0))
+
+        # Invalid input shapes/types still cleanly return None without calling native code.
+        self.assertIsNone(native_selection.reached_aabb_indices(
+            "bad-input", lo, m, 800.0, 600.0, (400.0, 300.0), 10.0))
+        self.assertIsNone(native_selection.min_screen_rect_distances2(
+            ("not-a-float",), (0.0, 0.0)))
+        self.assertIsNone(native_selection.min_screen_rect_distances2(
+            rects, (0.0, 0.0), indices=[-1]))
+
+    def test_gumball_warm_plan_pane_skips_and_logs_once_when_d2_declined(self):
+        ui_path = ROOT / "narwhal3d/ui.py"
+        tree = ast.parse(ui_path.read_text(encoding="utf-8"), filename=str(ui_path))
+        fn_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_gumball_warm_plan_pane"
+        )
+        rects = (np.zeros(2), np.zeros(2), np.ones(2), np.ones(2),
+                 np.zeros(2, dtype=bool), np.zeros(2, dtype=bool))
+        entries = [
+            ["ObjA", None, (0.0, 0.0, 0.0), None],
+            ["ObjB", None, (1.0, 0.0, 0.0), None],
+        ]
+        logged = []
+        warm_state = {"plans": 0}
+        d2_holder = {"value": None}
+
+        fake_native = types.SimpleNamespace(
+            min_screen_rect_distances2=lambda _r, _p, _i: d2_holder["value"],
+            backend_status=lambda: "declined in test",
+        )
+        ns = {
+            "GUMBALL_WARM_PX": 100.0,
+            "_snap_settings": types.SimpleNamespace(radius_px=12.0),
+            "_snap_index_entries": lambda: entries,
+            "_project_2d": lambda _reg, _rv3d, _pt: (10.0, 10.0),
+            "selection_names": lambda: (),
+            "_snap_reach": lambda _reg, _rv3d, _m, _r: None,
+            "_snap_reach_indices": lambda _e, _r: (0, 1),
+            "_snap_boxes": [(None, None, None, None, None, rects)],
+            "_gumball_warm_tips": lambda _o, _reg, _rv3d: [],
+            "_gumball_warm": warm_state,
+            "native_selection": fake_native,
+            "app_state": types.SimpleNamespace(log=logged.append),
+        }
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(ui_path), "exec"), ns)
+        plan_pane = ns["_gumball_warm_plan_pane"]
+
+        seen, todo = {}, []
+        plan_pane((0.0, 0.0, 0.0), (None, None), seen, todo)
+        self.assertEqual(seen, {})
+        self.assertEqual(todo, [])
+        self.assertEqual(warm_state["plans"], 0)
+        self.assertEqual(len(logged), 1)
+        self.assertIn("min_screen_rect_distances2", logged[0])
+
+        # Second declined call must not spam the log.
+        plan_pane((0.0, 0.0, 0.0), (None, None), seen, todo)
+        self.assertEqual(len(logged), 1)
+        self.assertEqual(warm_state["plans"], 0)
+
+        # Recovery resets the log latch and orders todo by distance2.
+        d2_holder["value"] = np.array([25.0, 4.0], dtype=np.float64)
+        plan_pane((0.0, 0.0, 0.0), (None, None), seen, todo)
+        self.assertEqual(warm_state["plans"], 1)
+        self.assertFalse(warm_state["d2_declined_logged"])
+        self.assertEqual([e[0] for e in todo], ["ObjA", "ObjB"])
+
     def test_pick_curve_object_prefilters_non_finite_aabbs(self):
         ui_path = ROOT / "narwhal3d/ui.py"
         tree = ast.parse(ui_path.read_text(encoding="utf-8"), filename=str(ui_path))
