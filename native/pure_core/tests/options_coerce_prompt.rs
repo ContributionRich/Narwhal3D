@@ -445,7 +445,54 @@ fn coerce_toggle_enum_value_units_bounds_and_mode() {
         Err("Corner must be one of Sharp, Smooth, Round (got 'Bevel')".into())
     );
 
-    // VALUE number with units via Rust numparse_owned
+    // VALUE number refuses unit suffixes when no model_unit is supplied
+    // (preserving pre-retirement behavior; never silently assumes Millimeters)
+    let cm_without_unit = coerce(&CoerceRequest {
+        name: "Radius".into(),
+        kind: OptionKind::Value,
+        value_kind: ValueKind::Number,
+        choices: vec![],
+        raw: "2.5cm".into(),
+        model_unit: None,
+        min: None,
+        max: None,
+    });
+    assert_eq!(
+        cm_without_unit,
+        Err("Radius expects a number (got '2.5cm')".into())
+    );
+
+    let inch_without_unit = coerce(&CoerceRequest {
+        name: "Radius".into(),
+        kind: OptionKind::Value,
+        value_kind: ValueKind::Number,
+        choices: vec![],
+        raw: "1in".into(),
+        model_unit: None,
+        min: None,
+        max: None,
+    });
+    assert_eq!(
+        inch_without_unit,
+        Err("Radius expects a number (got '1in')".into())
+    );
+
+    let angle_with_suffix = coerce(&CoerceRequest {
+        name: "DraftAngle".into(),
+        kind: OptionKind::Value,
+        value_kind: ValueKind::Number,
+        choices: vec![],
+        raw: "45cm".into(),
+        model_unit: None,
+        min: Some(0.0),
+        max: Some(90.0),
+    });
+    assert_eq!(
+        angle_with_suffix,
+        Err("DraftAngle expects a number (got '45cm')".into())
+    );
+
+    // VALUE number converts units only when an explicit model_unit is supplied
     let cm_to_mm = coerce(&CoerceRequest {
         name: "Distance".into(),
         kind: OptionKind::Value,
@@ -458,17 +505,17 @@ fn coerce_toggle_enum_value_units_bounds_and_mode() {
     });
     assert_eq!(cm_to_mm, Ok(CoercedValue::Float(25.0)));
 
-    let inch_to_mm = coerce(&CoerceRequest {
-        name: "Distance".into(),
+    let inch_in_inch_doc = coerce(&CoerceRequest {
+        name: "Radius".into(),
         kind: OptionKind::Value,
         value_kind: ValueKind::Number,
         choices: vec![],
         raw: "1in".into(),
-        model_unit: None, // defaults to Millimeters
+        model_unit: Some("Inches".into()),
         min: None,
         max: None,
     });
-    assert_eq!(inch_to_mm, Ok(CoercedValue::Float(25.4)));
+    assert_eq!(inch_in_inch_doc, Ok(CoercedValue::Float(1.0)));
 
     let mm_to_meters = coerce(&CoerceRequest {
         name: "Distance".into(),
@@ -660,8 +707,8 @@ fn ffi_maybe_uninit_roundtrips() {
         .collect();
     assert_eq!(fout, b"Distance=2.5");
 
-    // coerce with MaybeUninit
-    let req = br#"{"name":"Distance","kind":"value","value_kind":"number","raw":"2.5cm"}"#;
+    // coerce with MaybeUninit: plain number succeeds, unit suffix without model_unit is refused
+    let req = br#"{"name":"Distance","kind":"value","value_kind":"number","raw":"2.5"}"#;
     let mut cbuf = [MaybeUninit::<u8>::uninit(); 128];
     let mut clen = MaybeUninit::<usize>::uninit();
     let rc = unsafe {
@@ -681,7 +728,30 @@ fn ffi_maybe_uninit_roundtrips() {
         .collect();
     assert_eq!(
         std::str::from_utf8(&cout).unwrap(),
-        r#"{"ok":true,"kind":"float","value":25.0}"#
+        r#"{"ok":true,"kind":"float","value":2.5}"#
+    );
+
+    let req_suffix = br#"{"name":"Radius","kind":"value","value_kind":"number","raw":"2.5cm"}"#;
+    let mut sbuf = [MaybeUninit::<u8>::uninit(); 128];
+    let mut slen = MaybeUninit::<usize>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_options_coerce(
+            req_suffix.as_ptr(),
+            req_suffix.len(),
+            sbuf.as_mut_ptr().cast::<u8>(),
+            sbuf.len(),
+            slen.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, OPTIONS_OK);
+    let sn_len = unsafe { slen.assume_init() };
+    let sout: Vec<u8> = sbuf[..sn_len]
+        .iter()
+        .map(|b| unsafe { b.assume_init() })
+        .collect();
+    assert_eq!(
+        std::str::from_utf8(&sout).unwrap(),
+        r#"{"ok":false,"error":"Radius expects a number (got '2.5cm')"}"#
     );
 }
 

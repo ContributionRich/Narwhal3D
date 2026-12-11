@@ -376,13 +376,15 @@ pub fn coerce(req: &CoerceRequest) -> Result<CoercedValue, String> {
         OptionKind::Value => match req.value_kind {
             ValueKind::Number => {
                 let text_cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
-                let model_str = req
+                let (model_cps, is_length) = match req
                     .model_unit
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Millimeters");
-                let model_cps: Vec<u32> = model_str.chars().map(|c| c as u32).collect();
-                let reply = numparse_owned::owned_literal(&text_cps, &model_cps, true, 160);
+                {
+                    Some(model_str) => (model_str.chars().map(|c| c as u32).collect(), true),
+                    None => (Vec::new(), false),
+                };
+                let reply = numparse_owned::owned_literal(&text_cps, &model_cps, is_length, 160);
                 if reply.code != 0 || !reply.value.is_finite() {
                     return Err(format!(
                         "{} expects a number (got {})",

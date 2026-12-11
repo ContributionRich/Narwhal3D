@@ -330,9 +330,16 @@ def _():
     assert opts.coerce(CIRCLE_OPTS[0], "maybe") == (None, "Deformable expects Yes or No (got 'maybe')")
     assert opts.coerce(SCALE_OPTION, "3d") == ("3D", None)
     assert opts.coerce(SCALE_OPTION, "bad") == (None, "Scale must be one of No, 1D, 3D (got 'bad')")
-    assert opts.coerce(VALUE_OPTION, "2.5cm") == (25.0, None)
-    assert opts.coerce(VALUE_OPTION, "1in") == (25.4, None)
+    assert opts.coerce(VALUE_OPTION, "2.5") == (2.5, None)
+    assert opts.coerce(VALUE_OPTION, "2.5cm") == (None, "Distance expects a number (got '2.5cm')")
+    assert opts.coerce(VALUE_OPTION, "1in") == (None, "Distance expects a number (got '1in')")
+    radius_opts = [opts.Option("Radius", opts.VALUE, default=1.0)]
+    m_cm = opts.match("Radius=2.5cm", radius_opts)
+    assert m_cm.status == opts.INVALID and "Radius expects a number" in m_cm.message, m_cm
+    m_in = opts.match("Radius=1in", radius_opts)
+    assert m_in.status == opts.INVALID and "Radius expects a number" in m_in.message, m_in
     assert opts.coerce(VALUE_OPTION, "250mm", model_unit="Meters") == (0.25, None)
+    assert opts.coerce(VALUE_OPTION, "1in", model_unit="Inches") == (1.0, None)
     assert opts.coerce(VALUE_OPTION, "nope") == (None, "Distance expects a number (got 'nope')")
     assert opts.format_option(VALUE_OPTION, {"Distance": 1e-5}) == "Distance=1e-05"
     assert opts.format_option(VALUE_OPTION, {"Distance": 1.0}) == "Distance=1"

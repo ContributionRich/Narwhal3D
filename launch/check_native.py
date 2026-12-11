@@ -201,8 +201,11 @@ def check_pure_consumers():
             raise RuntimeError('option format_bool lost native rendering')
         if options.key_split('3Point', 'o') != ('3P', 'o', 'int'):
             raise RuntimeError('option key_split lost native split')
-        if options.coerce(options.Option('Distance', options.VALUE), '2.5cm') != (25.0, None):
+        dist = options.Option('Distance', options.VALUE)
+        if options.coerce(dist, '2.5cm', model_unit='Millimeters') != (25.0, None):
             raise RuntimeError('option coerce lost native unit coercion')
+        if options.coerce(dist, '2.5cm')[1] is None:
+            raise RuntimeError('option coerce accepted unit suffix without model_unit')
 
     for owner, probe in (('interpolation', interpolation), ('coil', coil),
                          ('catenary', catenary), ('STL', stl), ('OBJ', obj),
