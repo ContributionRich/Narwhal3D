@@ -79,6 +79,7 @@ from . import select
 from . import native_selection
 from . import native_pure
 from . import native_keymap_policy as _keymap_policy
+from . import native_layers_panel as _layers_panel
 # SUB-OBJECT selection (Ctrl+Shift+click). A different chord and a different rule
 # from object selection -- the same chord both selects and deselects, so it
 # TOGGLES -- which is why it is not folded into `select.py`.
@@ -3418,9 +3419,8 @@ _layer_new_btn = None
 
 
 def layer_new_button_at(mouse_x, mouse_y):
-    b = _layer_new_btn
-    return (b is not None and rightpanel.TABS[_right_tab].name == "Layers"
-            and b[0] <= mouse_x < b[2] and b[1] <= mouse_y < b[3])
+    return _layers_panel.box_at(mouse_x, mouse_y, _layer_new_btn,
+                                rightpanel.TABS[_right_tab].name == "Layers")
 
 
 #: the layer ROW boxes the last draw recorded, in WINDOW coordinates,
@@ -3655,54 +3655,41 @@ def layer_rename_cancel():
 
 
 def layer_rename_key(kind, char="", shift=False):
-    """A key while a layer name is being edited. Returns a message to log, "handled",
-    or None when nothing is being edited."""
-    if _layer_edit is None:
+    """A key while a layer name is being edited via Rust ui_core."""
+    action, flags = _layers_panel.rename_key(_layer_edit is not None, kind, shift=shift)
+    if action == _layers_panel.KEY_ACTION_UNHANDLED:
         return None
-    f = _layer_edit["field"]
-    if kind == "enter":
+    if action == _layers_panel.KEY_ACTION_COMMIT:
         return layer_rename_commit() or "handled"
-    if kind in ("tab", "insert"):
+    if action == _layers_panel.KEY_ACTION_COMMIT_AND_NEW:
         return layer_rename_commit(and_new=True) or "handled"
-    if kind == "esc":
+    if action == _layers_panel.KEY_ACTION_CANCEL:
         layer_rename_cancel()
         return "handled"
-    actions = {"back": f.backspace, "delete": f.delete, "select_all": f.select_all,
-               "left": lambda: f.move(-1, select=shift),
-               "right": lambda: f.move(1, select=shift),
-               "home": lambda: f.home(select=shift), "end": lambda: f.end(select=shift)}
-    if kind in actions:
-        actions[kind]()
-    elif kind in ("char", "paste"):
-        f.insert(char)
+    _layers_panel.apply_field_edit(_layer_edit["field"], action, flags, char)
     _tag_redraw_bands()
     return "handled"
 
 
 def layer_panel_press(row_index, column_index, now=None):
-    """A left PRESS on a layer row, with double-click detection on the NAME cell.
-    Returns a line to log (or None). A second press on the same name within
-    `DOUBLE_CLICK_SECONDS` starts the in-place rename."""
+    """A left PRESS on a layer row with Rust double-click detection on Name."""
     global _last_layer_name_click
     import time
 
-    if _layer_edit is not None:
-        msg = layer_rename_commit()          # a click elsewhere accepts the edit
+    now = time.monotonic() if now is None else now
+    last_t, last_row = _last_layer_name_click
+    action, commit_first, _last_layer_name_click = _layers_panel.press(
+        row_index, column_index, len(_layer_row_objs), len(rightpanel.COLUMNS),
+        now, last_t, last_row, DOUBLE_CLICK_SECONDS, _layer_edit is not None,
+    )
+    if commit_first:
+        msg = layer_rename_commit()
         if msg:
             app_state.log(msg)
-    now = time.monotonic() if now is None else now
-    cols = rightpanel.COLUMNS
-    name_col = 0 <= column_index < len(cols) and cols[column_index] == "Name"
-    if name_col and 0 <= row_index < len(_layer_row_objs):
-        last_t, last_row = _last_layer_name_click
-        _last_layer_name_click = (now, row_index)
-        if last_row == row_index and now - last_t <= DOUBLE_CLICK_SECONDS:
-            _last_layer_name_click = (0.0, None)
-            layer_rename_begin(_layer_row_objs[row_index].name)
-            return None
-    else:
-        _last_layer_name_click = (0.0, None)
-    return layer_panel_click(row_index, column_index)
+    if action == _layers_panel.ACTION_BEGIN_RENAME:
+        layer_rename_begin(_layer_row_objs[row_index].name)
+        return None
+    return _dispatch_layer_action(row_index, action)
 
 
 #: the layer a right-click menu was opened on (Blender menus' draw takes no arguments)
@@ -3807,69 +3794,59 @@ def show_layer_menu(layer_name):
     return True
 
 
-def layer_panel_click(row_index, column_index):
-    """Act on a click in the Layers list. Returns a line to log, or None.
-
-    Verified behaviours (the reference CAD application documentation):
-
-    * **Name / Current** -- "A check and shading indicates current layer." Clicking
-      either makes that layer current, which is what a new object then lands on.
-    * **On / Off** -- "Controls global visibility of a layer."
-    * **Lock / Unlock** -- "Controls the selectable state of the objects on a layer."
-
-    `Color` opens the desktop colour picker; `Menu` (the row's "more" button) opens
-    the layer context menu.
-    """
-    if not (0 <= row_index < len(_layer_row_objs)):
+def _dispatch_layer_action(row_index, action):
+    """Host command glue executing a Rust-decided Layers panel action."""
+    if action == _layers_panel.ACTION_NONE or not (0 <= row_index < len(_layer_row_objs)):
         return None
-    layer = _layer_row_objs[row_index]
-    cols = rightpanel.COLUMNS
-    name = cols[column_index] if 0 <= column_index < len(cols) else None
     tree = getattr(app_state, "layers", None)
     if tree is None:
         return None
-
-    msg = None
-    if name in ("Name", "Current"):
+    layer = _layer_row_objs[row_index]
+    if action == _layers_panel.ACTION_SET_CURRENT:
         try:
             app_state.set_current_layer(layer)
         except Exception as e:  # noqa: BLE001
             return f"could not make {layer.name!r} current: {e}"
         msg = f"{layer.name} is the current layer"
-    elif name == "On":
+    elif action == _layers_panel.ACTION_TOGGLE_VISIBLE:
         want = not layer.visible
         tree.set_visible(layer, want)
         _sync_layer_to_document(layer)
         msg = f"{layer.name} is {'on' if want else 'off'}"
-    elif name == "Lock":
+    elif action == _layers_panel.ACTION_TOGGLE_LOCKED:
         want = not layer.locked
         tree.set_locked(layer, want)
         _sync_layer_to_document(layer)
         msg = f"{layer.name} is {'locked' if want else 'unlocked'}"
-    elif name == "Color":
-        # Verified (the reference CAD application documentation): clicking the colour swatch opens a colour
-        # picker; the desktop's own (kdialog / zenity), via colordialog.
+    elif action == _layers_panel.ACTION_PICK_COLOR:
         from . import colordialog
 
-        status, rgb = colordialog.ask_color(f"Layer color: {layer.name}",
-                                            colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3]))
+        status, rgb = colordialog.ask_color(
+            f"Layer color: {layer.name}",
+            colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3]),
+        )
         if status == colordialog.UNAVAILABLE:
             return ("no colour picker is available (kdialog / zenity) -- the layer "
                     "colour cannot be chosen here yet")
         if status != colordialog.OK:
             return None
         return set_layer_color(layer, rgb)
-    elif name == "Menu":
-        # The row's "more" button opens the layer context menu, on RELEASE so it
-        # stays up as a persistent popup (the same rule as the sidebar flyouts).
+    elif action == _layers_panel.ACTION_OPEN_MENU:
         _defer_menu(lambda n=layer.name: show_layer_menu(n))
         return None
     else:
         return None
-
     apply_layer_state()
     _tag_redraw_viewports()
     return msg
+
+
+def layer_panel_click(row_index, column_index):
+    """Act on a click in the Layers list via Rust ui_core action dispatch."""
+    action = _layers_panel.click(
+        row_index, column_index, len(_layer_row_objs), len(rightpanel.COLUMNS),
+    )
+    return _dispatch_layer_action(row_index, action)
 
 
 def _shaded_rgba(rgb):
@@ -5222,18 +5199,10 @@ def _sync_layer_to_document(layer):
 
 
 def layer_row_at(mouse_x, mouse_y):
-    """``(row_index, column_index)`` under the window cursor, or None.
-
-    Tested against the boxes the last draw recorded, which is the rule every other
-    piece of chrome in this file follows.
-    """
-    i = rightpanel.hit_row(mouse_x, mouse_y, _layer_rows)
-    if i is None:
-        return None
-    col = rightpanel.hit_column(mouse_x, _layer_rows[i])
-    if col is None:
-        return None
-    return (i, col)
+    """``(row_index, column_index)`` under the window cursor via Rust ui_core."""
+    return _layers_panel.hit_row_and_column(
+        mouse_x, mouse_y, _layer_rows, rightpanel._layers_metrics(),
+    )
 
 
 def _document_layers():
@@ -5269,15 +5238,13 @@ def layer_search_focused():
 
 
 def layer_search_at(mouse_x, mouse_y):
-    b = _layer_search_box
-    return (b is not None and rightpanel.TABS[_right_tab].name == "Layers"
-            and b[0] <= mouse_x < b[2] and b[1] <= mouse_y < b[3])
+    return _layers_panel.box_at(mouse_x, mouse_y, _layer_search_box,
+                                rightpanel.TABS[_right_tab].name == "Layers")
 
 
 def layer_menu_button_at(mouse_x, mouse_y):
-    b = _layer_menu_btn
-    return (b is not None and rightpanel.TABS[_right_tab].name == "Layers"
-            and b[0] <= mouse_x < b[2] and b[1] <= mouse_y < b[3])
+    return _layers_panel.box_at(mouse_x, mouse_y, _layer_menu_btn,
+                                rightpanel.TABS[_right_tab].name == "Layers")
 
 
 def layer_search_focus(on):
@@ -5291,26 +5258,18 @@ def layer_search_focus(on):
 
 
 def layer_search_key(kind, char="", shift=False):
-    """A key while the search field has focus. Returns "handled", or None when it has
-    no focus. Enter keeps the filter and releases the keyboard; Esc clears it."""
-    if not _layer_search["focus"]:
+    """A key while the search field has focus via Rust ui_core."""
+    action, flags = _layers_panel.search_key(_layer_search["focus"], kind, shift=shift)
+    if action == _layers_panel.KEY_ACTION_UNHANDLED:
         return None
-    f = _layer_search_field()
-    if kind == "enter":
+    if action == _layers_panel.KEY_ACTION_BLUR:
         layer_search_focus(False)
         return "handled"
-    if kind == "esc":
-        f.set_text("")
+    if action == _layers_panel.KEY_ACTION_CLEAR_AND_BLUR:
+        _layer_search_field().set_text("")
         layer_search_focus(False)
         return "handled"
-    actions = {"back": f.backspace, "delete": f.delete, "select_all": f.select_all,
-               "left": lambda: f.move(-1, select=shift),
-               "right": lambda: f.move(1, select=shift),
-               "home": lambda: f.home(select=shift), "end": lambda: f.end(select=shift)}
-    if kind in actions:
-        actions[kind]()
-    elif kind in ("char", "paste"):
-        f.insert(char)
+    _layers_panel.apply_field_edit(_layer_search_field(), action, flags, char)
     _tag_redraw_bands()
     return "handled"
 
@@ -11947,7 +11906,9 @@ def _shell_scroll_at(x, y, direction, horizontal=False):
         return True
     if (rightpanel.TABS[_right_tab].name == 'Layers' and _layer_scroll_layout is not None
             and _inside_box(x, y, _layer_scroll_layout['viewport'])):
-        _layer_scroll = max(0, min(_layer_scroll_layout['max_offset'], _layer_scroll + direction * rightpanel.ROW_H * 3))
+        _layer_scroll = _layers_panel.scroll_step(
+            _layer_scroll, _layer_scroll_layout['max_offset'], direction, rightpanel.ROW_H,
+        )
         _tag_redraw_bands()
         return True
     return False

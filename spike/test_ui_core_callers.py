@@ -49,11 +49,14 @@ def main():
     spec = importlib.util.spec_from_file_location("layer_trace_textfield", ROOT / "narwhal3d/textfield.py")
     tf = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tf)
+    lp_spec = importlib.util.spec_from_file_location("layer_trace_layers_panel", ROOT / "narwhal3d/native_layers_panel.py")
+    lp = importlib.util.module_from_spec(lp_spec)
+    lp_spec.loader.exec_module(lp)
     tree = ast.parse((ROOT / "narwhal3d/ui.py").read_text())
     names = {"layer_rename_begin", "layer_rename_editing", "layer_rename_cancel", "layer_rename_key"}
     nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     assert len(nodes) == len(names)
-    ns = dict(textfield=tf, _layer_edit=None, _tag_redraw_bands=lambda: None)
+    ns = dict(textfield=tf, _layers_panel=lp, _layer_edit=None, _tag_redraw_bands=lambda: None)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "ui.py:layer-functions", "exec"), ns)
     assert ns["layer_rename_begin"]("Original")
     f = ns["_layer_edit"]["field"]

@@ -420,6 +420,79 @@ uint32_t narwhal_ui_curve_pass_call(uint64_t handle, uint32_t op,
     const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
     size_t *required);
 
+/* Layers panel ABI 1 (#374): list layout, bounded scrolling, hit testing,
+ * Unicode casefold filtering, and interaction state machine.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/overlap/argument,
+ * 3 short output buffer or bound exceeded. */
+typedef struct NarwhalLayersMetrics {
+    double header_h, row_h, name_col_w, narrow_col_w, search_h, search_pad;
+    uint32_t column_count, reserved;
+} NarwhalLayersMetrics;
+typedef struct NarwhalLayersCell {
+    int64_t index;
+    double rect[4];
+} NarwhalLayersCell;
+typedef struct NarwhalLayersDivider {
+    double x, y0, y1;
+} NarwhalLayersDivider;
+typedef struct NarwhalLayersLayoutRequest {
+    uint32_t op, flags;
+    double body[4];
+    double offset, width;
+    int64_t n_rows, column_index;
+    NarwhalLayersMetrics metrics;
+} NarwhalLayersLayoutRequest;
+typedef struct NarwhalLayersLayoutReply {
+    uint32_t has_search, reserved;
+    double search[4], header[4], viewport[4], list[4], cell_rect[4];
+    double name_col_width, col_x0, col_x1, offset, max_offset, content_extent;
+    uint64_t total, cell_count, divider_count;
+} NarwhalLayersLayoutReply;
+typedef struct NarwhalLayersHitRequest {
+    uint32_t op, flags;
+    double x, y;
+    double box_rect[4];
+    NarwhalLayersMetrics metrics;
+} NarwhalLayersHitRequest;
+typedef struct NarwhalLayersHitReply {
+    uint32_t hit, reserved;
+    int64_t row_index, column_index;
+} NarwhalLayersHitReply;
+typedef struct NarwhalLayersInteractRequest {
+    uint32_t op, flags;
+    int64_t row_index, column_index, row_count, column_count;
+    uint32_t key_kind, reserved;
+    double now, last_click_time;
+    int64_t last_click_row;
+    double double_click_seconds, offset, max_offset, direction, row_h;
+} NarwhalLayersInteractRequest;
+typedef struct NarwhalLayersInteractReply {
+    uint32_t action, flags;
+    double new_last_click_time;
+    int64_t new_last_click_row;
+    double new_offset;
+} NarwhalLayersInteractReply;
+uint32_t narwhal_ui_layers_panel_abi(void);
+uint32_t narwhal_ui_layers_panel_layout(
+    const NarwhalLayersLayoutRequest *request, size_t request_bytes,
+    const int64_t *indices, size_t index_count,
+    NarwhalLayersCell *cells_out, NarwhalLayersCell *hit_cells_out, size_t cell_capacity,
+    NarwhalLayersDivider *dividers_out, size_t divider_capacity,
+    NarwhalLayersLayoutReply *reply_out, size_t reply_bytes);
+uint32_t narwhal_ui_layers_panel_hit(
+    const NarwhalLayersHitRequest *request, size_t request_bytes,
+    const NarwhalLayersCell *cells, size_t cell_count,
+    const NarwhalLayersCell *hit_cells, size_t hit_cell_count,
+    NarwhalLayersHitReply *reply_out, size_t reply_bytes);
+uint32_t narwhal_ui_layers_panel_filter(
+    const uint8_t *query_utf8, size_t query_len,
+    const uint8_t *names_utf8, size_t names_len,
+    const uint64_t *name_offsets, size_t name_count,
+    uint64_t *out_indices, size_t out_capacity, size_t *out_count);
+uint32_t narwhal_ui_layers_panel_interact(
+    const NarwhalLayersInteractRequest *request, size_t request_bytes,
+    NarwhalLayersInteractReply *reply_out, size_t reply_bytes);
+
 #ifdef __cplusplus
 }
 #endif

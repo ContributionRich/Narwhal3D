@@ -456,6 +456,37 @@ except ValueError:
 else:
     check("zero row height rejected instead of losing rows", False)
 
+print("\n== Rust Layers panel filter (Unicode/nested) & interaction adapter (#374) ==")
+uni_names = ["Straße", "Überbau", "Ωmega", "Building::Floor 01::Walls", "Building::Floor 02::Doors", "ﬁle"]
+check("Unicode casefold matches German eszett and ligatures",
+      rp.filter_layer_indices(uni_names, "STRASSE") == [0]
+      and rp.filter_layer_indices(uni_names, "FILE") == [5]
+      and rp.filter_layer_indices(uni_names, "ωMEGA") == [2])
+check("nested layer paths filter case-insensitively keeping order",
+      rp.filter_layer_indices(uni_names, "building::") == [3, 4]
+      and rp.filter_layer_indices(uni_names, "floor 01") == [3])
+lp = rp._layers_panel
+check("rename keys: Enter commits, Tab/Insert commits+new, Esc cancels",
+      lp.rename_key(True, "enter")[0] == lp.KEY_ACTION_COMMIT
+      and lp.rename_key(True, "tab")[0] == lp.KEY_ACTION_COMMIT_AND_NEW
+      and lp.rename_key(True, "insert")[0] == lp.KEY_ACTION_COMMIT_AND_NEW
+      and lp.rename_key(True, "esc")[0] == lp.KEY_ACTION_CANCEL
+      and lp.rename_key(False, "enter")[0] == lp.KEY_ACTION_UNHANDLED)
+check("search keys: Enter blurs, Esc clears+blurs, unfocused ignores",
+      lp.search_key(True, "enter")[0] == lp.KEY_ACTION_BLUR
+      and lp.search_key(True, "esc")[0] == lp.KEY_ACTION_CLEAR_AND_BLUR
+      and lp.search_key(False, "esc")[0] == lp.KEY_ACTION_UNHANDLED)
+act1, cf1, mem1 = lp.press(1, 0, 3, 6, 10.0, 0.0, None, 0.4, False)
+act2, cf2, mem2 = lp.press(1, 0, 3, 6, 10.2, mem1[0], mem1[1], 0.4, False)
+check("double-click on Name cell begins rename; single click sets current",
+      act1 == lp.ACTION_SET_CURRENT and not cf1 and mem1 == (10.0, 1)
+      and act2 == lp.ACTION_BEGIN_RENAME and not cf2 and mem2 == (0.0, None))
+check("direct clicks dispatch visibility, lock, color, and menu actions",
+      lp.click(0, 3, 2, 6) == lp.ACTION_TOGGLE_VISIBLE
+      and lp.click(0, 4, 2, 6) == lp.ACTION_TOGGLE_LOCKED
+      and lp.click(0, 2, 2, 6) == lp.ACTION_PICK_COLOR
+      and lp.click(0, 5, 2, 6) == lp.ACTION_OPEN_MENU)
+
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
     print("FAILURES:")

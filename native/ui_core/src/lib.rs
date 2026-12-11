@@ -23,6 +23,10 @@ pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]
 mod keymap_policy_tests;
+pub mod layers_panel;
+mod layers_panel_ffi;
+#[cfg(test)]
+mod layers_panel_tests;
 mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;

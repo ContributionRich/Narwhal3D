@@ -453,7 +453,8 @@ def verify_ui_core_identity(path: Path) -> dict[str, object]:
         "narwhal_transcript_abi": 1, "narwhal_transcript_capabilities": 7,
         "narwhal_ui_cmdbar_abi": 1, "narwhal_ui_completion_abi": 1,
         "narwhal_ui_content_abi": 1, "narwhal_ui_keymap_policy_abi": 1,
-        "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_text_layout_abi": 1,
+        "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_layers_panel_abi": 1,
+        "narwhal_ui_text_layout_abi": 1,
         "narwhal_ui_theme_abi": 1,
     })
     if identity["exports"] != UI_CORE_EXPORTS:
