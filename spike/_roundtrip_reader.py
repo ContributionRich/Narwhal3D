@@ -64,6 +64,8 @@ def _write(target, other):
     kinds = {
         "fillet": lambda: ef.fillet_edges(bridge.make_box((0, 0, 0), (4, 4, 0), 4.0), 0.5),
         "chamfer": lambda: ef.chamfer_edges(bridge.make_box((0, 0, 0), (4, 4, 0), 4.0), 0.5),
+        "offset": lambda: bridge.offset_polysurface_occt(
+            bridge.make_box((0, 0, 0), (10, 10, 0), 10.0), 1.0, solid=True),
         "pipe+cap": lambda: sweep.pipe(
             bridge.make_arc((6, 0, 0), (0, 6, 0), (-6, 0, 0)), 1.5, cap="Flat"),
         "boolean": lambda: bridge.boolean_brep(

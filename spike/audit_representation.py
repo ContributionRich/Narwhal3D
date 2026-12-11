@@ -202,6 +202,19 @@ row("shell_occt (10-cube, top removed)", "11 planar, closed",
 row("offset_surface_solid (open cylinder wall)", "2 curved + 2 planar",
     lambda: bridge.offset_surface_solid(bridge.make_revolve(
         bridge.make_line((5, 0, 0), (5, 0, 10)), (0, 0, 0), (0, 0, 1)), 1.0))
+row("offset_polysurface_occt (10-cube +1)", "6 planar, closed",
+    lambda: bridge.offset_polysurface_occt(
+        bridge.make_box((0, 0, 0), (10, 10, 0), 10.0), 1.0, solid=True))
+row("offset_polysurface_occt (drilled box +0.5)", "1 curved + 6 planar",
+    lambda: bridge.offset_polysurface_occt(
+        bridge.boolean_brep(
+            bridge.make_box((0, 0, 0), (10, 10, 0), 10.0),
+            bridge.make_cylinder((5, 5, -1), 2.0, 12.0),
+            "DIFFERENCE",
+        ),
+        0.5,
+        solid=True,
+    ))
 # A cylinder scaled (2,1,1) is an elliptic cylinder with one smooth side.
 row("transform_geometry (cylinder scaled 2,1,1)", "1 curved + 2 planar",
     lambda: bridge.transform_geometry(
@@ -1012,6 +1025,42 @@ try:
             ROUNDTRIP.append(("airtight after reload", _ob6.is_airtight(_m6b), ""))
             ROUNDTRIP.append(("and honest again", kernel.honesty_problem(_g6) is None,
                               f"describe: {kernel.describe(_g6)[:46]}"))
+
+    # Pipe Cap=Round and Thick (Flat/Round/None) save/reload round trips
+    # Exact polysurface/solid offset save, reload, and re-offset round trip (#464)
+    _off_box = bridge.make_box((0, 0, 0), (10, 10, 0), 10.0)
+    _off_1 = bridge.offset_polysurface_occt(_off_box, 1.0, solid=True)
+    _off_path = os.path.join(ROOT, "artifacts", "audit_offset_roundtrip.3dm")
+    os.makedirs(os.path.dirname(_off_path), exist_ok=True)
+    _fo = r3.File3dm()
+    _fo.Objects.AddBrep(_off_1)
+    _fo.Write(_off_path, 8)
+    _oback = r3.File3dm.Read(_off_path)
+    _ogeoms = [o.Geometry for o in _oback.Objects]
+    kernel.forget_masters()
+    _orest, _olost = bridge.rehydrate_document(_ogeoms)
+    ROUNDTRIP.append(("offset solid rehydrates after reload",
+                      _orest == 1 and _olost == 0,
+                      f"restored={_orest} lost={_olost}"))
+    _om = kernel.master_of(_ogeoms[0]) if _ogeoms else None
+    if _om is None:
+        ROUNDTRIP.append(("offset solid rebuilt exact master", False, "no master"))
+    else:
+        _ov1 = _ob6.volume(_om)
+        ROUNDTRIP.append(("offset solid exact after reload (vol 1728)",
+                          _ob6.face_types(_om) == {"PLANE": 6}
+                          and abs(_ov1 - 1728.0) < 1e-9
+                          and _ob6.is_airtight(_om),
+                          f"{_ob6.face_types(_om)} vol {_ov1:.6f}"))
+        _off_2 = bridge.offset_polysurface_occt(_ogeoms[0], 0.5, solid=True)
+        _om2 = kernel.master_of(_off_2)
+        _ov2 = _ob6.volume(_om2) if _om2 is not None else -1.0
+        ROUNDTRIP.append(("offset again after reload (vol 2197)",
+                          _om2 is not None
+                          and _ob6.face_types(_om2) == {"PLANE": 6}
+                          and abs(_ov2 - 2197.0) < 1e-9
+                          and _ob6.is_airtight(_om2),
+                          f"vol {_ov2:.6f} (wanted 2197.0)"))
 
     # Pipe Cap=Round and Thick (Flat/Round/None) save/reload round trips
     _pipe_cases = [

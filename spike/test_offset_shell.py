@@ -215,7 +215,7 @@ class OffsetShellNativeTests(unittest.TestCase):
                 native_offset_shell.validate_shell_edit(good_recipe, bad_t)
 
     def test_direct_c_abi_short_buffer_overlap_and_sentinels(self):
-        fn_tp, fn_th, fn_se = native_offset_shell._binding()
+        fn_tp, fn_th, fn_se, _fn_op = native_offset_shell._binding()
 
         # ThroughPoint: null output / overlap / zero distance preserve sentinel
         pt = (ctypes.c_double * 3)(1.0, 2.0, 4.0)
@@ -572,20 +572,29 @@ class _IsolatedCommandsTestBase(unittest.TestCase):
         bridge_tree = ast.parse(bridge_src, filename=str(ROOT / "narwhal3d" / "bridge.py"))
         edit_nodes = [
             node for node in bridge_tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "edit_shell_thickness_occt"
+            if isinstance(node, ast.FunctionDef)
+            and node.name in ("edit_shell_thickness_occt", "offset_polysurface_occt")
         ]
-        self.assertEqual(len(edit_nodes), 1)
+        self.assertEqual(len(edit_nodes), 2)
         bridge_ns = {
             "__name__": "narwhal3d.bridge",
             "__package__": "narwhal3d",
+            "r3": fake_r3,
             "_occt": lambda: None if occt_fail["missing"] else fake_occt,
             "_kernel": lambda: fake_kernel,
+            "_occt_operand": lambda geom: (
+                {"shape": fake_kernel.recipe_of(geom)}
+                if geom is not None and fake_kernel.recipe_of(geom)
+                else None
+            ),
+            "record_exact_recipe": lambda geom: False,
             "occt_backed": lambda out_shape, rec: _FakeBrep(recipe=rec),
         }
         bridge_ast = ast.Module(body=edit_nodes, type_ignores=[])
         ast.fix_missing_locations(bridge_ast)
         exec(compile(bridge_ast, str(ROOT / "narwhal3d" / "bridge.py"), "exec"), bridge_ns)
         _edit_shell_thickness_occt = bridge_ns["edit_shell_thickness_occt"]
+        _offset_polysurface_occt = bridge_ns["offset_polysurface_occt"]
 
         def _shell_occt(geom, remove_points, thickness, remove_faces=()):
             shell_calls.append((geom, list(remove_points), float(thickness), list(remove_faces)))
@@ -600,6 +609,7 @@ class _IsolatedCommandsTestBase(unittest.TestCase):
         fake_bridge = types.ModuleType("narwhal3d.bridge")
         fake_bridge.is_single_surface = lambda geom: bool(getattr(geom, "_single_surface", False))
         fake_bridge.offset_surface_solid = _offset_surface_solid
+        fake_bridge.offset_polysurface_occt = _offset_polysurface_occt
         fake_bridge.shell_occt = _shell_occt
         fake_bridge.edit_shell_thickness_occt = _edit_shell_thickness_occt
         self._install_stub("narwhal3d.bridge", fake_bridge)
@@ -931,6 +941,269 @@ class CommandWiringTests(_IsolatedCommandsTestBase):
         self.assertFalse(done0)
         self.assertIn("first", msg0)
         self.assertEqual(cmd0.active_modes(), set())
+
+    def test_offsetsrf_polysurface_command_wiring_options_refusal_and_undo(self):
+        # 1. Exact polysurface/solid offset records durable "offset" recipe and single Undo
+        ctx = _FakeCtx(self.env.fake_bpy_objects)
+        box_recipe = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
+        ctx.add("Box1", _FakeBrep(recipe=box_recipe, single_surface=False))
+        self.env.OffsetSrfCmd._sticky_distance[0] = 1.0
+
+        _, msg, done = self._drive(self.env.OffsetSrfCmd, [""], ctx, select=["Box1"])
+        self.assertTrue(done, msg)
+        self.assertIn("Created", msg)
+        self.assertEqual(ctx.undo.records, ["OffsetSrf"])
+        self.assertEqual(len(ctx.model.removed_ids), 1)
+        self.assertEqual(len(self.env.replayed_recipes), 1)
+        rec = self.env.replayed_recipes[-1]
+        self.assertEqual(rec["kind"], "offset")
+        self.assertEqual(rec["a"], box_recipe)
+        self.assertAlmostEqual(rec["distance"], 1.0, places=12)
+        self.assertTrue(rec["solid"])
+
+        # 2. FlipAll negates distance and DeleteInput=No preserves input
+        ctx2 = _FakeCtx(self.env.fake_bpy_objects)
+        ctx2.add("Box2", _FakeBrep(recipe=box_recipe, single_surface=False))
+        _, msg2, done2 = self._drive(
+            self.env.OffsetSrfCmd,
+            ["DeleteInput=No", "Solid=No", "FlipAll", ""],
+            ctx2,
+            select=["Box2"],
+        )
+        self.assertTrue(done2, msg2)
+        self.assertIsNotNone(ctx2.geom_by_name("Box2"))
+        self.assertEqual(ctx2.model.removed_ids, [])
+        self.assertAlmostEqual(self.env.replayed_recipes[-1]["distance"], -1.0, places=12)
+        self.assertFalse(self.env.replayed_recipes[-1]["solid"])
+
+        # 3. Corner=Round remains refused by name
+        ctx3 = _FakeCtx(self.env.fake_bpy_objects)
+        ctx3.add("Box3", _FakeBrep(recipe=box_recipe, single_surface=False))
+        cmd3, msg3, done3 = self._drive(
+            self.env.OffsetSrfCmd, ["Corner=Round"], ctx3, select=["Box3"]
+        )
+        self.assertFalse(done3)
+        self.assertIn("Corner", msg3)
+        self.assertIn("not implemented", msg3)
+        self.assertEqual(cmd3.opt["Corner"], "Sharp")
+
+        # 4. Proxy-only brep (no master / no recipe) is refused by name with zero mutation
+        ctx4 = _FakeCtx(self.env.fake_bpy_objects)
+        ctx4.add("ProxyBrep", _FakeBrep(recipe=None, single_surface=False))
+        _, msg4, done4 = self._drive(self.env.OffsetSrfCmd, [""], ctx4, select=["ProxyBrep"])
+        self.assertTrue(done4)
+        self.assertIn("proxy-only", msg4)
+        self.assertIsNotNone(ctx4.geom_by_name("ProxyBrep"))
+        self.assertEqual(ctx4.added, [])
+        self.assertEqual(ctx4.model.removed_ids, [])
+
+
+class OffsetPolysurfacePlanNativeTests(unittest.TestCase):
+    def setUp(self):
+        native_offset_shell._reset_for_tests()
+
+    def test_plan_offset_polysurface_parity_and_refusals(self):
+        before = native_offset_shell._native_calls
+        d, thick, closed = native_offset_shell.plan_offset_polysurface(
+            1.0, solid=True, corner="Sharp", is_closed_input=True, tolerance=1e-6
+        )
+        self.assertEqual(native_offset_shell._native_calls, before + 1)
+        self.assertAlmostEqual(d, 1.0, places=12)
+        self.assertFalse(thick)
+        self.assertTrue(closed)
+
+        d2, thick2, closed2 = native_offset_shell.plan_offset_polysurface(
+            1.0, solid=True, corner="Sharp", is_closed_input=False, tolerance=1e-6
+        )
+        self.assertAlmostEqual(d2, 1.0, places=12)
+        self.assertTrue(thick2)
+        self.assertTrue(closed2)
+
+        d3, thick3, closed3 = native_offset_shell.plan_offset_polysurface(
+            -0.5, solid=False, corner="Sharp", is_closed_input=False, tolerance=1e-6
+        )
+        self.assertAlmostEqual(d3, -0.5, places=12)
+        self.assertFalse(thick3)
+        self.assertFalse(closed3)
+
+        with self.assertRaisesRegex(ValueError, "Corner=Round"):
+            native_offset_shell.plan_offset_polysurface(
+                1.0, solid=True, corner="Round", is_closed_input=True, tolerance=1e-6
+            )
+        with self.assertRaisesRegex(ValueError, "zero"):
+            native_offset_shell.plan_offset_polysurface(
+                0.0, solid=True, corner="Sharp", is_closed_input=True, tolerance=1e-6
+            )
+
+
+try:
+    import OCP.BRepOffset  # noqa: F401
+    _HAVE_OCP = True
+except ImportError:
+    _HAVE_OCP = False
+
+
+@unittest.skipUnless(_HAVE_RHINO3DM and _HAVE_OCP, "requires rhino3dm and OCP")
+class OffsetPolysurfaceExactOCCTTests(unittest.TestCase):
+    """Exact OCCT + rhino3dm verification for #464 acceptance criteria."""
+
+    @staticmethod
+    def _replay_for_test(occt_mod, recipe):
+        """Test-only OCP replay helper when narwhal_geometry_core is absent on host."""
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        kind = recipe["kind"]
+        if kind == "box":
+            return BRepPrimAPI_MakeBox(
+                float(recipe["dx"]), float(recipe["dy"]), float(recipe["dz"])
+            ).Shape()
+        if kind == "cylinder":
+            r = float(recipe["radius"])
+            h = float(recipe["height"])
+            xform = recipe.get("xform")
+            tx, ty, tz = (
+                (float(xform[3]), float(xform[7]), float(xform[11]))
+                if xform and len(xform) == 16
+                else (0.0, 0.0, 0.0)
+            )
+            return BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(tx, ty, tz), gp_Dir(0, 0, 1)), r, h
+            ).Shape()
+        if kind == "boolean" and recipe["op"] == "DIFFERENCE":
+            a = OffsetPolysurfaceExactOCCTTests._replay_for_test(occt_mod, recipe["a"])
+            b = OffsetPolysurfaceExactOCCTTests._replay_for_test(occt_mod, recipe["b"])
+            return BRepAlgoAPI_Cut(a, b).Shape()
+        if kind == "offset":
+            base = OffsetPolysurfaceExactOCCTTests._replay_for_test(occt_mod, recipe["a"])
+            return occt_mod.offset_shape(
+                base, float(recipe["distance"]), solid=bool(recipe.get("solid", False))
+            )
+        raise AssertionError(f"unexpected test recipe kind: {kind!r}")
+
+    def test_exact_box_drilled_hole_open_shell_and_save_reload_replay(self):
+        import tempfile
+        import rhino3dm as r3
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.GeomAbs import GeomAbs_Cylinder
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+        from narwhal3d import kernel
+        from narwhal3d.kernel import occt_backend as occt
+
+        def _ocp_volume(sh):
+            props = GProp_GProps()
+            BRepGProp.VolumeProperties_s(sh, props)
+            return float(props.Mass())
+
+        # 1. 10x10x10 box offset outward by +1 (sharp corner mode) -> 12x12x12 solid, 6 PLANEs
+        box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape()
+        out_box = occt.offset_shape(box, 1.0, solid=True)
+        self.assertTrue(occt.is_airtight(out_box))
+        self.assertTrue(occt.is_valid(out_box))
+        self.assertEqual(occt.face_types(out_box), {"PLANE": 6})
+        self.assertAlmostEqual(_ocp_volume(out_box), 12.0 ** 3, delta=1e-9)
+
+        # 2. Box with drilled cylinder hole (r=2.0) offset outward by +0.5 -> 1 CYLINDER r=1.5
+        cyl = BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(5.0, 5.0, -1.0), gp_Dir(0, 0, 1)), 2.0, 12.0
+        ).Shape()
+        drilled = BRepAlgoAPI_Cut(box, cyl).Shape()
+        out_drilled = occt.offset_shape(drilled, 0.5, solid=True)
+        self.assertTrue(occt.is_airtight(out_drilled))
+        self.assertTrue(occt.is_valid(out_drilled))
+        self.assertEqual(occt.face_types(out_drilled), {"PLANE": 6, "CYLINDER": 1})
+        cyl_radii = []
+        exp = TopExp_Explorer(out_drilled, TopAbs_FACE)
+        while exp.More():
+            ad = BRepAdaptor_Surface(TopoDS.Face(exp.Current()), True)
+            if ad.GetType() == GeomAbs_Cylinder:
+                cyl_radii.append(ad.Cylinder().Radius())
+            exp.Next()
+        self.assertEqual(len(cyl_radii), 1)
+        self.assertAlmostEqual(cyl_radii[0], 1.5, delta=1e-9)
+        expected_drilled_vol = 11.0 ** 3 - math.pi * (1.5 ** 2) * 11.0
+        self.assertAlmostEqual(_ocp_volume(out_drilled), expected_drilled_vol, delta=1e-9)
+
+        # 3. Open 5-face polysurface: Solid=True -> thickened solid (vol 584); Solid=False -> open
+        sew = BRepBuilderAPI_Sewing(1e-6)
+        exp2 = TopExp_Explorer(box, TopAbs_FACE)
+        while exp2.More():
+            f = TopoDS.Face(exp2.Current())
+            props = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(f, props)
+            if abs(props.CentreOfMass().Z() - 10.0) > 1e-3:
+                sew.Add(f)
+            exp2.Next()
+        sew.Perform()
+        open_box = sew.SewedShape()
+        thick_open = occt.offset_shape(open_box, 1.0, solid=True)
+        self.assertTrue(occt.is_airtight(thick_open))
+        self.assertAlmostEqual(_ocp_volume(thick_open), 12.0 * 12.0 * 11.0 - 1000.0, delta=1e-9)
+        shell_open = occt.offset_shape(open_box, 1.0, solid=False)
+        self.assertTrue(occt.is_valid(shell_open))
+        self.assertFalse(occt.is_airtight(shell_open))
+
+        # 4. Self-intersecting / collapsing offset (box -6) refused with KernelError
+        with self.assertRaises(occt.KernelError):
+            occt.offset_shape(box, -6.0, solid=True)
+
+        # 5. Save, reload, rehydrate, and offset again using bridge.offset_polysurface_occt
+        from narwhal3d import bridge
+
+        def _test_from_recipe(rec):
+            return self._replay_for_test(occt, rec)
+
+        with patch.object(occt, "from_recipe", side_effect=_test_from_recipe):
+            box_brep = r3.Brep.CreateFromBox(
+                r3.Box(r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(10, 10, 10)))
+            )
+            kernel.record_recipe(box_brep, {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0})
+            kernel.register_master(box_brep, box)
+
+            off1 = bridge.offset_polysurface_occt(box_brep, 1.0, solid=True)
+            rec1 = kernel.recipe_of(off1)
+            self.assertIsNotNone(rec1)
+            self.assertEqual(rec1.get("kind"), "offset")
+
+            with tempfile.TemporaryDirectory() as td:
+                path = os.path.join(td, "offset_roundtrip.3dm")
+                f3 = r3.File3dm()
+                f3.Objects.AddBrep(off1)
+                f3.Write(path, 8)
+                back = r3.File3dm.Read(path)
+                geoms = [o.Geometry for o in back.Objects]
+                kernel.forget_masters()
+                restored, lost = bridge.rehydrate_document(geoms)
+                self.assertEqual((restored, lost), (1, 0))
+                reloaded = geoms[0]
+                m1 = kernel.master_of(reloaded)
+                self.assertIsNotNone(m1)
+                self.assertAlmostEqual(_ocp_volume(m1), 1728.0, delta=1e-9)
+
+                # Offset again after reload -> 13x13x13 solid (vol 2197)
+                off2 = bridge.offset_polysurface_occt(reloaded, 0.5, solid=True)
+                m2 = kernel.master_of(off2)
+                self.assertIsNotNone(m2)
+                self.assertEqual(occt.face_types(m2), {"PLANE": 6})
+                self.assertAlmostEqual(_ocp_volume(m2), 13.0 ** 3, delta=1e-9)
+                self.assertTrue(occt.is_airtight(m2))
+
+            # 6. Proxy-only brep (no master, no recipe) refused by name
+            proxy_only = r3.Brep.CreateFromBox(
+                r3.Box(r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 2)))
+            )
+            with patch.object(bridge, "record_exact_recipe", return_value=False):
+                with self.assertRaisesRegex(ValueError, "proxy-only"):
+                    bridge.offset_polysurface_occt(proxy_only, 1.0, solid=True)
 
 
 if __name__ == "__main__":

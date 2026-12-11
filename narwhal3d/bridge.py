@@ -8827,6 +8827,43 @@ def offset_surface_solid(geom, distance):
     return occt_backed(out, rec)
 
 
+def offset_polysurface_occt(geom, distance, *, solid=False, corner="Sharp", tolerance=0.0):
+    """OffsetSrf on a joined polysurface or closed solid (exact OCCT offset, sharp corners).
+
+    Records a durable ``offset`` recipe node so the result rebuilds exactly after save/reload.
+    Refuses proxy-only breps (no exact master/recipe), unsupported corner modes, and invalid or
+    self-intersecting offsets by name with ``ValueError``.
+    """
+    from . import native_offset_shell
+
+    occt = _occt()
+    if occt is None:
+        raise ValueError("OffsetSrf on polysurfaces needs the OCCT kernel, which is not installed")
+    k = _kernel()
+    shape = _occt_operand(geom)
+    base = k.recipe_of(geom)
+    if (shape is None or not base) and isinstance(geom, r3.Brep) and record_exact_recipe(geom):
+        shape, base = k.master_of(geom), k.recipe_of(geom)
+    if shape is None or not base:
+        raise ValueError("that polysurface is a proxy-only brep with no exact master or recipe")
+    is_closed = bool(occt.is_airtight(shape))
+    dist, _thickening, expect_closed = native_offset_shell.plan_offset_polysurface(
+        distance,
+        solid=bool(solid),
+        corner=corner,
+        is_closed_input=is_closed,
+        tolerance=tolerance,
+    )
+    recipe = {"kind": "offset", "a": base, "distance": float(dist), "solid": bool(solid)}
+    try:
+        out = occt.from_recipe(recipe)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(str(e)) from e
+    if expect_closed and not occt.is_airtight(out):
+        raise ValueError("the offset solid is not airtight")
+    return occt_backed(out, recipe)
+
+
 def cap_planar_holes_occt(geom, tolerance=1e-6):
     """Exact planar lids at document absolute `tolerance`, or None with a reason.
 

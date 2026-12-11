@@ -8543,16 +8543,18 @@ class ShellCmd(Command):
 
 class OffsetSrfCmd(Command):
     """`OffsetSrf` -- the command behavior. prompts in the command UI: "Select
-    surfaces or polysurfaces to offset", "Signed offset distance". builds Solid=Yes
+    surfaces or polysurfaces to offset", "Signed offset distance". Builds Solid=Yes
     ("Makes a closed solid from the input and offset surfaces by lofting a ruled surface
     between all of the matching edges") EXACTLY for a single surface -- OCCT
     MakeThickSolidBySimple; "When a plane, torus, sphere, open cylinder, or open cone surface
-    is offset, the resulting surface is exact". Solid=No (the offset surface alone) uses the
-    existing `offset.surface_offset`. `ThroughPoint` (at the flip prompt) asks for a point
-    and offsets by its signed distance from the surface along the normal at the closest
-    point, without changing the sticky Distance. Declared, not built: Corner, FlipAll,
-    Loose, Tolerance, BothSides. Polysurfaces are refused by name. Solid defaults No
-    (the help gives no default), DeleteInput No."""
+    is offset, the resulting surface is exact". Solid=No on a single surface uses
+    `offset.surface_offset`. Joined polysurfaces and closed solids are offset as one
+    analytic OCCT shape via `bridge.offset_polysurface_occt` (`BRepOffset_MakeOffset`,
+    sharp corner mode) with a durable `offset` recipe node so results rebuild after
+    save/reload; proxy-only breps are refused by name. `ThroughPoint` (at the flip prompt)
+    asks for a point and offsets a single surface by its signed distance along the normal
+    at the closest point, without changing the sticky Distance. `FlipAll` flips the offset
+    direction. Declared, not built: Corner=Round, Loose, Tolerance, BothSides."""
     name = "OffsetSrf"
     description = "Offset a surface along its normal; Solid=Yes makes the solid between them."
     # MEASURED (research_all_13 #093): with the surface preselected the prompt is "Select
@@ -8680,9 +8682,22 @@ class OffsetSrfCmd(Command):
         if not isinstance(geom, r3.Brep):
             return f"OffsetSrf: {name!r} is not a surface", True
         if not bridge.is_single_surface(geom):
-            return ("OffsetSrf: offsetting POLYSURFACES is not implemented yet -- a single "
-                    "surface is"), True
-        if self.opt.get("Solid"):
+            try:
+                out = bridge.offset_polysurface_occt(
+                    geom,
+                    distance,
+                    solid=bool(self.opt.get("Solid")),
+                    corner=str(self.opt.get("Corner", "Sharp")),
+                    tolerance=_document_tolerance(ctx),
+                )
+            except ValueError as e:
+                return f"OffsetSrf: {e}", True
+            base = (
+                "Solid"
+                if (self.opt.get("Solid") or getattr(out, "IsSolid", False))
+                else "Polysurface"
+            )
+        elif self.opt.get("Solid"):
             try:
                 out = bridge.offset_surface_solid(geom, distance)
             except ValueError as e:
