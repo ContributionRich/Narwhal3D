@@ -9108,13 +9108,26 @@ class LoftCmd(Command):
             self.opt["Style"] = msg.split("=", 1)[1]
         elif msg.startswith("Closed="):
             self.opt["Closed"] = msg.split("=", 1)[1] == "Yes"
-        if reply.prompt.startswith(("Start point for loft", "End point for loft")) or msg.startswith("Loft start point set"):
+        if reply.prompt.startswith("Start point for loft"):
+            self.steps = [("Start point for loft:", POINT)]
+            self.step_index = 0
             self._point_active = True
+        elif reply.prompt.startswith("End point for loft"):
+            self.steps = [("End point for loft:", POINT)]
+            self.step_index = 0
+            self._point_active = True
+        else:
+            self.steps = [("Select curves to loft:", OBJECTS_MULTI)]
+            if msg.startswith("Loft start point set"):
+                self._point_active = True
 
     def _close_session(self):
         if self._native is not None:
             self._native.close()
             self._native = None
+
+    def on_cancel(self):
+        self._close_session()
 
     def _open_session(self, ctx, preselect=()):
         cp, rev = self._active_cplane(ctx), self._loft_revision(ctx)
@@ -9124,12 +9137,16 @@ class LoftCmd(Command):
             native_command.COMMAND_LOFT, rev, cp, coords.MODEL_UNIT, () if preset else preselect)
         reply = self._native.first
         if preset:
-            if style != "Normal":
-                reply = self._native.feed(native_command.INPUT_TEXT, f"Style={style}", rev, cp, coords.MODEL_UNIT)
-            if closed:
-                reply = self._native.feed(native_command.INPUT_TEXT, "Closed=Yes", rev, cp, coords.MODEL_UNIT)
-            if preselect:
-                reply = self._native.feed(native_command.INPUT_ENTER, "", rev, cp, coords.MODEL_UNIT, preselect)
+            try:
+                if style != "Normal":
+                    reply = self._native.feed(native_command.INPUT_TEXT, f"Style={style}", rev, cp, coords.MODEL_UNIT)
+                if closed:
+                    reply = self._native.feed(native_command.INPUT_TEXT, "Closed=Yes", rev, cp, coords.MODEL_UNIT)
+                if preselect:
+                    reply = self._native.feed(native_command.INPUT_ENTER, "", rev, cp, coords.MODEL_UNIT, preselect)
+            except BaseException:
+                self._close_session()
+                raise
         self._sync_reply(reply)
         return reply
 
@@ -9151,8 +9168,8 @@ class LoftCmd(Command):
         if self._native is None:
             self._open_session(ctx)
         raw, sel, is_sub = (text or "").strip(), [], False
-        if not (self._native_prompt or "").startswith(("Start point for loft", "End point for loft")) and (
-                not raw or raw.lower().startswith("p")):
+        if (self._native_prompt or "").startswith("Select curves to loft") and (
+                not raw or (raw.lower() in ("p", "po", "poi", "poin", "point") and not self.opt.get("Closed"))):
             try:
                 sel, is_sub = self._loft_selection(ctx)
             except curve_inputs.CurveInputError as exc:
@@ -9260,7 +9277,7 @@ class LoftCmd(Command):
             self._close_session()
 
     def execute(self, ctx: NarwhalContext):
-        names = list(self.args[0]) if self.args else []
+        names = (list(self.args[0]) if isinstance(self.args[0], (list, tuple)) else list(self.args)) if self.args else []
         style, closed = self.opt.get("Style", "Normal"), bool(self.opt.get("Closed"))
         brep, count, err = self._build_loft(ctx, names, style, closed, None, None)
         if err is not None:
