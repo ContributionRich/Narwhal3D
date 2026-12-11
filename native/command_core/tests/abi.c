@@ -281,6 +281,50 @@ int main(void) {
     CHECK(circle_out[1][0] == 1.0 && circle_out[2][1] == 1.0 && circle_out[3][0] == 2.5);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
+    /* Arc (#322): Center, Start, 90 deg becomes one CREATE_ARC effect whose points are
+     * {start, on_arc, end}; preview_points reads the collected world points before finish. */
+    NcSessionConfig arcing = {NC_ABI_VERSION, sizeof arcing, NC_COMMAND_ARC, 0, 5, NULL};
+    r = reply();
+    created = nc_session_create(&arcing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *arc_inputs[3] = {"1,1,0", "4,1,0", "90"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 5;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)arc_inputs[i];
+        input.text_len = strlen(arc_inputs[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+        if (i == 1) {
+            double preview_out[2][3];
+            memset(&points, 0, sizeof points);
+            points.version = NC_ABI_VERSION;
+            points.size = sizeof points;
+            points.points = preview_out;
+            points.points_capacity = 2;
+            CHECK(nc_session_preview_points(created.session, &points) == NC_OK && points.count == 2);
+            CHECK(preview_out[0][0] == 1.0 && preview_out[1][0] == 4.0);
+        }
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_ARC);
+    CHECK(r.point[0] == 4.0 && r.point[1] == 1.0 && r.point[2] == 0.0);
+    double arc_out[3][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 3;
+    points.effect = r.effect;
+    points.points = arc_out;
+    points.points_capacity = 3;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 3);
+    CHECK(arc_out[0][0] == 4.0 && arc_out[0][1] == 1.0);
+    CHECK(arc_out[2][0] > 0.999999 && arc_out[2][0] < 1.000001 && arc_out[2][1] > 3.999999 && arc_out[2][1] < 4.000001);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
 
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},

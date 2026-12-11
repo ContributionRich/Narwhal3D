@@ -6009,41 +6009,39 @@ class ArcCmd(Command):
                     help="Draws the arc in a clockwise direction."),
     )
 
+    _native = None
+    _native_prompt = None
+    _typed = None
+    _NATIVE_FLOWS = {"Arc: Center mode": "Center", "Arc: StartPoint mode": "StartPoint",
+                     "Arc: Direction mode": "Direction", "Arc: Midpoint mode": "Midpoint"}
+
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_ARC, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            self._native_prompt = self._native.first.prompt
+            self._typed = []
+            self._flow = "Center"
+        return self._native
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._session(ctx)
+        return None, False
+
+    @property
+    def prompt(self) -> str:
+        if self._native is not None:
+            return self._native_prompt
+        return super().prompt
+
     def on_mode(self, name, ctx):
-        """`Center`, `StartPoint`, `Direction`, `Midpoint` and `ThroughPoint` are built, with the reference CAD application's prompts
-        in the command UI: "Center of arc" / "Start of arc" / "End point", "Start of arc"
-        / "End of arc" / a through point, "Start of arc" / "Direction at start" / "End of
-        arc"."""
-        flows = {
-            "Center": list(self.CENTER_STEPS),
-            # StartPoint steps: "Pick the arc's start point. Pick the arc's end
-            # point. Click a location the arc passes through." -- our default flow
-            "StartPoint": [("Start of arc:", POINT), ("End of arc:", POINT),
-                           ("Point on arc:", POINT)],
-            "Direction": [("Start of arc:", POINT), ("Direction at start:", POINT),
-                          ("End of arc:", POINT)],
-            # OURS (#36): the pick sequence is not documented. Like Line's BothSides
-            # ("Middle of line"), the first pick is the middle: the point halfway ALONG
-            # the arc. The end and a point on the arc then fix the circle, and the start
-            # is the end mirrored across the diameter through the midpoint.
-            "Midpoint": [("Midpoint of arc:", POINT), ("End of arc:", POINT),
-                         ("Point on arc:", POINT)],
-        }
-        if name in flows:
-            if self.args:
-                return f"Arc: {name} is chosen before the first point", False
-            self.steps = list(flows[name])
-            self._flow = name
-            return f"Arc: {name} mode", False
-        if name == "ThroughPoint":
-            # OURS (#36): ThroughPoint continues StartPoint ("Start of arc", "End of arc",
-            # "Point on arc"), which is the flow the "start, end, point on arc" macro
-            # `_StartPoint _Pause _ThroughPoint` expects; on its own it is refused.
-            if self._flow != "StartPoint":
-                return "Arc: ThroughPoint follows StartPoint; choose StartPoint first", False
-            if self.step_index > 1:
-                return "Arc: ThroughPoint is chosen before the end of the arc", False
-            return "Arc: ThroughPoint -- pick the end, then a point the arc passes through", False
+        """Compatibility path for `Tangent` (requires document curve picking and tangent solver).
+        Native modes (`Center`, `StartPoint`, `ThroughPoint`, `Direction`, `Midpoint`) run in
+        `native/command_core/src/arc.rs`."""
         if name == "Tangent":
             if self.args:
                 return "Arc: Tangent is chosen before the first point", False
@@ -6063,27 +6061,61 @@ class ArcCmd(Command):
             return _set_tangent_radius(self, float(value))
         return super().on_option_set(option, value, ctx)
 
-    def _feed(self, text, ctx):
-        """as Circle Tangent -- the second prompt takes a typed radius."""
-        hit = _tangent_radius_input(self, text)
-        if hit is not None:
-            return hit
+    def _handoff_tangent(self, text, ctx):
+        """Hand off `Tangent` (NC_UNSUPPORTED natively) to the host compatibility path,
+        replaying any prior option lines (e.g. `Radius=5`) so host state matches."""
+        typed = list(self._typed or ())
+        if self._native is not None:
+            self._native.close()
+            self._native = None
+        for line in typed:
+            super()._feed(line, ctx)
         return super()._feed(text, ctx)
 
-    def _distance_base(self):
-        return None             # "End point or angle": a typed number is an ANGLE
-
-    def _parse_distance(self, text, ctx):
-        """"End point or angle": a typed number is the sweep angle in degrees (MEASURED:
-        90 completes a counter-clockwise quarter arc); anything else is the end point."""
-        stripped = (text or "").strip()
+    def _feed(self, text, ctx):
+        """Native `command_core` execution for Center/StartPoint/ThroughPoint/Direction/Midpoint;
+        compatibility handoff for Tangent."""
+        if getattr(self, "_tangent", False):
+            hit = _tangent_radius_input(self, text)
+            if hit is not None:
+                return hit
+            return super()._feed(text, ctx)
+        session = self._session(ctx)
         try:
-            angle = parse_number(stripped)
-        except ValueError:
-            return parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        if not 0.0 < abs(angle) < 360.0:
-            raise ValueError("Arc: the angle must be between -360 and 360 degrees, not 0")
-        return float(angle)
+            reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
+                                 self._active_cplane(ctx), coords.MODEL_UNIT)
+        except native_command.Unsupported:
+            return self._handoff_tangent(text, ctx)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            self._typed.append(text)
+            self.args = session.preview_points()
+            if reply.message in self._NATIVE_FLOWS:
+                self._flow = self._NATIVE_FLOWS[reply.message]
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._native.close()
+            self._native = None
+            return reply.message or None, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_ARC:
+            self._native.close()
+            self._native = None
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        start, on_arc, end = session.effect_points(reply)
+        try:
+            geom = bridge.make_arc(start, on_arc, end)
+        except ValueError as e:
+            done = session.resolve(reply, native_command.FAILED_OUTCOME,
+                                   _registry_revision(ctx), str(e))
+            self._native.close()
+            self._native = None
+            return done.message, True
+        _, display_name = ctx.add_geometry(geom, "Arc")
+        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
+                               display_name)
+        self._native.close()
+        self._native = None
+        return done.message, True
 
     def _enter_default(self, ctx):
         # "Third tangent curve. Press Enter to draw arc from first two points"
@@ -6114,88 +6146,8 @@ class ArcCmd(Command):
         mid = tuple(c[i] + tc.radius * u[i] for i in range(3))
         return a, mid, b, names
 
-    @staticmethod
-    def _sweep(center, u, v, r, phi):
-        """The point at angle `phi` on the circle `center` + r (cos u + sin v)."""
-        return tuple(center[i] + r * (math.cos(phi) * u[i] + math.sin(phi) * v[i])
-                     for i in range(3))
-
-    def _center_arc(self, ctx):
-        """Center mode -> ``(start, mid, end)``. "Pick the center... Pick the
-        arc's first endpoint. This point is also the arc's start point. Pick the arc's
-        second end point". The end point fixes the END ANGLE (it need not lie on the
-        circle). the arc runs COUNTERCLOCKWISE in the active CPlane from start to
-        end -- the reference CAD application follows the direction the cursor swept, which a typed point lacks."""
-        center, start, end = self.args
-        z = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
-        d0 = tuple(start[i] - center[i] for i in range(3))
-        d0 = tuple(d0[i] - cplane.dot(d0, z) * z[i] for i in range(3))
-        r = math.sqrt(cplane.dot(d0, d0))
-        if r <= 1e-12:
-            return "Arc: the start point is at the center"
-        u = tuple(c / r for c in d0)
-        v = cplane.cross(z, u)
-        if isinstance(end, (int, float)):
-            # a typed angle: counter-clockwise for positive (MEASURED), clockwise for negative
-            phi = math.radians(float(end))
-            start_p = self._sweep(center, u, v, r, 0.0)
-            return (start_p, self._sweep(center, u, v, r, phi / 2),
-                    self._sweep(center, u, v, r, phi))
-        de = tuple(end[i] - center[i] for i in range(3))
-        phi = math.atan2(cplane.dot(de, v), cplane.dot(de, u)) % (2 * math.pi)
-        if phi <= 1e-12 or math.hypot(cplane.dot(de, u), cplane.dot(de, v)) <= 1e-12:
-            return "Arc: the end point gives no angle from the start"
-        start_p = self._sweep(center, u, v, r, 0.0)
-        return (start_p, self._sweep(center, u, v, r, phi / 2),
-                self._sweep(center, u, v, r, phi))
-
-    def _direction_arc(self):
-        """Direction mode -> ``(start, mid, end)``: the arc leaving `start` TANGENT to the
-        picked direction and ending at `end` (exact: the centre is where the normal to the
-        tangent meets the chord's perpendicular bisector)."""
-        start, direction, end = self.args
-        t = cplane.normalize(tuple(direction[i] - start[i] for i in range(3)))
-        c = tuple(end[i] - start[i] for i in range(3))
-        if t is None or cplane.dot(c, c) <= 1e-24:
-            return "Arc: the direction and the end must differ from the start"
-        n = tuple(c[i] - cplane.dot(c, t) * t[i] for i in range(3))
-        nl = math.sqrt(cplane.dot(n, n))
-        if nl <= 1e-12 * math.sqrt(cplane.dot(c, c)):
-            return "Arc: the end lies on the start direction, so the arc would be a line"
-        n = tuple(x / nl for x in n)
-        r = cplane.dot(c, c) / (2.0 * cplane.dot(c, n))
-        center = tuple(start[i] + r * n[i] for i in range(3))
-        u = tuple(-x for x in n)                 # centre -> start
-        theta = math.atan2(cplane.dot(c, n), cplane.dot(c, t))   # half the sweep
-        return (tuple(start), self._sweep(center, u, t, r, theta),
-                self._sweep(center, u, t, r, 2 * theta))
-
-    def _midpoint_arc(self):
-        """Midpoint mode -> ``(start, mid, end)``: the symmetric arc whose midpoint and end
-        were picked, on the circle through the midpoint, the end and the point on the arc."""
-        mid, end, on_arc = self.args
-        try:
-            circle = r3.Arc(r3.Point3d(*mid), r3.Point3d(*on_arc), r3.Point3d(*end))
-            center = (circle.Center.X, circle.Center.Y, circle.Center.Z)
-        except Exception:  # noqa: BLE001 -- rhino3dm reports a degenerate arc by raising
-            center = None
-        if center is None or not circle.IsValid:
-            return "Arc: the midpoint, end and point on arc must not be collinear"
-        u = cplane.normalize(tuple(mid[i] - center[i] for i in range(3)))
-        e = tuple(end[i] - center[i] for i in range(3))
-        r = math.sqrt(cplane.dot(e, e))
-        along = cplane.dot(e, u)
-        if along <= -r * (1.0 - 1e-12):
-            return "Arc: the end is opposite the midpoint, so the arc would be a whole circle"
-        start = tuple(center[i] + 2.0 * along * u[i] - e[i] for i in range(3))
-        p = tuple(on_arc[i] - center[i] for i in range(3))
-        if cplane.dot(p, u) < along - 1e-9 * r:
-            return "Arc: the point on arc must lie between the start and the end of the arc"
-        return start, tuple(mid), tuple(end)
-
     def execute(self, ctx: NarwhalContext):
-        flow = getattr(self, "_flow", None)
-        if flow == "Tangent":
+        if getattr(self, "_flow", None) == "Tangent":
             res = self._tangent_arc(ctx)
             if isinstance(res, str):
                 return res, True
@@ -6206,22 +6158,7 @@ class ArcCmd(Command):
                 return f"Arc: {e}", True
             _, display_name = ctx.add_geometry(geom, "Arc")
             return f"Created {display_name} tangent to {', '.join(names)}", True
-        if flow in ("Center", "Direction", "Midpoint"):
-            res = (self._center_arc(ctx) if flow == "Center" else
-                   self._direction_arc() if flow == "Direction" else self._midpoint_arc())
-            if isinstance(res, str):
-                return res, True
-            start, on_arc, end = res
-        else:
-            start, end, on_arc = self.args
-        # Three collinear points cannot define an arc; the bridge raises, so
-        # catch it here and report rather than ship a degenerate curve.
-        try:
-            geom = bridge.make_arc(start, on_arc, end)
-        except ValueError as e:
-            return f"Arc: {e}", True
-        _, display_name = ctx.add_geometry(geom, "Arc")
-        return f"Created {display_name}", True
+        raise native_command.CommandError("Arc executes through its native session")
 
 
 class ConicCmd(Command):

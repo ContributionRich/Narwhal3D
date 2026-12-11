@@ -80,6 +80,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/controller_abi.rs",
     "native/command_core/src/selection.rs",
     "native/command_core/tests/selection.rs",
+    "native/command_core/src/arc.rs",
+    "native/command_core/tests/arc.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
@@ -403,6 +405,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_catenary.py",
             "spike/test_catenary_modes.py",
             "spike/test_circle_modes.py",
+            "spike/test_arc_native.py",
             "spike/test_coil_around_curve.py",
             "spike/test_coil_preview.py",
             "spike/test_conic.py",
