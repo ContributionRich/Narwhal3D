@@ -215,3 +215,22 @@ path only when all of the following hold:
 
 Until (1) holds, CPython stays on the path even after (2) to (5). This is a design note
 only; none of it is implemented here.
+
+## 9. `register()` inventory (after the keymap, draw-handler and class manifests)
+
+Rust manifests in `native/ui_core` (exported through `tables_v1`): keymap registrations
+(`keymap_policy.rs`), draw handlers (`draw_handlers.rs`), and the registered class list and
+host sidebar categories (`registration.rs`). The host resolves names and calls Blender.
+
+| step | class | note |
+|---|---|---|
+| `require_native_scene_service`, `require_native_host_service` | b | admission of native services; refuse by name |
+| `register_class` over `CLASSES` | a, done | order from `REGISTERED_CLASSES`; the call itself is Blender API |
+| three unregistered `NARWHAL_PT_*` panels | c, deleted | superseded by the right dock and the drawn Osnap panel |
+| `_register_menu_classes`, `_install_menubar`, `_install_toolbar` | b | dynamic `Menu` classes and header draw overrides; the menu tree is already generated data |
+| `suppress_blender_sidebar_panels` | a (categories), b (walk) | categories moved; walking `bpy.types` must stay host glue |
+| `warm_geometry_kernel` | b | OCCT import; goes with the Python kernel bridge |
+| `_register_keymaps` | a, done | |
+| `apply_navigation_preferences` | a, later | one preference value; candidate for the native startup profile (needs a runtime rebuild) |
+| `_start_suppression_timer` | b | Blender timer and keymaps; cap 10 and 0.2/0.4 s intervals could move to the manifest |
+| `_setup` timer (scale, layout, theme, chips, handlers, status bar, command line) | b | every step calls Blender; the step order could become a manifest, but needs a live GUI check |

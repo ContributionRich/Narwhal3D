@@ -309,8 +309,9 @@ class UIWorkflowTests(unittest.TestCase):
         tree = ast.parse(SOURCE.read_text())
         shutdown = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "unregister")
         self.assertIn("_ai_shutdown()", ast.unparse(shutdown))
-        classes = next(n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "CLASSES" for t in n.targets))
-        self.assertIn("NARWHAL_OT_ai_read_consent", ast.unparse(classes))
+        # The registered-class manifest is Rust-owned (native/ui_core/src/registration.rs).
+        manifest = (ROOT / "native/ui_core/src/registration.rs").read_text()
+        self.assertIn('"NARWHAL_OT_ai_read_consent",', manifest.split("REGISTERED_CLASSES")[1].split("];")[0])
 
     def test_native_close_error_still_detaches_grants_and_queue(self):
         session, context = self.session(True)

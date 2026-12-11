@@ -31,6 +31,7 @@ mod popup;
 mod popup_ffi;
 #[cfg(test)]
 mod popup_tests;
+pub mod registration;
 pub mod routing;
 mod routing_ffi;
 #[cfg(test)]

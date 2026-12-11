@@ -50,6 +50,19 @@ class KeymapPolicyAdapterTest(unittest.TestCase):
         self.assertIn(("Window", "EMPTY", "S", {"ctrl": True}, "narwhal.run_command", (("command", "Save"),)), regs)
         self.assertIn(("Window", "EMPTY", "Z", {"ctrl": True, "shift": True}, "narwhal.run_command", (("command", "Redo"),)), regs)
 
+    def test_registered_class_manifest_resolves_in_ui(self):
+        """Every Rust-manifest class is a top-level class in ui.py, and every
+        top-level operator/menu class there is registered (none silently dropped)."""
+        import ast
+        tree = ast.parse((ROOT / "narwhal3d/ui.py").read_text(encoding="utf-8"))
+        defined = [n.name for n in tree.body if isinstance(n, ast.ClassDef)
+                   and n.name.startswith(("NARWHAL_OT_", "NARWHAL_MT_", "NARWHAL_PT_"))]
+        classes = kp.tables()["classes"]
+        self.assertEqual(len(classes), 52)
+        self.assertEqual(len(set(classes)), len(classes))
+        self.assertEqual(sorted(classes), sorted(defined))
+        self.assertEqual(kp.tables()["host_sidebar_categories"], ("Tool", "View", "Item", "Animation"))
+
     def test_frozen_trace_parity_through_dll(self):
         trace = json.loads(TRACE_PATH.read_text(encoding="utf-8"))
         cases = trace["cases"]
