@@ -168,6 +168,7 @@
       "native/pure_core/tests/fixtures/surface_records_more_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_more_eval_linux.txt",
       "native/pure_core/tests/fixtures/surface_offset_witnesses.txt",
+      "native/pure_core/tests/fixtures/surface_offset_periodic.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_random_linux.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
