@@ -388,6 +388,690 @@ pub unsafe extern "C" fn narwhal_pure_core_rebuild_fit(
     0
 }
 
+// ---------------------------------------------------------------------------
+// Tensor-product NURBS surface rebuild (`narwhal_pure_core_rebuild_surface_v1`)
+// ---------------------------------------------------------------------------
+
+const MAX_SURFACE_DEGREE: usize = 11;
+const MAX_SURFACE_AXIS_POINTS: usize = 256;
+const SURFACE_NOT_RECOGNISED: i32 = 1;
+const SURFACE_ROOM: i32 = 4;
+const SURFACE_ARC_PROBES: usize = 128;
+const SURFACE_DEV_GRID: usize = 50;
+
+/// Dense LU factorisation with partial pivoting, factored once and solved for many RHS vectors.
+struct LuFactor {
+    n: usize,
+    lu: Vec<f64>,
+    piv: Vec<usize>,
+}
+
+impl LuFactor {
+    fn factor(n: usize, a: &[f64]) -> Option<Self> {
+        if a.len() != n.checked_mul(n)? {
+            return None;
+        }
+        let mut lu = a.to_vec();
+        let mut piv: Vec<usize> = (0..n).collect();
+        for c in 0..n {
+            let best = c + first_largest((c..n).map(|r| lu[r * n + c].abs()));
+            if !lu[best * n + c].is_finite() || lu[best * n + c].abs() < 1e-300 {
+                return None;
+            }
+            if best != c {
+                piv.swap(c, best);
+                for k in 0..n {
+                    lu.swap(c * n + k, best * n + k);
+                }
+            }
+            let diag = lu[c * n + c];
+            for r in c + 1..n {
+                let factor = lu[r * n + c] / diag;
+                lu[r * n + c] = factor;
+                if factor != 0.0 {
+                    for k in c + 1..n {
+                        lu[r * n + k] -= factor * lu[c * n + k];
+                    }
+                }
+            }
+        }
+        Some(Self { n, lu, piv })
+    }
+
+    fn solve(&self, rhs: &[f64]) -> Option<Vec<f64>> {
+        let n = self.n;
+        if rhs.len() != n {
+            return None;
+        }
+        let mut y = vec![0.0; n];
+        for r in 0..n {
+            let mut sum = rhs[self.piv[r]];
+            for (k, &yk) in y.iter().enumerate().take(r) {
+                sum -= self.lu[r * n + k] * yk;
+            }
+            y[r] = sum;
+        }
+        let mut x = vec![0.0; n];
+        for r in (0..n).rev() {
+            let tail = py_sum((r + 1..n).map(|k| self.lu[r * n + k] * x[k]));
+            let v = (y[r] - tail) / self.lu[r * n + r];
+            if !v.is_finite() {
+                return None;
+            }
+            x[r] = v;
+        }
+        Some(x)
+    }
+}
+
+fn dist3(a: P3, b: P3) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn dot3(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub3(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Mean cumulative arc-length table along `dir` (0 = U, 1 = V) across five cross-slices.
+fn axis_arc_table(
+    srf: &crate::nurbs_record::SurfaceRecord,
+    dir: usize,
+    du: (f64, f64),
+    dv: (f64, f64),
+) -> Result<Vec<f64>, i32> {
+    let slices = [0.0_f64, 0.25, 0.5, 0.75, 1.0];
+    let mut cum = vec![0.0_f64; SURFACE_ARC_PROBES + 1];
+    for &frac in &slices {
+        let mut prev: Option<P3> = None;
+        for (k, slot) in cum.iter_mut().enumerate() {
+            let a = k as f64 / SURFACE_ARC_PROBES as f64;
+            let (u, v) = if dir == 0 {
+                (du.0 + (du.1 - du.0) * a, dv.0 + (dv.1 - dv.0) * frac)
+            } else {
+                (du.0 + (du.1 - du.0) * frac, dv.0 + (dv.1 - dv.0) * a)
+            };
+            let pt = crate::surface_offset::point_at(srf, u, v).map_err(|_| ERR_INPUT)?;
+            if !pt.iter().all(|c| c.is_finite()) {
+                return Err(ERR_INPUT);
+            }
+            if let Some(p0) = prev {
+                let d = dist3(p0, pt);
+                if !d.is_finite() {
+                    return Err(ERR_INPUT);
+                }
+                *slot += d;
+            }
+            prev = Some(pt);
+        }
+    }
+    let mut running = 0.0;
+    for slot in &mut cum {
+        running += *slot / slices.len() as f64;
+        *slot = running;
+    }
+    Ok(cum)
+}
+
+/// Invert a cumulative arc-length table at normalized `s in [0, 1]` into domain `(d0, d1)`.
+fn invert_arc_param(cum: &[f64], d: (f64, f64), s: f64) -> f64 {
+    let total = cum.last().copied().unwrap_or(0.0);
+    let k_max = cum.len().saturating_sub(1);
+    if k_max == 0 || !total.is_finite() || total <= 1e-12 {
+        return d.0 + (d.1 - d.0) * s.clamp(0.0, 1.0);
+    }
+    if s <= 0.0 {
+        return d.0;
+    }
+    if s >= 1.0 {
+        return d.1;
+    }
+    let target = total * s;
+    let idx = cum.partition_point(|&v| v < target);
+    if idx == 0 {
+        return d.0;
+    }
+    if idx >= cum.len() {
+        return d.1;
+    }
+    let lo = cum[idx - 1];
+    let hi = cum[idx];
+    let local = if hi > lo {
+        (target - lo) / (hi - lo)
+    } else {
+        0.0
+    };
+    let norm = ((idx - 1) as f64 + local) / k_max as f64;
+    d.0 + (d.1 - d.0) * norm.clamp(0.0, 1.0)
+}
+
+/// Solve one separable 1-D least-squares B-spline pass over `columns` (each of length `params.len()`).
+///
+/// Returns `(fitted_columns, opennurbs_knots)` where every column has length `n + p` when
+/// `closed` and `n` when open.
+fn fit_axis_batch(
+    params: &[f64],
+    n: usize,
+    p: usize,
+    closed: bool,
+    columns: &[Vec<P3>],
+) -> Option<(Vec<Vec<P3>>, Vec<f64>)> {
+    let m = params.len();
+    if m == 0 || columns.iter().any(|c| c.len() != m) {
+        return None;
+    }
+    if closed {
+        let ncp = n + p;
+        let full: Vec<f64> = (-1..(ncp + p) as i64).map(|i| i as f64).collect();
+        let (lo, hi) = (full[p], full[ncp]);
+        let mut basis_rows: Vec<Vec<f64>> = Vec::with_capacity(m);
+        let mut ata = vec![0.0_f64; n * n];
+        for &un in params {
+            let u = lo + (hi - lo) * py_mod(un, 1.0);
+            let b = basis(&full, p, u, ncp);
+            let mut folded = vec![0.0; n];
+            for (j, &v) in b.iter().enumerate() {
+                folded[j % n] += v;
+            }
+            for (i, &vi) in folded.iter().enumerate() {
+                if vi != 0.0 {
+                    for (j, &vj) in folded.iter().enumerate() {
+                        if vj != 0.0 {
+                            ata[i * n + j] += vi * vj;
+                        }
+                    }
+                }
+            }
+            basis_rows.push(folded);
+        }
+        let lu = LuFactor::factor(n, &ata)?;
+        let mut out_cols = Vec::with_capacity(columns.len());
+        for col in columns {
+            let mut ctrl = vec![[0.0; 3]; n];
+            for axis in 0..3 {
+                let mut atb = vec![0.0_f64; n];
+                for (q, row) in col.iter().zip(&basis_rows) {
+                    let y = q[axis];
+                    for (i, &vi) in row.iter().enumerate() {
+                        if vi != 0.0 {
+                            atb[i] += vi * y;
+                        }
+                    }
+                }
+                let x = lu.solve(&atb)?;
+                for j in 0..n {
+                    ctrl[j][axis] = x[j];
+                }
+            }
+            ctrl.extend_from_within(..p);
+            out_cols.push(ctrl);
+        }
+        return Some((out_cols, full[1..full.len() - 1].to_vec()));
+    }
+
+    let inner = n - p - 1;
+    let mut full = vec![0.0; p + 1];
+    full.extend((0..inner).map(|i| (i + 1) as f64 / (inner + 1) as f64));
+    full.extend(std::iter::repeat_n(1.0, p + 1));
+    let knots = full[1..full.len() - 1].to_vec();
+    if n == 2 {
+        let out_cols = columns.iter().map(|col| vec![col[0], col[m - 1]]).collect();
+        return Some((out_cols, knots));
+    }
+    let k = n - 2;
+    let mut basis_rows: Vec<Vec<f64>> = Vec::with_capacity(m);
+    let mut ata = vec![0.0_f64; k * k];
+    for &u in params {
+        let b = basis(&full, p, u, n);
+        for i in 0..k {
+            let vi = b[i + 1];
+            if vi != 0.0 {
+                for j in 0..k {
+                    let vj = b[j + 1];
+                    if vj != 0.0 {
+                        ata[i * k + j] += vi * vj;
+                    }
+                }
+            }
+        }
+        basis_rows.push(b);
+    }
+    let lu = LuFactor::factor(k, &ata)?;
+    let mut out_cols = Vec::with_capacity(columns.len());
+    for col in columns {
+        let start = col[0];
+        let end = col[m - 1];
+        let mut ctrl = vec![[0.0; 3]; n];
+        ctrl[0] = start;
+        ctrl[n - 1] = end;
+        for axis in 0..3 {
+            let mut atb = vec![0.0_f64; k];
+            for (q, b) in col.iter().zip(&basis_rows) {
+                let y = q[axis] - b[0] * start[axis] - b[n - 1] * end[axis];
+                for i in 0..k {
+                    let vi = b[i + 1];
+                    if vi != 0.0 {
+                        atb[i] += vi * y;
+                    }
+                }
+            }
+            let x = lu.solve(&atb)?;
+            for i in 0..k {
+                ctrl[i + 1][axis] = x[i];
+            }
+        }
+        out_cols.push(ctrl);
+    }
+    Some((out_cols, knots))
+}
+
+fn clamp_or_wrap(val: f64, d: (f64, f64), closed: bool) -> f64 {
+    if closed {
+        let span = d.1 - d.0;
+        if span > 0.0 {
+            d.0 + py_mod(val - d.0, span)
+        } else {
+            d.0
+        }
+    } else {
+        val.clamp(d.0, d.1)
+    }
+}
+
+/// Fast local 2-D Gauss-Newton closest-point distance from `target` to `srf` starting at `init_uv`.
+fn local_closest_distance(
+    srf: &crate::nurbs_record::SurfaceRecord,
+    domains: [(f64, f64); 2],
+    closed: [bool; 2],
+    target: P3,
+    init_uv: [f64; 2],
+) -> Result<f64, i32> {
+    let [du, dv] = domains;
+    let [closed_u, closed_v] = closed;
+    let [u_init, v_init] = init_uv;
+    let span_u = du.1 - du.0;
+    let span_v = dv.1 - dv.0;
+    let hu = (span_u * 1e-6).max(1e-12);
+    let hv = (span_v * 1e-6).max(1e-12);
+    let mut u = clamp_or_wrap(u_init, du, closed_u);
+    let mut v = clamp_or_wrap(v_init, dv, closed_v);
+    let mut p = crate::surface_offset::point_at(srf, u, v).map_err(|_| ERR_INPUT)?;
+    let mut best_d2 = dot3(sub3(p, target), sub3(p, target));
+    if !best_d2.is_finite() {
+        return Err(ERR_INPUT);
+    }
+    for _ in 0..12 {
+        let (u_lo, u_hi) = if closed_u {
+            (
+                clamp_or_wrap(u - hu, du, true),
+                clamp_or_wrap(u + hu, du, true),
+            )
+        } else {
+            ((u - hu).max(du.0), (u + hu).min(du.1))
+        };
+        let du_step = if closed_u { 2.0 * hu } else { u_hi - u_lo };
+        let (v_lo, v_hi) = if closed_v {
+            (
+                clamp_or_wrap(v - hv, dv, true),
+                clamp_or_wrap(v + hv, dv, true),
+            )
+        } else {
+            ((v - hv).max(dv.0), (v + hv).min(dv.1))
+        };
+        let dv_step = if closed_v { 2.0 * hv } else { v_hi - v_lo };
+        if du_step <= 0.0 || dv_step <= 0.0 {
+            break;
+        }
+        let pu_lo = crate::surface_offset::point_at(srf, u_lo, v).map_err(|_| ERR_INPUT)?;
+        let pu_hi = crate::surface_offset::point_at(srf, u_hi, v).map_err(|_| ERR_INPUT)?;
+        let pv_lo = crate::surface_offset::point_at(srf, u, v_lo).map_err(|_| ERR_INPUT)?;
+        let pv_hi = crate::surface_offset::point_at(srf, u, v_hi).map_err(|_| ERR_INPUT)?;
+        let su = [
+            (pu_hi[0] - pu_lo[0]) / du_step,
+            (pu_hi[1] - pu_lo[1]) / du_step,
+            (pu_hi[2] - pu_lo[2]) / du_step,
+        ];
+        let sv = [
+            (pv_hi[0] - pv_lo[0]) / dv_step,
+            (pv_hi[1] - pv_lo[1]) / dv_step,
+            (pv_hi[2] - pv_lo[2]) / dv_step,
+        ];
+        let r = sub3(p, target);
+        let g00 = dot3(su, su);
+        let g01 = dot3(su, sv);
+        let g11 = dot3(sv, sv);
+        let b0 = -dot3(r, su);
+        let b1 = -dot3(r, sv);
+        let diag_scale = (g00 + g11).max(1.0);
+        let damp = 1e-12 * diag_scale;
+        let a00 = g00 + damp;
+        let a11 = g11 + damp;
+        let det = a00 * a11 - g01 * g01;
+        if !det.is_finite() || det.abs() <= 1e-30 {
+            break;
+        }
+        let step_u = (a11 * b0 - g01 * b1) / det;
+        let step_v = (-g01 * b0 + a00 * b1) / det;
+        if !step_u.is_finite() || !step_v.is_finite() {
+            break;
+        }
+        if step_u.abs() <= span_u * 1e-12 && step_v.abs() <= span_v * 1e-12 {
+            break;
+        }
+        let mut alpha = 1.0;
+        let mut improved = false;
+        for _ in 0..6 {
+            let nu = clamp_or_wrap(u + alpha * step_u, du, closed_u);
+            let nv = clamp_or_wrap(v + alpha * step_v, dv, closed_v);
+            let np = crate::surface_offset::point_at(srf, nu, nv).map_err(|_| ERR_INPUT)?;
+            let nd2 = dot3(sub3(np, target), sub3(np, target));
+            if nd2.is_finite() && nd2 < best_d2 {
+                u = nu;
+                v = nv;
+                p = np;
+                best_d2 = nd2;
+                improved = true;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !improved {
+            break;
+        }
+    }
+    Ok(best_d2.sqrt())
+}
+
+/// Bidirectional maximum closest-point deviation on a 50x50 grid between `orig` and `rebuilt`.
+fn surface_max_deviation(
+    orig: &crate::nurbs_record::SurfaceRecord,
+    rebuilt: &crate::nurbs_record::SurfaceRecord,
+    orig_domains: [(f64, f64); 2],
+    cum: [&[f64]; 2],
+    closed: [bool; 2],
+) -> Result<f64, i32> {
+    let [orig_du, orig_dv] = orig_domains;
+    let [cum_u, cum_v] = cum;
+    let [closed_u, closed_v] = closed;
+    let reb_du = crate::surface_offset::domain(rebuilt, 0);
+    let reb_dv = crate::surface_offset::domain(rebuilt, 1);
+    let reb_domains = [reb_du, reb_dv];
+    let nu = if closed_u {
+        SURFACE_DEV_GRID
+    } else {
+        SURFACE_DEV_GRID + 1
+    };
+    let nv = if closed_v {
+        SURFACE_DEV_GRID
+    } else {
+        SURFACE_DEV_GRID + 1
+    };
+    let mut worst = 0.0_f64;
+    for i in 0..nu {
+        let s = i as f64 / SURFACE_DEV_GRID as f64;
+        let u_o = invert_arc_param(cum_u, orig_du, s);
+        let u_r = reb_du.0 + (reb_du.1 - reb_du.0) * s;
+        for j in 0..nv {
+            let t = j as f64 / SURFACE_DEV_GRID as f64;
+            let v_o = invert_arc_param(cum_v, orig_dv, t);
+            let v_r = reb_dv.0 + (reb_dv.1 - reb_dv.0) * t;
+            let po = crate::surface_offset::point_at(orig, u_o, v_o).map_err(|_| ERR_INPUT)?;
+            let pr = crate::surface_offset::point_at(rebuilt, u_r, v_r).map_err(|_| ERR_INPUT)?;
+            let d_or = local_closest_distance(rebuilt, reb_domains, closed, po, [u_r, v_r])?;
+            let d_ro = local_closest_distance(orig, orig_domains, closed, pr, [u_o, v_o])?;
+            if d_or > worst {
+                worst = d_or;
+            }
+            if d_ro > worst {
+                worst = d_ro;
+            }
+        }
+    }
+    if !worst.is_finite() {
+        return Err(ERR_INPUT);
+    }
+    Ok(worst)
+}
+
+/// Rebuild a parsed `ON_NurbsSurface` record to `(point_count_u, degree_u)` × `(point_count_v, degree_v)`.
+///
+/// Uses separable tensor-product linear least squares over a mean-arc-length parameterised
+/// grid, pinning boundaries in open directions and wrapping `degree` control points in closed
+/// directions. Returns `(rebuilt_surface, max_deviation)`.
+pub(crate) fn rebuild_surface_record(
+    srf: &crate::nurbs_record::SurfaceRecord,
+    point_count_u: usize,
+    degree_u: usize,
+    point_count_v: usize,
+    degree_v: usize,
+    closed_u: bool,
+    closed_v: bool,
+) -> Result<(crate::nurbs_record::SurfaceRecord, f64), i32> {
+    if !(1..=MAX_SURFACE_DEGREE).contains(&degree_u)
+        || !(1..=MAX_SURFACE_DEGREE).contains(&degree_v)
+        || point_count_u > MAX_SURFACE_AXIS_POINTS
+        || point_count_v > MAX_SURFACE_AXIS_POINTS
+        || (closed_u && (point_count_u < 3 || degree_u > point_count_u))
+        || (!closed_u && point_count_u < degree_u + 1)
+        || (closed_v && (point_count_v < 3 || degree_v > point_count_v))
+        || (!closed_v && point_count_v < degree_v + 1)
+    {
+        return Err(ERR_INPUT);
+    }
+    let cv_u = if closed_u {
+        point_count_u + degree_u
+    } else {
+        point_count_u
+    };
+    let cv_v = if closed_v {
+        point_count_v + degree_v
+    } else {
+        point_count_v
+    };
+    if cv_u
+        .checked_mul(cv_v)
+        .is_none_or(|total| total > crate::nurbs_record::MAX_SURFACE_CVS)
+    {
+        return Err(ERR_TOO_LARGE);
+    }
+    if !crate::surface_offset::surface_is_valid(srf) {
+        return Err(ERR_INPUT);
+    }
+    let du = crate::surface_offset::domain(srf, 0);
+    let dv = crate::surface_offset::domain(srf, 1);
+    if !du.0.is_finite()
+        || !du.1.is_finite()
+        || !dv.0.is_finite()
+        || !dv.1.is_finite()
+        || du.1 <= du.0
+        || dv.1 <= dv.0
+    {
+        return Err(ERR_INPUT);
+    }
+
+    let cum_u = axis_arc_table(srf, 0, du, dv)?;
+    let cum_v = axis_arc_table(srf, 1, du, dv)?;
+
+    let max_samples = MAX_SURFACE_AXIS_POINTS * 4;
+    let m_u = (point_count_u * 6).clamp(32, max_samples);
+    let m_v = (point_count_v * 6).clamp(32, max_samples);
+    let count_u_s = if closed_u { m_u } else { m_u + 1 };
+    let count_v_s = if closed_v { m_v } else { m_v + 1 };
+    let s_params: Vec<f64> = (0..count_u_s).map(|i| i as f64 / m_u as f64).collect();
+    let t_params: Vec<f64> = (0..count_v_s).map(|j| j as f64 / m_v as f64).collect();
+    let u_src: Vec<f64> = s_params
+        .iter()
+        .map(|&s| invert_arc_param(&cum_u, du, s))
+        .collect();
+    let v_src: Vec<f64> = t_params
+        .iter()
+        .map(|&t| invert_arc_param(&cum_v, dv, t))
+        .collect();
+
+    // Build V-indexed columns of U samples: u_cols[j][i] = S(u_src[i], v_src[j]).
+    let mut u_cols: Vec<Vec<P3>> = Vec::with_capacity(count_v_s);
+    for &v in &v_src {
+        let mut col = Vec::with_capacity(count_u_s);
+        for &u in &u_src {
+            let pt = crate::surface_offset::point_at(srf, u, v).map_err(|_| ERR_INPUT)?;
+            if !pt.iter().all(|c| c.is_finite()) {
+                return Err(ERR_INPUT);
+            }
+            col.push(pt);
+        }
+        u_cols.push(col);
+    }
+
+    // Pass 1: fit along U for every V sample slice.
+    let Some((r_by_v, knots_u)) =
+        fit_axis_batch(&s_params, point_count_u, degree_u, closed_u, &u_cols)
+    else {
+        return Err(ERR_SINGULAR);
+    };
+
+    // Transpose intermediate CVs to U-indexed columns of V samples: v_cols[a][j] = R[j][a].
+    let mut v_cols: Vec<Vec<P3>> = Vec::with_capacity(cv_u);
+    for a in 0..cv_u {
+        let mut col = Vec::with_capacity(count_v_s);
+        for row in &r_by_v {
+            col.push(row[a]);
+        }
+        v_cols.push(col);
+    }
+
+    // Pass 2: fit along V for every U control column.
+    let Some((p_grid, knots_v)) =
+        fit_axis_batch(&t_params, point_count_v, degree_v, closed_v, &v_cols)
+    else {
+        return Err(ERR_SINGULAR);
+    };
+
+    let mut cvs = Vec::with_capacity(cv_u * cv_v * 3);
+    for row in &p_grid {
+        for pt in row {
+            if !pt.iter().all(|c| c.is_finite()) {
+                return Err(ERR_INPUT);
+            }
+            cvs.extend_from_slice(pt);
+        }
+    }
+
+    let rebuilt = crate::nurbs_record::SurfaceRecord {
+        rational: false,
+        order: [degree_u + 1, degree_v + 1],
+        count: [cv_u, cv_v],
+        knots: [knots_u, knots_v],
+        cvs,
+    };
+    if !crate::surface_offset::surface_is_valid(&rebuilt) {
+        return Err(ERR_INPUT);
+    }
+    let deviation = surface_max_deviation(
+        srf,
+        &rebuilt,
+        [du, dv],
+        [&cum_u, &cum_v],
+        [closed_u, closed_v],
+    )?;
+    Ok((rebuilt, deviation))
+}
+
+/// Rebuild an encoded `ON_NurbsSurface` record (`base64.b64decode(srf.Encode()["data"])`)
+/// to `(point_count_u, degree_u)` × `(point_count_v, degree_v)`.
+///
+/// Uses the two-pass record buffer protocol of `narwhal_pure_core_surface_offset`:
+/// - returns `0` on success, writing the encoded rebuilt `ON_NurbsSurface` into
+///   `out_record[..*out_len]` and the maximum geometric deviation into `*out_deviation`;
+/// - returns `SURFACE_ROOM` (`4`) when `out_capacity` is too small, writing only the required
+///   byte length into `*out_len`;
+/// - returns `SURFACE_NOT_RECOGNISED` (`1`) when `record` is not a recognised `ON_NurbsSurface`;
+/// - returns `ERR_NULL` (`-1`), `ERR_INPUT` (`-2`), `ERR_SINGULAR` (`-4`), or `ERR_TOO_LARGE`
+///   (`-5`) on invalid pointers, invalid counts/degrees, singular solves, or excessive sizes.
+///
+/// # Safety
+/// `record` must be readable for `record_len` bytes, `out_record` writable for `out_capacity`
+/// bytes (when non-empty), and `out_len` / `out_deviation` valid writable pointers that do not
+/// overlap any input or each other.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_rebuild_surface_v1(
+    record: *const u8,
+    record_len: usize,
+    point_count_u: usize,
+    degree_u: usize,
+    point_count_v: usize,
+    degree_v: usize,
+    closed_u: u8,
+    closed_v: u8,
+    out_record: *mut u8,
+    out_capacity: usize,
+    out_len: *mut u64,
+    out_deviation: *mut f64,
+) -> i32 {
+    if closed_u > 1 || closed_v > 1 {
+        return ERR_INPUT;
+    }
+    let (Some(rr), Some(lr), Some(dr)) = (
+        crate::nearest::region(record, record_len),
+        crate::nearest::region(out_len, 1),
+        crate::nearest::region(out_deviation, 1),
+    ) else {
+        return ERR_NULL;
+    };
+    let Some(or) = crate::nearest::region(out_record, out_capacity) else {
+        return ERR_NULL;
+    };
+    if !crate::nearest::separate(&[rr], &[or, lr, dr]) {
+        return ERR_NULL;
+    }
+    if record_len == 0 {
+        return ERR_INPUT;
+    }
+    if point_count_u > MAX_SURFACE_AXIS_POINTS || point_count_v > MAX_SURFACE_AXIS_POINTS {
+        return ERR_TOO_LARGE;
+    }
+    let Some(data) = (unsafe { crate::checked_slice(record, record_len) }) else {
+        return ERR_NULL;
+    };
+    let Some(srf) = crate::nurbs_record::read_surface(data) else {
+        return SURFACE_NOT_RECOGNISED;
+    };
+    let (rebuilt, deviation) = match rebuild_surface_record(
+        &srf,
+        point_count_u,
+        degree_u,
+        point_count_v,
+        degree_v,
+        closed_u == 1,
+        closed_v == 1,
+    ) {
+        Ok(res) => res,
+        Err(code) => return code,
+    };
+    let encoded = crate::nurbs_record::surface_record(&rebuilt);
+    if encoded.len() > out_capacity {
+        unsafe {
+            std::ptr::write(out_len, encoded.len() as u64);
+        }
+        return SURFACE_ROOM;
+    }
+    let Some(dst) = (unsafe { crate::checked_slice_mut(out_record, encoded.len()) }) else {
+        return ERR_NULL;
+    };
+    dst.copy_from_slice(&encoded);
+    unsafe {
+        std::ptr::write(out_len, encoded.len() as u64);
+        std::ptr::write(out_deviation, deviation);
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,5 +1246,347 @@ mod tests {
         assert_eq!(call(2, 1, 0, &mut count, &mut ctrl, &mut knots), ERR_INPUT);
         assert_eq!(call(4, 1, 1, &mut count, &mut ctrl, &mut knots), ERR_INPUT);
         assert_eq!(call(4, 2, 0, &mut count, &mut ctrl, &mut knots), ERR_INPUT);
+    }
+
+    fn bicubic_plane_surface() -> crate::nurbs_record::SurfaceRecord {
+        // 4x4 degree-3 plane lying on z = 0.3 * x - 0.2 * y + 1.5
+        let mut cvs = Vec::with_capacity(4 * 4 * 3);
+        for i in 0..4 {
+            for j in 0..4 {
+                let x = (i as f64) * 3.0;
+                let y = (j as f64) * 2.0;
+                let z = 0.3 * x - 0.2 * y + 1.5;
+                cvs.extend_from_slice(&[x, y, z]);
+            }
+        }
+        crate::nurbs_record::SurfaceRecord {
+            rational: false,
+            order: [4, 4],
+            count: [4, 4],
+            knots: [
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            ],
+            cvs,
+        }
+    }
+
+    fn rational_cylinder_patch(radius: f64, height: f64) -> crate::nurbs_record::SurfaceRecord {
+        // Exact 180-degree rational quadratic-by-linear cylinder patch along Z (U: arc, V: height).
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let arc_pts = [
+            [radius, 0.0, 1.0],
+            [radius * w, radius * w, w],
+            [0.0, radius, 1.0],
+            [-radius * w, radius * w, w],
+            [-radius, 0.0, 1.0],
+        ];
+        let mut cvs = Vec::with_capacity(5 * 2 * 4);
+        for &[wx, wy, weight] in &arc_pts {
+            cvs.extend_from_slice(&[wx, wy, 0.0, weight]);
+            cvs.extend_from_slice(&[wx, wy, height * weight, weight]);
+        }
+        crate::nurbs_record::SurfaceRecord {
+            rational: true,
+            order: [3, 2],
+            count: [5, 2],
+            knots: [vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0], vec![0.0, 1.0]],
+            cvs,
+        }
+    }
+
+    fn rational_full_cylinder(radius: f64, height: f64) -> crate::nurbs_record::SurfaceRecord {
+        // Exact 360-degree rational cylinder wall (9x2 CVs, degree 2x1, closed in U).
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = [
+            [radius, 0.0, 1.0],
+            [radius * w, radius * w, w],
+            [0.0, radius, 1.0],
+            [-radius * w, radius * w, w],
+            [-radius, 0.0, 1.0],
+            [-radius * w, -radius * w, w],
+            [0.0, -radius, 1.0],
+            [radius * w, -radius * w, w],
+            [radius, 0.0, 1.0],
+        ];
+        let mut cvs = Vec::with_capacity(9 * 2 * 4);
+        for &[wx, wy, weight] in &ring {
+            cvs.extend_from_slice(&[wx, wy, 0.0, weight]);
+            cvs.extend_from_slice(&[wx, wy, height * weight, weight]);
+        }
+        crate::nurbs_record::SurfaceRecord {
+            rational: true,
+            order: [3, 2],
+            count: [9, 2],
+            knots: [
+                vec![0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0],
+                vec![0.0, 1.0],
+            ],
+            cvs,
+        }
+    }
+
+    #[test]
+    fn rebuild_surface_bicubic_plane_stays_on_plane_within_1e_12() {
+        let plane = bicubic_plane_surface();
+        let (rebuilt, dev) = rebuild_surface_record(&plane, 6, 3, 6, 3, false, false).unwrap();
+        assert_eq!(rebuilt.order, [4, 4]);
+        assert_eq!(rebuilt.count, [6, 6]);
+        assert!(dev < 1e-12, "plane deviation too large: {dev}");
+        let du = crate::surface_offset::domain(&rebuilt, 0);
+        let dv = crate::surface_offset::domain(&rebuilt, 1);
+        let mut worst_plane_err = 0.0_f64;
+        for i in 0..=25 {
+            let u = du.0 + (du.1 - du.0) * (i as f64 / 25.0);
+            for j in 0..=25 {
+                let v = dv.0 + (dv.1 - dv.0) * (j as f64 / 25.0);
+                let pt = crate::surface_offset::point_at(&rebuilt, u, v).unwrap();
+                let expected_z = 0.3 * pt[0] - 0.2 * pt[1] + 1.5;
+                worst_plane_err = worst_plane_err.max((pt[2] - expected_z).abs());
+            }
+        }
+        assert!(
+            worst_plane_err < 1e-12,
+            "sampled plane error {worst_plane_err} exceeded 1e-12"
+        );
+    }
+
+    #[test]
+    fn rebuild_surface_high_point_count_stays_overdetermined() {
+        let plane = bicubic_plane_surface();
+        for &nu in &[200usize, MAX_SURFACE_AXIS_POINTS] {
+            let (rebuilt, dev) = rebuild_surface_record(&plane, nu, 3, 4, 3, false, false).unwrap();
+            assert_eq!(rebuilt.order, [4, 4]);
+            assert_eq!(rebuilt.count, [nu, 4]);
+            assert!(
+                dev < 1e-12,
+                "high-count ({nu}x4) plane deviation too large: {dev}"
+            );
+            let du = crate::surface_offset::domain(&rebuilt, 0);
+            let dv = crate::surface_offset::domain(&rebuilt, 1);
+            let mut worst = 0.0_f64;
+            for i in 0..=25 {
+                let u = du.0 + (du.1 - du.0) * (i as f64 / 25.0);
+                for j in 0..=25 {
+                    let v = dv.0 + (dv.1 - dv.0) * (j as f64 / 25.0);
+                    let pt = crate::surface_offset::point_at(&rebuilt, u, v).unwrap();
+                    let expected_z = 0.3 * pt[0] - 0.2 * pt[1] + 1.5;
+                    worst = worst.max((pt[2] - expected_z).abs());
+                }
+            }
+            assert!(
+                worst < 1e-12,
+                "high-count ({nu}x4) sampled plane error {worst} exceeded 1e-12"
+            );
+        }
+    }
+
+    #[test]
+    fn rebuild_surface_cylinder_patch_12x4_matches_independent_50x50_deviation() {
+        let radius = 5.0;
+        let height = 10.0;
+        let cyl = rational_cylinder_patch(radius, height);
+        let (rebuilt, dev) = rebuild_surface_record(&cyl, 12, 3, 4, 3, false, false).unwrap();
+        assert_eq!(rebuilt.order, [4, 4]);
+        assert_eq!(rebuilt.count, [12, 4], "CV dimensions must be 12x4 (U x V)");
+        assert!(
+            dev > 0.0 && dev < 1e-3,
+            "unexpected cylinder patch deviation: {dev}"
+        );
+        // Independent 50x50 analytic radial distance measurement on rebuilt surface.
+        let du = crate::surface_offset::domain(&rebuilt, 0);
+        let dv = crate::surface_offset::domain(&rebuilt, 1);
+        let mut indep = 0.0_f64;
+        for i in 0..=50 {
+            let u = du.0 + (du.1 - du.0) * (i as f64 / 50.0);
+            for j in 0..=50 {
+                let v = dv.0 + (dv.1 - dv.0) * (j as f64 / 50.0);
+                let pt = crate::surface_offset::point_at(&rebuilt, u, v).unwrap();
+                let radial_err = (pt[0].hypot(pt[1]) - radius).abs();
+                let z_err = if pt[2] < 0.0 {
+                    -pt[2]
+                } else if pt[2] > height {
+                    pt[2] - height
+                } else {
+                    0.0
+                };
+                indep = indep.max(radial_err.hypot(z_err));
+            }
+        }
+        let rel = (dev - indep).abs() / indep.max(1e-15);
+        assert!(
+            rel <= 0.05,
+            "reported dev {dev:e} differs from independent 50x50 {indep:e} by {:.2}%",
+            rel * 100.0
+        );
+    }
+
+    #[test]
+    fn rebuild_surface_closed_cylinder_wraps_periodic_u() {
+        let radius = 5.0;
+        let height = 10.0;
+        let cyl = rational_full_cylinder(radius, height);
+        let (rebuilt, dev) = rebuild_surface_record(&cyl, 12, 3, 4, 3, true, false).unwrap();
+        assert_eq!(rebuilt.order, [4, 4]);
+        assert_eq!(
+            rebuilt.count,
+            [15, 4],
+            "closed U with 12 distinct CVs + degree 3 = 15 CVs"
+        );
+        // First 3 U rows must match last 3 U rows identically.
+        for k in 0..3 {
+            for j in 0..4 {
+                let a = crate::surface_offset::cv(&rebuilt, k, j);
+                let b = crate::surface_offset::cv(&rebuilt, 12 + k, j);
+                assert_eq!(a, b);
+            }
+        }
+        let du = crate::surface_offset::domain(&rebuilt, 0);
+        let dv = crate::surface_offset::domain(&rebuilt, 1);
+        let mut indep = 0.0_f64;
+        for i in 0..50 {
+            let u = du.0 + (du.1 - du.0) * (i as f64 / 50.0);
+            for j in 0..=50 {
+                let v = dv.0 + (dv.1 - dv.0) * (j as f64 / 50.0);
+                let pt = crate::surface_offset::point_at(&rebuilt, u, v).unwrap();
+                indep = indep.max((pt[0].hypot(pt[1]) - radius).abs());
+            }
+        }
+        let rel = (dev - indep).abs() / indep.max(1e-15);
+        assert!(
+            rel <= 0.05,
+            "closed cylinder reported dev {dev:e} vs independent {indep:e} ({:.2}%)",
+            rel * 100.0
+        );
+    }
+
+    #[test]
+    fn rebuild_surface_abi_two_pass_and_refusals() {
+        let plane = bicubic_plane_surface();
+        let bytes = crate::nurbs_record::surface_record(&plane);
+        let mut out_len = 0u64;
+        let mut out_dev = f64::NAN;
+        // Pass 1: tiny buffer returns SURFACE_ROOM with required length.
+        let mut tiny = [0u8; 4];
+        let code = unsafe {
+            narwhal_pure_core_rebuild_surface_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                6,
+                3,
+                6,
+                3,
+                0,
+                0,
+                tiny.as_mut_ptr(),
+                tiny.len(),
+                &mut out_len,
+                &mut out_dev,
+            )
+        };
+        assert_eq!(code, SURFACE_ROOM);
+        assert!(out_len as usize > tiny.len());
+        // Pass 2: exact buffer succeeds and decodes back to 6x6 degree 3.
+        let mut buf = vec![0u8; out_len as usize];
+        let code2 = unsafe {
+            narwhal_pure_core_rebuild_surface_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                6,
+                3,
+                6,
+                3,
+                0,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut out_len,
+                &mut out_dev,
+            )
+        };
+        assert_eq!(code2, 0);
+        assert!(out_dev < 1e-12);
+        let decoded = crate::nurbs_record::read_surface(&buf[..out_len as usize]).unwrap();
+        assert_eq!(decoded.count, [6, 6]);
+        assert_eq!(decoded.order, [4, 4]);
+
+        // Bad inputs and unrecognised record are refused cleanly.
+        let garbage = [0xAAu8; 32];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_rebuild_surface_v1(
+                    garbage.as_ptr(),
+                    garbage.len(),
+                    6,
+                    3,
+                    6,
+                    3,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut out_len,
+                    &mut out_dev,
+                )
+            },
+            SURFACE_NOT_RECOGNISED
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_rebuild_surface_v1(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    3,
+                    3,
+                    6,
+                    3,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut out_len,
+                    &mut out_dev,
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_rebuild_surface_v1(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    257,
+                    3,
+                    6,
+                    3,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut out_len,
+                    &mut out_dev,
+                )
+            },
+            ERR_TOO_LARGE
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_rebuild_surface_v1(
+                    std::ptr::null(),
+                    bytes.len(),
+                    6,
+                    3,
+                    6,
+                    3,
+                    0,
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut out_len,
+                    &mut out_dev,
+                )
+            },
+            ERR_NULL
+        );
     }
 }

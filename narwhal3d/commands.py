@@ -19156,61 +19156,80 @@ class BlendCrvCmd(Command):
 
 
 # ---------------------------------------------------------------------------
-# Rebuild (curves)
+# Rebuild (curves and single untrimmed NURBS surfaces)
 # ---------------------------------------------------------------------------
 
 class RebuildCmd(Command):
-    """`Rebuild` (curves) -- the command behavior (`rebuild.py` holds the fit).
+    """`Rebuild` (curves and single untrimmed NURBS surfaces) -- the command behavior
+    (`rebuild.py` + `native/pure_core/src/fit.rs` hold the fit).
 
-    The graphical Rebuild opens a dialog after selection; -Rebuild retains these prompts. Prompt and report are
-    the command UI's: "Select curves to rebuild", "Maximum deviation = %g". Options:
-    `PointCount`, `Degree` (up to 11; "Point count = Degree + 1" kept automatically --
-    whichever was set last wins, as the help describes), `DeleteInput`, `CurrentLayer`,
-    `PreserveTangents`. Not filled from a preselection at start, so the options can be set
-    at the prompt first; Enter confirms the selection. Surfaces are REFUSED by name.
-
-    flagged: an option left unset takes the curve's OWN value (the reference CAD application's dialog starts
-    from its last-used values, which we do not keep); DeleteInput defaults to Yes.
+    The graphical Rebuild opens a dialog after selection; -Rebuild retains these prompts.
+    Options: `PointCount`/`Degree` for curves, `PointCountU`/`PointCountV`/`DegreeU`/`DegreeV`
+    for surfaces (up to 11; "Point count = Degree + 1" kept automatically -- whichever was
+    set last wins), `DeleteInput`, `CurrentLayer`, `PreserveTangents` (open curves).
+    Trimmed surfaces, polysurfaces, solids with analytic masters, and extrusions are
+    refused by name without modifying the document.
     """
 
     name = "Rebuild"
-    description = "Rebuild curves to a degree and control-point count."
-    steps = [("Select curves to rebuild:", OBJECTS_MULTI)]
+    description = "Rebuild curves or untrimmed NURBS surfaces to a degree and control-point count."
+    steps = [("Select curves or surfaces to rebuild:", OBJECTS_MULTI)]
     options = (
         opts.Option("PointCount", opts.VALUE, value_kind="number",
-                    help="The number of control points in the result."),
+                    help="The number of control points in the result (curves)."),
         opts.Option("Degree", opts.VALUE, value_kind="number",
-                    help="The degree of the result (up to 11)."),
+                    help="The degree of the result (up to 11; curves)."),
+        opts.Option("PointCountU", opts.VALUE, value_kind="number",
+                    help="The number of U control points in the result (surfaces)."),
+        opts.Option("PointCountV", opts.VALUE, value_kind="number",
+                    help="The number of V control points in the result (surfaces)."),
+        opts.Option("DegreeU", opts.VALUE, value_kind="number",
+                    help="The U degree of the result (up to 11; surfaces)."),
+        opts.Option("DegreeV", opts.VALUE, value_kind="number",
+                    help="The V degree of the result (up to 11; surfaces)."),
         opts.Option("DeleteInput", opts.TOGGLE, default=True,
                     help="Deletes the original geometry."),
         opts.Option("CurrentLayer", opts.TOGGLE, default=False,
                     help="Creates the new objects on the current layer."),
         opts.Option("PreserveTangents", opts.TOGGLE, default=False,
-                    help="Matches the input end tangents (open, degree >= 2, 4+ points)."),
+                    help="Matches the input end tangents (open curves, degree >= 2, 4+ points)."),
     )
+
+    _COUNT_PAIRS = {
+        "PointCount": ("PointCount", "Degree", "_last_set", "PointCount"),
+        "Degree": ("PointCount", "Degree", "_last_set", "Degree"),
+        "PointCountU": ("PointCountU", "DegreeU", "_last_set_u", "PointCount"),
+        "DegreeU": ("PointCountU", "DegreeU", "_last_set_u", "Degree"),
+        "PointCountV": ("PointCountV", "DegreeV", "_last_set_v", "PointCount"),
+        "DegreeV": ("PointCountV", "DegreeV", "_last_set_v", "Degree"),
+    }
 
     def __init__(self):
         super().__init__()
         self._last_set = "Degree"
+        self._last_set_u = "Degree"
+        self._last_set_v = "Degree"
 
     def on_option_set(self, option, value, ctx):
         from . import rebuild
 
-        if option.name not in ("PointCount", "Degree"):
+        spec = self._COUNT_PAIRS.get(option.name)
+        if spec is None:
             return None
+        count_key, deg_key, attr, role = spec
         if value is None or value != int(value) or value < 1:
             self.opt[option.name] = None
             return f"Rebuild: {option.name} must be a whole number of at least 1", False
-        if option.name == "Degree" and value > rebuild.MAX_DEGREE:
-            self.opt["Degree"] = None
+        if role == "Degree" and value > rebuild.MAX_DEGREE:
+            self.opt[option.name] = None
             return f"Rebuild: degree can be at most {rebuild.MAX_DEGREE}", False
-        self._last_set = option.name
-        n, p = self.opt.get("PointCount"), self.opt.get("Degree")
+        setattr(self, attr, role)
+        n, p = self.opt.get(count_key), self.opt.get(deg_key)
         if n is not None and p is not None:
-            n2, p2 = rebuild.normalize_counts(n, p, self._last_set)
-            self.opt["PointCount"], self.opt["Degree"] = n2, p2
+            n2, p2 = rebuild.normalize_counts(n, p, role)
+            self.opt[count_key], self.opt[deg_key] = n2, p2
             if (n2, p2) != (int(n), int(p)):
-                return (f"Rebuild: PointCount={n2} Degree={p2} (Point count = Degree + 1, "
+                return (f"Rebuild: {count_key}={n2} {deg_key}={p2} (Point count = Degree + 1, "
                         f"kept automatically)"), False
         return f"Rebuild: {option.name}={int(value)}", False
 
@@ -19222,6 +19241,46 @@ class RebuildCmd(Command):
             count -= n.Degree if n.IsPeriodic else 1     # "one less point"
         return count, n.Degree
 
+    @staticmethod
+    def _own_surface_counts(srf):
+        ns = srf if isinstance(srf, r3.NurbsSurface) else srf.ToNurbsSurface()
+        nu, nv = ns.Points.CountU, ns.Points.CountV
+        pu, pv = ns.Degree(0), ns.Degree(1)
+        if ns.IsClosed(0):
+            nu -= pu if ns.IsPeriodic(0) else 1
+        if ns.IsClosed(1):
+            nv -= pv if ns.IsPeriodic(1) else 1
+        return nu, pu, nv, pv
+
+    @staticmethod
+    def _classify_surface(geom):
+        """Return ``(NurbsSurface, None)`` for a single untrimmed surface, or ``(None, reason)``."""
+        if isinstance(geom, r3.Extrusion):
+            return None, "rebuilding extrusion objects is not implemented yet"
+        if isinstance(geom, r3.Brep):
+            kernel = bridge._kernel()
+            has_master = (kernel.master_of(geom) is not None
+                          or kernel.recipe_of(geom) is not None)
+            if has_master:
+                kind = "solids" if geom.IsSolid else "surfaces"
+                return None, f"rebuilding {kind} with an analytic master is not implemented yet"
+            if geom.IsSolid:
+                return None, "rebuilding solids is not implemented yet"
+            if len(geom.Faces) != 1:
+                return None, "rebuilding polysurfaces is not implemented yet"
+            if not geom.IsSurface:
+                return None, "rebuilding trimmed surfaces is not implemented yet"
+            ns = geom.Faces[0].ToNurbsSurface()
+            if ns is None:
+                return None, "this surface has no NURBS form to rebuild"
+            return ns, None
+        if isinstance(geom, r3.Surface):
+            ns = geom if isinstance(geom, r3.NurbsSurface) else geom.ToNurbsSurface()
+            if ns is None:
+                return None, "this surface has no NURBS form to rebuild"
+            return ns, None
+        return None, f"rebuilding {type(geom).__name__} is not implemented yet"
+
     def execute(self, ctx: NarwhalContext):
         from . import rebuild
 
@@ -19230,38 +19289,76 @@ class RebuildCmd(Command):
         if callable(opener):
             self._dialog_opener = None
             return opener(self, ctx)
-        done, worst, skipped, notes, made = 0, 0.0, [], [], []
+        done_curves, done_surfaces, worst = 0, 0, 0.0
+        skipped, notes, made = [], [], []
+        current = bool(self.opt.get("CurrentLayer"))
+        delete_input = bool(self.opt.get("DeleteInput", True))
         for nm in names:
             geom = ctx.geom_by_name(nm)
-            if not isinstance(geom, r3.Curve):
-                skipped.append(f"{nm} (rebuilding surfaces is not implemented yet)")
+            if geom is None:
+                skipped.append(f"{nm} (not found)")
                 continue
-            own_n, own_p = self._own_counts(geom)
-            n = self.opt.get("PointCount") or own_n
-            p = self.opt.get("Degree") or own_p
-            n, p = rebuild.normalize_counts(n, p, self._last_set)
+            if isinstance(geom, r3.Curve):
+                own_n, own_p = self._own_counts(geom)
+                n = self.opt.get("PointCount") or own_n
+                p = self.opt.get("Degree") or own_p
+                n, p = rebuild.normalize_counts(n, p, self._last_set)
+                try:
+                    out, info = rebuild.rebuild_curve(geom, n, p,
+                                                      bool(self.opt.get("PreserveTangents")))
+                except ValueError as e:
+                    skipped.append(f"{nm} ({e})")
+                    continue
+                notes += info["notes"]
+                worst = max(worst, info["deviation"])
+                if delete_input and not current:
+                    made += _replace_curve(ctx, nm, [out])
+                else:
+                    if delete_input:
+                        _replace_curve(ctx, nm, [])
+                    _n, new = ctx.add_geometry(out, "Curve",
+                                               None if current else _layer_index_of(ctx, nm))
+                    made.append(new)
+                done_curves += 1
+                continue
+            ns, reason = self._classify_surface(geom)
+            if reason is not None:
+                skipped.append(f"{nm} ({reason})")
+                continue
+            own_nu, own_pu, own_nv, own_pv = self._own_surface_counts(ns)
+            nu = self.opt.get("PointCountU") or own_nu
+            pu = self.opt.get("DegreeU") or own_pu
+            nv = self.opt.get("PointCountV") or own_nv
+            pv = self.opt.get("DegreeV") or own_pv
+            nu, pu = rebuild.normalize_counts(nu, pu, self._last_set_u)
+            nv, pv = rebuild.normalize_counts(nv, pv, self._last_set_v)
             try:
-                out, info = rebuild.rebuild_curve(geom, n, p,
-                                                  bool(self.opt.get("PreserveTangents")))
+                out_srf, info = rebuild.rebuild_surface(ns, nu, pu, nv, pv)
             except ValueError as e:
                 skipped.append(f"{nm} ({e})")
                 continue
+            out_geom = r3.Brep.CreateFromSurface(out_srf) if isinstance(geom, r3.Brep) else out_srf
+            if out_geom is None or not out_geom.IsValid:
+                skipped.append(f"{nm} (the rebuilt surface is not valid)")
+                continue
             notes += info["notes"]
             worst = max(worst, info["deviation"])
-            current = bool(self.opt.get("CurrentLayer"))
-            if self.opt.get("DeleteInput", True) and not current:
-                made += _replace_curve(ctx, nm, [out])      # the original's layer
+            if delete_input and not current:
+                made += _replace_curve(ctx, nm, [out_geom], base="Surface")
             else:
-                if self.opt.get("DeleteInput", True):
-                    _replace_curve(ctx, nm, [])
-                _n, new = ctx.add_geometry(out, "Curve",
+                if delete_input:
+                    _replace_curve(ctx, nm, [], base="Surface")
+                _n, new = ctx.add_geometry(out_geom, "Surface",
                                            None if current else _layer_index_of(ctx, nm))
                 made.append(new)
-            done += 1
+            done_surfaces += 1
+        done = done_curves + done_surfaces
         if not done:
             return "Rebuild: nothing rebuilt" + (
                 " -- " + "; ".join(skipped) if skipped else ""), True
-        msg = (f"Rebuilt {done} curve(s) -> {', '.join(made)}. Maximum deviation = "
+        kind_label = ("curve(s)" if done_surfaces == 0
+                      else "surface(s)" if done_curves == 0 else "object(s)")
+        msg = (f"Rebuilt {done} {kind_label} -> {', '.join(made)}. Maximum deviation = "
                f"{worst:g}")
         if notes:
             msg += " (" + "; ".join(sorted(set(notes))) + ")"

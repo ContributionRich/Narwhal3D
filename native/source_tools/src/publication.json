@@ -533,6 +533,7 @@
       "spike/test_pointdisplay.py",
       "spike/test_native_rebuild_fit.py",
       "spike/test_rebuild_owned.py",
+      "spike/test_rebuild_surface.py",
       "spike/test_native_arclength.py",
       "spike/test_native_fillet.py",
       "spike/test_native_admission_owned.py",

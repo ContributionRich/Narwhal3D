@@ -864,6 +864,7 @@
       "spike/test_move_face_edge_constraints.py",
       "spike/test_pyramid_preview.py",
       "spike/test_rebuild_performance.py",
+      "spike/test_rebuild_surface.py",
       "spike/test_release_harness.py",
       "spike/test_release_policy.py",
       "spike/test_report121_124.py",
