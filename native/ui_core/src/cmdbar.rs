@@ -14,13 +14,31 @@ pub const MAX_HISTORY: u64 = 1_000_000;
 pub const MAX_COORD: f64 = 1e12;
 pub const MAX_SCALE: f64 = 1e6;
 
+/// Console layout scale-1 constants (OURS).
+pub const CONSOLE_TEXT_PAD_X: f64 = 10.0;
+pub const CONSOLE_PROMPT_DROP: f64 = 4.0;
+pub const CONSOLE_FOCUS_INSET_Y: f64 = 1.0;
+pub const CONSOLE_FOCUS_HEIGHT: f64 = 1.0;
+pub const CONSOLE_CARET_X_OFFSET: f64 = 1.0;
+pub const CONSOLE_CARET_WIDTH: f64 = 1.5;
+pub const CONSOLE_CARET_BELOW: f64 = 2.0;
+pub const CONSOLE_CARET_ABOVE: f64 = 12.0;
+pub const CONSOLE_UNDERLINE_Y0: f64 = 3.0;
+pub const CONSOLE_UNDERLINE_Y1: f64 = 1.5;
+pub const CONSOLE_HIT_SLACK: f64 = 2.0;
+pub const CONSOLE_MIN_BOX_H: f64 = 8.0;
+
 /// Request flags.
 pub const REQ_SCALE_METRICS: u32 = 1 << 0;
 pub const REQ_SHOW_COMPLETIONS: u32 = 1 << 1;
 pub const REQ_INPUT_ACTIVE: u32 = 1 << 2;
 pub const REQ_HAS_SELECTION: u32 = 1 << 3;
-pub const REQ_FLAG_MASK: u32 =
-    REQ_SCALE_METRICS | REQ_SHOW_COMPLETIONS | REQ_INPUT_ACTIVE | REQ_HAS_SELECTION;
+pub const REQ_CONSOLE_LAYOUT: u32 = 1 << 4;
+pub const REQ_FLAG_MASK: u32 = REQ_SCALE_METRICS
+    | REQ_SHOW_COMPLETIONS
+    | REQ_INPUT_ACTIVE
+    | REQ_HAS_SELECTION
+    | REQ_CONSOLE_LAYOUT;
 
 /// Segment flags.
 pub const SEG_ACTIVE_MODE: u32 = 1 << 0;
@@ -41,6 +59,11 @@ pub const ITEM_OPTION_SEGMENT: u32 = 4;
 pub const ITEM_COMPLETION_ROW: u32 = 5;
 pub const ITEM_SELECTION_RECT: u32 = 6;
 pub const ITEM_CARET_RECT: u32 = 7;
+pub const ITEM_CONSOLE_BOX: u32 = 8;
+pub const ITEM_FOCUS_LINE: u32 = 9;
+pub const ITEM_TEXT_SEGMENT: u32 = 10;
+pub const ITEM_MODE_UNDERLINE: u32 = 11;
+pub const ITEM_INPUT_TEXT: u32 = 12;
 
 /// Draw/hit item flags.
 pub const ITEM_FLAG_CLICKABLE: u32 = 1 << 0;
@@ -172,6 +195,13 @@ pub fn validate_inputs(
     if params.flags & !REQ_FLAG_MASK != 0 {
         return Err(1);
     }
+    if params.flags & REQ_CONSOLE_LAYOUT != 0
+        && (params.flags & (REQ_SCALE_METRICS | REQ_SHOW_COMPLETIONS) != 0
+            || !completion_flags.is_empty()
+            || !pos_bounded(params.pad_y, MAX_SCALE))
+    {
+        return Err(1);
+    }
     if !nonneg_bounded(params.width, MAX_COORD)
         || !nonneg_bounded(params.height, MAX_COORD)
         || !pos_bounded(params.scale, MAX_SCALE)
@@ -217,6 +247,9 @@ pub fn build_snapshot(
     segments: &[SegmentInput],
     completion_flags: &[u32],
 ) -> CmdbarSnapshot {
+    if params.flags & REQ_CONSOLE_LAYOUT != 0 {
+        return build_console_snapshot(revision, params, segments);
+    }
     let scale_metrics = params.flags & REQ_SCALE_METRICS != 0;
     let eff_line_h = if scale_metrics {
         (params.line_h * params.scale).round().max(1.0)
@@ -444,6 +477,329 @@ pub fn build_snapshot(
         scroll_offset,
         max_scroll,
         visible_completions,
+        items,
+    }
+}
+
+/// Build an immutable framed two-line console layout snapshot (`REQ_CONSOLE_LAYOUT`, #489).
+///
+/// Field mapping in console mode (no struct size change):
+/// - `top_inset`: toolbar tab-row height
+/// - `pad_x`: console margin (already scaled)
+/// - `pad_y`: input font size (already scaled, strictly positive)
+/// - `line_h`: option hit-band height (already scaled, strictly positive)
+/// - `prompt_x_offset`: trailing space width after prompt segments before input text
+/// - `selection_x0` / `selection_x1` / `caret_x`: host-measured offsets from input text origin
+fn build_console_snapshot(
+    revision: u64,
+    params: &LayoutParams,
+    segments: &[SegmentInput],
+) -> CmdbarSnapshot {
+    let scale = params.scale;
+    let margin = params.pad_x;
+    let input_font = params.pad_y;
+    let opt_band_h = params.line_h;
+    let min_box_h = CONSOLE_MIN_BOX_H * scale;
+
+    let box_x0 = margin.min(params.width);
+    let box_x1 = (params.width - margin).max(box_x0);
+    let box_y0 = margin.min(params.height);
+    let box_y1 = (params.height - params.top_inset - margin).max(box_y0);
+    let console_h = (box_y1 - box_y0).max(0.0);
+    let clip_rect: Rect = [box_x0, box_y0, box_x1, box_y1];
+    let prompt_y = box_y0 + console_h * 0.25 - CONSOLE_PROMPT_DROP * scale;
+
+    let bg_rect: Rect = [0.0, 0.0, params.width, params.height];
+    let emit_box = console_h > min_box_h && box_x1 > box_x0;
+    if !emit_box {
+        return CmdbarSnapshot {
+            revision,
+            width: params.width,
+            height: params.height,
+            effective_scale: scale,
+            effective_line_h: opt_band_h,
+            prompt_y,
+            clip_rect,
+            max_history: 0,
+            visible_history: 0,
+            scroll_offset: 0,
+            max_scroll: 0,
+            visible_completions: 0,
+            items: vec![
+                DrawItem {
+                    kind: ITEM_BACKGROUND,
+                    flags: 0,
+                    index: -1,
+                    rect: bg_rect,
+                    unclipped_rect: bg_rect,
+                },
+                DrawItem {
+                    kind: ITEM_CLIP_FRAME,
+                    flags: 0,
+                    index: -1,
+                    rect: clip_rect,
+                    unclipped_rect: clip_rect,
+                },
+            ],
+        };
+    }
+
+    let text_x0 = (margin + CONSOLE_TEXT_PAD_X * scale).min(box_x1);
+    let history_y = box_y0 + console_h * 0.75 - CONSOLE_PROMPT_DROP * scale;
+    let hit_slack = CONSOLE_HIT_SLACK * scale;
+
+    let max_history = 1u64;
+    let max_scroll = params.history_count.saturating_sub(max_history);
+    let scroll_offset = params.scroll_offset.min(max_scroll);
+    let visible_history = params.history_count.min(max_history);
+
+    let mut items = Vec::with_capacity(9 + segments.len() * 3);
+
+    // 0: Full-region background.
+    items.push(DrawItem {
+        kind: ITEM_BACKGROUND,
+        flags: 0,
+        index: -1,
+        rect: bg_rect,
+        unclipped_rect: bg_rect,
+    });
+
+    // 1: Clip frame matching the console box interior.
+    items.push(DrawItem {
+        kind: ITEM_CLIP_FRAME,
+        flags: 0,
+        index: -1,
+        rect: clip_rect,
+        unclipped_rect: clip_rect,
+    });
+
+    // 2: Framed console box.
+    items.push(DrawItem {
+        kind: ITEM_CONSOLE_BOX,
+        flags: 0,
+        index: -1,
+        rect: clip_rect,
+        unclipped_rect: clip_rect,
+    });
+
+    // 3: Input-focus rule along the bottom of the console box.
+    if params.flags & REQ_INPUT_ACTIVE != 0 {
+        let focus_y0 = box_y0 + CONSOLE_FOCUS_INSET_Y * scale;
+        let focus_y1 = focus_y0 + CONSOLE_FOCUS_HEIGHT * scale;
+        let focus_unclipped = [
+            2.0 * margin,
+            focus_y0,
+            params.width - 2.0 * margin,
+            focus_y1,
+        ];
+        if let Some(clipped) = rect_intersect(focus_unclipped, clip_rect) {
+            let flags = if is_clipped(clipped, focus_unclipped) {
+                ITEM_FLAG_CLIPPED
+            } else {
+                0
+            };
+            items.push(DrawItem {
+                kind: ITEM_FOCUS_LINE,
+                flags,
+                index: -1,
+                rect: clipped,
+                unclipped_rect: focus_unclipped,
+            });
+        }
+    }
+
+    // 4: Single visible history line on the upper row of the two-line console.
+    if visible_history > 0 {
+        let hist_idx = params.history_count - 1 - scroll_offset;
+        let unclipped = [text_x0, history_y, box_x1, history_y + opt_band_h];
+        if let Some(clipped) = rect_intersect(unclipped, clip_rect) {
+            let flags = if is_clipped(clipped, unclipped) {
+                ITEM_FLAG_CLIPPED
+            } else {
+                0
+            };
+            items.push(DrawItem {
+                kind: ITEM_HISTORY_ROW,
+                flags,
+                index: hist_idx as i64,
+                rect: clipped,
+                unclipped_rect: unclipped,
+            });
+        }
+    }
+
+    // 5: Prompt line band on the lower row.
+    let prompt_unclipped = [text_x0, prompt_y - hit_slack, box_x1, prompt_y + opt_band_h];
+    if let Some(clipped) = rect_intersect(prompt_unclipped, clip_rect) {
+        let flags = if is_clipped(clipped, prompt_unclipped) {
+            ITEM_FLAG_CLIPPED
+        } else {
+            0
+        };
+        items.push(DrawItem {
+            kind: ITEM_PROMPT_LINE,
+            flags,
+            index: -1,
+            rect: clipped,
+            unclipped_rect: prompt_unclipped,
+        });
+    }
+
+    // 6: Prompt text pieces, clickable option hit boxes, and active-mode underlines.
+    let mut x = text_x0;
+    for (seg_idx, seg) in segments.iter().enumerate() {
+        let x0 = x;
+        let x1 = x + seg.width;
+        x = x1;
+
+        let mut style_flags = 0u32;
+        if seg.flags & SEG_ACTIVE_MODE != 0 {
+            style_flags |= ITEM_FLAG_ACTIVE_MODE;
+        }
+        if seg.flags & SEG_HOVERED != 0 {
+            style_flags |= ITEM_FLAG_HIGHLIGHTED;
+        }
+
+        let text_unclipped = [x0, prompt_y, x1, prompt_y + opt_band_h];
+        if let Some(clipped) = rect_intersect(text_unclipped, clip_rect) {
+            let mut flags = style_flags;
+            if is_clipped(clipped, text_unclipped) {
+                flags |= ITEM_FLAG_CLIPPED;
+            }
+            items.push(DrawItem {
+                kind: ITEM_TEXT_SEGMENT,
+                flags,
+                index: seg_idx as i64,
+                rect: clipped,
+                unclipped_rect: text_unclipped,
+            });
+        }
+
+        if seg.option_index >= 0 {
+            let opt_unclipped = [x0, prompt_y - hit_slack, x1, prompt_y + opt_band_h];
+            if let Some(clipped) = rect_intersect(opt_unclipped, clip_rect) {
+                let mut flags = ITEM_FLAG_CLICKABLE | style_flags;
+                if is_clipped(clipped, opt_unclipped) {
+                    flags |= ITEM_FLAG_CLIPPED;
+                }
+                items.push(DrawItem {
+                    kind: ITEM_OPTION_SEGMENT,
+                    flags,
+                    index: seg.option_index,
+                    rect: clipped,
+                    unclipped_rect: opt_unclipped,
+                });
+            }
+
+            if seg.flags & SEG_ACTIVE_MODE != 0 {
+                let u_unclipped = [
+                    x0,
+                    prompt_y - CONSOLE_UNDERLINE_Y0 * scale,
+                    x1,
+                    prompt_y - CONSOLE_UNDERLINE_Y1 * scale,
+                ];
+                if let Some(clipped) = rect_intersect(u_unclipped, clip_rect) {
+                    let mut flags = style_flags;
+                    if is_clipped(clipped, u_unclipped) {
+                        flags |= ITEM_FLAG_CLIPPED;
+                    }
+                    items.push(DrawItem {
+                        kind: ITEM_MODE_UNDERLINE,
+                        flags,
+                        index: seg.option_index,
+                        rect: clipped,
+                        unclipped_rect: u_unclipped,
+                    });
+                }
+            }
+        }
+    }
+
+    // 7: Input text origin, selection highlight, and active caret.
+    let input_origin_x = x + params.prompt_x_offset;
+
+    if params.flags & REQ_HAS_SELECTION != 0 && params.selection_x1 > params.selection_x0 {
+        let sel_unclipped = [
+            input_origin_x + params.selection_x0,
+            prompt_y - CONSOLE_CARET_BELOW * scale,
+            input_origin_x + params.selection_x1,
+            prompt_y + input_font,
+        ];
+        if let Some(clipped) = rect_intersect(sel_unclipped, clip_rect) {
+            let flags = if is_clipped(clipped, sel_unclipped) {
+                ITEM_FLAG_CLIPPED
+            } else {
+                0
+            };
+            items.push(DrawItem {
+                kind: ITEM_SELECTION_RECT,
+                flags,
+                index: -1,
+                rect: clipped,
+                unclipped_rect: sel_unclipped,
+            });
+        }
+    }
+
+    let input_unclipped = [
+        input_origin_x,
+        prompt_y,
+        box_x1.max(input_origin_x),
+        prompt_y + input_font,
+    ];
+    if let Some(clipped) = rect_intersect(input_unclipped, clip_rect) {
+        let flags = if is_clipped(clipped, input_unclipped) {
+            ITEM_FLAG_CLIPPED
+        } else {
+            0
+        };
+        items.push(DrawItem {
+            kind: ITEM_INPUT_TEXT,
+            flags,
+            index: -1,
+            rect: clipped,
+            unclipped_rect: input_unclipped,
+        });
+    }
+
+    if params.flags & REQ_INPUT_ACTIVE != 0 {
+        let caret_x0 = input_origin_x + params.caret_x + CONSOLE_CARET_X_OFFSET * scale;
+        let caret_w = (CONSOLE_CARET_WIDTH * scale).max(1.0);
+        let caret_unclipped = [
+            caret_x0,
+            prompt_y - CONSOLE_CARET_BELOW * scale,
+            caret_x0 + caret_w,
+            prompt_y + CONSOLE_CARET_ABOVE * scale,
+        ];
+        if let Some(clipped) = rect_intersect(caret_unclipped, clip_rect) {
+            let flags = if is_clipped(clipped, caret_unclipped) {
+                ITEM_FLAG_CLIPPED
+            } else {
+                0
+            };
+            items.push(DrawItem {
+                kind: ITEM_CARET_RECT,
+                flags,
+                index: -1,
+                rect: clipped,
+                unclipped_rect: caret_unclipped,
+            });
+        }
+    }
+
+    CmdbarSnapshot {
+        revision,
+        width: params.width,
+        height: params.height,
+        effective_scale: scale,
+        effective_line_h: opt_band_h,
+        prompt_y,
+        clip_rect,
+        max_history,
+        visible_history,
+        scroll_offset,
+        max_scroll,
+        visible_completions: 0,
         items,
     }
 }

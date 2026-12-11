@@ -592,3 +592,364 @@ fn top_inset_and_selection_caret_rects_respect_clip() {
     assert_eq!(caret.flags & ITEM_FLAG_CLIPPED, 0);
     destroy_ok(r.handle);
 }
+
+fn rect_inside(inner: Rect, outer: Rect) -> bool {
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+#[test]
+fn console_layout_three_options_active_mode_caret_selection_at_scale_1_and_2() {
+    for scale in [1.0f64, 2.0f64] {
+        let width = 800.0 * scale;
+        let tab_row_h = 78.0 * scale;
+        let margin = 5.0 * scale;
+        let console_panel_h = 65.0 * scale;
+        let height = tab_row_h + console_panel_h;
+        let opt_band_h = 16.0 * scale;
+        let input_font = 14.0 * scale;
+        let trailing_space = 7.0 * scale;
+
+        let mut req = CmdbarRequest {
+            op: OP_CREATE,
+            flags: REQ_CONSOLE_LAYOUT | REQ_INPUT_ACTIVE | REQ_HAS_SELECTION,
+            width,
+            height,
+            scale,
+            line_h: opt_band_h,
+            pad_x: margin,
+            pad_y: input_font,
+            top_inset: tab_row_h,
+            history_count: 5,
+            scroll_offset: 0,
+            max_completions: 0,
+            prompt_x_offset: trailing_space,
+            input_x: 0.0,
+            selection_x0: 14.0 * scale,
+            selection_x1: 42.0 * scale,
+            caret_x: 28.0 * scale,
+        };
+
+        let segs = [
+            SegmentInput {
+                width: 63.0 * scale,
+                option_index: -1,
+                flags: 0,
+                reserved: 0,
+            }, // "Radius ( "
+            SegmentInput {
+                width: 91.0 * scale,
+                option_index: 0,
+                flags: 0,
+                reserved: 0,
+            }, // "Deformable=No"
+            SegmentInput {
+                width: 14.0 * scale,
+                option_index: -1,
+                flags: 0,
+                reserved: 0,
+            }, // "  "
+            SegmentInput {
+                width: 42.0 * scale,
+                option_index: 1,
+                flags: SEG_ACTIVE_MODE,
+                reserved: 0,
+            }, // "2Point" (active mode)
+            SegmentInput {
+                width: 14.0 * scale,
+                option_index: -1,
+                flags: 0,
+                reserved: 0,
+            }, // "  "
+            SegmentInput {
+                width: 42.0 * scale,
+                option_index: 2,
+                flags: SEG_HOVERED,
+                reserved: 0,
+            }, // "3Point" (hovered)
+            SegmentInput {
+                width: 21.0 * scale,
+                option_index: -1,
+                flags: 0,
+                reserved: 0,
+            }, // " ):"
+        ];
+
+        let r = apply_ok(0, &req, &segs, &[]);
+        let items = read_all(r.handle, r.revision);
+
+        let expected_box = [margin, margin, width - margin, height - tab_row_h - margin];
+        let console_h = expected_box[3] - expected_box[1];
+        let expected_prompt_y = margin + console_h * 0.25 - CONSOLE_PROMPT_DROP * scale;
+        let expected_hist_y = margin + console_h * 0.75 - CONSOLE_PROMPT_DROP * scale;
+        let expected_text_x0 = margin + CONSOLE_TEXT_PAD_X * scale;
+
+        assert_eq!(r.clip_rect, expected_box);
+        assert_eq!(r.prompt_y, expected_prompt_y);
+        assert_eq!(r.max_history, 1);
+        assert_eq!(r.visible_history, 1);
+        assert_eq!(r.visible_completions, 0);
+
+        let cbox = items
+            .iter()
+            .find(|it| it.kind == ITEM_CONSOLE_BOX)
+            .expect("console box item");
+        assert_eq!(cbox.rect, expected_box);
+
+        let focus = items
+            .iter()
+            .find(|it| it.kind == ITEM_FOCUS_LINE)
+            .expect("focus line item");
+        assert_eq!(
+            focus.rect,
+            [
+                2.0 * margin,
+                margin + CONSOLE_FOCUS_INSET_Y * scale,
+                width - 2.0 * margin,
+                margin + (CONSOLE_FOCUS_INSET_Y + CONSOLE_FOCUS_HEIGHT) * scale,
+            ]
+        );
+        assert!(rect_inside(focus.rect, cbox.rect));
+
+        let hist: Vec<&DrawItem> = items
+            .iter()
+            .filter(|it| it.kind == ITEM_HISTORY_ROW)
+            .collect();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].index, 4);
+        assert_eq!(hist[0].rect[0], expected_text_x0);
+        assert_eq!(hist[0].rect[1], expected_hist_y);
+
+        let text_segs: Vec<&DrawItem> = items
+            .iter()
+            .filter(|it| it.kind == ITEM_TEXT_SEGMENT)
+            .collect();
+        assert_eq!(text_segs.len(), segs.len());
+        assert_eq!(text_segs[0].rect[0], expected_text_x0);
+
+        let opt_items: Vec<&DrawItem> = items
+            .iter()
+            .filter(|it| it.kind == ITEM_OPTION_SEGMENT)
+            .collect();
+        assert_eq!(opt_items.len(), 3);
+        // Independent literal expectation for scale-1 hit slack (2.0 px * scale).
+        let expected_hit_slack = 2.0 * scale;
+        for (i, opt) in opt_items.iter().enumerate() {
+            assert_eq!(opt.index, i as i64);
+            assert_ne!(opt.flags & ITEM_FLAG_CLICKABLE, 0);
+            assert!(
+                rect_inside(opt.rect, cbox.rect),
+                "option {i} rect {:?} must lie inside box {:?}",
+                opt.rect,
+                cbox.rect
+            );
+            assert_eq!(opt.rect[1], expected_prompt_y - expected_hit_slack);
+            assert_eq!(opt.rect[3], expected_prompt_y + opt_band_h);
+
+            // Center click hits this option.
+            let cx = (opt.rect[0] + opt.rect[2]) * 0.5;
+            let cy = (opt.rect[1] + opt.rect[3]) * 0.5;
+            let h = hit_ok(r.handle, r.revision, cx, cy);
+            assert_eq!(h.kind, HIT_OPTION);
+            assert_eq!(h.index, i as i64);
+
+            // Below-baseline click within hit slack (1.0 * scale below prompt_y) still hits.
+            let below_y = expected_prompt_y - 1.0 * scale;
+            let h_below = hit_ok(r.handle, r.revision, cx, below_y);
+            assert_eq!(h_below.kind, HIT_OPTION);
+            assert_eq!(h_below.index, i as i64);
+
+            // Click further below hit slack misses this option.
+            let miss_y = expected_prompt_y - expected_hit_slack - 0.5;
+            let h_miss = hit_ok(r.handle, r.revision, cx, miss_y);
+            assert_ne!(h_miss.kind, HIT_OPTION);
+        }
+        assert_ne!(opt_items[1].flags & ITEM_FLAG_ACTIVE_MODE, 0);
+        assert_ne!(opt_items[2].flags & ITEM_FLAG_HIGHLIGHTED, 0);
+
+        // Exactly one mode underline, sitting directly under option 1 ("2Point").
+        let underlines: Vec<&DrawItem> = items
+            .iter()
+            .filter(|it| it.kind == ITEM_MODE_UNDERLINE)
+            .collect();
+        assert_eq!(underlines.len(), 1);
+        let u = underlines[0];
+        assert_eq!(u.index, 1);
+        assert_eq!(u.rect[0], opt_items[1].rect[0]);
+        assert_eq!(u.rect[2], opt_items[1].rect[2]);
+        assert!(u.rect[1] < u.rect[3] && u.rect[3] < expected_prompt_y);
+        assert!(rect_inside(u.rect, cbox.rect));
+
+        // Input text origin follows all segments plus trailing space.
+        let total_seg_w: f64 = segs.iter().map(|s| s.width).sum();
+        let expected_input_x = expected_text_x0 + total_seg_w + trailing_space;
+        let input_item = items
+            .iter()
+            .find(|it| it.kind == ITEM_INPUT_TEXT)
+            .expect("input text item");
+        assert_eq!(input_item.rect[0], expected_input_x);
+        assert_eq!(input_item.rect[1], expected_prompt_y);
+        assert!(rect_inside(input_item.rect, cbox.rect));
+
+        // Selection and caret are offset from input text origin and lie inside box.
+        let sel = items
+            .iter()
+            .find(|it| it.kind == ITEM_SELECTION_RECT)
+            .expect("selection rect item");
+        assert_eq!(
+            sel.rect,
+            [
+                expected_input_x + req.selection_x0,
+                expected_prompt_y - CONSOLE_CARET_BELOW * scale,
+                expected_input_x + req.selection_x1,
+                expected_prompt_y + input_font,
+            ]
+        );
+        assert!(rect_inside(sel.rect, cbox.rect));
+
+        let caret = items
+            .iter()
+            .find(|it| it.kind == ITEM_CARET_RECT)
+            .expect("caret rect item");
+        let expected_caret_x0 = expected_input_x + req.caret_x + CONSOLE_CARET_X_OFFSET * scale;
+        let expected_caret_w = (CONSOLE_CARET_WIDTH * scale).max(1.0);
+        assert_eq!(
+            caret.rect,
+            [
+                expected_caret_x0,
+                expected_prompt_y - CONSOLE_CARET_BELOW * scale,
+                expected_caret_x0 + expected_caret_w,
+                expected_prompt_y + CONSOLE_CARET_ABOVE * scale,
+            ]
+        );
+        assert!(rect_inside(caret.rect, cbox.rect));
+
+        // Inactive console omits focus line and caret.
+        req.op = OP_PUBLISH;
+        req.flags = REQ_CONSOLE_LAYOUT;
+        let r2 = apply_ok(r.handle, &req, &segs, &[]);
+        let items2 = read_all(r.handle, r2.revision);
+        assert!(items2.iter().all(|it| it.kind != ITEM_FOCUS_LINE));
+        assert!(items2.iter().all(|it| it.kind != ITEM_CARET_RECT));
+        assert!(items2.iter().all(|it| it.kind != ITEM_SELECTION_RECT));
+
+        destroy_ok(r.handle);
+    }
+}
+
+#[test]
+fn console_layout_refuses_invalid_flags_and_omits_box_below_minimum_height() {
+    let mut base = CmdbarRequest {
+        op: OP_CREATE,
+        flags: REQ_CONSOLE_LAYOUT,
+        width: 600.0,
+        height: 140.0,
+        scale: 1.0,
+        line_h: 16.0,
+        pad_x: 5.0,
+        pad_y: 14.0,
+        top_inset: 78.0,
+        history_count: 1,
+        scroll_offset: 0,
+        max_completions: 0,
+        prompt_x_offset: 0.0,
+        input_x: 0.0,
+        selection_x0: 0.0,
+        selection_x1: 0.0,
+        caret_x: 0.0,
+    };
+
+    // Invalid flag combinations with REQ_CONSOLE_LAYOUT must be refused (status 1).
+    let mut out = CmdbarReply::default();
+    for bad_flags in [
+        REQ_CONSOLE_LAYOUT | REQ_SCALE_METRICS,
+        REQ_CONSOLE_LAYOUT | REQ_SHOW_COMPLETIONS,
+        REQ_CONSOLE_LAYOUT | REQ_SCALE_METRICS | REQ_SHOW_COMPLETIONS,
+    ] {
+        let mut bad = base;
+        bad.flags = bad_flags;
+        let rc = unsafe {
+            narwhal_ui_cmdbar_apply(
+                0,
+                &bad,
+                size_of::<CmdbarRequest>(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                size_of::<CmdbarReply>(),
+            )
+        };
+        assert_eq!(rc, 1, "flags {bad_flags:#x} must be rejected");
+    }
+
+    // Passing completion_flags in console mode must be refused.
+    let comp = [COMP_CLICKABLE];
+    let rc_comp = unsafe {
+        narwhal_ui_cmdbar_apply(
+            0,
+            &base,
+            size_of::<CmdbarRequest>(),
+            std::ptr::null(),
+            0,
+            comp.as_ptr(),
+            comp.len(),
+            &mut out,
+            size_of::<CmdbarReply>(),
+        )
+    };
+    assert_eq!(rc_comp, 1);
+
+    // Zero input font size (pad_y) in console mode must be refused.
+    let mut zero_font = base;
+    zero_font.pad_y = 0.0;
+    let rc_font = unsafe {
+        narwhal_ui_cmdbar_apply(
+            0,
+            &zero_font,
+            size_of::<CmdbarRequest>(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            &mut out,
+            size_of::<CmdbarReply>(),
+        )
+    };
+    assert_eq!(rc_font, 1);
+
+    // Box shorter than or equal to CONSOLE_MIN_BOX_H * scale must NOT be emitted.
+    for scale in [1.0f64, 2.0f64] {
+        let margin = 5.0 * scale;
+        let tab_row_h = 78.0 * scale;
+        let min_h = CONSOLE_MIN_BOX_H * scale;
+
+        // Exact boundary: console_h == min_h -> not emitted.
+        base.op = OP_CREATE;
+        base.scale = scale;
+        base.pad_x = margin;
+        base.pad_y = 14.0 * scale;
+        base.line_h = 16.0 * scale;
+        base.top_inset = tab_row_h;
+        base.height = tab_row_h + 2.0 * margin + min_h;
+        let r_short = apply_ok(0, &base, &[], &[]);
+        let items_short = read_all(r_short.handle, r_short.revision);
+        assert!(
+            items_short.iter().all(|it| it.kind != ITEM_CONSOLE_BOX),
+            "box at exact minimum height must not be emitted at scale {scale}"
+        );
+        assert_eq!(r_short.visible_history, 0);
+
+        // Strictly taller than minimum -> emitted.
+        base.op = OP_PUBLISH;
+        base.height = tab_row_h + 2.0 * margin + min_h + 1.0;
+        let r_ok = apply_ok(r_short.handle, &base, &[], &[]);
+        let items_ok = read_all(r_short.handle, r_ok.revision);
+        assert!(
+            items_ok.iter().any(|it| it.kind == ITEM_CONSOLE_BOX),
+            "box above minimum height must be emitted at scale {scale}"
+        );
+
+        destroy_ok(r_short.handle);
+    }
+}
