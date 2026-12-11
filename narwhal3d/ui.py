@@ -21,7 +21,7 @@ import sys
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
-from bpy.types import Operator, Panel
+from bpy.types import Operator
 
 from .commands import COMMANDS
 # The module itself (not just COMMANDS): `_wants_point` reads
@@ -842,7 +842,7 @@ def _finish_viewports(panes):
         except Exception as e:  # noqa: BLE001
             print(f"[narwhal3d] could not set up {a!r}'s display mode: {e!r}")
     # the panel region is NO LONGER re-opened on the rightmost pane. It used to
-    # be, to host `NARWHAL_PT_layers` -- "which is where the reference CAD application's Right Container lives".
+    # be, to host a Layers N-panel -- "which is where the reference CAD application's Right Container lives".
     # That was an approximation of the Right Container using a Blender N-panel, and it
     # produced unwanted vertical category tabs because Blender draws one for every
     # registered `bl_category`. The right dock is
@@ -10957,77 +10957,6 @@ def osnap_panel_rows():
             for m in osnap.PERSISTENT]
 
 
-class NARWHAL_PT_osnap(Panel):
-    """the reference CAD application's Osnap panel.
-
-    In the viewport's **UI** region (Blender's N-panel), not `TOOLS`. Verified the
-    hard way: `TOOLS` in a VIEW_3D is Blender's icon-only tool bar, and showing it
-    produced a column of Blender's own select/move/rotate/annotate icons with none
-    of our panels in it. `UI` is the only VIEW_3D region that hosts Python Panels,
-    and it supports tabs via `bl_category`.
-
-    That puts it on the right instead of the bottom-left. Matching the intended position
-    requires a custom GPU strip like the command bar; this legacy Panel class does not
-    attempt to imitate the dock.
-    """
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "UI"
-    bl_category = "Osnap"
-    bl_label = "Object Snaps"
-    bl_order = 0
-
-    def draw(self, context):
-        layout = self.layout
-        settings = snap_settings()
-        if settings is None:
-            layout.label(text="no viewport session")
-            return
-        col = layout.column(align=True)
-        for mode, on, implemented in osnap_panel_rows():
-            row = col.row(align=True)
-            op = row.operator(
-                "narwhal.osnap_toggle",
-                text=mode,
-                depress=on,
-                icon="CHECKBOX_HLT" if on else "CHECKBOX_DEHLT")
-            op.mode = mode
-            if not implemented:
-                # named as unbuilt without being hidden -- the panel has to show
-                # what the reference CAD application's shows
-                row.label(text="", icon="ERROR")
-        col.separator()
-        flags = col.column(align=True)
-        op = flags.operator("narwhal.osnap_flag", text="Disable",
-                            depress=settings.disabled,
-                            icon="CHECKBOX_HLT" if settings.disabled
-                            else "CHECKBOX_DEHLT")
-        op.flag = "disable"
-        op = flags.operator("narwhal.osnap_flag", text="Project",
-                            depress=settings.project,
-                            icon="CHECKBOX_HLT" if settings.project
-                            else "CHECKBOX_DEHLT")
-        op.flag = "project"
-
-
-class NARWHAL_PT_toolpalette(Panel):
-    """A flat list of every implemented command, used only as a toolbar fallback."""
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "UI"
-    bl_category = "Tools"
-    bl_label = "Commands (OURS)"
-    bl_options = {"DEFAULT_CLOSED"}
-
-    def draw(self, context):
-        layout = self.layout
-        col = layout.column(align=True)
-        for key in sorted(COMMANDS.keys()):
-            cmd = COMMANDS[key]
-            # short labels so they fit the narrow tools region
-            label = cmd.name if len(cmd.name) <= 6 else cmd.name[:5] + "."
-            op = col.operator("narwhal.start_command", text=label, icon="NONE")
-            op.command = key
-
-
 class NARWHAL_OT_toggle_layer(Operator):
     bl_idname = "narwhal.toggle_layer"
     bl_label = "Toggle Layer Visibility"
@@ -11039,34 +10968,6 @@ class NARWHAL_OT_toggle_layer(Operator):
             cur = layers[self.index]["visible"]
             app_state.model.set_layer_visible(self.index, not cur)
         return {"FINISHED"}
-
-
-class NARWHAL_PT_layers(Panel):
-    """the reference CAD application's Layers panel -- one of the Right Container's panels.
-
-    Verified (the reference CAD application documentation): "The Right Container has a collection
-    of panels that provide quick access to some global options, document properties,
-    or command dialogs." The dedicated right dock hosts these quick-access panels.
-
-    Moved from `TOOLS` to `UI` for the reason `NARWHAL_PT_osnap` documents: `TOOLS` is
-    Blender's icon bar and never showed this panel at all.
-    """
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "UI"
-    bl_category = "Layers"
-    bl_label = "Layers"
-
-    def draw(self, context):
-        layout = self.layout
-        for layer in app_state.model.layers():
-            row = layout.row(align=True)
-            op = row.operator("narwhal.toggle_layer", text="",
-                              icon="CHECKMARK" if layer["visible"] else "X")
-            op.index = layer["index"]
-            row.label(text=layer["name"][:10])
-        # the command was renamed NewLayer -> Layer (real the reference CAD application name), so
-        # the registry key is now "layer".
-        layout.operator("narwhal.start_command", text="New Layer").command = "layer"
 
 
 #: the reference CAD application's "Context menu delay ___ milliseconds" (the reference CAD application documentation). The default
@@ -14007,74 +13908,6 @@ def _tag_redraw_statusbar():
         return False
 
 
-CLASSES = (
-    NARWHAL_OT_command_input,
-    NARWHAL_OT_navigate,
-    NARWHAL_OT_navigate_mmb,
-    NARWHAL_OT_begin_typing,
-    NARWHAL_OT_start_command,
-    NARWHAL_OT_open_input,
-    NARWHAL_OT_set_display_mode,
-    NARWHAL_MT_recent_files,
-    NARWHAL_OT_run_command,
-    NARWHAL_OT_cancel,
-    NARWHAL_OT_repeat_last,
-    NARWHAL_OT_toggle_layer,
-    NARWHAL_OT_statusbar_click,
-    NARWHAL_OT_shell_theme,
-    NARWHAL_OT_show_unavailable,
-    NARWHAL_MT_shell_theme,
-    NARWHAL_OT_interface_scale,
-    NARWHAL_MT_interface_scale,
-    NARWHAL_OT_status_units,
-    NARWHAL_MT_status_units,
-    NARWHAL_OT_status_tolerance,
-    NARWHAL_MT_status_tolerance,
-    NARWHAL_OT_edge_radius,
-    NARWHAL_OT_menu_todo,
-    NARWHAL_OT_run_command_option,
-    NARWHAL_OT_maximize_viewport,
-    NARWHAL_OT_units_dialog,
-    NARWHAL_OT_rebuild_dialog,
-    NARWHAL_OT_rebuild_preview,
-    NARWHAL_OT_ai_refresh_models,
-    NARWHAL_OT_ai_settings,
-    NARWHAL_OT_ai_read_consent,
-    NARWHAL_OT_ai_box_approval,
-    NARWHAL_OT_ai_modeling_approval,
-    NARWHAL_OT_ai_visual_consent,
-    NARWHAL_OT_ai_modeling_mode,
-    NARWHAL_OT_track_mouse,
-    NARWHAL_OT_osnap_toggle,
-    NARWHAL_OT_osnap_flag,
-    # `NARWHAL_PT_osnap` is deliberately NOT registered. the reference CAD application's Osnap control is
-    # docked bottom-LEFT (the reference layout description), and it is drawn there now by
-    # `draw_osnap_panel`. the reference CAD application's RIGHT container holds Layers / Properties / Display /
-    # Help and no Osnap, so a second copy on the right would be a panel the reference CAD application does not
-    # have. The class is kept in the file, unregistered, because its docstring records
-    # the measured reason `UI` is the only region that can host a Panel at all -- which
-    # is exactly why the overlay had to be built instead.
-    #
-    # SAME TREATMENT, SAME REASON: `NARWHAL_PT_toolpalette` and `NARWHAL_PT_layers`
-    # are NOT registered either, preventing Blender category tabs over the viewport.
-    #
-    # THOSE TABS WERE application-defined. Blender draws a vertical category tab in a VIEW_3D's UI
-    # region for every `bl_category` that has a registered Panel, so these two classes
-    # WERE the "Tools" and "Layers" chips -- exactly the two in the screenshot. I had
-    # previously recorded that they were Blender's collapsed-region chevrons with "no
-    # Python lever" and that only patching Blender's C source could remove them. That
-    # was wrong twice: wrong about the mechanism (they are not action zones) and wrong
-    # about the cause (they are not Blender's). A rebuild was never needed.
-    #
-    # Both are superseded scaffolding:
-    #  * `NARWHAL_PT_toolpalette` is replaced by the toolbar strip, 16-tab row, and
-    #   37-button left Sidebar.
-    #  * `NARWHAL_PT_layers` -- "one of the Right Container's panels". The Right
-    #   Container now exists, so the Layers panel belongs IN it, not in a
-    #   Blender N-panel tab on top of a viewport.
-    # Kept in the file, unregistered, for their measured docstrings -- same as
-    # `NARWHAL_PT_osnap`.
-)
 
 
 # Application shortcut registration tables (owned by native/ui_core/src/keymap_policy.rs).
@@ -14220,11 +14053,11 @@ def _start_suppression_timer():
 # time, versus one list.
 # ---------------------------------------------------------------------------
 
-#: The categories Blender puts in the VIEW_3D sidebar. Ours (`Osnap`, `Tools`,
-#: `Layers`) are deliberately NOT here -- suppression is by category so that a
+#: The categories Blender puts in the VIEW_3D sidebar (Rust manifest:
+#: native/ui_core/src/registration.rs). Ours are deliberately NOT there -- suppression is by category so that a
 #: Blender version adding a panel to an existing tab is covered without a code
 #: change, while a new tab of OUR OWN can never be caught by it.
-BLENDER_SIDEBAR_CATEGORIES = ("Tool", "View", "Item", "Animation")
+BLENDER_SIDEBAR_CATEGORIES = _KEYMAP_TABLES["host_sidebar_categories"]
 
 #: What we unregistered, innermost child first. Restored in reverse.
 _suppressed_panels = []
@@ -23804,17 +23637,9 @@ class NARWHAL_MT_layer_context(bpy.types.Menu):
                 op.action = action
 
 
-# The Gumball menu classes are defined here, well after `CLASSES` is built, so they
-# are appended rather than listed there -- a module-level tuple cannot forward-
-# reference a class. (Listing them in CLASSES raised NameError at import.)
-CLASSES = CLASSES + (NARWHAL_OT_layer_menu_action, NARWHAL_MT_layer_context,
-                     NARWHAL_MT_sidebar_flyout,
-                     NARWHAL_OT_gumball_menu, NARWHAL_MT_gumball,
-                     NARWHAL_OT_toolbar_tab, NARWHAL_OT_toolbar_button,
-                     NARWHAL_MT_toolbar_tabs,
-                     NARWHAL_MT_context_viewport, NARWHAL_MT_context_object,
-                     NARWHAL_MT_context_control_point,
-                     NARWHAL_MT_viewport_tab, NARWHAL_MT_viewport_tab_add)
+# Registered classes, in order: the manifest is native/ui_core/src/registration.rs.
+# Resolved here, after the last class is defined (bpy host glue).
+CLASSES = tuple(globals()[name] for name in _KEYMAP_TABLES["classes"])
 
 
 def _gumball_toggle_copy():

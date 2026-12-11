@@ -536,6 +536,8 @@ pub fn tables_json() -> &'static str {
             "suppress_target_keymaps": SUPPRESS_TARGET_KEYMAPS,
             "registrations": registrations_json(),
             "draw_handlers": crate::draw_handlers::draw_handlers_json(),
+            "classes": crate::registration::REGISTERED_CLASSES,
+            "host_sidebar_categories": crate::registration::HOST_SIDEBAR_CATEGORIES,
         })
         .to_string()
     })
