@@ -1843,6 +1843,12 @@ def preview_divide(args, cursor, plane, resolve, cmd=None):
     return fn(resolve, cursor) if callable(fn) else []
 
 
+def preview_extend(args, cursor, plane, resolve, cmd=None):
+    """`Extend` -- display-only live dynamic extension while picking the end point."""
+    fn = getattr(cmd, "preview_curves", None)
+    return fn(resolve, cursor) if callable(fn) else []
+
+
 def preview_trace_picture(args, cursor, plane, resolve, cmd=None):
     """`TracePicture` (OURS): the cut lines for the current options, drawn on the picture
     while the options are adjusted. The running command traces once per option change."""
@@ -1964,6 +1970,7 @@ PREVIEWS_WITH_DOC = {
     "pipe": preview_pipe,
     "offset": preview_offset,
     "divide": preview_divide,
+    "extend": preview_extend,
     "tracepicture": preview_trace_picture,
     "extrudecrv": preview_extrudecrv,
     "extrudecrvtapered": preview_extrudecrv,

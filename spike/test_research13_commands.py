@@ -1011,7 +1011,8 @@ check("ExtensionLength=2" in p1 and done and g is not None
       and abs(g.PointAtStart.X + 2) < 1e-9 and abs(g.PointAtEnd.X - 4) < 1e-9,
       f"R5: typed 2 sets ExtensionLength=2; the end nearest the pick (start) grows by 2 ({p1!r}, {msg!r})")
 c, msg, done = drive("extend", [""], Ctx(TOP))
-check(not done and "dynamic extend is not implemented" in (msg or ""), f"dynamic extend says so ({msg!r})")
+check(not done and msg is None and c.step_index == 1 and "Select curve to extend" in c.prompt,
+      f"dynamic extend advances to curve pick ({c.prompt!r}, {msg!r})")
 
 # --- R5 Lines / Trim prompts -------------------------------------------------------------
 print("-- R5 Lines, Trim --")

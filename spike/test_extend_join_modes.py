@@ -466,6 +466,7 @@ class _TestUndoStack:
     def __init__(self):
         self.enabled = True
         self._stack = []
+        self._redo = []
         self._open = None
 
     @property
@@ -499,6 +500,7 @@ class _TestUndoStack:
         self._open = None
         if rec["snapshot"] is not None:
             self._stack.append(rec)
+            self._redo.clear()
             return True
         return False
 
@@ -506,6 +508,16 @@ class _TestUndoStack:
         if not self._stack:
             return None
         rec = self._stack.pop()
+        self._redo.append({"name": rec["name"], "snapshot": current})
+        if restore is not None:
+            restore(rec["snapshot"])
+        return rec["name"]
+
+    def redo(self, current, *, restore=None):
+        if not self._redo:
+            return None
+        rec = self._redo.pop()
+        self._stack.append({"name": rec["name"], "snapshot": current})
         if restore is not None:
             restore(rec["snapshot"])
         return rec["name"]
@@ -643,8 +655,12 @@ def _run_extend_cmd_via_source(ctx, feeds, pick_points=None):
             self.step_index = 0
             self.pending_option = None
             self.args = []
+            self.steps = list(type(self).steps)
             self.pick_points = {}
             self.opt = {o.name: o.default for o in self.options}
+
+        def _active_cplane(self, ctx):
+            return None
 
         @property
         def prompt(self):
@@ -668,15 +684,23 @@ def _run_extend_cmd_via_source(ctx, feeds, pick_points=None):
         def feed(self, text, ctx):
             return self._feed(text, ctx)
 
+    def _parse_pt(raw, _plane=None, _last=None):
+        parts = [p.strip() for p in raw.split(",")]
+        if len(parts) not in (2, 3):
+            raise ValueError(f"bad point {raw!r}")
+        return (float(parts[0]), float(parts[1]), float(parts[2]) if len(parts) == 3 else 0.0)
+
     ns = {
         "Command": _BaseCmd,
         "NarwhalContext": object,
         "OBJECTS": "OBJECTS",
+        "DISTANCE": "distance",
         "opts": _OptsNS,
         "r3": r3,
         "extend": extend,
         "math": math,
         "parse_number": float,
+        "parse_point": _parse_pt,
         "_document_tolerance": lambda c: 1e-6,
         "_layer_index_of": lambda c, n: 0,
         "_remove_object_from_scene": lambda ob: None,
@@ -792,12 +816,162 @@ check(
 # Out-of-scope refusals remain intact
 ctx_ref = _FakeCtx()
 ctx_ref.model.add("SrfEdge", object())
-_, dyn_msg, dyn_done = _run_extend_cmd_via_source(ctx_ref, [""])
-check(not dyn_done and "dynamic extend is not implemented" in (dyn_msg or ""),
-      f"Dynamic extend stays refused by name ({dyn_msg!r})")
+dyn_cmd, dyn_msg, dyn_done = _run_extend_cmd_via_source(ctx_ref, [""])
+check(not dyn_done and dyn_msg is None and dyn_cmd.step_index == 1 and "Select curve to extend" in dyn_cmd.prompt,
+      f"Enter with no boundaries enters dynamic extend ({dyn_cmd.prompt!r})")
 _, srf_msg, srf_done = _run_extend_cmd_via_source(ctx_ref, ["5", "SrfEdge", ""])
 check(srf_done and "not a curve" in (srf_msg or "") and "edge is not implemented" in (srf_msg or ""),
       f"Non-curve / surface edge stays refused by name ({srf_msg!r})")
+
+# ---------------------------------------------------------------------------
+# 4. Dynamic Extend (Issue #457): projection, typed length, arc, refusals,
+#    Esc/cancel, Undo/Redo, .3dm round-trip, and live preview_curves
+# ---------------------------------------------------------------------------
+print("-- 4. Dynamic Extend (Issue #457) --")
+
+# AC1: Line (0,0,0)->(10,0,0), Enter, pick near end, pick (14,3,0) -> ends at (14,0,0)
+ctx_dyn = _FakeCtx()
+l_dyn = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
+ctx_dyn.model.add("L0", l_dyn)
+snap_dyn = ctx_dyn.model.ids_and_names()
+cmd_dyn, msg_dyn, done_dyn = _run_extend_cmd_via_source(
+    ctx_dyn, ["", "L0", "14,3,0"], pick_points={1: (9.5, 0.0, 0.0)}
+)
+g_dyn = next(iter(ctx_dyn.model.by_name().values()))
+check(
+    done_dyn
+    and isinstance(g_dyn, r3.LineCurve)
+    and _dist3(g_dyn.PointAtStart, r3.Point3d(0, 0, 0)) < 1e-12
+    and _dist3(g_dyn.PointAtEnd, r3.Point3d(14, 0, 0)) < 1e-12
+    and abs(_curve_length(g_dyn) - 14.0) < 1e-12,
+    f"457 AC1: dynamic pick (14,3,0) projects onto extension direction -> end (14,0,0) ({_pt_tuple(g_dyn.PointAtEnd)})",
+)
+
+# AC5: One Undo restores original state; Redo re-applies exact extended state
+check(ctx_dyn.undo.depth == 1, f"457 AC5: 1 undo record after dynamic extend (depth={ctx_dyn.undo.depth})")
+u_name = ctx_dyn.undo.undo(ctx_dyn.model.snapshot(), restore=ctx_dyn.model.restore)
+check(
+    u_name == "Extend" and ctx_dyn.model.ids_and_names() == snap_dyn and ctx_dyn.model.by_name()["L0"] is l_dyn,
+    "457 AC5: one Undo restores original line after dynamic extend",
+)
+r_name = ctx_dyn.undo.redo(ctx_dyn.model.snapshot(), restore=ctx_dyn.model.restore)
+g_redo = next(iter(ctx_dyn.model.by_name().values()))
+check(
+    r_name == "Extend" and _dist3(g_redo.PointAtEnd, r3.Point3d(14, 0, 0)) < 1e-12,
+    "457 AC5: Redo restores exact dynamic extend result (14,0,0)",
+)
+
+# AC2: Typed length 2.5 at the second prompt -> end at (12.5,0,0)
+ctx_len = _FakeCtx()
+ctx_len.model.add("L0", r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)))
+_, msg_len, done_len = _run_extend_cmd_via_source(
+    ctx_len, ["", "L0", "2.5"], pick_points={1: (9.5, 0.0, 0.0)}
+)
+g_len = next(iter(ctx_len.model.by_name().values()))
+check(
+    done_len
+    and isinstance(g_len, r3.LineCurve)
+    and _dist3(g_len.PointAtEnd, r3.Point3d(12.5, 0, 0)) < 1e-12,
+    f"457 AC2: typed length 2.5 at second prompt -> end (12.5,0,0) ({_pt_tuple(g_len.PointAtEnd)})",
+)
+
+# AC3: Type=Arc on an arc keeps radius within 1e-12
+ctx_arc = _FakeCtx()
+arc_dyn = _make_quarter_arc(radius=5.0)
+ctx_arc.model.add("A0", arc_dyn)
+_, msg_arc, done_arc = _run_extend_cmd_via_source(
+    ctx_arc, ["Type=Arc", "", "A0", "-10,0,0"], pick_points={2: (0.0, 4.9, 0.0)}
+)
+g_arc = next(iter(ctx_arc.model.by_name().values()))
+res_arc = g_arc.TryGetArc()
+check(
+    done_arc
+    and res_arc is not None
+    and abs(float(res_arc.Radius) - 5.0) < 1e-12
+    and _dist3(g_arc.PointAtEnd, r3.Point3d(-5.0, 0.0, 0.0)) < 1e-9,
+    f"457 AC3: Type=Arc dynamic pick (-10,0,0) keeps radius within 1e-12 (r={res_arc and res_arc.Radius}, end={_pt_tuple(g_arc.PointAtEnd)})",
+)
+
+# AC4: Pick behind the end (negative length) refused by name (OURS), zero doc mutation
+ctx_neg = _FakeCtx()
+l_neg = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
+ctx_neg.model.add("L0", l_neg)
+snap_neg = ctx_neg.model.ids_and_names()
+cmd_neg, msg_neg, done_neg = _run_extend_cmd_via_source(
+    ctx_neg, ["", "L0", "8,3,0"], pick_points={1: (9.5, 0.0, 0.0)}
+)
+check(
+    not done_neg
+    and "behind" in (msg_neg or "").lower()
+    and "OURS" in (msg_neg or "")
+    and ctx_neg.model.ids_and_names() == snap_neg
+    and ctx_neg.undo.depth == 0,
+    f"457 AC4: pick behind end refused by name (OURS) with zero doc mutation ({msg_neg!r})",
+)
+
+# Type=Smooth refused by name with zero doc mutation
+ctx_sm = _FakeCtx()
+ctx_sm.model.add("L0", r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)))
+snap_sm = ctx_sm.model.ids_and_names()
+_, msg_sm, done_sm = _run_extend_cmd_via_source(
+    ctx_sm, ["Type=Smooth", "", "L0", "14,3,0"], pick_points={2: (9.5, 0.0, 0.0)}
+)
+check(
+    not done_sm
+    and "Smooth" in (msg_sm or "")
+    and "not implemented" in (msg_sm or "")
+    and ctx_sm.model.ids_and_names() == snap_sm
+    and ctx_sm.undo.depth == 0,
+    f"457 Smooth refusal leaves document untouched ({msg_sm!r})",
+)
+
+# AC5: Esc / cancel during pick leaves document unchanged + preview_curves check
+ctx_esc = _FakeCtx()
+l_esc = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
+ctx_esc.model.add("L0", l_esc)
+snap_esc = ctx_esc.model.ids_and_names()
+cmd_esc, _, done_esc = _run_extend_cmd_via_source(
+    ctx_esc, ["", "L0"], pick_points={1: (9.5, 0.0, 0.0)}
+)
+prev_fwd = cmd_esc.preview_curves(ctx_esc.geom_by_name, (14.0, 3.0, 0.0))
+prev_neg = cmd_esc.preview_curves(ctx_esc.geom_by_name, (8.0, 3.0, 0.0))
+check(
+    not done_esc
+    and cmd_esc.step_index == 2
+    and len(prev_fwd) == 1
+    and math.dist(prev_fwd[0][-1], (14.0, 0.0, 0.0)) < 1e-12
+    and prev_neg == []
+    and ctx_esc.model.ids_and_names() == snap_esc
+    and ctx_esc.undo.depth == 0,
+    f"457 AC5: Esc/abandon during pick + live preview_curves leaves document unchanged (fwd={prev_fwd}, neg={prev_neg})",
+)
+cancel_msg, cancel_done = cmd_esc.feed("", ctx_esc)
+check(
+    cancel_done and "cancelled" in (cancel_msg or "").lower()
+    and ctx_esc.model.ids_and_names() == snap_esc and ctx_esc.undo.depth == 0,
+    f"457 AC5: Enter/cancel at pick prompt leaves document unchanged ({cancel_msg!r})",
+)
+
+# .3dm save/reload round-trip when real rhino3dm is present
+if _HAVE_RHINO3DM:
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmpd:
+        out_3dm = os.path.join(tmpd, "extend_dynamic.3dm")
+        f3 = r3.File3dm()
+        f3.Objects.AddCurve(g_dyn)
+        f3.Objects.AddCurve(g_arc)
+        f3.Write(out_3dm, 7)
+        f3_back = r3.File3dm.Read(out_3dm)
+        objs_back = [o.Geometry for o in f3_back.Objects]
+        arc_back = objs_back[1].TryGetArc()
+        check(
+            len(objs_back) == 2
+            and _dist3(objs_back[0].PointAtEnd, r3.Point3d(14, 0, 0)) < 1e-12
+            and arc_back is not None
+            and abs(float(arc_back.Radius) - 5.0) < 1e-12
+            and _dist3(objs_back[1].PointAtEnd, r3.Point3d(-5, 0, 0)) < 1e-9,
+            "457 .3dm save/reload preserves exact dynamic-extended line and arc geometry",
+        )
 
 print(f"\nSUMMARY: {checks} checks, {len(failures)} failures")
 if failures:
