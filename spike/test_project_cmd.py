@@ -472,6 +472,31 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
                 line, tess_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="TessBrep"
             )
 
+        # Non-AttributeError from GetUserString must propagate (never silently swallowed).
+        bad_us = fake_r3.NurbsSurface(*_planar_patch_z(0.0))
+        bad_us.GetUserString = lambda _key: (_ for _ in ()).throw(RuntimeError("user string error"))
+        with self.assertRaisesRegex(RuntimeError, "user string error"):
+            proj_mod.project_curve_loose(
+                line, bad_us, (0.0, 0.0, -1.0), tolerance=0.01, target_name="BadUserString"
+            )
+
+        # Failed kernel import must refuse explicitly rather than skipping proxy checks.
+        pkg = sys.modules["narwhal3d"]
+        saved_kernel_mod = sys.modules.get("narwhal3d.kernel")
+        saved_kernel_attr = getattr(pkg, "kernel", None)
+        try:
+            sys.modules["narwhal3d.kernel"] = None
+            if hasattr(pkg, "kernel"):
+                delattr(pkg, "kernel")
+            with self.assertRaises(ImportError):
+                proj_mod.project_curve_loose(
+                    line, proxy, (0.0, 0.0, -1.0), tolerance=0.01, target_name="ProxyNoKernel"
+                )
+        finally:
+            sys.modules["narwhal3d.kernel"] = saved_kernel_mod
+            if saved_kernel_attr is not None:
+                setattr(pkg, "kernel", saved_kernel_attr)
+
     def test_project_curve_loose_multiface_box_picks_nearest_face(self):
         """Box (0,0,0)-(10,10,4) with bottom face listed first: circle at z=20
         projected along -Z must land on the top face (z=4), NOT bottom (z=0)."""

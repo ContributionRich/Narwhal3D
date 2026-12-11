@@ -15,7 +15,6 @@ import sys
 
 _LIBRARY_NAME = (
     "narwhal_pure_core.dll" if sys.platform == "win32" else
-    "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
     "libnarwhal_pure_core.so"
 )
 _PACKAGED_LIBRARY = str(Path(__file__).resolve().parent / "native" / _LIBRARY_NAME)

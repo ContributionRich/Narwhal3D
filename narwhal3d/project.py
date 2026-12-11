@@ -564,27 +564,25 @@ def _extract_exact_target_faces(target, target_name="target"):
             f"Project: Loose target {target_name!r} is a mesh; exact surface "
             "projection refuses tessellated geometry"
         )
-    try:
+    if __package__:
         from . import kernel as _k
-    except ImportError:
-        _k = None
+    else:
+        import kernel as _k
 
-    if _k is not None:
-        if _k.representation_of(target) == _k.MESH_DERIVED:
-            raise ValueError(
-                f"Project: Loose target {target_name!r} is a triangulated proxy "
-                "and cannot be used for exact surface projection"
-            )
-        try:
-            if target.GetUserString(_k.DOCUMENT_FORM_KEY) == "triangulated":
-                raise ValueError(
-                    f"Project: Loose target {target_name!r} is a triangulated proxy "
-                    "and cannot be used for exact surface projection"
-                )
-        except ValueError:
-            raise
-        except Exception:  # noqa: BLE001
-            pass
+    if _k.representation_of(target) == _k.MESH_DERIVED:
+        raise ValueError(
+            f"Project: Loose target {target_name!r} is a triangulated proxy "
+            "and cannot be used for exact surface projection"
+        )
+    try:
+        doc_form = target.GetUserString(_k.DOCUMENT_FORM_KEY)
+    except AttributeError:
+        doc_form = None
+    if doc_form == "triangulated":
+        raise ValueError(
+            f"Project: Loose target {target_name!r} is a triangulated proxy "
+            "and cannot be used for exact surface projection"
+        )
 
     if isinstance(target, r3.NurbsSurface):
         return [(target, None)]
@@ -601,7 +599,7 @@ def _extract_exact_target_faces(target, target_name="target"):
             raise ValueError(
                 f"Project: Loose target {target_name!r} has no surface faces"
             )
-        if _k is not None and _k.looks_tessellated(brep):
+        if _k.looks_tessellated(brep):
             raise ValueError(
                 f"Project: Loose target {target_name!r} measures as a triangulated "
                 "proxy and is refused for exact surface projection"
