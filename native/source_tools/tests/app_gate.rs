@@ -907,3 +907,20 @@ fn other_private_markers_still_rejected_in_licensed_source() {
         );
     }
 }
+
+#[test]
+fn startup_dependency_inputs_are_hashed_and_drift_is_refused() {
+    let mut sandbox = Sandbox::new();
+    let startup = sandbox.root.join("native/startup/src/lib.rs");
+    fs::create_dir_all(startup.parent().unwrap()).unwrap();
+    fs::write(&startup, "pub const STARTUP: u32 = 1;\n").unwrap();
+    let inventory = source_inventory(&sandbox.root).unwrap();
+    assert_eq!(
+        inventory.get("native/startup/src/lib.rs"),
+        Some(&sha(&fs::read(&startup).unwrap()))
+    );
+    let (library, receipt) =
+        build_with_ops(&sandbox.root, &sandbox.target, &mut sandbox.ops).unwrap();
+    fs::write(&startup, "pub const STARTUP: u32 = 2;\n").unwrap();
+    assert!(stage_with_ops(&sandbox.root, &library, &receipt, &mut sandbox.ops).is_err());
+}

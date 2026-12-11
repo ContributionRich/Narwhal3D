@@ -137,6 +137,50 @@ def runtime_file_sha256(stream, expected_size):
     return bytes(output).hex()
 
 
+def bind_recent_files():
+    """Bind the native recent-files ABI1 exports; raises SessionUnavailable if absent/stale."""
+    library = load_library()
+    try:
+        abi = library.narwhal_recent_files_abi
+        abi.argtypes, abi.restype = [], ctypes.c_uint32
+        call = library.narwhal_recent_files_json
+        call.argtypes = [_ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t]
+        call.restype = ctypes.c_ssize_t
+    except AttributeError as error:
+        raise SessionUnavailable(
+            "native recent-files exports unavailable; rebuild application-core"
+        ) from error
+    if abi() != 1:
+        raise SessionUnavailable("native recent-files ABI must be 1")
+    return call
+
+
+def recent_files_call(payload, call=None):
+    """Marshal one JSON request to the native recent-files ABI; no Python fallback."""
+    if call is None:
+        call = bind_recent_files()
+    raw = json.dumps(payload, allow_nan=False).encode("utf-8")
+    if len(raw) > _MAX_INPUT_BYTES:
+        raise SessionError("request_too_large")
+    src = (ctypes.c_ubyte * max(1, len(raw))).from_buffer_copy(raw or b"\0")
+    capacity = _MIN_CAPACITY
+    for _ in range(_MAX_ATTEMPTS):
+        dst = (ctypes.c_ubyte * capacity)()
+        written = int(call(src, len(raw), dst, capacity))
+        if written < 0:
+            raise SessionError("invalid_output")
+        if written <= capacity:
+            reply = json.loads(bytes(dst[:written]).decode("utf-8"))
+            if not isinstance(reply, dict) or reply.get("status") != "ok":
+                code = reply.get("code", "recent_files_error") if isinstance(reply, dict) else "invalid_reply"
+                raise SessionError(code)
+            return reply
+        if written > _MAX_OUTPUT_BYTES:
+            raise SessionError("reply_too_large")
+        capacity = written
+    raise SessionError("reply_capacity_exceeded")
+
+
 def _uint(value):
     return type(value) is int and 0 <= value <= (1 << 64) - 1
 

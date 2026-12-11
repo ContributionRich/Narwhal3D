@@ -44,7 +44,9 @@ EXPORTS = ("narwhal_history_abi", "narwhal_history_json",
            "narwhal_session_abi", "narwhal_session_json")
 JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
                "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
-               "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1")
+               "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
+               "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
+               "narwhal_recent_files_abi", "narwhal_recent_files_json")
 COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
                    "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
@@ -61,7 +63,7 @@ REGISTRY_EXPORTS = ("narwhal_object_observation_abi", "narwhal_object_registry_a
 WINDOWS_EXPORTS = tuple(sorted(EXPORTS + REGISTRY_EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS))
 
 
-def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1):
+def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1, clipboard_envelope_abi=1):
     library = types.SimpleNamespace(narwhal_session_abi=lambda: abi,
                                     narwhal_session_json=lambda: None,
                                     narwhal_history_abi=lambda: history_abi,
@@ -71,6 +73,10 @@ def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1):
         setattr(library,f"narwhal_{kind}_jobs_json",lambda:None)
     library.narwhal_runtime_hash_abi = lambda: runtime_hash_abi
     library.narwhal_runtime_hash_file_v1 = lambda: None
+    library.narwhal_clipboard_envelope_abi = lambda: clipboard_envelope_abi
+    library.narwhal_clipboard_envelope_json = lambda: None
+    library.narwhal_recent_files_abi = lambda: 1
+    library.narwhal_recent_files_json = lambda: None
     for symbol in COMMAND_EXPORTS:
         setattr(library, symbol, lambda: 1)
     for symbol in missing:
@@ -90,9 +96,9 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi=1):
+def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi=1, clipboard_envelope_abi=1):
     """Small mapped x86-64 DLL with real export RVAs, ordinals and imports."""
-    data = bytearray(0x1200)
+    data = bytearray(0x3200)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3c, 0x80)
     data[0x80:0x84] = b"PE\0\0"
@@ -100,20 +106,21 @@ def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi
     struct.pack_into("<H", data, 0x98, 0x20b)
     struct.pack_into("<I", data, 0x98 + 60, 0x200)
     struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, 0x100, 0x1100, 40)
-    struct.pack_into("<IIII", data, 0x188 + 8, 0x1000, 0x1000, 0x1000, 0x200)
+    struct.pack_into("<IIII", data, 0x188 + 8, 0x3000, 0x1000, 0x3000, 0x200)
     def at(rva):
         return rva - 0x1000 + 0x200
     results = {"narwhal_history_abi": history_abi, "narwhal_object_registry_abi": registry_abi,
-               "narwhal_object_observation_abi": observation_abi}
+               "narwhal_object_observation_abi": observation_abi,
+               "narwhal_clipboard_envelope_abi": clipboard_envelope_abi}
     symbols = [name for name in WINDOWS_EXPORTS if name not in missing]
-    # Tables sized for up to 32 exports: ordinals 0x1040, names 0x1500, functions 0x1580;
-    # name strings at 0x1800 (32 bytes each), clear of the tables.
-    assert len(symbols) <= 32
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1580, 0x1500, 0x1040)
+    # Tables sized for up to 64 exports: ordinals 0x1040, names 0x1500, functions 0x1600;
+    # stubs at 0x1700 (16 bytes each), name strings at 0x1b00 (48 bytes each), clear of tables.
+    assert len(symbols) <= 64
+    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1600, 0x1500, 0x1040)
     for index, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1800 + 0x20 * index, 0x1600 + 0x10 * index
+        name_rva, function_rva = 0x1b00 + 0x30 * index, 0x1700 + 0x10 * index
         struct.pack_into("<I", data, at(0x1500) + 4 * index, name_rva)
-        struct.pack_into("<I", data, at(0x1580) + 4 * index, function_rva)
+        struct.pack_into("<I", data, at(0x1600) + 4 * index, function_rva)
         struct.pack_into("<H", data, at(0x1040) + 2 * index, index)
         value = symbol.encode() + b"\0"
         data[at(name_rva):at(name_rva) + len(value)] = value
@@ -162,7 +169,7 @@ class ApplicationPackaging(unittest.TestCase):
             (root / "launch/narwhal3d.png").write_bytes(b"icon")
             self.assertEqual({k: v for k, v in mac_build.source_inputs(root).items()
                               if k.startswith(("native/application_core/", "native/command_core/",
-                                                "native/pure_core/"))}, inputs)
+                                                "native/pure_core/", "native/startup/"))}, inputs)
         self.assertIn("native/command_core/src/engine.rs", inputs)
         self.assertIn("native/pure_core/src/coords_owned.rs", inputs)
         notices = (ROOT / "licenses/Native-Rust-Dependencies.txt").read_text()
@@ -259,6 +266,7 @@ class ApplicationPackaging(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for options in ({}, {"abi": 2}, {"history_abi": 2}, {"runtime_hash_abi": 2},
+                            {"clipboard_envelope_abi": 2},
                             {"missing": ("narwhal_history_abi", "narwhal_history_json")},
                             *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)):
                 library = fake_library(**options)
@@ -301,11 +309,13 @@ class ApplicationPackaging(unittest.TestCase):
                     else:
                         exec(code, namespace)
                         self.assertEqual(namespace["records"][SO],
-                                         {"abi": 1, "history_abi": 1, "runtime_hash_abi": 1, "exports": list(EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)})
+                                         {"abi": 1, "history_abi": 1, "runtime_hash_abi": 1,
+                                          "clipboard_envelope_abi": 1,
+                                          "exports": list(EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)})
                         loaded.reset_mock()
                         linux_verify.verify_native_library_abis(root, Path("python"), {})
                         paths = [call.args[0] for call in loaded.call_args_list if Path(call.args[0]).name == SO]
-                        self.assertEqual(paths, [str(root / "narwhal3d/native" / SO)] * 5)
+                        self.assertEqual(paths, [str(root / "narwhal3d/native" / SO)] * 6)
                         self.assertEqual(library.narwhal_history_abi.argtypes, [])
                         self.assertIs(library.narwhal_history_abi.restype, ctypes.c_uint32)
                         join.assert_called_once_with(root / "narwhal3d/native/libnarwhal_geometry_core.so",
@@ -330,7 +340,8 @@ class ApplicationPackaging(unittest.TestCase):
 
     def test_linux_packaged_history_receipt_must_match_executed_probe(self):
         expected = {name: abi for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items()}
-        expected.update(application_core_load_jobs=1,application_core_save_jobs=1,application_core_runtime_hash=1)
+        expected.update(application_core_load_jobs=1,application_core_save_jobs=1,
+                        application_core_runtime_hash=1,application_core_clipboard_envelope=1)
         for history in (None, 2, 1):
             result = dict(expected)
             if history is not None:
@@ -377,7 +388,8 @@ class ApplicationPackaging(unittest.TestCase):
         # Valid history/ABI replies must not hide a missing or refused pure-core
         # dependency. Keep the real missing-file guard for the first fixture.
         expected = {name: abi for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items()}
-        expected.update(application_core_history=1, application_core_load_jobs=1, application_core_save_jobs=1)
+        expected.update(application_core_history=1, application_core_load_jobs=1,
+                        application_core_save_jobs=1, application_core_clipboard_envelope=1)
         with tempfile.TemporaryDirectory() as directory:
             root, python, environment = Path(directory), Path("python"), {"QUALIFICATION": "fixture"}
             history_process = types.SimpleNamespace(**vars(subprocess))
@@ -501,6 +513,7 @@ class ApplicationPackaging(unittest.TestCase):
                              WINDOWS_EXPORTS)
             for data in (pe_fixture(2), pe_fixture(history_abi=2),
                          pe_fixture(registry_abi=2), pe_fixture(observation_abi=2),
+                         pe_fixture(clipboard_envelope_abi=2),
                          pe_fixture(missing=("narwhal_history_abi", "narwhal_history_json")),
                          pe_fixture(missing=REGISTRY_EXPORTS),
                          *(pe_fixture(missing=(symbol,)) for symbol in WINDOWS_EXPORTS),
@@ -690,7 +703,7 @@ class ApplicationPackaging(unittest.TestCase):
             crate = source / "native/application_core"
             crate.mkdir(parents=True)
             (crate / "Cargo.toml").write_text("source fixture")
-            for path_crate in ("command_core", "pure_core"):
+            for path_crate in ("command_core", "pure_core", "startup"):
                 (source / "native" / path_crate).mkdir(parents=True)
                 (source / "native" / path_crate / "Cargo.toml").write_text(path_crate)
             snapshot = root / "before.json"
@@ -736,6 +749,7 @@ class ApplicationPackaging(unittest.TestCase):
             (native / DLL).write_bytes(b"fixture")
             (runtime / DLL).write_bytes(b"fixture")
             for options in ({}, {"abi": 2}, {"history_abi": 2}, {"runtime_hash_abi": 2},
+                            {"clipboard_envelope_abi": 2},
                             {"missing": ("narwhal_history_abi", "narwhal_history_json")},
                             *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)):
                 library = fake_library(**options)

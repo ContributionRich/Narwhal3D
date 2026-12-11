@@ -330,10 +330,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and user_settings (#520) retirement into application_core.
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
-// and issue #337 (application-core source gate and registry mutation driver ported to Rust).
+// and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
+// Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "19173d42c37df9ff9062cdc905c0ff84f9053e6aa2ee53ea3e79f9b7b2c72191";
-const REVIEWED_ADDITIONS: [&str; 80] = [
+    "8a1dd76a6f6e5c307e56786797085aa98be4f122d0381359e614f5a001043ef6";
+const REVIEWED_ADDITIONS: [&str; 81] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -557,6 +558,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
         "$PYTHON" -B spike/test_ui_curve_pass.py
 "#,
     r#"    spike/test_native_selection_state.py
+"#,
+    r#"    spike/test_extend_join_modes.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

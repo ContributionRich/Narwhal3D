@@ -209,7 +209,17 @@ fn isolated_crate_copy_rewrites_command_core_dependency_without_touching_shared_
 
     let manifest = fs::read_to_string(work.join("Cargo.toml")).unwrap();
     assert!(!manifest.contains("path = \"../command_core\""));
-    assert!(manifest.contains("command_core"));
+    for sibling in ["command_core", "startup"] {
+        assert!(
+            !manifest.contains(&format!("path = \"../{sibling}\"")),
+            "unresolved dependency: {sibling}"
+        );
+        assert!(manifest.contains(&format!(
+            "path = {}",
+            serde_json::to_string(&crate_dir.parent().unwrap().join(sibling).to_string_lossy())
+                .unwrap()
+        )));
+    }
     assert!(work.join("Cargo.lock").is_file());
     assert!(work.join("src/object_registry.rs").is_file());
     assert!(work.join("tests/object_registry_protocol.rs").is_file());

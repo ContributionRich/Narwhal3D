@@ -582,6 +582,7 @@ def _insert_prepared(ctx, asset, prepared, point, plane):
         attrs.Id = _ZERO
         plan.append((geometry, attrs))
     before = ctx.model.snapshot()
+    rollback = ctx.model.rollback_scope()
     counters = dict(ctx.counters)
     selected = [ob.name for ob in ctx.selected_objects()]
     ctx.begin_undo('Insert library asset')
@@ -646,9 +647,12 @@ def _insert_prepared(ctx, asset, prepared, point, plane):
     except Exception:
         # Do not discard the only recovery record if host restoration itself
         # fails. A successfully restored document needs no new history entry.
-        ctx.model.restore(before)
+        ctx.model.restore(before, rollback)
         ctx.undo.abandon()
         ctx.rebuild_display()
         ctx.select_by_names(selected)
         ctx.counters = counters
         raise
+    finally:
+        if rollback is not None:
+            rollback.release()

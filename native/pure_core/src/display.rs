@@ -1,28 +1,31 @@
-//! Display tessellation of one NURBS curve: `bridge._display_samples`.
+//! Display tessellation of one curve: `bridge._display_samples`.
 //!
 //! The viewport draws a smooth curve as the polyline `_display_samples` returns:
 //! the curve is cut at its full-multiplicity interior knots (C0 corners), each piece
 //! is probed uniformly in parameter, and the probe's turn and chord length size it
-//! (`tessellate.piece_needs`). A one-span piece of degree <= 3 is walked uniformly at
+//! (`piece_needs`). A one-span piece of degree <= 3 is walked uniformly at
 //! `piece_segments_for`'s count; any other piece places its vertices evenly in need
 //! (`need_positions`) and bisects segments whose midpoint is off by more than the
-//! tolerance (`_need_spaced`).
+//! tolerance (`need_spaced`). A curve that is not a NURBS curve has no knot list: it is
+//! one piece, probed 8 times for an arc and 24 times otherwise, and walked uniformly.
 //!
-//! Every step mirrors the Python in its operation order, and the curve is evaluated
-//! with the Near snap's port of openNURBS (`nearest::Nurbs`): `DerivativeAt(t, 1)` for
-//! probes and `PointAt(t)` for other vertices. Python's float idioms are repeated
-//! exactly: `x ** 2` is libm `pow` (CPython's `float_pow` does not square, and glibc's
-//! `pow(x, 2)` differs from `x * x` in about 1 of 1500 values), `math.atan2` keeps
-//! CPython's special cases before libm's `atan2`, `sum()` is CPython's compensated
-//! sum, and `min` / `max` keep Python's first-argument-on-tie rule. So the parameters
-//! and points are bit-identical to the Python route where both use the same libm,
-//! which is measured on Linux/glibc only: under Wine, msvcrt's `pow` gave three of 586
-//! reference cases different values (up to 227 ulp). `narwhal3d/native_display.py`
-//! therefore routes here only on Linux/glibc; elsewhere the Python route stays until
-//! parity against that platform's CPython runtime is measured. The output is display
-//! vertices only; it never creates or changes document geometry.
+//! This is the retired Python route (`bridge._python_display_samples`) in its operation
+//! order, with each curve evaluated by its class's openNURBS evaluator at eb92af3, the
+//! commit rhino3dm 8.35.0 pins: `nearest::Nurbs` for a NURBS curve passed as arrays, and
+//! `nearest_record` for a record (`ON_NurbsCurve`, `ON_ArcCurve`, `ON_LineCurve`,
+//! `ON_PolylineCurve`, `ON_PolyCurve` of these), `DerivativeAt(t, 1)` for probes and
+//! `PointAt(t)` for other vertices, the derivative count passed through as openNURBS
+//! does. Python's float idioms are repeated exactly: `x ** 2` is libm `pow` (CPython's
+//! `float_pow` does not square, and glibc's `pow(x, 2)` differs from `x * x` in about 1
+//! of 1500 values), `math.atan2` keeps CPython's special cases before libm's `atan2`,
+//! `sum()` is CPython's compensated sum, and `min` / `max` keep Python's
+//! first-argument-on-tie rule. The retired route's answers on Linux/glibc are frozen in
+//! `tests/nurbs_golden.rs` and `tests/display_record_frozen.rs`; another platform's libm
+//! may round differently (msvcrt's `pow` moved three of 586 reference cases). The output
+//! is display vertices only; it never creates or changes document geometry.
 
 use crate::nearest::Nurbs;
+use crate::nearest_record::{self, Eval};
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -33,6 +36,15 @@ const CV_STRIDE: usize = 4;
 /// `bridge.PROBE_PER_SPAN` and `bridge.PROBE_MAX`.
 const PROBE_PER_SPAN: usize = 4;
 const PROBE_MAX: usize = 512;
+/// `bridge.PROBE_ARC` (an `ON_ArcCurve`) and `bridge.PROBE_NO_KNOTS` (any other curve with
+/// no knot list: a line, polyline or polycurve).
+const PROBE_ARC: usize = 8;
+const PROBE_NO_KNOTS: usize = 24;
+/// A record that is not a 3-D curve of a class read here, or one openNURBS would not
+/// evaluate.
+const NOT_RECOGNISED: i32 = 1;
+/// The most bytes a record may have.
+const MAX_RECORD: usize = 1 << 28;
 /// `bridge.REFINE_ROUNDS`.
 const REFINE_ROUNDS: usize = 4;
 /// `tessellate.CURVE_MAX_ANGLE_DEG` and `tessellate.CURVE_ANGLE_MIN_CHORD`.
@@ -264,8 +276,36 @@ fn knot_groups(knots: &[f64], lo: f64, hi: f64) -> Vec<(f64, usize)> {
     groups
 }
 
+/// The curve being tessellated: a `NurbsCurve` (with its knot list), or a curve of another
+/// class read from its record, which `_knot_groups` sees as degree 0 with no knots.
+enum Source<'c, 'a> {
+    Nurbs(&'c Nurbs<'a>),
+    Record { eval: &'c Eval<'a>, arc: bool },
+}
+
+impl Source<'_, '_> {
+    /// `PointAt(t)`: `Evaluate(t, 0, ...)`.
+    fn point(&self, t: f64) -> P3 {
+        match self {
+            Source::Nurbs(c) => c.point(t),
+            Source::Record { eval, .. } => eval.evaluate(t, 0)[0],
+        }
+    }
+
+    /// `DerivativeAt(t, 1)`: `Evaluate(t, 1, ...)`.
+    fn point_and_tangent(&self, t: f64) -> [P3; 2] {
+        match self {
+            Source::Nurbs(c) => c.point_and_tangent(t),
+            Source::Record { eval, .. } => {
+                let [p, d, _] = eval.evaluate(t, 1);
+                [p, d]
+            }
+        }
+    }
+}
+
 struct Display<'c, 'a> {
-    curve: &'c Nurbs<'a>,
+    curve: Source<'c, 'a>,
     params: Vec<f64>,
     points: Vec<P3>,
 }
@@ -333,15 +373,31 @@ impl Display<'_, '_> {
             let p = self.point(lo)?;
             return Some((vec![lo], vec![p]));
         }
-        let (degree, knots) = self.curve.degree_and_knots();
+        let (degree, knots, probe) = match &self.curve {
+            Source::Nurbs(c) => {
+                let (degree, knots) = c.degree_and_knots();
+                (degree, knots, 0)
+            }
+            Source::Record { arc, .. } => {
+                (0, &[][..], if *arc { PROBE_ARC } else { PROBE_NO_KNOTS })
+            }
+        };
         let groups = knot_groups(knots, lo, hi);
         let mut breaks = vec![lo];
         breaks.extend(groups.iter().filter(|g| g.1 >= degree).map(|g| g.0));
         breaks.push(hi);
         for w in breaks.windows(2) {
             let (a, b) = (w[0], w[1]);
-            let spans = 1 + groups.iter().filter(|g| a < g.0 && g.0 < b).count();
-            let k = PROBE_MAX.min(PROBE_PER_SPAN * spans);
+            let spans = if degree > 0 {
+                1 + groups.iter().filter(|g| a < g.0 && g.0 < b).count()
+            } else {
+                1
+            };
+            let k = if degree > 0 {
+                PROBE_MAX.min(PROBE_PER_SPAN * spans)
+            } else {
+                probe
+            };
             let mut pts = Vec::with_capacity(k + 1);
             let mut tans = Vec::with_capacity(k + 1);
             for j in 0..=k {
@@ -398,8 +454,8 @@ impl Display<'_, '_> {
 /// with its `Domain` as `lo`/`hi`. Writes the count to `out_count`, then, when it fits
 /// `capacity`, the parameters to `out_params` and the points (xyz) to `out_points`;
 /// a too-small `capacity` returns `ERR_SIZE` with the count set, so the caller can
-/// allocate and call again. Fails (`ERR_INPUT`) where the Python would raise or where
-/// openNURBS could not evaluate the curve, so the caller runs the Python.
+/// allocate and call again. Fails (`ERR_INPUT`) for a NaN tolerance, a non-finite domain or
+/// data, or a curve openNURBS could not evaluate; the host refuses that curve by name.
 ///
 /// # Safety
 /// `knots` is readable for `knot_count` values and `cvs` for `cv_count * 4`
@@ -447,12 +503,91 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_display_samples(
         return ERR_INPUT;
     };
     let display = Display {
-        curve: &curve,
+        curve: Source::Nurbs(&curve),
         params: Vec::new(),
         points: Vec::new(),
     };
     let Some((params, points)) = display.run(lo, hi, tolerance) else {
         return ERR_INPUT;
+    };
+    *out_count = params.len();
+    if params.len() > capacity {
+        return ERR_SIZE;
+    }
+    let (Some(out_t), Some(out_p)) = (
+        crate::checked_slice_mut(out_params, params.len()),
+        crate::checked_slice_mut(out_points, params.len() * 3),
+    ) else {
+        return ERR_NULL;
+    };
+    out_t.copy_from_slice(&params);
+    for (slot, p) in out_p.chunks_exact_mut(3).zip(&points) {
+        slot.copy_from_slice(p);
+    }
+    0
+}
+
+/// `(params, points)` of `bridge._display_samples` for the curve in `record`, or None.
+fn record_samples(record: &[u8], tolerance: f64) -> Option<(Vec<f64>, Vec<P3>)> {
+    let record = crate::nurbs_record::without_user_data(record)?;
+    let shape = nearest_record::shape_from_record(&record, 0)?;
+    let (eval, lo, hi) = shape.eval()?;
+    let curve = match &eval {
+        Eval::Nurbs(c) => Source::Nurbs(c),
+        Eval::Arc(_) => Source::Record {
+            eval: &eval,
+            arc: true,
+        },
+        _ => Source::Record {
+            eval: &eval,
+            arc: false,
+        },
+    };
+    let display = Display {
+        curve,
+        params: Vec::new(),
+        points: Vec::new(),
+    };
+    display.run(lo, hi, tolerance)
+}
+
+/// `bridge._display_samples(curve, tolerance)` for the curve whose `Encode()` record is
+/// `record[..record_len]`: an `ON_NurbsCurve`, `ON_ArcCurve`, `ON_LineCurve`,
+/// `ON_PolylineCurve` or `ON_PolyCurve` of these (user data skipped), each evaluated with its
+/// own openNURBS evaluator (`nearest_record`). A curve that is not a NURBS curve has no
+/// knot list, so it is one piece probed `PROBE_ARC` (an arc) or `PROBE_NO_KNOTS` times.
+///
+/// Writes the count to `out_count`, then, when it fits `capacity`, the parameters and the
+/// points (xyz). Returns 0; ERR_SIZE (-3) with only the count when `capacity` is too small;
+/// NOT_RECOGNISED (1) for a record of another class or dimension, a domain that does not
+/// increase or a non-finite evaluation; ERR_INPUT (-2) for a NaN tolerance or an oversized
+/// record; ERR_NULL (-1) for a bad pointer.
+///
+/// # Safety
+/// `record` is readable for `record_len` bytes; `out_params` is writable for `capacity`
+/// values, `out_points` for `capacity * 3` and `out_count` for one.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_display_samples_record(
+    record: *const u8,
+    record_len: usize,
+    tolerance: f64,
+    out_params: *mut f64,
+    out_points: *mut f64,
+    capacity: usize,
+    out_count: *mut usize,
+) -> i32 {
+    if out_count.is_null() {
+        return ERR_NULL;
+    }
+    *out_count = 0;
+    if tolerance.is_nan() || record_len > MAX_RECORD {
+        return ERR_INPUT;
+    }
+    let Some(data) = crate::checked_slice(record, record_len) else {
+        return ERR_NULL;
+    };
+    let Some((params, points)) = record_samples(data, tolerance) else {
+        return NOT_RECOGNISED;
     };
     *out_count = params.len();
     if params.len() > capacity {

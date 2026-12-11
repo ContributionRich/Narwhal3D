@@ -590,17 +590,18 @@ pub fn prepare_isolated_crate(crate_dir: &Path, scratch_root: &Path) -> Result<P
     let native_dir = crate_dir
         .parent()
         .ok_or_else(|| "application_core crate has no parent directory".to_string())?;
-    let sibling = "command_core";
-    let relative = format!("path = \"../{sibling}\"");
-    if !manifest.contains(&relative) {
-        return Err(format!(
-            "expected path dependency {relative} in the copied manifest"
-        ));
+    for sibling in ["command_core", "startup"] {
+        let relative = format!("path = \"../{sibling}\"");
+        if !manifest.contains(&relative) {
+            return Err(format!(
+                "expected path dependency {relative} in the copied manifest"
+            ));
+        }
+        let sibling_path = native_dir.join(sibling).to_string_lossy().into_owned();
+        let quoted = serde_json::to_string(&sibling_path)
+            .map_err(|e| format!("cannot quote path {sibling_path}: {e}"))?;
+        manifest = manifest.replace(&relative, &format!("path = {quoted}"));
     }
-    let sibling_path = native_dir.join(sibling).to_string_lossy().into_owned();
-    let quoted = serde_json::to_string(&sibling_path)
-        .map_err(|e| format!("cannot quote path {sibling_path}: {e}"))?;
-    manifest = manifest.replace(&relative, &format!("path = {quoted}"));
     fs::write(&manifest_path, manifest)
         .map_err(|e| format!("cannot write rewritten Cargo.toml: {e}"))?;
     Ok(work)
