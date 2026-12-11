@@ -7524,14 +7524,18 @@ def project_to_cplane_geometry(geom, plane):
             return out, "Projected curve to the construction plane."
         if isinstance(geom, r3.NurbsSurface):
             out = geom.Duplicate()
-            if out is None or not out.Transform(project.projection_transform(plane)) \
-                    or not out.IsValid:
+            if out is None:
+                return None, f"{label}: projection did not produce a valid surface"
+            out = transform_geometry(out, project.projection_transform(plane))
+            if not out.IsValid:
                 return None, f"{label}: projection did not produce a valid surface"
             return out, "Projected NURBS surface to the construction plane."
         if isinstance(geom, r3.Mesh):
             out = geom.Duplicate()
-            if out is None or not out.Transform(project.projection_transform(plane)) \
-                    or not out.IsValid:
+            if out is None:
+                return None, f"{label}: projection did not produce a valid mesh"
+            out = transform_geometry(out, project.projection_transform(plane))
+            if not out.IsValid:
                 return None, f"{label}: projection did not produce a valid mesh"
             return out, "Projected mesh to the construction plane."
     except ValueError as exc:

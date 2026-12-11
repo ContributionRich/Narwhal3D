@@ -2952,6 +2952,33 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "project-plane-and-pull-numerics",
+      "python_file": "narwhal3d/project.py",
+      "symbols": [
+        "_foot_ambiguity",
+        "_bbox_diagonal",
+        "_sub",
+        "_dot",
+        "_unit"
+      ],
+      "bytes": 11855,
+      "native_adapter": "narwhal3d/native_project.py",
+      "native_replacement": "native/pure_core/src/project_ops.rs narwhal_pure_core_project_plane_transform_v1, narwhal_pure_core_project_point_plane_v1, narwhal_pure_core_project_check_bbox_collapse_v1, narwhal_pure_core_pull_foot_ambiguity_v1, narwhal_pure_core_pull_sample_params_v1, narwhal_pure_core_pull_analyze_locus_v1, narwhal_pure_core_pull_evaluate_deviations_v1",
+      "status": "retired",
+      "reachable": "none: projection_transform, project_point, project_curve, pull_point, pull_curve, and Loose collapse checks all require native_project.py backed by pure_core with no Python fallback; transforms route through bridge.transform_geometry",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/project_ops.rs",
+          "spike/test_project_cmd.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/project_ops.rs plane_projection_matrix normal component dropped (m[i*4+j] = delta): plane_projection_world_xy_tilted_oblique_idempotent_and_refusals RED"
+        ]
+      },
+      "issue": 304,
+      "note": "Deleted Python plane-projection matrix/vector math, bbox-collapse math, and pull ambiguity/sampling/deviation math (_foot_ambiguity, _bbox_diagonal, _sub, _dot, _unit, MIN_DIRECTION_COSINE) from narwhal3d/project.py (-11,855 B; -3,873 B net across narwhal3d/; -1,045 B net across whole-repo *.py)."
     }
   ]
 }
