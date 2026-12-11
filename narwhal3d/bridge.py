@@ -4161,23 +4161,6 @@ def _refuse_invalid_loft_master(brep):
                      "make it overlap or fold through itself; nothing was built")
 
 
-def _corner_problem_python(pts, tolerance):
-    """Python fallback of `pure_core::surface::corner_problem`."""
-    if len(pts) not in (3, 4):
-        return 1, (0, 0)
-    for i in range(len(pts)):
-        for j in range(i + 1, len(pts)):
-            if sum((a - b) ** 2 for a, b in zip(pts[i], pts[j])) <= tolerance ** 2:
-                return 2, (i + 1, j + 1)
-    a, b, c = pts[:3]
-    u = [b[k] - a[k] for k in range(3)]
-    v = [c[k] - a[k] for k in range(3)]
-    n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-    if sum(x * x for x in n) ** 0.5 <= tolerance * max(1.0, sum(x * x for x in u) ** 0.5):
-        return 3, (0, 0)
-    return 0, (0, 0)
-
-
 def make_srf_pt(points):
     """SrfPt -- a surface from three or four corner points (the command behavior:
     "Pick the fourth corner. Or press Enter to create a triangular surface.").
@@ -4188,11 +4171,7 @@ def make_srf_pt(points):
     same point set without a singular edge). Both carry an exact recipe."""
     pts = [tuple(float(c) for c in p) for p in points]
     tolerance = 1e-9
-    native = _native_surface()
-    verdict = native.corner_problem(pts, tolerance) if native else None
-    if verdict is None:
-        verdict = _corner_problem_python(pts, tolerance)
-    code, (i, j) = verdict
+    code, (i, j) = _native_surface().corner_problem(pts, tolerance)
     if code == 1:
         raise ValueError(f"SrfPt needs 3 or 4 corner points (got {len(pts)})")
     if code == 2:
@@ -4220,10 +4199,7 @@ def _native_surface():
     try:
         from . import native_surface
     except ImportError:  # direct-file loading outside the package
-        try:
-            import native_surface
-        except ImportError:
-            return None
+        import native_surface
     return native_surface
 
 
@@ -4238,26 +4214,6 @@ def _samples(curve, count=64):
     return out
 
 
-def _should_reverse_python(previous, current, closed):
-    """Python fallback of the Rust decision (`pure_core::surface::should_reverse`)."""
-    def d2(a, b):
-        return sum((x - y) ** 2 for x, y in zip(a, b))
-    if closed:
-        def normal(points):
-            n = [0.0, 0.0, 0.0]
-            for k, p in enumerate(points):
-                q = points[(k + 1) % len(points)]
-                n[0] += (p[1] - q[1]) * (p[2] + q[2])
-                n[1] += (p[2] - q[2]) * (p[0] + q[0])
-                n[2] += (p[0] - q[0]) * (p[1] + q[1])
-            return n
-        a, b = normal(previous), normal(current)
-        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0.0
-    same = d2(previous[0], current[0]) + d2(previous[-1], current[-1])
-    crossed = d2(previous[0], current[-1]) + d2(previous[-1], current[0])
-    return crossed < same
-
-
 def align_loft_sections(sections):
     """Copies of `sections` oriented consistently for lofting (the reference
     "Automatic" alignment). Each curve is compared with the one before it:
@@ -4268,7 +4224,7 @@ def align_loft_sections(sections):
       seam is moved to the knot nearest the previous seam ("adjust the curve seams").
 
     The decisions run in Rust (`native/pure_core/src/surface.rs`) on samples of the
-    exact curves, with this module's Python as the complete fallback. Only orientation
+    exact curves; there is no Python route. Only orientation
     and the seam position change, so every curve keeps its exact shape. The first curve
     is never changed."""
     native = _native_surface()
@@ -4280,10 +4236,7 @@ def align_loft_sections(sections):
             closed = bool(copy.IsClosed and prev.IsClosed)
             if closed or (not copy.IsClosed and not prev.IsClosed):
                 a, b = _samples(prev), _samples(copy)
-                flip = native.should_reverse(a, b, closed) if native else None
-                if flip is None:
-                    flip = _should_reverse_python(a, b, closed)
-                if flip:
+                if native.should_reverse(a, b, closed):
                     copy.Reverse()
             if closed:
                 # OURS (the reference offers SnapToKnots=Yes): the seam moves only to a
@@ -4295,10 +4248,7 @@ def align_loft_sections(sections):
                                 if d.T0 - 1e-12 <= v < d.T1 - 1e-12}) or [d.T0]
                 candidates = [(p.X, p.Y, p.Z) for p in (copy.PointAt(t) for t in knots)]
                 target = (seam.X, seam.Y, seam.Z)
-                best = native.nearest_index(target, candidates) if native else None
-                if best is None:
-                    best = min(range(len(candidates)), key=lambda i: sum(
-                        (x - y) ** 2 for x, y in zip(candidates[i], target)))
+                best = native.nearest_index(target, candidates)
                 if abs(knots[best] - d.T0) > 1e-12:
                     copy.ChangeClosedCurveSeam(knots[best])
         out.append(copy)

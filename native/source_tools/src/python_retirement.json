@@ -318,7 +318,7 @@
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid",
       "status": "twin",
-      "reachable": "linux-x86_64 plus a runtime parity check; otherwise bridge._build_grid evaluates points/normals in Python",
+      "reachable": "linux-x86_64 plus a runtime parity check; otherwise bridge._build_grid evaluates points/normals in Python. MEASURED 2026-12-10: also the SOLE route for every non-NURBS surface record, because the export reads only ON_NurbsSurface: the RevSurface walls of make_sphere, make_cylinder and make_cone, PlaneSurface faces of make_planar_srf, bare Extrusions, and 1,696 of 13,120 faces of local sample files. Where Rust answered (every other producer face and 11,424 sample faces, adaptive and 32x32 grids) it matched PointAt/NormalAt bit for bit",
       "evidence": {
         "tests": [
           "spike/test_surface_grid.py",
@@ -327,7 +327,7 @@
         "mutants": []
       },
       "issue": 311,
-      "note": "The Python grid fallback itself lives in narwhal3d/bridge.py (owned by another worker this round)."
+      "note": "Not a true twin: retirement needs Rust PointAt/NormalAt (ON_Surface::EvNormal over ON_RevSurface::Evaluate and ON_PlaneSurface::Evaluate first derivatives, with the singular-point branch) for RevSurface and PlaneSurface records first."
     },
     {
       "id": "surface-display-params",
@@ -395,17 +395,26 @@
       ],
       "bytes": 1539,
       "native_adapter": "narwhal3d/native_surface.py",
-      "native_replacement": "native/pure_core/src/surface.rs",
-      "status": "twin",
-      "reachable": "missing library, ABI mismatch, mismatched sample lengths, more than 16 corners or an empty candidate list run Python",
+      "native_replacement": "native/pure_core/src/surface.rs narwhal_pure_core_loft_should_reverse, narwhal_pure_core_nearest_index, narwhal_pure_core_corner_problem",
+      "status": "retired",
+      "reachable": "none: align_loft_sections and make_srf_pt call only the Rust exports through native_surface; a missing library or ABI mismatch raises NativeSurfaceError, a non-finite sample or corner is refused by name (native_surface.NOT_FINITE), more than 16 corners is Rust reason 1 (not 3 or 4 corners), and the inline nearest-knot min fallback is gone",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/loft_alignment_frozen.rs",
+          "native/pure_core/tests/fixtures/loft_alignment_frozen_linux.txt",
           "spike/test_loft.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/surface.rs should_reverse crossed < same -> <=: retired_reversal_decisions_match RED",
+          "native/pure_core/src/surface.rs Newell n[1] term (p0 + q0) -> (p0 - q0): retired_reversal_decisions_match RED",
+          "native/pure_core/src/surface.rs nearest_index tie keeps the last candidate: retired_nearest_knot_choices_match RED",
+          "native/pure_core/src/surface.rs more than 16 corners back to ERR_INPUT: retired_corner_verdicts_match RED",
+          "narwhal3d/native_surface.py non-finite status not refused by name: spike/test_loft.py RED",
+          "narwhal3d/native_surface.py missing library tolerated: spike/test_loft.py RED"
+        ]
       },
       "issue": 230,
-      "note": "No dedicated retirement issue; tracked under the Loft native-execution issue. bridge.py was out of scope this round."
+      "note": "The retired route's answers on 1200 splitmix64 inputs (400 section pairs, open and closed, with exact ties, mixed magnitudes and near-reversed copies; 400 nearest-knot searches with ties; 400 corner sets of 0 to 20 corners, collinear and within-tolerance coincident) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): all equal Rust's. Rust declined only non-finite input and more than 16 corners before; the latter is now answered in Rust. Also retired: the inline nearest-knot min fallback in bridge.align_loft_sections. Generator backed up locally."
     },
     {
       "id": "dxf-approx-points",
