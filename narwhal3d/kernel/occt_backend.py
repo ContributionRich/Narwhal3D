@@ -97,6 +97,9 @@ RECIPE_KINDS = {
     "cylinder": ("radius", "height"),
     "sphere": ("radius",),
     "cone": ("radius", "height"),
+    # Exact curve degree elevation (`Geom_BSplineCurve::IncreaseDegree` in native
+    # `geometry_core`): `a` is the operand's recipe, `degree` is the target integer degree.
+    "degree": ("a", "degree"),
     # An extrusion is driven by a serialized planar profile. Without this recipe,
     # unioning two extruded circles falls back to the mesh route and yields 3260 facets.
     "extrusion": ("profile", "dir"),
@@ -479,6 +482,20 @@ def make_prism(shape, direction, both=False, solid=True):
         raise KernelError("the extrusion distance is zero")
     return from_recipe({"kind": "prism", "a": native_master_recipe(shape), "dir": d,
                         "both": bool(both), "solid": bool(solid)})
+
+
+def increase_degree(shape, degree):
+    """Raise a curve shape's exact B-spline degree via native `geometry_core`.
+
+    NATIVE: the operand travels as an exact `native_master` snapshot inside a transient
+    `degree` recipe, so a live raise and its save/reload replay run the same C++
+    (`Geom_BSplineCurve::IncreaseDegree`). Lowering and non-curve shapes are refused.
+    """
+    _need()
+    target = int(degree)
+    if target < 1:
+        raise KernelError(f"degree must be a whole number of at least 1 (got {degree!r})")
+    return from_recipe({"kind": "degree", "a": native_master_recipe(shape), "degree": target})
 
 
 def _inner_wires(face):

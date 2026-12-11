@@ -16186,23 +16186,19 @@ class MatchCrvDirCmd(Command):
 def _degree_refusal(geom):
     """If `geom` cannot have its degree changed honestly, the reason; None if it can.
 
-    (rule 0 + the explicit-refusal policy): the same master rule as A curve with an analytic
-    MASTER must change its degree on the MASTER too -- but rhino3dm's `IncreaseDegree`
-    touches ONLY the display proxy, and OCCT (the master's home) has no degree change.
-    Raising the proxy's degree alone would leave the master at the old degree, which is
-    exactly the stale-master failure `bridge.transform_geometry` exists to stop (audit
-    gate 5). So a master-bearing curve is REFUSED BY NAME rather than silently diverging.
-    A non-curve is refused too: `ChangeDegree` applies to curves (surfaces need separate
-    u and v values, which this command does not take).
+    `ChangeDegree` applies to curves (surfaces need separate u and v values, which this
+    command does not take). For a curve carrying an exact OCCT master, raising the degree
+    updates the master (`Geom_BSplineCurve::IncreaseDegree` via native `geometry_core`),
+    the `rhino3dm` proxy, and the `degree` recipe node together so replay is exact and
+    the master never lags behind the proxy. Lowering is refused by name in
+    `ChangeDegreeCmd.execute`.
     """
-    from . import kernel
-
-    if kernel.master_of(geom) is not None:
-        return ("has an analytic master; ChangeDegree of it is not implemented yet -- "
-                "changing the proxy's degree would leave the master behind")
     if not isinstance(geom, r3.Curve):
         return ("is not a curve -- ChangeDegree applies to curves (surfaces need "
                 "separate u and v values, which this command does not take)")
+    if not callable(getattr(geom, "IncreaseDegree", None)):
+        return (f"is a {type(geom).__name__} without exact in-place degree elevation -- "
+                "ChangeDegree on this curve type is not implemented yet")
     return None
 
 
@@ -16219,10 +16215,10 @@ class ChangeDegreeCmd(Command):
     mutates in place) and REFUSES LOWERING BY NAME (the explicit-refusal policy: an unimplemented thing must
     never look implemented).
 
-    THE MASTER RULE (as with ): a curve with an analytic master is refused
-    by name, because `IncreaseDegree` would change only the display proxy and leave the
-    OCCT master at the old degree -- the stale-master failure `bridge.transform_geometry`
-    exists to prevent (audit gate 5).
+    THE MASTER RULE: for a curve carrying an OCCT master, raising routes the master
+    through native `geometry_core` (`Geom_BSplineCurve::IncreaseDegree`, recorded as a
+    `degree` recipe node), re-registers the raised master under a fresh key, and raises
+    the display proxy together inside one Undo step so save/reload and Undo stay exact.
 
     The `SubCrv` option is not implemented (it degree-changes one span of a curve) and is
     therefore not declared, so it reports "not implemented yet" instead of silently
@@ -16239,6 +16235,8 @@ class ChangeDegreeCmd(Command):
     records_undo = True         # a degree change is a document change
 
     def execute(self, ctx: NarwhalContext):
+        from . import kernel
+
         # The OBJECTS_MULTI step appends a LIST of names; a single typed name
         # arrives the same way (one-element list). Normalise both (as Flip does).
         arg = self.args[0] if self.args else None
@@ -16285,9 +16283,28 @@ class ChangeDegreeCmd(Command):
                 elif current == target:
                     lines.append(f"{name}: already degree {current} (nothing to raise)")
                 else:
+                    master = kernel.master_of(geom)
+                    raised_master = None
+                    new_recipe = None
+                    if master is not None:
+                        from .kernel import occt_backend
+                        try:
+                            raised_master = occt_backend.increase_degree(master, target)
+                        except kernel.KernelError as exc:
+                            lines.append(f"{name}: {exc}")
+                            continue
+                        base_recipe = kernel.recipe_of(geom)
+                        if base_recipe is None:
+                            base_recipe = occt_backend.native_master_recipe(master)
+                        new_recipe = {"kind": "degree", "a": base_recipe, "degree": target}
                     if changed == 0:
                         ctx.note_change(self.name)   # capture "before" before the 1st change
-                    geom.IncreaseDegree(target)      # exact, in place,
+                    if not geom.IncreaseDegree(target):
+                        lines.append(f"{name}: could not raise degree from {current} to {target}")
+                        continue
+                    if raised_master is not None:
+                        kernel.register_master(geom, raised_master)
+                        kernel.record_recipe(geom, new_recipe)
                     lines.append(f"{name}: degree raised {current} -> {target}")
                     changed += 1
         head = f"{changed} object{'s' if changed != 1 else ''} changed"

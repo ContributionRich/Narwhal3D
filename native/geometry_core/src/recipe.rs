@@ -32,6 +32,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "chamfer",
     "cone",
     "cylinder",
+    "degree",
     "edge_surface",
     "extrude_to_boundary",
     "extrusion",
@@ -84,6 +85,7 @@ extern "C" {
         recognise: u32,
         tolerance: f64,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_increase_degree(context: *mut c_void, degree: u32) -> i32;
     fn narwhal_occt_adapter_replay_finish(
         context: *mut c_void,
         output: *mut u8,
@@ -236,6 +238,7 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
     ("chamfer", BEVEL_KEYS),
     ("cone", &[req("radius", Number), req("height", Number)]),
     ("cylinder", &[req("radius", Number), req("height", Number)]),
+    ("degree", &[req("a", Dict), req("degree", Integer)]),
     ("edge_surface", &[req("curves", List)]),
     (
         "extrude_to_boundary",
@@ -561,6 +564,7 @@ fn required_keys(kind: &str) -> &'static str {
         "truncated_cone" => "('radius', 'top', 'height')",
         "tube" => "('outer', 'inner', 'height')",
         "boolean" => "('op', 'a', 'b')",
+        "degree" => "('a', 'degree')",
         "extrude_to_boundary" => "('source', 'boundary', 'dir')",
         "native_master" => "('data',)",
         "split_isocurve_piece" => "('a', 'u_params', 'v_params', 'signature')",
@@ -802,6 +806,36 @@ pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), R
                     code: ERROR_KERNEL_FAILURE,
                     detail: format!(
                         "native replay of the {kind:?} recipe failed: the exact boolean failed or produced no solid -- the inputs may not overlap"
+                    ),
+                });
+            }
+            replay.check(status, kind)?
+        }
+        "degree" => {
+            let target = match recipe.get("degree") {
+                None => {
+                    return Err(refuse(format!(
+                        "the {kind:?} recipe is missing 'degree'; it needs {}",
+                        required_keys(kind)
+                    )))
+                }
+                Some(value) => value
+                    .as_i64()
+                    .ok_or_else(|| refuse("the \"degree\" recipe's 'degree' must be an integer"))?,
+            };
+            if !(1..=25).contains(&target) {
+                return Err(refuse(format!(
+                    "the \"degree\" recipe's 'degree' must be an integer between 1 and 25 (got {target})"
+                )));
+            }
+            eval(replay, child(recipe, kind, "a")?, depth + 1)?;
+            let status =
+                unsafe { narwhal_occt_adapter_replay_increase_degree(replay.0, target as u32) };
+            if adapter_error(status) == crate::ERROR_POLICY_REFUSED {
+                return Err(Refusal {
+                    code: ERROR_RECIPE_REFUSED,
+                    detail: format!(
+                        "native replay of the {kind:?} recipe refused: only exact degree raising on curves is supported (lowering and non-curve shapes are refused)"
                     ),
                 });
             }
@@ -1446,6 +1480,39 @@ mod tests {
                 err.detail.contains("trim_and_join"),
                 "refusal should name trim_and_join: {}",
                 err.detail
+            );
+        }
+    }
+
+    #[test]
+    fn degree_recipe_validates_schema_and_refuses_invalid_or_non_curve_operands() {
+        let valid_shape: Value =
+            serde_json::from_str(&format!(r#"{{"kind":"degree","a":{BOX},"degree":5}}"#)).unwrap();
+        check_recipe_keys("degree", valid_shape.as_object().unwrap())
+            .expect("degree schema accepts a + integer degree");
+
+        for (json, needle) in [
+            (r#"{"kind":"degree","degree":5}"#, "'a'"),
+            (&format!(r#"{{"kind":"degree","a":{BOX}}}"#), "'degree'"),
+            (
+                &format!(r#"{{"kind":"degree","a":{BOX},"degree":0}}"#),
+                "between 1 and 25",
+            ),
+            (
+                &format!(r#"{{"kind":"degree","a":{BOX},"degree":26}}"#),
+                "between 1 and 25",
+            ),
+            (
+                &format!(r#"{{"kind":"degree","a":{BOX},"degree":5}}"#),
+                "non-curve",
+            ),
+        ] {
+            let r = refusal(json);
+            assert_eq!(r.code, ERROR_RECIPE_REFUSED, "{json}");
+            assert!(
+                r.detail.contains(needle),
+                "{json}: expected {needle:?} in {}",
+                r.detail
             );
         }
     }

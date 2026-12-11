@@ -485,6 +485,7 @@
       "spike/test_line_modes.py",
       "spike/test_what.py",
       "spike/test_curve_tools.py",
+      "spike/test_changedegree.py",
       "spike/test_insertknot.py",
       "spike/test_join.py",
       "spike/test_explode.py",
