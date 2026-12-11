@@ -86,8 +86,9 @@ fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|v| format!("{v:08x}")).collect()
 }
 
-/// Status and parameters along `direction`, with no knot lines (these classes expose none).
-fn display(record: &[u8], direction: u32, tolerance: f64) -> (i32, Vec<f64>) {
+/// Status and parameters along `direction`, with knot lines when `knots` is 1 (only a
+/// NurbsSurface exposes them).
+fn display(record: &[u8], direction: u32, tolerance: f64, knots: u8) -> (i32, Vec<f64>) {
     let mut cap = 1usize << 10;
     loop {
         let mut out = vec![0.0f64; cap];
@@ -98,7 +99,7 @@ fn display(record: &[u8], direction: u32, tolerance: f64) -> (i32, Vec<f64>) {
                 record.len(),
                 direction,
                 tolerance,
-                0,
+                knots,
                 out.as_mut_ptr(),
                 cap,
                 &mut count,
@@ -125,7 +126,7 @@ fn frozen_python_route_answers_match_bit_for_bit() {
         let tolerance = f64::from_bits(u64::from_str_radix(f[2], 16).unwrap());
         for direction in 0..2u32 {
             let count: usize = f[3 + 2 * direction as usize].parse().unwrap();
-            let (code, params) = display(&record, direction, tolerance);
+            let (code, params) = display(&record, direction, tolerance, 0);
             let bytes: Vec<u8> = params.iter().flat_map(|v| v.to_le_bytes()).collect();
             if code != 0
                 || params.len() != count
@@ -162,6 +163,64 @@ fn frozen_python_route_answers_match_bit_for_bit() {
             ("rev-rational", 20),
             ("rev-rational-T", 6),
             ("torus", 10),
+        ]
+    );
+}
+
+/// One fixture of `fixtures/surface_records_more_linux.txt` rows (label, knots flag, record,
+/// tolerance, then count and SHA-256 per direction): the rows that differ, and the row count per
+/// label.
+fn more_rows(text: &str) -> (Vec<String>, Vec<(String, usize)>) {
+    let mut kinds = std::collections::BTreeMap::new();
+    let mut wrong = Vec::new();
+    for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+        let f: Vec<&str> = line.split('\t').collect();
+        assert_eq!(f.len(), 8, "{line}");
+        let knots: u8 = f[1].parse().unwrap();
+        let record = decode_hex(f[2]);
+        let tolerance = f64::from_bits(u64::from_str_radix(f[3], 16).unwrap());
+        for direction in 0..2u32 {
+            let count: usize = f[4 + 2 * direction as usize].parse().unwrap();
+            let (code, params) = display(&record, direction, tolerance, knots);
+            let bytes: Vec<u8> = params.iter().flat_map(|v| v.to_le_bytes()).collect();
+            if code != 0
+                || params.len() != count
+                || sha256_hex(&bytes) != f[5 + 2 * direction as usize]
+            {
+                wrong.push(format!(
+                    "{row} {} dir {direction}: status {code}, {} params",
+                    f[0],
+                    params.len()
+                ));
+            }
+        }
+        *kinds.entry(f[0].to_string()).or_insert(0usize) += 1;
+    }
+    (wrong, kinds.into_iter().collect())
+}
+
+/// Records carrying user data (user strings on the surface, or on a revolved profile), a
+/// polycurve profile, and bare extrusions: placed by Rust with the Python route's bits.
+#[test]
+fn more_frozen_python_route_answers_match_bit_for_bit() {
+    let (wrong, kinds) = more_rows(include_str!("fixtures/surface_records_more_linux.txt"));
+    assert!(wrong.is_empty(), "rows differ: {wrong:?}");
+    let kinds: Vec<(&str, usize)> = kinds.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("ud-cyl", 6),
+            ("ud-nurbs", 4),
+            ("ud-plane", 6),
+            ("ud-profile-arc", 1),
+            ("ud-profile-line", 1),
+            ("ud-profile-nurbs", 1),
+            ("ud-profile-rational", 1),
+            ("ud-rev-arc", 3),
+            ("ud-rev-line", 3),
+            ("ud-rev-nurbs", 3),
+            ("ud-rev-rational", 3),
+            ("ud-sphere", 6),
         ]
     );
 }

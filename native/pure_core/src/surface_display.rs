@@ -699,6 +699,11 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_display_params(
     let Some(data) = (unsafe { crate::checked_slice(record, record_len) }) else {
         return ERR_NULL;
     };
+    // User data (a user string) never changes how the surface evaluates.
+    let Some(data) = crate::nurbs_record::without_user_data(data) else {
+        return NOT_RECOGNISED;
+    };
+    let data = &data[..];
     let srf = if let Some(srf) = read_surface(data) {
         if !surface_is_valid(&srf)
             || !srf

@@ -1125,6 +1125,8 @@
       "native/pure_core/tests/fixtures/dxf_approx_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_eval_linux.txt",
+      "native/pure_core/tests/fixtures/surface_records_more_linux.txt",
+      "native/pure_core/tests/fixtures/surface_records_more_eval_linux.txt",
       "native/pure_core/tests/fixtures/surface_offset_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",

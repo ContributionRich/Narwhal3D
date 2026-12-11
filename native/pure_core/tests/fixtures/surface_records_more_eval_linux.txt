@@ -1,0 +1,37 @@
+# rhino3dm 8.35.0 Linux x86_64 evaluations of each surface_records_more_linux.txt row that is not
+# a NurbsSurface: IsClosed, PointAt, and (not a plane) each iso-curve's IsClosed, PointAt and
+# DerivativeAt(t, 1); FNV-1a 64 of the doubles
+0	ud-cyl	179	747ee5227ffa9c38
+1	ud-sphere	179	47b71ce40af83580
+2	ud-plane	11	30b08810e7bb1ace
+3	ud-cyl	179	1857a89cfe19c55d
+4	ud-sphere	179	d876b1a769e8dfc9
+5	ud-plane	11	df6197ff45b745c2
+6	ud-cyl	179	15bb1e074429b6c9
+7	ud-sphere	179	20262838e55e2e3f
+8	ud-plane	11	4266ad6940af5c8c
+9	ud-cyl	179	2b89f147db24e8ed
+10	ud-sphere	179	7c2bf6d7532bc378
+11	ud-plane	11	05f6d07453a72291
+12	ud-cyl	179	a5a480fef9c3167b
+13	ud-sphere	179	aed6fcce11f3b294
+14	ud-plane	11	6d322cc4429732a2
+15	ud-cyl	179	97407dea68e75461
+16	ud-sphere	179	a61e97839acefb1b
+17	ud-plane	11	b1e48330ba0aa83b
+18	ud-rev-line	179	2155a2ff3551eefd
+19	ud-rev-line	179	0d15330afa5082a0
+20	ud-rev-line	179	b30c739f7658083a
+21	ud-profile-line	179	eba156a27ec57477
+22	ud-rev-arc	179	de861313d0640e0c
+23	ud-rev-arc	179	2ece254e17c274ac
+24	ud-rev-arc	179	f8a4040050a480bf
+25	ud-profile-arc	179	aec8745edca02856
+26	ud-rev-nurbs	179	9bc6c02e566e9dd5
+27	ud-rev-nurbs	179	a9aa288a596b4eba
+28	ud-rev-nurbs	179	804ddfcf6c44e9ba
+29	ud-profile-nurbs	179	23c718fabbba06ae
+30	ud-rev-rational	179	cde0e8835f8c5337
+31	ud-rev-rational	179	4b237cc8124aa013
+32	ud-rev-rational	179	d7786579ca302225
+33	ud-profile-rational	179	fce6c5748d09e0db

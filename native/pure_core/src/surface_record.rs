@@ -485,6 +485,7 @@ pub(crate) enum Evaluator<'a> {
 impl Curve {
     /// The curve in one encoded record: an `ON_LineCurve`, `ON_ArcCurve` or `ON_NurbsCurve`.
     fn read(data: &[u8]) -> Option<Curve> {
+        let data = &nurbs_record::without_user_data(data)?[..];
         if let Some(r) = nurbs_record::read_line(data) {
             let ok = r
                 .line
@@ -1065,6 +1066,20 @@ mod tests {
     fn evaluations_match_rhino3dm_bit_for_bit() {
         let records = include_str!("../tests/fixtures/surface_records_frozen_linux.txt");
         let evals = include_str!("../tests/fixtures/surface_records_eval_linux.txt");
+        assert_eq!(evaluations(records, evals, 1), 256);
+    }
+
+    /// The same for `surface_records_more_linux.txt`: records with user data, polycurve
+    /// profiles and bare extrusions.
+    #[test]
+    fn more_evaluations_match_rhino3dm_bit_for_bit() {
+        let records = include_str!("../tests/fixtures/surface_records_more_linux.txt");
+        let evals = include_str!("../tests/fixtures/surface_records_more_eval_linux.txt");
+        assert_eq!(evaluations(records, evals, 2), 34);
+    }
+
+    /// The rows of `evals` checked against `records`, whose record is field `field`.
+    fn evaluations(records: &str, evals: &str, field: usize) -> usize {
         let records: Vec<&str> = records.lines().filter(|l| !l.starts_with('#')).collect();
         let mut rows = 0;
         for line in evals.lines().filter(|l| !l.starts_with('#')) {
@@ -1073,12 +1088,12 @@ mod tests {
                 .split('\t')
                 .collect();
             assert_eq!(r[0], f[1]);
-            let hex = r[1];
+            let hex = r[field];
             let data: Vec<u8> = (0..hex.len())
                 .step_by(2)
                 .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
                 .collect();
-            let srf = read(&data).unwrap();
+            let srf = read(&nurbs_record::without_user_data(&data).unwrap()).unwrap();
             let lerp = |d: (f64, f64), x: f64| d.0 + (d.1 - d.0) * x;
             let mut vals = Vec::new();
             for d in 0..2 {
@@ -1115,6 +1130,6 @@ mod tests {
             );
             rows += 1;
         }
-        assert_eq!(rows, 256);
+        rows
     }
 }

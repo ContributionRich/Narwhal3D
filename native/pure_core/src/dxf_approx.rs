@@ -57,50 +57,6 @@ enum Declined {
     NotFinite,
 }
 
-const TCODE_CLASS: u32 = 0x0002_7FFA;
-const TCODE_CLASS_USERDATA: u32 = 0x0002_7FFD;
-const TCODE_CLASS_END: u32 = 0x8002_7FFF;
-const HEADER: usize = 12; // uint32 typecode + int64 length
-
-/// The record without its `TCODE_OPENNURBS_CLASS_USERDATA` chunks (user data never changes
-/// how the curve evaluates), framed as `WriteObject` frames a record without user data; the
-/// record itself when it has none, or None when the framing is not a class record's. The
-/// class readers check the rest.
-fn without_user_data(data: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
-    let header = |at: usize| -> Option<(u32, usize)> {
-        let h = data.get(at..at.checked_add(HEADER)?)?;
-        let tcode = u32::from_le_bytes(h[..4].try_into().ok()?);
-        let len = usize::try_from(i64::from_le_bytes(h[4..].try_into().ok()?)).ok()?;
-        Some((tcode, len))
-    };
-    let (tcode, len) = header(0)?;
-    if tcode != TCODE_CLASS || len != data.len().checked_sub(HEADER)? {
-        return None;
-    }
-    // The class id chunk and the class data chunk.
-    let mut at = HEADER;
-    for _ in 0..2 {
-        at = at.checked_add(HEADER)?.checked_add(header(at)?.1)?;
-    }
-    let kept = at;
-    while let Some((TCODE_CLASS_USERDATA, len)) = header(at) {
-        at = at.checked_add(HEADER)?.checked_add(len)?;
-    }
-    if at == kept {
-        return Some(std::borrow::Cow::Borrowed(data));
-    }
-    let end = data.get(at..)?;
-    if header(at)?.0 != TCODE_CLASS_END {
-        return None;
-    }
-    let mut out = Vec::with_capacity(kept + end.len());
-    out.extend_from_slice(&TCODE_CLASS.to_le_bytes());
-    out.extend_from_slice(&((kept - HEADER + end.len()) as i64).to_le_bytes());
-    out.extend_from_slice(&data[HEADER..kept]);
-    out.extend_from_slice(end);
-    Some(std::borrow::Cow::Owned(out))
-}
-
 /// A curve read from its record, with `PointAt`.
 enum Curve<'a> {
     Nurbs(Nurbs<'a>),
@@ -196,7 +152,7 @@ fn approx(
 
 /// The points for the curve in `record` between `t0` and `t1`.
 fn approx_points(record: &[u8], tol: f64, t0: f64, t1: f64) -> Result<Vec<P3>, Declined> {
-    let record = without_user_data(record).ok_or(Declined::Unread)?;
+    let record = nurbs_record::without_user_data(record).ok_or(Declined::Unread)?;
     let record = &record[..];
     let (mut knots, mut cvs): (Vec<f64>, Vec<f64>);
     let curve = if let Some(rec) = nurbs_record::read(record) {

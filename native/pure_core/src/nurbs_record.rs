@@ -47,6 +47,7 @@ const TCODE_CLASS: u32 = 0x0002_7FFA;
 const TCODE_CLASS_UUID: u32 = 0x0002_FFFB;
 const TCODE_CLASS_DATA: u32 = 0x0002_FFFC;
 const TCODE_CLASS_END: u32 = 0x8002_7FFF;
+const TCODE_CLASS_USERDATA: u32 = 0x0002_7FFD;
 /// 4ED7D4DD-E947-11d3-BFE5-0010830122F0, as the archive stores it.
 const NURBS_CURVE_UUID: [u8; 16] = [
     0xdd, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
@@ -204,6 +205,45 @@ pub fn read(data: &[u8]) -> Option<Record<'_>> {
 pub(crate) fn class_payload<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<&'a [u8]> {
     let (payload, crc) = class_payload_and_crc(data, uuid)?;
     (crc32(payload) == crc).then_some(payload)
+}
+
+/// The record without its `TCODE_OPENNURBS_CLASS_USERDATA` chunks (user data never changes
+/// how the object evaluates), framed as `WriteObject` frames a record without user data; the
+/// record itself when it has none, or None when the framing is not a class record's. The
+/// class readers check the rest.
+pub(crate) fn without_user_data(data: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let header = |at: usize| -> Option<(u32, usize)> {
+        let h = data.get(at..at.checked_add(HEADER)?)?;
+        let tcode = u32::from_le_bytes(h[..4].try_into().ok()?);
+        let len = usize::try_from(i64::from_le_bytes(h[4..].try_into().ok()?)).ok()?;
+        Some((tcode, len))
+    };
+    let (tcode, len) = header(0)?;
+    if tcode != TCODE_CLASS || len != data.len().checked_sub(HEADER)? {
+        return None;
+    }
+    // The class id chunk and the class data chunk.
+    let mut at = HEADER;
+    for _ in 0..2 {
+        at = at.checked_add(HEADER)?.checked_add(header(at)?.1)?;
+    }
+    let kept = at;
+    while let Some((TCODE_CLASS_USERDATA, len)) = header(at) {
+        at = at.checked_add(HEADER)?.checked_add(len)?;
+    }
+    if at == kept {
+        return Some(std::borrow::Cow::Borrowed(data));
+    }
+    let end = data.get(at..)?;
+    if header(at)?.0 != TCODE_CLASS_END {
+        return None;
+    }
+    let mut out = Vec::with_capacity(kept + end.len());
+    out.extend_from_slice(&TCODE_CLASS.to_le_bytes());
+    out.extend_from_slice(&((kept - HEADER + end.len()) as i64).to_le_bytes());
+    out.extend_from_slice(&data[HEADER..kept]);
+    out.extend_from_slice(end);
+    Some(std::borrow::Cow::Owned(out))
 }
 
 /// The `TCODE_OPENNURBS_CLASS_DATA` payload of a whole record of class `uuid` and the CRC-32
