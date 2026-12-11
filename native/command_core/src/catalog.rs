@@ -85,7 +85,8 @@ pub const BASE: &[&str] = &[
     "CrvStart", "CrvEnd", "ExtractPt", "ExtractControlPolygon", "Fillet", "Chamfer", "Split",
     "Trim", "Intersect", "SetUserText", "GetUserText", "SetDocumentUserText",
     "GetDocumentUserText", "Grid", "SnapSize", "Units", "Picture", "TracePicture", "BlendCrv",
-    "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "Shell", "OffsetSrf",
+    "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "ExtrudeCrvToPoint",
+    "Shell", "OffsetSrf",
     "Pipe", "Osnap", "DisableOsnap", "ProjectOsnap", "SnapToLocked",
 ];
 

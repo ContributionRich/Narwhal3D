@@ -303,6 +303,9 @@ row("make_extrusion(circle)", "3 faces, 1 curved",
 row("make_extrusion(square)", "6 planar",
     lambda: bridge.make_extrusion(
         r3.PolylineCurve([r3.Point3d(*p) for p in SQUARE]), 4.0))
+row("extrude_curve_to_point(circle)", "2 faces, 1 curved",
+    lambda: bridge.extrude_curve_to_point(
+        bridge.make_circle((0, 0, 0), 1.0), (0, 0, 2), solid=True))
 row("make_revolve(line)", "curved, open",
     lambda: bridge.make_revolve(
         r3.LineCurve(r3.Point3d(2, 0, 0), r3.Point3d(2, 0, 5)),
@@ -746,6 +749,9 @@ srow("loft_brep([3 circles], Smooth)",
 srow("make_extrude_srf_to_boundary(disc to sphere)",
      lambda: bridge.make_extrude_srf_to_boundary(_ETB_DISC(), _ETB_BALL(),
                                                  direction=(0, 0, 1)))
+srow("extrude_curve_to_point(circle)",
+     lambda: bridge.extrude_curve_to_point(
+         bridge.make_circle((0, 0, 0), 1.0), (0, 0, 2), solid=True), direction=0)
 srow("make_revolve(curved profile)",
      lambda: bridge.make_revolve(bridge.make_arc((2, 0, 0), (4, 0, 3), (2, 0, 6)),
                                  (0, 0, 0), (0, 0, 1)), direction=0)

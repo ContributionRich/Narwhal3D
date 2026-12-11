@@ -3788,6 +3788,52 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
     return occt_backed(shape, recipe)
 
 
+def extrude_curve_to_point(curve, apex, solid=True):
+    """ExtrudeCrvToPoint -- exact OCCT ruled extrusion of a curve to an apex point.
+
+    Records a durable `extrude_to_point` recipe so the result booleans and reloads.
+    An open curve, non-planar closed curve, or Solid=No produces an open surface;
+    a closed planar curve with Solid=Yes caps only the profile (OURS: the apex is a
+    vertex) into a closed solid. Raises ValueError by name when the apex lies in a
+    planar profile's plane or OCCT is unavailable.
+    """
+    occt = _occt()
+    if occt is None:
+        raise ValueError("extruding to a point needs the OCCT kernel, which is not "
+                         "installed")
+    profile = curve_recipe(curve)
+    if profile is None:
+        raise ValueError("the curve could not be carried to the kernel")
+    try:
+        pt = [float(apex[0]), float(apex[1]), float(apex[2])]
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("apex must be a 3D point") from exc
+    if not all(math.isfinite(c) for c in pt):
+        raise ValueError("apex coordinates must be finite")
+    if curve.IsPlanar():
+        normal = profile_normal(curve)
+        if normal is not None:
+            start = curve.PointAtStart
+            dist = abs(
+                (pt[0] - start.X) * normal[0]
+                + (pt[1] - start.Y) * normal[1]
+                + (pt[2] - start.Z) * normal[2]
+            )
+            if dist <= 1e-6:
+                raise ValueError("apex lies in the profile curve's plane")
+    recipe = {
+        "kind": "extrude_to_point",
+        "profile": profile,
+        "apex": pt,
+        "solid": bool(solid),
+    }
+    try:
+        shape = occt.from_recipe(recipe)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(str(e)) from e
+    return occt_backed(shape, recipe)
+
+
 def _exact_surface_operand(geom, occt):
     """Resolve an exact OCCT shape and durable recipe for a surface/solid operand."""
     k = _kernel()

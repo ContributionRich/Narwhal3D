@@ -34,6 +34,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "cylinder",
     "edge_surface",
     "extrude_to_boundary",
+    "extrude_to_point",
     "extrusion",
     "face",
     "fillet",
@@ -249,6 +250,10 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("draft", Draft),
             opt("split_at_tangents", Flag),
         ],
+    ),
+    (
+        "extrude_to_point",
+        &[req("profile", Dict), req("apex", List), opt("solid", Flag)],
     ),
     (
         "extrusion",
@@ -562,6 +567,7 @@ fn required_keys(kind: &str) -> &'static str {
         "tube" => "('outer', 'inner', 'height')",
         "boolean" => "('op', 'a', 'b')",
         "extrude_to_boundary" => "('source', 'boundary', 'dir')",
+        "extrude_to_point" => "('profile', 'apex')",
         "native_master" => "('data',)",
         "split_isocurve_piece" => "('a', 'u_params', 'v_params', 'signature')",
         _ => "its parameters",

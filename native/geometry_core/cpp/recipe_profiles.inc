@@ -6,14 +6,17 @@
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_FindPlane.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Shell.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <Bnd_Box.hxx>
+#include <Geom_Plane.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <ShapeFix_Face.hxx>
@@ -743,4 +746,57 @@ extern "C" std::int32_t narwhal_occt_adapter_split_face(
   } catch (...) {
     return kUnexpectedFailure;
   }
+}
+
+// ExtrudeCrvToPoint: exact ruled extrusion of a profile wire to an apex vertex via
+// BRepOffsetAPI_ThruSections(isSolid, ruled=true). Caps only the profile when closed,
+// planar, and solid == 1 (OURS: the apex is a vertex). Refuses when the apex lies in
+// a planar profile's plane (reason = 1).
+extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_point(
+    void* const context, const double* const apex, const std::uint32_t solid,
+    std::uint32_t* const reason) noexcept {
+  if (apex == nullptr || reason == nullptr || solid > 1) return kInvalidArgument;
+  *reason = 0;
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire wire = pop_wire(replay);
+    const gp_Pnt apex_pt(apex[0], apex[1], apex[2]);
+    {
+      BRepBuilderAPI_FindPlane finder(wire);
+      if (finder.Found()) {
+        const Handle(Geom_Plane) plane = finder.Plane();
+        if (!plane.IsNull() && plane->Pln().Distance(apex_pt) <= 1e-6) {
+          *reason = 1;
+          return kPolicyRefused;
+        }
+      }
+    }
+    bool make_solid = false;
+    if (wire.Closed() && solid == 1) {
+      try {
+        BRepBuilderAPI_MakeFace make(wire, true);
+        if (make.IsDone()) make_solid = true;
+      } catch (...) {
+        make_solid = false;
+      }
+    }
+    BRepOffsetAPI_ThruSections maker(make_solid, /*ruled=*/true);
+    maker.AddWire(wire);
+    maker.AddVertex(BRepBuilderAPI_MakeVertex(apex_pt).Vertex());
+    maker.Build();
+    if (!maker.IsDone()) return kKernelFailure;
+    TopoDS_Shape out = maker.Shape();
+    if (make_solid && replay_count(out, TopAbs_SOLID) == 1 && replay_volume(out) < 0.0) {
+      out = out.Reversed();
+    }
+    if (!replay_valid(out)) {
+      *reason = 2;
+      return kPolicyRefused;
+    }
+    if (make_solid && !replay_airtight(out)) {
+      *reason = 3;
+      return kPolicyRefused;
+    }
+    replay.stack.push_back(out);
+    return kOk;
+  });
 }

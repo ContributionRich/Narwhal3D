@@ -71,6 +71,12 @@ extern "C" {
         split_at_tangents: u32,
         reason: *mut u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_extrude_to_point(
+        context: *mut c_void,
+        apex: *const f64,
+        solid: u32,
+        reason: *mut u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_revolve(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_planar_face(context: *mut c_void, count: usize) -> i32;
     fn narwhal_occt_adapter_replay_infinite_plane(context: *mut c_void) -> i32;
@@ -487,6 +493,32 @@ pub(crate) fn eval_profile_kind(
                         "extrude_to_boundary: boundary splits the extrusion into multiple pieces touching the profile (ambiguous)",
                     ),
                     7 => Some("extrude_to_boundary: resulting solid is not airtight"),
+                    _ => None,
+                } {
+                    return Err(refuse(msg));
+                }
+                replay.check(status, kind)?;
+            }
+        }
+        "extrude_to_point" => {
+            let profile = need("profile")?;
+            let apex = vec3(Some(need("apex")?), "apex")?;
+            let solid = u32::from(truthy(recipe.get("solid"), true));
+            push_curve(replay, profile)?;
+            let mut reason = 0u32;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_extrude_to_point(
+                    replay.context(),
+                    apex.as_ptr(),
+                    solid,
+                    &mut reason,
+                )
+            };
+            if status != 0 {
+                if let Some(msg) = match reason {
+                    1 => Some("extrude_to_point: apex lies in the profile curve's plane"),
+                    2 => Some("extrude_to_point: resulting shape is invalid or self-intersecting"),
+                    3 => Some("extrude_to_point: resulting solid is not airtight"),
                     _ => None,
                 } {
                     return Err(refuse(msg));

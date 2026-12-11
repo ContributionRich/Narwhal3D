@@ -65,7 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 194);
+    assert_eq!(want.len(), 195);
     assert_eq!(got, want);
 }
 
@@ -219,7 +219,7 @@ fn unescape(text: &str) -> String {
 fn resolution_matches_python_for_every_measured_input() {
     let catalog = default_catalog();
     let table = rows("command_resolution.tsv");
-    assert_eq!(table.len(), 1255);
+    assert_eq!(table.len(), 1258);
     let mut wrong = Vec::new();
     for row in &table {
         let typed = unescape(&row[0]);

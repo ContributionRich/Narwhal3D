@@ -164,6 +164,7 @@ planarsrf	PlanarSrf	PlanarSrfCmd	commands
 edgesrf	EdgeSrf	EdgeSrfCmd	commands
 extrudesrf	ExtrudeSrf	ExtrudeSrfCmd	commands
 extrudecrvtapered	ExtrudeCrvTapered	ExtrudeCrvTaperedCmd	commands
+extrudecrvtopoint	ExtrudeCrvToPoint	ExtrudeCrvToPointCmd	commands
 shell	Shell	ShellCmd	commands
 offsetsrf	OffsetSrf	OffsetSrfCmd	commands
 pipe	Pipe	PipeCmd	commands
