@@ -454,7 +454,7 @@ pub const ALLOWED_BOOLEANS: &[(u32, &str)] = &[
 pub struct Property {
     pub version: u32,
     pub size: u32,
-    pub owner: *const c_char,
+    pub holder: *const c_char,
     pub property: *const c_char,
     pub text: *const c_char,
     pub matrix: *const f32,
@@ -524,7 +524,7 @@ fn check_property(p: &Property) -> i32 {
     if p.size != std::mem::size_of::<Property>() as u32 || p.reserved != 0 {
         return MALFORMED;
     }
-    if !unsafe { name_ok(p.owner) } {
+    if !unsafe { name_ok(p.holder) } {
         return MALFORMED;
     }
     let boolean = p.flag <= 1;
@@ -548,7 +548,7 @@ fn check_property(p: &Property) -> i32 {
         }
         VALUE_IDP_BOOL | VALUE_IDP_INT | VALUE_IDP_DOUBLE | VALUE_IDP_STRING => {
             let key = unsafe { bounded_text(p.property, IDP_NAME_MAX, false) };
-            let owner = p.owner_type == OWNER_OBJECT || p.owner_type == OWNER_MESH;
+            let holder = p.owner_type == OWNER_OBJECT || p.owner_type == OWNER_MESH;
             let value = match p.kind {
                 VALUE_IDP_BOOL => boolean && p.number == 0.0 && p.text.is_null(),
                 VALUE_IDP_INT => {
@@ -565,7 +565,7 @@ fn check_property(p: &Property) -> i32 {
                         && unsafe { bounded_text(p.text, IDP_STRING_MAX, true) }.is_some()
                 }
             };
-            owner && key.is_some() && p.matrix.is_null() && value
+            holder && key.is_some() && p.matrix.is_null() && value
         }
         _ => false,
     };
@@ -893,7 +893,7 @@ pub const THUMBNAIL_PATHS: &[(u32, &str)] = &[
 pub struct Rna {
     pub version: u32,
     pub size: u32,
-    pub owner: *const c_char,
+    pub holder: *const c_char,
     pub path: *const c_char,
     pub text: *const c_char,
     pub values: *const f64,
@@ -911,7 +911,7 @@ fn check_rna(r: &Rna) -> i32 {
         return MALFORMED;
     }
     let path = unsafe { bounded_text(r.path, NAME_MAX, false) };
-    if !unsafe { name_ok(r.owner) }
+    if !unsafe { name_ok(r.holder) }
         || !path.is_some_and(|p| THUMBNAIL_PATHS.contains(&(r.owner_code, p)))
     {
         return MALFORMED;

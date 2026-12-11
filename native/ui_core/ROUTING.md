@@ -36,7 +36,7 @@ most 12 `{kind, detail}` stages ending at the first unconditional one.
 plans twice: once on entry (exit confirmation precedes popups) and once after the
 popup owners (they may change which owners are live). The original code read live
 state at each branch, and nothing between the second snapshot and a claiming branch
-changes another owner's bit. The branches execute these stages:
+changes another holder's bit. The branches execute these stages:
 
 * exit confirmation, layer row (RMB/F2), flyout close/click-through, dock right-click;
 * `field_key` for layer rename, layer search, AI chat, Bug Report and Print dialog.

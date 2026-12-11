@@ -134,7 +134,7 @@ journal view. The model no longer has an independently writable Python dirty/nam
 table; its legacy `_dirty` property materializes diagnostic data only.
 
 The observed `index` operation consumes NWIDX02 membership/name/master-key rows (A1
-step 4: the binding owner's publication also derives the exact-master bindings; the
+step 4: the binding holder's publication also derives the exact-master bindings; the
 observed `masters` operation does so for just the named objects). Actual metadata
 and physical-order changes must match known notifications, initial adoption, or the
 native logical order being normalized after Undo; otherwise the owner invalidates.

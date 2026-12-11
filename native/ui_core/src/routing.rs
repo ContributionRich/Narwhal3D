@@ -925,7 +925,7 @@ impl ReleaseGuard {
             )
     }
 
-    /// Adopt a failed owner's pending guards (shell_popup.py:186-196 and :84-86).
+    /// Adopt a failed holder's pending guards (shell_popup.py:186-196 and :84-86).
     /// `event` is the in-flight event, if the failure happened while handling one.
     pub fn adopt<'a>(
         &mut self,

@@ -38,7 +38,7 @@ try:
     private = os.path.join(tmp, "private-data")
     os.environ["NARWHAL3D_DATA_DIR"] = private
     check(sl.log_dir() == os.path.join(private, "logs"),
-          "a private $NARWHAL3D_DATA_DIR keeps the session log out of the owner's home",
+          "a private $NARWHAL3D_DATA_DIR keeps the session log out of the holder's home",
           sl.log_dir())
     os.environ.pop("NARWHAL3D_DATA_DIR")
     preferred = os.path.join(tmp, "narwhal3d-logs")
@@ -48,14 +48,14 @@ try:
     os.environ.clear()
     os.environ.update(env0)
     # Under run_tests.sh (which isolates every suite) the session log and data directory
-    # must resolve outside the owner's real ~/.local/share/narwhal3d.
+    # must resolve outside the holder's real ~/.local/share/narwhal3d.
     if os.environ.get("NARWHAL_RUN_TESTS_ISOLATED") == "1":
         real = os.path.realpath(os.path.join(os.path.expanduser("~"), ".local", "share", "narwhal3d"))
         data = os.environ.get("NARWHAL3D_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".local", "share", "narwhal3d")
         for label, where in (("session log", sl.log_dir()), ("data directory", data)):
             resolved = os.path.realpath(where)
             check(resolved != real and not resolved.startswith(real + os.sep),
-                  f"run_tests.sh isolates the {label} from the owner's ~/.local/share/narwhal3d",
+                  f"run_tests.sh isolates the {label} from the holder's ~/.local/share/narwhal3d",
                   resolved)
 
     path = os.path.join(tmp, sl.LOG_NAME)

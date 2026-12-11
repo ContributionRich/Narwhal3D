@@ -44,7 +44,7 @@ def _loaded_kernel():
 #
 # application_core binds each document OBJECT (UUID) to the master handle its geometry
 # names, and DERIVES those bindings itself (A1 step 4): the observer's NWIDX02 witness
-# carries each object's master key, and the binding owner's registry publications
+# carries each object's master key, and the binding holder's registry publications
 # (`index`, and `masters` for named objects) bind or release natively. Python only
 # names WHICH model is the document and WHEN to publish.
 #

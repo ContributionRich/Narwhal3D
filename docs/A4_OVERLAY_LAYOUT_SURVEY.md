@@ -62,10 +62,10 @@ Layout/hit-test functions outside `ui.py`:
   `rotate_angle`, `scale_factor`, ...) -> unclaimed.
 * Selection drag rect / trim drag -> **#581**. Orbit pivot -> **#572**.
 
-## 3. Owner-gated, deliberately skipped
+## 3. Deliberately outside this survey
 
 Viewport splitting, the layout state machine, `_build_viewports_gui` and
-`setup_layout` (ui.py 1322) are owner-gated (AGENTS.md section 2). Not surveyed
+`setup_layout` (ui.py 1322) are outside this survey. Not surveyed
 for porting and not touched.
 
 ## 4. Remaining unclaimed pieces, ordered by how much they block Rust-only UI

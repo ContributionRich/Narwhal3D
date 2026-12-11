@@ -135,7 +135,7 @@ check(refused == "Trim: the cutting objects do not cross Target" and nothing == 
 check(len(calls) == 1, "the refusal path also intersects once", f"{len(calls)} call(s)")
 
 # Report #156: picking the trim target walked the whole object table once per visible
-# name (geom_by_name per name), O(objects^2) per pick -- ~1.2 s on the owner's 245-object
+# name (geom_by_name per name), O(objects^2) per pick -- ~1.2 s on the holder's 245-object
 # document. The pick must cost a bounded number of table walks, whatever the object count.
 class CountingTable(list):
     walks = 0

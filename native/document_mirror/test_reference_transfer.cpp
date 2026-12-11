@@ -1078,7 +1078,7 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_slot_goo_files(co
 }
 
 // --------------------------- unknown plug-in userdata NESTED in every container openNURBS archives
-// Each container is an ON_Object its owner's Write archives through WriteObject (so with its
+// Each container is an ON_Object its holder's Write archives through WriteObject (so with its
 // own userdata), here holding a user string, then goo (probe_goo, version 70):
 //   0 extrusion profile, 1 extrusion cached render mesh, 2 Brep face render mesh,
 //   3 hatch loop curve, 4 curve-on-surface 2d curve and surface, 5 material texture,

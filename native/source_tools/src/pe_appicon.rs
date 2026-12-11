@@ -66,7 +66,7 @@ impl<'a> Resources<'a> {
         }
         let rva = u32at(optional, dirs + 16)?;
         let size = u32at(optional, dirs + 20)? as usize;
-        if size < 16 || size > MAX_RESOURCE {
+        if !(16..=MAX_RESOURCE).contains(&size) {
             return Err("invalid PE resource size".into());
         }
         let mut sections = Vec::new();
@@ -185,7 +185,9 @@ impl<'a> Resources<'a> {
         span(self.data, offset, n)
     }
 }
-fn ico_images(ico: &[u8]) -> Result<Vec<(&[u8], &[u8])>, String> {
+type IconImages<'a> = Vec<(&'a [u8], &'a [u8])>;
+
+fn ico_images(ico: &[u8]) -> Result<IconImages<'_>, String> {
     if span(ico, 0, 4)? != [0, 0, 1, 0] {
         return Err("invalid ICO header".into());
     }

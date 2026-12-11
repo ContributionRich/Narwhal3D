@@ -1247,7 +1247,7 @@ fn run_scratch_root_owns_and_removes_every_per_run_target() {
 
 #[test]
 fn every_suite_runs_isolated_from_the_owners_data_and_session_log() {
-    // Report #158: a launched test app rotated the owner's real session log. Every suite must
+    // Report #158: a launched test app rotated the holder's real session log. Every suite must
     // see a private data directory, session-log directory and disabled save shadow, set before
     // the first suite runs.
     let source = runner();

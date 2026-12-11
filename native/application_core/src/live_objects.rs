@@ -302,7 +302,7 @@ impl Registry {
     }
     /// The committed publication witnessed `masters` (id, master key) and removed
     /// `removed`: the process master store derives the bindings from them (only the
-    /// binding owner's publications count there). A store that cannot be reached
+    /// binding holder's publications count there). A store that cannot be reached
     /// invalidates the owner and refuses by name: bindings never silently disagree
     /// with the document.
     fn publish_bindings(

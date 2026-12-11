@@ -55,7 +55,7 @@ class AbiTests(unittest.TestCase):
         self.assertEqual(identity['state_bytes'], 88)
         self.assertEqual(set(identity['exports']), set(packaging.UI_CORE_EXPORTS) | set(EXPORTS))
         # 45 transcript/editor/popup exports, 17 A4 native-painter narwhal_ui_draw_list_* exports
-        # (11 from #214/#217, image/blend from round 2, 4 more from painter-4 / Draw-list ABI 4),
+        # (11 from #214/#217, image/blend additions, 4 more from painter-4 / Draw-list ABI 4),
         # the 4 #418 theme exports, the 3 #439 keymap-policy exports, the 4 #441 curve-pass exports
         # the 2 #477 grid-render exports and the 2 A4 sidebar-layout exports plus 4 Library panel and 9 AI panel exports.
         self.assertEqual(len(identity['exports']), 90)

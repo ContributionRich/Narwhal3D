@@ -1420,10 +1420,10 @@ fn canonical_fingerprint_frames_geometry_independently_of_record_lengths() {
     );
 }
 
-/// A1 step 4: the binding owner's publications DERIVE the bindings natively: the
+/// A1 step 4: the binding holder's publications DERIVE the bindings natively: the
 /// `index` witness (NWIDX02) binds each object to the live master its geometry names
 /// and unbinds removed ones; the `masters` witness of named objects (add, replace,
-/// paste, in-place edit, delete) does the same for just those. Another owner's
+/// paste, in-place edit, delete) does the same for just those. Another holder's
 /// publication of the same UUIDs (a library candidate) changes nothing, and a closed
 /// owner no longer drives the bindings.
 #[test]
@@ -1554,7 +1554,7 @@ fn binding_owner_publications_derive_bindings_natively() {
         Ok(0),
         "a closed owner still drives"
     );
-    assert_eq!(bound(b), None, "a closed owner's bindings outlived it");
+    assert_eq!(bound(b), None, "a closed holder's bindings outlived it");
     with_store(|s| {
         s.drop_key(k1.as_bytes(), g1)?;
         s.drop_key(k2.as_bytes(), g2)

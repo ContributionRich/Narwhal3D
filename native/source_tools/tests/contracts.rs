@@ -902,7 +902,7 @@ fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
     let r = root();
     let mut c = config();
     c["FORBIDDEN_GLOBS"] = json!([
-        "spike/gen_*.py",
+        "spike/generated_*.py",
         "spike/[!a]lock?.rs",
         "spike/unterminated[.rs"
     ]);
@@ -913,7 +913,7 @@ fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
     }
     let mut expected = Vec::new();
     for path in [
-        "spike/gen_fixture.py",
+        "spike/generated_fixture.py",
         "spike/block1.rs",
         "spike/alock1.rs",
         "spike/unterminated[.rs",

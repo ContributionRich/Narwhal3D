@@ -98,7 +98,7 @@ pub(crate) struct Store {
     next_snapshot: u64,
     /// The object-registry owner whose document edits drive the bindings (0: none).
     /// Exactly one document writes the bindings: a candidate model shares its UUIDs.
-    binding_owner: u64,
+    binding_holder: u64,
 }
 
 fn valid_object(object: &[u8]) -> Option<ObjectId> {
@@ -280,27 +280,27 @@ impl Store {
     /// (0 releases the role). The bindings belong to ONE document: a different owner
     /// (File > New/Open, or the document released) starts from none, and its next
     /// `index` publication binds every object it holds. Undo captures keep their own.
-    pub(crate) fn set_binding_owner(&mut self, owner: u64) {
-        if owner != self.binding_owner {
+    pub(crate) fn set_binding_owner(&mut self, holder: u64) {
+        if holder != self.binding_holder {
             self.objects = Arc::default();
         }
-        self.binding_owner = owner;
+        self.binding_holder = holder;
     }
 
     /// A native publication of registry `owner` witnessed `present` objects (each
     /// with the master key its geometry names, "" for none) and `absent` objects that
     /// are no longer in its document (A1 step 4). When `owner` is the binding owner,
     /// each present object is bound to the LIVE handle its key names (unbound when the
-    /// key is empty or not live) and each absent object is unbound. Another owner's
+    /// key is empty or not live) and each absent object is unbound. Another holder's
     /// publication (a library or import candidate) changes nothing. Returns
     /// (bindings set, bindings released).
     pub(crate) fn document_published(
         &mut self,
-        owner: u64,
+        holder: u64,
         present: &[(ObjectId, &str)],
         absent: &[ObjectId],
     ) -> Result<(u64, u64), i32> {
-        if owner == 0 || owner != self.binding_owner {
+        if holder == 0 || holder != self.binding_holder {
             return Ok((0, 0));
         }
         let mut wanted = Vec::with_capacity(present.len());
@@ -346,12 +346,12 @@ impl Store {
     /// The registry owner driving the bindings (0: none).
     #[cfg(test)]
     pub(crate) fn binding_owner(&self) -> u64 {
-        self.binding_owner
+        self.binding_holder
     }
 
     /// A registry owner closed: it no longer drives the bindings.
-    pub(crate) fn registry_owner_closed(&mut self, owner: u64) {
-        if owner != 0 && owner == self.binding_owner {
+    pub(crate) fn registry_owner_closed(&mut self, holder: u64) {
+        if holder != 0 && holder == self.binding_holder {
             self.set_binding_owner(0);
         }
     }
@@ -678,7 +678,7 @@ pub(crate) fn object_id_of(text: &str) -> Option<ObjectId> {
 /// Process-store hook for the object registry: `owner` published `present`
 /// (registry id, master key) rows and `absent` registry ids.
 pub(crate) fn document_published(
-    owner: u64,
+    holder: u64,
     present: &[(&str, &str)],
     absent: &[&str],
     complete: bool,
@@ -694,19 +694,19 @@ pub(crate) fn document_published(
         .collect::<Result<_, _>>()?;
     with_store(|store| {
         let mut absent = absent;
-        if complete && owner != 0 && owner == store.binding_owner {
+        if complete && holder != 0 && holder == store.binding_holder {
             // The witness is the whole document: whatever it does not list is gone.
             let listed: std::collections::HashSet<_> = present.iter().map(|(id, _)| *id).collect();
             absent.extend(store.objects.keys().filter(|id| !listed.contains(*id)));
         }
-        store.document_published(owner, &present, &absent)
+        store.document_published(holder, &present, &absent)
     })
 }
 
 /// Process-store hook for the object registry: `owner` closed.
-pub(crate) fn registry_owner_closed(owner: u64) {
+pub(crate) fn registry_owner_closed(holder: u64) {
     let _ = with_store(|store| {
-        store.registry_owner_closed(owner);
+        store.registry_owner_closed(holder);
         Ok(())
     });
 }
@@ -990,9 +990,9 @@ pub unsafe extern "C" fn narwhal_master_store_unbind_object_v1(object: *const u8
 /// bindings (A1 step 4); 0 releases the role. A removal that owner publishes (the
 /// `index`/`publish` operations) unbinds the removed objects natively.
 #[unsafe(no_mangle)]
-pub extern "C" fn narwhal_master_store_binding_owner_v1(owner: u64) -> i32 {
+pub extern "C" fn narwhal_master_store_binding_owner_v1(holder: u64) -> i32 {
     code(with_store(|s| {
-        s.set_binding_owner(owner);
+        s.set_binding_owner(holder);
         Ok(())
     }))
 }

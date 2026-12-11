@@ -4,7 +4,7 @@ Verifies:
 1. ``narwhal3d.native_transform_normal`` and the C ABI exports in ``narwhal_pure_core``
    (normalization, flip, signed/projected normal displacement, degenerate/non-finite
    refusals, pointer/overlap safety, and fail-closed missing-library behavior).
-2. Full command wiring for ``Move Normal`` (including native ``Unsupported`` handoff),
+2. Full command wiring for ``Move Normal`` (including native ``Unsupported`` dispatch),
    ``Rotate3D SurfaceNormal`` (including ``UseLastAxis`` reuse, ``Copy=Yes``, and live
    preview), explicit ``SubCrv`` refusal, and single-Undo recording.
 
@@ -607,7 +607,7 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
         exp1 = (3.5, -5.0, 10.0)
         self.assertEqual(_ends(ctx_r.geom_by_name("L")), [exp0, exp1])
 
-    def test_move_normal_refusals_and_native_handoff(self):
+    def test_move_normal_refusals_and_native_dispatch(self):
         ctx = _FakeCtx()
         ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
 

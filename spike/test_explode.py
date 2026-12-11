@@ -392,7 +392,7 @@ for source in (tp.nurbs_curve(r3, controls), tp.bezier_loop(r3, controls)):
           "the traced pieces remain real cubic curves, never sampled lines")
 
 # Bug #155: one degree-2 NURBS curve holding straight spans and a quarter arc, joined at
-# kinks (the owner's document had one). Explode splits it at the kinks, exactly.
+# kinks (the holder's document had one). Explode splits it at the kinks, exactly.
 def _kinked_curve():
     s = math.sqrt(0.5)
     pts = [(-1, 0, 0, 1), (-0.5, 0, 0, 1), (0, 0, 0, 1), (1, 0, 0, s), (1, 1, 0, 1),

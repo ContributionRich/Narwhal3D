@@ -520,7 +520,7 @@ fn the_scene_statuses_are_distinct_from_every_other_status() {
 // ---- S2: properties, shared-mesh objects, removal, the app-drawn collection ----
 
 struct Prop {
-    owner: CString,
+    holder: CString,
     property: CString,
     text: Option<CString>,
     matrix: Option<[f32; 16]>,
@@ -533,7 +533,7 @@ struct Prop {
 impl Prop {
     fn new(owner_type: u32, property: &str, kind: u32) -> Self {
         Self {
-            owner: CString::new("Box1").unwrap(),
+            holder: CString::new("Box1").unwrap(),
             property: CString::new(property).unwrap(),
             text: None,
             matrix: None,
@@ -547,7 +547,7 @@ impl Prop {
         Property {
             version: VERSION,
             size: std::mem::size_of::<Property>() as u32,
-            owner: self.owner.as_ptr(),
+            holder: self.holder.as_ptr(),
             property: self.property.as_ptr(),
             text: self.text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
             matrix: self
@@ -589,8 +589,8 @@ fn s2_layouts_match_the_c_header() {
 #[test]
 fn the_display_properties_are_admitted() {
     let mut batch = vec![];
-    for &(owner, name) in ALLOWED_BOOLEANS {
-        let mut p = Prop::new(owner, name, VALUE_BOOL);
+    for &(holder, name) in ALLOWED_BOOLEANS {
+        let mut p = Prop::new(holder, name, VALUE_BOOL);
         p.flag = 1;
         batch.push(p);
     }
@@ -958,7 +958,7 @@ fn thumbnail_scene_requests_are_allowlisted_and_typed() {
     let base = Rna {
         version: VERSION,
         size: std::mem::size_of::<Rna>() as u32,
-        owner: scene.as_ptr(),
+        holder: scene.as_ptr(),
         path: engine.as_ptr(),
         text: text.as_ptr(),
         values: std::ptr::null(),
@@ -968,7 +968,7 @@ fn thumbnail_scene_requests_are_allowlisted_and_typed() {
         reserved: 0,
     };
     let floats = Rna {
-        owner: ob.as_ptr(),
+        holder: ob.as_ptr(),
         path: location.as_ptr(),
         text: std::ptr::null(),
         values: three.as_ptr(),
@@ -981,7 +981,7 @@ fn thumbnail_scene_requests_are_allowlisted_and_typed() {
         path: res.as_ptr(),
         values: whole.as_ptr(),
         value_count: 1,
-        owner: scene.as_ptr(),
+        holder: scene.as_ptr(),
         owner_code: ID_SCE,
         kind: RNA_INT,
         ..floats

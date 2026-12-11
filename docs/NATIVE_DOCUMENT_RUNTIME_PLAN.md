@@ -196,7 +196,7 @@ UUID and matched RTTI, case-insensitively; an inadmissible key refuses the obser
 name. `NWIDX01` has no producer left and is refused by name
 (`observation_index_v1_retired`).
 
-**Who derives.** application_core, from the binding owner's publications:
+**Who derives.** application_core, from the binding holder's publications:
 
 | publication | effect | slice |
 |---|---|---|

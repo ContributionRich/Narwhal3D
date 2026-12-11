@@ -429,7 +429,7 @@ fn only_the_binding_owner_derives_bindings_and_ids_parse_exactly() {
     assert_eq!(
         handle(&store, one),
         None,
-        "a closed owner's bindings outlived it"
+        "a closed holder's bindings outlived it"
     );
     assert_eq!(
         store.document_published(7, &rows, &[]),

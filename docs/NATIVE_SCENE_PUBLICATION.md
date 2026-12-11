@@ -8,8 +8,8 @@ Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or r
 
 Everything below publishes **display** data: the render mesh the viewport draws, its
 object, its collection, its colour and its selection highlight. None of it is document
-geometry. The exact geometry stays the analytic master and its recipe
-(`docs/KERNEL.md`); a display mesh is derived from it and is thrown away and rebuilt
+geometry. The exact geometry stays the analytic master and its recipe;
+a display mesh is derived from it and is thrown away and rebuilt
 freely. A native publication service therefore receives *finished display buffers*
 (positions, triangles, real-edge pairs) and never reads, measures, saves or booleans
 them. Nothing here may become a route by which a tessellation re-enters the document.

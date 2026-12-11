@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug)]
 pub struct Core {
     /// Owner name used in diagnostics ("required {owner} native core ...").
-    pub owner: &'static str,
+    pub component: &'static str,
     /// Explicit library override, as read by the Python loader.
     pub env: &'static str,
     /// Library stem: `lib{stem}.so`, `lib{stem}.dylib` or `{stem}.dll`.
@@ -137,7 +137,7 @@ pub const CDR_EXPORTS: &[&str] = &[
 ];
 
 pub const PURE: Core = Core {
-    owner: "pure",
+    component: "pure",
     env: "NARWHAL_PURE_CORE",
     stem: "narwhal_pure_core",
     abi_symbol: "narwhal_pure_core_abi_version",
@@ -148,7 +148,7 @@ pub const PURE: Core = Core {
 };
 
 pub const SELECTION: Core = Core {
-    owner: "selection",
+    component: "selection",
     env: "NARWHAL_SELECTION_CORE",
     stem: "narwhal_selection_core",
     abi_symbol: "narwhal_selection_core_abi_version",
@@ -159,7 +159,7 @@ pub const SELECTION: Core = Core {
 };
 
 pub const CDR: Core = Core {
-    owner: "CDR",
+    component: "CDR",
     env: "NARWHAL_CDR_CORE",
     stem: "narwhal_cdr_core",
     abi_symbol: "narwhal_cdr_abi_version",
@@ -279,7 +279,7 @@ pub fn admit(
     });
     Err(format!(
         "required {} native core unavailable: {status}",
-        core.owner
+        core.component
     ))
 }
 
@@ -526,7 +526,7 @@ mod tests {
     fn admission_refuses_missing_wrong_abi_and_missing_exports() {
         let dir = scratch("admission");
         for core in REQUIRED {
-            let root = dir.join(core.owner);
+            let root = dir.join(core.component);
             let native = root.join("narwhal3d/native");
             fs::create_dir_all(&native).unwrap();
             let packaged = native.join(library_file(core.stem));
@@ -536,7 +536,7 @@ mod tests {
             assert!(
                 error.starts_with(&format!(
                     "required {} native core unavailable: no library at",
-                    core.owner
+                    core.component
                 )),
                 "{error}"
             );
@@ -569,7 +569,7 @@ mod tests {
                 "{error}"
             );
 
-            // Each owner's last export missing (the loop must reach the end of the list).
+            // Each holder's last export missing (the loop must reach the end of the list).
             let partial = root.join(format!("partial-{}", library_file(core.stem)));
             let last = *core.exports.last().unwrap();
             let mut stub = Stub::complete(&core);

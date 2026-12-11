@@ -1169,7 +1169,7 @@ class FaultTests(Case):
                         self.assertEqual(doc.index(), index)               # same rows, same order
                     self.assertEqual((doc.revision(), doc.info()["count"]), (base, info["count"]))
                     # Re-adds moved rows physically; the marks make that an admitted change
-                    # (an unannounced change would invalidate the owner: authority_invalid).
+                    # (an unannounced change would invalidate the authority holder; authority_invalid).
                     reply = observe({"op": "index", "owner": doc.owner, "revision": base}, doc.index())
                     self.assertEqual(reply["status"], "ok", reply)
                     self.assertEqual(session.claim_status(base), NC_DUPLICATE)   # resolved FAILED

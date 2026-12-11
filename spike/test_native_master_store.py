@@ -879,7 +879,7 @@ class ProductionBindingTests(unittest.TestCase):
 
     def test_candidate_publication_never_unbinds_the_document(self):
         """A candidate shares the document's UUIDs; ITS native publication of a removal
-        must not release the document's bindings (only the binding owner's counts)."""
+        must not release the document's bindings (only the binding holder's counts)."""
         model = published()
         oid, _ = model.add_object(drilled_box(), 'part', 0)
         handle = kernel.object_master_handle(oid)
@@ -929,7 +929,7 @@ class ProductionBindingTests(unittest.TestCase):
         oid, _ = model.add_object(drilled_box(), 'part', 0)
         self.assertIsNotNone(kernel.object_master_handle(oid))
         # `set_model` (File > New) now claims the bindings at once, which releases these
-        # before any collection (test_published_document_binds_without_an_edit). The owner's
+        # before any collection (test_published_document_binds_without_an_edit). The holder's
         # GC release covers an owner dropped with NO successor claim, so drop it that way.
         successor = NarwhalModel()
         state.app_state.model, state.app_state.ctx = successor, commands.NarwhalContext(successor)

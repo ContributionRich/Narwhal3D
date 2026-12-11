@@ -172,9 +172,9 @@ fi
 # Host suites place same-filesystem scratch under the ignored repository tmp/.
 # Create it here: the geometry-core block that used to make it can be skipped.
 mkdir -p "$ROOT/tmp"
-# Owner data isolation: no suite may resolve the owner's real data directory, session log or
+# Owner data isolation: no suite may resolve the holder's real data directory, session log or
 # save-shadow ledger. A launched test app otherwise rotates ~/.local/share/narwhal3d/logs/
-# session.log under the owner's running session (bug report #158 captured a test's output).
+# session.log under the holder's running session (a regression captured a test's output).
 export NARWHAL3D_DATA_DIR="$RUN_SCRATCH/owner-isolation/data"
 export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
 export NARWHAL_RUN_TESTS_ISOLATED=1
@@ -1150,7 +1150,7 @@ for fault in after_insert compensation; do
         PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
         --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
-# The app side runs on the stock rhino3dm like the owner's app; only the out-of-process
+# The app side runs on the stock rhino3dm like the holder's app; only the out-of-process
 # shadow/native-writer job gets the snapshot SDK.
 run "native document save shadow and native writer (stages S2/S4, out of process)" env \
     NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" \
