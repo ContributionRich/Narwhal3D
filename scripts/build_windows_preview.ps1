@@ -1216,6 +1216,7 @@ if application.nc_abi_version() != 1:
 for symbol in ("nc_session_count", "nc_session_create", "nc_session_destroy",
                "nc_session_feed", "nc_session_resolve", "nc_session_claim",
                "nc_session_effect_names", "nc_session_effect_points",
+               "nc_session_preview_points",
                "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
                "nc_catalog_resolve", "nc_catalog_alias",
                "nc_controller_begin", "nc_controller_report",

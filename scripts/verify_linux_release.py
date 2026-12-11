@@ -67,6 +67,7 @@ APPLICATION_CORE_EXPORTS = (
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
     "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
+    "nc_session_preview_points",
     # Command catalog (#204): exports 10-14.
     "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
     "nc_catalog_resolve", "nc_catalog_alias",

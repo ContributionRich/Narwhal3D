@@ -6090,6 +6090,7 @@ class ArcCmd(Command):
         if reply.transition == native_command.PROMPT:
             self._typed.append(text)
             self.args = session.preview_points()
+            self.step_index = len(self.args)
             if reply.message in self._NATIVE_FLOWS:
                 self._flow = self._NATIVE_FLOWS[reply.message]
             return reply.message, False
@@ -6116,6 +6117,11 @@ class ArcCmd(Command):
         self._native.close()
         self._native = None
         return done.message, True
+
+    def on_cancel(self):
+        if self._native is not None:
+            self._native.close()
+            self._native = None
 
     def _enter_default(self, ctx):
         # "Third tangent curve. Press Enter to draw arc from first two points"
