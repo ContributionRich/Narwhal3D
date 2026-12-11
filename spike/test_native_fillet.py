@@ -140,6 +140,26 @@ check(
     f"ExtendArcsBy=Line chamfer ext metadata: mode_a={cext.ext_mode_a}, anchor_a={cext.ext_anchor_a}",
 )
 
+start_line = ("line", (20.0, -5.0, 0.0), (30.0, -5.0, 0.0))
+fstart = nf.fillet_primitives_ext(short_arc, start_line, 1.0, 1e-7, "Line")
+check(
+    pt_close(fstart.centre, (11.0, -4.0, 0.0), 1e-9)
+    and pt_close(fstart.ta3, (10.0, -4.0, 0.0), 1e-9)
+    and fstart.ext_mode_a == nf.EXT_MODE_ARC_START_LINE
+    and pt_close(fstart.ext_anchor_a, (10.0, 0.0, 0.0), 1e-12)
+    and fstart.ext_mode_b == nf.EXT_MODE_NONE,
+    f"ExtendArcsBy=Line fillet at arc START: mode_a={fstart.ext_mode_a}, centre={fstart.centre}",
+)
+cstart = nf.chamfer_primitives_ext(short_arc, start_line, 1.0, 1.0, 1e-7, "Line")
+check(
+    pt_close(cstart.pa3, (10.0, -4.0, 0.0), 1e-9)
+    and pt_close(cstart.pb3, (11.0, -5.0, 0.0), 1e-9)
+    and cstart.ext_mode_a == nf.EXT_MODE_ARC_START_LINE
+    and pt_close(cstart.ext_anchor_a, (10.0, 0.0, 0.0), 1e-12)
+    and cstart.ext_mode_b == nf.EXT_MODE_NONE,
+    f"ExtendArcsBy=Line chamfer at arc START: mode_a={cstart.ext_mode_a}, pa3={cstart.pa3}",
+)
+
 msg = raises(ValueError, nf.fillet_primitives_ext, short_arc, far_line, 1.0, 1e-7, "Smooth")
 check(msg is not None and "ExtendArcsBy" in msg, f"invalid ExtendArcsBy rejected ({msg!r})")
 msg = raises(ValueError, nf.chamfer_primitives_ext, short_arc, far_line, 999.0, 1.0, 1e-7, "Line")

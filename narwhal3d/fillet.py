@@ -228,11 +228,14 @@ def _trim_at_point(curve, foot3, other_foot3, near, tol=1e-9):
 
 def _trim_or_extend_input(curve, prim, pt3, ext_mode, ext_anchor):
     """Trim `curve` to `pt3`, or join a tangent line extension when `ext_mode != 0`."""
-    if ext_mode == 0:
+    nf = _native()
+    if ext_mode == nf.EXT_MODE_NONE:
         return _trim_input(curve, prim, pt3)
+    if ext_mode not in (nf.EXT_MODE_ARC_START_LINE, nf.EXT_MODE_ARC_END_LINE):
+        raise ValueError(f"unsupported arc extension mode: {ext_mode!r}")
     if math.dist(ext_anchor, pt3) <= 1e-9:
         return curve
-    at_end = math.dist(_pt(curve.PointAtEnd), ext_anchor) <= math.dist(_pt(curve.PointAtStart), ext_anchor)
+    at_end = ext_mode == nf.EXT_MODE_ARC_END_LINE
     seg = (r3.LineCurve(r3.Point3d(*ext_anchor), r3.Point3d(*pt3)) if at_end
            else r3.LineCurve(r3.Point3d(*pt3), r3.Point3d(*ext_anchor)))
     pc = r3.PolyCurve()

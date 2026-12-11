@@ -1077,6 +1077,67 @@ class CurveFilletChamferExtendArcsByTests(unittest.TestCase):
         self.assertIs(ctx.geom_by_name("ArcA"), arc_crv)
         self.assertIs(ctx.geom_by_name("LineB"), line_crv)
 
+    def _assert_start_extended_polycurve(self, ext_arc, arc_crv):
+        self.assertEqual(len(ext_arc.segments), 2)
+        seg_line, seg_arc = ext_arc.segments
+        self.assertIsInstance(seg_line, self.r3.LineCurve)
+        self.assertIs(seg_arc, arc_crv)
+        self.assertAlmostEqual(seg_line.PointAtStart.X, 10.0, delta=1e-9)
+        self.assertAlmostEqual(seg_line.PointAtStart.Y, -4.0, delta=1e-9)
+        self.assertAlmostEqual(seg_line.PointAtEnd.X, 10.0, delta=1e-9)
+        self.assertAlmostEqual(seg_line.PointAtEnd.Y, 0.0, delta=1e-9)
+        # Continuous join: extension segment end meets original arc start.
+        self.assertAlmostEqual(seg_line.PointAtEnd.X, seg_arc.PointAtStart.X, delta=1e-9)
+        self.assertAlmostEqual(seg_line.PointAtEnd.Y, seg_arc.PointAtStart.Y, delta=1e-9)
+        self.assertAlmostEqual(ext_arc.PointAtStart.X, 10.0, delta=1e-9)
+        self.assertAlmostEqual(ext_arc.PointAtStart.Y, -4.0, delta=1e-9)
+        self.assertAlmostEqual(ext_arc.PointAtEnd.X, 0.0, delta=1e-9)
+        self.assertAlmostEqual(ext_arc.PointAtEnd.Y, 10.0, delta=1e-9)
+
+    def test_fillet_cmd_extend_arc_start_by_line(self):
+        arc_crv, _ = self._short_arc_and_line()
+        line_start = self.r3.LineCurve(self.r3.Point3d(20.0, -5.0, 0.0), self.r3.Point3d(30.0, -5.0, 0.0))
+        ctx = _UndoableCurveCtx([("ArcA", arc_crv), ("LineS", line_start)])
+
+        cmd = self.ns["FilletCmd"]()
+        cmd.opt["Radius"] = 1.0
+        cmd.feed("ExtendArcsBy=Line", ctx)
+        ctx.begin_command()
+        cmd.args = ["ArcA", "LineS"]
+        msg, done = cmd.execute(ctx)
+        self.assertTrue(done)
+        self.assertIn("fillet R1", msg)
+
+        fillet_geom = ctx.added[-1][1]
+        c = fillet_geom.TryGetArc().Center
+        self.assertAlmostEqual(c.X, 11.0, delta=1e-9)
+        self.assertAlmostEqual(c.Y, -4.0, delta=1e-9)
+        ext_arc = next(g for _, g in ctx.added if isinstance(g, self.r3.PolyCurve))
+        self._assert_start_extended_polycurve(ext_arc, arc_crv)
+
+    def test_chamfer_cmd_extend_arc_start_by_line(self):
+        arc_crv, _ = self._short_arc_and_line()
+        line_start = self.r3.LineCurve(self.r3.Point3d(20.0, -5.0, 0.0), self.r3.Point3d(30.0, -5.0, 0.0))
+        ctx = _UndoableCurveCtx([("ArcA", arc_crv), ("LineS", line_start)])
+
+        cmd = self.ns["ChamferCmd"]()
+        cmd.distances = [1.0, 1.0]
+        cmd.feed("ExtendArcsBy=Line", ctx)
+        ctx.begin_command()
+        cmd.args = ["ArcA", "LineS"]
+        msg, done = cmd.execute(ctx)
+        self.assertTrue(done)
+        self.assertIn("chamfer 1,1", msg)
+
+        chamfer_seg = ctx.added[-1][1]
+        self.assertIsInstance(chamfer_seg, self.r3.LineCurve)
+        self.assertAlmostEqual(chamfer_seg.PointAtStart.X, 10.0, delta=1e-9)
+        self.assertAlmostEqual(chamfer_seg.PointAtStart.Y, -4.0, delta=1e-9)
+        self.assertAlmostEqual(chamfer_seg.PointAtEnd.X, 11.0, delta=1e-9)
+        self.assertAlmostEqual(chamfer_seg.PointAtEnd.Y, -5.0, delta=1e-9)
+        ext_arc = next(g for _, g in ctx.added if isinstance(g, self.r3.PolyCurve))
+        self._assert_start_extended_polycurve(ext_arc, arc_crv)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
