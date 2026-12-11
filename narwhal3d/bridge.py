@@ -6050,13 +6050,14 @@ def object_details(geom, measure=True):
     else:
         lo, hi = an.bounding_box(topo)
         rows += _bbox_rows(lo, hi)
-        # No exact shape: the sampled grid is exact only for faces of degree <= 1 (facets,
-        # flat quads). Anything else is SAID to be approximate.
-        n = an.analysis_density(topo)
-        note = "" if n == 1 else " (approximate: sampled, no exact shape)"
-        rows.append(("Area", _num(an.surface_area(topo, n, n)) + note))
-        if closed:
-            rows.append(("Volume", _num(an.solid_volume(topo, n, n)) + note))
+        try:
+            rows.append(("Area", _num(an.surface_area(topo))))
+            if closed:
+                rows.append(("Volume", _num(an.solid_volume(topo))))
+        except an.TrimmedFaceError:
+            rows.append(("Area", "unavailable (trimmed face without exact shape)"))
+            if closed:
+                rows.append(("Volume", "unavailable (trimmed face without exact shape)"))
     return rows
 
 

@@ -429,6 +429,33 @@
       "note": "Retired in #313: runtime parity witnesses replaced by frozen captures, Linux x86_64 and Windows MSVC qualified, and missing library raises NativeNearestError."
     },
     {
+      "id": "surface-mass-nurbs-quadrature",
+      "python_file": "narwhal3d/analysis.py",
+      "symbols": [
+        "_face_grid",
+        "_tri_area",
+        "analysis_density",
+        "_grid_area_centroid",
+        "_grid_volume_centroid"
+      ],
+      "bytes": 4380,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/surface_mass.rs narwhal_pure_core_nurbs_surface_mass_v1, narwhal_pure_core_nurbs_surface_mass_record_v1",
+      "status": "retired",
+      "reachable": "none: surface_area, solid_volume, surface_area_with_error, solid_volume_with_error and grid_centroid require pure_core Gauss-Legendre NURBS quadrature with no Python grid fallback; trimmed faces without an exact OCCT shape are refused by name",
+      "evidence": {
+        "tests": [
+          "spike/test_surface_mass.py",
+          "native/pure_core/src/surface_mass.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/surface_mass.rs dropping rational weight derivative terms wu/wv in eval_surface_derivs: rational_sphere_area_and_volume_match_closed_forms_within_1e_10 and spike/test_surface_mass.py sphere case RED"
+        ]
+      },
+      "issue": 476,
+      "note": "Retired in #476: replaced the 64x64 triangulated parameter-grid fallback (and commands._grid_measure) with per-knot-span Gauss-Legendre quadrature in Rust."
+    },
+    {
       "id": "arclength-inversion",
       "python_file": "narwhal3d/arclength.py",
       "symbols": [

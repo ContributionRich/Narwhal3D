@@ -758,6 +758,7 @@ PURE_SUITES=(
     spike/test_dxf_approx.py
     spike/test_surface_offset.py
     spike/test_planar_area.py
+    spike/test_surface_mass.py
     spike/test_surface_grid.py
     spike/test_surface_display_params.py
     spike/test_offset_compact.py

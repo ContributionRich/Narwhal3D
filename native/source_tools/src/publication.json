@@ -696,7 +696,8 @@
       "spike/test_document_compatibility.py",
       "spike/fixtures/document_schema1_historical.json",
       "spike/test_dxf_approx.py",
-      "spike/test_planar_area.py"
+      "spike/test_planar_area.py",
+      "spike/test_surface_mass.py"
     ]
   },
   "NATIVE_FILES": {
@@ -1558,6 +1559,7 @@
       "native/pure_core/src/picture_frame.rs",
       "native/pure_core/src/picture_metadata.rs",
       "native/pure_core/src/planar_area.rs",
+      "native/pure_core/src/surface_mass.rs",
       "native/pure_core/src/pointdisplay.rs",
       "native/pure_core/src/revolve_options.rs",
       "native/source_tools/fixtures/pure_abi_v1/blobs/00bc2fac3da46ad358ed199d675e433c9cbddda1803bd1d747ad9efcf36599ab",

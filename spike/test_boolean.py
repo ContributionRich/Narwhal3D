@@ -197,18 +197,15 @@ check(raised and "INTERSECT" in msg,
       f"a bad operation must raise ValueError naming the valid set (raised={raised}, "
       f"msg={msg!r})")
 
-# --- 8. analysis_density tracks PLANARITY, not face count. A box
-#        union is now ~40 PLANAR faces, so the old faces>64 heuristic misclassified
-#        it and Volume ran 64x64 (slow). All-planar -> density 1 (exact + fast); a
-#        curved operand keeps the full grid.
-check(analysis.analysis_density(u) == 1,
-      f"box UNION (all planar) should be density 1, got {analysis.analysis_density(u)}")
-check(analysis.analysis_density(box_a) == 1,
-      f"a box (all planar) should be density 1, got {analysis.analysis_density(box_a)}")
-check(analysis.analysis_density(sph) != 1,
-      f"a sphere (curved) must keep the full grid, got {analysis.analysis_density(sph)}")
-print(f"density: box-union={analysis.analysis_density(u)}, "
-      f"sphere={analysis.analysis_density(sph)}")
+# --- 8. Rust NURBS quadrature handles both planar boolean proxies and curved
+#        untrimmed spheres accurately without a Python grid density heuristic.
+check(abs(analysis.solid_volume(box_a) - 8.0) < 1e-9,
+      f"a box volume should be 8, got {analysis.solid_volume(box_a)}")
+check(abs(analysis.solid_volume(u) - 12.0) < 0.2,
+      f"box UNION volume should be ~12, got {analysis.solid_volume(u)}")
+sph_r = 2.0
+check(abs(analysis.surface_area(sph) - 4.0 * math.pi * sph_r * sph_r) / (4.0 * math.pi * sph_r * sph_r) < 1e-10,
+      f"sphere area matches 4*pi*r^2 within 1e-10, got {analysis.surface_area(sph)}")
 
 # --- 9. A mesh-derived display must shade smooth where it is smooth and remain hard
 #        where it creases. Weld smooth faces and re-split only sharp edges.

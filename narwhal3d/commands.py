@@ -15350,23 +15350,6 @@ def _measured(label, value, err):
     return f"{label} = {text} (+/- {shown:.0e})"
 
 
-def _grid_measure(geom, fn):
-    """`(value, err)` from the grid integrator for geometry with NO master.
-
-    A brep whose faces are all degree <= 1 is exact at nu=1 (a bilinear patch is fixed
-    by its corners); anything curved is integrated at 64 and 32 and the error is the
-    Richardson estimate 4/3 |f(64) - f(32)| (the grid is second order).
-    """
-    from . import analysis
-
-    if analysis.analysis_density(geom) == 1:
-        v = fn(geom, 1, 1)
-        return v, abs(v) * 1e-12
-    hi = fn(geom, 64, 64)
-    lo = fn(geom, 32, 32)
-    return hi, max(abs(hi - lo) * 4.0 / 3.0, abs(hi) * 1e-12)
-
-
 class LengthCmd(Command):
     """Report lengths for selected curves and curve segments.
 
@@ -15602,7 +15585,10 @@ class AreaCmd(Command):
             # reported as the answer (the explicit-refusal policy).
             return (f"{name}: its exact geometry is unavailable, so its area cannot be "
                     f"measured (the display mesh is not the shape)")
-        return _grid_measure(geom, analysis.surface_area)
+        try:
+            return analysis.surface_area_with_error(geom)
+        except analysis.TrimmedFaceError as exc:
+            return f"{name}: {exc}"
 
     def execute(self, ctx: NarwhalContext):
         names = self.args[0] if self.args else []
@@ -15671,7 +15657,10 @@ class VolumeCmd(Command):
             if mp is not None:
                 area = mp["area"]
             else:
-                area, _err = _grid_measure(geom, analysis.surface_area)
+                try:
+                    area, _err = analysis.surface_area_with_error(geom)
+                except analysis.TrimmedFaceError as exc:
+                    return f"{name} is not a closed solid ({exc})", True
             return (f"{name} is not a closed solid "
                     f"(open surface area: {area:.6g})"), True
         mp = analysis.exact_mass(geom, solid=True)
@@ -15680,7 +15669,10 @@ class VolumeCmd(Command):
         if analysis.is_proxy(geom):
             return (f"{name}: its exact geometry is unavailable, so its volume cannot "
                     f"be measured (the display mesh is not the shape)"), True
-        volume, err = _grid_measure(geom, analysis.solid_volume)
+        try:
+            volume, err = analysis.solid_volume_with_error(geom)
+        except analysis.TrimmedFaceError as exc:
+            return f"{name}: {exc}", True
         return _measured("Volume", abs(volume), err), True
 
 

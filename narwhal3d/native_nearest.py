@@ -1779,3 +1779,71 @@ def angle_between(u, v):
     if code != 0:
         raise NativeNearestError(f"native angle_between protocol status {code}")
     return float(out.value)
+
+
+_surface_mass_cache = None
+_native_surface_mass_calls = 0
+
+
+def _surface_mass_bindings():
+    """Required pure-core bindings for NURBS surface area/volume quadrature."""
+    global _surface_mass_cache
+    key = os.environ.get(_ENV) or "<packaged>"
+    if _surface_mass_cache is not None and _surface_mass_cache[0] == key:
+        return _surface_mass_cache[1]
+    path = (Path(key).expanduser() if key != "<packaged>" else
+            Path(__file__).resolve().parent / "native" / _library_name())
+    with _lock:
+        if _surface_mass_cache is not None and _surface_mass_cache[0] == key:
+            return _surface_mass_cache[1]
+        try:
+            lib = ctypes.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != 1:
+                raise NativeNearestError("required surface mass ABI version mismatch")
+            rec_fn = lib.narwhal_pure_core_nurbs_surface_mass_record_v1
+            rec_fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_ubyte, _D]
+            rec_fn.restype = ctypes.c_int32
+            raw_fn = lib.narwhal_pure_core_nurbs_surface_mass_v1
+            raw_fn.argtypes = [ctypes.c_size_t, ctypes.c_size_t, _D, ctypes.c_size_t,
+                               _D, ctypes.c_size_t, _D, ctypes.c_size_t, ctypes.c_size_t,
+                               ctypes.c_ubyte, ctypes.c_ubyte, _D]
+            raw_fn.restype = ctypes.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativeNearestError(
+                f"required surface mass library missing or stale: {path}: {exc}") from exc
+        _surface_mass_cache = key, (rec_fn, raw_fn)
+        return _surface_mass_cache[1]
+
+
+def nurbs_surface_mass(surface, orientation_reversed=False):
+    """Required Rust Gauss-Legendre quadrature for an untrimmed NurbsSurface."""
+    global _native_surface_mass_calls
+    rec_fn, raw_fn = _surface_mass_bindings()
+    rev = 1 if orientation_reversed else 0
+    out = (ctypes.c_double * 16)()
+    record = base64.b64decode(surface.Encode()["data"])
+    code = rec_fn(record, len(record), rev, out)
+    if code == _PLANAR_AREA_NOT_RECOGNISED:
+        ku = array.array("d", surface.KnotsU)
+        kv = array.array("d", surface.KnotsV)
+        pts = surface.Points
+        cu, cv = int(pts.CountU), int(pts.CountV)
+        rat = 1 if surface.IsRational else 0
+        cvs = array.array("d")
+        for i in range(cu):
+            for j in range(cv):
+                p = pts[i, j]
+                cvs.extend((p.X, p.Y, p.Z, p.W) if rat else (p.X, p.Y, p.Z))
+        ku_buf = (ctypes.c_double * len(ku)).from_buffer(ku)
+        kv_buf = (ctypes.c_double * len(kv)).from_buffer(kv)
+        cv_buf = (ctypes.c_double * len(cvs)).from_buffer(cvs)
+        code = raw_fn(int(surface.OrderU), int(surface.OrderV), ku_buf, len(ku),
+                      kv_buf, len(kv), cv_buf, cu, cv, rat, rev, out)
+    if code == _PLANAR_AREA_ERR_INPUT:
+        raise NearestInputError("invalid or degenerate NURBS surface for quadrature")
+    if code != 0:
+        raise NativeNearestError(f"native surface mass protocol status {code}")
+    _native_surface_mass_calls += 1
+    return tuple(out)
