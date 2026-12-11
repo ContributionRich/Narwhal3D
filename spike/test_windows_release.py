@@ -271,7 +271,7 @@ def observer_phase_ok(script: str) -> bool:
         'Join-Path $BlenderSource "lib\\windows_x64\\python\\313\\libs\\python313.lib"',
         '"--example", "observation_check"',
         '$ObserverDecoder = Join-Path $ObserverDecoderTarget "debug\\examples\\observation_check.exe"',
-        'Join-Path $NarwhalSource "native\\document_observer\\qualify.py"',
+        'Join-Path $NarwhalSource "native\\document_observer\\tests\\Cargo.toml"',
         '"--mutations"',
         '"--core", $ApplicationCoreTarget',
         '"--vcvars", $Vcvars64',
@@ -281,7 +281,7 @@ def observer_phase_ok(script: str) -> bool:
         '"--python-lib", $ObserverPythonLib',
         "'^OBSERVER_RECEIPT (.+)$'",
         '$Restored.label -ne "restored" -or $Restored.status -ne "GREEN"',
-        'stage(source, native, app, "windows-x86_64", observer_directory=observer, core_path=core)',
+        '"--platform", "windows-x86_64"',
         '$ReturnInputs += $ObserverReturnDirectory',
         '"Narwhal_3D-$Version-Windows-x86_64-document-observer"',
     )
@@ -328,7 +328,7 @@ def observer_mutants(script: str):
     yield ("qualification receipt not required to end GREEN restored",
            once('if ($Restored.label -ne "restored" -or $Restored.status -ne "GREEN") {', "if ($false) {"))
     yield ("observer staged for the wrong platform",
-           once('"windows-x86_64", observer_directory=observer', '"linux-x86_64", observer_directory=observer'))
+           once('"--platform", "windows-x86_64"', '"--platform", "linux-x86_64"'))
     yield ("observer folder not returned in the artifact ZIP", once("$ReturnInputs += $ObserverReturnDirectory\n", ""))
     index = script.rindex(OBSERVER_REMOVE)
     yield ("post-Save/Open observer cleanup removed",
@@ -347,89 +347,15 @@ check(observer_phase_ok(build_script),
 for label, mutant in observer_mutants(build_script):
     check(not observer_phase_ok(mutant), f"MUTATION RED: {label}")
 
-qualify_help = subprocess.run([sys.executable, "-B", str(ROOT / "native/document_observer/qualify.py"), "--help"],
-                              capture_output=True, text=True, timeout=60, check=True).stdout
-qualify_flags = set(re.findall(r"--[a-z][a-z-]*", qualify_help))
+qualify_src = (ROOT / "native/document_observer/tests/src/qualify_cmd.rs").read_text(encoding="utf-8")
+qualify_flags = set(re.findall(r"--[a-z][a-z-]*", qualify_src))
 qualify_call = build_script[build_script.index("$QualifyArguments = @("):build_script.index("$QualifyLines = ")]
 used_flags = set(re.findall(r'"(--[a-z][a-z-]*)"', qualify_call))
 check(used_flags and used_flags <= qualify_flags,
-      "Windows qualification passes only flags that native/document_observer/qualify.py accepts")
+      "Windows qualification passes only flags that Rust observer-qualify accepts")
 check((ROOT / "native/application_core/examples/observation_check.rs").is_file()
       and "observation_check.exe" in build_script,
       "Windows observer decoder is built from the real application-core example")
-
-stage_spec = importlib.util.spec_from_file_location("observer_stage_contract",
-                                                    ROOT / "scripts/stage_document_observer.py")
-assert stage_spec is not None and stage_spec.loader is not None
-stage_contract = importlib.util.module_from_spec(stage_spec)
-stage_spec.loader.exec_module(stage_contract)
-driver_match = re.search(r'\$ObserverStageDriver = Join-Path \$Workspace "stage_document_observer_package\.py"\n@\'\n'
-                         r"(.*?)\n'@ \| Set-Content", build_script, re.S)
-check(driver_match is not None, "observer staging driver is embedded in the Windows build")
-if driver_match is not None:
-    driver_text = driver_match.group(1)
-    with tempfile.TemporaryDirectory(prefix="narwhal_observer_driver_") as temporary:
-        root = Path(temporary)
-        source = root / "source"
-        for relative, data in {
-            "native/document_observer/observer.cpp": b"observer\n",
-            "narwhal3d/native_object_registry.py": b"registry\n",
-            "narwhal3d/native_document_observer.py": b"loader\n",
-        }.items():
-            (source / relative).parent.mkdir(parents=True, exist_ok=True)
-            (source / relative).write_bytes(data)
-        (source / "scripts").mkdir()
-        shutil.copy(ROOT / "scripts/stage_document_observer.py", source / "scripts/stage_document_observer.py")
-        native = root / "runtime-bin"
-        native.mkdir()
-        core = native / "narwhal_application_core.dll"
-        core.write_bytes(b"core")
-        observer = root / "stage-input"
-        observer.mkdir()
-        library = b"observer-pyd"
-        (observer / "_narwhal_document_observer.pyd").write_bytes(library)
-
-        def digest(data):
-            return hashlib.sha256(data).hexdigest()
-
-        receipt = {
-            "upstream_sdist_sha256": stage_contract._SDIST, "scope": "fixture", "pid": 1,
-            "source_sha256": digest(b"observer\n"),
-            "host": {"version": "8.35.0", "sha256": stage_contract._HOSTS["windows-x86_64"],
-                     "cache_tag": "cpython-313", "soabi": "cp313-win_amd64", "extension": "fixture"},
-            "entries": [{"label": "control", "status": "GREEN", "sha256": digest(library), "library": "x"},
-                        {"label": "restored", "status": "GREEN", "sha256": digest(library), "library": "x"}],
-            "integration": {"loader": {"status": "GREEN"}, "registry": {"status": "GREEN"},
-                            "core_sha256": digest(b"core"), "adapter_sha256": digest(b"registry\n"),
-                            "loader_sha256": digest(b"loader\n")},
-        }
-        (observer / "build.json").write_text(json.dumps(receipt), encoding="utf-8")
-        driver = root / "driver.py"
-        driver.write_text(driver_text, encoding="utf-8")
-
-        def stage_with(driver_path, app):
-            # Same argument order as the PowerShell call: source, native, app, observer, core.
-            return subprocess.run([sys.executable, "-B", str(driver_path), str(source), str(native),
-                                   str(app), str(observer), str(core)],
-                                  capture_output=True, text=True, timeout=60)
-
-        app = root / "app"
-        result = stage_with(driver, app)
-        staged = app / "narwhal3d/native/document-observer"
-        staged_build = json.loads((staged / "build.json").read_text(encoding="utf-8")) if result.returncode == 0 else {}
-        check(result.returncode == 0 and (staged / "_narwhal_document_observer.pyd").read_bytes() == library
-              and "pid" not in staged_build and "scope" not in staged_build
-              and staged_build.get("host", {}).get("sha256") == stage_contract._HOSTS["windows-x86_64"],
-              "embedded observer driver stages the pair into the packaged app with the PowerShell argument order")
-        wrong = driver_text.replace('"windows-x86_64", observer_directory=observer',
-                                    '"linux-x86_64", observer_directory=observer', 1)
-        check(wrong != driver_text, "MUTATION anchor present: observer driver platform")
-        wrong_driver = root / "wrong_driver.py"
-        wrong_driver.write_text(wrong, encoding="utf-8")
-        wrong_app = root / "wrong-app"
-        wrong_result = stage_with(wrong_driver, wrong_app)
-        check(wrong_result.returncode != 0 and not (wrong_app / "narwhal3d/native/document-observer").exists(),
-              "MUTATION RED: observer driver staged for the wrong platform is refused")
 
 powershell_build = (ROOT / "scripts/build_brep_writer_windows.ps1").read_text(encoding="utf-8")
 check(re.search(r'ArchiveSha256 = "1a8bb8dbe363f4969f679f11810251433416b62e595a6f02c447381a9f2128fa"', powershell_build)
@@ -708,25 +634,24 @@ with tempfile.TemporaryDirectory(prefix="narwhal_windows_verifier_test_") as tem
         else:
             print("  SKIP  wine execution of the exact-save helper (mingw or wine unavailable)")
 
-        stub = types.ModuleType("stage_document_observer")
-        staged = {}
         observer_result = {"sha256": "f" * 64, "qualification": "test fixture"}
+        recorded_cmd = []
 
-        def fake_stage(source_root, native_directory, app_root, platform, *,
-                       observer_directory=None, core_path=None):
-            staged.update(source_root=source_root, native_directory=native_directory, app_root=app_root,
-                          platform=platform, observer_directory=observer_directory, core_path=core_path)
-            return observer_result
+        def fake_run(cmd, **_kwargs):
+            recorded_cmd.extend(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(observer_result) + "\n", stderr="")
 
-        stub.stage = fake_stage
         observer_dir = assembly / "observer"
-        with patch.dict(sys.modules, {"stage_document_observer": stub}):
+        with patch.object(assembler.subprocess, "run", side_effect=fake_run):
             returned = assembler.stage_document_observer(package, source, observer_dir)
-        check(returned == observer_result and staged["platform"] == "windows-x86_64"
-              and staged["observer_directory"] == observer_dir
-              and staged["core_path"] == package / "app/runtime/windows-x86_64/bin/narwhal_application_core.dll"
-              and staged["app_root"] == package / "app",
-              "Windows assembler stages the observer through the platform interface with explicit inputs")
+        check(returned == observer_result
+              and "observer-stage" in recorded_cmd
+              and "--platform" in recorded_cmd and recorded_cmd[recorded_cmd.index("--platform") + 1] == "windows-x86_64"
+              and "--observer-dir" in recorded_cmd and recorded_cmd[recorded_cmd.index("--observer-dir") + 1] == str(observer_dir)
+              and "--core-path" in recorded_cmd
+              and recorded_cmd[recorded_cmd.index("--core-path") + 1] == str(package / "app/runtime/windows-x86_64/bin/narwhal_application_core.dll")
+              and "--app-root" in recorded_cmd and recorded_cmd[recorded_cmd.index("--app-root") + 1] == str(package / "app"),
+              "Windows assembler stages the observer through the Rust observer-stage CLI with explicit inputs")
 
         pkg = assembly / "manifest-package"
         (pkg / "runtime").mkdir(parents=True)

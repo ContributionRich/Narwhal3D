@@ -53,9 +53,11 @@ esac
 if ((SELF_CHECK)); then
   [[ -f "$DEV_LOCK" && -f "$FETCHER" ]] || { echo "development lock or fetcher is missing" >&2; exit 2; }
   python3 "$FETCHER" --self-check >/dev/null
-  for script in check_application_core.py check_ui_core.py check_document_observer.py; do
+  for script in check_application_core.py check_ui_core.py; do
     [[ -f "$ROOT/scripts/$script" ]] || { echo "missing scripts/$script" >&2; exit 2; }
   done
+  [[ -f "$ROOT/native/document_observer/tests/Cargo.toml" ]] || {
+    echo "missing native/document_observer/tests/Cargo.toml" >&2; exit 2; }
   echo "setup_dev_native.sh self-check: OK"
   exit 0
 fi
@@ -185,7 +187,9 @@ step "Document observer (qualified and staged in artifacts/document-observer)"
 python3 "$FETCHER" --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" rhino3dm-sdist >/dev/null
 mkdir -p "$CACHE/document-observer"
 cp -n "$CACHE/artifacts/rhino3dm-8.35.0.tar.gz" "$CACHE/document-observer/" 2>/dev/null || true
-"$PYTHON" -B "$ROOT/scripts/check_document_observer.py" --python "$PYTHON" --python-include "$INCLUDE" \
+cargo +"$TOOLCHAIN" build --locked --offline --manifest-path "$ROOT/native/document_observer/tests/Cargo.toml" \
+  --target-dir "$CACHE/document-observer-tools" --bin observer-gate --bin observer-qualify
+"$CACHE/document-observer-tools/debug/observer-gate" --root "$ROOT" --python "$PYTHON" --python-include "$INCLUDE" \
   --work-dir "$CACHE/document-observer" --stage-dev
 
 if [[ ! -x "$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64" ]]; then

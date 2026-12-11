@@ -136,7 +136,7 @@ NEW_SOURCES = (
     "native/document_observer/lifetime_fixture.py",
     "native/pure_core/src/nearest.rs", "narwhal3d/nearest.py", "narwhal3d/native_nearest.py",
     "narwhal3d/rebuild.py",
-    "native/document_observer/qualify_lifetime.py",
+    "native/document_observer/tests/src/lifetime.rs",
     'native/document_observer/test_master_lifetime.py',
     'native/document_observer/test_master_lifetime_admission.py',
     'native/document_observer/test_master_lifetime_product.py',
@@ -362,7 +362,7 @@ class HarnessTests(unittest.TestCase):
                                     '--python', str(self.root / 'tools/blender-patched/5.2/python/bin/python3.13')])
             driver_commands.add(tuple(args))
         isolated_mutations = {
-            ('-B', 'scripts/check_document_observer.py', '--stage-dev', '--mutations'),
+            ('--root', str(self.root), '--stage-dev', '--mutations'),
             ('-B', 'spike/test_document_registry_model.py', '--mutations'),
             ('-B', 'spike/test_ai_v9_races.py', '--mutations'),
         }
@@ -392,7 +392,7 @@ class HarnessTests(unittest.TestCase):
         # disposable application copy (scratch-only staging); exact argument shape.
         work, include = Path('/var/tmp/nw-document-observer'), self.root / 'tools/blender-src/lib/linux_x64/python/include/python3.13'
         isolated_mutations.add((
-            '-B', str(scratch / 'mirror-app/native/document_observer/qualify.py'),
+            '--root', str(scratch / 'mirror-app'),
             '--sdist', str(work / 'rhino3dm-8.35.0.tar.gz'), '--source-tree', str(work / 'rhino3dm-8.35.0'),
             '--pic-build', str(work / 'on-observe-pic'), '--python', str(self.root / 'tools/blender-patched/5.2/python/bin/python3.13'),
             '--python-include', str(include), '--rust-check', str(work / 'target/debug/examples/observation_check'),
@@ -550,7 +550,7 @@ class HarnessTests(unittest.TestCase):
     def assert_document_closure(self, result, rows):
         self.assert_source_contract(result, rows)
         calls = [row['args'] for row in rows]
-        source_gate = ['-B', 'scripts/check_document_observer.py', '--stage-dev', '--mutations']
+        source_gate = ['--root', str(self.root), '--stage-dev', '--mutations']
         for name in ('test_master_lifetime.py', 'test_master_lifetime_product.py'):
             args = ['native/document_observer/' + name]
             self.assertEqual(calls.count(args), 1, name)
@@ -559,7 +559,10 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(row['executable'], str(self.root / 'tools/blender-patched/5.2/python/bin/python3.13'))
             self.assert_geometry_env(row['env'])
         self.assertEqual(calls.count(['native/document_observer/test_master_lifetime_admission.py']), 1)
-        self.assertEqual(calls.count(['-B', 'spike/test_document_observer_package.py']), 1)
+        self.assertEqual(
+            sum(1 for args in calls if 'test' in args and 'native/document_observer/tests/Cargo.toml' in args),
+            1,
+        )
         for name in ('test_document_correspondence.py', 'test_document_compatibility.py'):
             matches = [row for row in rows if 'spike/' + name in row['args']]
             self.assertEqual(len(matches), 1, name)
@@ -736,8 +739,8 @@ class PublicManifestTests(unittest.TestCase):
         # The ordinary observer gate replaces the staged receipt without lifetime proof.
         # Lifetime suites may run only after the qualifier re-issues it and the guard passes.
         text = (ROOT / 'run_tests.sh').read_text()
-        gate = text.index('scripts/check_document_observer.py --stage-dev --mutations')
-        qualify = text.index('native/document_observer/qualify_lifetime.py')
+        gate = text.index('observer-gate" --root "$ROOT" --stage-dev --mutations')
+        qualify = text.index('observer-qualify-lifetime"')
         guard = text.index('document observer lifetime proof present')
         native = text.index('native/document_observer/test_master_lifetime.py')
         product = text.index('native/document_observer/test_master_lifetime_product.py')

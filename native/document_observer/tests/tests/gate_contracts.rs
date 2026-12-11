@@ -1,0 +1,267 @@
+//! Source-integrity, bounded-build, TLS trust store, and header-lookup controls for
+//! the document observer gate.
+//! Replaces `spike/test_document_observer_gate.py` (and the observer header check in
+//! `spike/test_dev_setup.py`) with equivalent Rust coverage.
+
+use compact_observer_check::{
+    gate::{self, default_python_include, download_command, gate_run_spec, resolve_ca_bundle},
+    staging::sha256_file,
+};
+use flate2::{Compression, write::GzEncoder};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_single_file_tar_gz(archive_path: &Path, member_name: &str, payload: &[u8]) {
+    let mut header = [0u8; 512];
+    let name_bytes = member_name.as_bytes();
+    header[..name_bytes.len()].copy_from_slice(name_bytes);
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    let size_octal = format!("{:011o}\0", payload.len());
+    header[124..136].copy_from_slice(size_octal.as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[148..156].copy_from_slice(b"        ");
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let checksum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+    let chk = format!("{checksum:06o}\0 ");
+    header[148..156].copy_from_slice(chk.as_bytes());
+
+    let file = fs::File::create(archive_path).unwrap();
+    let mut encoder = GzEncoder::new(file, Compression::default());
+    encoder.write_all(&header).unwrap();
+    encoder.write_all(payload).unwrap();
+    let rem = payload.len() % 512;
+    if rem != 0 {
+        encoder.write_all(&vec![0u8; 512 - rem]).unwrap();
+    }
+    encoder.write_all(&[0u8; 1024]).unwrap();
+    encoder.finish().unwrap();
+}
+
+struct GateFixture {
+    _temp: TempDir,
+    archive: PathBuf,
+    tree: PathBuf,
+    file_path: PathBuf,
+    pin: String,
+}
+
+impl GateFixture {
+    fn new() -> Self {
+        let temp = TempDir::new("observer-gate-");
+        let archive = temp.0.join("source.tar.gz");
+        let tree = temp.0.join("source");
+        let file_path = tree.join("src/bindings/fixture.h");
+        fs::create_dir_all(file_path.parent().unwrap()).unwrap();
+        let bytes = b"qualified source\n";
+        fs::write(&file_path, bytes).unwrap();
+        write_single_file_tar_gz(&archive, "rhino3dm-8.35.0/src/bindings/fixture.h", bytes);
+        let pin = sha256_file(&archive).unwrap();
+        Self {
+            _temp: temp,
+            archive,
+            tree,
+            file_path,
+            pin,
+        }
+    }
+}
+
+#[test]
+fn matching_archive_and_extracted_source() {
+    let fx = GateFixture::new();
+    let inputs = gate::verify_sources(&fx.archive, &fx.tree, &fx.pin).unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs.contains_key("src/bindings/fixture.h"));
+}
+
+#[test]
+fn wrong_archive_refuses() {
+    let fx = GateFixture::new();
+    let err = gate::verify_sources(&fx.archive, &fx.tree, &"0".repeat(64)).unwrap_err();
+    assert!(err.contains("archive hash mismatch"), "{err}");
+}
+
+#[test]
+fn changed_extracted_source_refuses() {
+    let fx = GateFixture::new();
+    fs::write(&fx.file_path, b"unreviewed source\n").unwrap();
+    let err = gate::verify_sources(&fx.archive, &fx.tree, &fx.pin).unwrap_err();
+    assert!(err.contains("modified/missing"), "{err}");
+}
+
+#[test]
+fn compiler_has_memory_time_and_shared_lock_bounds() {
+    let root = Path::new("/opt/nw-root");
+    let lock_dir = Path::new("/var/tmp/custom-locks");
+    let spec = gate_run_spec(
+        root,
+        &["compiler".into(), "input".into()],
+        30,
+        true,
+        lock_dir,
+        Some("systemd"),
+    );
+    let expected_lock = lock_dir
+        .join("narwhal3d-heavy-build.lock")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        &spec.argv[..4],
+        &["flock", "-w", "120", expected_lock.as_str()]
+    );
+    assert!(spec.argv.iter().any(|a| a == "MemoryMax=1024M"));
+    assert!(spec.argv.iter().any(|a| a == "MemorySwapMax=0"));
+    assert!(spec.argv.iter().any(|a| a == "30s"));
+    assert_eq!(
+        spec.env.get("CARGO_BUILD_JOBS").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        spec.env
+            .get("CMAKE_BUILD_PARALLEL_LEVEL")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(spec.timeout_seconds, 170);
+}
+
+#[test]
+fn no_store_loads_the_first_existing_system_bundle() {
+    let temp = TempDir::new("observer-tls-");
+    let first = temp.0.join("first.pem");
+    let second = temp.0.join("second.pem");
+    fs::write(&first, "first\n").unwrap();
+    fs::write(&second, "second\n").unwrap();
+    let missing = temp.0.join("missing.pem");
+    let bundles = [
+        missing.to_string_lossy().into_owned(),
+        first.to_string_lossy().into_owned(),
+        second.to_string_lossy().into_owned(),
+    ];
+    let refs: Vec<&str> = bundles.iter().map(String::as_str).collect();
+    let plan = resolve_ca_bundle(None, None, None, None, &refs);
+    assert_eq!(
+        plan.cafile_override.as_deref(),
+        Some(first.to_string_lossy().as_ref())
+    );
+    assert!(plan.verify_tls);
+    assert!(plan.check_hostname);
+}
+
+#[test]
+fn explicit_cert_file_or_dir_is_kept() {
+    let temp = TempDir::new("observer-tls-");
+    let first = temp.0.join("first.pem");
+    let second = temp.0.join("second.pem");
+    fs::write(&first, "first\n").unwrap();
+    fs::write(&second, "second\n").unwrap();
+    let first_s = first.to_string_lossy().into_owned();
+    let second_s = second.to_string_lossy().into_owned();
+    let dir_s = temp.0.to_string_lossy().into_owned();
+    let bundles = [first_s.as_str(), second_s.as_str()];
+
+    let p1 = resolve_ca_bundle(Some(&second_s), None, None, None, &bundles);
+    assert_eq!(p1.cafile_override, None);
+    assert!(p1.verify_tls && p1.check_hostname);
+
+    let p2 = resolve_ca_bundle(None, Some(&dir_s), None, None, &bundles);
+    assert_eq!(p2.cafile_override, None);
+    assert!(p2.verify_tls && p2.check_hostname);
+}
+
+#[test]
+fn configured_default_store_is_kept() {
+    let temp = TempDir::new("observer-tls-");
+    let first = temp.0.join("first.pem");
+    let second = temp.0.join("second.pem");
+    fs::write(&first, "first\n").unwrap();
+    fs::write(&second, "second\n").unwrap();
+    let first_s = first.to_string_lossy().into_owned();
+    let second_s = second.to_string_lossy().into_owned();
+    let dir_s = temp.0.to_string_lossy().into_owned();
+    let bundles = [first_s.as_str(), second_s.as_str()];
+
+    let p1 = resolve_ca_bundle(None, None, Some(&second_s), None, &bundles);
+    assert_eq!(p1.cafile_override, None);
+    assert!(p1.verify_tls && p1.check_hostname);
+
+    let p2 = resolve_ca_bundle(None, None, None, Some(&dir_s), &bundles);
+    assert_eq!(p2.cafile_override, None);
+    assert!(p2.verify_tls && p2.check_hostname);
+}
+
+#[test]
+fn no_store_and_no_bundle_still_verifies() {
+    let temp = TempDir::new("observer-tls-");
+    let missing = temp.0.join("missing.pem").to_string_lossy().into_owned();
+    let plan = resolve_ca_bundle(None, None, None, None, &[missing.as_str()]);
+    assert_eq!(plan.cafile_override, None);
+    assert!(plan.verify_tls);
+    assert!(plan.check_hostname);
+}
+
+#[test]
+fn download_command_uses_verified_tls_and_never_disables_checks() {
+    let temp = TempDir::new("observer-tls-");
+    let first = temp.0.join("first.pem");
+    fs::write(&first, "first\n").unwrap();
+    let first_s = first.to_string_lossy().into_owned();
+    let plan = resolve_ca_bundle(None, None, None, None, &[first_s.as_str()]);
+    let cmd = download_command(gate::SDIST_URL, &temp.0.join("out.tar.gz"), &plan);
+    assert!(!cmd.iter().any(|t| t == "-k" || t == "--insecure"));
+    assert!(
+        cmd.windows(2)
+            .any(|w| w[0] == "--cacert" && w[1] == first_s)
+    );
+    assert!(cmd.iter().any(|t| t == "--max-filesize"));
+}
+
+#[test]
+fn default_python_include_prefers_setup_headers_and_env_override() {
+    let temp = TempDir::new("observer-include-");
+    let fake = &temp.0;
+    let made = fake.join("tools/cpython-3.13-include/python3.13");
+    fs::create_dir_all(&made).unwrap();
+    assert_eq!(default_python_include(fake, None), made);
+
+    let blender_src = fake.join("tools/blender-src/lib/linux_x64/python/include/python3.13");
+    fs::create_dir_all(&blender_src).unwrap();
+    fs::write(blender_src.join("Python.h"), "").unwrap();
+    assert_eq!(default_python_include(fake, None), blender_src);
+
+    fs::write(made.join("Python.h"), "").unwrap();
+    assert_eq!(default_python_include(fake, None), made);
+
+    let explicit = fake.join("explicit");
+    assert_eq!(
+        default_python_include(fake, Some(&explicit.to_string_lossy())),
+        explicit
+    );
+}

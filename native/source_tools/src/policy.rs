@@ -513,7 +513,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 check(pos(marker)? < ui, marker)
             }
             let allowed = [
-                r#"run "document observer source gate" "$PYTHON" -B scripts/check_document_observer.py --stage-dev --mutations"#,
+                r#"run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT" --stage-dev --mutations"#,
                 r#"run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations"#,
                 r#"run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations"#,
                 r#"run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations"#,

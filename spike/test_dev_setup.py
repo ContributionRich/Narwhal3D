@@ -83,33 +83,6 @@ finally:
     if saved is not None:
         os.environ["NARWHAL_RUNTIME_ROOT"] = saved
 
-# check_document_observer.py: header lookup prefers the headers setup_dev_native.sh made.
-observer = load("check_document_observer_under_test", ROOT / "scripts/check_document_observer.py")
-saved_include = os.environ.pop("NARWHAL_PYTHON_INCLUDE", None)
-try:
-    with tempfile.TemporaryDirectory() as temp:
-        fake = Path(temp)
-        observer.ROOT = fake
-        made = fake / "tools/cpython-3.13-include/python3.13"
-        made.mkdir(parents=True)
-        check(observer.default_python_include() == made,
-              "without headers the default still names the setup location (clear error later)")
-        blender_src = fake / "tools/blender-src/lib/linux_x64/python/include/python3.13"
-        blender_src.mkdir(parents=True)
-        (blender_src / "Python.h").write_text("")
-        check(observer.default_python_include() == blender_src,
-              "an existing Blender-source header tree is used when setup headers are absent")
-        (made / "Python.h").write_text("")
-        check(observer.default_python_include() == made,
-              "headers made by setup_dev_native.sh are preferred")
-        os.environ["NARWHAL_PYTHON_INCLUDE"] = str(fake / "explicit")
-        check(observer.default_python_include() == fake / "explicit",
-              "NARWHAL_PYTHON_INCLUDE overrides every default")
-finally:
-    os.environ.pop("NARWHAL_PYTHON_INCLUDE", None)
-    if saved_include is not None:
-        os.environ["NARWHAL_PYTHON_INCLUDE"] = saved_include
-
 # The development lock is pinned, and the fetcher's self-check refuses a changed pin.
 fetcher = load("fetch_locked_under_test", ROOT / "scripts/fetch_locked.py")
 fetcher.self_check()

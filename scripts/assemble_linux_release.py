@@ -897,8 +897,23 @@ def assemble(args: argparse.Namespace) -> tuple[Path, Path, Path]:
         native_components_dir, document_core_artifacts, runtime_dir / OCCT_LIB_RELATIVE)
     exact_save_record = validate_exact_save_helper(exact_save_dir)
     if (source_root / 'narwhal3d/native_document_observer.py').is_file():
-        from stage_document_observer import validate as validate_observer
-        validate_observer(source_root, native_components_dir, 'linux-x86_64')
+        stage_bin = os.environ.get("NARWHAL_OBSERVER_STAGE_BIN")
+        stage_cmd = (
+            [stage_bin]
+            if stage_bin
+            else [
+                "cargo", "+1.95.0", "run", "--offline", "--locked", "--quiet",
+                "--manifest-path", str(source_root / "native/document_observer/tests/Cargo.toml"),
+                "--bin", "observer-stage", "--",
+            ]
+        )
+        validate_res = subprocess.run(
+            [*stage_cmd, "validate", "--source-root", str(source_root),
+             "--native-dir", str(native_components_dir), "--platform", "linux-x86_64"],
+            capture_output=True, text=True, check=False,
+        )
+        if validate_res.returncode != 0:
+            raise ValueError(validate_res.stderr.strip() or "document observer validation failed")
 
     try:
         ui_source = verify_ui_core_source(native_components_dir, source_root, "libnarwhal_ui_core.so")
@@ -1001,9 +1016,25 @@ def assemble(args: argparse.Namespace) -> tuple[Path, Path, Path]:
             copy_file(native_components_dir / filename, packaged_native / filename,
                       f"packaged accelerator {filename}")
         if (source_root / 'narwhal3d/native_document_observer.py').is_file():
-            from stage_document_observer import stage as stage_observer
-            native_records['document-observer'] = stage_observer(
-                source_root, native_components_dir, app_root, 'linux-x86_64')
+            stage_bin = os.environ.get("NARWHAL_OBSERVER_STAGE_BIN")
+            stage_cmd = (
+                [stage_bin]
+                if stage_bin
+                else [
+                    "cargo", "+1.95.0", "run", "--offline", "--locked", "--quiet",
+                    "--manifest-path", str(source_root / "native/document_observer/tests/Cargo.toml"),
+                    "--bin", "observer-stage", "--",
+                ]
+            )
+            stage_res = subprocess.run(
+                [*stage_cmd, "stage", "--source-root", str(source_root),
+                 "--native-dir", str(native_components_dir), "--app-root", str(app_root),
+                 "--platform", "linux-x86_64"],
+                capture_output=True, text=True, check=False,
+            )
+            if stage_res.returncode != 0:
+                raise ValueError(stage_res.stderr.strip() or "document observer staging failed")
+            native_records['document-observer'] = json.loads(stage_res.stdout.strip())
 
         copy_file(exact_save_dir / EXACT_SAVE_HELPER, app_root / EXACT_SAVE_RELATIVE,
                   "exact-save helper")

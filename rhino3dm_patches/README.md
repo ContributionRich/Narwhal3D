@@ -150,11 +150,11 @@ file-hash pin of the host must move together, with fresh qualification:
 | where | what |
 |---|---|
 | `narwhal3d/native_document_observer.py` `_HOSTS` (+ comment) | mandatory observer: refuses any other host |
-| `artifacts/document-observer/<tag>/build.json` | `host.sha256` and `master_lifetime.host_sha256`: re-run `qualify.py --mutations --stage-dev` and `qualify_lifetime.py --stage-dev` against the new host |
-| `scripts/stage_document_observer.py` `_HOSTS` | release staging of the observer |
+| `artifacts/document-observer/<tag>/build.json` | `host.sha256` and `master_lifetime.host_sha256`: re-run `observer-qualify --mutations --stage-dev` and `observer-qualify-lifetime --stage-dev` against the new host |
+| `native/document_observer/tests/src/staging.rs` `HOST_*` | release staging of the observer |
 | `narwhal3d/native_document_adapter.py` `_HOSTS` | adapter loader |
 | `narwhal3d/native_document_mirror.py` `_HOSTS` | done here (patched build only) |
-| `spike/test_document_registry_observer_loader.py`, `spike/test_document_observer_package.py` | literal host pins in tests |
+| `spike/test_document_registry_observer_loader.py`, `native/document_observer/tests/tests/package_contracts.rs` | literal host pins in tests |
 | `native/document_observer/README.md`, `native/document_adapter/README.md` | documented pins |
 | `packaging/linux-x86_64-snapshot-sdk.json`, `scripts/fetch_locked.py`, `scripts/bootstrap_dev_linux.sh` | separate explicit built SDK source; stock baseline lock stays stock |
 
