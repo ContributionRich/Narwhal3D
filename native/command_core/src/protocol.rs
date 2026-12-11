@@ -345,6 +345,46 @@ impl Protocol {
         self.values[i].as_ref()
     }
 
+    pub fn set_option_value(&mut self, name: &str, value: Value) -> bool {
+        let Some(i) = self.desc.options.iter().position(|o| o.name == name) else {
+            return false;
+        };
+        self.values[i] = Some(value);
+        true
+    }
+
+    pub fn has_pending_option(&self) -> bool {
+        self.pending_option.is_some()
+    }
+
+    pub fn pending_multi(&self) -> &[String] {
+        &self.pending_multi
+    }
+
+    pub fn extend_pending_multi(&mut self, names: &[String]) {
+        self.pending_multi.extend(names.iter().cloned());
+    }
+
+    pub fn finish_pending_multi(&mut self) {
+        let names = std::mem::take(&mut self.pending_multi);
+        self.args = vec![Arg::Names(names)];
+        self.step_index = self.desc.steps.len();
+    }
+
+    /// True when `line` matches an option in `feed_text` (including ambiguity or
+    /// invalid value messages), matching Python's `opts.match(...).status != NONE`.
+    pub fn matches_option(&self, line: &str, ctx: &Context) -> bool {
+        let text = strip(line);
+        if self.pending_option.is_some()
+            || self.desc.options.is_empty()
+            || text.is_empty()
+            || self.numeric_input_wins(text, ctx)
+        {
+            return false;
+        }
+        !matches!(self.match_option(text), Match::None)
+    }
+
     /// The last successful MODE option (`active_modes`), if any.
     pub fn active_mode(&self) -> Option<&str> {
         self.mode.map(|i| self.desc.options[i].name.as_str())

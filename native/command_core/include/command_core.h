@@ -47,6 +47,7 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_LOFT 14u   /* #230: curves, Style/Closed/Point options -> CREATE_LOFT */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,6 +77,12 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* One exact lofted NURBS surface (#230): nc_session_effect_names gives the curve names in pick
+ * order; nc_session_effect_points gives {{style, closed, point_flags}, [start_point], [end_point]}
+ * where style is 0=Normal 1=Loose 2=Tight 3=Straight 4=Uniform, closed is 0|1, and point_flags
+ * is bit 0 = has_start_point, bit 1 = has_end_point; point[] = {style, closed, point_flags}.
+ * APPLIED requires revision > effect_revision and display name; formats "Created <name> (<tags>)". */
+#define NC_EFFECT_CREATE_LOFT 13u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 

@@ -41,6 +41,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Loft = 14,
 }
 
 impl CommandId {
@@ -59,6 +60,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::Loft),
             _ => None,
         }
     }
@@ -78,6 +80,7 @@ impl CommandId {
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static LOFT: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -393,6 +396,45 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py LoftCmd (one OBJECTS_MULTI step, preselect 1,
+            // cancel_on_empty_set; Style ENUM, Closed TOGGLE, Point MODE).
+            Self::Loft => LOFT
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "Loft".into(),
+                        steps: vec![("Select curves to loft:".into(), StepKind::ObjectsMulti)],
+                        variable_points: false,
+                        options: vec![
+                            OptionSpec {
+                                name: "Style".into(),
+                                kind: OptionKind::Enum(vec![
+                                    "Normal".into(),
+                                    "Loose".into(),
+                                    "Tight".into(),
+                                    "Straight".into(),
+                                    "Uniform".into(),
+                                ]),
+                                default: Some(Value::Text("Normal".into())),
+                            },
+                            OptionSpec {
+                                name: "Closed".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(false)),
+                            },
+                            OptionSpec {
+                                name: "Point".into(),
+                                kind: OptionKind::Mode,
+                                default: None,
+                            },
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: true,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
         }
     }
 }
@@ -458,8 +500,57 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// One exact lofted NURBS surface (#230): `nc_session_effect_names` gives the curve
+    /// names in pick order; `nc_session_effect_points` gives `[style, closed, point_flags]`
+    /// followed by the optional start and end taper points.
+    CreateLoft = 13,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoftStyle {
+    Normal = 0,
+    Loose = 1,
+    Tight = 2,
+    Straight = 3,
+    Uniform = 4,
+}
+
+impl LoftStyle {
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "Loose" => Self::Loose,
+            "Tight" => Self::Tight,
+            "Straight" => Self::Straight,
+            "Uniform" => Self::Uniform,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Loose => "Loose",
+            Self::Tight => "Tight",
+            Self::Straight => "Straight",
+            Self::Uniform => "Uniform",
+        }
+    }
+
+    pub fn code(self) -> f64 {
+        (self as u32) as f64
+    }
+}
+
+pub fn loft_meta(
+    style: LoftStyle,
+    closed: bool,
+    start_point: Option<[f64; 3]>,
+    end_point: Option<[f64; 3]>,
+) -> [f64; 3] {
+    let flags = u32::from(start_point.is_some()) | (u32::from(end_point.is_some()) << 1);
+    [style.code(), if closed { 1.0 } else { 0.0 }, flags as f64]
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -478,6 +569,14 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Curve names in pick order, validated style, closed flag, and optional taper points.
+    CreateLoft {
+        names: Vec<String>,
+        style: LoftStyle,
+        closed: bool,
+        start_point: Option<[f64; 3]>,
+        end_point: Option<[f64; 3]>,
+    },
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +606,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::CreateLoft { .. } => EffectKind::CreateLoft,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -562,6 +662,12 @@ enum State {
     Finished,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoftPointRole {
+    Start,
+    End,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     command: Option<CommandId>,
@@ -584,6 +690,10 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// Loft: optional start/end taper points and which point prompt is active (#230).
+    loft_start: Option<[f64; 3]>,
+    loft_end: Option<[f64; 3]>,
+    loft_picking: Option<LoftPointRole>,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -625,6 +735,9 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            loft_start: None,
+            loft_end: None,
+            loft_picking: None,
         };
         session.after(0, step)
     }
@@ -781,6 +894,7 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::Loft) => self.loft(),
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -834,6 +948,13 @@ impl Session {
             // MEASURED `CopyCmd.prompt`: after a placed copy the TO step says when to stop.
             return (self.protocol.step_index == 2 && !self.copies.is_empty())
                 .then_some("Point to copy to. Press Enter when done:");
+        }
+        if self.command == Some(CommandId::Loft) {
+            return match self.loft_picking {
+                Some(LoftPointRole::Start) => Some("Start point for loft:"),
+                Some(LoftPointRole::End) => Some("End point for loft:"),
+                None => None,
+            };
         }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
@@ -1089,6 +1210,214 @@ impl Session {
         Ok(Payload::CreateCircle(*center, radius, self.frame))
     }
 
+    /// MEASURED `LoftCmd`: builds the typed `CreateLoft` effect carrying the collected
+    /// curve names in pick order and the validated Style, Closed, and Point options.
+    fn loft(&self) -> Payload {
+        let style = match self.protocol.option_value("Style") {
+            Some(Value::Text(name)) => LoftStyle::from_name(name),
+            _ => LoftStyle::Normal,
+        };
+        let closed = matches!(
+            self.protocol.option_value("Closed"),
+            Some(Value::Bool(true))
+        );
+        Payload::CreateLoft {
+            names: self.object_set(),
+            style,
+            closed,
+            start_point: self.loft_start,
+            end_point: self.loft_end,
+        }
+    }
+
+    fn loft_point_active(&self) -> bool {
+        self.loft_start.is_some() || self.loft_end.is_some() || self.loft_picking.is_some()
+    }
+
+    fn loft_closed(&self) -> bool {
+        matches!(
+            self.protocol.option_value("Closed"),
+            Some(Value::Bool(true))
+        )
+    }
+
+    /// MEASURED `LoftCmd` (`on_option_set`, `on_mode`, `_feed`): enforces Closed/Point
+    /// mutual exclusion, start/end taper point prompts, and all-point refusal.
+    fn loft_feed(&mut self, input: Input, ctx: &Context) -> Result<Step, Error> {
+        if input == Input::Cancel {
+            return Ok(Step {
+                message: Some("Loft cancelled".into()),
+                next: Next::Finish,
+                clear_selection: false,
+            });
+        }
+        if let Some(role) = self.loft_picking {
+            if !self.protocol.has_pending_option() {
+                return match input {
+                    Input::Text(t) => {
+                        let raw = crate::protocol::strip(t);
+                        if !raw.is_empty() && self.protocol.matches_option(t, ctx) {
+                            if self.protocol.peek_mode(t, ctx) == Some("Point") {
+                                return Ok(Step {
+                                    message: Some(
+                                        "Loft: pick the taper point or press Enter to cancel"
+                                            .into(),
+                                    ),
+                                    next: Next::Continue,
+                                    clear_selection: false,
+                                });
+                            }
+                            let step = self.protocol.feed_text(t, ctx);
+                            if self.loft_closed() {
+                                self.protocol.set_option_value("Closed", Value::Bool(false));
+                                return Ok(Step {
+                                    message: Some(
+                                        "Loft: Closed and Point cannot be used together".into(),
+                                    ),
+                                    next: Next::Continue,
+                                    clear_selection: false,
+                                });
+                            }
+                            return Ok(step);
+                        }
+                        if raw.is_empty() {
+                            return Ok(Step {
+                                message: Some("Loft cancelled".into()),
+                                next: Next::Finish,
+                                clear_selection: false,
+                            });
+                        }
+                        match text::parse_point(raw, &ctx.cplane, self.loft_start, ctx.model_unit) {
+                            Ok(pt) => Ok(self.loft_apply_point(role, pt)),
+                            Err(e) => Ok(Step {
+                                message: Some(e),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            }),
+                        }
+                    }
+                    Input::Enter | Input::Cancel => Ok(Step {
+                        message: Some("Loft cancelled".into()),
+                        next: Next::Finish,
+                        clear_selection: false,
+                    }),
+                    Input::Point(pt) => Ok(self.loft_apply_point(role, pt)),
+                };
+            }
+        }
+        if !self.protocol.has_pending_option() {
+            if let Input::Text(t) = input {
+                if self.protocol.peek_mode(t, ctx) == Some("Point") {
+                    if self.loft_closed() {
+                        return Ok(Step {
+                            message: Some("Loft: Closed and Point cannot be used together".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        });
+                    }
+                    let mut clear = false;
+                    if self.protocol.pending_multi().is_empty() && !ctx.selection.is_empty() {
+                        self.protocol.extend_pending_multi(ctx.selection);
+                        clear = true;
+                    }
+                    if self.protocol.pending_multi().is_empty() {
+                        if self.loft_start.is_some() {
+                            return Ok(Step {
+                                message: Some(
+                                    "Loft: select at least one curve before picking the end point"
+                                        .into(),
+                                ),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            });
+                        }
+                        self.loft_picking = Some(LoftPointRole::Start);
+                        return Ok(Step {
+                            message: None,
+                            next: Next::Continue,
+                            clear_selection: false,
+                        });
+                    }
+                    if self.loft_end.is_some() {
+                        return Ok(Step {
+                            message: Some("Loft: an end point has already been picked".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        });
+                    }
+                    self.loft_picking = Some(LoftPointRole::End);
+                    return Ok(Step {
+                        message: None,
+                        next: Next::Continue,
+                        clear_selection: clear,
+                    });
+                }
+            }
+            let blank = matches!(input, Input::Enter)
+                || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
+            if self.loft_start.is_some()
+                && blank
+                && self.protocol.pending_multi().is_empty()
+                && ctx.selection.is_empty()
+            {
+                return Ok(Step {
+                    message: Some(
+                        "Loft: select at least one curve (all-point loft is invalid)".into(),
+                    ),
+                    next: Next::Finish,
+                    clear_selection: false,
+                });
+            }
+        }
+        let step = match input {
+            Input::Enter => self.protocol.feed_text("", ctx),
+            Input::Text(t) => self.protocol.feed_text(t, ctx),
+            Input::Point(p) => self.protocol.feed_point(p).ok_or(Error::Unsupported)?,
+            Input::Cancel => Step {
+                message: Some("Loft cancelled".into()),
+                next: Next::Finish,
+                clear_selection: false,
+            },
+        };
+        if self.loft_point_active() && self.loft_closed() {
+            self.protocol.set_option_value("Closed", Value::Bool(false));
+            return Ok(Step {
+                message: Some("Loft: Closed and Point cannot be used together".into()),
+                next: Next::Continue,
+                clear_selection: false,
+            });
+        }
+        Ok(step)
+    }
+
+    fn loft_apply_point(&mut self, role: LoftPointRole, pt: [f64; 3]) -> Step {
+        self.loft_picking = None;
+        match role {
+            LoftPointRole::Start => {
+                self.loft_start = Some(pt);
+                Step {
+                    message: Some(format!(
+                        "Loft start point set ({}, {}, {}) -- select curves to loft",
+                        text::format_g(pt[0]),
+                        text::format_g(pt[1]),
+                        text::format_g(pt[2]),
+                    )),
+                    next: Next::Continue,
+                    clear_selection: false,
+                }
+            }
+            LoftPointRole::End => {
+                self.loft_end = Some(pt);
+                self.protocol.finish_pending_multi();
+                Step {
+                    message: None,
+                    next: Next::Execute,
+                    clear_selection: false,
+                }
+            }
+        }
+    }
+
     /// The single OBJECTS_MULTI set a selection command collected.
     fn object_set(&self) -> Vec<String> {
         match self.protocol.args.first() {
@@ -1194,6 +1523,10 @@ impl Session {
             && input != Input::Cancel
         {
             let step = next.copy_to(input, ctx);
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Loft) {
+            let step = next.loft_feed(input, ctx)?;
             return Ok(next.after(request, step));
         }
         let step = match input {
@@ -1304,7 +1637,8 @@ impl Session {
             | Payload::TranslateObjects(names, _)
             | Payload::CopyObjects(names, _)
             | Payload::TransformObjects(names, ..)
-            | Payload::CopyTransformed(names, _) => names,
+            | Payload::CopyTransformed(names, _)
+            | Payload::CreateLoft { names, .. } => names,
             _ => &[],
         })
     }
@@ -1331,6 +1665,22 @@ impl Session {
             Payload::CopyTransformed(_, m) => m.to_vec(),
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
+            }
+            Payload::CreateLoft {
+                style,
+                closed,
+                start_point,
+                end_point,
+                ..
+            } => {
+                let mut out = vec![loft_meta(style, closed, start_point, end_point)];
+                if let Some(p) = start_point {
+                    out.push(p);
+                }
+                if let Some(p) = end_point {
+                    out.push(p);
+                }
+                out
             }
             _ => Vec::new(),
         })
@@ -1361,7 +1711,10 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreateLoft
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }
@@ -1455,6 +1808,28 @@ impl Session {
                 let message = if let Payload::CreateCircle(_, radius, _) = pending.payload {
                     // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
                     format!("Created {text} (r={})", text::format_g(radius))
+                } else if let Payload::CreateLoft {
+                    ref names,
+                    style,
+                    closed,
+                    start_point,
+                    end_point,
+                } = pending.payload
+                {
+                    // MEASURED `LoftCmd.execute`: f"Created {display_name} ({', '.join(tags)})".
+                    let mut tags = vec![style.as_str().to_owned()];
+                    if closed {
+                        tags.push("Closed".into());
+                    }
+                    let count = names.len();
+                    tags.push(format!(
+                        "{count} curve{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                    if start_point.is_some() || end_point.is_some() {
+                        tags.push("Point".into());
+                    }
+                    format!("Created {text} ({})", tags.join(", "))
                 } else if creates {
                     format!("Created {text}")
                 } else {

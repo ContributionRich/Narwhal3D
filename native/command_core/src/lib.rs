@@ -368,6 +368,13 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 | engine::Payload::TranslateObjects(_, p)
                 | engine::Payload::CreateLine(p, _)
                 | engine::Payload::CreateCircle(p, ..) => *p,
+                engine::Payload::CreateLoft {
+                    style,
+                    closed,
+                    start_point,
+                    end_point,
+                    ..
+                } => engine::loft_meta(*style, *closed, *start_point, *end_point),
                 engine::Payload::CopyObjects(_, vectors) => vectors[0],
                 _ => [0.0; 3],
             };
@@ -628,6 +635,13 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::TranslateObjects(_, p)
             | engine::Payload::CreateLine(p, _)
             | engine::Payload::CreateCircle(p, ..) => *p,
+            engine::Payload::CreateLoft {
+                style,
+                closed,
+                start_point,
+                end_point,
+                ..
+            } => engine::loft_meta(*style, *closed, *start_point, *end_point),
             engine::Payload::CopyObjects(_, vectors) => vectors[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
