@@ -79,6 +79,7 @@ from . import select
 from . import native_selection
 from . import native_pure
 from . import native_keymap_policy as _keymap_policy
+from . import native_selection_gesture as _sel_gesture
 # SUB-OBJECT selection (Ctrl+Shift+click). A different chord and a different rule
 # from object selection -- the same chord both selects and deselects, so it
 # TOGGLES -- which is why it is not folded into `select.py`.
@@ -21684,35 +21685,20 @@ def narwhal_click_select(area, space, region, rx, ry, shift=False, ctrl=False):
 
 def _shift_length_component_pick(area, space, region, rx, ry, shift=False, ctrl=False):
     """OURS: Shift may pick a measurable edge on the selected solid, or during Length."""
-    if not shift or ctrl:
-        return False
     cmd = app_state.active_command
     measuring = cmd is not None and str(getattr(cmd, "name", "")).lower() == "length"
-    if cmd is not None and not measuring:
-        return False
     selected = set(selection_names())
-    if not measuring and not selected:
+    if not _sel_gesture.shift_length_gate(shift, ctrl, cmd is not None, measuring, bool(selected)):
         return False
     hit = pick_subobject(area, space, region, rx, ry)
-    if hit is None or hit[1] not in ("Edge", "Segment"):
+    if hit is None:
         return False
-    if measuring:
-        return True
-    return (hit[1] == "Edge" and hit[0] in selected
-            and len(app_state.ctx.expand_group_names([hit[0]])) == 1)
+    group_size = len(app_state.ctx.expand_group_names([hit[0]])) if hit[0] in selected else 0
+    return _sel_gesture.shift_length_accept(measuring, hit[1], hit[0] in selected, group_size)
 
 
 def _ctrl_shift_group_member_click(area, space, region, rx, ry):
-    """Ctrl+Shift-click on a GROUPED object toggles that one member. True if handled.
-
-    MEASURED (commands/selection_commands.htm, sub-object parts selectable with
-    "Ctrl(CMD) + Shift and left mouse click": "Objects and sub-objects within a group");
-    MEASURED (options/mouse.htm): "When disabled, Ctrl+Shift+Click does not select
-    sub-objects ... but it still selects objects in groups." The same chord deselects
-    ("To de-select sub object parts ... Ctrl(CMD)+Shift+Left mouse click",
-    user_interface/keyboard modifiers), so it toggles. Ungrouped objects, and a click
-    whose candidates are not exactly one grouped object, keep the part route.
-    """
+    """Ctrl+Shift-click on a grouped object toggles that one member. True if handled."""
     import sys
     try:
         candidates = pick_candidates.at(sys.modules[__name__], area, space, region,
@@ -21722,14 +21708,13 @@ def _ctrl_shift_group_member_click(area, space, region, rx, ry):
     except Exception:  # noqa: BLE001 -- no object pick: the part route decides
         return False
     names = {c.key[0] for c in candidates or ()}
-    if len(names) != 1:
-        return False
-    name = names.pop()
-    if len(app_state.ctx.expand_group_names([name])) < 2:
+    name = next(iter(names)) if len(names) == 1 else None
+    group_size = len(app_state.ctx.expand_group_names([name])) if name is not None else 0
+    if not _sel_gesture.ctrl_shift_group_member_applies(len(names), group_size):
         return False
     current = list(selection_names())
-    wanted = ([n for n in current if n != name] if name in current
-              else current + [name])
+    action = select.REMOVE if name in current else select.ADD
+    wanted = _ordered_selection_apply(current, [name], action)
     apply_selection(wanted, already_expanded=True)
     redraw_cmdbar()
     _tag_redraw_viewports()
@@ -21738,23 +21723,11 @@ def _ctrl_shift_group_member_click(area, space, region, rx, ry):
 
 def _select_object_hit(hit, shift=False, ctrl=False, area=None):
     global _last_click_hit
-    if not (shift or ctrl):
+    action, clear_sub = _sel_gesture.modifier_action(shift=shift, ctrl=ctrl)
+    if clear_sub:
         clear_subobject_selection()
     _last_click_hit = hit
-    action = select.modifier_action(shift=shift, ctrl=ctrl)
-    hits = [hit] if hit else []
-    # the reference CAD application Group: selecting one member selects the whole group and commands apply to it.
-    # Expand the HIT before modifier semantics so Ctrl removes the whole clicked group;
-    # expanding only the final selection would immediately re-add the clicked member from
-    # its still-selected partners.
-    # MEASURED (commands/group.htm): "Grouping allows all grouped objects to be selected
-    # as one." and (commands/selection_commands.htm) "To add objects to a selection Press
-    # and hold Shift while clicking" -- so a Shift-click ADDS the whole group too. A
-    # single member is picked only with Ctrl+Shift (`_ctrl_shift_group_member_click`).
-    # Reports #147/#148: Shift used to add ONE member, so a second group joined the
-    # selection partially and Rotate/Move tore it apart.
-    if hits:
-        hits = app_state.ctx.expand_group_names(hits)
+    hits = app_state.ctx.expand_group_names([hit]) if hit else []
     cmd = _sweep_selection_command()
     pick = None
     previous_stamp = None
@@ -21768,7 +21741,7 @@ def _select_object_hit(hit, shift=False, ctrl=False, area=None):
                                      _sweep_pick_context_probe(area or active_pane_area()))
         except (ValueError, RuntimeError) as exc:
             cmd.invalidate_mouse_selection(str(exc))
-    wanted = select.apply(selection_names(), hits, action)
+    wanted = _ordered_selection_apply(selection_names(), hits, action)
     if cmd is None:
         apply_selection(wanted, already_expanded=True)
     else:
@@ -21968,12 +21941,14 @@ def _answer_objects_step_with_click(area, space, region, rx, ry):
 def _at_selection_step(cmd):
     """True while `cmd` is waiting at an object-selection step (single or set)."""
     stage = _subcrv_stage(cmd)
-    if stage is not None:
-        return stage == "curve"
     steps = getattr(cmd, "steps", None) or []
     idx = getattr(cmd, "step_index", 0)
-    return (idx < len(steps) and steps[idx][1] in commands.SELECTION_KINDS
-            and getattr(cmd, "pending_option", None) is None)
+    in_bounds = isinstance(idx, int) and 0 <= idx < len(steps)
+    return _sel_gesture.at_selection_step(
+        stage is not None, stage == "curve", idx if isinstance(idx, int) else -1,
+        len(steps), in_bounds and steps[idx][1] in commands.SELECTION_KINDS,
+        getattr(cmd, "pending_option", None) is not None,
+    )
 
 
 # Selection-release projection cache. The release path is deliberately separate from
@@ -22354,45 +22329,42 @@ SELECTION_RECT_STROKE_PX = 2.0
 
 def selection_dragging():
     """True while a selection rectangle is being dragged."""
-    return _sel_drag is not None and _sel_drag.get("active", False)
+    return _sel_drag is not None and bool(_sel_drag.get("active", False))
 
 
 def selection_drag_rect():
     """``(pane_key, rect, mode)`` for the live rectangle, or None."""
     st = _sel_drag
-    if st is None or not st.get("active"):
+    if st is None:
         return None
     x0, y0 = st["start"]
     x1, y1 = st["now"]
-    return (st["pane"], select.normalise_rect(x0, y0, x1, y1),
-            select.drag_mode(x0, x1))
+    res = _sel_gesture.selection_drag_rect(x0, y0, x1, y1, bool(st.get("active")))
+    return None if res is None else (st["pane"], res[0], res[1])
 
 
 def _trim_drag_rect():
     """Draw-only feedback for Trim's existing drag-over gesture; not selection state."""
     st = _trim_drag
-    if st is None or not st.get("active"):
+    if st is None:
         return None
     x0, y0 = st["start"]
     x1, y1 = st["last"]
-    return (st["pane"], select.normalise_rect(x0, y0, x1, y1),
-            select.drag_mode(x0, x1))
+    res = _sel_gesture.trim_drag_rect(x0, y0, x1, y1, bool(st.get("active")))
+    return None if res is None else (st["pane"], res[0], res[1])
 
 
 def _trim_drag_command(cmd):
     """True only while Trim is waiting for curve/surface parts to remove."""
-    return isinstance(cmd, commands.TrimCmd) and getattr(cmd, "step_index", -1) == 1
+    idx = getattr(cmd, "step_index", -1)
+    return _sel_gesture.trim_drag_command(
+        isinstance(cmd, commands.TrimCmd), idx if isinstance(idx, int) else -1)
 
 
 def _trim_drag_excluded(cmd):
-    """The curves a held Trim sweep must not pick.
-
-    A lone cutting object cannot cut itself (TrimCmd refuses it), so while it is the only
-    cutter the sweep passes over it to the curves beneath. The press still reports the refusal.
-    """
+    """The curves a held Trim sweep must not pick."""
     cutters = cmd.args[0] if getattr(cmd, "args", None) else []
-    names = {n for n in cutters if isinstance(n, str)}
-    return frozenset(names) if len(names) == 1 else frozenset()
+    return _sel_gesture.trim_drag_excluded(cutters)
 
 
 def _trim_drag_begin(area, space, region, rx, ry, latched=False):
@@ -22410,7 +22382,6 @@ def _trim_drag_begin(area, space, region, rx, ry, latched=False):
 def _trim_drag_update(mouse_x, mouse_y):
     """Feed each newly crossed drawn curve part to the running Trim command."""
     global _trim_drag
-    import math
 
     st = _trim_drag
     if st is None:
@@ -22422,30 +22393,26 @@ def _trim_drag_update(mouse_x, mouse_y):
     if region is None or space is None:
         return False
     now = (float(mouse_x - region.x), float(mouse_y - region.y))
-    if not st["active"]:
-        x0, y0 = st["start"]
-        if select.is_click(x0, y0, now[0], now[1]):
-            return False
-        st["active"] = True
-    x0, y0 = st["last"]
-    dx, dy = now[0] - x0, now[1] - y0
-    steps = max(1, int(math.ceil(math.hypot(dx, dy) / TRIM_DRAG_SAMPLE_PX)))
+    x0, y0 = st["start"]
+    lx, ly = st["last"]
+    next_active, samples = _sel_gesture.trim_drag_plan(
+        x0, y0, lx, ly, now[0], now[1], TRIM_DRAG_SAMPLE_PX, bool(st["active"]))
+    if not next_active:
+        return False
+    st["active"] = True
     changed = False
-    for index in range(1, steps + 1):
-        rx = x0 + dx * index / steps
-        ry = y0 + dy * index / steps
+    for rx, ry in samples:
         cmd = app_state.active_command
         if not _trim_drag_command(cmd):
             _trim_drag = None
             return changed
         hit = pick_curve_object(area, space, region, rx, ry,
                                 exclude=_trim_drag_excluded(cmd))
-        if hit is None:
-            st["latched"] = False
+        next_latched, should_feed = _sel_gesture.trim_drag_step_hit(
+            bool(st["latched"]), hit is not None)
+        st["latched"] = next_latched
+        if not should_feed:
             continue
-        if st["latched"]:
-            continue
-        st["latched"] = True
         point = object_pick_location(area, space, region, rx, ry, hit)
         if point is None:
             continue
@@ -22496,8 +22463,7 @@ def _sel_drag_update(mouse_x, mouse_y):
     st["now"] = (mouse_x - region.x, mouse_y - region.y)
     x0, y0 = st["start"]
     x1, y1 = st["now"]
-    # a wobble is still a click; only a real move is a rectangle
-    st["active"] = not select.is_click(x0, y0, x1, y1)
+    st["active"] = _sel_gesture.selection_drag_update(x0, y0, x1, y1, st["shift"], st["ctrl"])
     return st["active"]
 
 
@@ -22523,9 +22489,9 @@ def _control_points_in_rect(region, rv3d, rect):
 
 
 def _select_control_points_in_rect(region, rv3d, rect, shift=False, ctrl=False):
-    """Apply a window/crossing rectangle to visible grips using the reference CAD application modifiers."""
+    """Apply a window/crossing rectangle to visible grips using CAD modifiers."""
     hits = _control_points_in_rect(region, rv3d, rect)
-    action = select.modifier_action(shift=shift, ctrl=ctrl)
+    action, _ = _sel_gesture.modifier_action(shift=shift, ctrl=ctrl)
     wanted = _ordered_selection_apply(sorted(_selected_cps), hits, action)
     _selected_cps.clear()
     _selected_cps.update(wanted)
@@ -22534,27 +22500,27 @@ def _select_control_points_in_rect(region, rv3d, rect, shift=False, ctrl=False):
 
 
 def grouped_pick_candidates(candidates):
-    """One overlap-menu candidate per selectable group, not one per member.
-
-    Group membership comes from the document; hit geometry remains display-only.
-    Unrelated objects stay separate choices, and Shift/sub-object picks bypass this.
-    """
+    """One overlap-menu candidate per selectable group, not one per member."""
     from dataclasses import replace
-    result, positions = [], {}
+    if not candidates:
+        return []
+    key_ids, group_keys, group_sizes = {}, [], []
     for candidate in candidates:
         names = frozenset(app_state.ctx.expand_group_names([candidate.key[0]]))
-        if len(names) <= 1:
-            result.append(candidate)
-            continue
-        if names not in positions:
-            positions[names] = len(result)
-            result.append(replace(candidate, label=f"Group ({len(names)} objects)"))
+        gid = key_ids.setdefault(names, len(key_ids) + 1)
+        group_keys.append(gid)
+        group_sizes.append(len(names))
+    plan = _sel_gesture.group_candidates(group_keys, group_sizes)
+    result = []
+    for candidate, (slot, is_primary, group_size) in zip(candidates, plan):
+        if is_primary:
+            entry = replace(candidate, label=f"Group ({group_size} objects)") if group_size > 1 else candidate
+            result.append(entry)
         else:
-            index = positions[names]
-            first = result[index]
-            result[index] = replace(first, lines=first.lines + candidate.lines,
-                                    triangles=first.triangles + candidate.triangles,
-                                    points=first.points + candidate.points)
+            first = result[slot]
+            result[slot] = replace(first, lines=first.lines + candidate.lines,
+                                   triangles=first.triangles + candidate.triangles,
+                                   points=first.points + candidate.points)
     return result
 
 
@@ -22563,19 +22529,22 @@ def _open_selection_choices(area, space, region, rx, ry, mode, shift=False, ctrl
     import sys
     candidates = pick_candidates.at(sys.modules[__name__], area, space, region, rx, ry, mode)
     cmd = app_state.active_command
+    steps = getattr(cmd, 'steps', None) or []
+    index = getattr(cmd, 'step_index', 0)
+    step_is_obj = isinstance(index, int) and 0 <= index < len(steps) and steps[index][1] == commands.OBJECTS
+    has_pending = getattr(cmd, 'pending_option', None) is not None
+    reg_x = float(getattr(region, 'x', 0.0)) if region is not None else 0.0
+    reg_y = float(getattr(region, 'y', 0.0)) if region is not None else 0.0
     if mode == "edge" and (not candidates or shift or ctrl):
-        # An edge-capable command can still be asking for its owner solid.
-        # Resolve that surface hit through the same visibility filter, never a
-        # legacy picker. Modified owner clicks select without answering OBJECTS.
-        steps = getattr(cmd, 'steps', None) or []
-        index = getattr(cmd, 'step_index', 0)
-        if (getattr(cmd, 'pending_option', None) is None and index < len(steps)
-                and steps[index][1] == commands.OBJECTS):
+        fallback, _, _ = _sel_gesture.open_choices_route(
+            mode, len(candidates), shift, ctrl, step_is_obj, has_pending, reg_x, reg_y, rx, ry)
+        if fallback:
             mode = 'object'
             candidates = pick_candidates.at(sys.modules[__name__], area, space, region, rx, ry, mode)
     if mode == "object":
-        # Shift adds the whole group (commands/group.htm), so it collapses as well
         candidates = grouped_pick_candidates(candidates)
+    _, route, anchor = _sel_gesture.open_choices_route(
+        mode, len(candidates), shift, ctrl, step_is_obj, has_pending, reg_x, reg_y, rx, ry)
     def choose(hit):
         if mode == 'edge':
             _answer_edge_prompt_with_click(area, space, region, rx, ry,
@@ -22597,12 +22566,10 @@ def _open_selection_choices(area, space, region, rx, ry, mode, shift=False, ctrl
         _tag_redraw_viewports()
 
     globals()['_hover_pick'] = None
-    if len(candidates) < 2:
-        # Do not fall through to the legacy point/curve/Blender picker: doing
-        # so would reintroduce candidates rejected by aperture/depth filtering.
-        if candidates:
+    if route != _sel_gesture.ROUTE_OPEN_MENU:
+        if route == _sel_gesture.ROUTE_DIRECT_CHOOSE_FIRST:
             choose(candidates[0].key)
-        elif mode == 'object':
+        elif route == _sel_gesture.ROUTE_DIRECT_CLEAR_OR_MODIFIER:
             _select_object_hit(None, shift=shift, ctrl=ctrl, area=area)
         return True
     phase = (getattr(cmd, 'step_index', None), getattr(cmd, 'pending_option', None))
@@ -22623,17 +22590,12 @@ def _open_selection_choices(area, space, region, rx, ry, mode, shift=False, ctrl
                 and r is not None and s is not None and (r.width, r.height) == size
                 and tuple(tuple(row) for row in s.region_3d.perspective_matrix) == view)
 
-    return selection_menu.open(candidates, (region.x + rx + 8, region.y + ry - 8),
+    return selection_menu.open(candidates, anchor,
                                choose, valid, context=bpy.context, scale=_ui_scale())
 
 
 def _sel_drag_end():
-    """Resolve the press: a click, or a window/crossing selection.
-
-    Returns ``(selection, mode)`` where mode is None for a click. When grips are visible,
-    a real rectangle selects those grips; a mere click keeps the existing object/click
-    path so clicking another curve still works normally.
-    """
+    """Resolve the press: a click, or a window/crossing selection."""
     global _sel_drag
 
     st = _sel_drag
@@ -22646,25 +22608,28 @@ def _sel_drag_end():
     x0, y0 = st["start"]
     x1, y1 = st["now"]
     shift, ctrl = st["shift"], st["ctrl"]
-
-    if getattr(app_state.active_command, '_aligning', False):
-        if not st.get('active') or select.is_click(x0,y0,x1,y1):
-            _sweep_orientation_click(area,space,region,x0,y0,shift=shift,ctrl=ctrl)
-        else:
-            app_state.active_command.invalidate_mouse_selection('direction alignment does not accept batch selection')
-            app_state.log('Sweep1: direction alignment does not accept batch selection')
-            redraw_cmdbar()
+    cmd = app_state.active_command
+    rv3d = getattr(space, "region_3d", None)
+    outcome, mode, rect, action = _sel_gesture.selection_drag_end(
+        x0, y0, x1, y1,
+        shift=shift, ctrl=ctrl, was_active=bool(st.get("active")),
+        is_aligning=bool(getattr(cmd, '_aligning', False)),
+        has_pick_edge=callable(getattr(cmd, 'pick_edge', None)),
+        has_grips_visible=rv3d is not None and effective_points_on(),
+    )
+    if outcome == _sel_gesture.OUTCOME_ALIGN_CLICK:
+        _sweep_orientation_click(area, space, region, x0, y0, shift=shift, ctrl=ctrl)
         return selection_names(), None
-
-    if not st.get("active") or select.is_click(x0, y0, x1, y1):
-        cmd = app_state.active_command
-        mode = 'edge' if callable(getattr(cmd, 'pick_edge', None)) else 'object'
-        if _open_selection_choices(area, space, region, x0, y0, mode,
+    if outcome == _sel_gesture.OUTCOME_ALIGN_REJECT_BATCH:
+        cmd.invalidate_mouse_selection('direction alignment does not accept batch selection')
+        app_state.log('Sweep1: direction alignment does not accept batch selection')
+        redraw_cmdbar()
+        return selection_names(), None
+    if outcome in (_sel_gesture.OUTCOME_CLICK_OBJECT, _sel_gesture.OUTCOME_CLICK_EDGE):
+        click_mode = 'edge' if outcome == _sel_gesture.OUTCOME_CLICK_EDGE else 'object'
+        if _open_selection_choices(area, space, region, x0, y0, click_mode,
                                    shift=shift, ctrl=ctrl):
             return selection_names(), None
-        # FilletEdge/ChamferEdge consume the exact edge and its owner in this one
-        # click. Do this before ordinary selection, which would select the whole solid
-        # and discard the edge intent.
         if (app_state.active_command is not None and not (shift or ctrl)
                 and _answer_edge_prompt_with_click(
                     area, space, region, x0, y0, shift=shift, ctrl=ctrl)):
@@ -22674,21 +22639,10 @@ def _sel_drag_end():
         if app_state.active_command is not None and not (shift or ctrl):
             _answer_objects_step_with_click(area, space, region, x0, y0)
         return wanted, None
-
-    mode = select.drag_mode(x0, x1)
-    rect = select.normalise_rect(x0, y0, x1, y1)
-    rv3d = getattr(space, "region_3d", None)
-    # Visible grips own a selection rectangle. This is deliberately decided only after
-    # the gesture became a drag: an ordinary click while one curve is selected must still
-    # be able to select another object rather than being trapped in grip mode.
-    if rv3d is not None and effective_points_on():
-        wanted = _select_control_points_in_rect(region, rv3d, rect,
-                                                 shift=shift, ctrl=ctrl)
-        return wanted, mode
+    if outcome == _sel_gesture.OUTCOME_DRAG_CONTROL_POINTS:
+        return _select_control_points_in_rect(region, rv3d, rect, shift=shift, ctrl=ctrl), mode
     _projection_key, projection = _selection_projection_entry(region, rv3d)
-    hits = _object_rectangle_hits(
-        area, space, region, rv3d, projection, rect, mode)
-    action = select.modifier_action(shift=shift, ctrl=ctrl)
+    hits = _object_rectangle_hits(area, space, region, rv3d, projection, rect, mode)
     wanted = _ordered_selection_apply(selection_names(), hits, action)
     apply_selection(wanted, already_expanded=True)
     _tag_redraw_viewports()

@@ -409,6 +409,8 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         "$PYTHON" -B spike/test_ui_completion_layout.py
     run "Rust UI-core keymap policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_keymap_policy.py
+    run "Rust UI-core selection gesture" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_selection_gesture.py
     run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_curve_pass.py
     run "Rust UI-core text metrics" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \

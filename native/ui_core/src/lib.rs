@@ -36,6 +36,10 @@ pub mod routing;
 mod routing_ffi;
 #[cfg(test)]
 mod routing_tests;
+pub mod selection_gesture;
+mod selection_gesture_ffi;
+#[cfg(test)]
+mod selection_gesture_tests;
 mod text_metrics;
 mod text_metrics_ffi;
 mod theme;
