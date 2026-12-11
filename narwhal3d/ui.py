@@ -64,6 +64,7 @@ from . import grid_render
 from . import theme_bindings
 from . import preferences
 from . import native_curve_pass
+from . import native_cmdbar
 from . import edge_handles
 from . import extrude_preview
 from . import sessionlog
@@ -1452,8 +1453,26 @@ def _tag_redraw_viewports():
 
 _option_boxes = []        # [(option_name, x0, x1)] in bar-region coords
 _option_line_y = 0        # the y of the prompt line those boxes sit on
+_cmdbar_layout = None     # lazy native_cmdbar.CmdbarLayout
+_cmdbar_snapshot = None   # last published native console snapshot
 _completion_rows = []     # [(command_name, y)] in bar-region coords
 _completion_index = 0     # which candidate the highlight points at (row index)
+
+
+def _get_cmdbar_layout():
+    global _cmdbar_layout
+    if _cmdbar_layout is None:
+        _cmdbar_layout = native_cmdbar.CmdbarLayout()
+    return _cmdbar_layout
+
+
+def _hit_cmdbar_option(rx, ry):
+    """Hit-test an option on the last published native console snapshot."""
+    snap = _cmdbar_snapshot
+    if snap is None:
+        return None
+    hit = snap.hit(rx, ry)
+    return hit["name"] if hit["kind"] == native_cmdbar.HIT_OPTION else None
 
 
 def _set_option_boxes(boxes, line_y=0):
@@ -1534,15 +1553,13 @@ def _click_command_bar(win_x, win_y):
         app_state.feed_line(name)
         return True
 
-    # 2. an option on the prompt line? Require the click to be on that line
-    #  vertically as well, so a click far above cannot trigger an option.
-    if _option_line_y - 2 <= ry < _option_line_y + cmdbar.LINE_H:
-        opt_name = cmdbar.hit_option(rx, _option_boxes)
-        if opt_name is not None:
-            line = _option_click_line(app_state.active_command, opt_name)
-            app_state.history.append("> " + line)
-            app_state.feed_line(line)
-            return True
+    # 2. an option on the prompt line? Hit-test the immutable native console snapshot.
+    opt_name = _hit_cmdbar_option(rx, ry)
+    if opt_name is not None:
+        line = _option_click_line(app_state.active_command, opt_name)
+        app_state.history.append("> " + line)
+        app_state.feed_line(line)
+        return True
     return False
 
 
@@ -2211,146 +2228,96 @@ def draw_command_bar(context=None):
         # background: the design's dark frame
         fill(0, 0, w, h, CMD_BG)
 
-        line_h = cmdbar.LINE_H
-        pad_x, pad_y = cmdbar.PAD_X, cmdbar.PAD_Y
-        font_size = _fpx(13.0)        # the interface scale
-
+        scale = _ui_scale()
+        font_size = _fpx(13.0)
+        input_font = _fpx(design.CONSOLE_INPUT_FONT)
+        margin = _fpx(design.COMMAND_MARGIN)
         st = app_state
-        # THE TOOLBAR TAB ROW takes the top of this region. the reference CAD application draws all sixteen
-        # tab names on their own row with the button row against it. `INFO_HT_tool_header`
-        # is None, so Blender will
-        # not give this area a second header to put them in. The command bar's own
-        # layout is therefore computed against a REDUCED height, which costs it one
-        # history line and nothing else -- the prompt is pinned to the bottom.
-        #
-        # Keep `cmdbar.command_bar_layout` independent of toolbar chrome; passing it the
-        # reduced drawable height is sufficient.
-        #
-        # int is LOAD-BEARING. TAB_ROW_H is a float, and a float height makes
-        # `command_bar_layout`'s `usable // line_h` a float, which reaches `range`
-        # and raises TypeError. This draw handler is wrapped in try/finally, so the
-        # exception killed every line AFTER the tab row and the bar rendered as a
-        # blank white box with the tabs above it -- caught by the "command bar draws
-        # its text" pixel gate, not by anything structural.
         tab_row_h = _draw_toolbar_tab_row(shader, w, h, font_size)
-        # The console: a rounded, framed two-line panel inset below the category row
-        # (UI design: 65 px, 5 px margins, 6 px radius).
-        gap = _fpx(design.COMMAND_MARGIN) * 2
-        box_top = h - tab_row_h - gap / 2.0
-        if box_top - gap / 2.0 > 8:
-            _draw_round_rect(shader, gap / 2.0, gap / 2.0, w - gap / 2.0, box_top,
-                             _fpx(design.RADIUS), CMD_BOX_BG, border=CMD_BOX_BORDER)
-        pad_x = _fpx(10) + gap / 2.0
-        pad_y = pad_y + int(gap / 2.0) + 2
 
-        # The prompt is PINNED to the bottom line and history scrolls above it.
-        # Previously history was allowed every line that fit and the prompt was
-        # drawn one line below the last of them, so once history filled the bar
-        # the prompt fell off the bottom and the user could not see what they
-        # were typing. The arithmetic now lives in the bpy-free cmdbar module so
-        # a headless test can cover it (draw handlers never run under -b).
-        # Two real console lines, regardless of the amount of accumulated history.
-        console_h = max(0, box_top - gap / 2.0)
-        prompt_y = gap / 2.0 + console_h * 0.25 - _fpx(4)
-        history_ys = [gap / 2.0 + console_h * 0.75 - _fpx(4)]
-        max_history = 1
-        if _input_active:
-            shader.bind()
-            fill(gap, gap / 2.0 + 1, w - gap, gap / 2.0 + _fpx(2),
-                 design.rgb01(design.CONSOLE_FOCUS))
-
-        # ---- autocomplete candidates ---------------------------
-        # The list is NO LONGER DRAWN IN THE BAR. Verified: the bar's WINDOW region is
-        # 60 px, which fits exactly ONE candidate row, so a fuzzy list of four was
-        # being truncated to its first entry and the feature was invisible. the reference CAD application's
-        # list FLOATS over the viewport beside the command line, so ours does too --
-        # see `draw_completion_overlay`.
-        #
-        # `shown_names` survives as an empty set because the prompt block below still
-        # reads it. With the list gone from the bar it covers nothing, so empty is the
-        # correct value rather than a stub.
-        shown_names = set()
-
-        # ---- history --------------------------------------------------------
-        # the candidate list used to BORROW these rows, so any history line it
-        # covered was skipped. The list floats over the viewport now and covers
-        # nothing here, so every visible history line draws. Leaving the old
-        # `if rows and ...` guard behind was a NameError on every single draw -- the
-        # bar rendered as a plain white rectangle with no text at all, which is
-        # exactly what the "command bar draws its text" gate caught.
-        for line, line_y in zip(cmdbar.visible_history(st.history, max_history),
-                                history_ys):
-            _draw_text(pad_x, line_y, line, font_size, CMD_HISTORY)
-
-        # ---- the prompt line, drawn PIECE BY PIECE so options are clickable --
-        # the reference CAD application's bracketed options are buttons. Building the line from labelled
-        # segments (options.prompt_segments) means the boxes we hit-test are
-        # measured from the very same glyphs we draw -- they cannot drift.
         cmd = st.active_command
-        boxes = []
-        x = float(pad_x)
         if cmd is not None:
-            segments = _prompt_segments_for(cmd)
-            # the MODE options in effect are UNDERLINED
+            segments = list(_prompt_segments_for(cmd))
             try:
                 in_use = set(cmd.active_modes())
             except Exception:  # noqa: BLE001
                 in_use = set()
-            # Activation letters are AUTO-ASSIGNED per option set (first free
-            # alphabetic letter in each name: 2Point->P, 3Point->O, Diameter->I
-            # after Deformable took D). The matcher uses the SAME map, so the
-            # ambered letter is always the one that works. ENUM value-choices
-            # are not in the map and keep their first letter.
-            try:
-                opt_keys = opts.assign_keys(getattr(cmd, "options", ()))
-            except Exception:  # noqa: BLE001
-                opt_keys = {}
-            for text_part, opt_name in segments:
-                x0 = x
-                width = _text_width(text_part, font_size)
-                if opt_name is not None:
-                    boxes.append((opt_name, x0, x0 + width))
-                    # The activation letter in the accent colour: the option's
-                    # assigned key -- mid-word when an earlier sibling claimed
-                    # the first letter (the O in "3Point") -- or the segment's
-                    # first letter for value choices. The hit-box above still
-                    # covers the WHOLE segment, so clicking is unchanged.
-                    ink = design.rgb01(design.ACCENT) if opt_name == _option_hover else CMD_TEXT
-                    _draw_text(x0, prompt_y, text_part, font_size, ink)
-                    if opt_name in in_use:
-                        shader.bind()
-                        fill(x0, prompt_y - 3, x0 + width, prompt_y - 1.5, ink)
-                else:
-                    _draw_text(x0, prompt_y, text_part, font_size, CMD_TEXT)
-                x += width
-            # a trailing space before the typed text, as the old single-string
-            # prompt had (state.prompt appended one)
-            x += _text_width(" ", font_size)
+            trailing_space = _text_width(" ", font_size)
         else:
-            head = "Command: "
-            _draw_text(x, prompt_y, head, font_size, CMD_TEXT)
-            x += _text_width(head, font_size)
-        _set_option_boxes(boxes, prompt_y)
+            segments = [("Command: ", None)]
+            in_use = ()
+            trailing_space = 0.0
 
-        # Editing and paint share one caret/selection, even when autocomplete or
-        # command execution replaces the input buffer externally.
         field = shell_input.sync(st.input_buffer)
-        input_font = _fpx(design.CONSOLE_INPUT_FONT)
         selected = field.selection()
-        if selected is not None:
-            left, right = selected
-            _alpha_blend()
-            shader.bind()
-            fill(x + _text_width(field.text[:left], input_font), prompt_y - 2,
-                 x + _text_width(field.text[:right], input_font), prompt_y + input_font,
-                 design.rgb01(design.ACCENT_SOFT))
-        _draw_text(x, prompt_y, field.text, input_font, design.rgb01(design.CONSOLE_INPUT))
-        x += _text_width(field.text[:field.caret], input_font)
+        sel_range = (
+            (_text_width(field.text[:selected[0]], input_font),
+             _text_width(field.text[:selected[1]], input_font))
+            if selected is not None else None
+        )
+        caret_x = _text_width(field.text[:field.caret], input_font)
 
-        # caret (block after the input text), placed by real measured width
-        if _input_active:
-            shader.bind()
-            fill(x + 1, prompt_y - 2, x + _fpx(1.5), prompt_y + _fpx(12), CMD_CURSOR)
+        global _cmdbar_snapshot
+        snap = _get_cmdbar_layout().publish_console(
+            width=w,
+            height=h,
+            scale=scale,
+            tab_row_h=tab_row_h,
+            console_margin=margin,
+            input_font=input_font,
+            option_band_h=float(cmdbar.LINE_H),
+            history_count=len(st.history),
+            segments=segments,
+            measure=lambda text: _text_width(text, font_size),
+            active_modes=in_use,
+            hovered_option=_option_hover,
+            trailing_space=trailing_space,
+            input_active=_input_active,
+            selection_range=sel_range,
+            caret_x=caret_x,
+        )
+        _cmdbar_snapshot = snap
+        items = snap.read_items()
+        boxes = [
+            (snap.option_names[it["index"]], it["rect"][0], it["rect"][2])
+            for it in items
+            if it["kind"] == native_cmdbar.ITEM_OPTION_SEGMENT
+        ]
+        _set_option_boxes(boxes, snap.prompt_y)
+
+        accent_ink = design.rgb01(design.ACCENT)
+        for it in items:
+            kind = it["kind"]
+            r = it["rect"]
+            if kind == native_cmdbar.ITEM_CONSOLE_BOX:
+                _draw_round_rect(shader, r[0], r[1], r[2], r[3],
+                                 _fpx(design.RADIUS), CMD_BOX_BG, border=CMD_BOX_BORDER)
+            elif kind == native_cmdbar.ITEM_FOCUS_LINE:
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], design.rgb01(design.CONSOLE_FOCUS))
+            elif kind == native_cmdbar.ITEM_HISTORY_ROW:
+                idx = it["index"]
+                if 0 <= idx < len(st.history):
+                    _draw_text(r[0], r[1], st.history[idx], font_size, CMD_HISTORY)
+            elif kind == native_cmdbar.ITEM_TEXT_SEGMENT:
+                idx = it["index"]
+                if 0 <= idx < len(segments):
+                    ink = accent_ink if (it["flags"] & native_cmdbar.ITEM_FLAG_HIGHLIGHTED) else CMD_TEXT
+                    ur = it["unclipped_rect"]
+                    _draw_text(ur[0], ur[1], segments[idx][0], font_size, ink)
+            elif kind == native_cmdbar.ITEM_MODE_UNDERLINE:
+                ink = accent_ink if (it["flags"] & native_cmdbar.ITEM_FLAG_HIGHLIGHTED) else CMD_TEXT
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], ink)
+            elif kind == native_cmdbar.ITEM_SELECTION_RECT:
+                _alpha_blend()
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], design.rgb01(design.ACCENT_SOFT))
+            elif kind == native_cmdbar.ITEM_INPUT_TEXT:
+                _draw_text(r[0], r[1], field.text, input_font, design.rgb01(design.CONSOLE_INPUT))
+            elif kind == native_cmdbar.ITEM_CARET_RECT:
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], CMD_CURSOR)
     finally:
         # never leak blend state back into Blender's own drawing
         gpu.state.blend_set(prev_blend)
@@ -12982,9 +12949,7 @@ def _option_hover_update(mouse_x, mouse_y):
     region = _window_region(area) if area is not None else None
     hover = None
     if region is not None and region.x <= mouse_x < region.x + region.width:
-        y = mouse_y - region.y
-        if _option_line_y - 2 <= y < _option_line_y + cmdbar.LINE_H:
-            hover = cmdbar.hit_option(mouse_x - region.x, _option_boxes)
+        hover = _hit_cmdbar_option(mouse_x - region.x, mouse_y - region.y)
     if hover != _option_hover:
         _option_hover = hover
         redraw_cmdbar()

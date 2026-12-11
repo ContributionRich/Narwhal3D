@@ -33,6 +33,7 @@ REQ_SCALE_METRICS = 1 << 0
 REQ_SHOW_COMPLETIONS = 1 << 1
 REQ_INPUT_ACTIVE = 1 << 2
 REQ_HAS_SELECTION = 1 << 3
+REQ_CONSOLE_LAYOUT = 1 << 4
 
 # Segment flags
 SEG_ACTIVE_MODE = 1 << 0
@@ -51,6 +52,11 @@ ITEM_OPTION_SEGMENT = 4
 ITEM_COMPLETION_ROW = 5
 ITEM_SELECTION_RECT = 6
 ITEM_CARET_RECT = 7
+ITEM_CONSOLE_BOX = 8
+ITEM_FOCUS_LINE = 9
+ITEM_TEXT_SEGMENT = 10
+ITEM_MODE_UNDERLINE = 11
+ITEM_INPUT_TEXT = 12
 
 # Item flags
 ITEM_FLAG_CLICKABLE = 1 << 0
@@ -163,13 +169,13 @@ def library():
             raise RuntimeError("command-bar layout ABI mismatch")
         lib.narwhal_ui_cmdbar_apply.argtypes = [
             C.c_uint64,
-            C.POINTER(CmdbarRequest),
+            C.c_void_p,
             C.c_size_t,
-            C.POINTER(CmdbarSegment),
+            C.c_void_p,
             C.c_size_t,
-            C.POINTER(C.c_uint32),
+            C.c_void_p,
             C.c_size_t,
-            C.POINTER(CmdbarReply),
+            C.c_void_p,
             C.c_size_t,
         ]
         lib.narwhal_ui_cmdbar_apply.restype = C.c_uint32
@@ -177,7 +183,7 @@ def library():
             C.c_uint64,
             C.c_uint64,
             C.c_size_t,
-            C.POINTER(CmdbarItem),
+            C.c_void_p,
             C.c_size_t,
             C.POINTER(C.c_size_t),
         ]
@@ -187,7 +193,7 @@ def library():
             C.c_uint64,
             C.c_double,
             C.c_double,
-            C.POINTER(CmdbarHit),
+            C.c_void_p,
             C.c_size_t,
         ]
         lib.narwhal_ui_cmdbar_hit.restype = C.c_uint32
@@ -457,6 +463,102 @@ class CmdbarLayout:
             self._finalizer = weakref.finalize(self, _destroy_handle, self._lib, self._handle)
         self._revision = int(reply.revision)
         return CmdbarSnapshot(self._lib, reply, option_names, comp_names)
+
+    def publish_console(
+        self,
+        *,
+        width: float,
+        height: float,
+        scale: float = 1.0,
+        tab_row_h: float = 0.0,
+        console_margin: float = 5.0,
+        input_font: float = 14.0,
+        option_band_h: float = 16.0,
+        history_count: int = 0,
+        scroll_offset: int = 0,
+        segments=(),
+        measure=None,
+        active_modes=(),
+        hovered_option=None,
+        trailing_space: float = 0.0,
+        input_active: bool = False,
+        selection_range=None,
+        caret_x: float = 0.0,
+    ) -> CmdbarSnapshot:
+        """Compute and publish a framed two-line console layout snapshot (#489)."""
+        flags = REQ_CONSOLE_LAYOUT
+        if input_active:
+            flags |= REQ_INPUT_ACTIVE
+        sel_x0, sel_x1 = 0.0, 0.0
+        if selection_range is not None:
+            flags |= REQ_HAS_SELECTION
+            sel_x0, sel_x1 = float(selection_range[0]), float(selection_range[1])
+
+        active_set = set(active_modes or ())
+        option_names = []
+        seg_structs = []
+        if segments:
+            if measure is None:
+                raise ValueError("explicit host measure callback is required for segments")
+            for text, opt_name in segments:
+                w = float(measure(text))
+                if opt_name is not None:
+                    opt_idx = len(option_names)
+                    option_names.append(opt_name)
+                    sflags = 0
+                    if opt_name in active_set:
+                        sflags |= SEG_ACTIVE_MODE
+                    if hovered_option is not None and opt_name == hovered_option:
+                        sflags |= SEG_HOVERED
+                else:
+                    opt_idx = -1
+                    sflags = 0
+                seg_structs.append(CmdbarSegment(w, opt_idx, sflags, 0))
+
+        seg_arr = (CmdbarSegment * len(seg_structs))(*seg_structs) if seg_structs else None
+        hist_n = int(history_count)
+        scroll_n = int(scroll_offset)
+        if hist_n < 0 or scroll_n < 0:
+            raise ValueError("history_count and scroll_offset must be >= 0")
+
+        op = OP_CREATE if self._handle == 0 else OP_PUBLISH
+        req = CmdbarRequest(
+            op=op,
+            flags=flags,
+            width=float(width),
+            height=float(height),
+            scale=float(scale),
+            line_h=float(option_band_h),
+            pad_x=float(console_margin),
+            pad_y=float(input_font),
+            top_inset=float(tab_row_h),
+            history_count=hist_n,
+            scroll_offset=scroll_n,
+            max_completions=0,
+            prompt_x_offset=float(trailing_space),
+            input_x=0.0,
+            selection_x0=sel_x0,
+            selection_x1=sel_x1,
+            caret_x=float(caret_x),
+        )
+        reply = CmdbarReply()
+        rc = self._lib.narwhal_ui_cmdbar_apply(
+            self._handle,
+            C.byref(req),
+            C.sizeof(req),
+            seg_arr,
+            len(seg_structs),
+            None,
+            0,
+            C.byref(reply),
+            C.sizeof(reply),
+        )
+        _check_status(rc, "apply(console)")
+        if self._handle == 0:
+            self._handle = int(reply.handle)
+            self._finalizer = weakref.finalize(self, _destroy_handle, self._lib, self._handle)
+        self._revision = int(reply.revision)
+        return CmdbarSnapshot(self._lib, reply, option_names, ())
 
     def close(self):
         """Destroy the native command-bar handle immediately."""

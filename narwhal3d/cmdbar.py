@@ -17,44 +17,66 @@ imports ``bpy``, so ``import narwhal3d.cmdbar`` cannot work in plain Python).
 """
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+import sys
+
 # Defaults mirrored by ui.draw_command_bar. Kept here so the tests assert on the
 # same numbers the renderer uses.
 LINE_H = 16
 PAD_X = 8
 PAD_Y = 4
 
+_native = None
+_shared_layout = None
+
+
+def _native_cmdbar():
+    global _native
+    if _native is None:
+        if __package__:
+            from . import native_cmdbar as mod
+            _native = mod
+        else:
+            name = "_narwhal_native_cmdbar"
+            if name not in sys.modules:
+                spec = importlib.util.spec_from_file_location(
+                    name, Path(__file__).with_name("native_cmdbar.py")
+                )
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[name] = mod
+                spec.loader.exec_module(mod)
+            _native = sys.modules[name]
+    return _native
+
+
+def _layout():
+    global _shared_layout
+    if _shared_layout is None:
+        _shared_layout = _native_cmdbar().CmdbarLayout()
+    return _shared_layout
+
 
 def command_bar_layout(height: int, n_history: int,
                        line_h: int = LINE_H, pad_y: int = PAD_Y):
-    """Where to draw the prompt and the visible history lines.
-
-    Returns ``(prompt_y, history_ys, max_history)`` in region coordinates
-    (Blender's y grows **upward**, so the bottom of the region is y=0).
-
-    The prompt is **pinned to the bottom line** and history scrolls upward above
-    it, which is both what the reference CAD application does and what makes the prompt impossible to
-    push off-screen.
-
-    The bug this replaces: the old code let history take *every* line that fit
-    (``max_lines = (h - 2*pad_y) // line_h``) and then drew the prompt one line
-    *below* the last history line. Once history filled the bar the prompt landed
-    at a negative y and vanished -- the input line "kept getting pushed down and
-    out of view". The fix is to reserve the bottom line for the prompt, so
-    ``max_history`` is one **less** than the number of lines that fit.
-
-    ``history_ys`` is ordered to match ``history[-len(history_ys):]`` -- i.e.
-    oldest first, at the **highest** y, with the newest line immediately above
-    the prompt. It is empty when the bar is too short for any history.
-    """
-    prompt_y = pad_y
-    usable = max(0, height - pad_y * 2)
-    # -1 reserves the bottom line for the prompt. This is the whole fix.
-    max_history = max(0, usable // max(1, line_h) - 1)
-    shown = min(max(0, n_history), max_history)
-    # NOTE: callers must slice with `history[-shown:] if shown else []` --
-    # `history[-0:]` is `history[0:]`, i.e. the WHOLE list, not none of it.
-    history_ys = [prompt_y + line_h * (shown - i) for i in range(shown)]
-    return prompt_y, history_ys, max_history
+    """Where to draw the prompt and visible history lines (delegated to Rust ui_core)."""
+    nc = _native_cmdbar()
+    snap = _layout().publish(
+        width=1e6,
+        height=max(0.0, float(height)),
+        line_h=max(1.0, float(line_h)),
+        pad_x=0.0,
+        pad_y=max(0.0, float(pad_y)),
+        history_count=max(0, int(n_history)),
+    )
+    as_int = isinstance(pad_y, int) and isinstance(line_h, int)
+    history_ys = [
+        int(it["rect"][1]) if as_int else it["rect"][1]
+        for it in snap.read_items()
+        if it["kind"] == nc.ITEM_HISTORY_ROW
+    ]
+    prompt_y = int(snap.prompt_y) if isinstance(pad_y, int) else snap.prompt_y
+    return prompt_y, history_ys, snap.max_history
 
 
 def visible_history(history, max_history: int):
@@ -251,25 +273,26 @@ def autocomplete(prefix: str, names, usage=None):
 # ---------------------------------------------------------------------------
 
 def option_boxes(segments, measure, x0=None):
-    """Clickable x-ranges for a prompt's option segments.
-
-    `segments` is ``options.prompt_segments(...)`` -- ``(text, name_or_None)``
-    pairs whose concatenation is exactly the drawn line. `measure(text)` returns
-    that text's pixel width. `x0` is where the line starts.
-
-    Returns ``[(name, x_start, x_end), ...]`` for the named segments only, in
-    draw order. Walking the segments accumulates the same widths the renderer
-    does, so a box cannot drift from the glyphs it covers.
-    """
-    x0 = PAD_X if x0 is None else x0   # read now: uiscale may have rescaled it
-    boxes = []
-    x = float(x0)
-    for text, name in segments:
-        w = float(measure(text))
-        if name is not None:
-            boxes.append((name, x, x + w))
-        x += w
-    return boxes
+    """Clickable x-ranges for a prompt's option segments (delegated to Rust ui_core)."""
+    if not segments:
+        return []
+    x0 = PAD_X if x0 is None else x0
+    nc = _native_cmdbar()
+    snap = _layout().publish(
+        width=1e9,
+        height=100.0,
+        line_h=16.0,
+        pad_x=0.0,
+        pad_y=0.0,
+        prompt_x_offset=float(x0),
+        segments=segments,
+        measure=measure,
+    )
+    return [
+        (snap.option_names[it["index"]], it["rect"][0], it["rect"][2])
+        for it in snap.read_items()
+        if it["kind"] == nc.ITEM_OPTION_SEGMENT
+    ]
 
 
 def hit_option(x, boxes):
