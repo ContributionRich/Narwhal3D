@@ -32,7 +32,7 @@ _CLEANUP_OPS = _READ_OPS | frozenset(("ack_garbage", "release_record",
                                    "retain_record", "drop_payload"))
 _NULL_OPS = frozenset(("info", "close", "drop_payload", "abandon", "enable",
                        "retain_record", "release_record", "set_before", "set_after",
-                       "set_name", "abort_nav", "clear", "ack_garbage", "attach_masters"))
+                       "set_name", "abort_nav", "clear", "ack_garbage", "take_masters"))
 _HEADER_UINT = frozenset(("generation", "state_id", "current_serial", "top_serial",
                           "next_serial", "depth", "undo_count", "redo_count",
                           "gc_pending", "record_count", "payload_count"))
@@ -301,6 +301,24 @@ def _cleanup_record(stack_ref, record):
             stack._broken = True
 
 
+class _HistoryMasters:
+    """Undo/Redo's master route: the exact capture a history payload owns (Rust)."""
+
+    __slots__ = ("_stack", "_payload")
+
+    def __init__(self, stack, payload):
+        self._stack, self._payload = stack, payload
+
+    def restore(self, keys):
+        data = "\n".join(keys).encode("ascii")
+        return self._stack.restore_masters(self._payload, data, b"")[0] if data else 0
+
+    def restore_objects(self, object_ids):
+        import uuid
+        data = b"".join(uuid.UUID(str(o)).bytes for o in object_ids)
+        return self._stack.restore_masters(self._payload, b"", data)[1]
+
+
 class NativeRecord:
     """Live leased native record, including after pruning; serial is read-only."""
 
@@ -530,18 +548,20 @@ class NativeUndoStack:
             raise  # Preserve the original allocation/insertion error.
 
     def _adopt_masters(self, payload, value):
-        """Hand the record's exact master capture to application_core history.
+        """A document snapshot's payload gets its exact master capture, taken in Rust.
 
-        Host glue only: the payload now OWNS the native capture, which Rust releases
-        when the payload retires (drop, garbage, close). The Python finalizer is
-        detached only after Rust accepted ownership, so it is released exactly once.
+        Of the live store now, or -- for a pre-command baseline, whose ``masters`` is
+        its command's rollback scope -- a copy of that scope's capture: the state when
+        the baseline was taken, not when it became a record's ``before``. From then on
+        the payload's capture is the snapshot's only master route. Host glue only.
         """
-        masters = getattr(value, "masters", None)
-        adopt = getattr(masters, "adopt_into_history", None)
-        if adopt is not None:
-            adopt(lambda handle: self._request("attach_masters", payload=payload,
-                                               snapshot=handle),
-                  lambda keys, objects: self.restore_masters(payload, keys, objects))
+        if not hasattr(type(value), "masters"):
+            return                      # not a document snapshot: no masters to own
+        if isinstance(value.masters, _HistoryMasters):
+            raise HistoryError("masters_capture_retired")   # never re-captured late
+        self._request("take_masters", payload=payload,
+                      rollback=getattr(value.masters, "token", None))
+        value.masters = _HistoryMasters(self, payload)
 
     _RESTORE_STATUS = {1: "masters_absent", 2: "masters_generation_mismatch",
                        3: "masters_invalid", 5: "masters_limit", 6: "masters_corrupt",

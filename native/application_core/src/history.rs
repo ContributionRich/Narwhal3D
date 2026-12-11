@@ -42,10 +42,11 @@ pub(crate) enum Request {
         history: u64,
         payload: u64,
     },
-    AttachMasters {
+    TakeMasters {
         history: u64,
         payload: u64,
-        snapshot: u64,
+        #[serde(default, deserialize_with = "nullable")]
+        rollback: Option<u64>,
     },
     PayloadMasters {
         history: u64,
@@ -142,7 +143,7 @@ impl Request {
             | Self::Info { history }
             | Self::RegisterPayload { history }
             | Self::DropPayload { history, .. }
-            | Self::AttachMasters { history, .. }
+            | Self::TakeMasters { history, .. }
             | Self::PayloadMasters { history, .. }
             | Self::Begin { history, .. }
             | Self::Capture { history, .. }
@@ -527,23 +528,21 @@ impl History {
                 budget.payloads -= 1;
                 Output::Null
             }
-            AttachMasters {
-                payload, snapshot, ..
+            TakeMasters {
+                payload, rollback, ..
             } => {
                 self.payload(Some(payload))?;
                 if self.masters.contains_key(&payload) {
                     return Err("masters_attached");
                 }
-                if self.masters.values().any(|s| *s == snapshot) {
-                    return Err("masters_owned");
-                }
-                if crate::master_store::is_rollback(snapshot) {
-                    return Err("masters_rollback");
-                }
-                if !crate::master_store::snapshot_exists(snapshot) {
-                    return Err("masters_unknown");
-                }
-                self.masters.insert(payload, snapshot);
+                use crate::master_store as ms;
+                let capture = ms::take_for_history(rollback).map_err(|code| match code {
+                    ms::ABSENT => "masters_rollback_closed",
+                    ms::ROLLBACK_SCOPE => "masters_not_rollback",
+                    ms::LIMIT => "masters_limit",
+                    _ => "masters_unavailable",
+                })?;
+                self.masters.insert(payload, capture);
                 Output::Null
             }
             PayloadMasters { payload, .. } => {
