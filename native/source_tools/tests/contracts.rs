@@ -950,3 +950,24 @@ fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
         4096
     );
 }
+
+#[test]
+fn framed_console_publishes_the_qualified_native_field_measurements() {
+    let source = fs::read_to_string(root().join("narwhal3d/ui.py")).unwrap();
+    let draw = source
+        .split_once("def draw_command_bar(")
+        .unwrap()
+        .1
+        .split_once("\ndef ")
+        .unwrap()
+        .0;
+    assert_eq!(
+        draw.matches("caret_x, sel_range = _command_field_layout.layout_field(")
+            .count(),
+        1
+    );
+    assert!(draw.contains("selection_range=sel_range,"));
+    assert!(draw.contains("caret_x=caret_x,"));
+    assert!(!draw.contains("field.text[:field.caret]"));
+    assert!(!draw.contains("field.text[:selected["));
+}

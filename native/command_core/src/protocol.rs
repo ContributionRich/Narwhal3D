@@ -698,20 +698,6 @@ impl Protocol {
         self.step_index = self.args.len();
     }
 
-    /// Try to handle `line` as an option (toggle, inline value, sub-prompt, mode branch,
-    /// or option error/ambiguity). Returns `None` if `line` does not match an option.
-    pub fn feed_option(&mut self, line: &str) -> Option<Step> {
-        let text = strip(line);
-        if self.pending_option.is_some() || self.desc.options.is_empty() || text.is_empty() {
-            return None;
-        }
-        let m = self.match_option(text);
-        if matches!(m, Match::None) {
-            return None;
-        }
-        Some(self.apply_option(m))
-    }
-
     /// The option `line` would select in `feed_text` (a mode branch, a value set, or a
     /// value sub-prompt), without feeding it. Ambiguity and errors are not selections.
     pub fn peek_option(&self, line: &str, ctx: &Context) -> Option<&str> {
@@ -728,23 +714,6 @@ impl Protocol {
                 Some(self.desc.options[i].name.as_str())
             }
             _ => None,
-        }
-    }
-
-    /// Try matching and applying an option on `line` (used by added steps like
-    /// "Second reference point" that parse their own argument).
-    pub fn try_option(&mut self, line: &str, ctx: &Context) -> Option<Step> {
-        let text = strip(line);
-        if self.pending_option.is_some()
-            || self.desc.options.is_empty()
-            || text.is_empty()
-            || self.numeric_input_wins(text, ctx)
-        {
-            return None;
-        }
-        match self.match_option(text) {
-            Match::None => None,
-            m => Some(self.apply_option(m)),
         }
     }
 
@@ -779,7 +748,7 @@ impl Protocol {
         if matches!(m, Match::None) {
             return None;
         }
-        Some(self.apply_option(m))
+        Some(self.apply_option(m).0)
     }
 
     fn advance(&mut self, arg: Arg) -> Step {

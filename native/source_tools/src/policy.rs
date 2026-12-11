@@ -414,8 +414,8 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 "90 UI exports",
             );
             check(
-                sources.as_array().is_some_and(|a| a.len() == 87),
-                "87 required UI sources",
+                sources.as_array().is_some_and(|a| a.len() == 88),
+                "88 required UI sources",
             );
             for p in strings(&sources) {
                 let p = format!("native/ui_core/{p}");

@@ -157,7 +157,17 @@ try:
 
     def document(m=model):
         """Every object: name, layer, mode and exact geometry (Encode)."""
-        return sorted((o.Attributes.Name, o.Attributes.LayerIndex, int(o.Attributes.Mode), str(o.Geometry.Encode()))
+        def geometry_row(o):
+            geom = o.Geometry
+            if o.Attributes.Name == "MirrorPlane1":
+                # The new exact plane fixture is adopted on Open; top-level kernel
+                # ownership tags are process-local. Pin its analytic surface and every
+                # trim edge byte-for-byte instead of comparing those ownership tags.
+                assert len(geom.Faces) == 1 and geom.Faces[0].IsPlanar() and not geom.IsSolid
+                return str((geom.Surfaces[0].ToNurbsSurface().Encode(),
+                            [edge.ToNurbsCurve().Encode() for edge in geom.Edges]))
+            return str(geom.Encode())
+        return sorted((o.Attributes.Name, o.Attributes.LayerIndex, int(o.Attributes.Mode), geometry_row(o))
                       for o in m.file.Objects)
 
     def by_id():
@@ -238,8 +248,12 @@ try:
             check(now["undo_count"] == info["undo_count"], f"{label}: no Undo record", now)
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "adapter.3dm")
-            check(model.save(path) and document(NarwhalModel.load(path)) == document(),
-                  f"{label}: survives save and reload exactly")
+            saved = model.save(path)
+            loaded_rows = document(NarwhalModel.load(path)) if saved else []
+            current_rows = document()
+            check(saved and loaded_rows == current_rows,
+                  f"{label}: survives save and reload exactly",
+                  sorted({row[0] for row in set(loaded_rows) ^ set(current_rows)}))
         return after
 
     def unchanged(label, base, action, message=None, raises=None):
@@ -657,6 +671,34 @@ try:
              "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror_3pt)})
         edit("Mirror XAxis Copy=No", "Mirror", ["Copy=No", "XAxis"],
              "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror_x)})
+    # Combined native policy: the remaining axis/Object modes use real SDK geometry.
+    # Host orchestration is required here; Rust sessions cannot drive Blender display/Undo.
+    from narwhal3d import bridge
+    _fixture_id, fixture = real_add_geometry(r3.Point(r3.Point3d(1, 2, 3)), "MirrorFixture")
+    plane_geom = r3.Brep.CreateFromSurface(r3.PlaneSurface(
+        r3.Plane.WorldXY(), r3.Interval(0, 4), r3.Interval(0, 4)).ToNurbsSurface())
+    _plane_id, plane_name = real_add_geometry(plane_geom, "MirrorPlane")
+    for axis, normal in (("YAxis", (1, 0, 0)), ("ZAxis", (0, 0, 1))):
+        matrix = commands._mirror_xform((0, 0, 0), normal)
+        edit(f"Mirror {axis} combined", "Mirror", ["Copy=No", axis],
+             "Mirrored 1 object(s)", undo="Mirror", select=[fixture],
+             expect=lambda matrix=matrix: {fixture: xf(fixture, matrix)})
+    matrix = commands._mirror_xform((0, 0, 0), (0, 0, 1))
+    edit("Mirror Object combined", "Mirror", ["Copy=No", "Object", plane_name],
+         "Mirrored 1 object(s)", undo="Mirror", select=[fixture],
+         expect=lambda: {fixture: xf(fixture, matrix)})
+    ctx.select_by_names(["Line2"])
+    # The accepted opt-in transform route still has no live preview projection.
+    # Assert honest absence rather than pretending a missing preview was qualified.
+    for command, lines in (("Rotate", ["1,1,0"]), ("Scale", ["1,2,0"]),
+                           ("Mirror", ["0,0,0"])):
+        st.start_command(command)
+        for line in lines:
+            st.feed_line(line)
+        check(st.active_command._native is not None
+              and st.active_command.live_xform((4, 5, 6)) is None,
+              f"{command}: opt-in live preview remains explicitly unimplemented")
+        st.cancel()
     # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.
     unchanged("Scale by zero", "Line", lambda: run("Scale", "1,2,0", "0"),
               "Scale: a scale factor of 0 would collapse the objects to a point")

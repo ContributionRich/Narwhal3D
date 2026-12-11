@@ -315,9 +315,16 @@ fn inline_retirement_needs_its_hosts_and_a_note() {
 fn reviewed_ui_inline_policy_is_ledgered() {
     let value = ledger();
     let entries = value["entries"].as_array().unwrap();
-    for (id, issue) in [("library-panel-inline-policy", 388), ("ai-panel-inline-policy", 378), ("ai-transcript-inline-layout", 378)] {
+    for (id, issue) in [
+        ("library-panel-inline-policy", 388),
+        ("ai-panel-inline-policy", 378),
+        ("ai-transcript-inline-layout", 378),
+    ] {
         let found = entries.iter().find(|e| e["id"] == id);
-        assert!(found.is_some(), "reviewed inline retirement {id} must remain inventoried");
+        assert!(
+            found.is_some(),
+            "reviewed inline retirement {id} must remain inventoried"
+        );
         let entry = found.unwrap();
         assert_eq!(entry["status"], "retired");
         assert_eq!(entry["inline"], true);

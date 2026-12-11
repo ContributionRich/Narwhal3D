@@ -863,8 +863,7 @@ impl Session {
                                     } else {
                                         Payload::RigidTransformObjects(self.object_set(), m)
                                     }
-                                } else if copy
-                                {
+                                } else if copy {
                                     Payload::CopyTransformed(self.object_set(), m, defining)
                                 } else {
                                     Payload::TransformObjects(self.object_set(), m, defining)
@@ -1061,7 +1060,7 @@ impl Session {
     /// the first reference point. Enter cancels, a typo re-prompts.
     fn second_reference(&mut self, input: Input, ctx: &Context) -> Step {
         if let Input::Text(t) = input {
-            if let Some(step) = self.protocol.try_option(t, ctx) {
+            if let Some(step) = self.protocol.feed_option(t, ctx) {
                 return step;
             }
         }
@@ -1588,7 +1587,8 @@ impl Session {
                 }
             }
         }
-        if self.awaiting_second && input != Input::Cancel {
+        if self.command != Some(CommandId::Mirror) && self.awaiting_second && input != Input::Cancel
+        {
             let step = next.second_reference(input, ctx);
             return Ok(next.after(request, step));
         }
@@ -1985,8 +1985,9 @@ impl Session {
             | Payload::CopyTransformed(_, m, ref defining) => {
                 m.iter().chain(defining.iter()).copied().collect()
             }
-            Payload::RigidTransformObjects(_, m)
-            | Payload::CopyRigidTransformed(_, m) => m.to_vec(),
+            Payload::RigidTransformObjects(_, m) | Payload::CopyRigidTransformed(_, m) => {
+                m.to_vec()
+            }
             Payload::CreateCircle(center, radius, [x, y], _) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }

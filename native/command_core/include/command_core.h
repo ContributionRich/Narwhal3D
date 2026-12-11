@@ -46,7 +46,7 @@ extern "C" {
 #define NC_COMMAND_ROTATE 10u /* #225: set, centre, angle or two reference points; Copy and UseLastCenter native */
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end, 3Point, Copy, XAxis/YAxis/ZAxis, Object */
-#define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u

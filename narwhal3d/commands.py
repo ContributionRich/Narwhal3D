@@ -10286,7 +10286,10 @@ class _NativeTransformCmd(_NativeEffectCommand):
         return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
 
     def _apply_native(self, ctx, reply):
-        self._native_copies = reply.effect_kind == native_command.EFFECT_COPY_TRANSFORMED
+        self._native_copies = reply.effect_kind in (
+            native_command.EFFECT_COPY_TRANSFORMED,
+            native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+        )
         self._native_ids = "added" if self._native_copies else "moved"
         self._native_moved = self._native_copies
         return _keeping_last_created(ctx, lambda: super(_NativeTransformCmd, self)._apply_native(ctx, reply))

@@ -1989,21 +1989,6 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         nc_session_destroy(s);
     }
     // Options the host performs are Unsupported (unchanged); declared ones refuse natively.
-    for (command, typed, at_step) in [
-    ] {
-        let (s, _) = create_command(command, 0, &ctx);
-        let mut request = 1;
-        if at_step == 1 {
-            feed(s, &with_context(text(1, 0, "1,1,0"), &ctx)).unwrap();
-            request = 2;
-        }
-        assert_eq!(
-            feed(s, &with_context(text(request, 0, typed), &ctx)).err(),
-            Some(UNSUPPORTED),
-            "{command} {typed}"
-        );
-        nc_session_destroy(s);
-    }
     for (command, name) in [(11, "Scale"), (12, "Mirror")] {
         let (s, _) = create_command(command, 0, &ctx);
         let r = feed(s, &with_context(text(1, 0, "s"), &ctx)).unwrap();
@@ -2290,7 +2275,7 @@ fn circle(revision: u64) -> SessionHandle {
     s
 }
 
-/// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
 fn tilted() -> ContextRecord {
     ContextRecord {
         origin: [1.0, -2.0, 0.5],
@@ -3068,7 +3053,6 @@ fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
     nc_session_destroy(s);
 }
 
-
 #[test]
 fn rotate_use_last_center_refuses_at_wrong_step_or_without_history_and_takes_host_point() {
     let selected = ["P"];
@@ -3178,39 +3162,8 @@ fn rotate_use_last_center_refuses_at_wrong_step_or_without_history_and_takes_hos
 // prompts below are Python's without the host's sticky "<r>" default, which the host owns
 // (it shows it and feeds it as typed text on Enter, as Scale's factor default).
 // MEASURED in the reference CAD application (#397): each step lists only its own options.
-const CIRCLE_CENTER_OPTIONS: &str =
-    "( Deformable=No  Vertical  2Point  3Point  Tangent  AroundCurve  FitPoints ):";
-const CIRCLE_RADIUS_OPTIONS: &str = "( Radius/Diameter=Radius  Orientation  Circumference  Area ):";
 
-fn circle_prompt(base: &str) -> String {
-    let options = if base.starts_with("Center") {
-        CIRCLE_CENTER_OPTIONS
-    } else {
-        CIRCLE_RADIUS_OPTIONS
-    };
-    format!("{base} {options}")
-}
-
-fn circle(revision: u64) -> SessionHandle {
-    let (s, first) = create_command(13, revision, ptr::null());
-    assert_eq!(
-        (first.transition, first.prompt),
-        (1, circle_prompt("Center of circle"))
-    );
-    s
-}
-
-/// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
-fn tilted() -> ContextRecord {
-    ContextRecord {
-        origin: [1.0, -2.0, 0.5],
-        xaxis: [0.6, 0.8, 0.0],
-        yaxis: [0.0, 0.0, 1.0],
-        zaxis: [0.8, -0.6, 0.0],
-        ..front("Millimeters", &[])
-    }
-}
-
+// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
 
 #[test]
 fn mirror_copy_toggles_between_copy_and_in_place_transform() {
@@ -3275,7 +3228,6 @@ fn mirror_copy_toggles_between_copy_and_in_place_transform() {
     );
     nc_session_destroy(s);
 }
-
 
 #[test]
 fn mirror_three_point_prompts_matrices_refusals_and_third_step_options() {
@@ -3393,7 +3345,6 @@ fn mirror_three_point_prompts_matrices_refusals_and_third_step_options() {
     assert_eq!(pts[3], [0.0, 0.0, 0.0]);
     nc_session_destroy(s);
 }
-
 
 #[test]
 fn mirror_axes_use_active_cplane_and_refuse_before_selection() {
@@ -3519,7 +3470,6 @@ fn mirror_axes_use_active_cplane_and_refuse_before_selection() {
     nc_session_destroy(s);
 }
 
-
 #[test]
 fn mirror_object_prompts_refusals_and_resolves_via_host_plane() {
     // Before selection: refused by name.
@@ -3627,36 +3577,5 @@ fn mirror_object_prompts_refusals_and_resolves_via_host_plane() {
 // prompts below are Python's without the host's sticky "<r>" default, which the host owns
 // (it shows it and feeds it as typed text on Enter, as Scale's factor default).
 // MEASURED in the reference CAD application (#397): each step lists only its own options.
-const CIRCLE_CENTER_OPTIONS: &str =
-    "( Deformable=No  Vertical  2Point  3Point  Tangent  AroundCurve  FitPoints ):";
-const CIRCLE_RADIUS_OPTIONS: &str = "( Radius/Diameter=Radius  Orientation  Circumference  Area ):";
 
-fn circle_prompt(base: &str) -> String {
-    let options = if base.starts_with("Center") {
-        CIRCLE_CENTER_OPTIONS
-    } else {
-        CIRCLE_RADIUS_OPTIONS
-    };
-    format!("{base} {options}")
-}
-
-fn circle(revision: u64) -> SessionHandle {
-    let (s, first) = create_command(13, revision, ptr::null());
-    assert_eq!(
-        (first.transition, first.prompt),
-        (1, circle_prompt("Center of circle"))
-    );
-    s
-}
-
-/// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
-fn tilted() -> ContextRecord {
-    ContextRecord {
-        origin: [1.0, -2.0, 0.5],
-        xaxis: [0.6, 0.8, 0.0],
-        yaxis: [0.0, 0.0, 1.0],
-        zaxis: [0.8, -0.6, 0.0],
-        ..front("Millimeters", &[])
-    }
-}
-
+// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).

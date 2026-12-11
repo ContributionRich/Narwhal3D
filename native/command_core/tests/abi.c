@@ -40,6 +40,18 @@ static NcReply reply(void) {
 }
 
 int main(void) {
+    /* Existing command IDs stay fixed; the only added effect IDs are Scale's 13/14. */
+    const unsigned commands[] = {NC_COMMAND_POINT, NC_COMMAND_DELETE, NC_COMMAND_HIDE,
+        NC_COMMAND_LOCK, NC_COMMAND_SHOW, NC_COMMAND_UNLOCK, NC_COMMAND_MOVE,
+        NC_COMMAND_LINE, NC_COMMAND_COPY, NC_COMMAND_ROTATE, NC_COMMAND_SCALE,
+        NC_COMMAND_MIRROR, NC_COMMAND_CIRCLE};
+    const unsigned effects[] = {NC_EFFECT_CREATE_POINT, NC_EFFECT_DELETE_OBJECTS,
+        NC_EFFECT_HIDE_OBJECTS, NC_EFFECT_LOCK_OBJECTS, NC_EFFECT_SHOW_HIDDEN,
+        NC_EFFECT_UNLOCK_LOCKED, NC_EFFECT_TRANSLATE_OBJECTS, NC_EFFECT_CREATE_LINE,
+        NC_EFFECT_COPY_OBJECTS, NC_EFFECT_TRANSFORM_OBJECTS, NC_EFFECT_COPY_TRANSFORMED,
+        NC_EFFECT_CREATE_CIRCLE, NC_EFFECT_RIGID_TRANSFORM_OBJECTS, NC_EFFECT_COPY_RIGID_TRANSFORMED};
+    for (unsigned i = 0; i < sizeof commands / sizeof commands[0]; ++i) CHECK(commands[i] == i + 1);
+    for (unsigned i = 0; i < sizeof effects / sizeof effects[0]; ++i) CHECK(effects[i] == i + 1);
     CHECK(nc_abi_version() == NC_ABI_VERSION);
     NcSessionConfig config = {NC_ABI_VERSION, sizeof config, NC_COMMAND_POINT, 0, 41, NULL};
     NcReply r = reply();
