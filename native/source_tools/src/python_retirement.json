@@ -2595,6 +2595,59 @@
       },
       "issue": 475,
       "note": "Retired in #475: tight NURBS curve bounding box (derivative root bracketing + bisection + knot/endpoint evaluation) moved into native/pure_core/src/bounding_box.rs and exposed via required narwhal3d/native_pure.py.curve_bounding_box."
+    },
+    {
+      "id": "edgepick-python-helpers",
+      "python_file": "narwhal3d/edgepick.py",
+      "symbols": [
+        "_basis_module",
+        "_full_knots"
+      ],
+      "bytes": 1680,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/edgepick.rs narwhal_pure_core_edgepick_evaluate_v1",
+      "status": "retired",
+      "reachable": "none: _basis_module direct-file loader and _full_knots knot expansion were deleted; edgepick.py calls narwhal_pure_core directly with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/edgepick.rs",
+          "spike/test_interpolate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/edgepick.rs pick_from_ranked tests best_d <= ON_EDGE_TOLERANCE before second_d: box_vertex_pick_is_refused_naming_competing_edges_and_distances RED",
+          "def _basis_module or def _full_knots reintroduced in narwhal3d/edgepick.py: ledger check RED"
+        ]
+      },
+      "issue": 315,
+      "note": "Removed the _basis_module direct-file loader and _full_knots helper; Rust accepts both openNURBS (n + p - 1) and full clamped (n + p + 1) knot vectors directly."
+    },
+    {
+      "id": "edgepick-python-inline",
+      "python_file": "narwhal3d/edgepick.py",
+      "symbols": [
+        "evaluate",
+        "sample",
+        "distance_to",
+        "ranked",
+        "pick"
+      ],
+      "bytes": 4820,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/edgepick.rs narwhal_pure_core_edgepick_evaluate_v1, narwhal_pure_core_edgepick_sample_v1, narwhal_pure_core_edgepick_distance_v1, narwhal_pure_core_edgepick_rank_v1, and narwhal_pure_core_edgepick_pick_v1",
+      "status": "retired",
+      "reachable": "none: narwhal3d/edgepick.py requires narwhal_pure_core edgepick ABI v1 and raises EdgePickError when missing or mismatched (no Python fallback)",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/edgepick.rs",
+          "spike/test_interpolate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/edgepick.rs pick_from_ranked tests best_d <= ON_EDGE_TOLERANCE before second_d: box_vertex_pick_is_refused_naming_competing_edges_and_distances RED"
+        ]
+      },
+      "issue": 315,
+      "note": "Inline retirement: pure-Python rational NURBS evaluation, uniform sampling, polyline segment-distance loop, ranking sort, and on-edge/ambiguity-ratio decision bodies inside these boundary wrappers were deleted; thin ctypes C ABI marshaling and EdgePickError formatting remain.",
+      "inline": true
     }
   ]
 }
