@@ -121,6 +121,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
+ "narwhal-startup",
  "narwhal_command_core",
  "serde",
  "serde_json",
@@ -129,6 +130,10 @@ dependencies = [
 
 [[package]]
 name = "narwhal-pure-core"
+version = "0.1.0"
+
+[[package]]
+name = "narwhal-startup"
 version = "0.1.0"
 
 [[package]]

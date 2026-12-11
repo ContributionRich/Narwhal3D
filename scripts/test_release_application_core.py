@@ -45,7 +45,8 @@ EXPORTS = ("narwhal_history_abi", "narwhal_history_json",
 JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
                "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
                "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
-               "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json")
+               "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
+               "narwhal_recent_files_abi", "narwhal_recent_files_json")
 COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
                    "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
@@ -74,6 +75,8 @@ def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1, clipboard
     library.narwhal_runtime_hash_file_v1 = lambda: None
     library.narwhal_clipboard_envelope_abi = lambda: clipboard_envelope_abi
     library.narwhal_clipboard_envelope_json = lambda: None
+    library.narwhal_recent_files_abi = lambda: 1
+    library.narwhal_recent_files_json = lambda: None
     for symbol in COMMAND_EXPORTS:
         setattr(library, symbol, lambda: 1)
     for symbol in missing:
@@ -166,7 +169,7 @@ class ApplicationPackaging(unittest.TestCase):
             (root / "launch/narwhal3d.png").write_bytes(b"icon")
             self.assertEqual({k: v for k, v in mac_build.source_inputs(root).items()
                               if k.startswith(("native/application_core/", "native/command_core/",
-                                                "native/pure_core/"))}, inputs)
+                                                "native/pure_core/", "native/startup/"))}, inputs)
         self.assertIn("native/command_core/src/engine.rs", inputs)
         self.assertIn("native/pure_core/src/coords_owned.rs", inputs)
         notices = (ROOT / "licenses/Native-Rust-Dependencies.txt").read_text()
@@ -700,7 +703,7 @@ class ApplicationPackaging(unittest.TestCase):
             crate = source / "native/application_core"
             crate.mkdir(parents=True)
             (crate / "Cargo.toml").write_text("source fixture")
-            for path_crate in ("command_core", "pure_core"):
+            for path_crate in ("command_core", "pure_core", "startup"):
                 (source / "native" / path_crate).mkdir(parents=True)
                 (source / "native" / path_crate / "Cargo.toml").write_text(path_crate)
             snapshot = root / "before.json"

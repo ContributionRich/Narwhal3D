@@ -74,6 +74,7 @@ APPLICATION_CORE_EXPORTS = (
     "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
     "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
     "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
+    "narwhal_recent_files_abi", "narwhal_recent_files_json",
     # Native command sessions (native/command_core), linked into this library.
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",

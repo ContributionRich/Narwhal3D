@@ -18,6 +18,7 @@
 pub mod admission;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
+pub mod recent_files;
 pub mod request;
 
 use std::ffi::{OsStr, OsString};
