@@ -72,16 +72,28 @@ class MetadataHostTests(unittest.TestCase):
             self.assertEqual(str(current.exception), message)
 
         self.assertEqual(aci.rgb_to_aci(ListSubclass([FloatSubclass(255), 0, 0])), (1, True))
-        self.assertEqual(aci.aci_to_rgb(1), ((255, 0, 0), None))
-        self.assertEqual(aci.aci_to_rgb(10), (None, "ACI 10-255 not implemented yet"))
-        for special, tag in ((0, "ByBlock"), (256, "ByLayer")):
-            rgb, err = aci.aci_to_rgb(special)
-            self.assertIsNone(rgb)
-            self.assertIn(tag, err)
-        for bad in (257, -1, 1.5, "7", None, True, [1], 9.0):
-            rgb, err = aci.aci_to_rgb(bad)
-            self.assertIsNone(rgb)
-            self.assertTrue(isinstance(err, str) and err)
+        standard = (
+            (1, (255, 0, 0)),
+            (2, (255, 255, 0)),
+            (3, (0, 255, 0)),
+            (4, (0, 255, 255)),
+            (5, (0, 0, 255)),
+            (6, (255, 0, 255)),
+            (7, (255, 255, 255)),
+            (8, (128, 128, 128)),
+            (9, (192, 192, 192)),
+        )
+        for index, rgb in standard:
+            self.assertEqual(aci.aci_to_rgb(index), (rgb, None))
+            self.assertEqual(aci.rgb_to_aci(rgb), (index, True))
+        for index in (10, 255):
+            self.assertEqual(aci.aci_to_rgb(index), (None, "ACI 10-255 not implemented yet"))
+        self.assertEqual(aci.aci_to_rgb(0), (None, "ACI 0 is ByBlock, not a concrete colour"))
+        self.assertEqual(aci.aci_to_rgb(256), (None, "ACI 256 is ByLayer, not a concrete colour"))
+        for bad_int in (-1, 257):
+            self.assertEqual(aci.aci_to_rgb(bad_int), (None, f"ACI index out of range (0-256): {bad_int}"))
+        for bad in (1.5, "7", None, True, [1], 9.0):
+            self.assertEqual(aci.aci_to_rgb(bad), (None, f"ACI index must be an integer, got {type(bad).__name__}"))
 
     def test_missing_or_malformed_native_routes_refuse(self):
         with patch.object(native, "_bindings", return_value=(None, None, None)):
