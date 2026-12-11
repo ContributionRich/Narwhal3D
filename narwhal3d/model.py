@@ -62,11 +62,16 @@ def _loaded_kernel():
 _BINDINGS = {"owner": None, "live": set(), "ever": set()}
 
 
+def _binding_store(kernel):
+    """Whether this process's native master store exists (so masters may exist)."""
+    return kernel is not None and getattr(kernel, "_STORE", None) is not None
+
+
 def _binding_kernel(model, claim=False):
     """The kernel if `model` owns the object bindings (claiming them when it is the
     document and the previous owner is another model), else None."""
     kernel = _loaded_kernel()
-    if kernel is None or getattr(kernel, "_STORE", None) is None:
+    if not _binding_store(kernel):
         return None              # no exact master exists in this process: nothing to bind
     state = sys.modules.get("narwhal3d.state")
     app = getattr(state, "app_state", None)
@@ -183,8 +188,9 @@ class _Snapshot(list):
     groups = None
     materials = None
     material_layers = None
-    #: The native exact master/recipe capture (`kernel.MasterStoreSnapshot`) taken with
-    #: this record, so Undo/Redo restores exact masters from application_core.
+    #: The exact-master route: None until an Undo history registers this snapshot and
+    #: takes its capture in Rust (then the payload's route), or the command's rollback
+    #: scope for a pre-command baseline (`NarwhalModel.baseline`).
     masters = None
     by_id = None
     names = None
@@ -1787,9 +1793,22 @@ class NarwhalModel:
             # unknown-extent edit) releases its master before this record is captured.
             for oid in [oid for oid in _BINDINGS["live"] if oid not in by_id]:
                 _unbind(binding, oid)
+        return out
+
+    def rollback_scope(self):
+        """A failed command's native rollback scope over the exact masters
+        (`kernel.MasterRollback`; release it when the command ends), or None when no
+        kernel is loaded and so no master can exist yet."""
         kernel = _loaded_kernel()
-        if kernel is not None:   # no kernel loaded means no master can exist yet
-            out.masters = kernel.master_store_snapshot()
+        return kernel.master_rollback() if kernel is not None else None
+
+    def baseline(self, rollback):
+        """A pre-command snapshot carrying its command's open rollback scope
+        (`kernel.MasterRollback`): if it later becomes an Undo record's ``before``, the
+        history adopts that scope's capture -- the masters as they were NOW, never as
+        they are when the record is written. The caller still releases `rollback`."""
+        out = self.snapshot()
+        out.masters = rollback
         return out
 
     def _set_base(self, snap):
@@ -1813,22 +1832,31 @@ class NarwhalModel:
                 if not isinstance(r3.CommonObject.Decode(record), r3.Material):
                     raise ValueError('snapshot contains an invalid material definition')
 
-    def restore(self, snap) -> int:
+    def restore(self, snap, rollback=None) -> int:
+        """Make the document equal to `snap`. A failed command passes its
+        `kernel.MasterRollback` as `rollback`: the exact masters then come back from
+        that native rollback scope, never from the snapshot's own capture."""
         if snap is None:
             return self.object_count()
         self.validate_restore(snap)
+        masters = rollback if rollback is not None else getattr(snap, 'masters', None)
         kernel = _loaded_kernel()
-        if kernel is not None and getattr(snap, 'masters', None) is not None:
-            # Additive and exact: the record's own native entries for the masters its
+        if masters is None and _binding_store(kernel):
+            # One Undo history: exact masters come back only from a history payload's
+            # capture or a command's rollback scope, never from a bare snapshot.
+            raise kernel.KernelError('masters_not_history_owned: restore a snapshot '
+                                     'through the Undo history or a rollback scope')
+        if kernel is not None and masters is not None:
+            # Additive and exact: the captured native entries for the masters its
             # proxies name come back before any proxy does.
-            kernel.master_store_restore(snap.masters,
-                                        (entry['geometry'] for entry in snap))
+            kernel.master_store_restore(masters, (entry['geometry'] for entry in snap))
         try:
-            return self._object_registry.restore(snap, self._restore_objects)
+            return self._object_registry.restore(
+                snap, lambda target: self._restore_objects(target, masters))
         finally:
             self._mirror_event("restore")      # a FAILED restore may have changed the document
 
-    def _restore_objects(self, snap) -> int:
+    def _restore_objects(self, snap, masters=None) -> int:
         """Make the document equal to `snap`. Returns the object count.
 
         Ids are preserved, so display objects and selections still resolve. Only the
@@ -1922,7 +1950,6 @@ class NarwhalModel:
                 _SUSPEND[0] -= 1
                 _mark_moved_batch(list(dict.fromkeys(list(removed) + added)), model=self)
             self.last_restore = {"removed": removed, "added": added}
-        masters = getattr(snap, "masters", None)
         binding = _binding_kernel(self) if masters is not None else None
         if binding is not None:
             # Each object returns natively to the master handle it was bound to in the

@@ -34,7 +34,7 @@ def digest(path):
 
 def source_inventory():
     # The crate plus the path crates it compiles (see Cargo.toml).
-    crates = (CRATE, ROOT / 'native/command_core', ROOT / 'native/pure_core')
+    crates = (CRATE, ROOT / 'native/command_core', ROOT / 'native/pure_core', ROOT / 'native/startup')
     return {p.relative_to(ROOT).as_posix(): digest(p) for crate in crates for p in sorted(crate.rglob('*'))
             if p.is_file() and 'target' not in p.relative_to(crate).parts}
 

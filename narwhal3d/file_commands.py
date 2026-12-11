@@ -688,26 +688,44 @@ def _data_dir():
             or os.path.join(os.path.expanduser("~"), ".local", "share", "narwhal3d"))
 
 
-def _recent():
-    from . import recent_files
+class _RecentStore:
+    """Thin facade over the native recent-files ABI1; no Python MRU logic."""
 
-    r = recent_files.RecentFiles(os.path.join(_data_dir(), "recent.json"))
-    r.load()
-    return r
+    def __init__(self, store_path, call):
+        self.store_path = store_path
+        self._call = call
+
+    def add(self, path):
+        from . import native_document_session
+        return native_document_session.recent_files_call(
+            {"op": "add", "store": self.store_path, "path": os.fspath(path)},
+            self._call,
+        )["path"]
+
+    def items(self):
+        from . import native_document_session
+        return list(native_document_session.recent_files_call(
+            {"op": "items", "store": self.store_path},
+            self._call,
+        )["items"])
+
+
+def _recent():
+    from . import native_document_session
+    call = native_document_session.bind_recent_files()
+    return _RecentStore(os.path.join(_data_dir(), "recent.json"), call)
 
 
 def recent_add(path):
     try:
-        r = _recent()
-        r.add(path)
-        r.save()
+        _recent().add(path)
     except Exception:  # noqa: BLE001 -- a recent list must never break a save
         pass
 
 
 def recent_items():
     try:
-        return list(_recent().items())
+        return _recent().items()
     except Exception:  # noqa: BLE001
         return []
 

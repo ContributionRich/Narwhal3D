@@ -1,47 +1,45 @@
-"""Optional Rust inversion of arc length on a NURBS curve (`arclength.PreparedLength`).
+"""Rust inversion of arc length (`arclength.PreparedLength`), the only route.
 
-Rust repeats `arclength._invert` on the prepared span table, evaluating the curve with
-the Near snap's port of openNURBS, so each parameter is bit-identical to the Python's
-(measured on Linux/glibc; the Windows and macOS runtimes are unmeasured).
-A length the Python must answer (a refusal, or the table's end branch) comes back
-marked, and the caller answers it in Python. The parameters are positions along an
-existing curve; this never changes document geometry.
+Rust repeats the retired `arclength._invert` on the prepared span table, evaluating
+the curve from its `Encode()` record with its class's own openNURBS evaluator
+(NurbsCurve, ArcCurve, LineCurve, PolylineCurve, PolyCurve), so each parameter is
+bit-identical to the retired route (frozen on Linux/glibc). A curve Rust does not read
+is refused by name (`ArcLengthRefused`); a missing library raises
+`NativeArcLengthError`. The parameters are positions along an existing curve; this never
+changes document geometry.
 """
 from __future__ import annotations
 
 import array
+import base64
 import ctypes
 import os
 from pathlib import Path
 import sys
 import threading
 
-import rhino3dm as r3
-
 _ENV = "NARWHAL_PURE_CORE"
-#: `out_status` value for a length the Python must answer
-PYTHON = 1
+#: `out_status` values
+DONE = 0
+OUTSIDE = 2
 _lock = threading.Lock()
 _signature = None
 _binding = None
 _native_calls = 0
-
-
-def _nurbs_data():
-    try:
-        from . import nurbs_data
-    except ImportError:          # loaded standalone (tests / probes)
-        import nurbs_data
-    return nurbs_data
-
 _D = ctypes.POINTER(ctypes.c_double)
+
+
+class NativeArcLengthError(RuntimeError):
+    """The pure-core library or its arc-length export is missing."""
+
+
+class ArcLengthRefused(ValueError):
+    """Rust does not measure this curve; the reason names it."""
 
 
 def _library_name():
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
     return "libnarwhal_pure_core.so"
 
 
@@ -49,34 +47,32 @@ def _arclength_binding():
     global _signature, _binding
     explicit = os.environ.get(_ENV)
     signature = explicit or "<packaged>"
-    if _signature == signature:
+    if _signature == signature and _binding is not None:
         return _binding
     with _lock:
-        if _signature == signature:
+        if _signature == signature and _binding is not None:
             return _binding
-        _signature, _binding = signature, None
         packaged = Path(__file__).resolve().parent / "native" / _library_name()
-        candidates = (Path(explicit).expanduser(),) if explicit else (packaged,)
-        for path in candidates:
-            if not path.is_file():
-                continue
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_parameters_at_lengths
-            except (AttributeError, OSError):
-                continue
-            fn.argtypes = [ctypes.c_size_t, _D, ctypes.c_size_t, _D, ctypes.c_size_t,
-                           ctypes.c_ubyte, ctypes.c_double, ctypes.c_double,
-                           _D, ctypes.c_size_t, _D, ctypes.c_double,
-                           _D, _D, ctypes.c_size_t, ctypes.c_double,
-                           _D, ctypes.c_size_t, _D, ctypes.POINTER(ctypes.c_ubyte)]
-            fn.restype = ctypes.c_int32
-            _binding = fn
-            return fn
-        return None
+        path = Path(explicit).expanduser() if explicit else packaged
+        try:
+            fn = ctypes.CDLL(str(path)).narwhal_pure_core_parameters_at_lengths_record
+        except (AttributeError, OSError) as exc:
+            raise NativeArcLengthError(f"pure-core arc-length export unavailable at {path}: {exc}") from exc
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
+                       _D, ctypes.c_size_t, _D, ctypes.c_double, ctypes.c_ubyte,
+                       _D, _D, ctypes.c_size_t, ctypes.c_double,
+                       _D, ctypes.c_size_t, _D, ctypes.POINTER(ctypes.c_ubyte)]
+        fn.restype = ctypes.c_int32
+        _signature, _binding = signature, fn
+        return fn
 
 
 def available():
-    return _arclength_binding() is not None
+    try:
+        _arclength_binding()
+    except NativeArcLengthError:
+        return False
+    return True
 
 
 def _doubles(values):
@@ -85,55 +81,45 @@ def _doubles(values):
 
 
 class PackedTable:
-    """One prepared curve and its span table as ctypes arrays, packed once."""
+    """One prepared curve's record and span table as ctypes arrays, packed once."""
 
-    __slots__ = ("args", "_keep")
+    __slots__ = ("args", "kind", "_keep")
 
     def __init__(self, curve, table, nodes, weights):
-        order, rational, knots, cvs = _nurbs_data().arrays(curve)   # homogeneous CVs
-        knots, c_knots = _doubles(knots)
-        cvs, c_cvs = _doubles(cvs)
+        record = base64.b64decode(curve.Encode()["data"])
         table_knots, c_table = _doubles(table.knots)
         cum, c_cum = _doubles(table.cum)
         nodes, c_nodes = _doubles(nodes)
         weights, c_weights = _doubles(weights)
-        self._keep = (knots, cvs, table_knots, cum, nodes, weights)
-        self.args = (order, c_knots, len(knots), c_cvs, len(cvs) // 4,
-                     int(rational), float(table.t0), float(table.t1),
-                     c_table, len(table_knots), c_cum, float(table.total),
+        self._keep = (record, table_knots, cum, nodes, weights)
+        self.kind = type(curve).__name__
+        self.args = (record, len(record), float(table.t0), float(table.t1),
+                     c_table, len(table_knots), c_cum, float(table.total), int(table.exact),
                      c_nodes, c_weights, len(nodes))
 
 
 def pack(curve, table, nodes, weights):
-    """The packing of a prepared `NurbsCurve` for :func:`parameters_at`, or ``None``."""
-    if _arclength_binding() is None or not isinstance(curve, r3.NurbsCurve):
-        return None
-    if len(table.cum) != len(table.knots) + 2:
-        return None
-    try:
-        return PackedTable(curve, table, nodes, weights)
-    except Exception:  # noqa: BLE001 -- the Python inversion remains the fallback
-        return None
+    """The packing of a prepared curve for :func:`parameters_at`."""
+    _arclength_binding()
+    return PackedTable(curve, table, nodes, weights)
 
 
 def parameters_at(packed, lengths, tolerance):
-    """``[(t, done)]`` for each of `lengths`, or ``None``.
-
-    ``done`` is False where the Python must answer that length (`t` is then NaN).
-    """
+    """``[(t, inside)]`` for each of `lengths`; ``inside`` is False (and `t` NaN) for a
+    length outside the curve, which the caller refuses by name."""
     global _native_calls
     fn = _arclength_binding()
-    if fn is None or packed is None:
-        return None
-    try:
-        values, c_values = _doubles(float(s) for s in lengths)
-        n = len(values)
-        out, c_out = _doubles(bytes(8 * n))
-        status = (ctypes.c_ubyte * n)()
-        code = fn(*packed.args, float(tolerance), c_values, n, c_out, status)
-    except Exception:  # noqa: BLE001 -- the Python inversion remains the fallback
-        return None
+    values, c_values = _doubles(float(s) for s in lengths)
+    n = len(values)
+    out, c_out = _doubles(bytes(8 * n))
+    status = (ctypes.c_ubyte * n)()
+    code = fn(*packed.args, float(tolerance), c_values, n, c_out, status)
+    if code == 1:
+        raise ArcLengthRefused(
+            f"arc length: this {packed.kind} is not a 3-D curve Rust reads (status {code})")
     if code != 0:
-        return None
+        raise ArcLengthRefused(
+            f"arc length: Rust cannot measure this {packed.kind} at tolerance "
+            f"{tolerance!r} (status {code})")
     _native_calls += 1
-    return [(out[i], status[i] != PYTHON) for i in range(n)]
+    return [(out[i], status[i] == DONE) for i in range(n)]

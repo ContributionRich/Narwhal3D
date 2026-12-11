@@ -351,7 +351,8 @@ class _NativeMasterStore:
     """ctypes binding of application_core master store ABI2 (see the C header)."""
 
     _STATUS = {1: 'absent', 2: 'generation mismatch', 3: 'invalid', 4: 'exists',
-               5: 'limit', 6: 'corrupt', 7: 'panic', 8: 'poisoned', 9: 'bound'}
+               5: 'limit', 6: 'corrupt', 7: 'panic', 8: 'poisoned', 9: 'bound',
+               13: 'rollback scope'}
 
     def __init__(self, library):
         import ctypes
@@ -368,22 +369,25 @@ class _NativeMasterStore:
                          c.c_size_t], c.c_int64),
             'drop_v1': ([c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'clear_v1': ([], c.c_int32),
-            'snapshot_v1': ([u64p], c.c_int32),
-            'restore_v1': ([c.c_uint64, c.c_char_p, c.c_size_t, u64p], c.c_int32),
-            'release_v1': ([c.c_uint64], c.c_int32),
             'stats_v1': ([u64p, u64p, u64p], c.c_int32),
             'bind_object_v1': ([c.c_char_p, c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'unbind_object_v1': ([c.c_char_p], c.c_int32),
             'copy_object_v1': ([c.c_char_p, c.c_char_p], c.c_int32),
             'object_v1': ([c.c_char_p, u64p, c.c_void_p, c.c_size_t], c.c_int64),
-            'restore_objects_v1': ([c.c_uint64, c.c_char_p, c.c_size_t, u64p], c.c_int32),
             'object_stats_v1': ([u64p], c.c_int32),
             'snapshot_equal_v1': ([c.c_uint64, c.c_uint64, u8p], c.c_int32),
+            'rollback_take_v1': ([u64p], c.c_int32),
+            'rollback_restore_v1': ([c.c_uint64, c.c_uint32, c.c_char_p, c.c_size_t,
+                                     c.c_char_p, c.c_size_t, u64p, u64p], c.c_int32),
+            'rollback_release_v1': ([c.c_uint64, u64p], c.c_int32),
+            'rollback_stats_v1': ([u64p], c.c_int32),
         }
         self._c = c
         try:
             for name, (args, result) in spec.items():
-                function = getattr(library, 'narwhal_master_store_' + name)
+                prefix = 'narwhal_master_' if name.startswith('rollback') else \
+                    'narwhal_master_store_'
+                function = getattr(library, prefix + name)
                 function.argtypes, function.restype = args, result
                 setattr(self, '_' + name, function)
         except AttributeError as exc:
@@ -438,26 +442,6 @@ class _NativeMasterStore:
     def clear(self):
         self._check(self._clear_v1(), 'clear')
 
-    def snapshot(self):
-        handle = self._c.c_uint64()
-        self._check(self._snapshot_v1(self._c.byref(handle)), 'snapshot')
-        return handle.value
-
-    def restore(self, handle, keys=None):
-        restored = self._c.c_uint64()
-        if keys is None:
-            status = self._restore_v1(handle, None, 0, self._c.byref(restored))
-        else:
-            data = '\n'.join(keys).encode('ascii')
-            if not data:
-                return 0
-            status = self._restore_v1(handle, data, len(data), self._c.byref(restored))
-        self._check(status, 'restore')
-        return restored.value
-
-    def release(self, handle):
-        return self._release_v1(handle) == 0
-
     def stats(self):
         c = self._c
         e, n, b, o = c.c_uint64(), c.c_uint64(), c.c_uint64(), c.c_uint64()
@@ -470,6 +454,30 @@ class _NativeMasterStore:
         equal = self._c.c_ubyte()
         self._check(self._snapshot_equal_v1(a, b, self._c.byref(equal)), 'compare')
         return bool(equal.value)
+
+    def rollback_take(self):
+        token = self._c.c_uint64()
+        self._check(self._rollback_take_v1(self._c.byref(token)), 'rollback take')
+        return token.value
+
+    def rollback_restore(self, token, keys=b'', objects=b'', whole=False):
+        c = self._c
+        restored, changed = c.c_uint64(), c.c_uint64()
+        self._check(self._rollback_restore_v1(token, int(whole), keys or None, len(keys),
+                                              objects or None, len(objects) // 16,
+                                              c.byref(restored), c.byref(changed)),
+                    'rollback restore')
+        return restored.value, changed.value
+
+    def rollback_release(self, token):
+        freed = self._c.c_uint64()
+        self._check(self._rollback_release_v1(token, self._c.byref(freed)), 'rollback release')
+        return freed.value
+
+    def open_rollbacks(self):
+        n = self._c.c_uint64()
+        self._check(self._rollback_stats_v1(self._c.byref(n)), 'rollback stats')
+        return n.value
 
     def bind_object(self, object_id, key, generation):
         k = key.encode('ascii')
@@ -495,14 +503,6 @@ class _NativeMasterStore:
         if n > len(out):
             raise KernelError('native master store returned an oversized key')
         return out.raw[:n].decode('ascii'), generation.value
-
-    def restore_objects(self, handle, object_ids):
-        data = b''.join(_object_bytes(o) for o in object_ids)
-        changed = self._c.c_uint64()
-        self._check(self._restore_objects_v1(handle, data, len(data) // 16,
-                                             self._c.byref(changed)), 'restore objects')
-        return changed.value
-
 
 #: Longest master key the native store admits (``MAX_KEY`` in master_store.rs).
 MAX_HANDLE_KEY = 256
@@ -665,59 +665,62 @@ def master_store_entry(geom):
             'sha256': digest.hex(), 'recipe': recipe, 'exact': exact}
 
 
-class MasterStoreSnapshot:
-    """A native copy-on-write capture of every exact master, owned by one Undo record.
+class MasterRollback:
+    """A scoped command-rollback token: application_core takes, restores and frees the
+    exact master capture. Never released by Python garbage collection: `release` (or
+    leaving the ``with`` scope) closes it natively, and closing a scope also frees
+    every scope opened inside it. A pre-command baseline carries its command's scope
+    (`NarwhalModel.baseline`); if that baseline becomes an Undo record's ``before``,
+    the history takes a copy of the scope's capture, and the scope stays the command's."""
 
-    Released natively when the record (or rollback value) holding it is dropped.
-    """
-
-    __slots__ = ('handle', '_finalizer', '__weakref__')
+    __slots__ = ('token',)
 
     def __init__(self):
-        import weakref
-        store = master_store()
-        self.handle = store.snapshot()
-        self._finalizer = weakref.finalize(self, store.release, self.handle)
+        self.token = master_store().rollback_take()
 
-    def adopt_into_history(self, attach):
-        """Transfer ownership of this capture to an application_core history payload.
+    def __enter__(self):
+        return self
 
-        `attach(handle)` must make Rust own the handle (or raise); only then is the
-        Python release detached, so the capture is released exactly once, natively.
-        """
-        if not self._finalizer.alive:
-            return
-        attach(self.handle)
-        self._finalizer.detach()
+    def __exit__(self, *_exc):
+        self.release()
 
     def restore(self, keys=None):
-        """Reinstate the captured exact entries of `keys` (all, plus every object
-        binding, when None)."""
-        # Entries come back with their original generations, so decoded shapes for
-        # those handles stay valid and a cache miss decodes the exact bytes on demand.
-        return master_store().restore(self.handle, None if keys is None else list(keys))
+        """Reinstate the captured entries of `keys` (every entry and binding when None)."""
+        if keys is None:
+            return master_store().rollback_restore(self.token, whole=True)[0]
+        data = '\n'.join(keys).encode('ascii')
+        return master_store().rollback_restore(self.token, keys=data)[0] if data else 0
 
     def restore_objects(self, object_ids):
         """Return each object to its captured binding (or unbound if it had none)."""
-        return master_store().restore_objects(self.handle, list(object_ids))
+        data = b''.join(_object_bytes(o) for o in object_ids)
+        return master_store().rollback_restore(self.token, objects=data)[1]
+
+    def release(self):
+        """Close this scope (idempotent once closed by an enclosing scope)."""
+        token, self.token = self.token, 0
+        if token:
+            try:
+                master_store().rollback_release(token)
+            except KernelError as exc:
+                if 'absent' not in str(exc):   # already freed with its enclosing scope
+                    raise
 
 
-def master_store_snapshot():
-    """Capture the native masters and object bindings for an Undo record (O(1), COW)."""
-    return MasterStoreSnapshot()
+def master_rollback():
+    """Open a command-rollback scope over the exact masters and bindings (O(1), COW)."""
+    return MasterRollback()
 
 
 def master_store_restore(snapshot, geometries, objects=None):
     """Before a document restore: reinstate the exact masters its proxies name.
 
-    `snapshot` is the record's :class:`MasterStoreSnapshot` (None for a record made
-    before the native store existed). `objects`, when given, names every document object
+    `snapshot` is the master route of a history record's payload (Undo/Redo), or a
+    command's :class:`MasterRollback` for a failed-command rollback. `objects`, when given, names every document object
     the restore may touch (the record's and the live document's): each returns natively
     to the master handle it was bound to in the record, or is unbound if it was absent.
     Returns how many entries were reinstated.
     """
-    if snapshot is None:
-        return 0
     keys = []
     for geom in geometries:
         key = master_key_of(geom)
@@ -869,7 +872,7 @@ class _MasterRegistrySnapshot:
     __hash__ = None
 
     def __init__(self):
-        self._native = master_store_snapshot()
+        self._native = master_rollback()
         self._entries = master_count()
         # Decoded objects of the captured handles, so a rollback after a process-style
         # reset hands back the SAME shapes. Re-admitted only for handles the native
@@ -895,7 +898,7 @@ class _MasterRegistrySnapshot:
         """Same native masters (key, generation, recipe) and object bindings."""
         if not isinstance(other, _MasterRegistrySnapshot):
             return NotImplemented
-        return master_store().snapshots_equal(self._native.handle, other._native.handle)
+        return master_store().snapshots_equal(self._native.token, other._native.token)
 
 
 def record_recipe(geom, recipe):
@@ -993,6 +996,13 @@ def restore_master_registry(snapshot):
             if store.info(key)[0] == generation:
                 _DECODED.setdefault((key, generation), shape)
     collect_masters()
+
+
+def release_master_registry(snapshot):
+    """Close the rollback scope of a :func:`master_registry_snapshot` value."""
+    native = getattr(snapshot, '_native', None)
+    if native is not None:
+        native.release()
 
 
 def replace_document_masters(bindings):

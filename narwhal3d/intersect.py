@@ -5,19 +5,21 @@ rhino3dm ships only analytic primitive intersections
 curve/curve intersection, which `Trim`, `Split`, `Fillet`, `CurveBoolean`,
 `Extend` and intersection-`Divide` all need.
 
-ALGORITHM -- recursive bounding-box subdivision:
+ALGORITHM -- recursive bounding-box subdivision, run in Rust (`native_intersect`,
+native/pure_core/src/curvex.rs) with openNURBS's own Split, bounding box and evaluation
+ported for each curve class, bit for bit:
 
 * A NURBS curve lies inside the bounding box of its control polygon (convex-hull
-  property), and `Curve.GetBoundingBox` returns exactly that, so two spans whose
-  boxes (inflated by `tol`) do not overlap cannot intersect and are pruned.
-* Otherwise each still-curved span is halved with `Curve.Split` (exact, and it
-  PRESERVES the original parameterisation -- MEASURED -- so a sub-curve's
-  parameter is directly a parameter on the input curve), and the pairs recurse.
-* A near-linear span pair is the base case: `Intersection.LineLine` on the two
-  chords (falling back to the closest approach of the two segments when the
-  chords are parallel -- the tangent case), then a few Newton steps on the true
-  sub-curves refine the hit. A depth limit stops the otherwise non-terminating
-  recursion at a tangency, where the boxes overlap to arbitrary depth.
+  property), and `GetBoundingBox` returns exactly that, so two spans whose boxes
+  (inflated by `tol`) do not overlap cannot intersect and are pruned.
+* Otherwise each still-curved span is halved with `Split` (exact, and it preserves the
+  original parameterisation, so a sub-curve's parameter is a parameter on the input).
+* A near-linear span pair is the base case: `Intersection.LineLine` on the two chords
+  (the closest approach of the two segments when the chords are parallel), then Newton
+  steps on the true sub-curves refine the hit. A depth limit stops the recursion at a
+  tangency, where the boxes overlap to arbitrary depth.
+* A pair Rust does not intersect (a `BrepEdge`, an invalid curve) is refused by name
+  (`native_intersect.CurveIntersectRefused`, a ValueError); nothing answers in its place.
 
 ACCURACY: transversal crossings are
 refined by Newton to <= 1e-12 (two lines match `Intersection.LineLine` to machine
@@ -104,158 +106,19 @@ def curve_curve(a, b, tol=1e-6, max_depth=40):
 
 
 def _point_hits(a, b, tol, max_depth):
-    """Every point crossing of `a` and `b`, with no overlap check: the native solver when it
-    applies, else the Python subdivision."""
-    native = _native_point_hits(a, b, tol, max_depth)
-    if native is not None:
-        return [CurveX(point, t_a, t_b) for point, t_a, t_b in native]
-    hits = []
-    _subdivide(a, b, tol, 0, max_depth, hits)
-    return _dedupe(hits, tol)
+    """Every point crossing of `a` and `b`, with no overlap check, from Rust
+    (`native_intersect.point_hits`). A pair Rust does not intersect raises
+    `native_intersect.CurveIntersectRefused` (a ValueError) naming why."""
+    hits = _native().point_hits(a, b, tol, max_depth)
+    return [CurveX(point, t_a, t_b) for point, t_a, t_b in hits]
 
 
-def _native_point_hits(a, b, tol, max_depth):
-    """`_dedupe(_subdivide(...))` from Rust for two valid NURBS curves, or None.
-
-    `native_intersect` repeats the recursion with `Split`, `GetBoundingBox`, `PointAt`
-    and `Intersection.LineLine` ported from openNURBS, bit for bit. MEASURED
-    (i7-9700K): the recursion took 45-54 ms on a pair of 20-point cubics or a cubic
-    and a circle. Any other curve keeps the Python recursion.
-    """
+def _native():
     try:
         from . import native_intersect
     except ImportError:          # loaded standalone (tests / probes)
         import native_intersect
-    return native_intersect.point_hits(a, b, tol, max_depth)
-
-
-# ---------------------------------------------------------------------------
-# recursion
-# ---------------------------------------------------------------------------
-
-def _subdivide(ca, cb, tol, depth, max_depth, out):
-    if not _boxes_overlap(ca.GetBoundingBox(), cb.GetBoundingBox(), tol):
-        return
-    a_lin = _is_linear_enough(ca, tol)
-    b_lin = _is_linear_enough(cb, tol)
-    forced = depth >= max_depth
-    if (a_lin and b_lin) or forced:
-        hit = _base_case(ca, cb, tol)
-        if hit is not None:
-            out.append(hit)
-        return
-    a_parts = (ca,) if a_lin else (_split_mid(ca) or (ca,))
-    b_parts = (cb,) if b_lin else (_split_mid(cb) or (cb,))
-    if a_parts == (ca,) and b_parts == (cb,):
-        # neither could be split further -> treat as base case (avoid infinite loop)
-        hit = _base_case(ca, cb, tol)
-        if hit is not None:
-            out.append(hit)
-        return
-    for x in a_parts:
-        for y in b_parts:
-            _subdivide(x, y, tol, depth + 1, max_depth, out)
-
-
-def _split_mid(c):
-    d = c.Domain
-    tm = 0.5 * (d.T0 + d.T1)
-    try:
-        pieces = c.Split(tm)
-    except Exception:  # noqa: BLE001
-        return None
-    if not pieces or len(pieces) < 2 or pieces[0] is None or pieces[1] is None:
-        return None
-    return (pieces[0], pieces[1])
-
-
-def _base_case(ca, cb, tol):
-    a0, a1 = _pt(ca.PointAtStart), _pt(ca.PointAtEnd)
-    b0, b1 = _pt(cb.PointAtStart), _pt(cb.PointAtEnd)
-    # chord parameters u (on a's chord) and v (on b's chord), both in [0, 1]
-    la = r3.Line(ca.PointAtStart, ca.PointAtEnd)
-    lb = r3.Line(cb.PointAtStart, cb.PointAtEnd)
-    ok, u, v = r3.Intersection.LineLine(la, lb)
-    if ok and _in01(u) and _in01(v):
-        u = _clamp(u, 0.0, 1.0)
-        v = _clamp(v, 0.0, 1.0)
-    else:
-        # parallel chords / crossing outside the segments: closest approach
-        u, v = _segment_closest(a0, a1, b0, b1)
-
-    da, db = ca.Domain, cb.Domain
-    t_a = da.T0 + (da.T1 - da.T0) * u
-    t_b = db.T0 + (db.T1 - db.T0) * v
-    t_a, t_b, gap, point = _newton(ca, cb, t_a, t_b)
-    if gap > max(tol, 1e-9):
-        return None
-    return CurveX(point, t_a, t_b)
-
-
-# ---------------------------------------------------------------------------
-# Newton refinement on the true sub-curves
-# ---------------------------------------------------------------------------
-
-def _newton(ca, cb, t_a, t_b, iters=20):
-    da, db = ca.Domain, cb.Domain
-    for _ in range(iters):
-        Pa, Pb = ca.PointAt(t_a), cb.PointAt(t_b)
-        fx, fy, fz = Pa.X - Pb.X, Pa.Y - Pb.Y, Pa.Z - Pb.Z
-        gap = math.sqrt(fx * fx + fy * fy + fz * fz)
-        if gap <= 1e-14:
-            return t_a, t_b, gap, (Pa.X, Pa.Y, Pa.Z)
-        va = _velocity(ca, t_a)
-        vb = _velocity(cb, t_b)
-        # solve [va, -vb] . [dta, dtb] = -(Pa - Pb), in the plane of largest spread
-        step = _solve2(va, vb, (fx, fy, fz))
-        if step is None:
-            break                       # singular (parallel) -> tangency
-        dta, dtb = step
-        next_a = _clamp(t_a - dta, da.T0, da.T1)
-        next_b = _clamp(t_b - dtb, db.T0, db.T1)
-        if next_a == t_a and next_b == t_b:
-            break                       # fixed point: the remaining iterations would repeat it
-        t_a, t_b = next_a, next_b
-    Pa, Pb = ca.PointAt(t_a), cb.PointAt(t_b)
-    gap = math.dist((Pa.X, Pa.Y, Pa.Z), (Pb.X, Pb.Y, Pb.Z))
-    mid = ((Pa.X + Pb.X) / 2, (Pa.Y + Pb.Y) / 2, (Pa.Z + Pb.Z) / 2)
-    return t_a, t_b, gap, mid
-
-
-def _solve2(va, vb, f):
-    """Solve [va -vb][dta dtb]^T = f for the two best-conditioned coordinates."""
-    # unknowns dta, dtb; equations per coordinate: va[k]*dta - vb[k]*dtb = f[k]
-    coords = (0, 1, 2)
-    best = None
-    for i in coords:
-        for j in coords:
-            if j <= i:
-                continue
-            a11, a12 = va[i], -vb[i]
-            a21, a22 = va[j], -vb[j]
-            det = a11 * a22 - a12 * a21
-            if best is None or abs(det) > abs(best[0]):
-                best = (det, a11, a12, a21, a22, f[i], f[j])
-    if best is None or abs(best[0]) < 1e-18:
-        return None
-    det, a11, a12, a21, a22, c1, c2 = best
-    dta = (c1 * a22 - a12 * c2) / det
-    dtb = (a11 * c2 - c1 * a21) / det
-    return dta, dtb
-
-
-def _velocity(c, t):
-    d = c.Domain
-    h = (d.T1 - d.T0) * 1e-6
-    if h <= 0:
-        h = 1e-9
-    t0 = max(t - h, d.T0)
-    t1 = min(t + h, d.T1)
-    if t1 <= t0:
-        t1 = min(d.T1, t0 + h)
-    p0, p1 = c.PointAt(t0), c.PointAt(t1)
-    dt = (t1 - t0) or 1e-12
-    return ((p1.X - p0.X) / dt, (p1.Y - p0.Y) / dt, (p1.Z - p0.Z) / dt)
+    return native_intersect
 
 
 # ---------------------------------------------------------------------------
@@ -460,88 +323,11 @@ def _closest_param_sampled(curve, p, samples=200):
 
 
 # ---------------------------------------------------------------------------
-# dedupe + small geometry helpers
+# small helpers
 # ---------------------------------------------------------------------------
-
-def _dedupe(hits, tol):
-    thresh = max(tol, 1e-9)
-    kept = []
-    for h in sorted(hits, key=lambda x: x.t_a):
-        if any(math.dist(h.point, k.point) <= thresh for k in kept):
-            continue
-        kept.append(h)
-    return kept
-
-
-def _boxes_overlap(a, b, tol):
-    return (a.Min.X - tol <= b.Max.X and b.Min.X - tol <= a.Max.X and
-            a.Min.Y - tol <= b.Max.Y and b.Min.Y - tol <= a.Max.Y and
-            a.Min.Z - tol <= b.Max.Z and b.Min.Z - tol <= a.Max.Z)
-
-
-def _is_linear_enough(c, tol):
-    d = c.Domain
-    a, b = _pt(c.PointAtStart), _pt(c.PointAtEnd)
-    dev = 0.0
-    for f in (0.25, 0.5, 0.75):
-        t = d.T0 + (d.T1 - d.T0) * f
-        dev = max(dev, _point_line_dist(_pt(c.PointAt(t)), a, b))
-    return dev <= tol
-
-
-def _point_line_dist(p, a, b):
-    ax, ay, az = a
-    bx, by, bz = b
-    px, py, pz = p
-    ux, uy, uz = bx - ax, by - ay, bz - az
-    ulen = math.sqrt(ux * ux + uy * uy + uz * uz)
-    if ulen < 1e-15:
-        return math.dist(p, a)
-    wx, wy, wz = px - ax, py - ay, pz - az
-    cx = wy * uz - wz * uy
-    cy = wz * ux - wx * uz
-    cz = wx * uy - wy * ux
-    return math.sqrt(cx * cx + cy * cy + cz * cz) / ulen
-
-
-def _segment_closest(p1, p2, p3, p4):
-    """Parameters (s, t) in [0,1] of the closest points on segments p1p2, p3p4."""
-    d1 = tuple(p2[i] - p1[i] for i in range(3))
-    d2 = tuple(p4[i] - p3[i] for i in range(3))
-    r = tuple(p1[i] - p3[i] for i in range(3))
-    a = sum(d1[i] * d1[i] for i in range(3))
-    e = sum(d2[i] * d2[i] for i in range(3))
-    f = sum(d2[i] * r[i] for i in range(3))
-    if a < 1e-18 and e < 1e-18:
-        return 0.0, 0.0
-    if a < 1e-18:
-        return 0.0, _clamp(f / e, 0.0, 1.0)
-    c = sum(d1[i] * r[i] for i in range(3))
-    if e < 1e-18:
-        return _clamp(-c / a, 0.0, 1.0), 0.0
-    bb = sum(d1[i] * d2[i] for i in range(3))
-    denom = a * e - bb * bb
-    s = _clamp((bb * f - c * e) / denom, 0.0, 1.0) if denom > 1e-18 else 0.0
-    t = (bb * s + f) / e
-    if t < 0.0:
-        t = 0.0
-        s = _clamp(-c / a, 0.0, 1.0)
-    elif t > 1.0:
-        t = 1.0
-        s = _clamp((bb - c) / a, 0.0, 1.0)
-    return s, t
-
 
 def _pt(p):
     return (p.X, p.Y, p.Z)
-
-
-def _in01(x, slack=1e-9):
-    return -slack <= x <= 1.0 + slack
-
-
-def _clamp(x, lo, hi):
-    return lo if x < lo else hi if x > hi else x
 
 
 # ---------------------------------------------------------------------------
