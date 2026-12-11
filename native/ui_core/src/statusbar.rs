@@ -623,14 +623,17 @@ pub fn resolve_layer_name(
     }
     let unique: BTreeSet<i64> = selected_layer_indices.iter().copied().collect();
     if unique.len() == 1 {
-        let idx = *unique.iter().next().unwrap();
-        if idx >= 0 && (idx as usize) < layer_names.len() {
-            return Some(layer_names[idx as usize].clone());
+        if let Some(&idx) = unique.iter().next() {
+            if let Ok(index) = usize::try_from(idx) {
+                if let Some(name) = layer_names.get(index) {
+                    return Some(name.clone());
+                }
+            }
         }
     } else if unique.len() > 1 {
         return Some("varies".to_string());
     }
-    Some(layer_names[0].clone())
+    layer_names.first().cloned()
 }
 
 /// Validate a status-bar unit selection (`op = 8`).

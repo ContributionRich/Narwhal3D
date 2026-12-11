@@ -6,12 +6,14 @@ Run:
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,25 +171,131 @@ class StatusbarNativeAdapterTests(unittest.TestCase):
         self.assertEqual(cells[2]["text"], "Inches  \u25be")
         self.assertTrue(cells[5]["depress"])
 
-    def test_missing_library_fails_closed_with_named_error(self):
-        probe = (
-            "import importlib.util, pathlib\n"
+    def test_render_pane_info_and_screenshot_state_deepcopy(self):
+        state = {
+            "ortho": True,
+            "grid_snap": False,
+            "gumball": {"on": True, "alignment": "World"},
+        }
+        self.assertEqual(sbar.render_pane_info("ortho", state), ("Ortho", True))
+        self.assertEqual(sbar.render_pane_info("grid_snap", state), ("Grid Snap", False))
+        self.assertEqual(sbar.render_pane_info("gumball", state), ("Gumball (World)", True))
+        with self.assertRaises(KeyError):
+            sbar.render_pane_info("nosuchpane", state)
+
+        snap1 = sbar.screenshot_state()
+        snap1["gumball"]["on"] = False
+        snap1["gumball"]["alignment"] = "Object"
+        snap2 = sbar.screenshot_state()
+        self.assertTrue(snap2["gumball"]["on"])
+        self.assertEqual(snap2["gumball"]["alignment"], "CPlane")
+
+    def test_host_click_toggles_ortho_grid_snap_and_gumball(self):
+        # Execute the real statusbar_click function from narwhal3d/ui.py against
+        # the real native ui_core library with stateful host toggle callbacks.
+        ui_src = (ROOT / "narwhal3d" / "ui.py").read_text("utf-8")
+        tree = ast.parse(ui_src)
+        click_node = next(
+            n for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "statusbar_click"
+        )
+        host = {"ortho": False, "grid_snap": False, "gumball": False}
+
+        def toggle_ortho():
+            host["ortho"] = not host["ortho"]
+            return f"Ortho is {'on' if host['ortho'] else 'off'}"
+
+        def toggle_grid_snap():
+            host["grid_snap"] = not host["grid_snap"]
+            return f"Grid Snap is {'on' if host['grid_snap'] else 'off'}"
+
+        def set_gumball(on):
+            host["gumball"] = bool(on)
+            return host["gumball"]
+
+        ns = {
+            "sbar": sbar,
+            "bpy": types.SimpleNamespace(app=types.SimpleNamespace(background=True)),
+            "_statusbar_cplane_mode": True,
+            "snap_settings": lambda: None,
+            "_statusbar_layer_name": lambda: "Default",
+            "osnap_panel_visible": lambda: False,
+            "toggle_ortho": toggle_ortho,
+            "toggle_grid_snap": toggle_grid_snap,
+            "gumball_enabled": lambda: host["gumball"],
+            "set_gumball": set_gumball,
+        }
+        exec(compile(ast.Module(body=[click_node], type_ignores=[]), "ui.py", "exec"), ns)
+        statusbar_click = ns["statusbar_click"]
+
+        # Ortho: False -> True -> False
+        self.assertEqual(statusbar_click("ortho"), "Ortho is on")
+        self.assertTrue(host["ortho"])
+        self.assertEqual(sbar.render_pane_info("ortho", {"ortho": host["ortho"]}), ("Ortho", True))
+        self.assertEqual(statusbar_click("ortho"), "Ortho is off")
+        self.assertFalse(host["ortho"])
+        self.assertEqual(sbar.render_pane_info("ortho", {"ortho": host["ortho"]}), ("Ortho", False))
+
+        # Grid Snap: False -> True -> False
+        self.assertEqual(statusbar_click("grid_snap"), "Grid Snap is on")
+        self.assertTrue(host["grid_snap"])
+        self.assertEqual(
+            sbar.render_pane_info("grid_snap", {"grid_snap": host["grid_snap"]}),
+            ("Grid Snap", True),
+        )
+        self.assertEqual(statusbar_click("grid_snap"), "Grid Snap is off")
+        self.assertFalse(host["grid_snap"])
+
+        # Gumball: False -> True -> False
+        self.assertEqual(statusbar_click("gumball"), "Gumball is on")
+        self.assertTrue(host["gumball"])
+        gb_state = {"gumball": {"on": host["gumball"], "alignment": "CPlane"}}
+        self.assertEqual(sbar.render_pane_info("gumball", gb_state), ("Gumball (CPlane)", True))
+        cells = sbar.layout_cells(gb_state, 242.0, 0.42)
+        gb_cell = next(c for c in cells if c["id"] == "gumball")
+        self.assertTrue(gb_cell["depress"])
+        self.assertEqual(statusbar_click("gumball"), "Gumball is off")
+        self.assertFalse(host["gumball"])
+
+        # CPlane readout toggle: CPlane -> World -> CPlane
+        self.assertEqual(statusbar_click("cplane"), "Coordinate readout: World")
+        self.assertFalse(ns["_statusbar_cplane_mode"])
+        self.assertEqual(statusbar_click("cplane"), "Coordinate readout: CPlane")
+        self.assertTrue(ns["_statusbar_cplane_mode"])
+
+    def test_lazy_import_and_missing_library_fails_closed_with_named_error(self):
+        import_only = (
+            "import importlib.util\n"
             f"spec = importlib.util.spec_from_file_location('sb', {str(ROOT / 'narwhal3d' / 'statusbar.py')!r})\n"
             "mod = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(mod)\n"
+            "assert mod._MODEL is None\n"
         )
+        use_probe = import_only + "mod.panes()\n"
         for bad_val in ("", str(ROOT / "nonexistent_narwhal_ui_core.so")):
             env = dict(os.environ)
             env["NARWHAL_UI_CORE_LIBRARY"] = bad_val
-            proc = subprocess.run(
-                [sys.executable, "-B", "-c", probe],
+            imp = subprocess.run(
+                [sys.executable, "-B", "-c", import_only],
                 cwd=str(ROOT),
                 env=env,
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            self.assertNotEqual(proc.returncode, 0, f"expected fail-closed for {bad_val!r}")
+            self.assertEqual(
+                imp.returncode, 0,
+                f"lazy import must not crash for {bad_val!r}: {imp.stderr}",
+            )
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", use_probe],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0, f"expected fail-closed on first use for {bad_val!r}")
             self.assertIn("RuntimeError", proc.stderr)
 
 

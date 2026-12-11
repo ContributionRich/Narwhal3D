@@ -7,6 +7,7 @@ missing or ABI-mismatched native libraries fail closed with ``RuntimeError``.
 """
 from __future__ import annotations
 
+import copy
 import ctypes as C
 import importlib.util
 import json
@@ -123,22 +124,52 @@ def _coerce_state(state):
     return out
 
 
-_MODEL = _eval(_OP_MODEL, {})
-COORD_FIELD_WIDTH: int = int(_MODEL["coord_field_width"])
-ALIGNMENTS: tuple[str, ...] = tuple(_MODEL["alignments"])
-PANES: list[Pane] = [
-    Pane(p["id"], p["label"], p["kind"], bool(p["clickable"]), int(p["width_chars"]))
-    for p in _MODEL["panes"]
-]
-_PANE_BY_ID: dict[str, Pane] = {p.id: p for p in PANES}
-STATUS_UNIT_OPTIONS: tuple[str, ...] = tuple(_MODEL["unit_options"])
-STATUS_TOLERANCES: tuple[float, ...] = tuple(float(v) for v in _MODEL["tolerances"])
-STATUSBAR_UNIMPLEMENTED: frozenset[str] = frozenset(_MODEL["unimplemented"])
-STATUSBAR_UNITS_PER_CHAR: float = float(_MODEL["units_per_char"])
-STATUSBAR_RIGHT_CLICK_MENUS: dict[str, str] = dict(_MODEL["right_click_menus"])
+_MODEL: dict | None = None
+_MODEL_ATTRS: dict[str, object] | None = None
+_PANE_BY_ID: dict[str, Pane] | None = None
+
+
+def _model() -> dict:
+    global _MODEL, _MODEL_ATTRS, _PANE_BY_ID
+    if _MODEL is None:
+        m = _eval(_OP_MODEL, {})
+        pane_list = [
+            Pane(p["id"], p["label"], p["kind"], bool(p["clickable"]), int(p["width_chars"]))
+            for p in m["panes"]
+        ]
+        _PANE_BY_ID = {p.id: p for p in pane_list}
+        _MODEL_ATTRS = {
+            "COORD_FIELD_WIDTH": int(m["coord_field_width"]),
+            "ALIGNMENTS": tuple(m["alignments"]),
+            "PANES": pane_list,
+            "STATUS_UNIT_OPTIONS": tuple(m["unit_options"]),
+            "STATUS_TOLERANCES": tuple(float(v) for v in m["tolerances"]),
+            "STATUSBAR_UNIMPLEMENTED": frozenset(m["unimplemented"]),
+            "STATUSBAR_UNITS_PER_CHAR": float(m["units_per_char"]),
+            "STATUSBAR_RIGHT_CLICK_MENUS": dict(m["right_click_menus"]),
+        }
+        _MODEL = m
+    return _MODEL
+
+
+def __getattr__(name: str):
+    if name in (
+        "COORD_FIELD_WIDTH",
+        "ALIGNMENTS",
+        "PANES",
+        "STATUS_UNIT_OPTIONS",
+        "STATUS_TOLERANCES",
+        "STATUSBAR_UNIMPLEMENTED",
+        "STATUSBAR_UNITS_PER_CHAR",
+        "STATUSBAR_RIGHT_CLICK_MENUS",
+    ):
+        _model()
+        return _MODEL_ATTRS[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def pane(pane_id: str) -> Pane:
+    _model()
     try:
         return _PANE_BY_ID[pane_id]
     except KeyError:
@@ -147,11 +178,13 @@ def pane(pane_id: str) -> Pane:
 
 
 def panes() -> list[Pane]:
-    return list(PANES)
+    _model()
+    return list(_MODEL_ATTRS["PANES"])
 
 
 def pane_ids() -> list[str]:
-    return [p.id for p in PANES]
+    _model()
+    return [p.id for p in _MODEL_ATTRS["PANES"]]
 
 
 def is_clickable(pane_id: str) -> bool:
@@ -163,29 +196,30 @@ def pane_width_chars(pane_id: str) -> int:
 
 
 def coordinate_placeholder() -> str:
-    return str(_MODEL["coordinate_placeholder"])
+    return str(_model()["coordinate_placeholder"])
 
 
 def compact_coordinates(value) -> str:
     return _eval(_OP_COMPACT_COORDS, {"coordinates": _coerce_coords(value)})["text"]
 
 
-def render(pane_id: str, state: dict) -> str:
+def render_pane_info(pane_id: str, state: dict) -> tuple[str, bool]:
     res = _eval(_OP_RENDER_PANE, {"pane_id": str(pane_id), "state": _coerce_state(state)})
     if not res.get("ok"):
         raise KeyError(res["message"])
-    return res["text"]
+    return res["text"], bool(res["active"])
+
+
+def render(pane_id: str, state: dict) -> str:
+    return render_pane_info(pane_id, state)[0]
 
 
 def is_active(pane_id: str, state: dict) -> bool:
-    res = _eval(_OP_RENDER_PANE, {"pane_id": str(pane_id), "state": _coerce_state(state)})
-    if not res.get("ok"):
-        raise KeyError(res["message"])
-    return bool(res["active"])
+    return render_pane_info(pane_id, state)[1]
 
 
 def screenshot_state() -> dict:
-    return json.loads(json.dumps(_MODEL["screenshot_state"]))
+    return copy.deepcopy(_model()["screenshot_state"])
 
 
 def layout_cells(state: dict, coordinate_slot_w: float, units_per_char: float,

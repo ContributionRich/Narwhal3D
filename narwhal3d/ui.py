@@ -12647,8 +12647,21 @@ def _show_cmdbar_header():
 #: without padding the bar out. Too small clips text; too large wastes the strip.
 #: The gate that matters is not this number but that the row does not MOVE, which
 #: the live-window UI checks asserts from real pixels.
-STATUSBAR_UNITS_PER_CHAR = sbar.STATUSBAR_UNITS_PER_CHAR
-STATUSBAR_UNIMPLEMENTED = sbar.STATUSBAR_UNIMPLEMENTED
+_STATUSBAR_LAZY_ATTRS = frozenset({
+    "STATUSBAR_UNITS_PER_CHAR",
+    "STATUSBAR_UNIMPLEMENTED",
+    "STATUSBAR_RIGHT_CLICK_MENUS",
+    "STATUS_UNIT_OPTIONS",
+    "STATUS_TOLERANCES",
+})
+
+
+def __getattr__(name):
+    if name in _STATUSBAR_LAZY_ATTRS:
+        return getattr(sbar, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 _statusbar_cplane_mode = True
 _statusbar_cursor = None
 
@@ -12752,7 +12765,7 @@ def statusbar_click(pane_id):
         osnap_has_session=settings is not None,
         osnap_panel_visible=osnap_panel_visible() if settings is not None else False,
         layer_name=layer,
-        unimplemented=STATUSBAR_UNIMPLEMENTED,
+        unimplemented=globals().get("STATUSBAR_UNIMPLEMENTED", sbar.STATUSBAR_UNIMPLEMENTED),
     )
     action = decision["action"]
     if action == "none":
@@ -12782,9 +12795,6 @@ def statusbar_click(pane_id):
     if action == "toggle_ortho":
         return toggle_ortho()
     return decision.get("message")
-
-
-STATUSBAR_RIGHT_CLICK_MENUS = sbar.STATUSBAR_RIGHT_CLICK_MENUS
 
 
 def statusbar_right_click(pane_id):
@@ -13519,9 +13529,6 @@ class NARWHAL_OT_maximize_viewport(Operator):
         return {"FINISHED"}
 
 
-STATUS_UNIT_OPTIONS = sbar.STATUS_UNIT_OPTIONS
-
-
 def choose_status_units(unit):
     """Host glue (`app_state.feed_line` + redraw) backed by Rust unit validation."""
     model = getattr(app_state, "model", None)
@@ -13557,13 +13564,10 @@ class NARWHAL_MT_status_units(bpy.types.Menu):
 
     def draw(self, context):
         current = app_state.model.unit_system()
-        for unit in STATUS_UNIT_OPTIONS:
+        for unit in sbar.STATUS_UNIT_OPTIONS:
             op = self.layout.operator('narwhal.status_units', text=unit,
                 icon='CHECKMARK' if unit == current else 'BLANK1')
             op.unit = unit
-
-
-STATUS_TOLERANCES = sbar.STATUS_TOLERANCES
 
 
 def choose_status_tolerance(value):
@@ -13606,7 +13610,7 @@ class NARWHAL_MT_status_tolerance(bpy.types.Menu):
 
     def draw(self, context):
         current = app_state.model.absolute_tolerance()
-        values = sorted(set(STATUS_TOLERANCES + (current,)))
+        values = sorted(set(sbar.STATUS_TOLERANCES + (current,)))
         self.layout.operator_context = 'EXEC_DEFAULT'
         for value in values:
             # Keep menu decimals exact instead of round-tripping through an RNA
@@ -13666,8 +13670,8 @@ def _draw_narwhal_statusbar(self, context):
         cells = sbar.layout_cells(
             state,
             coordinate_slot_w=design.COORDINATE_SLOT_W,
-            units_per_char=STATUSBAR_UNITS_PER_CHAR,
-            unimplemented=STATUSBAR_UNIMPLEMENTED,
+            units_per_char=globals().get("STATUSBAR_UNITS_PER_CHAR", sbar.STATUSBAR_UNITS_PER_CHAR),
+            unimplemented=globals().get("STATUSBAR_UNIMPLEMENTED", sbar.STATUSBAR_UNIMPLEMENTED),
         )
     except Exception as exc:  # noqa: BLE001
         layout.label(text=f"status bar failed: {exc!r}")
