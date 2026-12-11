@@ -4,9 +4,10 @@
 //! refusal, hash mismatch partial-download cleanup, redirect policy, offline mode, and CLI guards.
 
 use narwhal_source_tools::fetch_locked::{
-    extract_locked_archive, fetch_artifact_with, load_lock, normalized_archive_path,
-    parse_extract_specs, repo_root, self_check, sha256_file, validate_tar_stream, Artifact,
-    ARTIFACT_MARKER_NAME, DEFAULT_LOCK_REL, DEV_LOCK_REL,
+    download_with_redirect_policy, extract_locked_archive, fetch_artifact_with, load_lock,
+    normalized_archive_path, parse_extract_specs, repo_root, self_check, sha256_file,
+    validate_tar_stream, Artifact, HopOutcome, ARTIFACT_MARKER_NAME, DEFAULT_LOCK_REL,
+    DEV_LOCK_REL,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -679,4 +680,149 @@ fn cli_guards_help_unknown_and_sdk_source() {
         .unwrap();
     assert_eq!(offline_miss.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&offline_miss.stderr).contains("is not cached"));
+}
+
+#[test]
+fn adversarial_tar_smuggling_pax_panic_symlink_slash_and_gnu_headers() {
+    // 1a. Lone 512-byte zero block followed by a malicious ../escape member must be refused
+    let mut smuggled = Vec::new();
+    smuggled.extend(tar_entry("pkg/ok.txt", b'0', "", b"ok"));
+    smuggled.extend_from_slice(&[0u8; 512]); // lone zero block (NOT two!)
+    smuggled.extend(tar_entry("../escape", b'0', "", b"pwn"));
+    let err = validate_tar_stream(Cursor::new(finish_tar(smuggled)), "pkg").unwrap_err();
+    assert!(err.contains("escaping archive path"), "{err}");
+
+    // 1b. Non-zero trailing data after two zero blocks must be refused
+    let mut trailing = finish_tar(tar_entry("pkg/ok.txt", b'0', "", b"ok"));
+    trailing.extend_from_slice(b"smuggled-tail");
+    let err = validate_tar_stream(Cursor::new(trailing), "pkg").unwrap_err();
+    assert!(err.contains("non-zero trailing data"), "{err}");
+
+    // 2. Malformed short PAX record length (e.g. "1 x=y\n") returns Err instead of panicking
+    let mut bad_pax = Vec::new();
+    bad_pax.extend(tar_entry("PaxHeaders/bad", b'x', "", b"1 x=y\n"));
+    bad_pax.extend(tar_entry("pkg/file", b'0', "", b"x"));
+    let err = validate_tar_stream(Cursor::new(finish_tar(bad_pax)), "pkg").unwrap_err();
+    assert!(err.contains("PAX record length out of bounds"), "{err}");
+
+    // 4. Trailing-slash symlink escape bypass ("pkg/sub/" -> "../outside") must be refused
+    let slash_sym = finish_tar(tar_entry("pkg/sub/", b'2', "../outside", b""));
+    let err = validate_tar_stream(Cursor::new(slash_sym), "pkg").unwrap_err();
+    assert!(err.contains("symlink escapes locked root"), "{err}");
+
+    // 5a. GNU tar ("ustar ") with non-empty bytes in [345..500] (atime/ctime) must ignore prefix
+    let mut gnu_hdr = tar_entry("pkg/file.txt", b'0', "", b"hi");
+    gnu_hdr[257..263].copy_from_slice(b"ustar ");
+    gnu_hdr[263..265].copy_from_slice(b" \0");
+    gnu_hdr[345..357].copy_from_slice(b"14567012345\0");
+    gnu_hdr[148..156].copy_from_slice(b"        ");
+    let checksum: u32 = gnu_hdr[..512].iter().map(|&b| u32::from(b)).sum();
+    let chk = format!("{checksum:06o}\0 ");
+    gnu_hdr[148..156].copy_from_slice(chk.as_bytes());
+    let members = validate_tar_stream(Cursor::new(finish_tar(gnu_hdr)), "pkg").unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].name, "pkg/file.txt");
+
+    // 5b. Base-256 numeric overflow (> u64::MAX) returns Err
+    let mut ovf_hdr = tar_entry("pkg/big", b'0', "", b"");
+    ovf_hdr[124..136].copy_from_slice(&[
+        0x80, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ]);
+    ovf_hdr[148..156].copy_from_slice(b"        ");
+    let checksum: u32 = ovf_hdr[..512].iter().map(|&b| u32::from(b)).sum();
+    let chk = format!("{checksum:06o}\0 ");
+    ovf_hdr[148..156].copy_from_slice(chk.as_bytes());
+    let err = validate_tar_stream(Cursor::new(finish_tar(ovf_hdr)), "pkg").unwrap_err();
+    assert!(err.contains("overflow"), "{err}");
+
+    // 5c. PAX global size does not corrupt subsequent metadata header (x/L)
+    let mut pax_meta = Vec::new();
+    pax_meta.extend(tar_entry("PaxGlobal", b'g', "", &pax_record("size", "4")));
+    pax_meta.extend(tar_entry(
+        "PaxNext",
+        b'x',
+        "",
+        &pax_record("path", "pkg/real.txt"),
+    ));
+    pax_meta.extend(tar_entry("pkg/placeholder", b'0', "", b"1234"));
+    let members = validate_tar_stream(Cursor::new(finish_tar(pax_meta)), "pkg").unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].name, "pkg/real.txt");
+}
+
+#[test]
+fn hop_by_hop_redirect_policy_validates_before_connecting() {
+    let scratch = Scratch::new("redirect-hops");
+    let dest = scratch.path().join("out.part");
+    let artifact = Artifact {
+        id: "appimagetool".to_string(),
+        kind: "appimage".to_string(),
+        version: "1.9.1".to_string(),
+        filename: "appimagetool-x86_64.AppImage".to_string(),
+        url: "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+            .to_string(),
+        sha256: "a".repeat(64),
+        executable: true,
+        allowed_redirect_hosts: vec!["release-assets.githubusercontent.com".to_string()],
+        archive_root: None,
+    };
+
+    // 1. Redirect to disallowed host is refused BEFORE fetch_hop is ever called with evil URL
+    let mut visited = Vec::new();
+    let err = download_with_redirect_policy(&artifact, &dest, |url, _| {
+        visited.push(url.to_string());
+        Ok(HopOutcome::Redirect(
+            "https://evil.example/payload".to_string(),
+        ))
+    })
+    .unwrap_err();
+    assert!(err.contains("redirected to a non-locked host"), "{err}");
+    assert_eq!(
+        visited,
+        vec![artifact.url.clone()],
+        "must never connect to disallowed redirect target"
+    );
+
+    // 2. Artifact with empty allowed_redirect_hosts refuses any 3xx redirect before connecting
+    let mut no_redir = artifact.clone();
+    no_redir.allowed_redirect_hosts.clear();
+    let mut visited = Vec::new();
+    let err = download_with_redirect_policy(&no_redir, &dest, |url, _| {
+        visited.push(url.to_string());
+        Ok(HopOutcome::Redirect(
+            "https://release-assets.githubusercontent.com/dl/file".to_string(),
+        ))
+    })
+    .unwrap_err();
+    assert!(err.contains("redirected to a non-locked host"), "{err}");
+    assert_eq!(visited, vec![no_redir.url.clone()]);
+
+    // 3. Allowed redirect target is validated and followed
+    let mut visited = Vec::new();
+    let final_url = download_with_redirect_policy(&artifact, &dest, |url, out| {
+        visited.push(url.to_string());
+        if url == artifact.url {
+            Ok(HopOutcome::Redirect(
+                "https://release-assets.githubusercontent.com/dl/appimagetool".to_string(),
+            ))
+        } else {
+            fs::write(out, b"ok").unwrap();
+            Ok(HopOutcome::Downloaded)
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        final_url,
+        "https://release-assets.githubusercontent.com/dl/appimagetool"
+    );
+    assert_eq!(visited.len(), 2);
+
+    // 4. Exceeding MAX_REDIRECT_HOPS is refused
+    let err = download_with_redirect_policy(&artifact, &dest, |_, _| {
+        Ok(HopOutcome::Redirect(
+            "https://release-assets.githubusercontent.com/loop".to_string(),
+        ))
+    })
+    .unwrap_err();
+    assert!(err.contains("exceeded maximum redirects"), "{err}");
 }

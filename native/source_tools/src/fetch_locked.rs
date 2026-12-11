@@ -485,18 +485,59 @@ pub fn validate_final_url(artifact: &Artifact, final_url: &str) -> Result<(), St
     Ok(())
 }
 
-fn curl_download(url: &str, dest: &Path) -> Result<String, String> {
+pub const MAX_REDIRECT_HOPS: usize = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HopOutcome {
+    Downloaded,
+    Redirect(String),
+}
+
+/// Follow redirects hop-by-hop in Rust, validating every redirect target against the
+/// artifact's HTTPS + `allowed_redirect_hosts` policy *before* connecting to it.
+pub fn download_with_redirect_policy<F>(
+    artifact: &Artifact,
+    dest: &Path,
+    mut fetch_hop: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str, &Path) -> Result<HopOutcome, String>,
+{
+    let mut current_url = artifact.url.clone();
+    for hop in 0..=MAX_REDIRECT_HOPS {
+        let _ = fs::remove_file(dest);
+        match fetch_hop(&current_url, dest)? {
+            HopOutcome::Downloaded => return Ok(current_url),
+            HopOutcome::Redirect(next_url) => {
+                if artifact.allowed_redirect_hosts.is_empty() {
+                    return Err(format!(
+                        "artifact {} redirected to a non-locked host: {next_url}",
+                        artifact.id
+                    ));
+                }
+                validate_final_url(artifact, &next_url)?;
+                if hop == MAX_REDIRECT_HOPS {
+                    return Err(format!(
+                        "artifact {} exceeded maximum redirects ({MAX_REDIRECT_HOPS})",
+                        artifact.id
+                    ));
+                }
+                current_url = next_url;
+            }
+        }
+    }
+    Err(format!(
+        "artifact {} exceeded maximum redirects ({MAX_REDIRECT_HOPS})",
+        artifact.id
+    ))
+}
+
+fn curl_hop(url: &str, dest: &Path) -> Result<HopOutcome, String> {
     let output = Command::new("curl")
         .args([
-            "--fail",
             "--silent",
             "--show-error",
-            "--location",
-            "--max-redirs",
-            "5",
             "--proto",
-            "=https",
-            "--proto-redir",
             "=https",
             "--connect-timeout",
             "60",
@@ -507,10 +548,11 @@ fn curl_download(url: &str, dest: &Path) -> Result<String, String> {
             "--user-agent",
             "Narwhal3D-locked-fetch/1",
             "--write-out",
-            "%{url_effective}",
+            "%{http_code}\n%{redirect_url}",
             "--output",
         ])
         .arg(dest)
+        .arg("--")
         .arg(url)
         .output()
         .map_err(|e| format!("failed to execute curl for {url}: {e}"))?;
@@ -519,12 +561,26 @@ fn curl_download(url: &str, dest: &Path) -> Result<String, String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("curl failed for {url}: {}", stderr.trim()));
     }
-    let effective = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(if effective.is_empty() {
-        url.to_string()
-    } else {
-        effective
-    })
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let code_str = lines.next().unwrap_or("").trim();
+    let code: u16 = code_str
+        .parse()
+        .map_err(|_| format!("curl returned invalid HTTP status {code_str:?} for {url}"))?;
+    let redirect_url = lines.next().unwrap_or("").trim().to_string();
+
+    if (300..400).contains(&code) {
+        if redirect_url.is_empty() {
+            return Err(format!(
+                "HTTP {code} redirect for {url} lacked a target URL"
+            ));
+        }
+        return Ok(HopOutcome::Redirect(redirect_url));
+    }
+    if !(200..300).contains(&code) {
+        return Err(format!("curl failed for {url}: HTTP {code}"));
+    }
+    Ok(HopOutcome::Downloaded)
 }
 
 /// Return a verified cached artifact, downloading atomically via `downloader` if needed.
@@ -635,7 +691,9 @@ pub fn fetch_artifact(
     cache_dir: &Path,
     offline: bool,
 ) -> Result<PathBuf, String> {
-    fetch_artifact_with(artifact, cache_dir, offline, curl_download)
+    fetch_artifact_with(artifact, cache_dir, offline, |_, dest| {
+        download_with_redirect_policy(artifact, dest, curl_hop)
+    })
 }
 
 fn posix_dirname(path: &str) -> &str {
@@ -738,7 +796,7 @@ fn parse_tar_number(raw: &[u8]) -> Result<u64, String> {
         let mut val: u64 = u64::from(raw[0] & 0x7f);
         for &b in &raw[1..] {
             val = val
-                .checked_shl(8)
+                .checked_mul(256)
                 .ok_or_else(|| "tar numeric field overflow".to_string())?
                 | u64::from(b);
         }
@@ -784,7 +842,7 @@ fn parse_pax_records(data: &[u8]) -> Result<BTreeMap<String, String>, String> {
         let rec_len: usize = len_str
             .parse()
             .map_err(|_| format!("invalid PAX record length {len_str:?}"))?;
-        if rec_len == 0 || pos + rec_len > data.len() {
+        if rec_len <= sp_rel + 1 || rec_len > data.len().saturating_sub(pos) {
             return Err("PAX record length out of bounds".to_string());
         }
         let body = &data[pos + sp_rel + 1..pos + rec_len];
@@ -824,16 +882,77 @@ pub fn parse_tar_members<R: Read>(mut reader: R) -> Result<Vec<TarMember>, Strin
     let mut pax_next: BTreeMap<String, String> = BTreeMap::new();
     let mut gnu_long_name: Option<String> = None;
     let mut gnu_long_link: Option<String> = None;
+    let mut consecutive_zeros: u8 = 0;
 
     while read_exact_or_eof(&mut reader, &mut block)? {
         if block.iter().all(|&b| b == 0) {
-            // End-of-archive marker (two zero blocks; stop on first zero block).
-            break;
+            consecutive_zeros += 1;
+            if consecutive_zeros == 2 {
+                // Drain remaining stream to EOF (prevents xz SIGPIPE) and reject non-zero trailing data.
+                let mut tail = [0u8; 8192];
+                loop {
+                    let n = reader
+                        .read(&mut tail)
+                        .map_err(|e| format!("failed draining tar tail: {e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    if tail[..n].iter().any(|&b| b != 0) {
+                        return Err(
+                            "tar stream contains non-zero trailing data after EOF markers"
+                                .to_string(),
+                        );
+                    }
+                }
+                break;
+            }
+            continue;
         }
+        consecutive_zeros = 0;
         verify_tar_checksum(&block)?;
 
         let typeflag = block[156];
-        let mut size = parse_tar_number(&block[124..136])?;
+        let header_size = parse_tar_number(&block[124..136])?;
+
+        if matches!(typeflag, b'L' | b'K' | b'x' | b'g') {
+            if header_size > 16 * 1024 * 1024 {
+                return Err("tar metadata header exceeds 16 MiB safety limit".to_string());
+            }
+            let padded_meta = header_size
+                .checked_add(511)
+                .map(|v| (v / 512) * 512)
+                .ok_or_else(|| "tar member size overflow".to_string())?;
+            let mut payload = vec![0u8; header_size as usize];
+            reader
+                .read_exact(&mut payload)
+                .map_err(|e| format!("failed reading tar metadata payload: {e}"))?;
+            let pad = padded_meta - header_size;
+            if pad > 0 {
+                skip_exact(&mut reader, pad)?;
+            }
+            match typeflag {
+                b'L' => {
+                    let s = trim_tar_str(&payload)?;
+                    gnu_long_name = Some(s);
+                }
+                b'K' => {
+                    let s = trim_tar_str(&payload)?;
+                    gnu_long_link = Some(s);
+                }
+                b'x' => {
+                    let rec = parse_pax_records(&payload)?;
+                    pax_next.extend(rec);
+                }
+                b'g' => {
+                    let rec = parse_pax_records(&payload)?;
+                    pax_global.extend(rec);
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        let mut size = header_size;
         if let Some(pax_size) = pax_next
             .get("size")
             .or_else(|| pax_global.get("size"))
@@ -846,45 +965,12 @@ pub fn parse_tar_members<R: Read>(mut reader: R) -> Result<Vec<TarMember>, Strin
             .map(|v| (v / 512) * 512)
             .ok_or_else(|| "tar member size overflow".to_string())?;
 
-        match typeflag {
-            b'L' | b'K' | b'x' | b'g' => {
-                if size > 16 * 1024 * 1024 {
-                    return Err("tar metadata header exceeds 16 MiB safety limit".to_string());
-                }
-                let mut payload = vec![0u8; size as usize];
-                reader
-                    .read_exact(&mut payload)
-                    .map_err(|e| format!("failed reading tar metadata payload: {e}"))?;
-                let pad = padded_size - size;
-                if pad > 0 {
-                    skip_exact(&mut reader, pad)?;
-                }
-                match typeflag {
-                    b'L' => {
-                        let s = trim_tar_str(&payload)?;
-                        gnu_long_name = Some(s);
-                    }
-                    b'K' => {
-                        let s = trim_tar_str(&payload)?;
-                        gnu_long_link = Some(s);
-                    }
-                    b'x' => {
-                        let rec = parse_pax_records(&payload)?;
-                        pax_next.extend(rec);
-                    }
-                    b'g' => {
-                        let rec = parse_pax_records(&payload)?;
-                        pax_global.extend(rec);
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            _ => {}
-        }
-
         let header_name = trim_tar_str(&block[0..100])?;
-        let header_prefix = trim_tar_str(&block[345..500])?;
+        let header_prefix = if &block[257..263] == b"ustar\0" {
+            trim_tar_str(&block[345..500])?
+        } else {
+            String::new()
+        };
         let mut name = if header_prefix.is_empty() {
             header_name
         } else {
@@ -953,7 +1039,7 @@ pub fn validate_tar_members(members: &[TarMember], archive_root: &str) -> Result
                 ));
             }
             TarEntryKind::Symlink => {
-                let base = posix_dirname(&member.name);
+                let base = posix_dirname(&path);
                 let target = normalized_archive_path(&member.linkname, base)?;
                 let target_first = target.split('/').next().unwrap_or("");
                 if target_first != archive_root {
@@ -1016,6 +1102,9 @@ fn validate_xz_tar_archive(archive_path: &Path, archive_root: &str) -> Result<()
     };
 
     let parse_res = validate_tar_stream(stdout, archive_root);
+    if parse_res.is_err() {
+        let _ = child.kill();
+    }
     let output = child
         .wait_with_output()
         .map_err(|e| format!("failed waiting for xz: {e}"))?;
