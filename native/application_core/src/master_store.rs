@@ -49,6 +49,11 @@ pub const PANIC: i32 = 7;
 pub const POISONED: i32 = 8;
 /// `drop` refused: a live document object is still bound to this key.
 pub const BOUND: i32 = 9;
+/// A rollback token used through the history/snapshot route, or a history capture
+/// used through the rollback route: each capture has exactly one owner and route.
+pub const ROLLBACK_SCOPE: i32 = 13;
+// OURS: bound on simultaneously open rollback scopes (commands nest a handful).
+const MAX_ROLLBACKS: usize = 4096;
 
 /// A document object's identity: its UUID's 16 bytes (never the nil UUID).
 pub type ObjectId = [u8; 16];
@@ -86,6 +91,9 @@ pub(crate) struct Store {
     table: Arc<Table>,
     objects: Arc<Objects>,
     snapshots: HashMap<u64, Capture>,
+    /// Open command-rollback scopes, oldest first. Each names a capture in
+    /// `snapshots` that only the rollback route may restore or release.
+    rollbacks: Vec<u64>,
     next_generation: u64,
     next_snapshot: u64,
 }
@@ -301,7 +309,87 @@ impl Store {
     }
 
     pub(crate) fn release(&mut self, handle: u64) -> Result<(), i32> {
+        if self.rollbacks.contains(&handle) {
+            return Err(ROLLBACK_SCOPE);
+        }
         self.snapshots.remove(&handle).map(|_| ()).ok_or(ABSENT)
+    }
+
+    /// Whether `handle` is an open command-rollback token.
+    pub(crate) fn is_rollback(&self, handle: u64) -> bool {
+        self.rollbacks.contains(&handle)
+    }
+
+    /// Open a command-rollback scope: an O(1) copy-on-write capture of every live
+    /// entry and object binding, owned by this store (not by any history record).
+    pub(crate) fn rollback_take(&mut self) -> Result<u64, i32> {
+        if self.rollbacks.len() >= MAX_ROLLBACKS {
+            return Err(LIMIT);
+        }
+        let token = self.snapshot()?;
+        self.rollbacks.push(token);
+        Ok(token)
+    }
+
+    /// Close rollback scope `token`. Scopes nest: every scope opened after it and
+    /// still open is closed with it, so a nested capture the host never released
+    /// is freed here, natively. Returns how many captures were freed.
+    pub(crate) fn rollback_release(&mut self, token: u64) -> Result<u64, i32> {
+        let at = self
+            .rollbacks
+            .iter()
+            .position(|t| *t == token)
+            .ok_or(ABSENT)?;
+        let closed: Vec<u64> = self.rollbacks.drain(at..).collect();
+        for handle in &closed {
+            self.snapshots.remove(handle);
+        }
+        Ok(closed.len() as u64)
+    }
+
+    /// Roll back to open scope `token`. `whole`: every captured entry and every
+    /// object binding (`keys`/`objects` must be empty). Otherwise the named keys
+    /// (`\n`-separated) are reinstated, then each named object (16-byte UUIDs)
+    /// returns to its captured binding. Returns (entries reinstated, bindings changed).
+    pub(crate) fn rollback_restore(
+        &mut self,
+        token: u64,
+        whole: bool,
+        keys: &[u8],
+        objects: &[u8],
+    ) -> Result<(u64, u64), i32> {
+        if !self.rollbacks.contains(&token) {
+            return Err(if self.snapshots.contains_key(&token) {
+                ROLLBACK_SCOPE
+            } else {
+                ABSENT
+            });
+        }
+        if whole {
+            if !keys.is_empty() || !objects.is_empty() {
+                return Err(INVALID);
+            }
+            let restored = self.restore(token, None)?;
+            return Ok((restored, 0));
+        }
+        if !objects.len().is_multiple_of(16) {
+            return Err(INVALID);
+        }
+        let restored = if keys.is_empty() {
+            0
+        } else {
+            self.restore(token, Some(keys))?
+        };
+        let changed = if objects.is_empty() {
+            0
+        } else {
+            self.restore_objects(token, objects)?
+        };
+        Ok((restored, changed))
+    }
+
+    pub(crate) fn open_rollbacks(&self) -> u64 {
+        self.rollbacks.len() as u64
     }
 
     /// Reinstate the snapshot's exact entry for each named key (all keys when
@@ -455,6 +543,11 @@ static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 /// Whether the process store holds capture `handle` (history adoption check).
 pub(crate) fn snapshot_exists(handle: u64) -> bool {
     with_store(|store| Ok(store.snapshots.contains_key(&handle))).unwrap_or(false)
+}
+
+/// Whether `handle` is a command-rollback token (never adoptable by a history).
+pub(crate) fn is_rollback(handle: u64) -> bool {
+    with_store(|store| Ok(store.is_rollback(handle))).unwrap_or(false)
 }
 
 /// Release capture `handle` on behalf of the history record payload that owned it.
@@ -917,6 +1010,105 @@ pub unsafe extern "C" fn narwhal_master_store_object_stats_v1(bound: *mut u64) -
         Ok(value) => {
             // SAFETY: caller provided one exclusive u64.
             unsafe { *bound = value };
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Open a command-rollback scope (see `Store::rollback_take`). Writes the token.
+///
+/// # Safety
+/// `token` addresses one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_take_v1(token: *mut u64) -> i32 {
+    if token.is_null() {
+        return INVALID;
+    }
+    match with_store(|s| s.rollback_take()) {
+        Ok(value) => {
+            // SAFETY: caller provided one exclusive u64.
+            unsafe { *token = value };
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Roll back to open scope `token` (see `Store::rollback_restore`). `whole` != 0:
+/// every captured entry and binding (keys/objects empty). Otherwise `keys` is a
+/// `\n`-separated master-key list and `objects` holds `16 * count` UUID bytes.
+///
+/// # Safety
+/// `keys`/`objects` address the stated byte counts; `restored`/`changed` one u64 each.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_restore_v1(
+    token: u64,
+    whole: u32,
+    keys: *const u8,
+    keys_len: usize,
+    objects: *const u8,
+    count: usize,
+    restored: *mut u64,
+    changed: *mut u64,
+) -> i32 {
+    if restored.is_null() || changed.is_null() || whole > 1 {
+        return INVALID;
+    }
+    let Some(len) = count.checked_mul(16) else {
+        return LIMIT;
+    };
+    // SAFETY: caller contract; `bytes` checks null/length.
+    let (Some(keys), Some(objects)) = (unsafe { bytes(keys, keys_len) }, unsafe {
+        bytes(objects, len)
+    }) else {
+        return INVALID;
+    };
+    match with_store(|s| s.rollback_restore(token, whole == 1, keys, objects)) {
+        Ok((r, c)) => {
+            // SAFETY: caller provided one exclusive u64 each.
+            unsafe {
+                *restored = r;
+                *changed = c;
+            }
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Close rollback scope `token` and every scope opened after it; Rust frees each
+/// capture. Writes how many were freed (`freed` may be null).
+///
+/// # Safety
+/// `freed` is null or addresses one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_release_v1(token: u64, freed: *mut u64) -> i32 {
+    match with_store(|s| s.rollback_release(token)) {
+        Ok(count) => {
+            if !freed.is_null() {
+                // SAFETY: caller provided one exclusive u64.
+                unsafe { *freed = count };
+            }
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Number of open rollback scopes.
+///
+/// # Safety
+/// `open` addresses one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_stats_v1(open: *mut u64) -> i32 {
+    if open.is_null() {
+        return INVALID;
+    }
+    match with_store(|s| Ok(s.open_rollbacks())) {
+        Ok(value) => {
+            // SAFETY: caller provided one exclusive u64.
+            unsafe { *open = value };
             OK
         }
         Err(status) => status,

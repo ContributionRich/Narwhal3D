@@ -391,6 +391,14 @@ mod masters {
             json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":u64::MAX}),
             "masters_unknown",
         );
+        // A command-rollback token is never adopted by a history record.
+        let token = with_store(|s| s.rollback_take()).unwrap();
+        reject(
+            &mut r,
+            json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":token}),
+            "masters_rollback",
+        );
+        assert_eq!(with_store(|s| s.rollback_release(token)), Ok(1));
         run(
             &mut r,
             json!({"op":"drop_payload","history":h,"payload":spare}),

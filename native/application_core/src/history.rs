@@ -537,6 +537,9 @@ impl History {
                 if self.masters.values().any(|s| *s == snapshot) {
                     return Err("masters_owned");
                 }
+                if crate::master_store::is_rollback(snapshot) {
+                    return Err("masters_rollback");
+                }
                 if !crate::master_store::snapshot_exists(snapshot) {
                     return Err("masters_unknown");
                 }

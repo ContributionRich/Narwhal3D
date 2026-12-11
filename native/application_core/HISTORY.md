@@ -56,7 +56,7 @@ Generations advance on logical mutations, not refcount-only reads/retains.
 |clear|none|null|
 |garbage|limit:u64 (1..128)|{payloads:[unused retired payload IDs]} (read)|
 |ack_garbage|payloads:[<=128 unique IDs]|null; validate all before removing any|
-|attach_masters|payload:u64,snapshot:u64|null; history adopts that exact master capture (`master_store` snapshot) for the payload; refuses `masters_attached`, `masters_owned`, `masters_unknown`|
+|attach_masters|payload:u64,snapshot:u64|null; history adopts that exact master capture (`master_store` snapshot) for the payload; refuses `masters_attached`, `masters_owned`, `masters_unknown`, `masters_rollback` (a command-rollback token)|
 |payload_masters|payload:u64|{masters:u64|null} (read): the capture this payload owns|
 
 All history/record/payload/ticket/state IDs come from one monotonic non-reused history

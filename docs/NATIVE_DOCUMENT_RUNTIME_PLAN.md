@@ -156,7 +156,14 @@ shape for OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
    `MasterStoreSnapshot` cannot go before step 3 owns those natively. A Rust capture
    taken at `capture` time is also not guaranteed to equal the one taken when the
    snapshot was made, which is what step 1 proves byte-identical today;
-3. rollback values (registry rollback, not history payloads) owned natively too;
+3. DONE: command rollback owned natively. A failed command (paste/fragment, library
+   insert, Point, native edits, CurveThroughPolyline, Project) and every registry
+   rollback value (`master_registry_snapshot`) take a scoped rollback token
+   (`narwhal_master_rollback_take/restore/release_v1`): application_core owns the
+   capture, `model.restore(snap, rollback)` restores only from it, and Rust frees it
+   when the scope closes; closing a scope also frees every scope opened inside it, so
+   a leaked nested token never waits on Python garbage collection. A history never
+   adopts a token (`masters_rollback`) and a history release never frees one (13);
 4. object bindings driven by native document edits (S5), not `model.py` table hooks;
 5. then retire the Python capture/restore glue and its mutants, with Windows qualification.
 
