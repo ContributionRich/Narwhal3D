@@ -31,6 +31,11 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_transcript_abi', 'narwhal_transcript_apply', 'narwhal_transcript_capabilities',
            'narwhal_transcript_close', 'narwhal_transcript_read', 'narwhal_transcript_release',
            'narwhal_transcript_stats',
+           'narwhal_ui_ai_panel_abi', 'narwhal_ui_ai_panel_anchored_offset_v1',
+           'narwhal_ui_ai_panel_chrome_v1', 'narwhal_ui_ai_panel_click_v1',
+           'narwhal_ui_ai_panel_review_event_v1', 'narwhal_ui_ai_panel_tables_v1',
+           'narwhal_ui_ai_panel_transcript_event_v1', 'narwhal_ui_ai_panel_transcript_layout_v1',
+           'narwhal_ui_ai_panel_transcript_view_v1',
            'narwhal_ui_cmdbar_abi', 'narwhal_ui_cmdbar_apply',
            'narwhal_ui_cmdbar_hit', 'narwhal_ui_cmdbar_read',
            'narwhal_ui_color_convert',
@@ -89,6 +94,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_curve_pass_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
+    lib.narwhal_ui_ai_panel_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib

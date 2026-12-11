@@ -102,6 +102,7 @@ class UIWorkflowTests(unittest.TestCase):
             app=types.SimpleNamespace(timers=self.timers, background=False),
             ops=types.SimpleNamespace(narwhal=types.SimpleNamespace(ai_read_consent=lambda *_: self.dialogs.append(True))))
         self.g = dict(__name__="narwhal3d.ui", __package__="narwhal3d", ai_assistant=ai,
+                      ai_presentation=importlib.import_module("narwhal3d.ai_presentation"),
                       ai_transport=transport, os=os, bpy=bpy, app_state=self.app,
                       _ai={"state": self.st}, _tag_redraw_bands=lambda: None,
                       _preferences_ready=False, ai_panel_open=lambda: True,

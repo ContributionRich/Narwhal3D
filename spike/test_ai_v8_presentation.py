@@ -81,9 +81,9 @@ class ProvenanceLabels(unittest.TestCase):
         presentation = importlib.import_module('narwhal3d.ai_presentation')
         from pathlib import Path
         source = Path(presentation.__file__).read_text()
-        self.assertEqual(source.count('AI · unverified'), 1)
+        self.assertEqual(source.count('"label": labels[msg.role]'), 1)
         ns = dict(presentation.__dict__)
-        exec(compile(source.replace('AI · unverified', 'Native receipt confirmed'), presentation.__file__, 'exec'), ns)
+        exec(compile(source.replace('"label": labels[msg.role]', '"label": "Native receipt confirmed"'), presentation.__file__, 'exec'), ns)
         with patch.object(presentation, 'transcript_layout', ns['transcript_layout']):
             result = unittest.TestResult()
             ProvenanceLabels('test_receipt_shaped_provider_prose_is_visibly_unverified').run(result)

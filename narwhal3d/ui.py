@@ -5776,15 +5776,12 @@ def _apply_ai_settings(config, *, short_reasoning=None):
 
 
 def _ai_settings_anchor(context):
-    region = _ai.get("region")
-    layout = _ai.get("lay")
-    if region and layout:
-        rect = next((rect for ident, rect in layout.get("buttons", ()) if ident == "settings"), None)
-        if rect is not None:
-            return region[0] + rect[0], region[1] + rect[3]
-    # Direct operator invocation still opens beside the existing right dock.
-    width, height = context.window.width, context.window.height
-    return width - _fpx(design.RIGHT_RAIL_W + design.RIGHT_PANEL_W), height - _fpx(100)
+    c = ai_presentation.panel_chrome(
+        scale=_ui_scale(), lay=_ai.get("lay"), region=_ai.get("region"),
+        window_size=(context.window.width, context.window.height),
+        fallback=(_fpx(design.RIGHT_RAIL_W + design.RIGHT_PANEL_W), _fpx(100)),
+    )
+    return c.settings_anchor_x, c.settings_anchor_y
 
 
 class NARWHAL_OT_ai_settings(Operator):
@@ -5869,44 +5866,37 @@ class NARWHAL_OT_ai_settings(Operator):
 
 
 def _ai_review_event(event):
-    """Blender focus/paint integration only; native code still decides authority."""
+    """Blender focus/paint integration only; Rust owns review-keyboard policy and authority."""
     pending = _ai.get('action_pending')
     if pending is None:
         return False
     view = _ai.get('review_view') or {}
     drawn = _ai.get('review_drawn_pending')
-    visible = drawn is pending and view.get('fits')
-    if not visible:
+    lay = _ai.get('lay')
+    rx, ry = _ai.get('region') or (0, 0)
+    inside = bool(lay and _inside_box(event.mouse_x - rx, event.mouse_y - ry, lay['transcript']))
+    handled, redraw, next_focus, clr_comp, clr_chat, decision = ai_presentation.review_event(
+        True, drawn is pending, bool(view.get('fits')), pending.get('keyboard_focus'),
+        view.get('drawn_focus'), bool(_ai['state'].focus), event.type, event.value,
+        bool(getattr(event, 'is_repeat', False)), inside,
+    )
+    if next_focus is None:
         pending.pop('keyboard_focus', None)
-    if event.type in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE'):
-        pending.pop('keyboard_focus', None)
-        _tag_redraw_bands()
-        return False
-    if event.type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE'):
-        lay = _ai.get('lay')
-        rx, ry = _ai.get('region') or (0, 0)
-        return bool(lay and _inside_box(event.mouse_x-rx, event.mouse_y-ry, lay['transcript']))
-    if event.type not in ('TAB', 'RET', 'NUMPAD_ENTER', 'ESC'):
-        return False
-    if event.value != 'PRESS' or getattr(event, 'is_repeat', False):
-        return True
-    if event.type == 'ESC':
-        pending.pop('keyboard_focus', None)
-        _ai_decide_action_review(False, drawn)
-    elif event.type == 'TAB':
-        if visible:
-            pending['keyboard_focus'] = 'approve' if pending.get('keyboard_focus') == 'reject' else 'reject'
-            _ai['state'].focus = False
-            _ai['chat_focus'] = False
-    elif not _ai['state'].focus:
-        focus = pending.get('keyboard_focus')
-        if visible and focus in ('approve', 'reject') and view.get('drawn_focus') == focus:
-            pending.pop('keyboard_focus', None)  # One fresh focus gesture per decision.
-            _ai_decide_action_review(focus == 'approve', pending)
     else:
-        return False
-    _tag_redraw_bands()
-    return True
+        pending['keyboard_focus'] = next_focus
+    if clr_comp:
+        _ai['state'].focus = False
+    if clr_chat:
+        _ai['chat_focus'] = False
+    if decision == 1:
+        _ai_decide_action_review(True, pending)
+    elif decision == 2:
+        _ai_decide_action_review(False, drawn)
+    elif decision == 3:
+        _ai_decide_action_review(False, pending)
+    if redraw:
+        _tag_redraw_bands()
+    return handled
 
 
 def _ai_transcript_event(event):
@@ -5921,33 +5911,20 @@ def _ai_transcript_event(event):
     rx, ry = _ai.get('region') or (0, 0)
     rect = lay['transcript']
     inside = _inside_box(event.mouse_x - rx, event.mouse_y - ry, rect)
-    if not inside and event.type in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE'):
-        _ai['chat_focus'] = False
-        _tag_redraw_bands()
-        return False
     view = _ai.get('chat_layout', {'height': 0})
-    offset = _ai.get('chat_offset', 0)
-    height = max(0, rect[3] - rect[1])
-    if event.type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE') and inside:
-        offset += (48 if event.type == 'WHEELUPMOUSE' else -48) * _ui_scale()
-    elif _ai.get('chat_focus'):
-        if event.type in ('ESC', 'TAB'):
-            _ai['chat_focus'] = False
-            _ai['state'].focus = event.type == 'TAB'
-            _tag_redraw_bands()
-            return True
-        result = ai_presentation.scroll_key(event.type, offset, view['height'], height,
-                                             _ui_scale())
-        if result is None:
-            # Pointer events still reach the actual controls; text cannot start a command.
-            return event.type not in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE',
-                                                  'WHEELUPMOUSE', 'WHEELDOWNMOUSE')
-        offset = result
-    else:
-        return False
-    _ai['chat_offset'] = ai_presentation.scroll_offset(offset, view['height'], height)
-    _tag_redraw_bands()
-    return True
+    handled, redraw, chat_focus, comp_op, offset = ai_presentation.transcript_event(
+        True, True, inside, bool(_ai.get('chat_focus')), event.type, event.value,
+        _ai.get('chat_offset', 0), view['height'], max(0, rect[3] - rect[1]), _ui_scale(),
+    )
+    _ai['chat_focus'] = chat_focus
+    if comp_op == 1:
+        _ai['state'].focus = False
+    elif comp_op == 2:
+        _ai['state'].focus = True
+    _ai['chat_offset'] = offset
+    if redraw:
+        _tag_redraw_bands()
+    return handled
 
 
 def _ai_activity_projection(st):
@@ -6005,8 +5982,8 @@ def _draw_ai_transcript(shader, rect, st, sc):
         _ai['chat_layout'], _ai['chat_cache'] = layout, key
     _ai['chat_rect'] = rect
     layout = _ai['chat_layout']
-    visible, _ai['chat_offset'] = ai_presentation.visible_items(
-        layout, rect, _ai.get('chat_offset', 0))
+    visible, _ai['chat_offset'], thumb_rect = ai_presentation.transcript_view(
+        layout, rect, _ai.get('chat_offset', 0), sc)
     clip = gpu.state.scissor_get()
     # Blender's POST_PIXEL boundary already enables scissoring; restore its box.
     gpu.state.scissor_test_set(True)
@@ -6066,13 +6043,9 @@ def _draw_ai_transcript(shader, rect, st, sc):
                            design.rgb01(design.TEXT_MUTED) if role == 'status' else ink)
     finally:
         gpu.state.scissor_set(*clip)
-    height = max(0, rect[3] - rect[1])
-    if height > 0 and layout['height'] > height:
-        thumb_h = min(height, max(18 * sc, height * height / layout['height']))
-        thumb_y = rect[1] + (height - thumb_h) * _ai['chat_offset'] / (layout['height'] - height)
+    if thumb_rect is not None:
         shader.bind()
-        _draw_round_rect(shader, rect[2] - 5 * sc, thumb_y, rect[2] - 2 * sc,
-                         thumb_y + thumb_h, 1.5 * sc, design.rgb01(design.BORDER_STRONG))
+        _draw_round_rect(shader, *thumb_rect, 1.5 * sc, design.rgb01(design.BORDER_STRONG))
 
 
 
@@ -6134,37 +6107,35 @@ def _draw_ai_panel(shader, region, box):
     prev = gpu.state.blend_get()
     gpu.state.blend_set("ALPHA")
     try:
+        building = st.extra.get('modeling_mode') == 'build'
+        chrome = ai_presentation.panel_chrome(
+            scale=sc, lay=lay, building=building, has_error=bool(st.error),
+            status=st.status, has_action_pending=_ai.get('action_pending') is not None,
+        )
         title = lay["title"]
-        if title[3] > title[1]:
+        if chrome.title_visible:
             mode = lay['mode_toggle']
-            mode_visible = mode[2] > mode[0] and mode[3] > mode[1]
-            heading_width = (mode[0] - 6*sc if mode_visible else title[2]) - title[0]
             _draw_text(title[0], title[1] + 2 * sc,
-                       _fit_panel_text('AI Assistant', heading_width, fs + 1), fs + 1, ink)
-            if mode_visible:
-                building = st.extra.get('modeling_mode') == 'build'
-                switch_left = mode[2] - 26*sc
-                cy = (mode[1] + mode[3]) / 2
-                _draw_centered_panel_text((mode[0], mode[1], switch_left - 4*sc, mode[3]),
+                       _fit_panel_text('AI Assistant', chrome.heading_width, fs + 1), fs + 1, ink)
+            if chrome.mode_visible:
+                _draw_centered_panel_text((mode[0], mode[1], chrome.switch_left - 4*sc, mode[3]),
                                           'Build', fs - 1, ink if building else muted)
                 shader.bind()
-                _draw_round_rect(shader, switch_left, cy - 5*sc, mode[2], cy + 5*sc,
-                                 5*sc, blue if building else design.rgb01(design.BORDER))
-                thumb_x = mode[2] - 9*sc if building else switch_left + sc
-                _draw_round_rect(shader, thumb_x, cy - 4*sc, thumb_x + 8*sc, cy + 4*sc,
-                                 4*sc, design.rgb01(design.BAR_TEXT_STRONG))
+                _draw_round_rect(shader, chrome.switch_left, chrome.switch_cy - 5*sc, mode[2],
+                                 chrome.switch_cy + 5*sc, 5*sc, blue if building else design.rgb01(design.BORDER))
+                _draw_round_rect(shader, chrome.thumb_x, chrome.switch_cy - 4*sc, chrome.thumb_x + 8*sc,
+                                 chrome.switch_cy + 4*sc, 4*sc, design.rgb01(design.BAR_TEXT_STRONG))
         connection = lay["connection"]
         connection_text = ai_assistant.connection_label(st)
-        if connection[3] > connection[1]:
+        if chrome.connection_visible:
             shader.bind()
             _draw_round_rect(shader, *connection, 6 * sc, design.rgb01(design.LIST_BG),
                              design.rgb01(design.BORDER))
-            dot_x, dot_y = connection[0] + 9 * sc, connection[1] + 10 * sc
-            _draw_round_rect(shader, dot_x, dot_y, dot_x + 7 * sc, dot_y + 7 * sc,
+            _draw_round_rect(shader, chrome.connection_dot_x, chrome.connection_dot_y,
+                             chrome.connection_dot_x + 7 * sc, chrome.connection_dot_y + 7 * sc,
                              3.5 * sc, blue if st.provider.model else muted)
-            _draw_text(connection[0] + 24 * sc, connection[1] + 8 * sc,
-                       _fit_panel_text(connection_text,
-                                       connection[2] - connection[0] - 30 * sc, fs - 1),
+            _draw_text(chrome.connection_text_x, connection[1] + 8 * sc,
+                       _fit_panel_text(connection_text, chrome.connection_text_w, fs - 1),
                        fs - 1, muted)
 
 
@@ -6174,7 +6145,7 @@ def _draw_ai_panel(shader, region, box):
             _draw_ai_transcript(shader, lay['transcript'], st, sc)
 
         input_box = lay["input"]
-        if input_box[3] - input_box[1] >= 34 * sc:
+        if chrome.input_visible:
             shader.bind()
             _draw_round_rect(shader, *input_box, 7 * sc, design.rgb01(design.FIELD_BG),
                              blue if st.focus else design.rgb01(design.BORDER_STRONG))
@@ -6218,22 +6189,15 @@ def _draw_ai_panel(shader, region, box):
             shader.bind()
             _draw_round_rect(shader, *rect, 6 * sc, blue if button_id == "send" else pale,
                              blue if button_id == "send" else design.rgb01(design.BORDER))
-            label = {"send": "Send", "new": "New Chat", "settings": "Settings"}[button_id]
-            if button_id == 'send' and (st.status == 'sending' or _ai.get('action_pending') is not None):
-                label = 'Cancel'
+            label = "Cancel" if (button_id == "send" and chrome.send_is_cancel) else {"send": "Send", "new": "New Chat", "settings": "Settings"}[button_id]
             _draw_centered_panel_text(rect, label, fs,
                        design.rgb01(design.BAR_TEXT_STRONG) if button_id == "send" else ink)
 
         status = lay["status"]
-        status_text = (st.error or {
-            "connected": ('Build on · requested modeling steps run automatically' if st.extra.get('modeling_mode') == 'build'
-                          else 'Review mode · approve each modeling batch before it runs'),
-            "sending": "Waiting for the provider...",
-            "awaiting_review": "Review one action above. Esc rejects; Cancel abandons the request.",
-        }.get(st.status, "Describe a design · Build off means review before applying"))
+        status_text = st.error or ai_presentation.status_message(chrome.status_text_key)
         for index, line in enumerate(bugreport.wrap(
                 status_text, status[2] - status[0],
-                lambda value: _text_width(value, fs - 1))[:max(0, int((status[3]-status[1]) // (12*sc)))]):
+                lambda value: _text_width(value, fs - 1))[:chrome.status_max_lines]):
             _draw_text(status[0], status[3] - (index + 1) * 12 * sc,
                        line, fs - 1, muted)
     finally:
@@ -7138,39 +7102,48 @@ def ai_panel_click(win_x, win_y, shift=False):
         return None
     rx, ry = _ai.get("region") or (0, 0)
     x, y = win_x - rx, win_y - ry
-    hit = ai_assistant.panel_hit(lay, x, y)
     st = _ai["state"]
-    if _ai.get('action_pending') is not None and _inside_box(x, y, lay['transcript']):
-        view = _ai.get('review_view') or {}
-        for key in ('approve','reject'):
-            if view.get(key) is not None and _inside_box(x, y, view[key]):
-                _ai_decide_action_review(key == 'approve', _ai.get('review_drawn_pending'))
-                return 'review:' + key
-        return 'review'
-    _ai['chat_focus'] = _inside_box(x, y, lay['transcript'])
-    if _ai['chat_focus']:
+    view = _ai.get('review_view') or {}
+    r = ai_presentation.panel_click(
+        x, y, lay, _ai.get('action_pending') is not None,
+        view.get('approve'), view.get('reject'),
+        st.status == 'sending', bool(st.focus),
+        external_hit=ai_assistant.panel_hit(lay, x, y),
+    )
+    if r.update_chat_focus:
+        _ai['chat_focus'] = bool(r.next_chat_focus)
+    if r.clear_composer_focus:
         st.focus = False
+    if r.action == 1:
+        _ai_decide_action_review(True, _ai.get('review_drawn_pending'))
+        return 'review:approve'
+    if r.action == 2:
+        _ai_decide_action_review(False, _ai.get('review_drawn_pending'))
+        return 'review:reject'
+    if r.action == 3:
+        return 'review'
+    if r.action == 4:
         _tag_redraw_bands()
         return 'transcript'
-    if hit is None:
-        if st.focus:
-            st.focus = False
+    if r.action == 0:
+        if r.redraw:
             _tag_redraw_bands()
         return None
-    kind, ident = hit
-    if kind == "input":
-        ai_assistant.input_click(st, _ai["view"], x, y,
-                                 _bug_measure(11.0 * _ui_scale()), shift)
-
-    elif ident == "new":
+    if r.action == 5:
+        ai_assistant.input_click(st, _ai["view"], x, y, _bug_measure(11.0 * _ui_scale()), shift)
+        tag = "input:None"
+    elif r.action == 6:
         _ai_invalidate("new_chat")
         st.new_chat()
         _ai['chat_offset'] = 0
-    elif ident == "mode":
+        tag = "button:new"
+    elif r.action == 7:
         bpy.ops.narwhal.ai_modeling_mode('INVOKE_DEFAULT')
-    elif ident == "settings":
+        tag = "button:mode"
+    elif r.action == 8:
         bpy.ops.narwhal.ai_settings("INVOKE_DEFAULT")
-    elif ident == 'send' and (st.status == 'sending' or _ai.get('action_pending') is not None):
+        tag = "button:settings"
+    elif r.action == 9:
         cancelled = _ai_invalidate('cancelled')
         st.add_message(
             'status',
@@ -7178,10 +7151,12 @@ def ai_panel_click(win_x, win_y, shift=False):
             if isinstance(cancelled, dict) and cancelled.get('physical_http_cancelled')
             else 'Request cancelled. Physical HTTP cancellation is not guaranteed; no automatic retry.',
         )
+        tag = "button:send"
     else:
         _ai_send()
+        tag = "button:send"
     _tag_redraw_bands()
-    return f"{kind}:{ident}"
+    return tag
 
 
 def ai_panel_drag(win_x, win_y):

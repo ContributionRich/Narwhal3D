@@ -420,6 +420,112 @@ uint32_t narwhal_ui_curve_pass_call(uint64_t handle, uint32_t op,
     const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
     size_t *required);
 
+/* AI Panel ABI 1 (#378): review-keyboard reachability, transcript scroll/focus,
+ * click routing, panel chrome/anchor geometry, and transcript bubble layout.
+ * Buffers are caller-owned, aligned, and pairwise non-overlapping.
+ * Status 0 OK, 1 invalid/size/overlap/non-finite/bound, 3 output too short. */
+typedef struct NarwhalAiReviewEventReq {
+    uint32_t has_pending, drawn_matches_pending, review_fits, current_focus;
+    uint32_t drawn_focus, composer_focused, event_key, event_value;
+    uint32_t is_repeat, inside_transcript;
+} NarwhalAiReviewEventReq;
+typedef struct NarwhalAiReviewEventReply {
+    uint32_t handled, redraw, next_focus, clear_composer_focus;
+    uint32_t clear_chat_focus, decision;
+} NarwhalAiReviewEventReply;
+typedef struct NarwhalAiTranscriptEventReq {
+    uint32_t op, panel_open, has_layout, inside_transcript;
+    uint32_t chat_focus, event_key, event_value, reserved;
+    double chat_offset, content_height, viewport_height, scale;
+} NarwhalAiTranscriptEventReq;
+typedef struct NarwhalAiTranscriptEventReply {
+    uint32_t handled, redraw, next_chat_focus, composer_focus_op;
+    double next_chat_offset;
+} NarwhalAiTranscriptEventReply;
+typedef struct NarwhalAiPanelClickReq {
+    double x, y;
+    double transcript_rect[4], approve_rect[4], reject_rect[4], input_rect[4];
+    double send_rect[4], new_rect[4], settings_rect[4], mode_toggle_rect[4];
+    uint32_t has_action_pending, has_approve_rect, has_reject_rect, is_sending;
+    uint32_t composer_focused, has_external_hit, external_hit_action, reserved;
+} NarwhalAiPanelClickReq;
+typedef struct NarwhalAiPanelClickReply {
+    uint32_t action, next_chat_focus, update_chat_focus;
+    uint32_t clear_composer_focus, redraw, reserved;
+} NarwhalAiPanelClickReply;
+typedef struct NarwhalAiPanelChromeReq {
+    double scale;
+    double title_rect[4], mode_rect[4], connection_rect[4], input_rect[4], status_rect[4];
+    double transcript_width, region_x, region_y;
+    double settings_rect[4];
+    double window_w, window_h, fallback_dx, fallback_dy;
+    uint32_t has_settings_rect, building, has_error, ai_status, has_action_pending, reserved;
+} NarwhalAiPanelChromeReq;
+typedef struct NarwhalAiPanelChromeReply {
+    double heading_width, switch_left, switch_cy, thumb_x;
+    double connection_dot_x, connection_dot_y, connection_text_x, connection_text_w;
+    double settings_anchor_x, settings_anchor_y;
+    double chat_text_width_normal, chat_text_width_status;
+    uint32_t title_visible, mode_visible, connection_visible, input_visible;
+    uint32_t send_is_cancel, status_text_key, status_max_lines, reserved;
+} NarwhalAiPanelChromeReply;
+typedef struct NarwhalAiTranscriptItemInDesc {
+    uint32_t role, line_count;
+    double max_line_width;
+} NarwhalAiTranscriptItemInDesc;
+typedef struct NarwhalAiTranscriptItemOutDesc {
+    uint32_t role, reserved;
+    double left, top, width, bubble[4], padding, line_h;
+} NarwhalAiTranscriptItemOutDesc;
+typedef struct NarwhalAiTranscriptBoxItemDesc {
+    uint64_t msg_id;
+    double top, bubble[4];
+} NarwhalAiTranscriptBoxItemDesc;
+typedef struct NarwhalAiTranscriptViewReq {
+    double content_height, rect[4], offset, scale;
+} NarwhalAiTranscriptViewReq;
+typedef struct NarwhalAiVisibleItemDesc {
+    uint32_t index, reserved;
+    double screen_bubble[4], screen_top;
+} NarwhalAiVisibleItemDesc;
+typedef struct NarwhalAiScrollbarThumbDesc {
+    uint32_t visible, reserved;
+    double rect[4];
+} NarwhalAiScrollbarThumbDesc;
+typedef struct NarwhalAiAnchoredOffsetReq {
+    double old_height, old_rect[4], new_height, new_rect[4], offset;
+} NarwhalAiAnchoredOffsetReq;
+uint32_t narwhal_ui_ai_panel_abi(void);
+uint32_t narwhal_ui_ai_panel_tables_v1(
+    uint8_t *out_json, size_t out_capacity, size_t *out_len);
+uint32_t narwhal_ui_ai_panel_review_event_v1(
+    const NarwhalAiReviewEventReq *req, size_t req_size,
+    NarwhalAiReviewEventReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_transcript_event_v1(
+    const NarwhalAiTranscriptEventReq *req, size_t req_size,
+    NarwhalAiTranscriptEventReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_click_v1(
+    const NarwhalAiPanelClickReq *req, size_t req_size,
+    NarwhalAiPanelClickReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_chrome_v1(
+    const NarwhalAiPanelChromeReq *req, size_t req_size,
+    NarwhalAiPanelChromeReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_transcript_layout_v1(
+    double width, double scale,
+    const NarwhalAiTranscriptItemInDesc *items, size_t item_count,
+    NarwhalAiTranscriptItemOutDesc *out_items, size_t out_capacity,
+    size_t *out_count, double *out_height);
+uint32_t narwhal_ui_ai_panel_transcript_view_v1(
+    const NarwhalAiTranscriptViewReq *req, size_t req_size,
+    const NarwhalAiTranscriptBoxItemDesc *items, size_t item_count,
+    NarwhalAiVisibleItemDesc *out_visible, size_t out_capacity,
+    size_t *out_count, double *out_offset, NarwhalAiScrollbarThumbDesc *out_thumb);
+uint32_t narwhal_ui_ai_panel_anchored_offset_v1(
+    const NarwhalAiAnchoredOffsetReq *req, size_t req_size,
+    const NarwhalAiTranscriptBoxItemDesc *old_items, size_t old_count,
+    const NarwhalAiTranscriptBoxItemDesc *new_items, size_t new_count,
+    double *out_offset);
+
 #ifdef __cplusplus
 }
 #endif
