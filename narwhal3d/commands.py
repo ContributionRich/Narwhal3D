@@ -5471,6 +5471,57 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                 f"(planar surface, area {area:g})"), True
 
 
+class PlaneThroughPtCmd(Command):
+    """Fit an exact rectangular planar surface through three or more point objects.
+
+    OURS: Plane = orthogonal least-squares fit through the centroid of distinct
+    points (normal = smallest-eigenvalue eigenvector of the 3x3 scatter matrix);
+    in-plane X = largest-eigenvalue eigenvector; rectangle = axis-aligned
+    bounding box of the projected points in that frame (computed in Rust
+    `native/pure_core/src/plane_fit.rs`). Control points, mesh vertices, and
+    point clouds are refused by name.
+    """
+
+    name = "PlaneThroughPt"
+    description = ("Fit a rectangular planar surface through three or more "
+                   "selected point objects.")
+    steps = [("Select three or more point objects:", OBJECTS_MULTI)]
+    preselect_names = 1
+    cancel_on_empty_set = True
+
+    def execute(self, ctx: NarwhalContext):
+        from . import analysis, native_plane_fit
+
+        names = list(self.args[0]) if self.args else []
+        points = []
+        for name in names:
+            geom = ctx.geom_by_name(name)
+            if isinstance(geom, r3.PointCloud):
+                return "PlaneThroughPt: point clouds are not implemented yet", True
+            if isinstance(geom, r3.Mesh):
+                return "PlaneThroughPt: mesh vertices are not implemented yet", True
+            if not isinstance(geom, r3.Point):
+                return f"PlaneThroughPt: {name!r} is not a point object", True
+            points.append((float(geom.Location.X), float(geom.Location.Y),
+                           float(geom.Location.Z)))
+        try:
+            fit = native_plane_fit.fit_plane(points)
+        except (native_plane_fit.PlaneFitInputError,
+                native_plane_fit.NativePlaneFitError, ValueError) as exc:
+            return f"PlaneThroughPt: {exc}", True
+        c0, c1, c2, c3 = fit.corners
+        boundary = bridge.make_polyline([c0, c1, c2, c3, c0], degree=1)
+        try:
+            pieces = bridge.make_planar_srf([boundary])
+        except ValueError as exc:
+            return f"PlaneThroughPt: {exc}", True
+        geom = pieces[0]
+        _, display_name = ctx.add_geometry(geom, "Plane")
+        area = analysis.surface_area(geom)
+        return (f"Created {display_name} "
+                f"(planar surface, area {area:g})"), True
+
+
 class EllipseCmd(Command):
     # `Ellipse` -- center, end of first axis, end of second axis
     # (the command behavior, "Default" steps). Built in the active CPlane: the
@@ -23553,7 +23604,7 @@ def _build_registry():
                 InterpCrvCmd, CurveThroughPolylineCmd, CurveThroughPtCmd,
                 CurveThroughSrfControlPtCmd, TweenCurvesCmd,
                 BoxCmd, SphereCmd, CylinderCmd, ConeCmd,
-                RectangleCmd, PlaneCmd, EllipseCmd, PolygonCmd, ArcCmd, ConicCmd,
+                RectangleCmd, PlaneCmd, PlaneThroughPtCmd, EllipseCmd, PolygonCmd, ArcCmd, ConicCmd,
                 ParabolaCmd, Parabola3PtCmd, HyperbolaCmd, CatenaryCmd,
                 HelixCmd, SpiralCmd,
                 ExtrudeCmd, RevolveCmd,
