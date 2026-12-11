@@ -482,6 +482,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_move_face_edge_constraints.py",
             "spike/test_cut_policy.py",
             "spike/test_fillet_chamfer_options.py",
+            "spike/test_rebuild_surface.py",
         ],
     ),
     (

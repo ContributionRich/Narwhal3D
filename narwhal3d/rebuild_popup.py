@@ -48,10 +48,19 @@ MAX_FIELD_CHARS = 12
 #: Tab order. "close" and the footer buttons are focusable; the advanced row is not.
 FOCUS_ORDER = ("close", "point", "degree", "delete", "create", "tangent",
                "cancel", "ok")
+SURFACE_FOCUS_ORDER = ("close", "point_u", "degree_u", "point_v", "degree_v",
+                       "delete", "create", "cancel", "ok")
 #: (operator attribute, label, minimum, maximum, last-set key for count coupling)
 FIELDS = {
     "point": ("point_count", "Point count", POINT_MIN, POINT_MAX, "PointCount"),
     "degree": ("degree", "Degree", DEGREE_MIN, DEGREE_MAX, "Degree"),
+}
+SURFACE_POINT_MAX = 256
+SURFACE_FIELDS = {
+    "point_u": ("point_count_u", "Point count U", POINT_MIN, SURFACE_POINT_MAX, "PointCountU"),
+    "degree_u": ("degree_u", "Degree U", DEGREE_MIN, DEGREE_MAX, "DegreeU"),
+    "point_v": ("point_count_v", "Point count V", POINT_MIN, SURFACE_POINT_MAX, "PointCountV"),
+    "degree_v": ("degree_v", "Degree V", DEGREE_MIN, DEGREE_MAX, "DegreeV"),
 }
 #: (operator attribute, label)
 CHECKS = {
@@ -59,11 +68,18 @@ CHECKS = {
     "create": ("current_layer", "Create new object on current layer"),
     "tangent": ("preserve_tangents", "Preserve end tangent directions"),
 }
+SURFACE_CHECKS = {
+    "delete": CHECKS["delete"],
+    "create": CHECKS["create"],
+}
 BODY_TARGETS = ("point", "degree", "delete", "create", "tangent")
+SURFACE_BODY_TARGETS = ("point_u", "degree_u", "point_v", "degree_v", "delete", "create")
 HOVERABLE = BODY_TARGETS + ("close", "cancel", "ok")
+SURFACE_HOVERABLE = SURFACE_BODY_TARGETS + ("close", "cancel", "ok")
 SUBTITLE = "Refine the selected curve's structure."
+SURFACE_SUBTITLE = "Refine the selected surface's U/V structure."
 
-UNIMPLEMENTED = "Master curve / SubD-friendly / surface rebuild"
+UNIMPLEMENTED = "Master curve / SubD-friendly / trimmed surface rebuild"
 UNIMPLEMENTED_STATE = "Not implemented yet"
 
 
@@ -117,12 +133,17 @@ class Draft:
     `report` is the operator's error channel (``self.report(level, text)``); the last
     text is shown in the feedback line."""
 
-    def __init__(self, last):
+    def __init__(self, last, surface=False):
         self.point_count = int(last["PointCount"])
         self.degree = int(last["Degree"])
+        self.point_count_u = int(last.get("PointCountU", 10))
+        self.degree_u = int(last.get("DegreeU", 3))
+        self.point_count_v = int(last.get("PointCountV", 10))
+        self.degree_v = int(last.get("DegreeV", 3))
         self.delete_input = bool(last["DeleteInput"])
         self.current_layer = bool(last["CurrentLayer"])
         self.preserve_tangents = bool(last["PreserveTangents"])
+        self.surface = bool(surface)
         self.last_report = ""
 
     def report(self, level, text):
@@ -145,15 +166,12 @@ def parse_count(text, lo, hi, label):
 
 
 
-def current_labels(counts):
-    """The "Current:" readouts for (point count, degree) of the queued selection.
-
-    The rule `ui.NARWHAL_OT_rebuild_dialog.draw` applies: the value when every selected
-    curve agrees, "varies" when they differ, and no label when nothing is selected. The
-    counts come from the window the command queued, so editing the draft never moves them."""
+def current_labels(counts, surface=False):
+    """The "Current:" readouts for the queued selection (2-tuple for curves, 4-tuple for surfaces)."""
+    indices = (0, 1, 2, 3) if surface else (0, 1)
     labels = []
-    for index in (0, 1):
-        values = {c[index] for c in counts or ()}
+    for index in indices:
+        values = {c[index] for c in counts or () if len(c) > index}
         if len(values) == 1:
             value = str(values.pop())
         elif values:
@@ -215,7 +233,7 @@ class Layout:
 
 
 def layout(region_w, region_h, scale, measure, feedback_text="", scroll=0.0,
-           current=("", "")):
+           current=("", ""), surface=False):
     """Where everything goes in a region of this size, at this interface scale.
 
     `measure(text, px) -> width` is the drawing font's width. The dialog is centred and
@@ -235,20 +253,24 @@ def layout(region_w, region_h, scale, measure, feedback_text="", scroll=0.0,
     def lh(key):
         return FS[key] * LINE * s
 
+    field_rows = (("point_u", "degree_u"), ("point_v", "degree_v")) if surface else (("point", "degree"),)
+    checks = SURFACE_CHECKS if surface else CHECKS
+    body_targets = SURFACE_BODY_TARGETS if surface else BODY_TARGETS
     items = {}              # name -> (x within dialog, top in content, width, height)
     y = 15 * s
     items["mini"] = (x_in, y, inner, lh("mini"))
     y += lh("mini") + 9 * s
-    for rid, cx in zip(FIELDS, col_x):
-        title_h = lh("label")
-        box_top = y + title_h + 6 * s
-        items[rid + "_title"] = (cx, y, col, title_h)
-        items[rid + "_box"] = (cx, box_top, col, FIELD_H * s)
-        items[rid] = (cx, y, col, title_h + 6 * s + FIELD_H * s)
-        items[rid + "_current"] = (cx, box_top + FIELD_H * s + CURRENT_GAP * s, col,
-                                   lh("hint"))
-    y += lh("label") + 6 * s + FIELD_H * s + CURRENT_GAP * s + lh("hint") + 17 * s
-    for rid in CHECKS:
+    for row_ids in field_rows:
+        for rid, cx in zip(row_ids, col_x):
+            title_h = lh("label")
+            box_top = y + title_h + 6 * s
+            items[rid + "_title"] = (cx, y, col, title_h)
+            items[rid + "_box"] = (cx, box_top, col, FIELD_H * s)
+            items[rid] = (cx, y, col, title_h + 6 * s + FIELD_H * s)
+            items[rid + "_current"] = (cx, box_top + FIELD_H * s + CURRENT_GAP * s, col,
+                                       lh("hint"))
+        y += lh("label") + 6 * s + FIELD_H * s + CURRENT_GAP * s + lh("hint") + 17 * s
+    for rid in checks:
         items[rid] = (x_in, y, inner, OPTION_H * s)
         y += OPTION_H * s + OPTION_GAP * s
     y += 17 * s - OPTION_GAP * s
@@ -284,7 +306,7 @@ def layout(region_w, region_h, scale, measure, feedback_text="", scroll=0.0,
     rects = {name: place(name) for name in items}
     spans = {}
     targets = {}
-    for name in BODY_TARGETS:
+    for name in body_targets:
         if name in items:
             targets[name] = rects[name]
             spans[name] = (items[name][1], items[name][1] + items[name][3])
@@ -322,8 +344,8 @@ def hit(lay, x, y):
         if lay.targets[name].contains(x, y):
             return name
     if lay.body.contains(x, y):
-        for name in BODY_TARGETS:
-            if lay.targets[name].contains(x, y):
+        for name, rect in lay.targets.items():
+            if name not in ("close", "cancel", "ok") and rect.contains(x, y):
                 return name
         return "panel"
     if lay.dialog.contains(x, y):
@@ -363,10 +385,12 @@ class _Popup:
         self.window_key = workspace_overlay.window_key()
         self.draft = draft
         self.handler = handler
+        self.surface = bool(getattr(draft, "surface", False))
+        field_specs = SURFACE_FIELDS if self.surface else FIELDS
         self.fields = {rid: textfield.TextField(str(getattr(draft, spec[0])),
                                                 multiline=False, max_chars=MAX_FIELD_CHARS)
-                       for rid, spec in FIELDS.items()}
-        self.focus = "point"
+                       for rid, spec in field_specs.items()}
+        self.focus = "point_u" if self.surface else "point"
         self.hover = None
         self.drag = False
         self.scroll = 0.0
@@ -416,7 +440,7 @@ def open(ui):
     area = _pane_area(ui)
     if _window_region(area) is None:
         return False
-    draft = Draft(ui._rebuild_last)
+    draft = Draft(ui._rebuild_last, surface=(window.get("kind") == "surface"))
     window["operator"] = draft
     if not hasattr(bpy.types.Window, "draw_handler_add"):
         ui.app_state.log("Rebuild: the centered dialog requires native window overlay support")
@@ -448,7 +472,8 @@ def _layout(st, ui, region_w, region_h, scroll=None):
     text, _bad = feedback(st)
     counts = (ui._rebuild_window or {}).get("counts")
     return layout(region_w, region_h, ui._ui_scale(), ui._text_width, text,
-                  st.scroll if scroll is None else scroll, current_labels(counts))
+                  st.scroll if scroll is None else scroll,
+                  current_labels(counts, surface=st.surface), surface=st.surface)
 
 
 def _measure(ui, size):
@@ -468,15 +493,28 @@ def _caret_index(st, ui, lay, rid, x):
 def _signature(st, ui):
     window = ui._rebuild_window or {}
     d = st.draft
+    field_texts = tuple(st.fields[rid].text for rid in st.fields)
     return (st.focus, st.hover, st.scroll, st.drag, st.field_error, st.error,
-            st.fields["point"].text, st.fields["degree"].text, d.point_count, d.degree,
-            d.delete_input, d.current_layer, d.preserve_tangents, window.get("message"),
-            len(window.get("preview") or ()))
+            field_texts, d.point_count, d.degree, d.point_count_u, d.degree_u,
+            d.point_count_v, d.degree_v, d.delete_input, d.current_layer,
+            d.preserve_tangents, window.get("message"), len(window.get("preview") or ()))
+
+
+def _field_specs(st):
+    return SURFACE_FIELDS if st.surface else FIELDS
+
+
+def _check_specs(st):
+    return SURFACE_CHECKS if st.surface else CHECKS
+
+
+def _focus_order(st):
+    return SURFACE_FOCUS_ORDER if st.surface else FOCUS_ORDER
 
 
 def _sync(st):
     """Show the committed draft values, except in a field that holds a bad entry."""
-    for rid, spec in FIELDS.items():
+    for rid, spec in _field_specs(st).items():
         if st.field_error is not None and st.field_error[0] == rid:
             continue
         want = str(getattr(st.draft, spec[0]))
@@ -486,7 +524,7 @@ def _sync(st):
 
 def _commit(st, ui, rid):
     """Validate and apply the text of count field `rid`. Returns True when it is valid."""
-    attr, label, lo, hi, last = FIELDS[rid]
+    attr, label, lo, hi, last = _field_specs(st)[rid]
     value, problem = parse_count(st.fields[rid].text, lo, hi, label)
     if problem is not None:
         st.field_error = (rid, problem)
@@ -504,12 +542,12 @@ def _commit(st, ui, rid):
 
 
 def _leave(st, ui):
-    if st.focus in FIELDS:
+    if st.focus in _field_specs(st):
         _commit(st, ui, st.focus)
 
 
 def _toggle(st, ui, rid):
-    attr = CHECKS[rid][0]
+    attr = _check_specs(st)[rid][0]
     setattr(st.draft, attr, not getattr(st.draft, attr))
     st.error = ""
     if rid == "tangent" and ui._rebuild_window is not None:
@@ -544,7 +582,7 @@ def _activate(st, ui, context, rid):
         _cancel(st, ui)
     elif rid == "ok":
         _ok(st, ui, context)
-    elif rid in CHECKS:
+    elif rid in _check_specs(st):
         _toggle(st, ui, rid)
 
 
@@ -557,13 +595,13 @@ def _focus(st, ui, rid):
 
 def _click(st, ui, context, lay, x, y, shift):
     target = hit(lay, x, y)
-    if target in FIELDS:
+    if target in _field_specs(st):
         was_focused = st.focus == target
         _focus(st, ui, target)
         st.fields[target].set_caret(_caret_index(st, ui, lay, target, x),
                                     select=shift and was_focused)
         st.drag = True
-    elif target in CHECKS or target == "ok":
+    elif target in _check_specs(st) or target == "ok":
         _focus(st, ui, target)
         _activate(st, ui, context, target)
     elif target in ("close", "cancel", "scrim"):
@@ -572,11 +610,12 @@ def _click(st, ui, context, lay, x, y, shift):
 
 def _step_focus(st, ui, region_w, region_h, step):
     _leave(st, ui)
-    st.focus = FOCUS_ORDER[(FOCUS_ORDER.index(st.focus) + step) % len(FOCUS_ORDER)]
+    order = _focus_order(st)
+    st.focus = order[(order.index(st.focus) + step) % len(order)]
     lay = _layout(st, ui, region_w, region_h)
     if st.focus in lay.spans:
         st.scroll = scroll_for(lay, st.focus)
-    if st.focus in FIELDS:
+    if st.focus in _field_specs(st):
         st.fields[st.focus].select_all()
 
 
@@ -625,7 +664,7 @@ def _key(st, ui, context, region_w, region_h, kind, ch, shift):
     elif kind in ("tab", "down", "up"):
         backward = kind == "up" or (kind == "tab" and shift)
         _step_focus(st, ui, region_w, region_h, -1 if backward else 1)
-    elif st.focus in FIELDS:
+    elif st.focus in _field_specs(st):
         _field_key(st, ui, context, st.focus, kind, ch, shift)
     elif kind in ("enter", "space"):
         _activate(st, ui, context, st.focus)
@@ -637,10 +676,11 @@ def _pointer(st, ui, context, region, event, etype, value):
     inside = 0 <= x < region.width and 0 <= y < region.height
     lay = _layout(st, ui, region.width, region.height)
     st.scroll = lay.scroll
+    hoverable = SURFACE_HOVERABLE if st.surface else HOVERABLE
     if etype in ("MOUSEMOVE", "INBETWEEN_MOUSEMOVE"):
         target = hit(lay, x, y) if inside else None
-        st.hover = target if target in HOVERABLE else None
-        if st.drag and st.focus in FIELDS:
+        st.hover = target if target in hoverable else None
+        if st.drag and st.focus in _field_specs(st):
             st.fields[st.focus].set_caret(_caret_index(st, ui, lay, st.focus, x),
                                           select=True)
     elif etype == "LEFTMOUSE":
@@ -813,7 +853,8 @@ def _paint_header(lay, st, pal, p):
     for x, y in ((3, 17.7), (12.8, 13.6), (20.4, 5.3)):
         p.glyph(glyphs.disc(*f(x, y), 1.2 * s, segments=10), pal["accent"])
     _label(p, lay.rects["title"], "Rebuild", FS["title"] * s, pal["text_strong"])
-    _label(p, lay.rects["subtitle"], SUBTITLE, FS["sub"] * s, pal["text_muted"])
+    _label(p, lay.rects["subtitle"], SURFACE_SUBTITLE if st.surface else SUBTITLE,
+           FS["sub"] * s, pal["text_muted"])
     close = lay.rects["close"]
     if st.focus == "close":
         _ring(p, close, 5 * s, pal["header"], pal["accent"], s)
@@ -875,8 +916,9 @@ def _paint_check(lay, st, pal, p, rid):
 
 def _paint_body(lay, st, pal, p, ui):
     s = lay.scale
-    _label(p, lay.rects["mini"], "CURVE SETTINGS", FS["mini"] * s, pal["text_muted"])
-    for index, (rid, spec) in enumerate(FIELDS.items()):
+    _label(p, lay.rects["mini"], "SURFACE SETTINGS" if st.surface else "CURVE SETTINGS",
+           FS["mini"] * s, pal["text_muted"])
+    for index, (rid, spec) in enumerate(_field_specs(st).items()):
         title_rect = lay.rects[rid + "_title"]
         hint = f"Min. {spec[2]}"
         hint_w = p.text_width(hint, FS["hint"] * s)
@@ -884,10 +926,10 @@ def _paint_body(lay, st, pal, p, ui):
                max_w=title_rect.w - hint_w - 6 * s)
         _label(p, title_rect, hint, FS["hint"] * s, pal["text_muted"], align="right")
         _paint_field(lay, st, pal, p, rid, ui)
-        if lay.current[index]:
+        if index < len(lay.current) and lay.current[index]:
             _label(p, lay.rects[rid + "_current"], lay.current[index], FS["hint"] * s,
                    pal["text_muted"])
-    for rid in CHECKS:
+    for rid in _check_specs(st):
         _paint_check(lay, st, pal, p, rid)
     _paint_feedback(lay, st, pal, p)
     _paint_advanced(lay, pal, p)
