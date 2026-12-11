@@ -375,10 +375,15 @@ def _run_native_and_history_tests():
 
         rp_hit = cplane.ray_plane_intersect((1, 2, 10), (0.5, -1, -2.5), (0, 0, 5), (0, 0, 1))
         rp_par = cplane.ray_plane_intersect((0, 0, 5), (1, 0, 0), (0, 0, 0), (0, 0, 1))
+        rp_near_par_toward = cplane.ray_plane_intersect((0, 0, 5), (1, 0, -1e-12), (0, 0, 0), (0, 0, 1))
         rp_beh = cplane.ray_plane_intersect((0, 0, 10), (0, 0, 1), (0, 0, 0), (0, 0, 1))
         check(
-            rp_hit is not None and _vec_close(rp_hit, (2, 0, 5), 1e-12) and rp_par is None and rp_beh is None,
-            "DLL cplane.ray_plane_intersect handles hit, parallel miss, and behind-origin miss",
+            rp_hit is not None
+            and _vec_close(rp_hit, (2, 0, 5), 1e-12)
+            and rp_par is None
+            and rp_near_par_toward is None
+            and rp_beh is None,
+            "DLL cplane.ray_plane_intersect handles hit, parallel/near-parallel miss, and behind-origin miss",
         )
 
         ra_pt = cplane.ray_axis_point((0, -20, 7), (0, 1, 0), (0, 0, 0), (0, 0, 1))

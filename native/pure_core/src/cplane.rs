@@ -834,7 +834,7 @@ mod tests {
         .expect("t=0 hit");
         assert!(vec_close(hit0, [3.0, 4.0, 5.0], 1e-12));
 
-        // Parallel miss (exact and near-parallel within 1e-9)
+        // Parallel miss (exact and near-parallel within 1e-9, both away from and toward plane)
         assert!(ray_plane_intersect(
             [0.0, 0.0, 5.0],
             [1.0, 0.0, 0.0],
@@ -845,6 +845,13 @@ mod tests {
         assert!(ray_plane_intersect(
             [0.0, 0.0, 5.0],
             [1.0, 0.0, 1e-12],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0]
+        )
+        .is_none());
+        assert!(ray_plane_intersect(
+            [0.0, 0.0, 5.0],
+            [1.0, 0.0, -1e-12],
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 1.0]
         )

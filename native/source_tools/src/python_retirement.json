@@ -2984,7 +2984,8 @@
           "spike/test_native_pickconstraint.py"
         ],
         "mutants": [
-          "native/pure_core/src/cplane.rs from_camera flips cross(neg_d, x) -> cross(x, neg_d): cplane::tests::from_camera_six_standard_views_and_skewed_perspective RED (view_align=-1) and spike/test_cplane_options.py RED (66/67)"
+          "native/pure_core/src/cplane.rs from_camera flips cross(neg_d, x) -> cross(x, neg_d): cplane::tests::from_camera_six_standard_views_and_skewed_perspective RED (view_align=-1) and spike/test_cplane_options.py RED (66/67)",
+          "native/pure_core/src/cplane.rs ray_plane_intersect denom.abs() < RAY_PLANE_EPS -> denom.abs() < 0.0: cplane::tests::ray_plane_intersect_hit_parallel_and_behind RED (near-parallel toward plane z=-1e-12)"
         ]
       },
       "issue": 472,
@@ -3007,7 +3008,8 @@
           "spike/test_cplane_options.py"
         ],
         "mutants": [
-          "native/pure_core/src/cplane.rs from_camera flips cross(neg_d, x) -> cross(x, neg_d): cplane::tests::from_camera_six_standard_views_and_skewed_perspective RED and spike/test_cplane_options.py RED"
+          "native/pure_core/src/cplane.rs from_camera flips cross(neg_d, x) -> cross(x, neg_d): cplane::tests::from_camera_six_standard_views_and_skewed_perspective RED and spike/test_cplane_options.py RED",
+          "native/pure_core/src/cplane.rs ray_plane_intersect denom.abs() < RAY_PLANE_EPS -> denom.abs() < 0.0: cplane::tests::ray_plane_intersect_hit_parallel_and_behind RED (near-parallel toward plane z=-1e-12)"
         ]
       },
       "issue": 472,
