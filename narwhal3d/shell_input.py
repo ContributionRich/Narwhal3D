@@ -58,9 +58,41 @@ FIELD_KINDS = ("enter", "submit", "esc", "tab", "insert", "back", "delete", "lef
 CAPTURES = ("ai_drag", "bug_drag", "gumball", "relocate", "cp_drag", "trim", "selection")
 STEPS = ("move", "end", "alt_press", "alt_release", "shift_change", "cancel", "swallow_release")
 _PLAN_CAPACITY = 12
+_POINTER_PLAN_CAPACITY = 12
+
+# Pointer plan ABI 1 (#365): phases, stage kinds, and hit snapshot bits.
+PHASE_TITLE_DOUBLECLICK, PHASE_SHELL_CHROME, PHASE_MODAL_POINTER, PHASE_TOOL_SCROLL = range(4)
+(PTR_PASS_THROUGH, PTR_TITLE_RELEASE_GUARD, PTR_CLEAR_LAST_TITLE_CLICK, PTR_TITLE_DOUBLE_CLICK,
+ PTR_TOOL_SCROLL_DRAG_MOVE, PTR_TOOL_SCROLL_DRAG_END, PTR_TOOL_SCROLL_THUMB_PRESS,
+ PTR_TOOL_SCROLL_TRACK_PAGE, PTR_SCROLL_CATEGORY_STRIP, PTR_SCROLL_TOOL_BAND,
+ PTR_SCROLL_LAYER_LIST, PTR_CLEAR_SIDEBAR_TOOLTIP, PTR_CHROME_RIGHT_FLYOUT,
+ PTR_CHROME_RIGHT_SIDEBAR, PTR_UPDATE_CONSOLE_FOCUS, PTR_CHROME_VIEWPORT_TAB,
+ PTR_CHROME_PANE_CORNER, PTR_CHROME_PANE_TITLE_ARROW, PTR_CHROME_PANE_TITLE,
+ PTR_OPEN_PENDING_MENU, PTR_TAB_STRIP_WHEEL, PTR_VIEW_WHEEL_PASS_THROUGH,
+ PTR_UNFOCUS_LAYER_SEARCH, PTR_OFFER_COMMAND_BAR, PTR_OSNAP_PANEL, PTR_LEFT_HEADER,
+ PTR_SIDEBAR_ACTION, PTR_RIGHT_TAB, PTR_OFFER_AI_PANEL, PTR_OFFER_BUG_PANEL,
+ PTR_DISPLAY_PANEL, PTR_PROPERTIES_DETAILS, PTR_LAYER_SEARCH, PTR_LAYER_MENU_BUTTON,
+ PTR_LAYER_NEW_BUTTON, PTR_COMMIT_LAYER_RENAME, PTR_LAYER_ROW, PTR_ACTIVATE_PANE,
+ PTR_OFFER_POINT_PICK, PTR_COMPLETION_ITEM, PTR_COMPLETION_BOX, PTR_VIEWPORT_TAB,
+ PTR_PANE_TITLE, PTR_PANE_CORNER_BUTTON, PTR_PANE_TITLE_ARROW, PTR_OFFER_GUMBALL_RELOCATE,
+ PTR_OFFER_GUMBALL_BEGIN, PTR_SELECTION_IDLE, PTR_SELECTION_COMMAND) = range(49)
+POINTER_HITS = (
+    "title_release_guard", "title_double_click_match", "tool_scroll_drag",
+    "tool_scroll_indicator", "tool_scroll_track", "tool_scroll_thumb",
+    "cmdbar_tab_row", "tool_scroll_viewport", "layer_scroll_viewport",
+    "sidebar_flyout_action", "sidebar_action", "cmdbar_body", "viewport_tab",
+    "pane_corner_button", "pane_title_arrow", "pane_title", "pending_menu",
+    "layer_search_focused", "osnap_panel", "left_header", "right_tab",
+    "display_panel", "properties_details", "layer_search", "layer_menu_button",
+    "layer_new_button", "layer_rename_editing", "layer_row", "in_view3d",
+    "has_region", "has_space", "active_command", "wants_point",
+    "completion_item", "completion_box", "gumball_numeric", "at_selection_step",
+)
+_POINTER_HIT_INDEX = {name: 1 << i for i, name in enumerate(POINTER_HITS)}
 
 _route_fn = None
 _plan_fn = None
+_pointer_plan_fn = None
 
 
 class _Stage(C.Structure):
@@ -84,6 +116,25 @@ def _plan_binding():
         fn.restype = C.c_uint32
         _plan_fn = fn
     return _plan_fn
+
+
+def _pointer_plan_binding():
+    global _pointer_plan_fn
+    if _pointer_plan_fn is None:
+        lib = TextField.__init__.__globals__["library"]()
+        try:
+            lib.narwhal_ui_pointer_abi.restype = C.c_uint32
+            if lib.narwhal_ui_pointer_abi() != 1:
+                raise RuntimeError("pointer ABI mismatch")
+            fn = lib.narwhal_ui_pointer_plan
+        except AttributeError as exc:
+            raise RuntimeError("required native UI pointer ABI 1 is unavailable") from exc
+        fn.argtypes = [C.c_uint32, C.c_char_p, C.c_size_t, C.c_char_p, C.c_size_t,
+                       C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.c_uint32, C.c_uint64,
+                       C.POINTER(_Stage), C.c_size_t, C.POINTER(C.c_size_t)]
+        fn.restype = C.c_uint32
+        _pointer_plan_fn = fn
+    return _pointer_plan_fn
 
 
 def _binding():
@@ -157,6 +208,27 @@ def plan(event, owners, bits):
                        C.byref(count)) != 0 or not 0 < count.value <= _PLAN_CAPACITY:
         raise RuntimeError("native modal plan rejected the event snapshot")
     return {out[i].kind: out[i].detail for i in range(count.value)}
+
+
+def pointer_bits(**hits):
+    """Pack pointer hit/state flags (names in POINTER_HITS) for the Rust pointer plan."""
+    bits = 0
+    for name, value in hits.items():
+        bit = _POINTER_HIT_INDEX.get(name)
+        if bit is None:
+            raise ValueError(f"unknown pointer hit {name!r}")
+        if value:
+            bits |= bit
+    return bits
+
+
+def pointer_plan(phase, event, hits):
+    """Rust's ordered pointer-routing stages for one event: tuple of (kind, detail)."""
+    out, count = (_Stage * _POINTER_PLAN_CAPACITY)(), C.c_size_t()
+    if _pointer_plan_binding()(phase, *_event_args(event), hits, out, _POINTER_PLAN_CAPACITY,
+                               C.byref(count)) != 0 or not 0 < count.value <= _POINTER_PLAN_CAPACITY:
+        raise RuntimeError("native pointer plan rejected the event snapshot")
+    return tuple((out[i].kind, out[i].detail) for i in range(count.value))
 
 
 def field_edit(stages, event, clipboard):

@@ -978,3 +978,409 @@ impl ReleaseGuard {
         self.keys.contains(name)
     }
 }
+
+// --------------------------------------------------------------------------------
+// Pointer claim order, shell-chrome events and pending-menu release (#365)
+// --------------------------------------------------------------------------------
+
+/// Pointer-plan phase: which modal/chrome entry point is asking for an ordered plan.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerPhase {
+    /// `_shell_title_doubleclick` (runs before `shell_popup.handle_event`).
+    TitleDoubleClick = 0,
+    /// `_shell_chrome_event` (scroll, tooltip clear, right/left chrome claims).
+    ShellChrome = 1,
+    /// `NARWHAL_OT_command_input.modal` pointer cascade (pending menu, tab wheel, left press).
+    ModalPointer = 2,
+    /// `_tool_scroll_event` (sidebar scrollbar drag / thumb / track page).
+    ToolScroll = 3,
+}
+
+impl PointerPhase {
+    pub fn from_u32(v: u32) -> Option<PointerPhase> {
+        match v {
+            0 => Some(PointerPhase::TitleDoubleClick),
+            1 => Some(PointerPhase::ShellChrome),
+            2 => Some(PointerPhase::ModalPointer),
+            3 => Some(PointerPhase::ToolScroll),
+            _ => None,
+        }
+    }
+}
+
+/// Snapshot/hit bits for [`pointer_plan`] (pointer ABI 1, #365).
+pub const PTR_TITLE_RELEASE_GUARD: u64 = 1 << 0;
+pub const PTR_TITLE_DOUBLE_CLICK_MATCH: u64 = 1 << 1;
+pub const PTR_TOOL_SCROLL_DRAG: u64 = 1 << 2;
+pub const PTR_TOOL_SCROLL_INDICATOR: u64 = 1 << 3;
+pub const PTR_TOOL_SCROLL_TRACK: u64 = 1 << 4;
+pub const PTR_TOOL_SCROLL_THUMB: u64 = 1 << 5;
+pub const PTR_CMDBAR_TAB_ROW: u64 = 1 << 6;
+pub const PTR_TOOL_SCROLL_VIEWPORT: u64 = 1 << 7;
+pub const PTR_LAYER_SCROLL_VIEWPORT: u64 = 1 << 8;
+pub const PTR_SIDEBAR_FLYOUT_ACTION: u64 = 1 << 9;
+pub const PTR_SIDEBAR_ACTION: u64 = 1 << 10;
+pub const PTR_CMDBAR_BODY: u64 = 1 << 11;
+pub const PTR_VIEWPORT_TAB: u64 = 1 << 12;
+pub const PTR_PANE_CORNER_BUTTON: u64 = 1 << 13;
+pub const PTR_PANE_TITLE_ARROW: u64 = 1 << 14;
+pub const PTR_PANE_TITLE: u64 = 1 << 15;
+pub const PTR_PENDING_MENU: u64 = 1 << 16;
+pub const PTR_LAYER_SEARCH_FOCUSED: u64 = 1 << 17;
+pub const PTR_OSNAP_PANEL: u64 = 1 << 18;
+pub const PTR_LEFT_HEADER: u64 = 1 << 19;
+pub const PTR_RIGHT_TAB: u64 = 1 << 20;
+pub const PTR_DISPLAY_PANEL: u64 = 1 << 21;
+pub const PTR_PROPERTIES_DETAILS: u64 = 1 << 22;
+pub const PTR_LAYER_SEARCH: u64 = 1 << 23;
+pub const PTR_LAYER_MENU_BUTTON: u64 = 1 << 24;
+pub const PTR_LAYER_NEW_BUTTON: u64 = 1 << 25;
+pub const PTR_LAYER_RENAME_EDITING: u64 = 1 << 26;
+pub const PTR_LAYER_ROW: u64 = 1 << 27;
+pub const PTR_IN_VIEW3D: u64 = 1 << 28;
+pub const PTR_HAS_REGION: u64 = 1 << 29;
+pub const PTR_HAS_SPACE: u64 = 1 << 30;
+pub const PTR_ACTIVE_COMMAND: u64 = 1 << 31;
+pub const PTR_WANTS_POINT: u64 = 1 << 32;
+pub const PTR_COMPLETION_ITEM: u64 = 1 << 33;
+pub const PTR_COMPLETION_BOX: u64 = 1 << 34;
+pub const PTR_GUMBALL_NUMERIC: u64 = 1 << 35;
+pub const PTR_AT_SELECTION_STEP: u64 = 1 << 36;
+pub const POINTER_HIT_MASK: u64 = (1u64 << 37) - 1;
+
+/// Ordered pointer-routing action returned by [`pointer_plan`].
+///
+/// Non-terminal stages (`Offer*` and side-effect stages like `UnfocusLayerSearch`,
+/// `CommitLayerRename`, `ActivatePane`, `ClearLastTitleClick`, `ClearSidebarTooltip`,
+/// `UpdateConsoleFocus`) execute in order; if an `Offer*` stage claims the event, the
+/// host stops immediately. All other stages are terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerStage {
+    PassThrough,
+    // Phase 0: TitleDoubleClick
+    TitleReleaseGuard,
+    ClearLastTitleClick,
+    TitleDoubleClick,
+    // Phase 3: ToolScroll
+    ToolScrollDragMove,
+    ToolScrollDragEnd,
+    ToolScrollThumbPress,
+    ToolScrollTrackPage,
+    // Phase 1: ShellChrome
+    ScrollCategoryStrip { down: bool, horizontal: bool },
+    ScrollToolBand { down: bool, horizontal: bool },
+    ScrollLayerList { down: bool, horizontal: bool },
+    ClearSidebarTooltip,
+    ChromeRightFlyout,
+    ChromeRightSidebar,
+    UpdateConsoleFocus { focused: bool },
+    ChromeViewportTab,
+    ChromePaneCorner,
+    ChromePaneTitleArrow,
+    ChromePaneTitle,
+    // Phase 2: ModalPointer
+    OpenPendingMenu,
+    TabStripWheel { down: bool },
+    ViewWheelPassThrough,
+    UnfocusLayerSearch,
+    OfferCommandBar,
+    OsnapPanel,
+    LeftHeader,
+    SidebarAction,
+    RightTab,
+    OfferAiPanel,
+    OfferBugPanel,
+    DisplayPanel,
+    PropertiesDetails,
+    LayerSearch,
+    LayerMenuButton,
+    LayerNewButton,
+    CommitLayerRename,
+    LayerRow,
+    ActivatePane,
+    OfferPointPick,
+    CompletionItem,
+    CompletionBox,
+    ViewportTab,
+    PaneTitle,
+    PaneCornerButton,
+    PaneTitleArrow,
+    OfferGumballRelocate,
+    OfferGumballBegin,
+    SelectionIdle,
+    SelectionCommand,
+}
+
+/// Max stages any one pointer event plans.
+pub const POINTER_PLAN_CAPACITY: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerPlan {
+    stages: [PointerStage; POINTER_PLAN_CAPACITY],
+    len: usize,
+}
+
+impl PointerPlan {
+    fn new() -> PointerPlan {
+        PointerPlan {
+            stages: [PointerStage::PassThrough; POINTER_PLAN_CAPACITY],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, stage: PointerStage) {
+        if let Some(slot) = self.stages.get_mut(self.len) {
+            *slot = stage;
+            self.len += 1;
+        }
+    }
+
+    pub fn stages(&self) -> &[PointerStage] {
+        &self.stages[..self.len]
+    }
+
+    /// True for stages that consume or pass through unconditionally (the host stops there).
+    pub fn is_terminal(stage: &PointerStage) -> bool {
+        !matches!(
+            stage,
+            PointerStage::ClearLastTitleClick
+                | PointerStage::ClearSidebarTooltip
+                | PointerStage::UpdateConsoleFocus { .. }
+                | PointerStage::UnfocusLayerSearch
+                | PointerStage::OfferCommandBar
+                | PointerStage::OfferAiPanel
+                | PointerStage::OfferBugPanel
+                | PointerStage::CommitLayerRename
+                | PointerStage::ActivatePane
+                | PointerStage::OfferPointPick
+                | PointerStage::OfferGumballRelocate
+                | PointerStage::OfferGumballBegin
+        )
+    }
+}
+
+/// Pure pointer-event routing plan (#365).
+///
+/// The host snapshots which chrome/viewport hit rects contain the pointer into `hits`
+/// (using `PTR_*` bits), and Rust returns the exact ordered claim/pass-through sequence
+/// ending at the first terminal stage.
+pub fn pointer_plan(phase: PointerPhase, e: &Event, hits: u64) -> PointerPlan {
+    let has = |bit: u64| hits & bit != 0;
+    let mut p = PointerPlan::new();
+    macro_rules! stage {
+        ($s:expr) => {{
+            let s = $s;
+            p.push(s);
+            if PointerPlan::is_terminal(&s) {
+                return p;
+            }
+        }};
+    }
+    let press = e.is_press();
+    let release = e.value == Value::Release;
+
+    match phase {
+        PointerPhase::TitleDoubleClick => {
+            if e.key != Key::LeftMouse {
+                stage!(PointerStage::PassThrough);
+            }
+            if release && has(PTR_TITLE_RELEASE_GUARD) {
+                stage!(PointerStage::TitleReleaseGuard);
+            }
+            if !matches!(e.value, Value::Press | Value::DoubleClick) {
+                stage!(PointerStage::PassThrough);
+            }
+            if !has(PTR_PANE_TITLE) || has(PTR_PANE_TITLE_ARROW) {
+                stage!(PointerStage::ClearLastTitleClick);
+                stage!(PointerStage::PassThrough);
+            }
+            if has(PTR_TITLE_DOUBLE_CLICK_MATCH) {
+                stage!(PointerStage::TitleDoubleClick);
+            }
+            stage!(PointerStage::PassThrough);
+        }
+        PointerPhase::ToolScroll => {
+            if has(PTR_TOOL_SCROLL_DRAG) {
+                if e.key == Key::MouseMove && has(PTR_TOOL_SCROLL_INDICATOR) {
+                    stage!(PointerStage::ToolScrollDragMove);
+                }
+                if (e.key == Key::LeftMouse && release) || e.key == Key::Esc {
+                    stage!(PointerStage::ToolScrollDragEnd);
+                }
+            }
+            if has(PTR_TOOL_SCROLL_INDICATOR)
+                && e.key == Key::LeftMouse
+                && press
+                && has(PTR_TOOL_SCROLL_TRACK)
+            {
+                if has(PTR_TOOL_SCROLL_THUMB) {
+                    stage!(PointerStage::ToolScrollThumbPress);
+                } else {
+                    stage!(PointerStage::ToolScrollTrackPage);
+                }
+            }
+            stage!(PointerStage::PassThrough);
+        }
+        PointerPhase::ShellChrome => {
+            if matches!(e.key, Key::WheelUp | Key::WheelDown) {
+                if !press {
+                    stage!(PointerStage::PassThrough);
+                }
+                let down = e.key == Key::WheelDown;
+                let horizontal = e.shift();
+                if has(PTR_CMDBAR_TAB_ROW) {
+                    stage!(PointerStage::ScrollCategoryStrip { down, horizontal });
+                }
+                if has(PTR_TOOL_SCROLL_VIEWPORT) {
+                    stage!(PointerStage::ScrollToolBand { down, horizontal });
+                }
+                if has(PTR_LAYER_SCROLL_VIEWPORT) {
+                    stage!(PointerStage::ScrollLayerList { down, horizontal });
+                }
+                stage!(PointerStage::PassThrough);
+            }
+            if !press {
+                stage!(PointerStage::PassThrough);
+            }
+            if matches!(e.key, Key::LeftMouse | Key::RightMouse) {
+                stage!(PointerStage::ClearSidebarTooltip);
+            }
+            if e.key == Key::RightMouse {
+                if has(PTR_SIDEBAR_FLYOUT_ACTION) {
+                    stage!(PointerStage::ChromeRightFlyout);
+                }
+                if has(PTR_SIDEBAR_ACTION) {
+                    stage!(PointerStage::ChromeRightSidebar);
+                }
+                stage!(PointerStage::PassThrough);
+            }
+            if e.key != Key::LeftMouse {
+                stage!(PointerStage::PassThrough);
+            }
+            stage!(PointerStage::UpdateConsoleFocus {
+                focused: has(PTR_CMDBAR_BODY),
+            });
+            if has(PTR_VIEWPORT_TAB) {
+                stage!(PointerStage::ChromeViewportTab);
+            }
+            if has(PTR_PANE_CORNER_BUTTON) {
+                stage!(PointerStage::ChromePaneCorner);
+            }
+            if has(PTR_PANE_TITLE_ARROW) {
+                stage!(PointerStage::ChromePaneTitleArrow);
+            }
+            if has(PTR_PANE_TITLE) {
+                stage!(PointerStage::ChromePaneTitle);
+            }
+            stage!(PointerStage::PassThrough);
+        }
+        PointerPhase::ModalPointer => {
+            // Armed menu opens on left release and never reaches another owner.
+            if has(PTR_PENDING_MENU) && e.key == Key::LeftMouse && release {
+                stage!(PointerStage::OpenPendingMenu);
+            }
+            // Tab-strip wheel cycles tabs; wheel elsewhere passes through to Blender zoom.
+            if matches!(e.key, Key::WheelUp | Key::WheelDown) {
+                if has(PTR_VIEWPORT_TAB) {
+                    stage!(PointerStage::TabStripWheel {
+                        down: e.key == Key::WheelDown,
+                    });
+                }
+                stage!(PointerStage::ViewWheelPassThrough);
+            }
+            if !(e.key == Key::LeftMouse && press) {
+                stage!(PointerStage::PassThrough);
+            }
+            // Left-press priority cascade.
+            if has(PTR_LAYER_SEARCH_FOCUSED) && !has(PTR_LAYER_SEARCH) {
+                stage!(PointerStage::UnfocusLayerSearch);
+            }
+            stage!(PointerStage::OfferCommandBar);
+            // Dock / outside-viewport chrome is claimed BEFORE the VIEW_3D guard.
+            if has(PTR_OSNAP_PANEL) {
+                stage!(PointerStage::OsnapPanel);
+            }
+            if has(PTR_LEFT_HEADER) {
+                stage!(PointerStage::LeftHeader);
+            }
+            if has(PTR_SIDEBAR_ACTION) {
+                stage!(PointerStage::SidebarAction);
+            }
+            if has(PTR_RIGHT_TAB) {
+                stage!(PointerStage::RightTab);
+            }
+            stage!(PointerStage::OfferAiPanel);
+            stage!(PointerStage::OfferBugPanel);
+            if has(PTR_DISPLAY_PANEL) {
+                stage!(PointerStage::DisplayPanel);
+            }
+            if has(PTR_PROPERTIES_DETAILS) {
+                stage!(PointerStage::PropertiesDetails);
+            }
+            if has(PTR_LAYER_SEARCH) {
+                stage!(PointerStage::LayerSearch);
+            }
+            if has(PTR_LAYER_MENU_BUTTON) {
+                stage!(PointerStage::LayerMenuButton);
+            }
+            if has(PTR_LAYER_NEW_BUTTON) {
+                stage!(PointerStage::LayerNewButton);
+            }
+            if !has(PTR_LAYER_ROW) && has(PTR_LAYER_RENAME_EDITING) {
+                stage!(PointerStage::CommitLayerRename);
+            }
+            if has(PTR_LAYER_ROW) {
+                stage!(PointerStage::LayerRow);
+            }
+            // Not-in-a-viewport guard: status bar / non-viewport clicks pass through.
+            if !has(PTR_IN_VIEW3D) {
+                stage!(PointerStage::PassThrough);
+            }
+            stage!(PointerStage::ActivatePane);
+            if has(PTR_ACTIVE_COMMAND) && has(PTR_WANTS_POINT) && has(PTR_HAS_REGION) {
+                stage!(PointerStage::OfferPointPick);
+            }
+            // Floating autocomplete list wins over tab strip, pane title, Gumball and selection.
+            if has(PTR_HAS_REGION) {
+                if has(PTR_COMPLETION_ITEM) {
+                    stage!(PointerStage::CompletionItem);
+                }
+                if has(PTR_COMPLETION_BOX) {
+                    stage!(PointerStage::CompletionBox);
+                }
+            }
+            // Tab strip wins over pane title, corner button, title arrow, Gumball and selection.
+            if has(PTR_HAS_REGION) && has(PTR_VIEWPORT_TAB) {
+                stage!(PointerStage::ViewportTab);
+            }
+            // Pane title wins over corner button, title arrow, Gumball and selection (idle only).
+            if !has(PTR_ACTIVE_COMMAND) && has(PTR_HAS_REGION) && has(PTR_PANE_TITLE) {
+                stage!(PointerStage::PaneTitle);
+            }
+            if has(PTR_HAS_REGION) && has(PTR_PANE_CORNER_BUTTON) {
+                stage!(PointerStage::PaneCornerButton);
+            }
+            if !has(PTR_ACTIVE_COMMAND) && has(PTR_HAS_REGION) && has(PTR_PANE_TITLE_ARROW) {
+                stage!(PointerStage::PaneTitleArrow);
+            }
+            if has(PTR_HAS_REGION)
+                && has(PTR_HAS_SPACE)
+                && (!has(PTR_ACTIVE_COMMAND) || has(PTR_GUMBALL_NUMERIC))
+            {
+                stage!(PointerStage::OfferGumballRelocate);
+            }
+            if !has(PTR_ACTIVE_COMMAND) {
+                stage!(PointerStage::OfferGumballBegin);
+            }
+            if !has(PTR_ACTIVE_COMMAND) && has(PTR_HAS_REGION) {
+                stage!(PointerStage::SelectionIdle);
+            }
+            if has(PTR_ACTIVE_COMMAND) && has(PTR_HAS_REGION) && has(PTR_AT_SELECTION_STEP) {
+                stage!(PointerStage::SelectionCommand);
+            }
+            stage!(PointerStage::PassThrough);
+        }
+    }
+    p
+}

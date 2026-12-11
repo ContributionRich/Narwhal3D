@@ -1028,3 +1028,630 @@ fn routing_overhead() {
     // Generous bound so debug builds pass; release measures far below it.
     assert!(ffi_ns < 20_000.0 && plan_ns < 20_000.0);
 }
+
+// --------------------------------------------------------------------------------
+// Pointer plan tests (#365): overlaps, full priority cascade, FFI safety, parity
+// --------------------------------------------------------------------------------
+
+fn ptr_stages(phase: PointerPhase, e: Event, hits: u64) -> Vec<PointerStage> {
+    pointer_plan(phase, &e, hits).stages().to_vec()
+}
+
+fn ptr_ffi(
+    phase: u32,
+    key: &str,
+    value: &str,
+    flags: u32,
+    hits: u64,
+) -> (u32, Vec<crate::modal_ffi::ModalStage>) {
+    use crate::modal_ffi::{narwhal_ui_pointer_plan, ModalStage};
+    let mut out = [std::mem::MaybeUninit::<ModalStage>::uninit(); POINTER_PLAN_CAPACITY];
+    let mut count = std::mem::MaybeUninit::<usize>::uninit();
+    let rc = unsafe {
+        narwhal_ui_pointer_plan(
+            phase,
+            key.as_ptr(),
+            key.len(),
+            value.as_ptr(),
+            value.len(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            flags,
+            hits,
+            out.as_mut_ptr() as *mut ModalStage,
+            POINTER_PLAN_CAPACITY,
+            count.as_mut_ptr(),
+        )
+    };
+    if rc != 0 {
+        return (rc, Vec::new());
+    }
+    let n = unsafe { count.assume_init() };
+    assert!((1..=POINTER_PLAN_CAPACITY).contains(&n));
+    let stages = (0..n).map(|i| unsafe { out[i].assume_init() }).collect();
+    (rc, stages)
+}
+
+#[test]
+fn pointer_plan_required_overlaps() {
+    use PointerPhase as Ph;
+    use PointerStage as S;
+    let lmb_press = Event::press(Key::LeftMouse);
+    let lmb_release = Event::new(Key::LeftMouse, Value::Release);
+    let in_vp = PTR_IN_VIEW3D | PTR_HAS_REGION | PTR_HAS_SPACE;
+
+    // 1. Title over a Gumball handle: PaneTitle wins; Gumball and selection are never offered.
+    let title_over_gumball = ptr_stages(Ph::ModalPointer, lmb_press, in_vp | PTR_PANE_TITLE);
+    assert_eq!(title_over_gumball.last(), Some(&S::PaneTitle));
+    assert!(!title_over_gumball.contains(&S::OfferGumballRelocate));
+    assert!(!title_over_gumball.contains(&S::OfferGumballBegin));
+    assert!(!title_over_gumball.contains(&S::SelectionIdle));
+
+    // Without title hit, Gumball and selection ARE offered.
+    let gumball_reachable = ptr_stages(Ph::ModalPointer, lmb_press, in_vp);
+    assert!(gumball_reachable.contains(&S::OfferGumballRelocate));
+    assert!(gumball_reachable.contains(&S::OfferGumballBegin));
+    assert_eq!(gumball_reachable.last(), Some(&S::SelectionIdle));
+
+    // 2. Autocomplete list (item and padding box) over the tab strip: autocomplete wins.
+    let ac_item = ptr_stages(
+        Ph::ModalPointer,
+        lmb_press,
+        in_vp | PTR_COMPLETION_ITEM | PTR_VIEWPORT_TAB,
+    );
+    assert_eq!(ac_item.last(), Some(&S::CompletionItem));
+    assert!(!ac_item.contains(&S::ViewportTab));
+
+    let ac_box = ptr_stages(
+        Ph::ModalPointer,
+        lmb_press,
+        in_vp | PTR_COMPLETION_BOX | PTR_VIEWPORT_TAB,
+    );
+    assert_eq!(ac_box.last(), Some(&S::CompletionBox));
+    assert!(!ac_box.contains(&S::ViewportTab));
+
+    // 3. Osnap panel click outside any viewport: claimed BEFORE VIEW_3D guard.
+    let osnap_out = ptr_stages(Ph::ModalPointer, lmb_press, PTR_OSNAP_PANEL);
+    assert_eq!(osnap_out, vec![S::OfferCommandBar, S::OsnapPanel]);
+
+    // 4. Status-bar click outside any viewport: passes through.
+    let status_out = ptr_stages(Ph::ModalPointer, lmb_press, 0);
+    assert_eq!(
+        status_out,
+        vec![
+            S::OfferCommandBar,
+            S::OfferAiPanel,
+            S::OfferBugPanel,
+            S::PassThrough
+        ]
+    );
+
+    // 5. Pending menu opens on left release without reaching any other owner.
+    let pending = ptr_stages(
+        Ph::ModalPointer,
+        lmb_release,
+        PTR_PENDING_MENU | PTR_OSNAP_PANEL | in_vp,
+    );
+    assert_eq!(pending, vec![S::OpenPendingMenu]);
+}
+
+#[test]
+fn pointer_plan_full_left_press_priority_cascade() {
+    use PointerPhase as Ph;
+    use PointerStage as S;
+    let lmb = Event::press(Key::LeftMouse);
+    let in_vp = PTR_IN_VIEW3D | PTR_HAS_REGION | PTR_HAS_SPACE;
+
+    // Dock / outside-viewport priority order: Osnap > LeftHeader > SidebarAction > RightTab
+    // > (OfferAiPanel, OfferBugPanel) > DisplayPanel > PropertiesDetails > LayerSearch
+    // > LayerMenuButton > LayerNewButton > LayerRow.
+    let ordered_dock: &[(u64, S)] = &[
+        (PTR_OSNAP_PANEL, S::OsnapPanel),
+        (PTR_LEFT_HEADER, S::LeftHeader),
+        (PTR_SIDEBAR_ACTION, S::SidebarAction),
+        (PTR_RIGHT_TAB, S::RightTab),
+        (PTR_DISPLAY_PANEL, S::DisplayPanel),
+        (PTR_PROPERTIES_DETAILS, S::PropertiesDetails),
+        (PTR_LAYER_SEARCH, S::LayerSearch),
+        (PTR_LAYER_MENU_BUTTON, S::LayerMenuButton),
+        (PTR_LAYER_NEW_BUTTON, S::LayerNewButton),
+        (PTR_LAYER_ROW, S::LayerRow),
+    ];
+    for (i, &(_, expected)) in ordered_dock.iter().enumerate() {
+        let mask: u64 = ordered_dock[i..]
+            .iter()
+            .map(|(b, _)| *b)
+            .fold(0, |a, b| a | b);
+        let plan = ptr_stages(Ph::ModalPointer, lmb, mask | in_vp);
+        assert_eq!(plan.last(), Some(&expected), "dock priority index {i}");
+    }
+
+    // Inside-viewport chrome priority order: CompletionItem > CompletionBox > ViewportTab
+    // > PaneTitle > PaneCornerButton > PaneTitleArrow.
+    let ordered_vp: &[(u64, S)] = &[
+        (PTR_COMPLETION_ITEM, S::CompletionItem),
+        (PTR_COMPLETION_BOX, S::CompletionBox),
+        (PTR_VIEWPORT_TAB, S::ViewportTab),
+        (PTR_PANE_TITLE, S::PaneTitle),
+        (PTR_PANE_CORNER_BUTTON, S::PaneCornerButton),
+        (PTR_PANE_TITLE_ARROW, S::PaneTitleArrow),
+    ];
+    for (i, &(_, expected)) in ordered_vp.iter().enumerate() {
+        let mask: u64 = ordered_vp[i..]
+            .iter()
+            .map(|(b, _)| *b)
+            .fold(0, |a, b| a | b);
+        let plan = ptr_stages(Ph::ModalPointer, lmb, in_vp | mask);
+        assert_eq!(plan.last(), Some(&expected), "viewport priority index {i}");
+    }
+
+    // Side effects: unfocus layer search on outside click; commit layer rename when not on row.
+    let side_fx = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        PTR_LAYER_SEARCH_FOCUSED | PTR_LAYER_RENAME_EDITING,
+    );
+    assert_eq!(
+        side_fx,
+        vec![
+            S::UnfocusLayerSearch,
+            S::OfferCommandBar,
+            S::OfferAiPanel,
+            S::OfferBugPanel,
+            S::CommitLayerRename,
+            S::PassThrough,
+        ]
+    );
+    // Clicking ON layer search does NOT unfocus it.
+    let on_search = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        PTR_LAYER_SEARCH_FOCUSED | PTR_LAYER_SEARCH,
+    );
+    assert!(!on_search.contains(&S::UnfocusLayerSearch));
+    assert_eq!(on_search.last(), Some(&S::LayerSearch));
+
+    // Active command with wants_point offers PointPick before completion/tab strip.
+    let cmd_pick = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        in_vp | PTR_ACTIVE_COMMAND | PTR_WANTS_POINT | PTR_PANE_TITLE,
+    );
+    assert!(cmd_pick.contains(&S::OfferPointPick));
+    // Active command suppresses idle-only PaneTitle and SelectionIdle.
+    assert!(!cmd_pick.contains(&S::PaneTitle));
+    assert!(!cmd_pick.contains(&S::SelectionIdle));
+
+    // Active command at selection step routes to SelectionCommand.
+    let cmd_sel = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        in_vp | PTR_ACTIVE_COMMAND | PTR_AT_SELECTION_STEP,
+    );
+    assert_eq!(cmd_sel.last(), Some(&S::SelectionCommand));
+}
+
+#[test]
+fn pointer_plan_shell_chrome_tool_scroll_and_title_doubleclick() {
+    use PointerPhase as Ph;
+    use PointerStage as S;
+
+    // Tab-strip wheel in ModalPointer.
+    assert_eq!(
+        ptr_stages(
+            Ph::ModalPointer,
+            Event::press(Key::WheelDown),
+            PTR_VIEWPORT_TAB
+        ),
+        vec![S::TabStripWheel { down: true }]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::ModalPointer,
+            Event::press(Key::WheelUp),
+            PTR_VIEWPORT_TAB
+        ),
+        vec![S::TabStripWheel { down: false }]
+    );
+    assert_eq!(
+        ptr_stages(Ph::ModalPointer, Event::press(Key::WheelUp), 0),
+        vec![S::ViewWheelPassThrough]
+    );
+
+    // ShellChrome wheel priority: CmdbarTabRow > ToolScrollViewport > LayerScrollViewport.
+    let wheel_shift = Event::press(Key::WheelDown).with(SHIFT);
+    assert_eq!(
+        ptr_stages(
+            Ph::ShellChrome,
+            wheel_shift,
+            PTR_CMDBAR_TAB_ROW | PTR_TOOL_SCROLL_VIEWPORT | PTR_LAYER_SCROLL_VIEWPORT
+        ),
+        vec![S::ScrollCategoryStrip {
+            down: true,
+            horizontal: true
+        }]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::ShellChrome,
+            wheel_shift,
+            PTR_TOOL_SCROLL_VIEWPORT | PTR_LAYER_SCROLL_VIEWPORT
+        ),
+        vec![S::ScrollToolBand {
+            down: true,
+            horizontal: true
+        }]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::ShellChrome,
+            Event::press(Key::WheelUp),
+            PTR_LAYER_SCROLL_VIEWPORT
+        ),
+        vec![S::ScrollLayerList {
+            down: false,
+            horizontal: false
+        }]
+    );
+
+    // ShellChrome right click: flyout > sidebar.
+    assert_eq!(
+        ptr_stages(
+            Ph::ShellChrome,
+            Event::press(Key::RightMouse),
+            PTR_SIDEBAR_FLYOUT_ACTION | PTR_SIDEBAR_ACTION
+        ),
+        vec![S::ClearSidebarTooltip, S::ChromeRightFlyout]
+    );
+
+    // ShellChrome left click: ViewportTab > PaneCorner > PaneTitleArrow > PaneTitle.
+    assert_eq!(
+        ptr_stages(
+            Ph::ShellChrome,
+            Event::press(Key::LeftMouse),
+            PTR_CMDBAR_BODY | PTR_VIEWPORT_TAB | PTR_PANE_TITLE
+        ),
+        vec![
+            S::ClearSidebarTooltip,
+            S::UpdateConsoleFocus { focused: true },
+            S::ChromeViewportTab
+        ]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::ShellChrome,
+            Event::press(Key::LeftMouse),
+            PTR_PANE_TITLE_ARROW | PTR_PANE_TITLE
+        ),
+        vec![
+            S::ClearSidebarTooltip,
+            S::UpdateConsoleFocus { focused: false },
+            S::ChromePaneTitleArrow
+        ]
+    );
+
+    // ToolScroll: drag move, drag end on LMB release or Esc, thumb vs track page.
+    assert_eq!(
+        ptr_stages(
+            Ph::ToolScroll,
+            Event::new(Key::MouseMove, Value::Other),
+            PTR_TOOL_SCROLL_DRAG | PTR_TOOL_SCROLL_INDICATOR
+        ),
+        vec![S::ToolScrollDragMove]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::ToolScroll,
+            Event::new(Key::LeftMouse, Value::Release),
+            PTR_TOOL_SCROLL_DRAG
+        ),
+        vec![S::ToolScrollDragEnd]
+    );
+    assert_eq!(
+        ptr_stages(Ph::ToolScroll, Event::press(Key::Esc), PTR_TOOL_SCROLL_DRAG),
+        vec![S::ToolScrollDragEnd]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::ToolScroll,
+            Event::press(Key::LeftMouse),
+            PTR_TOOL_SCROLL_INDICATOR | PTR_TOOL_SCROLL_TRACK | PTR_TOOL_SCROLL_THUMB
+        ),
+        vec![S::ToolScrollThumbPress]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::ToolScroll,
+            Event::press(Key::LeftMouse),
+            PTR_TOOL_SCROLL_INDICATOR | PTR_TOOL_SCROLL_TRACK
+        ),
+        vec![S::ToolScrollTrackPage]
+    );
+
+    // TitleDoubleClick: release guard, matching double-click, arrow suppresses double-click.
+    assert_eq!(
+        ptr_stages(
+            Ph::TitleDoubleClick,
+            Event::new(Key::LeftMouse, Value::Release),
+            PTR_TITLE_RELEASE_GUARD
+        ),
+        vec![S::TitleReleaseGuard]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::TitleDoubleClick,
+            Event::press(Key::LeftMouse),
+            PTR_PANE_TITLE | PTR_TITLE_DOUBLE_CLICK_MATCH
+        ),
+        vec![S::TitleDoubleClick]
+    );
+    assert_eq!(
+        ptr_stages(
+            Ph::TitleDoubleClick,
+            Event::press(Key::LeftMouse),
+            PTR_PANE_TITLE | PTR_PANE_TITLE_ARROW | PTR_TITLE_DOUBLE_CLICK_MATCH
+        ),
+        vec![S::ClearLastTitleClick, S::PassThrough]
+    );
+}
+
+#[test]
+fn pointer_plan_ffi_safety_and_error_rejection() {
+    use crate::modal_ffi::{
+        narwhal_ui_pointer_abi, narwhal_ui_pointer_plan, pointer_stage_code, ModalStage,
+    };
+    assert_eq!(narwhal_ui_pointer_abi(), 1);
+
+    // Round-trip through FFI matches Rust directly.
+    let (rc, got) = ptr_ffi(
+        PointerPhase::ModalPointer as u32,
+        "LEFTMOUSE",
+        "PRESS",
+        0,
+        PTR_OSNAP_PANEL,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        got,
+        vec![
+            pointer_stage_code(PointerStage::OfferCommandBar),
+            pointer_stage_code(PointerStage::OsnapPanel),
+        ]
+    );
+
+    // Invalid phase and unknown hit bits fail closed without writing.
+    assert_eq!(ptr_ffi(99, "LEFTMOUSE", "PRESS", 0, 0).0, 1);
+    assert_eq!(ptr_ffi(2, "LEFTMOUSE", "PRESS", 0, 1u64 << 63).0, 1);
+    assert_eq!(ptr_ffi(2, "", "PRESS", 0, 0).0, 1);
+
+    // Capacity < POINTER_PLAN_CAPACITY returns 3 and writes nothing.
+    let sentinel = ModalStage {
+        kind: 0xDEAD,
+        detail: 0xBEEF,
+    };
+    let mut out = [sentinel; POINTER_PLAN_CAPACITY];
+    let mut count = 999usize;
+    let rc = unsafe {
+        narwhal_ui_pointer_plan(
+            2,
+            b"LEFTMOUSE".as_ptr(),
+            9,
+            b"PRESS".as_ptr(),
+            5,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            PTR_OSNAP_PANEL,
+            out.as_mut_ptr(),
+            POINTER_PLAN_CAPACITY - 1,
+            &mut count,
+        )
+    };
+    assert_eq!(rc, 3);
+    assert_eq!(count, 999);
+    assert_eq!(out[0], sentinel);
+
+    // Overlapping output & count buffer fails closed (status 1) with no write.
+    let mut raw = [0xAAu8; 256];
+    let base = raw.as_mut_ptr();
+    let aligned = ((base as usize + 7) & !7) as *mut ModalStage;
+    let overlapping_count = aligned as *mut usize;
+    let rc = unsafe {
+        narwhal_ui_pointer_plan(
+            2,
+            b"LEFTMOUSE".as_ptr(),
+            9,
+            b"PRESS".as_ptr(),
+            5,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            aligned,
+            POINTER_PLAN_CAPACITY,
+            overlapping_count,
+        )
+    };
+    assert_eq!(rc, 1);
+    assert!(
+        raw.iter().all(|&b| b == 0xAA),
+        "no partial write on overlap"
+    );
+
+    // Overlapping input key & output buffer fails closed (status 1).
+    let rc = unsafe {
+        narwhal_ui_pointer_plan(
+            2,
+            aligned as *const u8,
+            9,
+            b"PRESS".as_ptr(),
+            5,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            aligned,
+            POINTER_PLAN_CAPACITY,
+            &mut count,
+        )
+    };
+    assert_eq!(rc, 1);
+    assert_eq!(count, 999);
+}
+
+#[test]
+fn pointer_plan_bounded_and_always_ends_terminal() {
+    let phases = [
+        PointerPhase::TitleDoubleClick,
+        PointerPhase::ShellChrome,
+        PointerPhase::ModalPointer,
+        PointerPhase::ToolScroll,
+    ];
+    let keys = [
+        Key::LeftMouse,
+        Key::RightMouse,
+        Key::MouseMove,
+        Key::WheelUp,
+        Key::WheelDown,
+        Key::Esc,
+        Key::A,
+    ];
+    let values = [
+        Value::Press,
+        Value::Release,
+        Value::DoubleClick,
+        Value::Other,
+    ];
+    let masks = [
+        0u64,
+        POINTER_HIT_MASK,
+        PTR_IN_VIEW3D
+            | PTR_HAS_REGION
+            | PTR_HAS_SPACE
+            | PTR_LAYER_SEARCH_FOCUSED
+            | PTR_LAYER_RENAME_EDITING,
+        PTR_IN_VIEW3D
+            | PTR_HAS_REGION
+            | PTR_HAS_SPACE
+            | PTR_ACTIVE_COMMAND
+            | PTR_WANTS_POINT
+            | PTR_AT_SELECTION_STEP,
+    ];
+    for phase in phases {
+        for key in keys {
+            for value in values {
+                for hits in masks {
+                    let p = pointer_plan(phase, &Event::new(key, value), hits);
+                    assert!(!p.stages().is_empty());
+                    assert!(p.stages().len() <= POINTER_PLAN_CAPACITY);
+                    assert!(
+                        PointerPlan::is_terminal(&p.stages()[p.stages().len() - 1]),
+                        "phase={phase:?} key={key:?} value={value:?} hits={hits:#x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pointer_plan_frozen_pre_retirement_python_parity() {
+    // Verify the frozen pre-retirement Python fixture exists and matches our Rust pointer_plan.
+    let fixture = include_str!("../tests/data/pointer_plan_golden.json");
+    let prov = include_str!("../tests/data/pointer_plan_golden.provenance.json");
+    assert!(prov.contains("\"issue\": 365"));
+    assert!(
+        prov.contains("\"fixture_path\": \"native/ui_core/tests/data/pointer_plan_golden.json\"")
+    );
+    assert!(fixture.contains("\"autocomplete_item_wins_over_tab_strip\""));
+    assert!(fixture.contains("\"pane_title_wins_over_gumball_and_selection\""));
+    assert!(fixture.contains("\"osnap_panel_outside_view3d_claims\""));
+    assert!(fixture.contains("\"status_bar_outside_view3d_passes_through\""));
+    assert!(fixture.contains("\"pending_menu_release_consumes_without_falling_through\""));
+
+    // Cross-check the recorded Python outcomes against Rust pointer_plan.
+    let in_vp = PTR_IN_VIEW3D | PTR_HAS_REGION | PTR_HAS_SPACE;
+    let lmb = Event::press(Key::LeftMouse);
+
+    // Recorded: autocomplete_item_wins_over_tab_strip -> feed_line:Line, RUNNING_MODAL (no viewport_tab_click)
+    assert!(fixture.contains("\"feed_line:Line\""));
+    assert_eq!(
+        ptr_stages(
+            PointerPhase::ModalPointer,
+            lmb,
+            in_vp | PTR_COMPLETION_ITEM | PTR_VIEWPORT_TAB
+        )
+        .last(),
+        Some(&PointerStage::CompletionItem)
+    );
+    // Recorded: pane_title_wins_over_gumball_and_selection -> title_click, RUNNING_MODAL (no gumball_begin)
+    assert!(fixture.contains("\"title_click\""));
+    assert_eq!(
+        ptr_stages(PointerPhase::ModalPointer, lmb, in_vp | PTR_PANE_TITLE).last(),
+        Some(&PointerStage::PaneTitle)
+    );
+    // Recorded: osnap_panel_outside_view3d_claims -> osnap_click, RUNNING_MODAL
+    assert!(fixture.contains("\"osnap_click\""));
+    assert_eq!(
+        ptr_stages(PointerPhase::ModalPointer, lmb, PTR_OSNAP_PANEL).last(),
+        Some(&PointerStage::OsnapPanel)
+    );
+    // Recorded: status_bar_outside_view3d_passes_through -> PASS_THROUGH
+    assert_eq!(
+        ptr_stages(PointerPhase::ModalPointer, lmb, 0).last(),
+        Some(&PointerStage::PassThrough)
+    );
+    // Recorded: pending_menu_release_consumes_without_falling_through -> flush_pending_menu, RUNNING_MODAL
+    assert!(fixture.contains("\"flush_pending_menu\""));
+    assert_eq!(
+        ptr_stages(
+            PointerPhase::ModalPointer,
+            Event::new(Key::LeftMouse, Value::Release),
+            PTR_PENDING_MENU
+        ),
+        vec![PointerStage::OpenPendingMenu]
+    );
+}
+
+#[test]
+fn pointer_plan_overhead() {
+    use crate::modal_ffi::{narwhal_ui_pointer_plan, ModalStage};
+    let n = 200_000u32;
+    let mut out = [ModalStage::default(); POINTER_PLAN_CAPACITY];
+    let mut count = 0usize;
+    let mut sink = 0u32;
+    let start = Instant::now();
+    for i in 0..n {
+        let hits = PTR_IN_VIEW3D | PTR_HAS_REGION | PTR_HAS_SPACE | ((i as u64 & 1) << 15);
+        let rc = unsafe {
+            narwhal_ui_pointer_plan(
+                PointerPhase::ModalPointer as u32,
+                b"LEFTMOUSE".as_ptr(),
+                9,
+                b"PRESS".as_ptr(),
+                5,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                hits,
+                out.as_mut_ptr(),
+                POINTER_PLAN_CAPACITY,
+                &mut count,
+            )
+        };
+        sink = sink.wrapping_add(rc + count as u32 + out[0].kind);
+    }
+    let ffi_ns = start.elapsed().as_nanos() as f64 / f64::from(n);
+    println!("POINTER_PLAN_OVERHEAD ffi_ns={ffi_ns:.1} sink={sink}");
+    assert!(ffi_ns < 20_000.0);
+}

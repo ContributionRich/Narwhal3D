@@ -1,0 +1,12 @@
+{
+  "capture": "pre-retirement Python outputs executed from HEAD narwhal3d/ui.py",
+  "command": "python capture_pointer_plan_golden.py",
+  "fixture_bytes": 6260,
+  "fixture_path": "native/ui_core/tests/data/pointer_plan_golden.json",
+  "fixture_sha256": "90cb607bbdbd51ba303d9eac36adb068b149090803f9c84fef122845d6b74157",
+  "issue": 365,
+  "source_commit": "dd82ccdd5a8a218df8fe0ed691bbb8f0d7853f61",
+  "sources": {
+    "narwhal3d/ui.py": "37275007b924c1718db535f52d72fce2c821babe0e8d6e1fd1a8ba64df1972be"
+  }
+}

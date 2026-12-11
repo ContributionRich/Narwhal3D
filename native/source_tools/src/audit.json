@@ -543,6 +543,8 @@
       "native/ui_core/tests/data/theme_parity_provenance.json",
       "native/ui_core/tests/data/curve_pass_golden.json",
       "native/ui_core/tests/data/curve_pass_golden.provenance.json",
+      "native/ui_core/tests/data/pointer_plan_golden.json",
+      "native/ui_core/tests/data/pointer_plan_golden.provenance.json",
       "native/ui_core/tests/data/editor27_golden.bin",
       "native/ui_core/tests/data/editor27_golden.provenance.json",
       "native/ui_core/tests/data/keymap_policy_trace.json",

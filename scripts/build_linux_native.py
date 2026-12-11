@@ -132,6 +132,7 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
     "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
+    "narwhal_ui_pointer_abi", "narwhal_ui_pointer_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
@@ -191,6 +192,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/keymap_policy_trace.provenance.json",
     "tests/data/curve_pass_golden.json",
     "tests/data/curve_pass_golden.provenance.json",
+    "tests/data/pointer_plan_golden.json",
+    "tests/data/pointer_plan_golden.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -350,6 +353,10 @@ lib.narwhal_ui_curve_pass_abi.argtypes = []
 lib.narwhal_ui_curve_pass_abi.restype = c.c_uint32
 if lib.narwhal_ui_curve_pass_abi() != 1:
     raise RuntimeError("ui-core curve_pass ABI mismatch")
+lib.narwhal_ui_pointer_abi.argtypes = []
+lib.narwhal_ui_pointer_abi.restype = c.c_uint32
+if lib.narwhal_ui_pointer_abi() != 1:
+    raise RuntimeError("ui-core pointer ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:
