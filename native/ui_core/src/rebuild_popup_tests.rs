@@ -915,3 +915,119 @@ fn ffi_callback_reentrancy_fails_closed_without_deadlock() {
     assert_eq!(state_val.unwrap()["draft"]["point_count"], json!(10));
     assert_eq!(narwhal_ui_rebuild_popup_destroy(handle), STATUS_OK);
 }
+
+fn ffi_call_raw_bytes(handle: u64, op: u32, in_bytes: &[u8], with_measure: bool) -> (u32, Vec<u8>) {
+    let mut required = 0usize;
+    let cb = if with_measure {
+        Some(c_linear_measure as _)
+    } else {
+        None
+    };
+    let status = unsafe {
+        narwhal_ui_rebuild_popup_call(
+            handle,
+            op,
+            in_bytes.as_ptr(),
+            in_bytes.len(),
+            cb,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        )
+    };
+    if status != STATUS_ERR_SHORT && status != STATUS_OK {
+        return (status, Vec::new());
+    }
+    let mut buf = vec![0u8; required];
+    let mut actual = 0usize;
+    let status2 = unsafe {
+        narwhal_ui_rebuild_popup_call(
+            handle,
+            op,
+            in_bytes.as_ptr(),
+            in_bytes.len(),
+            cb,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut actual,
+        )
+    };
+    if status2 != STATUS_OK {
+        return (status2, Vec::new());
+    }
+    assert_eq!(actual, required);
+    buf.truncate(actual);
+    (status2, buf)
+}
+
+#[test]
+fn ffi_scroll_for_last_option_scrolls_into_view_exact_roundtrip() {
+    // Reproduces spike/test_rebuild_popup.py:198-207 across the JSON FFI boundary.
+    // `serde_json` without `float_roundtrip` loses 1 ULP on `108.67500000000001`,
+    // placing `tangent.y` at `68.99999999999999 < 69.0 = body.y`.
+    for (w, h, target) in [
+        (420.0, 240.0, "tangent"),
+        (300.0, 200.0, "delete"),
+        (300.0, 200.0, "create"),
+        (640.0, 220.0, "create"),
+    ] {
+        let short_req = format!(
+            r#"{{"region_w":{w},"region_h":{h},"scale":1.0,"feedback_text":"","scroll":0.0,"current":["",""]}}"#
+        );
+        let (st, short_bytes) = ffi_call_raw_bytes(0, OP_LAYOUT, short_req.as_bytes(), true);
+        assert_eq!(st, STATUS_OK);
+        let short: Value = serde_json::from_slice(&short_bytes).expect("parse short");
+        assert!(short["max_scroll"].as_f64().unwrap() > 0.0);
+
+        let sf_req = serde_json::to_vec(&json!({
+            "spans": short["spans"],
+            "scroll": short["scroll"],
+            "body_h": short["body_h"],
+            "max_scroll": short["max_scroll"],
+            "target": target,
+        }))
+        .unwrap();
+        let (st_sf, sf_bytes) = ffi_call_raw_bytes(0, OP_SCROLL_FOR, &sf_req, false);
+        assert_eq!(st_sf, STATUS_OK);
+        // Extract the exact decimal token produced by OP_SCROLL_FOR (just as Python's
+        // json.loads -> json.dumps preserves the exact IEEE-754 decimal representation).
+        let sf_str = std::str::from_utf8(&sf_bytes).expect("utf8");
+        let scroll_token = sf_str
+            .strip_prefix(r#"{"scroll":"#)
+            .and_then(|s| s.strip_suffix('}'))
+            .expect("scroll json object");
+
+        let shown_req = format!(
+            r#"{{"region_w":{w},"region_h":{h},"scale":1.0,"feedback_text":"","scroll":{scroll_token},"current":["",""]}}"#
+        );
+        let (st_shown, shown_bytes) = ffi_call_raw_bytes(0, OP_LAYOUT, shown_req.as_bytes(), true);
+        assert_eq!(st_shown, STATUS_OK);
+        let shown: Value = serde_json::from_slice(&shown_bytes).expect("parse shown");
+        let body = &shown["body"];
+        let t = &shown["targets"][target];
+        let body_y = body["y"].as_f64().unwrap();
+        let body_top = body_y + body["h"].as_f64().unwrap();
+        let t_y = t["y"].as_f64().unwrap();
+        let t_top = t_y + t["h"].as_f64().unwrap();
+        assert!(
+            body_y <= t_y && t_top <= body_top,
+            "({w}x{h}) target={target} scroll={scroll_token}: body=[{body_y}, {body_top}] target=[{t_y}, {t_top}]"
+        );
+    }
+
+    // Also verify keyboard focus stepping to the last option in a short viewport scrolls it into view.
+    let mut popup = RebuildPopup::new(Draft::default());
+    let mut m = linear_measure;
+    // point -> degree -> delete -> create -> tangent (4 Tab steps).
+    for _ in 0..4 {
+        popup
+            .handle_key(420.0, 240.0, 1.0, None, "tab", "", false, &mut m)
+            .expect("tab to tangent");
+    }
+    assert_eq!(popup.focus, "tangent");
+    let lay = compute_layout(420.0, 240.0, 1.0, "", popup.scroll, ("", ""), &mut m).unwrap();
+    let t = lay.targets["tangent"];
+    assert!(lay.body.y <= t.y && t.top() <= lay.body.top());
+}

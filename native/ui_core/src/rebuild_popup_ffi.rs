@@ -20,7 +20,7 @@ use crate::rebuild_popup::{
     classify_event, compute_layout, current_labels, fit_text, hit_test, normalize_counts,
     parse_count, scroll_for, Draft, RebuildPopup, RebuildPopupError, Rect,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Number, Value};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -28,6 +28,7 @@ use std::sync::{Mutex, OnceLock};
 const MAX_HANDLES: usize = 65536;
 const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_JSON_DEPTH: usize = 64;
 
 pub const STATUS_OK: u32 = 0;
 pub const STATUS_ERR_ARG: u32 = 1;
@@ -230,6 +231,228 @@ fn parse_f64(obj: &serde_json::Map<String, Value>, key: &str) -> Result<f64, u32
     Ok(v)
 }
 
+/// Exact-float RFC 8259 JSON parser into `serde_json::Value`.
+///
+/// `serde_json` without its optional `float_roundtrip` feature uses a fast approximate
+/// decimal-to-`f64` parser that can lose 1 ULP on 17-digit decimals (for example
+/// `108.67500000000001` -> `108.675`), which breaks exact layout/scroll round-trips.
+/// Delegating float literals to Rust's stdlib `str::parse::<f64>()` guarantees exact
+/// IEEE-754 round-trip without adding crate features or dependencies.
+struct ExactJsonParser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ExactJsonParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Option<Value> {
+        if depth > MAX_JSON_DEPTH {
+            return None;
+        }
+        self.skip_ws();
+        let &b = self.bytes.get(self.pos)?;
+        match b {
+            b'n' => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"null") {
+                    self.pos += 4;
+                    Some(Value::Null)
+                } else {
+                    None
+                }
+            }
+            b't' => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"true") {
+                    self.pos += 4;
+                    Some(Value::Bool(true))
+                } else {
+                    None
+                }
+            }
+            b'f' => {
+                if self.bytes.get(self.pos..self.pos + 5) == Some(b"false") {
+                    self.pos += 5;
+                    Some(Value::Bool(false))
+                } else {
+                    None
+                }
+            }
+            b'"' => self.parse_string().map(Value::String),
+            b'[' => self.parse_array(depth + 1),
+            b'{' => self.parse_object(depth + 1),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => None,
+        }
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        let start = self.pos;
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return None;
+        }
+        self.pos += 1;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'"' {
+                self.pos += 1;
+                return serde_json::from_str::<String>(&self.src[start..self.pos]).ok();
+            }
+            if b == b'\\' {
+                self.pos += 2;
+                if self.pos > self.bytes.len() {
+                    return None;
+                }
+                continue;
+            }
+            if b < 0x20 {
+                return None;
+            }
+            self.pos += 1;
+        }
+        None
+    }
+
+    fn parse_number(&mut self) -> Option<Value> {
+        let start = self.pos;
+        if self.bytes.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        match self.bytes.get(self.pos) {
+            Some(&b'0') => {
+                self.pos += 1;
+                if self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                    return None;
+                }
+            }
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                    self.pos += 1;
+                }
+            }
+            _ => return None,
+        }
+        let mut is_float = false;
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            is_float = true;
+            self.pos += 1;
+            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                return None;
+            }
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                return None;
+            }
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                self.pos += 1;
+            }
+        }
+        let token = &self.src[start..self.pos];
+        if is_float {
+            let f = token.parse::<f64>().ok()?;
+            Number::from_f64(f).map(Value::Number)
+        } else if let Ok(i) = token.parse::<i64>() {
+            Some(Value::Number(Number::from(i)))
+        } else if let Ok(u) = token.parse::<u64>() {
+            Some(Value::Number(Number::from(u)))
+        } else {
+            let f = token.parse::<f64>().ok()?;
+            Number::from_f64(f).map(Value::Number)
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Option<Value> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            return Some(Value::Array(items));
+        }
+        loop {
+            items.push(self.parse_value(depth)?);
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(&b',') => {
+                    self.pos += 1;
+                }
+                Some(&b']') => {
+                    self.pos += 1;
+                    return Some(Value::Array(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Option<Value> {
+        self.pos += 1; // '{'
+        let mut map = Map::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            return Some(Value::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return None;
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(&b',') => {
+                    self.pos += 1;
+                }
+                Some(&b'}') => {
+                    self.pos += 1;
+                    return Some(Value::Object(map));
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+fn parse_json_exact(src: &str) -> Option<Value> {
+    let mut parser = ExactJsonParser::new(src);
+    let value = parser.parse_value(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return None;
+    }
+    Some(value)
+}
+
 #[no_mangle]
 pub extern "C" fn narwhal_ui_rebuild_popup_abi() -> u32 {
     1
@@ -268,7 +491,7 @@ pub unsafe extern "C" fn narwhal_ui_rebuild_popup_create(
         let Ok(text) = std::str::from_utf8(bytes) else {
             return STATUS_ERR_ARG;
         };
-        let Ok(val) = serde_json::from_str::<Value>(text) else {
+        let Some(val) = parse_json_exact(text) else {
             return STATUS_ERR_ARG;
         };
         let Some(parsed) = Draft::from_json(&val) else {
@@ -357,7 +580,7 @@ pub unsafe extern "C" fn narwhal_ui_rebuild_popup_call(
         let Ok(text) = std::str::from_utf8(bytes) else {
             return STATUS_ERR_ARG;
         };
-        let Ok(val) = serde_json::from_str::<Value>(text) else {
+        let Some(val) = parse_json_exact(text) else {
             return STATUS_ERR_ARG;
         };
         val
