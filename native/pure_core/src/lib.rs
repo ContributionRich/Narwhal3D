@@ -35,6 +35,7 @@ pub mod command_search;
 pub mod conic_modes;
 pub mod coords_message;
 pub mod coords_owned;
+pub mod cplane;
 pub mod cplane_ops;
 pub mod curve_direction;
 pub mod curve_extend;
