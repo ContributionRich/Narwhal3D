@@ -1156,16 +1156,24 @@ def _build_grid(bm, surface, us, vs):
     normals do not average across the seam, producing a visible shading line. Reusing
     the first column or row in a closed direction removes that seam.
     Positions are unchanged, so nothing that reads the mesh geometry is affected.
+
+    PointAt / NormalAt come from Rust (`native_nearest.surface_grid`), the only route. A
+    surface it refuses gets NO grid; the reason is logged and kept in
+    `last_surface_display_refusal()`.
     """
     if isinstance(us, int):
         us = _uniform_params(surface.Domain(0), us)
     if isinstance(vs, int):
         vs = _uniform_params(surface.Domain(1), vs)
-    grid = _native_nearest().surface_grid(surface, us, vs)
-    if grid is None:
-        grid = ([[(p.X, p.Y, p.Z) for p in row] for row in _grid_points(surface, us, vs)],
-                [[(n.X, n.Y, n.Z) for n in row] for row in _grid_normals(surface, us, vs)])
-    grid_pts, grid_nrm = grid
+    global _surface_display_refusal
+    native = _native_nearest()
+    try:
+        grid_pts, grid_nrm = native.surface_grid(surface, us, vs)
+    except native.SurfaceGridRefused as exc:
+        # Refused by name: NO grid for this surface (display only; nothing approximates it).
+        _surface_display_refusal = str(exc)
+        logging.getLogger("narwhal3d.display").warning("%s", exc)
+        return
     nu, nv = len(us) - 1, len(vs) - 1
     closed_u = _surface_closed(surface, 0)
     closed_v = _surface_closed(surface, 1)

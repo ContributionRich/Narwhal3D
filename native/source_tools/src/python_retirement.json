@@ -333,18 +333,28 @@
       ],
       "bytes": 1320,
       "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid",
-      "status": "twin",
-      "reachable": "linux-x86_64 plus a runtime parity check; otherwise bridge._build_grid evaluates points/normals in Python. MEASURED 2026-12-10: also the SOLE route for every non-NURBS surface record, because the export reads only ON_NurbsSurface: the RevSurface walls of make_sphere, make_cylinder and make_cone, PlaneSurface faces of make_planar_srf, bare Extrusions, and 1,696 of 13,120 faces of local sample files. Where Rust answered (every other producer face and 11,424 sample faces, adaptive and 32x32 grids) it matched PointAt/NormalAt bit for bit",
+      "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid (with native/pure_core/src/surface_record.rs Evaluate / EvNormal for PlaneSurface, RevSurface and Extrusion records)",
+      "status": "retired",
+      "reachable": "none: bridge._build_grid calls only the Rust export, which now reads NurbsSurface, PlaneSurface, RevSurface and Extrusion records (user data ignored); a surface Rust cannot evaluate (an unread record, a face held transposed from its surface, a grid past the node bound) is refused by name (native_nearest.SurfaceGridRefused), the display draws no grid for it and logs why, a missing library raises, and the platform gate and runtime parity check are gone",
       "evidence": {
         "tests": [
-          "spike/test_surface_grid.py",
-          "native/pure_core/tests/surface_display_host_cases.rs"
+          "native/pure_core/tests/surface_records_frozen.rs",
+          "native/pure_core/tests/fixtures/surface_grid_frozen_linux.txt",
+          "native/pure_core/tests/fixtures/surface_grid_poles_linux.txt",
+          "native/pure_core/tests/surface_display_host_cases.rs",
+          "spike/test_surface_grid.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/surface_record.rs RevSurface transposed derivative swaps (either), angular chain factor ds (dropped or its value), chain scale f, axial component of angular partials -0.0, local origin and derivative frame, curve side for sides 1..4: frozen grid fixture RED (most also the pole fixture)",
+          "native/pure_core/src/surface_record.rs swap of sides 2 and 4, Extrusion curve side, path-domain inverse, Duu, Duv, Dv translation, end cap built only where t0 != 0, transposed swap; PlaneSurface ds and dt; LineCurve derivative as a multiply by 1/dt: frozen grid fixture RED",
+          "native/pure_core/src/surface_offset.rs ev_normal_at edge sides (s1, t1): both fixtures RED; analytic branch of the grid export dropped: both RED; user data kept: grid fixture RED",
+          "narwhal3d/native_nearest.py transposed-face refusal dropped, node bound dropped; narwhal3d/bridge.py refusal not logged, not kept: spike/test_surface_grid.py RED",
+          "Survive, equivalent by construction: span side in ON_NurbsSpanIndex for NURBS, polyline and polycurve profiles (EvNormal hands a profile side -1 only at its last parameter, where every side picks the last span, and side 0 picks spans as +1 does); Ev1Der evaluated with der_count 2 (every evaluator computes lower orders with the same operations)",
+          "Survive, equivalent to the last bit in practice: ON_TuneupEvaluationParameter (and its 1e-10 noise) and the polycurve side +-1 -> +-2 hand-off, and the polycurve chain rule on the second derivative: they change only terms that vanish at a stopped profile (O(|C'|^2) under 1e-10, or one positive scale of the single remaining term before Unitize); 24 frozen polycurve extrusions stopping at a joint, nodes 1..12 ulps and 1e-14..1e-7 below it, gave no bit difference"
+        ]
       },
       "issue": 311,
-      "note": "Not a true twin: retirement needs Rust PointAt/NormalAt (ON_Surface::EvNormal over ON_RevSurface::Evaluate and ON_PlaneSurface::Evaluate first derivatives, with the singular-point branch) for RevSurface and PlaneSurface records first."
+      "note": "Rust Evaluate (first and second partials, side aware, transposed) and ON_Surface::EvNormal with its singular-point branch for ON_PlaneSurface, ON_RevSurface and ON_Extrusion, with profile curve Evaluate from a side (ON_NurbsSpanIndex, ON_TuneupEvaluationParameter, ON_PolyCurve's side hand-off and chain rule). Frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice and under the gate's libm preload, byte-identical): 839 grids over every record of the display fixtures (planes, revolved surfaces of every profile class, transposed twins, odd domains, extrusions, user data, the retired suites' NURBS surfaces and the 151 producer faces) plus cones and spheres with poles on domain edges, profiles meeting the axis at an interior vertex, knot or joint, brep sphere faces, and stopped-profile extrusions; and 790 pole normals node by node: all equal bit for bit. A local probe over every face, surface and extrusion of the owner's 21 sample files (13,120 faces, adaptive display grids and 33x33, 41.5 million nodes) declined none and matched PointAt / NormalAt bit for bit. Also retired: _surface_grid_state, surface_grid_capability, SURFACE_GRID_QUALIFIED_PLATFORMS (and its pure-gate config key), the face witness nodes. Generators backed up locally."
     },
     {
       "id": "surface-display-params",
