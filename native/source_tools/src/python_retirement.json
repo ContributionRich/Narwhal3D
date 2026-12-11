@@ -2446,6 +2446,30 @@
       },
       "issue": null,
       "note": "Parity MEASURED before deletion against the Python body on 8 cases (constant, three edges, variable law, reversed anchors, mismatched anchors, empty, mixed law, cylinder rim): identical results to 1e-12 and the same refusals. bytes = 3245 retired helpers + 1972 net shrink of bevel_edge_sections."
+    },
+    {
+      "id": "bridge-weld-with-remap",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_weld_with_remap"
+      ],
+      "inline": true,
+      "bytes": 792,
+      "native_adapter": "narwhal3d/native_pure.py",
+      "native_replacement": "native/pure_core/src/weld.rs weld_mesh + narwhal_pure_core_weld_mesh_v1 via narwhal3d/native_pure.py weld_with_remap",
+      "status": "retired",
+      "reachable": "none: bridge._weld_with_remap calls required native_pure.weld_with_remap with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/weld.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/weld.rs round_ties_even changed to round: golden_half_quantum_round_ties_even_and_first_occurrence_wins and ffi_maybe_uninit_outputs_succeed RED",
+          "native/pure_core/src/weld.rs keep last-occurrence coordinates instead of first: golden_half_quantum_round_ties_even_and_first_occurrence_wins, golden_signed_zero_and_extreme_finite_values, and ffi_maybe_uninit_outputs_succeed RED"
+        ]
+      },
+      "issue": 494,
+      "note": "Inline retirement: Python quantization dict/loop and degenerate-triangle filter inside _weld_with_remap were deleted; thin wrapper remains to delegate to required narwhal3d/native_pure.py weld_with_remap."
     }
   ]
 }

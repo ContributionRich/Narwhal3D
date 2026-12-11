@@ -7296,8 +7296,9 @@ def _weld_tessellation(verts, tris):
     the two faces actually share the vertex, which is the same reason `_weld_shading`
     exists for the mesh route.
 
-    Pure Python on purpose -- `bmesh` would drag `bpy` into a path that probes and tests
-    exercise without a Blender window.
+    Pure Rust (`native/pure_core/src/weld.rs` via `native_pure.weld_with_remap`) --
+    `bmesh` would drag `bpy` into a path that probes and tests exercise without a
+    Blender window.
     """
     out_verts, out_tris, _remap = _weld_with_remap(verts, tris)
     return out_verts, out_tris
@@ -7314,28 +7315,11 @@ def _weld_tessellation_edges(verts, tris, edges):
 
 
 def _weld_with_remap(verts, tris):
-    quant = 1.0 / PROXY_WELD_TOL
-    index = {}
-    out_verts = []
-    remap = [0] * len(verts)
-    for i, v in enumerate(verts):
-        key = (int(round(v[0] * quant)), int(round(v[1] * quant)),
-               int(round(v[2] * quant)))
-        j = index.get(key)
-        if j is None:
-            j = len(out_verts)
-            index[key] = j
-            out_verts.append((float(v[0]), float(v[1]), float(v[2])))
-        remap[i] = j
-    out_tris = []
-    for a, b, c in tris:
-        ra, rb, rc = remap[a], remap[b], remap[c]
-        # A triangle whose corners collapsed onto each other has no area and would make
-        # the mesh non-manifold for no benefit.
-        if ra == rb or rb == rc or ra == rc:
-            continue
-        out_tris.append((ra, rb, rc))
-    return out_verts, out_tris, remap
+    try:
+        from . import native_pure
+    except ImportError:
+        import native_pure
+    return native_pure.weld_with_remap(verts, tris, PROXY_WELD_TOL)
 
 
 #: what the last `_proxy_from_occt` put in the document -- "exact" (the real

@@ -784,6 +784,7 @@
       "native/application_core/examples/qualify_preclose_gui.rs",
       "native/welcome/src/shutdown_approval.rs",
       "native/pure_core/src/remove_join_cv.rs",
+      "native/pure_core/src/weld.rs",
       "spike/test_polycurve_joint_delete.py",
       "spike/test_curve_display_copy_explode.py",
       "spike/test_brep_picker_source_cache.py",

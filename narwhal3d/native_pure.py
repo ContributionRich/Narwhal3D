@@ -27,6 +27,7 @@ from __future__ import annotations
 import array
 import ctypes
 import functools
+import itertools
 import json
 import math
 import os
@@ -40,6 +41,8 @@ _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
 _DoubleP = ctypes.POINTER(ctypes.c_double)
 _ByteP = ctypes.POINTER(ctypes.c_ubyte)
+_UInt32P = ctypes.POINTER(ctypes.c_uint32)
+_SizeP = ctypes.POINTER(ctypes.c_size_t)
 _lock = threading.Lock()
 _signature: str | None = None
 _native_binding: Any = None
@@ -1079,6 +1082,7 @@ def _reset_for_tests() -> None:
     global _jc_signature, _jc_binding, _native_joinchain_calls
     global _gs_signature, _gs_binding, _native_gridsnap_calls
     global _gs3_signature, _gs3_binding, _native_gridsnap3_calls
+    global _weld_signature, _weld_binding, _native_weld_calls
     with _lock:
         _signature = None
         _native_binding = None
@@ -1099,6 +1103,9 @@ def _reset_for_tests() -> None:
         _jc_signature = None
         _jc_binding = None
         _native_joinchain_calls = 0
+        _weld_signature = None
+        _weld_binding = None
+        _native_weld_calls = 0
         _cached_macro_json.cache_clear()
         _cached_macro_plan_json.cache_clear()
 
@@ -1126,3 +1133,77 @@ def remove_join_cv(order, knots, cvs, joint):
         return (out_k, out_c) if code == 0 else None
     except (AttributeError, OSError, TypeError, ValueError, OverflowError):
         return None
+
+
+_weld_signature: str | None = None
+_weld_binding: Any = None
+_native_weld_calls = 0
+
+
+def _required_weld_binding():
+    """Resolve the required native mesh-weld export; raise if unavailable."""
+    global _weld_signature, _weld_binding
+    configured = os.environ.get(_ENV_PATH)
+    signature = configured if configured is not None else "<packaged>"
+    if _weld_binding is not None and signature == _weld_signature and configured != "":
+        return _weld_binding
+    with _lock:
+        if _weld_binding is not None and signature == _weld_signature and configured != "":
+            return _weld_binding
+        path = Path(configured).expanduser() if configured else _PACKAGED_LIBRARY
+        try:
+            if configured == "" or not path.is_file():
+                raise OSError("native pure-core library is missing")
+            lib = ctypes.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != _ABI_VERSION:
+                raise RuntimeError("pure-core ABI 1 required")
+            fn = lib.narwhal_pure_core_weld_mesh_v1
+            fn.argtypes = [
+                _DoubleP, ctypes.c_size_t, _UInt32P, ctypes.c_size_t, ctypes.c_double,
+                _DoubleP, ctypes.c_size_t, _UInt32P, ctypes.c_size_t, _UInt32P, ctypes.c_size_t,
+                _SizeP, _SizeP,
+            ]
+            fn.restype = ctypes.c_int32
+        except (OSError, AttributeError, RuntimeError) as exc:
+            raise RuntimeError(
+                "Required Rust mesh weld unavailable; build or reinstall the current pure core"
+            ) from exc
+        _weld_binding, _weld_signature = fn, signature
+        return fn
+
+
+def weld_with_remap(verts, tris, tol: float):
+    """Weld coincident vertices in Rust. Returns ``(out_verts, out_tris, remap)``."""
+    global _native_weld_calls
+    fn = _required_weld_binding()
+    n_verts = len(verts)
+    n_tris = len(tris)
+    in_v = array.array("d", itertools.chain.from_iterable(verts))
+    if len(in_v) != n_verts * 3:
+        raise ValueError("weld_with_remap: each vertex must have 3 coordinates")
+    in_t = array.array("I", itertools.chain.from_iterable(tris))
+    if len(in_t) != n_tris * 3:
+        raise ValueError("weld_with_remap: each triangle must have 3 indices")
+    out_v = array.array("d", [0.0]) * (n_verts * 3) if n_verts else array.array("d")
+    out_t = array.array("I", [0]) * (n_tris * 3) if n_tris else array.array("I")
+    out_r = array.array("I", [0]) * n_verts if n_verts else array.array("I")
+    out_nv = ctypes.c_size_t(0)
+    out_nt = ctypes.c_size_t(0)
+    p_in_v = (ctypes.c_double * len(in_v)).from_buffer(in_v) if n_verts else None
+    p_in_t = (ctypes.c_uint32 * len(in_t)).from_buffer(in_t) if n_tris else None
+    p_out_v = (ctypes.c_double * len(out_v)).from_buffer(out_v) if n_verts else None
+    p_out_t = (ctypes.c_uint32 * len(out_t)).from_buffer(out_t) if n_tris else None
+    p_out_r = (ctypes.c_uint32 * len(out_r)).from_buffer(out_r) if n_verts else None
+    rc = fn(
+        p_in_v, n_verts, p_in_t, n_tris, float(tol),
+        p_out_v, len(out_v), p_out_t, len(out_t), p_out_r, len(out_r),
+        ctypes.byref(out_nv), ctypes.byref(out_nt),
+    )
+    if rc != 0:
+        raise ValueError(f"narwhal_pure_core_weld_mesh_v1 failed (code={rc})")
+    _native_weld_calls += 1
+    v_it = itertools.islice(out_v, out_nv.value * 3)
+    t_it = itertools.islice(out_t, out_nt.value * 3)
+    return list(zip(v_it, v_it, v_it)), list(zip(t_it, t_it, t_it)), out_r.tolist()
