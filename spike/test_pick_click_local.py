@@ -239,8 +239,12 @@ def mutations():
     original = base.picker
     source = base.SOURCES['pick_candidates']
     probes = (
-        ('origin += target - (origin + direction * (target - origin).dot(direction))',
-         'pass', 'test_translated_orthographic_edge_does_not_occlude_itself'),
+        # Two independent protections keep this edge: the ortho anchoring and the Rust
+        # occlusion-ray clip + binary32 slack. Each alone suffices, so remove both.
+        ((('origin += target - (origin + direction * (target - origin).dot(direction))', 'pass'),
+          ('return depth_tree.ray_cast(Vector(start), direction, length)[0], slack',
+           'return depth_tree.ray_cast(origin, direction, limit)[0], 0.0')),
+         None, 'test_translated_orthographic_edge_does_not_occlude_itself'),
         ("depth_tree = _cache['depth_tree'] if space.shading.type != 'WIREFRAME' else None",
          'depth_tree = None', 'test_rear_visible_far_left_is_not_visible_at_center'),
         ('xy = projected[:2]', 'xy = (x, y)',
@@ -267,8 +271,11 @@ def mutations():
     )
     try:
         for old, new, test in probes:
-            assert source.count(old) == 1, old
-            base.picker = base.load('pick_candidates', source.replace(old, new, 1))
+            changed = source
+            for before, after in (old if new is None else ((old, new),)):
+                assert changed.count(before) == 1, before
+                changed = changed.replace(before, after, 1)
+            base.picker = base.load('pick_candidates', changed)
             stream = io.StringIO()
             result = unittest.TextTestRunner(stream=stream).run(ClickLocalTests(test))
             if result.wasSuccessful() or result.errors:

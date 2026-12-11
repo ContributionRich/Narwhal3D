@@ -36,6 +36,7 @@ EXPECTED_EXPORTS = (
     "narwhal_nearest_projected_polylines_f64",
     "narwhal_nearest_projected_sample_f64",
     "narwhal_nearest_screen_polyline_f64",
+    "narwhal_occlusion_ray_f64",
     "narwhal_ordered_selection_apply_u32",
     "narwhal_oriented_bbox_center_f64",
     "narwhal_project_display_points_f64",

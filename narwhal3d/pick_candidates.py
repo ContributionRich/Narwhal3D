@@ -342,11 +342,16 @@ def collect(ui, mode, reach=None):
     depth_tree = (BVHTree.FromPolygons(vertices,
         [(i, i + 1, i + 2) for i in range(0, len(vertices), 3)], all_triangles=True)
         if vertices else None)
+    # The occluders' bounds let the Rust core start each occlusion ray where it enters
+    # them, so the binary32 BVH works at scene magnitude, not at the clip distance.
+    depth_bounds = ((tuple(np.min(vertices, axis=0)), tuple(np.max(vertices, axis=0)))
+                    if vertices else None)
     lower = np.asarray([c.bounds[0] for c in out], dtype=np.float64).reshape(-1, 3)
     upper = np.asarray([c.bounds[1] for c in out], dtype=np.float64).reshape(-1, 3)
     packed_segments = (np.concatenate(arrays) if arrays else np.zeros((0, 2, 3)))
     result = (tuple(out), tuple(polylines), tuple(indices))
     _cache.update(rows=rows, revision=revision, signature=signature, candidates=result, depth_tree=depth_tree,
+                  depth_bounds=depth_bounds,
                   lower=lower, upper=upper, surface_view=None, local_key=None,
                   segment_lower=packed_segments.min(axis=1), segment_upper=packed_segments.max(axis=1),
                   segment_extent=np.ones(len(polylines), dtype=np.uint8),
@@ -421,6 +426,18 @@ def at(ui, area, space, region, x, y, mode='object'):
     def ray_at(xy):
         return _view_ray(inverse, region, xy)
 
+    bounds = _cache.get('depth_bounds')
+
+    def occlusion_hit(origin, direction, limit):
+        # MEASURED: from an orthographic near plane clip_end/2 away, Blender's binary32
+        # BVH misplaced an edge's own face by up to 19x the depth tolerance and culled
+        # it (FilletEdge one-click). Rust clips the ray to the occluders first.
+        start, length, slack = native_selection.occlusion_ray(
+            origin, direction, limit, *bounds)
+        if start is None:
+            return None, slack
+        return depth_tree.ray_cast(Vector(start), direction, length)[0], slack
+
     def record(index, point, distance):
         projected = ui._project_with_depth(region, rv, point)
         if (projected is None or not (0 <= projected[0] < region.width
@@ -439,10 +456,11 @@ def at(ui, area, space, region, x, y, mode='object'):
                 # the near plane, direction, far limit and occlusion tolerance.
                 target = Vector(point)
                 origin += target - (origin + direction * (target - origin).dot(direction))
-            front = depth_tree.ray_cast(origin, direction, limit)[0]
+            front, slack = occlusion_hit(origin, direction, limit)
             if front is not None:
                 front_depth = ui._view_depth(rv, front)
-                if depth > front_depth + 1e-5 * max(1.0, abs(front_depth)):
+                # Equal depths must compare equal: an edge ON its own face is visible.
+                if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):
                     return
         old = distances.get(index)
         if old is None or (distance, depth) < old:
@@ -454,7 +472,13 @@ def at(ui, area, space, region, x, y, mode='object'):
 
     # Only a real triangle intersection can establish a face-interior hit.
     origin, direction, limit = ray_at((x, y))
-    for index in reached:
+    if bounds is not None:
+        # The face-interior hit is compared with the depth BVH: cast it from the same
+        # clipped start, or its own binary32 error could hide the face behind itself.
+        start, length, _slack = native_selection.occlusion_ray(
+            origin, direction, limit, *bounds)
+        origin, limit = (Vector(start), length) if start is not None else (origin, None)
+    for index in (reached if limit is not None else ()):
         if candidates[index].tree is None or candidates[index].key[1] == 'Occluder':
             continue
         point = candidates[index].tree.ray_cast(origin, direction, limit)[0]

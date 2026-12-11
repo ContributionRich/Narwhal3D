@@ -75,6 +75,7 @@ _REQUIRED_EXPORTS = (
     "narwhal_subobject_pick_part_v1",
     "narwhal_subobject_nearest_polyline_v1",
     "narwhal_subobject_toggle_v1",
+    "narwhal_occlusion_ray_f64",
 )
 
 
@@ -1995,6 +1996,31 @@ def screen_rects_from_aabbs(lower, upper, matrix, width, height):
     except Exception as exc:  # noqa: BLE001 -- optimization failure preserves culling
         _status = f"native selection AABB rectangle projection raised: {exc}"
         return None
+
+
+def occlusion_ray(origin, direction, limit, lower, upper):
+    """Clip a shaded-pick occlusion ray to the occluder bounds (Rust selection core).
+
+    Returns ``(origin, limit, slack)`` for the ray to cast against the binary32 depth
+    BVH, or ``(None, None, slack)`` when the ray never meets the bounds (nothing can
+    occlude). ``slack`` is the binary32 depth slack the comparison must allow.
+    """
+    binding = _require()
+    library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
+    clip = library.narwhal_occlusion_ray_f64
+    if getattr(clip, "argtypes", None) is None:
+        clip.argtypes = [_DoubleP, _DoubleP, ctypes.c_double, _DoubleP, _DoubleP, _DoubleP]
+        clip.restype = ctypes.c_int32
+    vector = ctypes.c_double * 3
+    out = (ctypes.c_double * 5)()
+    code = clip(vector(*origin), vector(*direction), float(limit),
+                vector(*lower), vector(*upper), out)
+    if code == 1:
+        return (out[0], out[1], out[2]), out[3], out[4]
+    if code == 0:
+        return None, None, out[4]
+    # Inputs come from finite view rays and drawn bounds: a refusal is a defect.
+    raise SelectionCoreFault(f"narwhal_occlusion_ray_f64 refused its input (code {code}): {path}")
 
 
 def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):

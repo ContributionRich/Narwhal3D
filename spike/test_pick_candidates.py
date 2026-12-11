@@ -290,6 +290,67 @@ class PickCandidateTests(unittest.TestCase):
         self.assertNotIn(edge, self.keys('edge'),
                          'edge-only mode must collect faces for depth, without offering faces')
 
+    def far_clip_ortho_box(self, clip_end):
+        """FilletEdge's one-click scene: a 300..320 x 300..320 x 0..10 box, tilted Top."""
+        from mathutils import Euler
+        box = self.ui.box('far_clip', low=(300, 300, 0), high=(320, 320, 10))
+        rotation = Euler((0.35, 0.25, 0.0)).to_quaternion().to_matrix().to_4x4()
+        view = (Matrix.Translation((310, 310, 0)) @ rotation
+                @ Matrix.Translation((0, 0, 60))).inverted()
+        near, far, half = -clip_end / 2, clip_end / 2, 36.0
+        projection = Matrix(((1 / half, 0, 0, 0), (0, 800 / 600 / half, 0, 0),
+                             (0, 0, -2 / (far - near), -(far + near) / (far - near)),
+                             (0, 0, 0, 1)))
+        self.rv.view_matrix, self.rv.perspective_matrix = view, projection @ view
+        self.space.shading.type = 'SOLID'
+        return box
+
+    def screen(self, point):
+        q = v3u.location_3d_to_region_2d(self.region, self.rv, Vector(point))
+        return (q.x, q.y)
+
+    def test_shaded_edge_on_its_own_face_survives_a_far_ortho_near_plane(self):
+        # MEASURED (gate25 attempt 9): the pane's deferred clip range left the ortho near
+        # plane ~5e4 away; Blender's binary32 BVH then put the top face up to 19x the
+        # depth tolerance in front of its own edge and the one-click pick was empty.
+        box = self.far_clip_ortho_box(1e5)
+        top = self.ui.parts[box.name]['edges'][4:8]
+        culled = []
+        for index, (a, b) in top:
+            for t in (0.2, 0.35, 0.5, 0.65, 0.8):
+                point = tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+                xy = self.screen(point)
+                if not (0 <= xy[0] < 800 and 0 <= xy[1] < 600):
+                    continue
+                if (box.name, 'Edge', index) not in self.keys('edge', xy):
+                    culled.append((index, t))
+        self.assertEqual(culled, [], 'top edges lie ON the visible top face')
+        self.assertGreater(len(top), 0)
+
+    def test_shaded_hidden_edge_stays_hidden_with_a_far_ortho_near_plane(self):
+        box = self.far_clip_ortho_box(1e5)
+        view = self.rv.view_matrix.inverted()
+        direction = (view.to_3x3() @ Vector((0, 0, -1))).normalized()
+        hidden = []
+        for index, (a, b) in self.ui.parts[box.name]['edges'][0:4]:
+            point = Vector(tuple((a[i] + b[i]) / 2 for i in range(3)))
+            # Exact geometry: walk back up the view ray to the top face (z = 10).
+            above = point - direction * (10 / -direction.z)
+            if 301 < above.x < 319 and 301 < above.y < 319:
+                hidden.append((index, self.screen(point)))
+        self.assertTrue(hidden, 'the scene must contain a bottom edge behind the top face')
+        for index, xy in hidden:
+            self.space.shading.type = 'WIREFRAME'
+            self.assertIn((box.name, 'Edge', index), self.keys('edge', xy))  # non-vacuous
+            self.space.shading.type = 'SOLID'
+            self.assertNotIn((box.name, 'Edge', index), self.keys('edge', xy))
+        # A lid only 0.05 above the top face still hides the top edges: the binary32
+        # slack (~6e-4 at this magnitude) is no general depth bias.
+        self.ui.box('lid', low=(290, 290, 10.05), high=(330, 330, 10.1))
+        for index, (a, b) in self.ui.parts[box.name]['edges'][4:8]:
+            xy = self.screen(tuple((a[i] + b[i]) / 2 for i in range(3)))
+            self.assertNotIn((box.name, 'Edge', index), self.keys('edge', xy))
+
     def test_native_distance_contract_keeps_default_world_points(self):
         lines = (((-.3, .02, 0.), (.3, .02, 0.)), ((.01, 0., 0.), (.01, 0., 0.)))
         args = (lines, self.rv.perspective_matrix, 800, 600, (400, 300))
@@ -633,6 +694,12 @@ def mutations():
         ('pick_candidates', "                            else ui._brep_parts_all(set(reached)))",
          "                            else ui._brep_parts_all())",
          'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
+        ('pick_candidates', 'return depth_tree.ray_cast(Vector(start), direction, length)[0], slack',
+         'return depth_tree.ray_cast(origin, direction, limit)[0], 0.0',
+         'test_shaded_edge_on_its_own_face_survives_a_far_ortho_near_plane'),
+        ('pick_candidates', 'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):',
+         'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), 1.0):',
+         'test_shaded_hidden_edge_stays_hidden_with_a_far_ortho_near_plane'),
         ('pick_candidates', 'tree.ray_cast(origin, direction, limit)[0] is None',
          'True', 'test_crossing_uses_drawn_faces_not_the_bounding_box'),
     ]
