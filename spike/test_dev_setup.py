@@ -110,23 +110,17 @@ finally:
     if saved_include is not None:
         os.environ["NARWHAL_PYTHON_INCLUDE"] = saved_include
 
-# The development lock is pinned, and the fetcher's self-check refuses a changed pin.
-fetcher = load("fetch_locked_under_test", ROOT / "scripts/fetch_locked.py")
-fetcher.self_check()
-check(True, "fetch_locked self-check accepts the committed development lock")
+# The development lock is pinned, and the Rust fetcher's self-check refuses a changed pin.
+fetch = [str(ROOT / "scripts/source_tools.sh"), "fetch-locked", "--self-check"]
+check(subprocess.run(fetch, capture_output=True).returncode == 0,
+      "fetch-locked self-check accepts the committed development lock")
 with tempfile.TemporaryDirectory() as temp:
-    changed = json.loads(fetcher.DEV_LOCK.read_text(encoding="utf-8"))
+    changed = json.loads((ROOT / "packaging/linux-x86_64-dev.lock.json").read_text(encoding="utf-8"))
     changed["artifacts"][0]["sha256"] = "0" * 64
     altered = Path(temp) / "dev.lock.json"
     altered.write_text(json.dumps(changed), encoding="utf-8")
-    fetcher.DEV_LOCK = altered
-    try:
-        fetcher.self_check()
-    except fetcher.PackagingError:
-        refused = True
-    else:
-        refused = False
-    check(refused, "fetch_locked self-check refuses a changed development pin")
+    check(subprocess.run([*fetch, "--dev-lock", str(altered)], capture_output=True).returncode != 0,
+          "fetch-locked self-check refuses a changed development pin")
 
 # check_application_core.py: the default Cargo target follows XDG_CACHE_HOME (fresh clones, sandboxes).
 application = load("check_application_core_under_test", ROOT / "scripts/check_application_core.py")

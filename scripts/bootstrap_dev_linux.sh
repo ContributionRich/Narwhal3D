@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK_FILE="$ROOT_DIR/packaging/linux-x86_64.lock.json"
-FETCHER="$ROOT_DIR/scripts/fetch_locked.py"
+FETCHER="$ROOT_DIR/scripts/source_tools.sh"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/artifacts"
 RUNTIME_DIR="$ROOT_DIR/tools/blender-5.2.2-linux-x64"
 OFFLINE=0
@@ -71,10 +71,10 @@ done
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "bootstrap requires Linux" >&2; exit 2; }
 [[ "$(uname -m)" == "x86_64" ]] || { echo "bootstrap requires x86_64" >&2; exit 2; }
-[[ -f "$LOCK_FILE" && -f "$FETCHER" ]] || { echo "packaging lock or fetcher is missing" >&2; exit 2; }
+[[ -f "$LOCK_FILE" && -x "$FETCHER" ]] || { echo "packaging lock or fetcher is missing" >&2; exit 2; }
 
 if ((SELF_CHECK)); then
-  python3 "$FETCHER" --self-check
+  "$FETCHER" fetch-locked --self-check
   echo "bootstrap_dev_linux.sh self-check: OK"
   exit 0
 fi
@@ -92,7 +92,7 @@ else
 fi
 mkdir -p "$CACHE_DIR"
 fetch_args=(
-  "$FETCHER"
+  fetch-locked
   --lock "$LOCK_FILE"
   --cache-dir "$CACHE_DIR"
   blender-runtime rhino3dm cadquery-ocp-novtk cadquery-ocp-proxy
@@ -101,7 +101,7 @@ fetch_args=(
 if ((OFFLINE)); then
   fetch_args+=(--offline)
 fi
-python3 "${fetch_args[@]}" "${sdk_args[@]}"
+"$FETCHER" "${fetch_args[@]}" "${sdk_args[@]}"
 
 BLENDER="$RUNTIME_DIR/blender"
 PYTHON="$RUNTIME_DIR/5.2/python/bin/python3.13"

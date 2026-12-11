@@ -330,8 +330,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and user_settings (#520) retirement into application_core.
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
+// and issue #341 (retire scripts/fetch_locked.py into narwhal-source-tools fetch-locked).
 const REVIEWED_DISPATCH_SHA: &str =
-    "371bb61ad3b279aa1b669739d7ce9a5341126c9840c00685fd9595482f1bad72";
+    "b938588d172d8f932bd36cdcaea23cd3900638d0ab481858713f7dda825879e4";
 const REVIEWED_ADDITIONS: [&str; 80] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -560,7 +561,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 21] = [
     // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
     (
         "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
@@ -770,6 +771,11 @@ done
     (
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
         "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_pure_core_offset_fit_gate.py\n    spike/test_pure_core_surface_offset_gate.py\n    spike/test_native_coil_preview.py\n",
+    ),
+    // Issue #341: fetch_locked.py retired into narwhal-source-tools fetch-locked.
+    (
+        "run \"packaging: fetch lock\" scripts/source_tools.sh fetch-locked --self-check\n",
+        "run \"packaging: fetch lock\" \"$PYTHON\" scripts/fetch_locked.py --self-check\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

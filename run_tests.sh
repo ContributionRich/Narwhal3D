@@ -219,7 +219,7 @@ if [[ -z "$GATE_MODE" && "$GATE_LANES" != 1 ]]; then
 fi
 
 gate_group packaging --uses heavy
-run "packaging: fetch lock" "$PYTHON" scripts/fetch_locked.py --self-check
+run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
 run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
 run "packaging: assemble Windows release" "$PYTHON" scripts/assemble_windows_release.py --self-check
 run "packaging: EXE and DMG contracts" "$PYTHON" scripts/test_release_packages.py

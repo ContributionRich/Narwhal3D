@@ -1,5 +1,6 @@
 mod audit_cases;
 pub mod checks;
+pub mod fetch_locked;
 pub mod gate_runner;
 pub mod pdf_bundle;
 pub mod pe_appicon;
