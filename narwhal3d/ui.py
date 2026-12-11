@@ -7273,8 +7273,7 @@ def _draw_bug_panel(shader, region, box):
             sel = fld.selection()
             if sel is not None and st.focus:
                 shader.bind()
-                for line, sx0, sx1 in textfield.selection_rects(view["spans"], fld.text,
-                                                                sel, measure):
+                for line, sx0, sx1 in bugreport.selection_rects(st, view, measure):
                     if first <= line < first + rows:
                         yb = view["top"] - (line - first + 1) * lh
                         _draw_rect(shader, view["x0"] + sx0, yb,
@@ -7283,8 +7282,7 @@ def _draw_bug_panel(shader, region, box):
             for i, (s0, s1) in enumerate(view["spans"][first:first + rows]):
                 _draw_text(view["x0"], base - i * lh, fld.text[s0:s1], fs, ink)
             if st.focus:
-                cxp, cline = textfield.caret_xy(view["spans"], fld.text, fld.caret,
-                                                measure, lh)
+                cxp, cline = bugreport.caret_xy(st, view, measure)
                 if first <= cline < first + rows:
                     cx = view["x0"] + cxp
                     cy = base - (cline - first) * lh
@@ -7414,21 +7412,16 @@ def _window_size_label():
 
 
 def _bug_measure(fs):
-    """Width of a string in the report font, trailing spaces INCLUDED (measured against
-    a guard glyph, so a caret after a space sits after it), memoised per draw size."""
-    cache = _bug.setdefault("measure_cache", {})
-    if cache.get("fs") != fs:
-        cache.clear()
-        cache["fs"] = fs
+    """Host BLF substring width provider with trailing-space guard glyph."""
+    cached = _bug.get("measure_fn")
+    if cached is not None and cached[0] == fs:
+        return cached[1]
     guard = _text_width("|", fs)
 
     def measure(t):
-        w = cache.get(t)
-        if w is None:
-            w = _text_width(t + "|", fs) - guard if t else 0.0
-            if len(cache) < 20000:
-                cache[t] = w
-        return w
+        return _text_width(t + "|", fs) - guard if t else 0.0
+
+    _bug["measure_fn"] = (fs, measure)
     return measure
 
 
@@ -7634,9 +7627,11 @@ def bug_panel_key(kind, char="", shift=False):
     if not bug_panel_open() or not _bug["state"].focus:
         return None
     view = _bug.get("view")
+    sc = _ui_scale()
     did = bugreport.key(_bug["state"], kind, char, shift=shift,
-                        measure=_bug_measure(11.0 * _ui_scale()),
-                        width=view["width"] if view else None)
+                        measure=_bug_measure(11.0 * sc),
+                        width=view["width"] if view else None,
+                        scale=sc)
     if did == "submit":
         submit_bug_report()
     _tag_redraw_bands()

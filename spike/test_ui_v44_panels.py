@@ -382,7 +382,7 @@ MUTATIONS = [
     ('ui', "if not inside and event.type in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE'):", "if False:"),
     ('rightpanel', 'DISPLAY_ROW_H = 30', 'DISPLAY_ROW_H = 26'),
     ('rightpanel', 'columns = min(columns, max(1, len(mode_names)))', 'columns = 1'),
-    ('bugreport', 'title[1] - gap - 31*s', 'title[1] - gap - 20*s'),
+    ('bugreport', '"category": tuple(out.category),', '"category": tuple(out.title),'),
         ('ai_assistant', "'context': 0", "'context': 28*s"),
     ('ai_assistant', "min(title[3], title[1] + 20*s)", "title[3] + 20*s"),
     ('ui', '_draw_shell_icon(ui_icon_data.AI_REPLY_ICON, avatar, 17 * sc)', 'pass'),
