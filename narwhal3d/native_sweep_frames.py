@@ -37,8 +37,6 @@ class NativeSweepFramesUnavailable(RuntimeError):
 def _library_name() -> str:
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
     return "libnarwhal_pure_core.so"
 
 
@@ -151,7 +149,7 @@ def _curve_spec(rail):
     is_linear = False
     try:
         is_linear = bool(rail.IsLinear(1e-9))
-    except Exception:  # noqa: BLE001
+    except AttributeError:
         pass
     nurbs = rail if type(rail).__name__ == "NurbsCurve" else rail.ToNurbsCurve()
     order, rational, knots, cvs = nurbs_data.arrays(nurbs)
@@ -161,9 +159,9 @@ def _curve_spec(rail):
 def _default_tol():
     try:
         from . import units
-        return float(units.document_tolerance())
-    except Exception:  # noqa: BLE001
+    except ImportError:
         return 1e-6
+    return float(units.document_tolerance())
 
 
 def _validated_req(stations):
