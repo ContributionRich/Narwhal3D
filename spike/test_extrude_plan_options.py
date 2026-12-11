@@ -483,6 +483,321 @@ def _run_command_wiring_tests():
 
 _run_command_wiring_tests()
 
+
+def _run_native_extrude_session_tests():
+    """Exercise the real Rust command_core ExtrudeCrv session (#229) through ExtrudeCmd."""
+    if not os.environ.get("NARWHAL_APPLICATION_CORE"):
+        return
+    print("\n-- ExtrudeCrv native command_core session (#229) --")
+    saved_sys = {}
+    saved_pkg = {}
+    _SENTINEL = object()
+
+    def _install_stub(full_name, mod):
+        saved_sys[full_name] = sys.modules.get(full_name, _SENTINEL)
+        sys.modules[full_name] = mod
+        if full_name.startswith("narwhal3d."):
+            attr = full_name.split(".", 1)[1]
+            saved_pkg[attr] = getattr(_pkg, attr, _SENTINEL)
+            setattr(_pkg, attr, mod)
+
+    calls = []
+    fail_with = [None]
+    stub_r3 = types.ModuleType("rhino3dm")
+    stub_r3.Curve = _StubCurve
+    stub_r3.Brep = _StubBrep
+    stub_r3.Extrusion = _StubExtrusion
+    stub_r3.Point3d = _Pt
+    stub_r3.ObjectMode = types.SimpleNamespace(Normal=0, Hidden=1, Locked=2)
+    stub_r3.ObjectType = types.SimpleNamespace(AnyObject=0)
+    stub_r3.__getattr__ = lambda name: types.SimpleNamespace()
+
+    stub_bridge = types.ModuleType("narwhal3d.bridge")
+    stub_bridge._occt = lambda: None
+    stub_bridge.profile_normal = lambda geom: (0.0, 0.0, 1.0)
+    stub_bridge.planar_face_shape = lambda geom: None
+
+    def _rec(name):
+        def _fn(*args, **kwargs):
+            if fail_with[0] is not None:
+                raise ValueError(fail_with[0])
+            calls.append((name, args, kwargs))
+            return _StubBrep()
+        return _fn
+
+    stub_bridge.make_extrusion = _rec("make_extrusion")
+    stub_bridge.extrude_curve = _rec("extrude_curve")
+    stub_bridge.extrude_curve_to_boundary = _rec("extrude_curve_to_boundary")
+    stub_bridge.make_extrude_srf = _rec("make_extrude_srf")
+    stub_bridge.make_extrude_srf_to_boundary = _rec("make_extrude_srf_to_boundary")
+    stub_bridge.make_planar_srf = lambda curves: [_StubBrep()]
+    stub_bridge.LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight")
+    stub_bridge.SWEEP_STYLES = ("Freeform", "Roadlike")
+    stub_bridge.CURVE_EXTEND_TYPES = ("Line", "Arc", "Smooth", "Natural")
+    stub_bridge.__getattr__ = lambda name: ("Default",) if name.isupper() else (lambda *a, **kw: None)
+
+    stub_names = [
+        "narwhal3d.curve_inputs", "narwhal3d.coil", "narwhal3d.conics",
+        "narwhal3d.catenary", "narwhal3d.tween", "narwhal3d.handlecurve",
+        "narwhal3d.nurbs_data", "narwhal3d.gumball", "narwhal3d.osnap",
+        "narwhal3d.native_document_adapter", "narwhal3d.native_metadata",
+        "narwhal3d.model", "narwhal3d.undo", "narwhal3d.divide",
+        "narwhal3d.project", "narwhal3d.extend", "narwhal3d.trim",
+        "narwhal3d.join", "narwhal3d.offset", "narwhal3d.fillet",
+        "narwhal3d.rebuild", "narwhal3d.boolean", "narwhal3d.measure",
+        "narwhal3d.analysis", "narwhal3d.nearest", "narwhal3d.text",
+        "narwhal3d.export", "narwhal3d.importer", "narwhal3d.solid_commands",
+        "narwhal3d.surface_commands", "narwhal3d.display_commands",
+        "narwhal3d.import_commands", "narwhal3d.named_cplanes",
+        "narwhal3d.isolate_state", "narwhal3d.selection_state",
+        "narwhal3d.user_text", "narwhal3d.grid_settings",
+        "narwhal3d.layer_states", "narwhal3d.alias_table",
+        "narwhal3d.document_clipboard", "narwhal3d.kernel",
+        "narwhal3d.kernel.occt_backend",
+    ]
+    try:
+        _install_stub("rhino3dm", stub_r3)
+        _install_stub("narwhal3d.bridge", stub_bridge)
+        for nm in stub_names:
+            m = types.ModuleType(nm)
+            if nm == "narwhal3d.gumball":
+                m.MODES = ("Move", "Rotate", "Scale")
+            if nm == "narwhal3d.kernel":
+                m.KernelError = type("KernelError", (RuntimeError,), {})
+            m.__getattr__ = lambda name: ("Default",) if name.isupper() else (lambda *a, **kw: None)
+            _install_stub(nm, m)
+
+        for mod_name, rel in (
+            ("narwhal3d.native_document_session", "narwhal3d/native_document_session.py"),
+            ("narwhal3d.native_command", "narwhal3d/native_command.py"),
+            ("narwhal3d.cplane", "narwhal3d/cplane.py"),
+            ("narwhal3d.coords", "narwhal3d/coords.py"),
+            ("narwhal3d.options", "narwhal3d/options.py"),
+            ("narwhal3d.commands", "narwhal3d/commands.py"),
+        ):
+            saved_sys[mod_name] = sys.modules.get(mod_name, _SENTINEL)
+            attr = mod_name.split(".", 1)[1]
+            saved_pkg[attr] = getattr(_pkg, attr, _SENTINEL)
+            loaded = _load_direct(mod_name, rel)
+            setattr(_pkg, attr, loaded)
+
+        commands = sys.modules["narwhal3d.commands"]
+
+        class _Undo:
+            def __init__(self):
+                self.recording = False
+                self._open = None
+                self.captured = False
+                self.stack = []
+                self.redo_stack = []
+
+            def abandon(self):
+                self.recording = False
+                self._open = None
+
+        class _Model:
+            def __init__(self, objs):
+                self.objs = dict(objs)
+                self.rev = 1
+
+            def object_registry_revision(self):
+                return {"revision": self.rev, "owner": 1}
+
+            def snapshot(self):
+                return (dict(self.objs), self.rev)
+
+            def validate_restore(self, snap):
+                pass
+
+            def object_id_by_name(self, name):
+                return name if name in self.objs else None
+
+            def remove_object(self, oid):
+                if oid in self.objs:
+                    del self.objs[oid]
+                    self.rev += 1
+
+        class _NativeCtx:
+            def __init__(self, objs, selected=()):
+                self.model = _Model(objs)
+                self.undo = _Undo()
+                self.counters = {}
+                self.added = []
+                self._selected = list(selected)
+
+            def begin_undo(self, label=""):
+                self.undo.recording = True
+                self.undo.captured = False
+                self.undo._open = types.SimpleNamespace(label=label, before=None)
+
+            def note_change(self, label=None):
+                rec = self.undo._open
+                if self.undo.recording and rec is not None and rec.before is None:
+                    rec.before = (dict(self.model.objs), list(self.added), self.model.rev)
+                    self.undo.captured = True
+
+            def end_undo(self):
+                rec = self.undo._open
+                self.undo.recording = False
+                self.undo._open = None
+                if rec is not None and rec.before is not None:
+                    self.undo.stack.append((rec.label, rec.before, (dict(self.model.objs), list(self.added), self.model.rev)))
+                    self.undo.redo_stack.clear()
+
+            def undo_one(self):
+                if not self.undo.stack:
+                    return False
+                label, before, after = self.undo.stack.pop()
+                self.model.objs, self.added, self.model.rev = dict(before[0]), list(before[1]), before[2]
+                self.undo.redo_stack.append((label, before, after))
+                return True
+
+            def redo_one(self):
+                if not self.undo.redo_stack:
+                    return False
+                label, before, after = self.undo.redo_stack.pop()
+                self.model.objs, self.added, self.model.rev = dict(after[0]), list(after[1]), after[2]
+                self.undo.stack.append((label, before, after))
+                return True
+
+            def _restore_document(self, snap):
+                self.model.objs, self.model.rev = dict(snap[0]), snap[1]
+
+            def geom_by_name(self, name):
+                return self.model.objs.get(name)
+
+            def object_by_name(self, name):
+                return None
+
+            def add_geometry(self, geom, base_name, layer_index=None):
+                self.note_change(base_name)
+                nm = f"{base_name}_{len(self.added) + 1}"
+                self.model.objs[nm] = geom
+                self.model.rev += 1
+                self.added.append((nm, geom))
+                return nm, nm
+
+            def selected_objects(self):
+                return [types.SimpleNamespace(name=n) for n in self._selected]
+
+            def active_cplane(self):
+                return None
+
+        crv = _StubCurve(start=(0, 0, 0), closed=True, planar=True)
+        bnd = _StubBrep(origin=(0, 0, 7))
+
+        # 1. Native session + options + single Undo/Redo (including DeleteInput=Yes)
+        calls.clear()
+        ctx = _NativeCtx({"Prof": crv}, selected=["Prof"])
+        cmd = commands.ExtrudeCmd()
+        cmd.begin(ctx)
+        check(cmd._native is not None, "ExtrudeCmd opens a native command_core session")
+        m_subd, d_subd = cmd.feed("Output=SubD", ctx)
+        check(not d_subd and "Output=SubD is not implemented yet" in (m_subd or ""),
+              f"native Output=SubD refused honestly ({m_subd!r})")
+        cmd.feed("BothSides=Yes", ctx)
+        cmd.feed("Solid=No", ctx)
+        cmd.feed("DeleteInput=Yes", ctx)
+        cmd.feed("SplitAtTangents=Yes", ctx)
+        msg, done = cmd.feed("5", ctx)
+        check(
+            done and msg == "Created Extrusion_1 (h=5)" and "Prof" not in ctx.model.objs
+            and len(ctx.undo.stack) == 1 and len(calls) == 1
+            and calls[0][0] == "extrude_curve"
+            and calls[0][2]["both"] is True and calls[0][2]["solid"] is False
+            and calls[0][2]["split_at_tangents"] is True,
+            f"native ExtrudeCrv executes with validated options in 1 Undo ({msg!r})",
+        )
+        check(ctx.undo_one() and "Prof" in ctx.model.objs and len(ctx.added) == 0,
+              "single Undo restores deleted profile and removes extrusion")
+        check(ctx.redo_one() and "Prof" not in ctx.model.objs and len(ctx.added) == 1,
+              "single Redo re-applies extrusion")
+
+        # 2. Failed-kernel atomicity: FAILED at base revision, zero document mutation, no Undo entry
+        calls.clear()
+        fail_with[0] = "noncoplanar curves"
+        ctx_fail = _NativeCtx({"Prof": crv}, selected=["Prof"])
+        rev_before = ctx_fail.model.rev
+        cmd_fail = commands.ExtrudeCmd()
+        cmd_fail.begin(ctx_fail)
+        msg_fail, done_fail = cmd_fail.feed("5", ctx_fail)
+        fail_with[0] = None
+        check(
+            done_fail and msg_fail == "Error: ExtrudeCrv: noncoplanar curves"
+            and ctx_fail.model.rev == rev_before and not ctx_fail.added
+            and len(ctx_fail.undo.stack) == 0,
+            f"kernel refusal surfaces as FAILED with base revision and 0 Undo ({msg_fail!r})",
+        )
+
+        # 3. Cancel during preview (sticky=0, empty Enter) mutates nothing and leaves 0 Undo
+        commands._StickyDistanceMixin._sticky_values.pop("ExtrudeCrv", None)
+        ctx_can = _NativeCtx({"Prof": crv}, selected=["Prof"])
+        cmd_can = commands.ExtrudeCmd()
+        cmd_can.begin(ctx_can)
+        msg_can, done_can = cmd_can.feed("", ctx_can)
+        check(
+            done_can and msg_can == "ExtrudeCrv cancelled"
+            and not ctx_can.added and len(ctx_can.undo.stack) == 0,
+            f"cancel during preview leaves 0 mutation and 0 Undo ({msg_can!r})",
+        )
+
+        # 4. Unported options return NC_UNSUPPORTED and replay into Python cleanly
+        calls.clear()
+        ctx_tb = _NativeCtx({"Prof": crv, "Wall": bnd})
+        cmd_tb = commands.ExtrudeCmd()
+        cmd_tb.begin(ctx_tb)
+        cmd_tb.feed("Prof", ctx_tb)
+        cmd_tb.feed("_ToBoundary=_Yes", ctx_tb)
+        check(cmd_tb._native is None, "_ToBoundary=_Yes hands off from native session to Python")
+        msg_tb, done_tb = cmd_tb.feed("Wall", ctx_tb)
+        check(
+            done_tb and len(calls) == 1 and calls[0][0] == "extrude_curve_to_boundary",
+            f"replayed ToBoundary completes cleanly ({msg_tb!r})",
+        )
+
+        # 5. R1 regression: empty preselection -> BothSides=Yes -> viewport select -> Enter -> Direction
+        #    with non-zero sticky distance must not replay Enter at step 1 or lose BothSides=Yes.
+        calls.clear()
+        commands._StickyDistanceMixin._sticky_values["ExtrudeCrv"] = 5.0
+        ctx_dir = _NativeCtx({"Prof": crv}, selected=[])
+        cmd_dir = commands.ExtrudeCmd()
+        cmd_dir.begin(ctx_dir)
+        cmd_dir.feed("BothSides=Yes", ctx_dir)
+        ctx_dir._selected = ["Prof"]
+        cmd_dir.feed("", ctx_dir)
+        m_dir, d_dir = cmd_dir.feed("Direction", ctx_dir)
+        check(
+            not d_dir and cmd_dir._native is None and "pick the extrusion direction" in (m_dir or "")
+            and len(calls) == 0,
+            f"post-begin viewport selection + Direction handoff does not fire sticky distance ({m_dir!r})",
+        )
+        cmd_dir.feed("0,0,0", ctx_dir)
+        cmd_dir.feed("1,0,1", ctx_dir)
+        m_fin, d_fin = cmd_dir.feed("4", ctx_dir)
+        d_vec = calls[0][2].get("direction") if calls else None
+        check(
+            d_fin and len(calls) == 1 and calls[0][0] == "extrude_curve"
+            and calls[0][2].get("both") is True and calls[0][1][1] == 4.0
+            and d_vec is not None and abs(d_vec[0] - inv_sqrt2) < 1e-12
+            and abs(d_vec[2] - inv_sqrt2) < 1e-12,
+            f"replayed Direction preserves BothSides=Yes and oblique axis ({calls}; {m_fin!r})",
+        )
+    finally:
+        for full_name, old in saved_sys.items():
+            if old is _SENTINEL:
+                sys.modules.pop(full_name, None)
+            else:
+                sys.modules[full_name] = old
+        for attr, old in saved_pkg.items():
+            if old is _SENTINEL:
+                if hasattr(_pkg, attr):
+                    delattr(_pkg, attr)
+            else:
+                setattr(_pkg, attr, old)
+
+
+_run_native_extrude_session_tests()
+
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
     for item in failures:

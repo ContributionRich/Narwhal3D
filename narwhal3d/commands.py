@@ -7359,6 +7359,253 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
     BASE_POINT_STEPS = [("Extrusion base point:", POINT)]
     #: ToBoundary replaces the distance step with a boundary surface pick (OURS).
     BOUNDARY_STEP = ("Select boundary surface:", OBJECTS)
+    # #229: operand/option policy runs in native/command_core (ExtrudeCrv = 14);
+    # Python performs only the acknowledged EXTRUDE_CRV effect through the existing
+    # exact kernel route inside one Undo record. Unported modes (Direction, SetBasePoint,
+    # ToBoundary) return NC_UNSUPPORTED and replay into Python below.
+    _native_command_id = native_command.COMMAND_EXTRUDE_CRV
+    _native = None
+
+    @staticmethod
+    def _selection_names(ctx):
+        try:
+            return [ob.name for ob in (ctx.selected_objects() or [])]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def begin(self, ctx):
+        if not self._native_command_id:
+            return super().begin(ctx)
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        sel = self._selection_names(ctx)
+        self._typed = []
+        self._native = native_command.Session(
+            self._native_command_id, _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT, sel)
+        self._native_prompt = self._native.first.prompt
+        if sel:
+            self.args = [list(sel)]
+            self.step_index = 1
+        return self._native.first.message, False
+
+    @property
+    def prompt(self):
+        if self._native is not None:
+            base = self._native_prompt
+            label = self.STICKY_LABEL[:-1]
+            if base.startswith(label):
+                return f"{label} <{_num(self._sticky_value())}>" + base[len(label):]
+            return base
+        return super().prompt
+
+    def _reset_for_python_replay(self, ctx):
+        self.args = []
+        self.step_index = 0
+        self.pending_option = None
+        self._pending_multi = []
+        self.opt = opts.defaults(self.options)
+        super().begin(ctx)
+
+    def feed(self, text: str, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        line = text
+        if self._native_prompt.startswith(self.STICKY_LABEL[:-1]) and not (text or "").strip():
+            sticky = float(self._sticky_value())
+            if sticky != 0.0:
+                line = repr(sticky)
+        sel = self._selection_names(ctx)
+        try:
+            reply = self._native.feed(
+                native_command.INPUT_TEXT, line, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT, sel)
+        except native_command.Unsupported:
+            self._native.close()
+            self._native = None
+            self._reset_for_python_replay(ctx)
+            preselected = self.step_index > 0
+            for prev, advanced_select in self._typed:
+                if advanced_select and preselected:
+                    continue
+                super().feed(prev, ctx)
+            return super().feed(text, ctx)
+        was_step0 = self.step_index == 0
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            advanced_select = was_step0 and reply.prompt.startswith(self.STICKY_LABEL[:-1])
+            self._typed.append((text, advanced_select))
+            if advanced_select:
+                stripped = (text or "").strip()
+                self.args = [[stripped]] if stripped else [list(sel)]
+                self.step_index = 1
+            elif reply.message in ("BothSides=Yes", "BothSides=No"):
+                self.opt["BothSides"] = (reply.message == "BothSides=Yes")
+            return reply.message, False
+        self._typed.append((text, False))
+        if reply.transition != native_command.EFFECT:
+            self._native.close()
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_EXTRUDE_CRV:
+            self._native.close()
+            self._native = None
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        return self._apply_native_extrude(ctx, reply)
+
+    def _build_exact_extrusions(self, ctx, names, height, direction, *,
+                                both, solid, split_tangents):
+        """Build exact OCCT/rhino3dm extrusions before mutating the document.
+
+        Returns ``(results, None)`` on success or ``(None, refusal_reason)`` on any
+        operand or kernel refusal (never a mesh fallback).
+        """
+        if not names:
+            return None, f"{self.name}: select curves to extrude"
+        profiles, invalid = [], []
+        for name in names:
+            geom = ctx.geom_by_name(name)
+            if isinstance(geom, r3.Curve):
+                profiles.append(geom)
+            else:
+                invalid.append(name)
+        if invalid:
+            if len(names) == 1:
+                return None, f"No curve named {names[0]!r}"
+            return None, (f"{self.name}: multiple-profile extrusions require only curves; "
+                          f"unsupported or missing: {', '.join(invalid)}")
+        if len(profiles) == 1:
+            geom = profiles[0]
+            uses_opts = (both or not solid or split_tangents
+                         or getattr(self, "_dir_mode", False) or not geom.IsClosed)
+            if uses_opts or self._draft() is not None:
+                try:
+                    result = bridge.extrude_curve(
+                        geom, height, direction=direction,
+                        both=both, solid=solid, draft_deg=self._draft(),
+                        corners=self.opt.get("Corners", "Sharp"),
+                        flip=bool(self.opt.get("FlipAngle")),
+                        split_at_tangents=split_tangents)
+                except ValueError as e:
+                    return None, f"{self.name}: {e}"
+            else:
+                own = bridge.profile_normal(geom)
+                height_ = (-float(height)
+                           if own is not None and sum(own[i] * direction[i] for i in range(3)) < 0
+                           else float(height))
+                try:
+                    result = bridge.make_extrusion(geom, height_)
+                except ValueError as e:
+                    return None, f"{self.name}: {e}"
+            return [result], None
+        if self._draft() is not None:
+            return None, (f"{self.name}: tapered extrusion of multiple profiles is not "
+                          f"implemented yet")
+        try:
+            kwargs = {"both": both, "solid": solid}
+            if split_tangents:
+                kwargs["split_at_tangents"] = True
+            return extrude_profile_curves(profiles, height, direction, **kwargs), None
+        except ValueError as e:
+            return None, f"{self.name}: {e}"
+
+    def _apply_native_extrude(self, ctx, reply):
+        session = self._native
+        undo = getattr(ctx, "undo", None)
+        owns = undo is not None and not undo.recording
+        if undo is not None:
+            ctx.begin_undo(self.name)
+        publication = None
+        if undo is not None:
+            publication = {
+                "baseline": ctx.model.snapshot(),
+                "record": undo._open,
+                "captured": undo.captured,
+                "counter": ctx.counters.get("Extrusion") if hasattr(ctx, "counters") else None,
+                "created": selection_state.snapshot_created(ctx.model),
+            }
+        try:
+            names = session.effect_names(reply)
+            points = session.effect_points(reply)
+            raw_dist, flags_f, _ = points[0]
+            flags = int(flags_f)
+            both = bool(flags & native_command.EXTRUDE_BOTH_SIDES)
+            solid = bool(flags & native_command.EXTRUDE_SOLID)
+            delete_input = bool(flags & native_command.EXTRUDE_DELETE_INPUT)
+            split_tangents = bool(flags & native_command.EXTRUDE_SPLIT_AT_TANGENTS)
+            is_point = bool(flags & native_command.EXTRUDE_DISTANCE_POINT)
+            ref_curve = self._reference_curve([ctx.geom_by_name(n) for n in names])
+            direction = self.default_direction(ref_curve, self._active_cplane(ctx))
+            if is_point:
+                if ref_curve is None:
+                    reason = (f"No curve named {names[0]!r}" if len(names) == 1
+                              else f"{self.name}: multiple-profile extrusions require only curves")
+                    results, height = None, 0.0
+                else:
+                    try:
+                        height = native_extrude_plan.signed_distance_from_base(
+                            self.distance_origin(ref_curve), points[2], direction)
+                        results, reason = self._build_exact_extrusions(
+                            ctx, names, height, direction,
+                            both=both, solid=solid, split_tangents=split_tangents)
+                    except ValueError as e:
+                        results, reason, height = None, f"{self.name}: {e}", 0.0
+            else:
+                height = self.extrusion_typed_distance(float(raw_dist))
+                results, reason = self._build_exact_extrusions(
+                    ctx, names, height, direction,
+                    both=both, solid=solid, split_tangents=split_tangents)
+            if reason is not None:
+                done = session.resolve(
+                    reply, native_command.FAILED_OUTCOME, _registry_revision(ctx), reason)
+                if undo is not None and undo.recording:
+                    undo.abandon() if owns else ctx.end_undo()
+                session.close()
+                self._native = None
+                return done.message, True
+            if hasattr(ctx, "note_change"):
+                ctx.note_change(self.name)
+            if delete_input:
+                self._delete_profiles(ctx, names)
+            made = [ctx.add_geometry(result, "Extrusion")[1] for result in results]
+            done = session.resolve(
+                reply, native_command.APPLIED, _registry_revision(ctx),
+                f"{', '.join(made)}\t{repr(float(height))}")
+            if undo is not None:
+                ctx.end_undo()
+            _StickyDistanceMixin._sticky_values[self.name] = float(height)
+            session.close()
+            self._native = None
+            return done.message, True
+        except BaseException:
+            self._unwind_extrude(ctx, owns, publication, session)
+            raise
+
+    def _unwind_extrude(self, ctx, owns, publication, session):
+        stack = getattr(ctx, "undo", None)
+        try:
+            if publication is not None and stack is not None and stack._open is publication["record"]:
+                baseline = publication["baseline"]
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline)
+                if not publication["captured"]:
+                    publication["record"].before = None
+                if hasattr(ctx, "counters"):
+                    if publication["counter"] is None:
+                        ctx.counters.pop("Extrusion", None)
+                    else:
+                        ctx.counters["Extrusion"] = publication["counter"]
+                if publication["created"] is not None:
+                    selection_state.restore_created(ctx.model, publication["created"])
+        finally:
+            try:
+                if stack is not None and stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                session.close()
+                self._native = None
 
     def _feed(self, text, ctx):
         # Accept toolbar macro `_ToBoundary=_Yes` / `ToBoundary=Yes` as well as bare `ToBoundary`.
@@ -7472,12 +7719,6 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
             return None
         start = geom.PointAtStart
         return (start.X, start.Y, start.Z)
-
-    def _uses_options(self, geom):
-        """True when the plain (rhino3dm Extrusion) route cannot express the request."""
-        return (bool(self.opt.get("BothSides")) or not self.opt.get("Solid", True)
-                or bool(self.opt.get("SplitAtTangents"))
-                or getattr(self, "_dir_mode", False) or not geom.IsClosed)
 
     def _profile_names(self, ctx=None):
         """The ordered profile names from the set-step, with old one-name args tolerated.
@@ -7704,52 +7945,13 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
             return f"Created {len(made)} extrusions: {', '.join(made)} (ToBoundary)", True
 
         height = self.args[-1]
-        if len(profiles) == 1:
-            # Preserve the established one-profile behavior exactly: open curves, taper,
-            # BothSides / Solid=No / Direction / SplitAtTangents, and the plain native route.
-            geom = profiles[0]
-            if self._uses_options(geom) or self._draft() is not None:
-                # BothSides / Solid=No / Direction / SplitAtTangents / open / taper -- exact OCCT
-                try:
-                    result = bridge.extrude_curve(
-                        geom, height, direction=self.extrusion_direction(ctx),
-                        both=bool(self.opt.get("BothSides")),
-                        solid=bool(self.opt.get("Solid", True)), draft_deg=self._draft(),
-                        corners=self.opt.get("Corners", "Sharp"),
-                        flip=bool(self.opt.get("FlipAngle")),
-                        split_at_tangents=split_tangents)
-                except ValueError as e:
-                    return f"{self.name}: {e}", True
-            else:
-                # `make_extrusion` runs along the curve's OWN normal; a positive
-                # distance runs along `extrusion_direction`, so flip the height when the two
-                # point opposite ways (a clockwise curve)
-                own = bridge.profile_normal(geom)
-                want = self.extrusion_direction(ctx)
-                if own is not None and sum(own[i] * want[i] for i in range(3)) < 0:
-                    height_ = -float(height)
-                else:
-                    height_ = float(height)
-                result = bridge.make_extrusion(geom, height_)
-            results = [result]
-        else:
-            if self._draft() is not None:
-                return (f"{self.name}: tapered extrusion of multiple profiles is not "
-                        f"implemented yet"), True
-            try:
-                if split_tangents:
-                    results = extrude_profile_curves(
-                        profiles, height, self.extrusion_direction(ctx),
-                        both=bool(self.opt.get("BothSides")),
-                        solid=bool(self.opt.get("Solid", True)),
-                        split_at_tangents=True)
-                else:
-                    results = extrude_profile_curves(
-                        profiles, height, self.extrusion_direction(ctx),
-                        both=bool(self.opt.get("BothSides")),
-                        solid=bool(self.opt.get("Solid", True)))
-            except ValueError as e:
-                return f"{self.name}: {e}", True
+        results, reason = self._build_exact_extrusions(
+            ctx, names, height, self.extrusion_direction(ctx),
+            both=bool(self.opt.get("BothSides")),
+            solid=bool(self.opt.get("Solid", True)),
+            split_tangents=split_tangents)
+        if reason is not None:
+            return reason, True
 
         if self.opt.get("DeleteInput"):
             self._delete_profiles(ctx, names)
@@ -7763,6 +7965,7 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
 
 
 class ExtrudeCrvTaperedCmd(ExtrudeCmd):
+    _native_command_id = None
     """`ExtrudeCrvTapered` -- the command behavior. "creates a surface
     by tracing the path of a curve in a straight line tapering in or out at a specified
     draft angle"; options Direction, DraftAngle, Solid, Corners (Sharp / Round / Smooth),

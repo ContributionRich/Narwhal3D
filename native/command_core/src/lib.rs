@@ -369,6 +369,15 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 | engine::Payload::CreateLine(p, _)
                 | engine::Payload::CreateCircle(p, ..) => *p,
                 engine::Payload::CopyObjects(_, vectors) => vectors[0],
+                engine::Payload::ExtrudeCrv {
+                    distance, options, ..
+                } => {
+                    let (dist, is_point) = match distance {
+                        engine::ExtrudeDistance::Scalar(d) => (*d, false),
+                        engine::ExtrudeDistance::Point(_) => (0.0, true),
+                    };
+                    [dist, f64::from(options.flags(is_point)), 0.0]
+                }
                 _ => [0.0; 3],
             };
         }
@@ -629,6 +638,15 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::CreateLine(p, _)
             | engine::Payload::CreateCircle(p, ..) => *p,
             engine::Payload::CopyObjects(_, vectors) => vectors[0],
+            engine::Payload::ExtrudeCrv {
+                distance, options, ..
+            } => {
+                let (dist, is_point) = match distance {
+                    engine::ExtrudeDistance::Scalar(d) => (*d, false),
+                    engine::ExtrudeDistance::Point(_) => (0.0, true),
+                };
+                [dist, f64::from(options.flags(is_point)), 0.0]
+            }
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)

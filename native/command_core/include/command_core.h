@@ -47,6 +47,7 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_EXTRUDE_CRV 14u /* #229: curve set, distance/point, BothSides/Solid/DeleteInput/SplitAtTangents/Output; Direction/SetBasePoint/ToBoundary: host */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,6 +77,17 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* Exact curve extrusion (#229): operand curve names via nc_session_effect_names;
+ * nc_session_effect_points gives {{distance_or_0, flags, 0}, cplane_z, picked_point};
+ * point[] = points[0]. APPLIED revision > effect_revision, text = created display names
+ * joined by ", " with optional "\t<height>" (required when NC_EXTRUDE_DISTANCE_POINT is set). */
+#define NC_EFFECT_EXTRUDE_CRV 13u
+
+#define NC_EXTRUDE_BOTH_SIDES 1u
+#define NC_EXTRUDE_SOLID 2u
+#define NC_EXTRUDE_DELETE_INPUT 4u
+#define NC_EXTRUDE_SPLIT_AT_TANGENTS 8u
+#define NC_EXTRUDE_DISTANCE_POINT 16u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
