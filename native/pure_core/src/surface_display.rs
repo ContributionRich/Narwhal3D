@@ -29,11 +29,12 @@
 //! cases, `math.acos` is libm `acos`, `round` rounds half to even, `min` / `max` keep the first
 //! argument on a tie, and a `set` keeps the first of equal values (0.0 and -0.0). Rust never
 //! fuses a multiply and an add, so the parameters are bit-identical to the Python route's
-//! wherever rhino3dm does not fuse them either. The adapter
-//! (`native_nearest.surface_display_params`) admits only a qualified platform whose loaded
-//! rhino3dm reproduces the Python route on its witness surfaces. Anything not decided exactly is
-//! NOT_RECOGNISED and Python runs its own route. The output is display parameters only; no
-//! geometry is created or changed.
+//! wherever rhino3dm does not fuse them either. The retired Python route's answers on rhino3dm
+//! 8.35.0 Linux x86_64 are frozen in `tests/surface_records_frozen.rs`; this is now the only
+//! route. Anything not decided exactly is NOT_RECOGNISED, which the adapter
+//! (`native_nearest.surface_display_params`) reports as a named refusal, and the display draws
+//! no grid for that surface. The output is display parameters only; no geometry is created or
+//! changed.
 
 use crate::curvex::ON_ZERO_TOLERANCE;
 use crate::display::{
@@ -48,7 +49,7 @@ use crate::surface_record::{self, Analytic, Curve, Evaluator};
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
-/// Python runs `_surface_axis_params` itself.
+/// Not decided exactly here: the host refuses the surface by name and draws no grid.
 const NOT_RECOGNISED: i32 = 1;
 /// More parameters than `capacity`: only `out_count` is written.
 const ROOM: i32 = 4;
@@ -77,7 +78,7 @@ const ON_RELATIVE_TOLERANCE: f64 = 2.27373675443232059478759765625e-13;
 
 type P3 = [f64; 3];
 
-/// A refusal that sends the whole call to Python.
+/// A refusal of the whole call (NOT_RECOGNISED).
 #[derive(Debug, PartialEq)]
 struct Declined;
 
@@ -660,7 +661,7 @@ fn axis_params(
 /// for a BrepFace or plain Surface. Returns 0 with the parameters in `out_params` and their
 /// number in `out_count`; ROOM (4) with only `out_count` written when they do not fit
 /// `capacity`; NOT_RECOGNISED (1) when the record is not a valid ON_NurbsSurface or the answer
-/// is not decided exactly here, so Python runs; ERR_INPUT (-2) for a direction other than 0 or
+/// is not decided exactly here, so the host refuses it by name; ERR_INPUT (-2) for a direction other than 0 or
 /// 1, a flag other than 0 or 1, or a non-finite tolerance; ERR_NULL (-1) for a null,
 /// misaligned or overlapping pointer. Nothing is written on any refusal.
 ///

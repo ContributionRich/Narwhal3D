@@ -139,6 +139,8 @@
       "offset_fit_host_cases",
       "surface_offset_host_cases",
       "surface_display_host_cases",
+      "surface_records_frozen",
+      "dxf_approx_frozen",
       "planar_area_host_cases"
     ]
   },
@@ -164,6 +166,7 @@
       "native/pure_core/tests/fixtures/surface_records_more_eval_linux.txt",
       "native/pure_core/tests/fixtures/surface_offset_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
+      "native/pure_core/tests/fixtures/surface_display_random_linux.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
       "native/pure_core/tests/fixtures/issue332_host_cases_provenance.txt",
       "native/pure_core/tests/dxf_legacy_abi.rs",
@@ -786,16 +789,6 @@
     "grids_sha256": "0e1e3b8f2c40e1a0ad460abbc5f5719d53c438fc57c45489d37740d2a1b65b02"
   },
   "PURE_CORE_SURFACE_DISPLAY_EXPORT": "narwhal_pure_core_surface_display_params",
-  "PURE_CORE_SURFACE_DISPLAY_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_SURFACE_DISPLAY_IDENTITY": {
     "export": "narwhal_pure_core_surface_display_params",
     "unrecognised_record_status": 1,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import logging
 from collections import OrderedDict
 
 import math
@@ -1111,7 +1112,7 @@ def surface_to_bmesh(surface, nu=None, nv=None):
 
     With `nu`/`nv` left None (the DISPLAY default) the grid is ADAPTIVE and
     KNOT-AWARE: each direction's sample count comes from the chord
-    tolerance via `_iso_segments` (a plane collapses to the minimum, a cylinder
+    tolerance (`_surface_axis_params`, in Rust; a plane collapses to the minimum, a cylinder
     gets ~50 facets around but 1 up its straight height) and the sample lines fall
     on the surface's own knots. Passing explicit `nu`/`nv` forces a uniform grid,
     for callers that need a fixed one.
@@ -1120,6 +1121,8 @@ def surface_to_bmesh(surface, nu=None, nv=None):
     if nu is None or nv is None:
         us = _surface_axis_params(surface, 0, CURVE_CHORD_TOL)
         vs = _surface_axis_params(surface, 1, CURVE_CHORD_TOL)
+        if us is None or vs is None:
+            return bm      # refused by name (`last_surface_display_refusal`): no grid
     else:
         us = _uniform_params(surface.Domain(0), nu)
         vs = _uniform_params(surface.Domain(1), nv)
@@ -1188,57 +1191,30 @@ def _build_grid(bm, surface, us, vs):
                 pass
 
 
-def _surface_interior_knots(surface, direction):
-    """Distinct knot values STRICTLY inside a surface's domain in `direction`.
+_surface_display_refusal = None
 
-    These are the span breaks the adaptive grid must land a sample line on, the
-    surface twin of `_interior_knot_params` for curves. A surface with no
-    readable knot list (a primitive face) returns [] and the grid is then a plain
-    adaptive division.
-    """
-    try:
-        kl = surface.KnotsU if direction == 0 else surface.KnotsV
-        vals = sorted(set(kl.ToList()))
-    except Exception:  # noqa: BLE001
-        return []
-    dom = surface.Domain(direction)
-    eps = (dom.T1 - dom.T0) * 1e-9
-    return [v for v in vals if dom.T0 + eps < v < dom.T1 - eps]
+
+def last_surface_display_refusal():
+    """Why the last surface (or face) drew no display grid, or None."""
+    return _surface_display_refusal
 
 
 def _surface_axis_params(surface, direction, tolerance):
-    """Adaptive, KNOT-AWARE sample parameters along a surface direction: Rust
-    (`native_nearest.surface_display_params`) where qualified, otherwise
-    `_python_surface_axis_params`, with the same bits."""
-    got = _native_nearest().surface_display_params(surface, direction, tolerance,
-                                                   _python_surface_axis_params)
-    if got is not None:
-        return got
-    return _python_surface_axis_params(surface, direction, tolerance)
+    """Adaptive, KNOT-AWARE display grid lines along a surface direction, placed in Rust
+    (`native_nearest.surface_display_params`): a count from the chord tolerance, a line on
+    every interior knot, and lines placed by the iso-curves' turn where they bend.
 
-
-def _python_surface_axis_params(surface, direction, tolerance):
-    """Adaptive, KNOT-AWARE sample parameters along a surface direction.
-
-    The count comes from `_iso_segments` (chord tolerance; a straight direction
-    collapses to one), and `tessellate.distribute_params` lays that many segments
-    down while forcing a sample line onto every interior knot -- so a non-uniform
-    surface is sampled where it needs it, not uniformly in parameter.
-    """
+    Returns None for a surface Rust refuses; the caller then draws NO grid for it and the
+    reason is logged and kept in `last_surface_display_refusal()`. Display only: the grid is
+    never the geometry, and no other route guesses at it."""
+    global _surface_display_refusal
+    native = _native_nearest()
     try:
-        from . import tessellate
-    except ImportError:  # support direct-file loading outside the package
-        import tessellate
-    dom = surface.Domain(direction)
-    total = _iso_segments(surface, direction, tolerance)
-    total = max(1, min(total, SURFACE_MAX_SEGMENTS))   # clamp: never 0, never a flood
-    knots = _surface_interior_knots(surface, direction)
-    base = tessellate.distribute_params(knots, total, dom.T0, dom.T1)
-    if total > 1:
-        by_turn = _surface_turn_params(surface, direction, tolerance, knots, base)
-        if by_turn is not None:
-            return by_turn
-    return base
+        return native.surface_display_params(surface, direction, tolerance)
+    except native.SurfaceDisplayRefused as exc:
+        _surface_display_refusal = str(exc)
+        logging.getLogger("narwhal3d.display").warning("%s", exc)
+        return None
 
 
 #:  the most two neighbouring display facets of ONE smooth surface may
@@ -1248,166 +1224,6 @@ def _python_surface_axis_params(surface, direction, tolerance):
 #: lines. Surface placement starts from the curves' own 5 deg max-angle rule and verifies
 #: to 5.5 deg (below Blender's 5.73 deg, but above a 72-facet circle's 5.27).
 SURFACE_EDGE_SHOWN_DEG = 5.73
-#: iso-curves probed across the other direction (both ends and the middle): a surface's
-#: turn can differ along it (a loft), and each probe interval takes the worst of them
-SURFACE_TURN_ISOS = 3
-#: the verify pass splits a facet joint only above this -- under the 5.73 deg Blender
-#: draws, above the 5.27 deg a 72-facet RATIONAL circle reaches (a cylinder's
-#: joints vary around 5 deg because a rational circle is not uniform in parameter), so
-#: a cylinder keeps today's 72 facets.
-SURFACE_SPLIT_DEG = 5.5
-
-
-def _surface_turn_params(surface, direction, tolerance, knots, base):
-    """Place display samples along ``direction`` according to actual surface turn.
-
-    The curve need-spacing rule is applied to surface iso-curves while retaining every
-    interior knot as a sample line. If iso-curves cannot be read, the caller uses the
-    length-based grid.
-
-    Length-only sizing can undersample tight bends, allowing neighbouring display facets
-    to meet above Blender's visible-edge threshold. Turn-based placement concentrates
-    columns in those regions.
-
-    The angle rule is applied UNCAPPED here, as it is for complex many-span display
-    curves: on a surface every facet joint over 5.73 deg is drawn, however short.
-    Display only: the geometry is never touched."""
-    tess = _tess()
-    try:
-        dom, oth = surface.Domain(direction), surface.Domain(1 - direction)
-        lo, hi = dom.T0, dom.T1
-        if not hi > lo:
-            return None
-        k = max(PROBE_NO_KNOTS, min(PROBE_MAX, PROBE_PER_SPAN * (1 + len(knots))))
-        isos = []
-        for j in range(SURFACE_TURN_ISOS):
-            c = oth.T0 + (oth.T1 - oth.T0) * j / max(1, SURFACE_TURN_ISOS - 1)
-            iso = surface.IsoCurve(direction, c)
-            if iso is None:
-                return None
-            isos.append(iso)
-        # Keep today's grid when it already cannot show facet edges. In particular,
-        # every cylinder (large or tiny) stays at its existing 72 facets -- and avoids
-        # the derivative probes below. fixes a locally tight bend, not globally
-        # raises surface density.
-        if not _surface_turn_exceeds(isos, base, SURFACE_SPLIT_DEG):
-            return base
-        needs = None
-        useful_isos = []
-        for iso in isos:
-            pts, tans = [], []
-            for i in range(k + 1):
-                p, v = iso.DerivativeAt(hi if i == k else lo + (hi - lo) * i / k, 1)
-                pts.append((p.X, p.Y, p.Z))
-                tans.append((v.X, v.Y, v.Z))
-            if sum(_dist3(a, b) for a, b in zip(pts, pts[1:])) <= 1e-9:
-                continue          # a POLE (a sphere's end iso is one point): no turn
-            useful_isos.append(iso)
-            chord = tess.piece_needs(pts, tans, tolerance)
-            angle = tess.piece_needs(pts, tans, 0.0)        # the angle rule, uncapped
-            these = [max(a, b) for a, b in zip(chord, angle)]
-            needs = these if needs is None else [max(a, b) for a, b in zip(needs, these)]
-    except Exception:  # noqa: BLE001
-        return None
-    if needs is None:
-        return None
-    us = tess.need_positions(needs, maximum=SURFACE_MAX_SEGMENTS)
-    params = sorted({lo, hi} | set(knots) | {lo + (hi - lo) * u / k for u in us})
-    try:
-        return _surface_turn_verify(useful_isos, params)
-    except Exception:  # noqa: BLE001
-        return params
-
-
-def _vector_turn(a, b):
-    """Angle in radians between two vectors (0 if either is degenerate)."""
-    cx = a[1] * b[2] - a[2] * b[1]
-    cy = a[2] * b[0] - a[0] * b[2]
-    cz = a[0] * b[1] - a[1] * b[0]
-    dot = sum(x * y for x, y in zip(a, b))
-    cross = math.sqrt(cx * cx + cy * cy + cz * cz)
-    return 0.0 if cross == 0.0 and dot == 0.0 else math.atan2(cross, dot)
-
-
-def _surface_turn_exceeds(isos, params, limit_deg):
-    """Whether any neighbouring chords of `isos`, sampled at `params`, turn by more
-    than `limit_deg` (including the seam of a closed iso-curve)."""
-    limit = math.radians(limit_deg)
-    for iso in isos:
-        pts = [iso.PointAt(t) for t in params]
-        dirs = [(b.X - a.X, b.Y - a.Y, b.Z - a.Z) for a, b in zip(pts, pts[1:])]
-        pairs = list(zip(dirs, dirs[1:]))
-        if getattr(iso, "IsClosed", False) and len(dirs) > 1:
-            pairs.append((dirs[-1], dirs[0]))
-        if any(_vector_turn(a, b) > limit for a, b in pairs):
-            return True
-    return False
-
-
-def _surface_turn_verify(isos, params):
-    """Bisect, up to `REFINE_ROUNDS` times, both segments at any vertex where an
-    iso-curve's polyline turns by more than `SURFACE_SPLIT_DEG` -- the angle two
-    neighbouring facets meet at. The probe estimates the turn from a few samples per
-    span, which a tight bend between samples can defeat, for the same reason
-    `_need_spaced` verifies curves."""
-    limit = math.radians(SURFACE_SPLIT_DEG)
-    for _round in range(REFINE_ROUNDS):
-        split = set()
-        for iso in isos:
-            pts = [iso.PointAt(t) for t in params]
-            dirs = [(b.X - a.X, b.Y - a.Y, b.Z - a.Z) for a, b in zip(pts, pts[1:])]
-            for i in range(1, len(dirs)):
-                if _vector_turn(dirs[i - 1], dirs[i]) > limit:
-                    split.add(i - 1)
-                    split.add(i)
-            if (getattr(iso, "IsClosed", False) and len(dirs) > 1
-                    and _vector_turn(dirs[-1], dirs[0]) > limit):
-                split.add(len(dirs) - 1)
-                split.add(0)
-        if not split or len(params) + len(split) > SURFACE_MAX_SEGMENTS + 1:
-            break
-        params = sorted(set(params)
-                        | {0.5 * (params[i] + params[i + 1]) for i in split})
-    return params
-
-
-def _iso_segments(face, direction: int, tolerance: float, probe: int = 24) -> int:
-    """Adaptive grid density along a surface direction (for surfaces).
-
-    Many segments where the surface CURVES, one where it is straight -- so a
-    cylinder gets ~50 facets around (matching the circle curve) but only one up
-    its straight height, instead of the old fixed 32x32. Keyed off the iso-curve's
-    LENGTH and the same chord tolerance as curves.
-    """
-    try:
-        dmain = face.Domain(direction)
-        dother = face.Domain(1 - direction)
-    except Exception:  # noqa: BLE001
-        return 32
-    mid = 0.5 * (dother.T0 + dother.T1)
-    pts = []
-    for k in range(probe + 1):
-        t = dmain.T0 + (dmain.T1 - dmain.T0) * k / probe
-        p = face.PointAt(t, mid) if direction == 0 else face.PointAt(mid, t)
-        pts.append((p.X, p.Y, p.Z))
-    length = 0.0
-    for a, b in zip(pts, pts[1:]):
-        length += _dist3(a, b)
-    if length <= 1e-9:
-        return 1
-    if not _surface_closed(face, direction):
-        chord = _dist3(pts[0], pts[-1])
-        if (length - chord) <= 1e-4 * length:      # essentially straight
-            return 1
-    return _curve_segments_for_length(length, tolerance)
-
-
-def _curve_segments_for_length(length: float, tolerance: float) -> int:
-    try:
-        from . import tessellate
-    except ImportError:  # support direct-file loading outside the package
-        import tessellate
-    return tessellate.curve_segments_for(length, tolerance)
 
 
 def _edge_display_segments(edge, tolerance: float, probe: int = PROBE_NO_KNOTS) -> int:
@@ -1759,7 +1575,7 @@ def brep_to_bmesh(brep, nu: int = 32, nv: int = 32, trim_planar: bool = False,
     non-simple boundary) falls back to the grid.
 
     When ``adaptive`` is True (also display-only) each curved face's grid density
-    is chosen per direction from the chord tolerance (``_iso_segments``): a
+    is chosen per direction from the chord tolerance (``_surface_axis_params``): a
     cylinder gets ~50 facets around but only one up its straight height, so it
     reads round without a 32x32 grid. Booleans call this with the defaults
     (``trim_planar=False``, ``adaptive=False``, fixed 32x32) so their input
@@ -1776,6 +1592,8 @@ def brep_to_bmesh(brep, nu: int = 32, nv: int = 32, trim_planar: bool = False,
         if adaptive:
             us = _surface_axis_params(face, 0, CURVE_CHORD_TOL)
             vs = _surface_axis_params(face, 1, CURVE_CHORD_TOL)
+            if us is None or vs is None:
+                continue   # refused by name (`last_surface_display_refusal`): no grid
         else:
             us = _uniform_params(face.Domain(0), nu)
             vs = _uniform_params(face.Domain(1), nv)
@@ -4712,7 +4530,7 @@ def _welded_brep_mesh(geom, nu: int = BOOLEAN_NU):
 
     ADAPTIVE + ear-clipped planar faces: a PLANAR face is triangulated inside
     its boundary (`tessellate.ear_clip`) with NO interior grid, and a CURVED face gets
-    an `_iso_segments` grid sized to the chord tolerance -- the SAME path the display
+    an adaptive grid sized to the chord tolerance -- the SAME path the display
     (`geometry_to_bmesh`) uses. This replaces a blanket `BOOLEAN_NU x BOOLEAN_NU` grid
     that turned a 6-face box into thousands of triangles. The adaptive route keeps a
     box union compact, samples curved operands densely enough to remain round, and produces
@@ -5294,6 +5112,8 @@ def _brep_face_triangles(brep, face):
                 return [(pts[i], pts[j], pts[k]) for i, j, k in tris]
     us = _surface_axis_params(face, 0, CURVE_CHORD_TOL)
     vs = _surface_axis_params(face, 1, CURVE_CHORD_TOL)
+    if us is None or vs is None:
+        return []          # refused by name (`last_surface_display_refusal`): no triangles
     grid = _grid_points(face, us, vs)
     out = []
     for i in range(len(us) - 1):

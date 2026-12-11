@@ -1174,29 +1174,61 @@ def surface_grid(surface, us, vs):
 
 # Surface display parameters (narwhal_pure_core_surface_display_params,
 # native/pure_core/src/surface_display.rs): `bridge._surface_axis_params`, the display grid
-# lines of a NurbsSurface along one direction, read from its Encode() record with openNURBS's
-# IsoCurve / IsClosed / Evaluate ported. A BrepFace goes through its UnderlyingSurface only
-# where the face evaluates and closes as that surface (openNURBS may hold it transposed).
-# Gated by SURFACE_DISPLAY_QUALIFIED_PLATFORMS and the loaded rhino3dm passing
-# `_surface_display_parity` against the Python route on the surface offset witnesses.
-SURFACE_DISPLAY_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-_SURFACE_DISPLAY_ROOM = 4
+# lines of a NurbsSurface, PlaneSurface, RevSurface or Extrusion along one direction, read from
+# its Encode() record with openNURBS's IsoCurve / IsClosed / Evaluate ported. This is the only
+# route: the Python twin is retired, and its answers on rhino3dm 8.35.0 Linux x86_64 are frozen
+# as Rust fixtures (native/pure_core/tests/surface_records_frozen.rs). The library is required;
+# a surface Rust cannot place is refused by name, and the display draws no grid for it.
+# A BrepFace goes through its UnderlyingSurface only where the face evaluates and closes as
+# that surface (openNURBS may hold it transposed).
+_SURFACE_DISPLAY_NOT_RECOGNISED, _SURFACE_DISPLAY_ROOM = 1, 4
 # Host allocation bound: source CVs/knots are bounded at 2**20, with at most
 # one rounded segment count per span plus the existing 200 turn samples.
 _SURFACE_DISPLAY_MAX_PARAMS = (3 << 20) + 1024
-_SURFACE_DISPLAY_WITNESS_TOLERANCE = 0.01
-_SURFACE_DISPLAY_WITNESS_SEED = 3
-_surface_display_state = None       # (signature, binding or None, capability text)
+SURFACE_DISPLAY_UNREAD = ("no display grid: the surface record is not a NURBS, plane, "
+                          "revolved or extrusion surface the display reads, or Rust cannot "
+                          "place its lines exactly")
+SURFACE_DISPLAY_TRANSPOSED = ("no display grid: the face does not evaluate or close as its "
+                              "underlying surface (held transposed)")
+SURFACE_DISPLAY_BAD_RESPONSE = "no display grid: the surface display export answered out of bounds"
+_surface_display_fn = None
 _native_surface_display_calls = 0
+
+
+class SurfaceDisplayRefused(ValueError):
+    """A surface whose display grid lines Rust refuses; the message names why."""
+
+
+def _surface_display_binding():
+    global _surface_display_fn
+    fn = _surface_display_fn
+    if fn is not None:
+        return fn
+    with _lock:
+        if _surface_display_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_display_params
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required surface display export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                           ctypes.c_double, ctypes.c_uint8, _D, ctypes.c_size_t,
+                           ctypes.POINTER(ctypes.c_size_t)]
+            fn.restype = ctypes.c_int32
+            _surface_display_fn = fn
+        return _surface_display_fn
 
 
 def _surface_display_call(fn, surface, direction, tolerance, knots_visible):
     """The parameters for `surface` (an ON_NurbsSurface, ON_PlaneSurface, ON_RevSurface or
-    ON_Extrusion record) along `direction`, or None."""
+    ON_Extrusion record) along `direction`; raises SurfaceDisplayRefused, by name."""
     # ctypes allocation/response validation must remain on the host side.
     tolerance = float(tolerance)
     if direction not in (0, 1) or knots_visible not in (0, 1) or not math.isfinite(tolerance):
-        return None
+        raise ValueError(f"surface display: bad direction {direction!r} or tolerance {tolerance!r}")
     record = base64.b64decode(surface.Encode()["data"])
     capacity = 1024
     for _attempt in range(2):
@@ -1206,116 +1238,23 @@ def _surface_display_call(fn, surface, direction, tolerance, knots_visible):
                   out, capacity, ctypes.byref(count))
         if code == 0:
             if not 2 <= count.value <= capacity:
-                return None
+                break
             values = list(out[:count.value])
-            return values if all(math.isfinite(t) for t in values) else None
+            if not all(math.isfinite(t) for t in values):
+                break
+            return values
+        if code == _SURFACE_DISPLAY_NOT_RECOGNISED:
+            raise SurfaceDisplayRefused(SURFACE_DISPLAY_UNREAD)
         if code != _SURFACE_DISPLAY_ROOM:
-            return None
+            raise NativeNearestError(f"surface display export failed with status {code}")
         if not capacity < count.value <= _SURFACE_DISPLAY_MAX_PARAMS:
-            return None
+            break
         capacity = count.value
-    return None
-
-
-def _surface_display_wave():
-    """A rational quadratic-by-cubic wave on irregular doubles, steep enough that both
-    directions take the turn route. Its u knots are two Bezier spans and its v knots single,
-    with no knot at either domain's middle, so the middle iso-curves come from openNURBS's
-    de Casteljau and NURBS span evaluations rather than copied control points."""
-    rng = random.Random(_SURFACE_DISPLAY_WITNESS_SEED)
-    wave = r3.NurbsSurface.Create(3, True, 3, 4, 5, 7)
-    for i in range(5):
-        for j in range(7):
-            w = rng.uniform(0.6, 1.4)
-            x, y = i * rng.uniform(1.6, 2.4), j * rng.uniform(1.6, 2.4)
-            z = 3.0 * math.sin(i * 1.7 + 0.3) * math.cos(j * 1.1) + rng.uniform(-0.5, 0.5)
-            wave.Points[i, j] = r3.Point4d(x * w, y * w, z * w, w)
-    a, b, br = rng.uniform(-5.0, -1.0), rng.uniform(2.0, 6.0), rng.uniform(0.15, 0.35)
-    for i, k in enumerate((0.0, 0.0, br, br, 1.0, 1.0)):
-        wave.KnotsU[i] = a + (b - a) * k
-    a, b = rng.uniform(-5.0, -1.0), rng.uniform(2.0, 6.0)
-    inner = sorted([rng.uniform(0.1, 0.4)] + [rng.uniform(0.6, 0.9) for _ in range(2)])
-    for i, k in enumerate([0.0] * 3 + inner + [1.0] * 3):
-        wave.KnotsV[i] = a + (b - a) * k
-    return wave
-
-
-def _surface_display_witnesses():
-    """``(object, underlying surface, knots visible)``: the surface offset witnesses (a
-    rational sphere whose poles give point iso-curves and whose rows are closed circles, and a
-    cubic-by-quadratic bump on non-uniform knots in shifted domains), the wave, and the wave as
-    a BrepFace, which shows Python no knots."""
-    sphere, bump = (w[0] for w in _surface_offset_witnesses())
-    wave = _surface_display_wave()
-    face = r3.Brep.CreateFromSurface(wave).Faces[0]
-    return [(sphere, sphere, True), (bump, bump, True), (wave, wave, True),
-            (face, face.UnderlyingSurface(), False)]
-
-
-def _surface_display_parity(fn, reference, tolerance):
-    """True when `reference` (the Python route) on the loaded rhino3dm gives Rust's parameters,
-    bit for bit, in both directions of every witness."""
-    try:
-        for obj, source, visible in _surface_display_witnesses():
-            for direction in (0, 1):
-                got = _surface_display_call(fn, source, direction, tolerance, visible)
-                want = reference(obj, direction, tolerance)
-                if got is None or _packed_floats(got) != _packed_floats(want):
-                    return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
+    raise SurfaceDisplayRefused(SURFACE_DISPLAY_BAD_RESPONSE)
 
 
 def _packed_floats(values):
     return struct.pack(f"<{len(values)}d", *values)
-
-
-def _surface_display_binding(reference, tolerance):
-    global _surface_display_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _surface_display_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _surface_display_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn = None
-        text = "surface display export unavailable; surface grid lines use the Python route"
-        if signature[1] not in SURFACE_DISPLAY_QUALIFIED_PLATFORMS:
-            text = ("not qualified on {}/{}; surface grid lines use the Python route"
-                    .format(*signature[1]))
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_display_params
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
-                               ctypes.c_double, ctypes.c_uint8, _D, ctypes.c_size_t,
-                               ctypes.POINTER(ctypes.c_size_t)]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None and not _surface_display_parity(
-                    fn, reference, _SURFACE_DISPLAY_WITNESS_TOLERANCE):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} differs from the Rust "
-                        "surface grid lines on the witness surfaces; surface grid lines use "
-                        "the Python route")
-            elif fn is not None:
-                text = "qualified"
-        _surface_display_state = signature, fn, text
-        return fn
-
-
-def surface_display_capability(reference, tolerance):
-    """``"qualified"`` when surface display grid lines are placed in Rust, otherwise the
-    reason. `reference` is the Python route the one-time parity check compares with, at
-    the fixed witness tolerance; caller tolerances cannot poison admission."""
-    _surface_display_binding(reference, tolerance)
-    return _surface_display_state[2]
 
 
 def _face_is_its_surface(face, source):
@@ -1336,30 +1275,25 @@ def _face_is_its_surface(face, source):
     return True
 
 
-def surface_display_params(surface, direction, tolerance, reference):
-    """`reference(surface, direction, tolerance)` (`bridge._python_surface_axis_params`)
-    through Rust for a NurbsSurface, PlaneSurface, RevSurface or Extrusion, or a BrepFace that
-    evaluates as its underlying surface; None where the Python route must run."""
+def surface_display_params(surface, direction, tolerance):
+    """The display grid lines of a NurbsSurface, PlaneSurface, RevSurface or Extrusion, or of a
+    BrepFace that evaluates as its underlying surface, along `direction`, placed in Rust.
+    Raises SurfaceDisplayRefused, by name, for a surface Rust cannot place; there is no
+    fallback route."""
     global _native_surface_display_calls
-    fn = _surface_display_binding(reference, tolerance)
-    if fn is None:
-        return None
-    try:
-        face = isinstance(surface, r3.BrepFace)
-        # rhino3dm hands a face's surface back as a plain Surface; its record still names its
-        # class: the export reads NurbsSurface, PlaneSurface, RevSurface and Extrusion records.
-        source = surface.UnderlyingSurface() if face else surface
-        if not isinstance(source, r3.Surface):
-            return None
-        if face and not _face_is_its_surface(surface, source):
-            return None
-        # Python places a line on every knot only where the object exposes KnotsU / KnotsV.
-        got = _surface_display_call(fn, source, direction, tolerance,
-                                    isinstance(surface, r3.NurbsSurface))
-    except Exception:  # noqa: BLE001 -- the Python route decides
-        return None
-    if got is not None:
-        _native_surface_display_calls += 1
+    fn = _surface_display_binding()
+    face = isinstance(surface, r3.BrepFace)
+    # rhino3dm hands a face's surface back as a plain Surface; its record still names its
+    # class: the export reads NurbsSurface, PlaneSurface, RevSurface and Extrusion records.
+    source = surface.UnderlyingSurface() if face else surface
+    if not isinstance(source, (r3.Surface, r3.Extrusion)):
+        raise SurfaceDisplayRefused(SURFACE_DISPLAY_UNREAD)
+    if face and not _face_is_its_surface(surface, source):
+        raise SurfaceDisplayRefused(SURFACE_DISPLAY_TRANSPOSED)
+    # A line on every knot only where the object exposes KnotsU / KnotsV.
+    got = _surface_display_call(fn, source, direction, tolerance,
+                                isinstance(surface, r3.NurbsSurface))
+    _native_surface_display_calls += 1
     return got
 
 

@@ -333,22 +333,37 @@
       "id": "surface-display-params",
       "python_file": "narwhal3d/bridge.py",
       "symbols": [
-        "_python_surface_axis_params"
+        "_python_surface_axis_params",
+        "_surface_interior_knots",
+        "_surface_turn_params",
+        "_vector_turn",
+        "_surface_turn_exceeds",
+        "_surface_turn_verify",
+        "_iso_segments",
+        "_curve_segments_for_length"
       ],
       "bytes": 1085,
       "native_adapter": "narwhal3d/native_nearest.py",
       "native_replacement": "native/pure_core/src/surface_display.rs narwhal_pure_core_surface_display_params",
-      "status": "twin",
-      "reachable": "linux-x86_64 plus parity; Rust hands overflowed chord distances back to Python",
+      "status": "retired",
+      "reachable": "none: bridge._surface_axis_params calls only the Rust export; a surface Rust cannot place (an unread record, a face held transposed from its surface, an out-of-bounds response) is refused by name (native_nearest.SurfaceDisplayRefused), the display draws no grid for it and logs why, a missing library raises, and the platform gate and runtime parity witnesses are gone",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/surface_records_frozen.rs",
+          "native/pure_core/tests/fixtures/surface_display_random_linux.txt",
+          "native/pure_core/tests/surface_display_host_cases.rs",
           "spike/test_surface_display_params.py",
-          "native/pure_core/tests/surface_display_host_cases.rs"
+          "spike/test_tessellate.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/surface_display.rs SURFACE_SPLIT_DEG 5.5 -> 5.6: all three frozen fixtures RED, including retired_suite_and_producer_answers_match_bit_for_bit",
+          "native/pure_core/src/surface_display.rs knots_visible inverted: retired_suite_and_producer_answers_match_bit_for_bit and the user-data fixture RED",
+          "narwhal3d/native_nearest.py transposed-face refusal dropped: spike/test_surface_display_params.py three named-refusal checks RED",
+          "narwhal3d/native_nearest.py ROOM refetch removed: spike/test_surface_display_params.py knot-dense check RED",
+          "narwhal3d/bridge.py refusal not logged: spike/test_surface_display_params.py logged-by-name check RED"
+        ]
       },
-      "issue": 311,
-      "note": "bridge.py was out of scope this round."
+      "note": "The retired route's answers on every surface the old parity suite routed (120 random surfaces, seed 20261125, bare and as brep faces; the knot-dense surface; the runtime witnesses; its analytic cases) and on all 151 faces of the app's own producers (primitives, extrusions, revolves, lofts, sweeps, pipes, booleans, fillets, chamfers, shells, offsets) are frozen with rhino3dm 8.35.0 Linux x86_64 (284 rows, captured twice, byte-identical): all equal bit for bit. A local re-probe of every face in the owner's sample files (26,240 directions) declined none. Also retired in narwhal3d/native_nearest.py: _surface_display_wave, _surface_display_witnesses, _surface_display_parity, surface_display_capability, SURFACE_DISPLAY_QUALIFIED_PLATFORMS (and its pure-gate config key). Generators backed up locally."
     },
     {
       "id": "display-samples-nurbs",

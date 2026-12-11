@@ -263,3 +263,28 @@ fn more_frozen_python_route_answers_match_bit_for_bit() {
         ]
     );
 }
+
+/// Every surface the retired runtime parity suite routed (120 random spheres, cylinders,
+/// revolved profiles and rational and non-rational bumps with repeated knots, seed 20261125,
+/// bare and as brep faces; the knot-dense surface that needs a second call; the runtime
+/// witnesses; its analytic cases) and every face of the app's own producers (primitives,
+/// extrusions, revolves, lofts, sweeps, pipes, booleans, fillets, chamfers, shells, offsets),
+/// with the retired Python route's answer on rhino3dm 8.35.0 Linux x86_64 (captured twice,
+/// byte-identical). Rust is now the only route: every row must be placed with those bits.
+#[test]
+fn retired_suite_and_producer_answers_match_bit_for_bit() {
+    let (wrong, kinds) = more_rows(include_str!("fixtures/surface_display_random_linux.txt"));
+    assert!(wrong.is_empty(), "rows differ: {wrong:?}");
+    let total: usize = kinds.iter().map(|(_, n)| n).sum();
+    let app: usize = kinds
+        .iter()
+        .filter(|(k, _)| k.starts_with("app-"))
+        .map(|(_, n)| n)
+        .sum();
+    let random: usize = kinds
+        .iter()
+        .filter(|(k, _)| k.starts_with("rand-"))
+        .map(|(_, n)| n)
+        .sum();
+    assert_eq!((total, app, random), (284, 151, 120));
+}
