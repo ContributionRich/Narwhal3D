@@ -76,23 +76,6 @@ check(abs(dist_bp - 5.0) < 1e-12, f"signed_distance_from_base measures +5 from z
 dist_neg = native_extrude_plan.signed_distance_from_base((0, 0, 2), (0, 0, -1), (0, 0, 1))
 check(abs(dist_neg + 3.0) < 1e-12, f"signed_distance_from_base preserves negative sign ({dist_neg})")
 
-knots = [0.25, 0.5, 0.75]
-mults = [1, 2, 3]
-left_t = [(1, 0, 0), (1, 0, 0), (1, 0, 0)]
-right_t = [(1, 0, 0), (1, 0, 0), (0, 1, 0)]
-tol = math.radians(1.0)
-kinks_only = native_extrude_plan.select_tangent_split_knots(
-    3, 0.0, 1.0, knots, mults, left_t, right_t, tol, split_at_tangents=False
-)
-with_tangents = native_extrude_plan.select_tangent_split_knots(
-    3, 0.0, 1.0, knots, mults, left_t, right_t, tol, split_at_tangents=True
-)
-check(kinks_only == [0.75], f"SplitAtTangents=No selects only G1 kinks ({kinks_only})")
-check(
-    with_tangents == [0.5, 0.75],
-    f"SplitAtTangents=Yes also selects tangent joints mult>=deg-1 ({with_tangents})",
-)
-
 
 # ---------------------------------------------------------------------------
 # Isolated ExtrudeCmd / ExtrudeSrfCmd wiring tests (works with or without rhino3dm)

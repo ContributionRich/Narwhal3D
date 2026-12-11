@@ -2,8 +2,7 @@
 
 Rust (`native/pure_core/src/extrude_plan.rs`) owns:
 - two-point Direction normalization;
-- SetBasePoint signed projection distance;
-- SplitAtTangents NURBS knot-split selection.
+- SetBasePoint signed projection distance.
 
 Python here is strictly ctypes FFI marshalling; there is no Python fallback.
 """
@@ -17,7 +16,6 @@ import sys
 
 ERR_OK = 0
 ERR_INVALID = -1
-ERR_SHORT_BUFFER = -2
 ERR_DEGENERATE = -4
 
 
@@ -41,8 +39,6 @@ def _binding(path):
             raise RuntimeError("Required Rust extrude planner ABI is stale; not replayed")
 
         f64_p = ctypes.POINTER(ctypes.c_double)
-        u32_p = ctypes.POINTER(ctypes.c_uint32)
-        size_p = ctypes.POINTER(ctypes.c_size_t)
 
         fn_dir = lib.narwhal_pure_core_extrude_direction_v1
         fn_dir.argtypes = [f64_p, f64_p, f64_p]
@@ -52,25 +48,7 @@ def _binding(path):
         fn_dist.argtypes = [f64_p, f64_p, f64_p, f64_p]
         fn_dist.restype = ctypes.c_int32
 
-        fn_knots = lib.narwhal_pure_core_extrude_split_knots_v1
-        fn_knots.argtypes = [
-            ctypes.c_size_t,
-            ctypes.c_double,
-            ctypes.c_double,
-            f64_p,
-            u32_p,
-            f64_p,
-            f64_p,
-            ctypes.c_size_t,
-            ctypes.c_double,
-            ctypes.c_uint32,
-            f64_p,
-            ctypes.c_size_t,
-            size_p,
-        ]
-        fn_knots.restype = ctypes.c_int32
-
-        return fn_dir, fn_dist, fn_knots
+        return fn_dir, fn_dist
     except (OSError, AttributeError) as error:
         raise RuntimeError(
             "Required Rust extrude planner unavailable; not replayed"
@@ -110,67 +88,3 @@ def signed_distance_from_base(base, point, direction):
     if rc != ERR_OK:
         raise ValueError(f"invalid extrusion distance input ({rc})")
     return float(out.value)
-
-
-def select_tangent_split_knots(
-    degree,
-    t0,
-    t1,
-    knots,
-    mults,
-    left_tangents,
-    right_tangents,
-    angle_tol,
-    split_at_tangents=False,
-):
-    """Select interior NURBS knot parameters for kink and optional tangent splits."""
-    n = len(knots)
-    if n == 0:
-        return []
-    k_arr = (ctypes.c_double * n)(*(float(v) for v in knots))
-    m_arr = (ctypes.c_uint32 * n)(*(int(v) for v in mults))
-    l_flat = [float(c) for vec in left_tangents for c in vec]
-    r_flat = [float(c) for vec in right_tangents for c in vec]
-    l_arr = (ctypes.c_double * (3 * n))(*l_flat)
-    r_arr = (ctypes.c_double * (3 * n))(*r_flat)
-
-    out_len = ctypes.c_size_t(0)
-    cap = n
-    out_arr = (ctypes.c_double * cap)()
-    fn = _fns()[2]
-    rc = fn(
-        int(degree),
-        float(t0),
-        float(t1),
-        k_arr,
-        m_arr,
-        l_arr,
-        r_arr,
-        n,
-        float(angle_tol),
-        1 if split_at_tangents else 0,
-        out_arr,
-        cap,
-        ctypes.byref(out_len),
-    )
-    if rc == ERR_SHORT_BUFFER:
-        cap = int(out_len.value)
-        out_arr = (ctypes.c_double * cap)()
-        rc = fn(
-            int(degree),
-            float(t0),
-            float(t1),
-            k_arr,
-            m_arr,
-            l_arr,
-            r_arr,
-            n,
-            float(angle_tol),
-            1 if split_at_tangents else 0,
-            out_arr,
-            cap,
-            ctypes.byref(out_len),
-        )
-    if rc != ERR_OK:
-        raise ValueError(f"invalid tangent split knot input ({rc})")
-    return [float(out_arr[i]) for i in range(int(out_len.value))]

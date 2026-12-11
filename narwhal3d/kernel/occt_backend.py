@@ -234,17 +234,15 @@ def _knot_arrays(flat):
     return ka, ma
 
 
-def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0,
-                              split_at_tangents=False):
-    """Exact interior G1 breaks (and optional tangent-continuous span joints).
+def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
+    """Exact interior G1 breaks, including stationary knot parametrizations.
 
     MEASURED reference API Curve.GetNextDiscontinuity: default G1 angle is one
     degree. OCCT evaluates each one-sided derivative at the knot itself. If D1
     vanishes, the first nonzero Dk defines the limiting tangent; on the LEFT its
-    sign is (-1) ** (k - 1). Split-knot selection runs in Rust (`native_extrude_plan`).
+    sign is (-1) ** (k - 1). No nearby samples or angular tolerance changes.
     """
     from OCP.Geom import Geom_BSplineCurve
-    from .. import native_extrude_plan
 
     if not isinstance(curve, Geom_BSplineCurve):
         return []
@@ -258,7 +256,7 @@ def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0,
                 return tangent
         raise KernelError(f"extrusion profile has an undefined tangent at {u:g}")
 
-    knots, mults, left_vecs, right_vecs = [], [], [], []
+    out = []
     for i in range(2, curve.NbKnots()):
         u = curve.Knot(i)
         # Wrapped/unclamped splines have support knots outside their active
@@ -269,26 +267,9 @@ def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0,
         # zero; multiplicity alone cannot establish G1 continuity there.
         left = one_sided_tangent(u, i - 1, i, True)
         right = one_sided_tangent(u, i, i + 1, False)
-        knots.append(float(u))
-        mults.append(int(curve.Multiplicity(i)))
-        left_vecs.append((left.X(), left.Y(), left.Z()))
-        right_vecs.append((right.X(), right.Y(), right.Z()))
-    if not knots:
-        return []
-    try:
-        return native_extrude_plan.select_tangent_split_knots(
-            curve.Degree(),
-            curve.FirstParameter(),
-            curve.LastParameter(),
-            knots,
-            mults,
-            left_vecs,
-            right_vecs,
-            angle_radians,
-            split_at_tangents=bool(split_at_tangents),
-        )
-    except ValueError as exc:
-        raise KernelError(str(exc)) from exc
+        if left.Angle(right) >= angle_radians:
+            out.append(u)
+    return out
 
 
 def extrusion_crease_curves(shape):
@@ -452,17 +433,13 @@ def wire_from_curve(profile):
         # mismatch", so the flag is not passed on.
         curve = Geom_BSplineCurve(pa, wa, ka, ma, int(profile["degree"]), False)
         # Versioned at the PROFILE, so nested planar-face/prism recipes replay
-        # identically. Missing/zero keeps the historical one-edge interpretation;
-        # 1 splits G1 kinks; 2 also splits tangent-continuous span joints (OURS).
+        # identically. Missing/zero keeps the historical one-edge interpretation.
         version = profile.get("extrusion_kinks", 0)
-        if type(version) is not int or version not in (0, 1, 2):
+        if type(version) is not int or version not in (0, 1):
             raise KernelError(f"unsupported extrusion kink recipe version {version!r}")
-        if version in (1, 2):
-            parameters = [
-                curve.FirstParameter(),
-                *extrusion_kink_parameters(curve, split_at_tangents=(version == 2)),
-                curve.LastParameter(),
-            ]
+        if version == 1:
+            parameters = [curve.FirstParameter(), *extrusion_kink_parameters(curve),
+                          curve.LastParameter()]
             if len(parameters) > 2:
                 maker = BRepBuilderAPI_MakeWire()
                 for first, last in zip(parameters, parameters[1:]):

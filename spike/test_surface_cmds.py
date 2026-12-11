@@ -353,6 +353,54 @@ check(m_crv_tb is not None and rep_crv_tb is not None
       and rel(ob.volume(rep_crv_tb), math.pi * 4.0 * 6.0) < 1e-9,
       f"ExtrudeCrv ToBoundary to z=6 plane builds and replays exact cylinder ({msg_crv_tb!r})")
 
+# ToBoundary direction pointing AWAY from the boundary must refuse by name with zero doc change:
+ctx_crv_away, msg_crv_away = run(
+    "extrudecrv", [("Hole", HOLE), ("Wall", wall_srf)],
+    ["Hole", "Direction", "0,0,0", "0,0,-1", "ToBoundary", "Wall"],
+)
+check(len(ctx_crv_away.added) == 0 and len(ctx_crv_away.model.file.Objects) == 2
+      and "not reached" in (msg_crv_away or "").lower(),
+      f"ExtrudeCrv ToBoundary pointing away from boundary refuses by name with zero doc change ({msg_crv_away!r})")
+ctx_srf_away, msg_srf_away = run(
+    "extrudesrf", [("holed_srf", holed), ("Wall", wall_srf)],
+    ["holed_srf", "Direction", "0,0,0", "0,0,-1", "ToBoundary", "Wall"],
+    opts_=[("Solid", True)],
+)
+check(len(ctx_srf_away.added) == 0 and len(ctx_srf_away.model.file.Objects) == 2
+      and "not reached" in (msg_srf_away or "").lower(),
+      f"ExtrudeSrf ToBoundary pointing away from boundary refuses by name with zero doc change ({msg_srf_away!r})")
+
+# Wavy boundary straddling z=0 splits the extrusion into >=2 pieces touching the profile:
+# must refuse explicitly as ambiguous with zero doc change (never depend on map iteration order).
+wavy_ns = r3.NurbsSurface.Create(3, False, 3, 2, 5, 2)
+wavy_x = (-2.0, 1.5, 5.0, 8.5, 12.0)
+wavy_z = (3.0, 3.0, -5.0, 3.0, 3.0)
+wavy_y = (-2.0, 12.0)
+for i in range(5):
+    for j in range(2):
+        wavy_ns.Points[i, j] = r3.Point4d(wavy_x[i], wavy_y[j], wavy_z[i], 1.0)
+for i, kv in enumerate((0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0)):
+    wavy_ns.KnotsU[i] = kv
+for j, kv in enumerate((0.0, 1.0)):
+    wavy_ns.KnotsV[j] = kv
+wavy_srf = r3.Brep.CreateFromSurface(wavy_ns)
+wavy_sq = poly([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (0, 0, 0)])
+ctx_wavy_crv, msg_wavy_crv = run(
+    "extrudecrv", [("Sq", wavy_sq), ("Wavy", wavy_srf)],
+    ["Sq", "ToBoundary", "Wavy"],
+)
+check(len(ctx_wavy_crv.added) == 0 and len(ctx_wavy_crv.model.file.Objects) == 2
+      and "ambiguous" in (msg_wavy_crv or "").lower(),
+      f"ExtrudeCrv ToBoundary refuses wavy multi-piece anchor touch as ambiguous ({msg_wavy_crv!r})")
+ctx_wavy_srf, msg_wavy_srf = run(
+    "extrudesrf", [("holed_srf", holed), ("Wavy", wavy_srf)],
+    ["holed_srf", "ToBoundary", "Wavy"],
+    opts_=[("Solid", True)],
+)
+check(len(ctx_wavy_srf.added) == 0 and len(ctx_wavy_srf.model.file.Objects) == 2
+      and "ambiguous" in (msg_wavy_srf or "").lower(),
+      f"ExtrudeSrf ToBoundary refuses wavy multi-piece anchor touch as ambiguous ({msg_wavy_srf!r})")
+
 print("\n-- Loft --")
 # MEASURED before: the command lofted exactly two named curves with a ruled surface and
 # had no options, so three circles could not be lofted at all.

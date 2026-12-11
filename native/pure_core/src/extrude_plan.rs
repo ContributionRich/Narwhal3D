@@ -2,22 +2,18 @@
 //!
 //! Pure deterministic planning for ExtrudeCrv and ExtrudeSrf options:
 //! - two-point Direction normalization;
-//! - SetBasePoint signed projection distance;
-//! - SplitAtTangents NURBS knot-split selection.
+//! - SetBasePoint signed projection distance.
 //!
 //! No document geometry is owned here; all FFI slices are validated before
-//! forming Rust references and no output is written on error (except required
-//! length on `ERR_SHORT_BUFFER`).
+//! forming Rust references and no output is written on error.
 
 use std::mem::MaybeUninit;
 
 const EXTRUDE_PLAN_ABI_VERSION: u32 = 1;
-const MAX_KNOTS: usize = 65_536;
 const DIR_EPS: f64 = 1e-12;
 
 pub const ERR_OK: i32 = 0;
 pub const ERR_INVALID: i32 = -1;
-pub const ERR_SHORT_BUFFER: i32 = -2;
 pub const ERR_DEGENERATE: i32 = -4;
 
 fn vec3_finite(v: [f64; 3]) -> bool {
@@ -67,65 +63,6 @@ pub fn signed_distance_from_base(
         return Err(ERR_INVALID);
     }
     Ok(dist)
-}
-
-/// Select interior knot parameters at which to split a NURBS profile curve.
-///
-/// Always splits at G1 kinks (`angle >= angle_tol`). When `split_at_tangents`
-/// is true, ALSO splits at tangent-continuous interior span joints whose knot
-/// multiplicity is at least `max(1, degree - 1)` (OURS: C1/C0-G1 joints between
-/// smooth spans become joined lateral faces without shattering simple interior
-/// cubic knots).
-#[allow(clippy::too_many_arguments)]
-pub fn select_tangent_split_knots(
-    degree: usize,
-    t0: f64,
-    t1: f64,
-    knots: &[f64],
-    mults: &[u32],
-    left_tangents: &[[f64; 3]],
-    right_tangents: &[[f64; 3]],
-    angle_tol: f64,
-    split_at_tangents: bool,
-) -> Result<Vec<f64>, i32> {
-    if degree == 0
-        || !t0.is_finite()
-        || !t1.is_finite()
-        || t0 >= t1
-        || !angle_tol.is_finite()
-        || angle_tol <= 0.0
-        || knots.len() > MAX_KNOTS
-        || knots.len() != mults.len()
-        || knots.len() != left_tangents.len()
-        || knots.len() != right_tangents.len()
-    {
-        return Err(ERR_INVALID);
-    }
-
-    let min_tangent_mult = degree.saturating_sub(1).max(1) as u32;
-    let mut out: Vec<f64> = Vec::new();
-    for i in 0..knots.len() {
-        let u = knots[i];
-        if !u.is_finite() {
-            return Err(ERR_INVALID);
-        }
-        if !(t0 < u && u < t1) {
-            continue;
-        }
-        let left = normalize3(left_tangents[i])?;
-        let right = normalize3(right_tangents[i])?;
-        let cos_angle = dot3(left, right).clamp(-1.0, 1.0);
-        let angle = cos_angle.acos();
-        let is_kink = angle >= angle_tol;
-        let is_tangent_joint = split_at_tangents && !is_kink && mults[i] >= min_tangent_mult;
-        if (is_kink || is_tangent_joint) && out.last().is_none_or(|prev| (u - *prev).abs() > 1e-12)
-        {
-            out.push(u);
-        }
-    }
-    out.sort_by(|a, b| a.total_cmp(b));
-    out.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
-    Ok(out)
 }
 
 fn spans_overlap<A, B>(a: *const A, a_len: usize, b: *const B, b_len: usize) -> bool {
@@ -240,97 +177,6 @@ pub unsafe extern "C" fn narwhal_pure_core_extrude_signed_distance_v1(
     }
 }
 
-/// Select interior knot split parameters for NURBS extrusion profiles.
-///
-/// Supports two-pass sizing: if `out_cap < required`, writes `required` to
-/// `*out_len` and returns `ERR_SHORT_BUFFER` without writing `out_knots`.
-///
-/// # Safety
-/// All non-empty input pointers must reference initialized elements; `out_len`
-/// must be valid and writable; `out_knots` must be writable for `out_cap`
-/// elements and must not overlap inputs or `out_len`.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn narwhal_pure_core_extrude_split_knots_v1(
-    degree: usize,
-    t0: f64,
-    t1: f64,
-    knots: *const f64,
-    mults: *const u32,
-    left_tangents: *const f64,
-    right_tangents: *const f64,
-    knot_count: usize,
-    angle_tol: f64,
-    split_at_tangents: u32,
-    out_knots: *mut f64,
-    out_cap: usize,
-    out_len: *mut usize,
-) -> i32 {
-    if knot_count > MAX_KNOTS {
-        return ERR_INVALID;
-    }
-    let Some(tan_len) = knot_count.checked_mul(3) else {
-        return ERR_INVALID;
-    };
-    if spans_overlap(knots, knot_count, out_knots, out_cap)
-        || spans_overlap(mults, knot_count, out_knots, out_cap)
-        || spans_overlap(left_tangents, tan_len, out_knots, out_cap)
-        || spans_overlap(right_tangents, tan_len, out_knots, out_cap)
-        || spans_overlap(out_len, 1, out_knots, out_cap)
-        || spans_overlap(knots, knot_count, out_len, 1)
-        || spans_overlap(mults, knot_count, out_len, 1)
-        || spans_overlap(left_tangents, tan_len, out_len, 1)
-        || spans_overlap(right_tangents, tan_len, out_len, 1)
-    {
-        return ERR_INVALID;
-    }
-    let Some(len_slot) = (unsafe { checked_uninit_slice_mut(out_len, 1) }) else {
-        return ERR_INVALID;
-    };
-    let Some(k_slice) = (unsafe { crate::checked_slice(knots, knot_count) }) else {
-        return ERR_INVALID;
-    };
-    let Some(m_slice) = (unsafe { crate::checked_slice(mults, knot_count) }) else {
-        return ERR_INVALID;
-    };
-    let Some(l_raw) = (unsafe { crate::checked_slice(left_tangents, tan_len) }) else {
-        return ERR_INVALID;
-    };
-    let Some(r_raw) = (unsafe { crate::checked_slice(right_tangents, tan_len) }) else {
-        return ERR_INVALID;
-    };
-    let left_vecs: Vec<[f64; 3]> = l_raw.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let right_vecs: Vec<[f64; 3]> = r_raw.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-
-    let selected = match select_tangent_split_knots(
-        degree,
-        t0,
-        t1,
-        k_slice,
-        m_slice,
-        &left_vecs,
-        &right_vecs,
-        angle_tol,
-        split_at_tangents != 0,
-    ) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-
-    if out_cap < selected.len() {
-        len_slot[0].write(selected.len());
-        return ERR_SHORT_BUFFER;
-    }
-    let Some(out_buf) = (unsafe { checked_uninit_slice_mut(out_knots, selected.len()) }) else {
-        return ERR_INVALID;
-    };
-    for (dst, &val) in out_buf.iter_mut().zip(selected.iter()) {
-        dst.write(val);
-    }
-    len_slot[0].write(selected.len());
-    ERR_OK
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,38 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn tangent_split_knots_separates_kinks_and_tangent_joints() {
-        let knots = [0.0, 0.25, 0.5, 0.75, 1.0];
-        let mults = [4, 1, 2, 3, 4];
-        let left = [
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-        ];
-        let right = [
-            [1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0], // simple smooth knot at 0.25 (mult=1)
-            [1.0, 0.0, 0.0], // tangent joint at 0.5 (mult=2 >= degree-1)
-            [0.0, 1.0, 0.0], // 90-deg kink at 0.75
-            [0.0, 1.0, 0.0],
-        ];
-        let tol = std::f64::consts::PI / 180.0;
-
-        let kinks_only =
-            select_tangent_split_knots(3, 0.0, 1.0, &knots, &mults, &left, &right, tol, false)
-                .unwrap();
-        assert_eq!(kinks_only, vec![0.75]);
-
-        let with_tangents =
-            select_tangent_split_knots(3, 0.0, 1.0, &knots, &mults, &left, &right, tol, true)
-                .unwrap();
-        assert_eq!(with_tangents, vec![0.5, 0.75]);
-    }
-
-    #[test]
-    fn c_abi_validates_buffers_and_two_pass_short_buffer() {
+    fn c_abi_validates_buffers_and_aliasing() {
         assert_eq!(narwhal_pure_core_extrude_plan_abi(), 1);
         let a = [0.0_f64, 0.0, 0.0];
         let b = [0.0_f64, 3.0, 4.0];
@@ -427,55 +242,5 @@ mod tests {
         };
         assert_eq!(rc_alias, ERR_INVALID);
         assert_eq!(aliased, [1.0, 2.0, 3.0]);
-
-        // Two-pass short buffer for split knots.
-        let knots = [0.5_f64, 0.75];
-        let mults = [2_u32, 3];
-        let left = [1.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0];
-        let right = [1.0_f64, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let mut small = [42.0_f64; 1];
-        let mut req_len = 0_usize;
-        let rc_short = unsafe {
-            narwhal_pure_core_extrude_split_knots_v1(
-                3,
-                0.0,
-                1.0,
-                knots.as_ptr(),
-                mults.as_ptr(),
-                left.as_ptr(),
-                right.as_ptr(),
-                2,
-                std::f64::consts::PI / 180.0,
-                1,
-                small.as_mut_ptr(),
-                1,
-                &mut req_len,
-            )
-        };
-        assert_eq!(rc_short, ERR_SHORT_BUFFER);
-        assert_eq!(req_len, 2);
-        assert_eq!(small[0], 42.0);
-
-        let mut full = [0.0_f64; 2];
-        let rc_ok = unsafe {
-            narwhal_pure_core_extrude_split_knots_v1(
-                3,
-                0.0,
-                1.0,
-                knots.as_ptr(),
-                mults.as_ptr(),
-                left.as_ptr(),
-                right.as_ptr(),
-                2,
-                std::f64::consts::PI / 180.0,
-                1,
-                full.as_mut_ptr(),
-                2,
-                &mut req_len,
-            )
-        };
-        assert_eq!(rc_ok, ERR_OK);
-        assert_eq!(req_len, 2);
-        assert_eq!(full, [0.5, 0.75]);
     }
 }
