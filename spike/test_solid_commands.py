@@ -368,7 +368,8 @@ check(not done and "current phase" in msg and c._edge_radii[eid] == (0.5, 0.5),
       "the scalar selection id cannot accidentally edit both endpoints in EDIT_HANDLES")
 
 real_sections, real_sample = bridge.bevel_edge_sections_occt, bridge.sample_curve_xyz
-real_direct_sample = bridge.sample_curve
+from narwhal3d import native_nearest as native_sampler  # noqa: E402
+real_direct_sample = native_sampler.sample
 section_calls, sample_calls, direct_sample_calls, build_calls = [], [], [], []
 def counted_sections(*args, **kwargs):
     section_calls.append(kwargs)
@@ -377,8 +378,8 @@ def counted_sample(*args, **kwargs):
     sample_calls.append(1)
     return real_sample(*args, **kwargs)
 def counted_direct_sample(*args, **kwargs):
-    # direct `sample_curve` too (sample_curve_xyz's own Python route calls it), so a
-    # getter that samples directly cannot pass the zero-work check below
+    # the Rust sampler too (sample_curve_xyz calls it), so a getter that samples
+    # directly cannot pass the zero-work check below
     direct_sample_calls.append(1)
     return real_direct_sample(*args, **kwargs)
 def edit_counted_bevel(*args, **kwargs):
@@ -388,7 +389,7 @@ def edit_counted_bevel(*args, **kwargs):
     return real_bevel(*args, **kwargs)
 bridge.bevel_edge_sections_occt = counted_sections
 bridge.sample_curve_xyz = counted_sample
-bridge.sample_curve = counted_direct_sample
+native_sampler.sample = counted_direct_sample
 bridge.bevel_edges_occt = edit_counted_bevel
 try:
     msg0, _ = c.set_handle_radius(ids[0], 0.3, cx)
@@ -431,7 +432,7 @@ finally:
     bridge.bevel_edges_occt = real_bevel
     bridge.bevel_edge_sections_occt = real_sections
     bridge.sample_curve_xyz = real_sample
-    bridge.sample_curve = real_direct_sample
+    native_sampler.sample = real_direct_sample
 recipe = kernel.recipe_of(candidate) if candidate is not None else None
 master = kernel.master_of(candidate) if candidate is not None else None
 rebuilt = ob.from_recipe(recipe) if recipe is not None else None

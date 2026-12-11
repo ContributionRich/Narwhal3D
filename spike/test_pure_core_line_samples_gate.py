@@ -3,15 +3,14 @@
 
 scripts/check_pure_core.py probes the built library. This test pins the behaviour around it:
 the probe accepts the library named by NARWHAL_PURE_CORE with the pinned witness bits and
-refusals, refuses a library without the export, and native_nearest keeps lines on PointAt
-on every platform that has not qualified it. Run with the bundled runtime:
+refusals, refuses a library without the export, and native_nearest samples lines through it
+on every platform, with no PointAt route. Run with the bundled runtime:
   NARWHAL_PURE_CORE=$PWD/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so \
       tools/blender-patched/5.2/python/bin/python3.13 spike/test_pure_core_line_samples_gate.py
 """
 import importlib.util
 import os
 from pathlib import Path
-import platform
 import sys
 import types
 
@@ -69,37 +68,22 @@ if sys.platform == "linux" and LIBM:
 else:
     print("  skip libm negative (not Linux, or no libm found)")
 
-print("\n-- native_nearest: the line route is live only on a qualified platform --")
+print("\n-- native_nearest: the line route is the only one, on every platform --")
 if not LIBRARY:
     check(False, "NARWHAL_PURE_CORE names the library for the routing checks")
 else:
     native = load_native_nearest()
-    here = (sys.platform, platform.machine())
-    check(native.LINE_QUALIFIED_PLATFORMS == gate.PURE_CORE_LINE_SAMPLES_QUALIFIED_PLATFORMS,
-          "the runtime platform set equals the qualification record in check_pure_core")
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
-    native._line_state = None
+    check(not hasattr(gate, "PURE_CORE_LINE_SAMPLES_QUALIFIED_PLATFORMS")
+          and not hasattr(native, "LINE_QUALIFIED_PLATFORMS")
+          and not hasattr(native, "line_capability"),
+          "no qualified-platform set or capability probe remains: every platform samples in Rust")
     line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(2, 4, 8))
-    if here in native.LINE_QUALIFIED_PLATFORMS:
-        check(native.line_capability() == "qualified",
-              f"{here} is qualified and its library carries the export")
-        check(native.sample(line, 4) == [(0.0, 0.0, 0.0), (0.5, 1.0, 2.0), (1.0, 2.0, 4.0),
-                                          (1.5, 3.0, 6.0), (2.0, 4.0, 8.0)],
-              f"{here} answers through the export")
-    else:
-        check(native.line_capability().startswith("not qualified"),
-              f"{here} is not qualified, so the export is reported off")
-    real_platform, real_machine = sys.platform, platform.machine
-    try:
-        for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-            sys.platform, platform.machine = plat, (lambda m=machine: m)
-            native._line_state = None
-            check(native.line_capability().startswith(f"not qualified on {plat}/{machine}")
-                  and native.sample(line, 4) is None,
-                  f"{plat}/{machine} keeps PointAt even with the export present")
-    finally:
-        sys.platform, platform.machine = real_platform, real_machine
-        native._line_state = None
+    before = native._native_line_calls
+    check(native.sample(line, 4) == [(0.0, 0.0, 0.0), (0.5, 1.0, 2.0), (1.0, 2.0, 4.0),
+                                      (1.5, 3.0, 6.0), (2.0, 4.0, 8.0)]
+          and native._native_line_calls == before + 1,
+          "a line answers through the export")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

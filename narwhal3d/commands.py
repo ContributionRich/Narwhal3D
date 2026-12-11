@@ -13926,11 +13926,10 @@ class DivideCmd(Command):
         else:
             value = raw
 
-        # bridge.sample_curve returns rhino3dm Point3d objects; the pure
-        # `divide` functions operate on plain (x, y, z) tuples, so normalise
-        # here (the only place rhino3dm meets the pure math).
+        # The pure `divide` functions operate on plain (x, y, z) tuples, the form
+        # bridge.sample_curve_xyz (Rust) returns.
         def _samples(geom):
-            return [(p.X, p.Y, p.Z) for p in bridge.sample_curve(geom, 64)]
+            return bridge.sample_curve_xyz(geom, 64)
 
         split = bool(self.opt.get("Split"))
         if split and mode == "EqualChordLength":

@@ -669,16 +669,6 @@
     "doubles_sha256": "6f3facbb9fc448fa7657373da28646026bde86931affde966ed527d9fe9e2ff1"
   },
   "PURE_CORE_LINE_SAMPLES_EXPORT": "narwhal_pure_core_line_samples",
-  "PURE_CORE_LINE_SAMPLES_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_LINE_SAMPLES_IDENTITY": {
     "export": "narwhal_pure_core_line_samples",
     "empty_domain_status": -2,
@@ -691,16 +681,6 @@
     "samples_sha256": "42e441d8a0645d7f7e5678549a3058fbc64f62dbe77325ac0f4c2f97573880ea"
   },
   "PURE_CORE_POLYLINE_SAMPLES_EXPORT": "narwhal_pure_core_polyline_samples",
-  "PURE_CORE_POLYLINE_SAMPLES_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_POLYLINE_SAMPLES_IDENTITY": {
     "export": "narwhal_pure_core_polyline_samples",
     "unrecognised_record_status": 1,
@@ -712,16 +692,6 @@
     "samples_sha256": "a25e9b1a93ca29dad896070a792adb6be8a68c3d138f058e9e47cb9df8585580"
   },
   "PURE_CORE_POLYCURVE_SAMPLES_EXPORT": "narwhal_pure_core_polycurve_samples",
-  "PURE_CORE_POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_POLYCURVE_SAMPLES_IDENTITY": {
     "export": "narwhal_pure_core_polycurve_samples",
     "unrecognised_record_status": 1,

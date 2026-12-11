@@ -168,6 +168,10 @@ impl<'a> Cursor<'a> {
         Some(i32::from_le_bytes(self.bytes(4)?.try_into().ok()?))
     }
 
+    fn f64(&mut self) -> Option<f64> {
+        Some(f64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
+    }
+
     fn i64(&mut self) -> Option<i64> {
         Some(i64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
     }
@@ -432,6 +436,120 @@ pub fn read_polycurve(data: &[u8]) -> Option<PolyCurveRecord<'_>> {
         segments.push(&payload[start..p.at]);
     }
     p.done().then_some(PolyCurveRecord { params, segments })
+}
+
+/// C5DBB560-60E6-11D3-BFE4-0010830122F0 (`ON_Brep`), as the archive stores it.
+const BREP_UUID: [u8; 16] = [
+    0xc5, 0xdb, 0xb5, 0x60, 0x60, 0xe6, 0xd3, 0x11, 0xbf, 0xe4, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+];
+/// C1DBB560-60E6-11D3-BFE4-0010830122F0 (`ON_BrepEdge`), as the archive stores it.
+const BREP_EDGE_UUID: [u8; 16] = [
+    0xc1, 0xdb, 0xb5, 0x60, 0x60, 0xe6, 0xd3, 0x11, 0xbf, 0xe4, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+];
+/// `TCODE_ANONYMOUS_CHUNK`: a long chunk whose last 4 bytes are a CRC-32.
+const TCODE_ANONYMOUS: u32 = 0x4000_8000;
+
+/// The proxy of one encoded `ON_BrepEdge` record (`ON_BrepEdge::Write`, opennurbs_brep_io.cpp):
+/// the brep's 3-D curve it evaluates, whether it runs backwards, `ProxyCurveDomain()` (the
+/// part of that curve it uses) and its own `Domain()`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct BrepEdgeRecord {
+    pub(crate) c3i: usize,
+    pub(crate) reversed: bool,
+    pub(crate) real_domain: (f64, f64),
+    pub(crate) domain: (f64, f64),
+}
+
+/// The edge in one encoded `ON_BrepEdge` record, or None. The payload is `m_edge_index`,
+/// `m_c3i`, the reversed flag, `ProxyCurveDomain()`, `m_vi[2]`, `m_ti` (a count and the
+/// ints), `m_tolerance` and `Domain()` (written by every archive version 3 and later).
+pub(crate) fn read_brep_edge(data: &[u8]) -> Option<BrepEdgeRecord> {
+    let data = without_user_data(data)?;
+    let payload = class_payload(&data, &BREP_EDGE_UUID)?;
+    let mut p = Cursor {
+        data: payload,
+        at: 0,
+    };
+    p.i32()?; // m_edge_index
+    let c3i = p.count()?;
+    let reversed = match p.i32()? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let real_domain = (p.f64()?, p.f64()?);
+    p.i32()?;
+    p.i32()?; // m_vi
+    let trims = p.count()?;
+    p.bytes(trims.checked_mul(4)?)?; // m_ti
+    p.f64()?; // m_tolerance
+    let domain = (p.f64()?, p.f64()?);
+    let finite = [real_domain.0, real_domain.1, domain.0, domain.1]
+        .iter()
+        .all(|v| v.is_finite());
+    (p.done() && finite && real_domain.0 < real_domain.1 && domain.0 < domain.1).then_some(
+        BrepEdgeRecord {
+            c3i,
+            reversed,
+            real_domain,
+            domain,
+        },
+    )
+}
+
+/// The whole encoded record of `m_C3[index]` in one encoded `ON_Brep` record, or None. The
+/// payload (`ON_Brep::Write`) is chunk version 3.x and then `m_C2` and `m_C3`, each an
+/// `ON_CurveArray::Write` anonymous chunk: version 1.0, the count, and per curve a 1 and its
+/// `WriteObject` record (or a 0 for a null curve), then the chunk's CRC-32 of those direct
+/// bytes. Only the two curve arrays are read; the curve record goes to its own class's
+/// reader, which checks its own CRCs.
+pub(crate) fn brep_curve3(data: &[u8], index: usize) -> Option<Vec<u8>> {
+    // The brep's user data follows its class data; it never changes how an edge evaluates.
+    let data = without_user_data(data)?;
+    let (payload, _) = class_payload_and_crc(&data, &BREP_UUID)?;
+    let mut p = Cursor {
+        data: payload,
+        at: 0,
+    };
+    if p.u8()? >> 4 != 3 {
+        return None;
+    }
+    let skip = p.chunk(TCODE_ANONYMOUS)?; // m_C2
+    p.bytes(skip)?;
+    let length = p.chunk(TCODE_ANONYMOUS)?;
+    let body = p.bytes(length)?;
+    let (body, crc) = body.split_at(body.len().checked_sub(4)?);
+    let mut c = Cursor { data: body, at: 0 };
+    let mut direct = Vec::with_capacity(5);
+    if c.u8()? != 0x10 {
+        return None;
+    }
+    let count = c.count()?;
+    direct.push(0x10);
+    direct.extend_from_slice(&(count as i32).to_le_bytes());
+    // Every entry takes at least its 4-byte flag, so this bounds the work by the chunk.
+    if count > body.len() / 4 {
+        return None;
+    }
+    let mut found = None;
+    for i in 0..count {
+        let flag = c.i32()?;
+        direct.extend_from_slice(&flag.to_le_bytes());
+        match flag {
+            0 => {}
+            1 => {
+                let start = c.at;
+                let length = c.chunk(TCODE_CLASS)?;
+                c.bytes(length)?;
+                if i == index {
+                    found = Some(body[start..c.at].to_vec());
+                }
+            }
+            _ => return None,
+        }
+    }
+    let crc = u32::from_le_bytes(crc.try_into().ok()?);
+    (c.done() && crc32(&direct) == crc).then_some(found?)
 }
 
 /// `ON_NurbsCurve::Write`'s payload, every byte of it.

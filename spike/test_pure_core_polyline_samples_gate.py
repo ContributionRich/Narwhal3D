@@ -3,15 +3,14 @@
 
 scripts/check_pure_core.py probes the built library. This test pins the behaviour around it:
 the probe accepts the library named by NARWHAL_PURE_CORE with the pinned witness samples,
-refuses a library without the export, and native_nearest keeps polylines on PointAt on every
-platform that has not qualified the export. Run with the bundled runtime:
+refuses a library without the export, and native_nearest samples polylines through it on
+every platform, with no PointAt route. Run with the bundled runtime:
   NARWHAL_PURE_CORE=$PWD/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so \
       tools/blender-patched/5.2/python/bin/python3.13 spike/test_pure_core_polyline_samples_gate.py
 """
 import importlib.util
 import os
 from pathlib import Path
-import platform
 import sys
 import types
 
@@ -77,47 +76,27 @@ if sys.platform == "linux" and LIBM:
 else:
     print("  skip libm negative (not Linux, or no libm found)")
 
-print("\n-- native_nearest: the polyline sample route is live only where qualified --")
+print("\n-- native_nearest: the polyline sample route is the only one, on every platform --")
 if not LIBRARY:
     check(False, "NARWHAL_PURE_CORE names the library for the routing checks")
 else:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
     load("nurbs_data")
     native = load("native_nearest")
-    here = (sys.platform, platform.machine())
-    check(native.POLYLINE_SAMPLES_QUALIFIED_PLATFORMS
-          == gate.PURE_CORE_POLYLINE_SAMPLES_QUALIFIED_PLATFORMS,
-          "the runtime platform set equals the qualification record in check_pure_core")
+    check(not hasattr(gate, "PURE_CORE_POLYLINE_SAMPLES_QUALIFIED_PLATFORMS")
+          and not hasattr(native, "POLYLINE_SAMPLES_QUALIFIED_PLATFORMS")
+          and not hasattr(native, "polyline_sample_capability"),
+          "no qualified-platform set or capability probe remains: every platform samples in Rust")
     rect = r3.PolylineCurve([r3.Point3d(*p) for p in
                              ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, 0, 0))])
     # T0 + 4 * i / 8 on [0, 4]: the corners and the edge midpoints, exact either way
     expected = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 1.0, 0.0),
                 (4.0, 2.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0), (0.0, 1.0, 0.0),
                 (0.0, 0.0, 0.0)]
-
-    native._polyline_sample_state = None
-    if here in native.POLYLINE_SAMPLES_QUALIFIED_PLATFORMS:
-        check(native.polyline_sample_capability() == "qualified",
-              f"{here} is qualified and its library carries the export")
-        before = native._native_polyline_sample_calls
-        check(native.sample(rect, 8) == expected
-              and native._native_polyline_sample_calls == before + 1,
-              f"{here} samples a Rectangle through the export")
-    else:
-        check(native.polyline_sample_capability().startswith("not qualified"),
-              f"{here} is not qualified, so the export is reported off")
-    real_platform, real_machine = sys.platform, platform.machine
-    try:
-        for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-            sys.platform, platform.machine = plat, (lambda m=machine: m)
-            native._polyline_sample_state = None
-            check(native.polyline_sample_capability().startswith(f"not qualified on {plat}/{machine}")
-                  and native.sample(rect, 8) is None
-                  and point_at_samples(rect, 8) == expected,
-                  f"{plat}/{machine} keeps PointAt, with the same samples")
-    finally:
-        sys.platform, platform.machine = real_platform, real_machine
-        native._polyline_sample_state = None
+    before = native._native_polyline_sample_calls
+    check(native.sample(rect, 8) == expected == point_at_samples(rect, 8)
+          and native._native_polyline_sample_calls == before + 1,
+          "a Rectangle samples through the export, PointAt's points")
     check(not any(hasattr(native, name) for name in
                   ("_point_at_samples", "_polyline_sample_witnesses", "_polyline_sample_parity")),
           "the runtime SDK witness parity is retired (frozen in sample_witnesses.rs)")

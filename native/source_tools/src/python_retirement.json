@@ -2937,21 +2937,76 @@
         "sample_curve"
       ],
       "bytes": 201,
-      "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/nearest.rs narwhal_pure_core_sample_nurbs + narwhal_pure_core_line_samples + narwhal_pure_core_polyline_samples + narwhal_pure_core_polycurve_samples",
-      "status": "twin",
-      "reachable": "native_nearest.sample returns None, and bridge.sample_curve_xyz / intersect._samples / bridge.py:9390 fall back to PointAt sampling, for: every ArcCurve (no Rust sample route reads an arc record); a PolyCurve whose SpanCount * POLYCURVE_SAMPLES_PER_SPAN exceeds n + 1, or whose export declines; any curve class other than Line/Polyline/Poly/NurbsCurve; a missing library or unqualified line/polyline/polycurve route; an export error. MEASURED 2026-12-11 at the gate29 candidate over the 21 local sample .3dm files (object curves and brep edges, n=64): ArcCurve 17/17 None; PolyCurve 1,169 None of 4,736; LineCurve 16, NurbsCurve 168, PolylineCurve 653 all native",
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/line_samples.rs narwhal_pure_core_sample_nurbs + narwhal_pure_core_line_samples + narwhal_pure_core_polyline_samples + narwhal_pure_core_polycurve_samples (PolyCurve and top-level ArcCurve records) + narwhal_pure_core_brep_edge_samples (BrepEdge through its Brep record)",
+      "status": "retired",
+      "reachable": "none: bridge.sample_curve is deleted; sample_curve_xyz, intersect._samples, curve_snap_target and Divide call native_nearest.sample, which samples every NurbsCurve, LineCurve, PolylineCurve, PolyCurve, ArcCurve and BrepEdge in Rust and refuses anything else by name (SampleRefused / NearestInputError / NativeNearestError). MEASURED 2026-12-11 over the 21 local sample .3dm files at n=7, 64, 128: 17 ArcCurve, 4,736 PolyCurve, 653 PolylineCurve, 168 NurbsCurve, 16 LineCurve objects and 44,182 BrepEdges, 0 declines and 0 PointAt mismatches; plus 265,092 calls on the same breps with edges reversed and proxy domains shrunk, 0 declines and 0 mismatches",
       "evidence": {
         "tests": [
+          "native/pure_core/tests/sample_witnesses.rs",
+          "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
           "spike/test_native_curve_samples.py",
           "spike/test_line_samples.py",
           "spike/test_polyline_samples.py",
           "spike/test_polycurve_samples.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/line_samples.rs arc segments not read: sample_witnesses RED",
+          "native/pure_core/src/nearest_record.rs arc cos snap removed: sample_witnesses RED",
+          "native/pure_core/src/line_samples.rs edge reversal ignored: sample_witnesses RED",
+          "native/pure_core/src/line_samples.rs proxy side not promoted to +-2: sample_witnesses RED",
+          "native/pure_core/src/line_samples.rs proxy start side not set: sample_witnesses RED",
+          "native/pure_core/src/line_samples.rs side not flipped for a reversed edge: sample_witnesses RED",
+          "native/pure_core/src/nurbs_record.rs wrong m_C3 entry: sample_witnesses RED",
+          "narwhal3d/native_nearest.py ArcCurve sent to PointAt: test_polycurve_samples and test_native_curve_samples RED",
+          "narwhal3d/native_nearest.py BrepEdge without its Brep sampled by PointAt: test_polycurve_samples RED",
+          "narwhal3d/native_nearest.py unknown class sampled by PointAt instead of refused: test_polycurve_samples RED",
+          "narwhal3d/bridge.py curve_snap_target swallows a missing library: test_native_curve_samples RED",
+          "def sample_curve reintroduced in narwhal3d/bridge.py: python_retirement ledger check RED"
+        ]
       },
-      "issue": 312,
-      "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+      "issue": null,
+      "note": "Rust now evaluates ArcCurve (ON_ArcCurve), PolyCurve without a span budget, and BrepEdge (ON_CurveProxy side handling over the Brep's m_C3 curve); frozen SDK PointAt bits for 20 arc, 5 polycurve and 46 edge rows (captured twice, byte-identical) live in sample_witnesses_linux.tsv. The per-route qualified-platform sets, capability probes and budgets in native_nearest.py are gone with the fallback. bytes = the deleted bridge.sample_curve; whole change -7,589 bytes across narwhal3d/ and -11,073 bytes of tracked Python repository-wide."
+    },
+    {
+      "id": "curve-sampling-route-gates",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "LINE_QUALIFIED_PLATFORMS",
+        "line_capability",
+        "_line_state",
+        "_line_call",
+        "_line_binding",
+        "_line_samples",
+        "POLYLINE_SAMPLES_QUALIFIED_PLATFORMS",
+        "polyline_sample_capability",
+        "_polyline_sample_state",
+        "_polyline_samples",
+        "POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS",
+        "POLYCURVE_SAMPLES_PER_SPAN",
+        "polycurve_sample_capability",
+        "_polycurve_sample_state",
+        "_polycurve_samples",
+        "_bindings"
+      ],
+      "bytes": 6432,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/line_samples.rs narwhal_pure_core_sample_nurbs + narwhal_pure_core_line_samples + narwhal_pure_core_polyline_samples + narwhal_pure_core_polycurve_samples (PolyCurve and top-level ArcCurve records) + narwhal_pure_core_brep_edge_samples (BrepEdge through its Brep record)",
+      "status": "retired",
+      "reachable": "none: the five sample exports are required (_sample_bindings) and admitted at startup (native/startup/src/admission.rs, launch/check_native.py); there is no per-platform or budget route left to decline into PointAt",
+      "evidence": {
+        "tests": [
+          "spike/test_pure_core_line_samples_gate.py",
+          "spike/test_pure_core_polyline_samples_gate.py",
+          "spike/test_pure_core_polycurve_samples_gate.py",
+          "spike/test_native_curve_samples.py"
+        ],
+        "mutants": [
+          "a removed gate symbol reintroduced in narwhal3d/native_nearest.py: python_retirement ledger check and the no-platform-gate checks RED"
+        ]
+      },
+      "issue": null,
+      "note": "bytes = net shrink of native_nearest.py after adding the required brep-edge/arc routing."
     }
   ]
 }

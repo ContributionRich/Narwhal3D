@@ -22,32 +22,15 @@ import rhino3dm as r3
 # Pure rhino3dm sampling (no bpy needed)
 # ---------------------------------------------------------------------------
 
-def sample_curve(curve, n: int = 64):
-    """Sample a curve to a list of Point3d along its domain."""
-    d = curve.Domain
-    return [curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n) for i in range(n + 1)]
-
-
 def sample_curve_xyz(curve, n: int = 64):
-    """`sample_curve` as ``(x, y, z)`` tuples, the form previews and wireframes draw.
-
-    With the pure-core library loaded a `NurbsCurve` is sampled in Rust
-    (`native_nearest.sample`), bit-identical to `PointAt`. MEASURED (i7-9700K): one
-    `PointAt` costs about 9 us, so a 10-point InterpCrv preview's 217 samples took
-    1.9 ms per redraw, 0.17 ms through Rust. So is a `LineCurve` where the loaded
-    rhino3dm passes the line parity check (`native_nearest.line_capability`), a
-    `PolylineCurve` where it passes the polyline one (`polyline_sample_capability`), and a
-    `PolyCurve` where it passes the polycurve one (`polycurve_sample_capability`). Other
-    curves keep `sample_curve`.
+    """``(x, y, z)`` display samples at ``T0 + (T1 - T0) * i / n``, the form previews and
+    wireframes draw: Rust (`native_nearest.sample`), bit-identical to ``PointAt`` for a
+    NurbsCurve, LineCurve, PolylineCurve, PolyCurve or ArcCurve. Any other curve is
+    refused by name (NativeNearestError); there is no PointAt route. MEASURED (i7-9700K):
+    one ``PointAt`` cost about 9 us, so a 10-point InterpCrv preview's 217 samples took
+    1.9 ms per redraw, 0.17 ms through Rust.
     """
-    try:
-        from . import native_nearest
-    except ImportError:          # loaded standalone (tests / probes)
-        import native_nearest
-    native = native_nearest.sample(curve, n)
-    if native is not None:
-        return native
-    return [(p.X, p.Y, p.Z) for p in sample_curve(curve, n)]
+    return _native_nearest().sample(curve, n)
 
 
 def distance_to_curve(curve, point, n: int = 256):
@@ -376,8 +359,7 @@ def curve_to_bmesh(curve, n: int = 64):
      and draws polylines through their exact corners.
     """
     bm = _new_bmesh()
-    pts = sample_curve(curve, n)
-    verts = [bm.verts.new((p.X, p.Y, p.Z)) for p in pts]
+    verts = [bm.verts.new(p) for p in sample_curve_xyz(curve, n)]
     for a, b in zip(verts[:-1], verts[1:]):
         bm.edges.new((a, b))
     return bm
@@ -419,11 +401,8 @@ def _curve_length_estimate(curve, samples: int = 64) -> float:
     try:
         return arclength.length_of(curve)
     except Exception:  # noqa: BLE001
-        pts = sample_curve(curve, samples)
-        total = 0.0
-        for a, b in zip(pts[:-1], pts[1:]):
-            total += _dist3((a.X, a.Y, a.Z), (b.X, b.Y, b.Z))
-        return total
+        pts = sample_curve_xyz(curve, samples)
+        return sum(_dist3(a, b) for a, b in zip(pts[:-1], pts[1:]))
 
 
 def curve_display_segments(curve, tolerance: float = CURVE_CHORD_TOL) -> int:
@@ -9371,8 +9350,10 @@ def _curve_center(curve, corners, closed):
     return None
 
 
-def curve_snap_target(curve, name="", samples=SNAP_SAMPLES):
+def curve_snap_target(curve, name="", samples=SNAP_SAMPLES, brep=None):
     """One curve -> an `osnap.SnapTarget`, or None if it cannot be read.
+
+    A Brep's edge needs its `brep` (a `native_nearest.BrepRecord`) for its samples.
 
     `vertices` is what the `End` snap uses, and the help is specific about what
     that includes: "the end of a curve,... interior vertices of polylines and
@@ -9381,23 +9362,14 @@ def curve_snap_target(curve, name="", samples=SNAP_SAMPLES):
     """
     from . import native_nearest, osnap
 
-    # A NurbsCurve is sampled in Rust, bit-identical to the `PointAt` loop below at
-    # the same parameters. MEASURED (i7-9700K, spike/test_native_curve_samples.py): a
-    # circle's target took 0.85 ms through PointAt, 0.19 ms through Rust. A LineCurve
-    # takes Rust too where it is qualified (0.82 ms -> 0.05 ms), equally bit-identical,
-    # and so does a PolylineCurve (a Rectangle's whole target 0.89 ms -> 0.11 ms) and a
-    # PolyCurve (a joined line, polyline and cubic 0.86 ms -> 0.09 ms).
-    pts = native_nearest.sample(curve, samples)
-    if pts is None:
-        try:
-            # Inline `_xyz` to avoid one Python call per sample during interactive moves.
-            d = curve.Domain
-            t0, span = d.T0, d.T1 - d.T0
-            at = curve.PointAt
-            pts = [(p.X, p.Y, p.Z) for p in (at(t0 + span * i / samples)
-                                             for i in range(samples + 1))]
-        except Exception:  # noqa: BLE001
-            return None
+    # Sampled in Rust only, bit-identical to `PointAt` at the same parameters (NurbsCurve,
+    # LineCurve, PolylineCurve, PolyCurve, ArcCurve, BrepEdge). MEASURED (i7-9700K): a circle's
+    # target took 0.85 ms through PointAt, 0.19 ms through Rust; a line 0.82 -> 0.05 ms; a
+    # Rectangle 0.89 -> 0.11 ms; a joined line, polyline and cubic 0.86 -> 0.09 ms.
+    try:
+        pts = native_nearest.sample(curve, samples, brep=brep)
+    except (native_nearest.SampleRefused, native_nearest.NearestInputError):
+        return None     # refused by name: this curve offers no target (never PointAt)
     if not pts:
         return None
 
@@ -9514,9 +9486,10 @@ def geometry_snap_targets(geom, name="", samples=SNAP_SAMPLES):
             count = len(edges)
         except Exception:  # noqa: BLE001
             count = 0
+        record = _native_nearest().BrepRecord(geom)
         for i in range(count):
             try:
-                target = curve_snap_target(edges[i], name=name, samples=samples)
+                target = curve_snap_target(edges[i], name=name, samples=samples, brep=record)
             except Exception:  # noqa: BLE001
                 target = None
             if target is not None:
@@ -10895,7 +10868,7 @@ def curve_segments(geom, samples=16):
                 seg = geom.SegmentCurve(i)
             except Exception:  # noqa: BLE001
                 continue
-            out.append((i, sample_curve(seg, samples), ()))
+            out.append((i, sample_curve_xyz(seg, samples), ()))
         return out
     return []
 
@@ -11002,24 +10975,36 @@ def object_snap_sources(geom):
         except Exception:  # noqa: BLE001
             count = 0
         out = []
+        record = _native_nearest().BrepRecord(geom)
         for i in range(count):
             try:
                 edge = edges[i]
             except Exception:  # noqa: BLE001
                 continue       # `geometry_snap_targets` skips it too
-            out.append((edge, True, _safe_extent(_curve_extent, edge)))
+            out.append((_EdgeSource(edge, record), True, _safe_extent(_curve_extent, edge)))
         return out
     if hasattr(geom, "Domain") and hasattr(geom, "PointAt"):
         return [(geom, False, _safe_extent(_curve_extent, geom))]
     return []
 
 
+class _EdgeSource:
+    """One Brep edge as an `object_snap_sources` source: the edge and its Brep's shared
+    `native_nearest.BrepRecord`, which its samples read."""
+    __slots__ = ("edge", "brep")
+
+    def __init__(self, edge, brep):
+        self.edge, self.brep = edge, brep
+
+
 def snap_source_targets(source, is_edge, name="", samples=SNAP_SAMPLES):
     """The `osnap.SnapTarget`s of one `object_snap_sources` entry."""
     if not is_edge:
         return geometry_snap_targets(source, name=name, samples=samples)
+    curve, brep = ((source.edge, source.brep) if isinstance(source, _EdgeSource)
+                   else (source, None))
     try:
-        target = curve_snap_target(source, name=name, samples=samples)
+        target = curve_snap_target(curve, name=name, samples=samples, brep=brep)
     except Exception:  # noqa: BLE001
         target = None
     return [target] if target is not None else []
