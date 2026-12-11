@@ -32,7 +32,7 @@ use crate::curvex::on_length3d;
 use crate::nearest::{basis, basis_derivatives, region, separate};
 use crate::nurbs_record::{read_surface, surface_record, SurfaceRecord, MAX_SURFACE_CVS};
 use crate::nurbs_trim::span_index;
-use crate::offset::{knot_vector_is_valid, knots_are_periodic, on_unitize};
+use crate::offset::{knot_vector_is_valid, knots_are_periodic, on_unitize, points_are_coincident};
 use crate::python_norm::dist3;
 
 const ERR_NULL: i32 = -1;
@@ -437,6 +437,88 @@ fn insert_one_knot(
     cvs.splice(si * dim..(si + order) * dim, nc);
 }
 
+/// `ON_NurbsCurve::IsPeriodic` of a curve whose CVs are the `dim`-double rows of `rows`
+/// (homogeneous, the last double the weight, when `rational`): a periodic knot vector
+/// (`ON_IsKnotVectorPeriodic`) whose last `order - 1` CVs repeat the first.
+fn curve_is_periodic(
+    order: usize,
+    dim: usize,
+    rational: bool,
+    knots: &[f64],
+    rows: &[f64],
+) -> bool {
+    let count = rows.len() / dim;
+    if !knots_are_periodic(order, count, knots) {
+        return false;
+    }
+    let point_dim = dim - usize::from(rational);
+    let cv = |i: usize| &rows[i * dim..(i + 1) * dim];
+    (0..order - 1)
+        .all(|j| points_are_coincident(point_dim, rational, cv(order - 2 - j), cv(count - 1 - j)))
+}
+
+/// `ON_NurbsCurve::InsertKnot(value, 1)` for a `value` strictly inside the domain: one
+/// `ON_InsertKnot`, then, for a curve that was periodic (degree >= 2) and no longer is,
+/// its periodic form restored.
+fn curve_insert_knot(
+    order: usize,
+    dim: usize,
+    rational: bool,
+    knots: &mut Vec<f64>,
+    rows: &mut Vec<f64>,
+    value: f64,
+) -> Result<(), Declined> {
+    let count = rows.len() / dim;
+    let periodic = order > 2 && curve_is_periodic(order, dim, rational, knots, rows);
+    let hint = span_index(order, count, knots, value, 0, 0);
+    insert_one_knot(order, dim, knots, rows, value, hint);
+    if periodic && !curve_is_periodic(order, dim, rational, knots, rows) {
+        restore_periodic(order, dim, knots, rows, hint)?;
+    }
+    Ok(())
+}
+
+/// The "restore periodic form" branch of `ON_NurbsCurve::InsertKnot`:
+/// `ON_MakeKnotVectorPeriodic`, then the wrapped CVs copied across `span_index` (the span
+/// found before the insertion). The `ClampEnd(2)` alternative needs a CV count the periodic
+/// input already exceeded, so it is unreachable here and declined rather than guessed.
+fn restore_periodic(
+    order: usize,
+    dim: usize,
+    knots: &mut [f64],
+    rows: &mut [f64],
+    span_index: usize,
+) -> Result<(), Declined> {
+    let count = rows.len() / dim;
+    let degree = order - 1;
+    let too_few = if order == 3 {
+        count < 4
+    } else {
+        count < 2 * order - 2
+    };
+    if too_few {
+        return Err(Declined);
+    }
+    let (mut k0, mut k1) = (order - 2, count - 1);
+    for _ in 0..order - 2 {
+        knots[k1 + 1] = knots[k0 + 1] - knots[k0] + knots[k1];
+        k0 += 1;
+        k1 += 1;
+    }
+    let (mut k0, mut k1) = (order - 2, count - 1);
+    for _ in 0..order - 2 {
+        knots[k0 - 1] = knots[k1 - 1] - knots[k1] + knots[k0];
+        k0 -= 1;
+        k1 -= 1;
+    }
+    for i0 in 0..degree {
+        let i1 = count - degree + i0;
+        let (to, from) = if i0 > span_index { (i1, i0) } else { (i0, i1) };
+        rows.copy_within(from * dim..(from + 1) * dim, to * dim);
+    }
+    Ok(())
+}
+
 /// `surface.Knots{U,V}.InsertKnot(value, 1)`: `ON_NurbsSurface::InsertKnot(dir, value, 1)`.
 fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined> {
     let order = srf.order[dir];
@@ -446,9 +528,6 @@ fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined
     let (t0, t1) = domain(srf, dir);
     if value < t0 || value > t1 || value == t0 || value == t1 {
         return Ok(());
-    }
-    if order > 2 && knots_are_periodic(order, srf.count[dir], &srf.knots[dir]) {
-        return Err(Declined); // `ON_NurbsCurve::InsertKnot` restores periodic form: not ported
     }
     // `ON_Internal_ConvertToCurve`: one control point per row (dir 0) or column (dir 1).
     let n = size(srf);
@@ -462,9 +541,9 @@ fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined
             rows.extend_from_slice(&srf.cvs[(i * c1 + j) * n..(i * c1 + j + 1) * n]);
         }
     }
-    let hint = span_index(order, srf.count[dir], &srf.knots[dir], value, 0, 0);
+    // The row curve's CVs are non-rational `dim`-doubles: weights compare as coordinates.
     let mut knots = srf.knots[dir].clone();
-    insert_one_knot(order, dim, &mut knots, &mut rows, value, hint);
+    curve_insert_knot(order, dim, false, &mut knots, &mut rows, value)?;
     let count = rows.len() / dim;
     if count == srf.count[dir] {
         return Ok(());
@@ -869,6 +948,92 @@ mod tests {
             })
             .collect();
         surface([4, 4], &rows)
+    }
+
+    fn hex_bytes(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn hex_f64s(s: &str) -> Vec<f64> {
+        hex_bytes(s)
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .collect()
+    }
+
+    /// FNV-1a-64 of the f64 bytes of the CVs, KnotsU, KnotsV and `extra`.
+    fn fnv(s: &Surface, extra: &[f64]) -> String {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let all = s
+            .cvs
+            .iter()
+            .chain(&s.knots[0])
+            .chain(&s.knots[1])
+            .chain(extra);
+        for b in all.flat_map(|x| x.to_le_bytes()) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+        format!("{h:016x}")
+    }
+
+    /// Periodic knot insertion and the offsets built on it, against rhino3dm 8.35.0 and
+    /// the Python route: bit for bit (`tests/fixtures/surface_offset_periodic.txt`).
+    #[test]
+    fn periodic_knot_insertion_matches_rhino3dm_bit_for_bit() {
+        let text = include_str!("../tests/fixtures/surface_offset_periodic.txt");
+        let (mut curves, mut surfaces, mut offsets, mut folded) = (0, 0, 0, 0);
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f[0] {
+                "C" => {
+                    let order: usize = f[1].parse().unwrap();
+                    let rational = f[2] == "1";
+                    let dim = if rational { 4 } else { 3 };
+                    let mut knots = hex_f64s(f[3]);
+                    let mut rows = hex_f64s(f[4]);
+                    for v in hex_f64s(f[5]) {
+                        curve_insert_knot(order, dim, rational, &mut knots, &mut rows, v).unwrap();
+                    }
+                    let bits = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(&knots), bits(&hex_f64s(f[6])), "curve {curves} knots");
+                    assert_eq!(bits(&rows), bits(&hex_f64s(f[7])), "curve {curves} cvs");
+                    assert_eq!(
+                        curve_is_periodic(order, dim, rational, &knots, &rows),
+                        f[8] == "1"
+                    );
+                    curves += 1;
+                }
+                "S" => {
+                    let mut srf = read_surface(&hex_bytes(f[1])).unwrap();
+                    for (level, want) in f[2..].iter().enumerate() {
+                        if level > 0 {
+                            refine(&mut srf).unwrap();
+                        }
+                        assert_eq!(fnv(&srf, &[]), *want, "surface {surfaces} level {level}");
+                    }
+                    surfaces += 1;
+                }
+                "O" => {
+                    let srf = read_surface(&hex_bytes(f[1])).unwrap();
+                    let le = |h: &str| f64::from_le_bytes(hex_bytes(h).try_into().unwrap());
+                    let got = decide(&srf, le(f[2]), le(f[3]), f[4].parse().unwrap()).unwrap();
+                    match (got, f[5]) {
+                        (Outcome::Folded, "folded") => folded += 1,
+                        (Outcome::Fit(off, dev, true), "fit")
+                        | (Outcome::Fit(off, dev, false), "approx") => {
+                            assert_eq!(fnv(&off, &[dev]), f[6], "offset {offsets}");
+                        }
+                        (other, want) => panic!("offset {offsets}: {other:?}, want {want}"),
+                    }
+                    offsets += 1;
+                }
+                other => panic!("unknown row {other}"),
+            }
+        }
+        assert_eq!((curves, surfaces, offsets, folded), (10, 8, 16, 3));
     }
 
     #[test]
