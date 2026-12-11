@@ -21,6 +21,7 @@
 #include <GeomConvert_CompCurveToBSplineCurve.hxx>
 #include <GeomFill_BSplineCurves.hxx>
 #include <Geom_BezierCurve.hxx>
+#include <Law_Composite.hxx>
 #include <Law_Linear.hxx>
 #include <Law_S.hxx>
 #include <TopLoc_Location.hxx>
@@ -546,6 +547,109 @@ TopoDS_Shape pipe_build_flat_cap(const TopoDS_Wire& rail, const double r0, const
   return replay_airtight(tube) ? tube : cap_exact_candidate(tube, 1e-6);
 }
 
+// Variable-radius pipe tube through sorted (normalized_arc_length, radius) knots.
+// OURS: applies the chosen ShapeBlending between each pair of neighbouring stations
+// via Law_Composite (Law_Linear per span for Global, Law_S per span for Local).
+TopoDS_Shape pipe_build_tube_stations(const TopoDS_Wire& rail, const double* const params,
+                                      const double* const radii, const std::size_t count,
+                                      const std::uint32_t blend) {
+  if (count < 2 || params == nullptr || radii == nullptr) {
+    throw SurfaceRefusal{};
+  }
+  const BRepAdaptor_CompCurve adaptor(rail);
+  const double t0 = adaptor.FirstParameter();
+  gp_Pnt origin;
+  gp_Vec tangent;
+  adaptor.D1(t0, origin, tangent);
+  if (tangent.Magnitude() <= 0.0) {
+    throw SurfaceRefusal{};
+  }
+  const TopoDS_Wire profile =
+      BRepBuilderAPI_MakeWire(
+          BRepBuilderAPI_MakeEdge(new Geom_Circle(gp_Ax2(origin, gp_Dir(tangent)), 1.0)).Edge())
+          .Wire();
+  Handle(Law_Composite) comp = new Law_Composite(params[0], params[count - 1], 1e-7);
+  for (std::size_t i = 0; i + 1 < count; ++i) {
+    const double u0 = params[i];
+    const double u1 = params[i + 1];
+    const double v0 = radii[i];
+    const double v1 = radii[i + 1];
+    if (!(u1 > u0 && v0 > 0.0 && v1 > 0.0)) {
+      throw SurfaceRefusal{};
+    }
+    if (blend == 1) {
+      Handle(Law_S) seg = new Law_S();
+      seg->Set(u0, v0, u1, v1);
+      comp->ChangeLaws().Append(seg);
+    } else {
+      Handle(Law_Linear) seg = new Law_Linear();
+      seg->Set(u0, v0, u1, v1);
+      comp->ChangeLaws().Append(seg);
+    }
+  }
+  Handle(Law_Function) law = comp;
+  BRepOffsetAPI_MakePipeShell ps(rail);
+  ps.SetMode(false);
+  ps.SetTolerance(1e-7, 1e-7, 1e-4);
+  ps.SetLaw(profile, law, false, false);
+  ps.Build();
+  if (!ps.IsDone()) {
+    throw SurfaceKernelFailure{};
+  }
+  return ps.Shape();
+}
+
+TopoDS_Shape pipe_cap_tube(const TopoDS_Wire& rail, const TopoDS_Shape& tube, const double r0,
+                           const double r1, const std::uint32_t cap_mode) {
+  if (cap_mode == 0) {
+    return tube;
+  }
+  gp_Pnt p0, p1;
+  gp_Vec v0, v1;
+  bool closed = false;
+  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
+  if (closed) {
+    TopoDS_Solid solid;
+    if (!pipe_solid_from_closed_shell(tube, solid)) {
+      throw SurfaceRefusal{};
+    }
+    return solid;
+  }
+  if (cap_mode == 1) {
+    return replay_airtight(tube) ? tube : cap_exact_candidate(tube, 1e-6);
+  }
+  BRepBuilderAPI_Sewing sew(1e-6);
+  for (const TopoDS_Face& face : surface_explored_faces(tube)) {
+    sew.Add(face);
+  }
+  sew.Add(pipe_hemisphere_dome_face(p0, v0.Reversed(), r0));
+  sew.Add(pipe_hemisphere_dome_face(p1, v1, r1));
+  sew.Perform();
+  const TopoDS_Shape sewed = sew.SewedShape();
+  std::vector<TopoDS_Shell> shells;
+  for (TopExp_Explorer ex(sewed, TopAbs_SHELL); ex.More(); ex.Next()) {
+    shells.push_back(TopoDS::Shell(ex.Current()));
+  }
+  if (shells.size() != 1) {
+    throw SurfaceRefusal{};
+  }
+  BRepBuilderAPI_MakeSolid mk(shells[0]);
+  if (!mk.IsDone()) {
+    throw SurfaceRefusal{};
+  }
+  TopoDS_Solid solid = mk.Solid();
+  if (!replay_airtight(solid)) {
+    throw SurfaceRefusal{};
+  }
+  if (replay_volume(solid) < 0.0) {
+    solid = TopoDS::Solid(solid.Reversed());
+  }
+  if (!BRepAlgoAPI_Check(solid, true, true).IsValid()) {
+    throw SurfaceRefusal{};
+  }
+  return solid;
+}
+
 // Shrink a face's underlying surface to its active trim UV bounds (exact, no faceting).
 TopoDS_Face surface_shrink_face(const TopoDS_Face& face) {
   double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
@@ -815,6 +919,22 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_flat_cap(
   return surface_guard(context, [&](RecipeReplay& replay) {
     const TopoDS_Wire rail = pop_wire(replay);
     replay.stack.push_back(pipe_build_flat_cap(rail, r0, r1, blend));
+    return kOk;
+  });
+}
+
+// Exact variable-radius pipe along rail through sorted (param, radius) stations.
+// cap_mode: 0 None, 1 Flat, 2 Round.
+extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_stations(
+    void* const context, const double* const params, const double* const radii,
+    const std::size_t count, const std::uint32_t blend, const std::uint32_t cap_mode) noexcept {
+  if (blend > 2 || cap_mode > 2 || count < 2 || params == nullptr || radii == nullptr) {
+    return kInvalidArgument;
+  }
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire rail = pop_wire(replay);
+    const TopoDS_Shape tube = pipe_build_tube_stations(rail, params, radii, count, blend);
+    replay.stack.push_back(pipe_cap_tube(rail, tube, radii[0], radii[count - 1], cap_mode));
     return kOk;
   });
 }

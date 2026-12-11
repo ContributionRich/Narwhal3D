@@ -8084,7 +8084,8 @@ def edge_curve_data(geom):
 
 
 def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
-              cap_mode=None, inner_radius=None, inner_end_radius=None):
+              cap_mode=None, inner_radius=None, inner_end_radius=None,
+              stations=None):
     """An ANALYTIC pipe along `rail`, or None if OCCT cannot carry the rail.
 
     Returns the display proxy with its master registered, like the booleans. a
@@ -8093,7 +8094,9 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
     the ideal by 3.8e-05 and could never be exact, because its stations are samples.
 
     `end_radius` (different from `radius`) is the linear taper, ShapeBlending=Global: an
-    exact CONE face on a line rail, a smooth B-spline law sweep otherwise. `cap_mode="Round"`
+    exact CONE face on a line rail, a smooth B-spline law sweep otherwise. `stations` is an
+    optional sequence of ``(normalized_arc_length, radius)`` interior stations along the rail,
+    blended per span via OCCT ``Law_Composite`` (`OURS`). `cap_mode="Round"`
     closes open ends with exact OCCT hemispherical ``SPHERE`` faces, and `inner_radius` builds
     a two-wall hollow solid — all built and replayed natively via ``geometry_core``. All
     variants record durable recipes.
@@ -8106,9 +8109,26 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
         _decline("the rail could not be serialized for the kernel")
         return None
     effective_cap = str(cap_mode) if cap_mode is not None else ("Flat" if cap else "None")
+    station_list = list(stations) if stations else []
+    if station_list:
+        if inner_radius is not None:
+            _decline("Thick=Yes with intermediate radius stations is not implemented yet")
+            return None
+        from . import native_pipe
+        try:
+            station_list = native_pipe.normalize_stations(
+                station_list, is_diameter=False, thick=False
+            )
+        except (ValueError, native_pipe.NativePipeError) as exc:
+            _decline(str(exc))
+            return None
     recipe = {"kind": "pipe", "rail": profile, "radius": float(radius)}
     if end_radius is not None and abs(float(end_radius) - float(radius)) > 1e-12:
         recipe["end_radius"] = float(end_radius)
+        if blend != "Global":
+            recipe["blend"] = str(blend)
+    if station_list:
+        recipe["stations"] = [[float(p), float(r)] for p, r in station_list]
         if blend != "Global":
             recipe["blend"] = str(blend)
     if inner_radius is not None:

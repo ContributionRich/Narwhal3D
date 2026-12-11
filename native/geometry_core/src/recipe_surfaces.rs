@@ -39,6 +39,14 @@ extern "C" {
         blend: u32,
         cap_mode: u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_pipe_stations(
+        context: *mut c_void,
+        params: *const f64,
+        radii: *const f64,
+        count: usize,
+        blend: u32,
+        cap_mode: u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_sweep1(context: *mut c_void, binormal: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_edge_surface(
         context: *mut c_void,
@@ -99,6 +107,7 @@ const BLEND_OTHER: u32 = 2;
 const PIPE_CAP_NONE: u32 = 0;
 const PIPE_CAP_FLAT: u32 = 1;
 const PIPE_CAP_ROUND: u32 = 2;
+const PIPE_STATION_DUP_TOL: f64 = 1e-6;
 
 fn number(value: &Value, what: &str) -> Result<f64, Refusal> {
     value
@@ -153,6 +162,56 @@ fn pipe_blend_mode(value: Option<&Value>) -> u32 {
     }
 }
 
+fn pipe_stations(value: Option<&Value>) -> Result<Vec<(f64, f64)>, Refusal> {
+    let Some(raw) = value else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = list(raw, "the pipe stations")?;
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stations = Vec::with_capacity(items.len());
+    for item in items {
+        let pair = list(item, "a pipe radius station")?;
+        if pair.len() != 2 {
+            return Err(refuse(
+                "each pipe radius station must be a [param, radius] pair",
+            ));
+        }
+        let param = number(&pair[0], "the pipe station parameter")?;
+        let radius = number(&pair[1], "the pipe station radius")?;
+        if !(0.0..=1.0).contains(&param) {
+            return Err(refuse(format!(
+                "pipe station parameter must be between 0 and 1 (got {param})"
+            )));
+        }
+        if param <= PIPE_STATION_DUP_TOL || param >= 1.0 - PIPE_STATION_DUP_TOL {
+            return Err(refuse(format!(
+                "duplicate pipe radius station at rail endpoint ({param})"
+            )));
+        }
+        if radius <= 0.0 {
+            return Err(refuse(format!(
+                "a pipe station radius must be positive (got {radius})"
+            )));
+        }
+        stations.push((param, radius));
+    }
+    stations.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in stations.windows(2) {
+        if (pair[1].0 - pair[0].0).abs() <= PIPE_STATION_DUP_TOL {
+            return Err(refuse(format!(
+                "duplicate pipe radius station near parameter {}",
+                pair[1].0
+            )));
+        }
+    }
+    Ok(stations)
+}
+
 fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
     let need = |key: &str| {
         recipe.get(key).ok_or_else(|| {
@@ -177,10 +236,17 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
     };
     let cap = pipe_cap_mode(recipe.get("cap"))?;
     let blend = pipe_blend_mode(recipe.get("blend"));
+    let stations = pipe_stations(recipe.get("stations"))?;
 
     if inner_radius.is_none() && inner_end_radius.is_some() {
         return Err(refuse(
             "the \"pipe\" recipe's 'inner_end_radius' requires 'inner_radius'",
+        ));
+    }
+
+    if !stations.is_empty() && inner_radius.is_some() {
+        return Err(refuse(
+            "Thick pipe with intermediate radius stations is not implemented yet",
         ));
     }
 
@@ -214,6 +280,32 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
         return Err(refuse(format!(
             "a pipe radius must be positive (got {radius}, {r1})"
         )));
+    }
+
+    if !stations.is_empty() {
+        let mut params = Vec::with_capacity(stations.len() + 2);
+        let mut radii = Vec::with_capacity(stations.len() + 2);
+        params.push(0.0);
+        radii.push(radius);
+        for (p, r) in stations {
+            params.push(p);
+            radii.push(r);
+        }
+        params.push(1.0);
+        radii.push(r1);
+        let cap_mode = cap.unwrap_or(PIPE_CAP_NONE);
+        push_curve(replay, rail)?;
+        let status = unsafe {
+            narwhal_occt_adapter_replay_pipe_stations(
+                replay.context(),
+                params.as_ptr(),
+                radii.as_ptr(),
+                params.len(),
+                blend,
+                cap_mode,
+            )
+        };
+        return replay.check(status, kind);
     }
 
     if cap == Some(PIPE_CAP_ROUND) {
@@ -650,6 +742,22 @@ mod tests {
             (
                 format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"inner_end_radius":0.5}}"#),
                 "requires 'inner_radius'",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"stations":[[0.5,2],[0.5,3]]}}"#),
+                "duplicate pipe radius station",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"stations":[[0.0,2]]}}"#),
+                "duplicate pipe radius station",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"stations":[[0.5,0]]}}"#),
+                "station radius must be positive",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":2,"inner_radius":1,"stations":[[0.5,3]]}}"#),
+                "Thick pipe with intermediate radius stations",
             ),
             (r#"{"kind":"pipe","radius":1}"#.into(), "missing 'rail'"),
             (
