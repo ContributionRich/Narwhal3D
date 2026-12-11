@@ -263,3 +263,1087 @@ fn transcript_clone_and_last_command() {
         );
     }
 }
+
+fn stats() -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let rc = unsafe { narwhal_transcript_stats(out.as_mut_ptr(), 4) };
+    assert_eq!(rc, 0);
+    out
+}
+
+fn read_snapshot(handle: u64, snap: Reply) -> Vec<u8> {
+    let mut data = vec![0u8; snap.bytes as usize];
+    let mut needed = 0usize;
+    let rc = unsafe {
+        narwhal_transcript_read(
+            handle,
+            snap.token,
+            snap.revision,
+            if data.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                data.as_mut_ptr()
+            },
+            data.len(),
+            &mut needed,
+        )
+    };
+    assert_eq!(rc, 0);
+    assert_eq!(needed, snap.bytes as usize);
+    assert_eq!(narwhal_transcript_release(handle, snap.token), 0);
+    data
+}
+
+fn decode_u32_le(bytes: &[u8]) -> Vec<u32> {
+    assert_eq!(bytes.len() % 4, 0);
+    bytes
+        .chunks_exact(4)
+        .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect()
+}
+
+fn decode_u64_le(bytes: &[u8]) -> Vec<u64> {
+    assert_eq!(bytes.len() % 8, 0);
+    bytes
+        .chunks_exact(8)
+        .map(|chunk| {
+            u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ])
+        })
+        .collect()
+}
+
+struct XorShift64(u64);
+impl XorShift64 {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn range(&mut self, bound: usize) -> usize {
+        (self.next() as usize) % bound
+    }
+    fn range_i64(&mut self, low: i64, high: i64) -> i64 {
+        let span = (high - low) as u64;
+        low + (self.next() % span) as i64
+    }
+}
+
+fn py_slice_indices(len: usize, start: Option<i64>, stop: Option<i64>, step: i64) -> (i64, i64) {
+    let n = len as i64;
+    if step > 0 {
+        let s = match start {
+            None => 0,
+            Some(v) if v < 0 => (n + v).max(0),
+            Some(v) => v.min(n),
+        };
+        let e = match stop {
+            None => n,
+            Some(v) if v < 0 => (n + v).max(0),
+            Some(v) => v.min(n),
+        };
+        (s, e)
+    } else {
+        let s = match start {
+            None => n - 1,
+            Some(v) if v < 0 => (n + v).max(-1),
+            Some(v) => v.min(n - 1),
+        };
+        let e = match stop {
+            None => -1,
+            Some(v) if v < 0 => (n + v).max(-1),
+            Some(v) => v.min(n - 1),
+        };
+        (s, e)
+    }
+}
+
+#[test]
+fn transcript_abi_capabilities_layouts_and_probe_witness() {
+    let _guard = LOCK.lock().unwrap();
+    assert_eq!(narwhal_transcript_abi(), 1);
+    assert_eq!(narwhal_transcript_capabilities(), 7);
+    assert_eq!(std::mem::size_of::<Request>(), 40);
+    assert_eq!(std::mem::size_of::<Reply>(), 56);
+    let baseline = stats();
+    let (rc, created) = call(
+        0,
+        Request {
+            op: 0,
+            flags: 3, // normalize | unicode16
+            revision: 0,
+            a: 2,
+            b: 0,
+            c: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    let handle = created.handle;
+    let payload = wire(&[&cp("old"), &cp("> Box\r\n"), &cp("ΑΣ")]);
+    let (rc, s) = call(
+        handle,
+        Request {
+            op: 1,
+            revision: created.revision,
+            ..Request::default()
+        },
+        &payload,
+    );
+    assert_eq!((rc, s.len), (0, 2));
+    let (rc, proj) = call(
+        handle,
+        Request {
+            op: 4,
+            revision: s.revision,
+            a: 0,
+            b: 2,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!((rc, proj.count, proj.kind), (0, 2, 1));
+    assert_eq!(
+        parse_lines(&read_snapshot(handle, proj)).unwrap(),
+        vec![cp("> Box"), cp("ΑΣ")]
+    );
+    let (rc, last) = call(
+        handle,
+        Request {
+            op: 8,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!((rc, last.count, last.kind), (0, 1, 1));
+    assert_eq!(
+        parse_lines(&read_snapshot(handle, last)).unwrap(),
+        vec![cp("Box")]
+    );
+    let needle_bytes: Vec<u8> = cp("ας").iter().flat_map(|c| c.to_le_bytes()).collect();
+    let (rc, found) = call(
+        handle,
+        Request {
+            op: 5,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &needle_bytes,
+    );
+    assert_eq!((rc, found.count, found.kind), (0, 1, 2));
+    assert_eq!(decode_u64_le(&read_snapshot(handle, found)), vec![1]);
+    let (rc, exported) = call(
+        handle,
+        Request {
+            op: 7,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!((rc, exported.count, exported.kind), (0, 2, 3));
+    assert_eq!(
+        decode_u32_le(&read_snapshot(handle, exported)),
+        cp("> Box\nΑΣ\n")
+    );
+    assert_eq!(narwhal_transcript_close(handle), 0);
+    assert_eq!(stats(), baseline);
+}
+
+#[test]
+fn transcript_policies_and_sustained_ring() {
+    let _guard = LOCK.lock().unwrap();
+    let mut raw = Transcript::new(0, false, true);
+    let mut initial = vec![cp("> same\r\n"), vec![], cp("> same"), cp("a\nb")];
+    for i in 0..600 {
+        initial.push(cp(&i.to_string()));
+    }
+    raw.append(initial).unwrap();
+    assert_eq!(raw.lines.len(), 604);
+    assert_eq!(
+        raw.range(0, 4, 1).unwrap(),
+        vec![
+            &cp("> same\r\n")[..],
+            &[][..],
+            &cp("> same")[..],
+            &cp("a\nb")[..]
+        ]
+    );
+    raw.prune(raw.lines.len() - 200).unwrap();
+    assert_eq!(raw.lines.len(), 200);
+    for (idx, expected) in (400..600).enumerate() {
+        assert_eq!(
+            raw.lines[idx].as_ref(),
+            cp(&expected.to_string()).as_slice()
+        );
+    }
+    let (rc, mut h) = call(
+        0,
+        Request {
+            op: 0,
+            flags: 3,
+            a: 3,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    let handle = h.handle;
+    for i in 0..600 {
+        let line = cp(&format!("{i}\n\r\n"));
+        let (rc, next) = call(
+            handle,
+            Request {
+                op: 1,
+                revision: h.revision,
+                ..Request::default()
+            },
+            &wire(&[&line]),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(next.handle, handle);
+        h = next;
+    }
+    let (rc, snap) = call(
+        handle,
+        Request {
+            op: 4,
+            revision: h.revision,
+            a: 0,
+            b: h.len as i64,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        parse_lines(&read_snapshot(handle, snap)).unwrap(),
+        vec![cp("597"), cp("598"), cp("599")]
+    );
+    let (rc, cleared) = call(
+        handle,
+        Request {
+            op: 3,
+            revision: h.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!((rc, cleared.handle, cleared.len), (0, handle, 0));
+    let (rc, after) = call(
+        handle,
+        Request {
+            op: 1,
+            revision: cleared.revision,
+            ..Request::default()
+        },
+        &wire(&[&cp("next")]),
+    );
+    assert_eq!((rc, after.handle, after.len), (0, handle, 1));
+    assert_eq!(narwhal_transcript_close(handle), 0);
+}
+
+#[test]
+fn transcript_seeded_list_equivalence() {
+    let mut rng = XorShift64(707);
+    let mut t = Transcript::new(0, false, true);
+    let mut reference: Vec<Vec<u32>> = Vec::new();
+    let choices: [Vec<u32>; 5] = [
+        vec![],
+        cp("x\n\n"),
+        cp("> Line"),
+        vec![0xd800, 0x1f600, 0],
+        cp("ΑΣ İ e\u{0301}"),
+    ];
+    let steps = [-5i64, -1, 1, 3];
+    for _ in 0..3000 {
+        match rng.range(5) {
+            0 => {
+                let line = choices[rng.range(choices.len())].clone();
+                t.append(vec![line.clone()]).unwrap();
+                reference.push(line);
+            }
+            1 => {
+                let count = rng.range(8);
+                let batch: Vec<Vec<u32>> =
+                    (0..count).map(|_| cp(&rng.range(99).to_string())).collect();
+                t.append(batch.clone()).unwrap();
+                reference.extend(batch);
+            }
+            2 => {
+                let n = rng.range_i64(-20, 20);
+                let cut = if n < 0 {
+                    (reference.len() as i64 + n).max(0) as usize
+                } else {
+                    (n as usize).min(reference.len())
+                };
+                t.prune(cut).unwrap();
+                reference.drain(..cut);
+            }
+            3 => {
+                let start = Some(rng.range_i64(-30, 30));
+                let stop = Some(rng.range_i64(-30, 30));
+                let step = steps[rng.range(steps.len())];
+                let (s, e) = py_slice_indices(reference.len(), start, stop, step);
+                let actual: Vec<Vec<u32>> = t
+                    .range(s, e, step)
+                    .unwrap()
+                    .into_iter()
+                    .map(|l| l.to_vec())
+                    .collect();
+                let mut expected = Vec::new();
+                let mut i = s;
+                while if step > 0 { i < e } else { i > e } {
+                    expected.push(reference[i as usize].clone());
+                    i += step;
+                }
+                assert_eq!(actual, expected);
+            }
+            _ => {
+                t.prune(t.lines.len()).unwrap();
+                reference.clear();
+            }
+        }
+        assert_eq!(t.lines.len(), reference.len());
+        assert_eq!(t.lines.is_empty(), reference.is_empty());
+        let all: Vec<Vec<u32>> = t.lines.iter().map(|l| l.to_vec()).collect();
+        assert_eq!(all, reference);
+    }
+}
+
+#[test]
+fn transcript_indices_and_detached_snapshots() {
+    let _guard = LOCK.lock().unwrap();
+    let s = create();
+    let (rc, s) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &wire(&[&cp("a"), &cp("b"), &cp("c")]),
+    );
+    assert_eq!(rc, 0);
+    // Reverse slice, huge steps, empty tail, and invalid step=0 / out-of-bounds.
+    let (rc, rev_snap) = call(
+        s.handle,
+        Request {
+            op: 4,
+            revision: s.revision,
+            a: 2,
+            b: -1,
+            c: -1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        parse_lines(&read_snapshot(s.handle, rev_snap)).unwrap(),
+        vec![cp("c"), cp("b"), cp("a")]
+    );
+    let (rc, huge_fwd) = call(
+        s.handle,
+        Request {
+            op: 4,
+            revision: s.revision,
+            a: 0,
+            b: 3,
+            c: i64::MAX,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        parse_lines(&read_snapshot(s.handle, huge_fwd)).unwrap(),
+        vec![cp("a")]
+    );
+    let (rc, huge_rev) = call(
+        s.handle,
+        Request {
+            op: 4,
+            revision: s.revision,
+            a: 2,
+            b: -1,
+            c: i64::MIN,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        parse_lines(&read_snapshot(s.handle, huge_rev)).unwrap(),
+        vec![cp("c")]
+    );
+    assert_eq!(
+        call(
+            s.handle,
+            Request {
+                op: 4,
+                revision: s.revision,
+                a: 0,
+                b: 3,
+                c: 0,
+                flags: 0,
+            },
+            &[],
+        )
+        .0,
+        1
+    );
+    assert_eq!(
+        call(
+            s.handle,
+            Request {
+                op: 4,
+                revision: s.revision,
+                a: 0,
+                b: 4,
+                c: 1,
+                flags: 0,
+            },
+            &[],
+        )
+        .0,
+        1
+    );
+    // Detached snapshot survives clear().
+    let (rc, snap) = call(
+        s.handle,
+        Request {
+            op: 4,
+            revision: s.revision,
+            a: 0,
+            b: 3,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    let (rc, cleared) = call(
+        s.handle,
+        Request {
+            op: 3,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!((rc, cleared.len), (0, 0));
+    assert_eq!(
+        parse_lines(&read_snapshot(s.handle, snap)).unwrap(),
+        vec![cp("a"), cp("b"), cp("c")]
+    );
+    let (rc, empty_tail) = call(
+        s.handle,
+        Request {
+            op: 4,
+            revision: cleared.revision,
+            a: 0,
+            b: 0,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!((rc, empty_tail.count), (0, 0));
+    assert!(parse_lines(&read_snapshot(s.handle, empty_tail))
+        .unwrap()
+        .is_empty());
+    assert_eq!(narwhal_transcript_close(s.handle), 0);
+}
+
+#[test]
+fn transcript_unicode_lower_not_casefold() {
+    let mut t = Transcript::new(0, false, true);
+    let lines = vec![
+        cp("ΑΣ"),
+        cp("ΣΑ"),
+        cp("1\u{0345}Σ"),
+        cp("A\u{0345}Σ"),
+        cp("İ"),
+        cp("ẞ"),
+        cp("e\u{0301}😀"),
+        vec![0xd800, b'A' as u32],
+        cp("> Box"),
+    ];
+    t.append(lines).unwrap();
+    assert_eq!(t.search(&cp("ας")).unwrap(), vec![0]);
+    assert!(t.search(&cp("ασ")).unwrap().is_empty());
+    assert_eq!(t.search(&cp("σα")).unwrap(), vec![1]);
+    // 1\u0345Σ has no preceding Cased -> non-final sigma; A\u0345Σ has preceding Cased -> final sigma.
+    assert_eq!(t.search(&cp("1\u{0345}σ")).unwrap(), vec![2]);
+    assert_eq!(t.search(&cp("a\u{0345}ς")).unwrap(), vec![3]);
+    assert_eq!(t.search(&cp("i\u{0307}")).unwrap(), vec![4]);
+    assert_eq!(t.search(&cp("ß")).unwrap(), vec![5]);
+    assert!(t.search(&cp("ss")).unwrap().is_empty());
+    assert_eq!(t.search(&[0xd800, b'a' as u32]).unwrap(), vec![7]);
+    assert_eq!(t.search(&cp("😀")).unwrap(), vec![6]);
+    assert_eq!(t.search(&cp("Box")).unwrap(), vec![8]);
+    assert_eq!(t.last_command(), vec![&cp("Box")[..]]);
+    t.append(vec![cp("> ")]).unwrap();
+    assert_eq!(t.last_command(), vec![&[] as &[u32]]);
+    t.prune(t.lines.len()).unwrap();
+    assert!(t.last_command().is_empty());
+}
+
+#[test]
+fn transcript_full_unicode_lower_domain() {
+    for unicode16 in [false, true] {
+        let mut t = Transcript::new(0, false, unicode16);
+        let mut start = 0u32;
+        while start < 0x110000 {
+            let end = (start + 8192).min(0x110000);
+            let chunk: Vec<u32> = (start..end).collect();
+            t.prune(t.lines.len()).unwrap();
+            t.append(vec![chunk.clone()]).unwrap();
+            assert_eq!(t.lines[0].as_ref(), chunk.as_slice());
+            let lowered = lower(&chunk, unicode16);
+            assert_eq!(t.search(&lowered).unwrap(), vec![0], "chunk {start:#x}");
+            start = end;
+        }
+    }
+}
+
+#[test]
+fn transcript_append_many_atomic_admission() {
+    let _guard = LOCK.lock().unwrap();
+    let s = create();
+    let (rc, s) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &wire(&[&cp("original")]),
+    );
+    assert_eq!(rc, 0);
+    // Out-of-range codepoint in second line must not commit first line.
+    let bad = wire(&[&cp("yes"), &[0x110000]]);
+    assert_eq!(
+        call(
+            s.handle,
+            Request {
+                op: 1,
+                revision: s.revision,
+                ..Request::default()
+            },
+            &bad,
+        )
+        .0,
+        1
+    );
+    // Truncated wire payload must not mutate.
+    let mut truncated = wire(&[&cp("yes"), &cp("truncated")]);
+    truncated.pop();
+    assert_eq!(
+        call(
+            s.handle,
+            Request {
+                op: 1,
+                revision: s.revision,
+                ..Request::default()
+            },
+            &truncated,
+        )
+        .0,
+        1
+    );
+    // Empty append succeeds cleanly while preserving original line.
+    let (rc, s2) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &wire(&[]),
+    );
+    assert_eq!((rc, s2.len), (0, 1));
+    let (rc, snap) = call(
+        s2.handle,
+        Request {
+            op: 4,
+            revision: s2.revision,
+            a: 0,
+            b: 1,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        parse_lines(&read_snapshot(s2.handle, snap)).unwrap(),
+        vec![cp("original")]
+    );
+    assert_eq!(narwhal_transcript_close(s2.handle), 0);
+}
+
+#[test]
+fn transcript_projection_traffic_and_single_batch() {
+    let _guard = LOCK.lock().unwrap();
+    let s = create();
+    let all: Vec<Vec<u32>> = (0..20_000).map(|i| cp(&i.to_string())).collect();
+    let refs: Vec<&[u32]> = all.iter().map(Vec::as_slice).collect();
+    let (rc, s) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &wire(&refs),
+    );
+    assert_eq!((rc, s.len), (0, 20_000));
+    let (rc, tail) = call(
+        s.handle,
+        Request {
+            op: 4,
+            revision: s.revision,
+            a: 19_985,
+            b: 20_000,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!((rc, tail.count), (0, 15));
+    assert!(tail.bytes < 1000);
+    let expected_tail: Vec<Vec<u32>> = (19_985..20_000).map(|i| cp(&i.to_string())).collect();
+    assert_eq!(
+        parse_lines(&read_snapshot(s.handle, tail)).unwrap(),
+        expected_tail
+    );
+    let new_wire = wire(&[&cp("new")]);
+    assert_eq!(new_wire.len(), 4 + 4 + 3 * 4);
+    let (rc, s2) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &new_wire,
+    );
+    assert_eq!((rc, s2.len), (0, 20_001));
+    let (rc, one) = call(
+        s2.handle,
+        Request {
+            op: 4,
+            revision: s2.revision,
+            a: 20_000,
+            b: 20_001,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        parse_lines(&read_snapshot(s2.handle, one)).unwrap(),
+        vec![cp("new")]
+    );
+    assert_eq!(narwhal_transcript_close(s2.handle), 0);
+}
+
+#[test]
+fn transcript_lifetime_copy_stats_and_admission() {
+    let _guard = LOCK.lock().unwrap();
+    let baseline = stats();
+    // Invalid create flags rejected without allocating an instance.
+    assert_eq!(
+        call(
+            0,
+            Request {
+                op: 0,
+                flags: 4,
+                ..Request::default()
+            },
+            &[],
+        )
+        .0,
+        1
+    );
+    assert_eq!(stats(), baseline);
+    let s = create();
+    let (rc, s) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &wire(&[&cp("data")]),
+    );
+    assert_eq!(rc, 0);
+    // Stale revision on clone rejected without allocating an instance.
+    assert_eq!(
+        call(
+            s.handle,
+            Request {
+                op: 6,
+                revision: s.revision + 1,
+                ..Request::default()
+            },
+            &[],
+        )
+        .0,
+        2
+    );
+    assert_eq!(stats()[0], baseline[0] + 1);
+    let (rc, cloned) = call(
+        s.handle,
+        Request {
+            op: 6,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_ne!(cloned.handle, s.handle);
+    let (rc, cloned2) = call(
+        cloned.handle,
+        Request {
+            op: 1,
+            revision: cloned.revision,
+            ..Request::default()
+        },
+        &wire(&[&cp("independent")]),
+    );
+    assert_eq!((rc, cloned2.len), (0, 2));
+    // Original unchanged.
+    let (rc, snap) = call(
+        s.handle,
+        Request {
+            op: 4,
+            revision: s.revision,
+            a: 0,
+            b: 1,
+            c: 1,
+            flags: 0,
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    // Wrong revision read rejected.
+    let mut needed = 0usize;
+    let mut buf = vec![0u8; snap.bytes as usize];
+    unsafe {
+        assert_eq!(
+            narwhal_transcript_read(
+                s.handle,
+                snap.token,
+                snap.revision + 1,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut needed
+            ),
+            2
+        );
+        // Invalid read arguments rejected with rc=1.
+        assert_eq!(
+            narwhal_transcript_read(
+                s.handle,
+                snap.token,
+                snap.revision,
+                buf.as_mut_ptr(),
+                buf.len(),
+                std::ptr::null_mut()
+            ),
+            1
+        );
+        assert_eq!(
+            narwhal_transcript_read(
+                s.handle,
+                snap.token,
+                snap.revision,
+                std::ptr::null_mut(),
+                1,
+                &mut needed
+            ),
+            1
+        );
+        assert_eq!(
+            narwhal_transcript_read(
+                s.handle,
+                snap.token,
+                snap.revision,
+                buf.as_mut_ptr(),
+                MAX_WIRE + 1,
+                &mut needed
+            ),
+            1
+        );
+    }
+    assert_eq!(
+        parse_lines(&read_snapshot(s.handle, snap)).unwrap(),
+        vec![cp("data")]
+    );
+    assert_eq!(narwhal_transcript_close(s.handle), 0);
+    assert_eq!(narwhal_transcript_close(s.handle), 2);
+    assert_eq!(
+        call(
+            s.handle,
+            Request {
+                op: 1,
+                revision: s.revision,
+                ..Request::default()
+            },
+            &wire(&[&cp("closed")]),
+        )
+        .0,
+        2
+    );
+    assert_eq!(narwhal_transcript_close(cloned.handle), 0);
+    assert_eq!(stats(), baseline);
+}
+
+#[test]
+fn transcript_export_op7_golden_and_surrogate() {
+    let _guard = LOCK.lock().unwrap();
+    let s = create();
+    let (rc, empty_exp) = call(
+        s.handle,
+        Request {
+            op: 7,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!((rc, empty_exp.count, empty_exp.bytes), (0, 0, 0));
+    assert!(read_snapshot(s.handle, empty_exp).is_empty());
+    let (rc, s) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &wire(&[&cp("a\ninside"), &cp("İ😀")]),
+    );
+    assert_eq!(rc, 0);
+    let (rc, exp) = call(
+        s.handle,
+        Request {
+            op: 7,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!((rc, exp.count), (0, 2));
+    assert_eq!(
+        decode_u32_le(&read_snapshot(s.handle, exp)),
+        cp("a\ninside\nİ😀\n")
+    );
+    let (rc, s) = call(
+        s.handle,
+        Request {
+            op: 3,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    let (rc, s) = call(
+        s.handle,
+        Request {
+            op: 1,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &wire(&[&[0xd800]]),
+    );
+    assert_eq!(rc, 0);
+    let (rc, sur_exp) = call(
+        s.handle,
+        Request {
+            op: 7,
+            revision: s.revision,
+            ..Request::default()
+        },
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        decode_u32_le(&read_snapshot(s.handle, sur_exp)),
+        vec![0xd800, 10]
+    );
+    assert_eq!(narwhal_transcript_close(s.handle), 0);
+}
+
+#[test]
+fn transcript_extreme_limits_and_normalization() {
+    let mut t = Transcript::new(usize::MAX, true, true);
+    t.append(vec![cp("x\r\n\r\n")]).unwrap();
+    assert_eq!(t.lines.len(), 1);
+    assert_eq!(t.lines[0].as_ref(), cp("x").as_slice());
+}
+
+#[test]
+fn transcript_stress_lifecycle_memory_and_interrupted_reads() {
+    let _guard = LOCK.lock().unwrap();
+    let mut rng = XorShift64(70717);
+    let baseline = stats();
+    let mut last_handle = 0u64;
+    for cycle in 0..200usize {
+        let mut s = create();
+        assert!(s.handle > last_handle);
+        last_handle = s.handle;
+        let initial: Vec<Vec<u32>> = (0..512)
+            .map(|i| {
+                let mut line = cp(&format!("{cycle}:{i}:ΑΣ😀"));
+                line.push(0xd800);
+                line
+            })
+            .collect();
+        let refs: Vec<&[u32]> = initial.iter().map(Vec::as_slice).collect();
+        let (rc, next) = call(
+            s.handle,
+            Request {
+                op: 1,
+                revision: s.revision,
+                ..Request::default()
+            },
+            &wire(&refs),
+        );
+        assert_eq!(rc, 0);
+        s = next;
+        let (rc, snapshot) = call(
+            s.handle,
+            Request {
+                op: 4,
+                revision: s.revision,
+                a: 0,
+                b: initial.len() as i64,
+                c: 1,
+                flags: 0,
+            },
+            &[],
+        );
+        assert_eq!(rc, 0);
+        let mut reference = initial.clone();
+        for _ in 0..30 {
+            let count = 1 + rng.range(19);
+            let batch: Vec<Vec<u32>> = (0..count)
+                .map(|_| vec![b'x' as u32; rng.range(50)])
+                .collect();
+            let batch_refs: Vec<&[u32]> = batch.iter().map(Vec::as_slice).collect();
+            let (rc, next) = call(
+                s.handle,
+                Request {
+                    op: 1,
+                    revision: s.revision,
+                    ..Request::default()
+                },
+                &wire(&batch_refs),
+            );
+            assert_eq!(rc, 0);
+            s = next;
+            reference.extend(batch);
+            let cut = rng.range(reference.len() + 1);
+            let (rc, next) = call(
+                s.handle,
+                Request {
+                    op: 2,
+                    revision: s.revision,
+                    a: cut as i64,
+                    ..Request::default()
+                },
+                &[],
+            );
+            assert_eq!(rc, 0);
+            s = next;
+            reference.drain(..cut);
+            let tail_start = reference.len().saturating_sub(15);
+            let (rc, tail_snap) = call(
+                s.handle,
+                Request {
+                    op: 4,
+                    revision: s.revision,
+                    a: tail_start as i64,
+                    b: reference.len() as i64,
+                    c: 1,
+                    flags: 0,
+                },
+                &[],
+            );
+            assert_eq!(rc, 0);
+            assert_eq!(
+                parse_lines(&read_snapshot(s.handle, tail_snap)).unwrap(),
+                reference[tail_start..]
+            );
+        }
+        let (rc, other) = call(
+            s.handle,
+            Request {
+                op: 6,
+                revision: s.revision,
+                ..Request::default()
+            },
+            &[],
+        );
+        assert_eq!(rc, 0);
+        let (rc, other_cleared) = call(
+            other.handle,
+            Request {
+                op: 3,
+                revision: other.revision,
+                ..Request::default()
+            },
+            &[],
+        );
+        assert_eq!(rc, 0);
+        let (rc, _) = call(
+            other.handle,
+            Request {
+                op: 1,
+                revision: other_cleared.revision,
+                ..Request::default()
+            },
+            &wire(&[&cp("independent")]),
+        );
+        assert_eq!(rc, 0);
+        if cycle % 2 == 1 {
+            assert_eq!(
+                parse_lines(&read_snapshot(s.handle, snapshot)).unwrap(),
+                initial
+            );
+            assert_eq!(narwhal_transcript_close(s.handle), 0);
+        } else {
+            assert_eq!(narwhal_transcript_close(s.handle), 0);
+            let mut needed = 0usize;
+            let rc = unsafe {
+                narwhal_transcript_read(
+                    s.handle,
+                    snapshot.token,
+                    snapshot.revision,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut needed,
+                )
+            };
+            assert_eq!(rc, 2);
+        }
+        assert_eq!(narwhal_transcript_close(other.handle), 0);
+        if cycle % 25 == 0 {
+            assert_eq!(stats(), baseline);
+        }
+    }
+    assert_eq!(stats(), baseline);
+}

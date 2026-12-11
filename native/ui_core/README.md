@@ -179,8 +179,7 @@ flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo build -
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_editor.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_callers.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_layout.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_mutations.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_benchmark.py
+scripts/source_tools.sh ui-gate --target-dir /tmp/narwhal-ui-core
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_textfield.py
 ```
 

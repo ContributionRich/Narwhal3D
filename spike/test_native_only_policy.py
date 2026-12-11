@@ -171,7 +171,6 @@ class PolicyTests(unittest.TestCase):
         # Construct policy-negative tokens so this test source receives the same audit.
         subjects = {
             'narwhal3d/native_transcript.py': b'class subject:\n    pass\n'.replace(b'subject', b'Owner'),
-            'spike/test_ui_transcript_model.py': b'with manager() as subject:\n    pass\n'.replace(b'subject', b'owner'),
             'native/ui_core/src/transcript_ffi.rs': (
                 b'struct Snapshot {\n    subject: u64,\n}\n'
                 b'fn reply(handle: u64, subject: &Transcript) -> Reply { todo!() }\n'
@@ -197,10 +196,6 @@ class PolicyTests(unittest.TestCase):
                 b'class subject:\n    """subject: private attribution"""\n',
                 b'class subject:  # subject: private attribution\n    pass\n',
                 b'subject: Base\n'),
-            'spike/test_ui_transcript_model.py': (
-                b'# with manager() as subject:\n', b'text = "as subject:"\n',
-                b'with manager() as subject:  # subject: private attribution\n    pass\n',
-                b'def unrelated(subject: int):\n    pass\n'),
             'native/application_core/src/object_registry.rs': (
                 b'// subject: u64\n', b'/* subject: u64 */',
                 b'const NOTE: &str = "subject: private";',
@@ -228,7 +223,7 @@ class PolicyTests(unittest.TestCase):
         self.native_case('ui_documentation_describes_mandatory_native_policy')
 
     def test_script_helper_import_closure_is_not_a_phantom_spike_file(self):
-        entries = {'spike/test_ui_core_gate.py': (
+        entries = {'spike/test_ui_helper_probe.py': (
             '100644', b'from test_release_ui_core import add_transcript_fixture\n')}
         required = audit.required_public_paths(entries)
         self.assertIn('scripts/test_release_ui_core.py', required)
