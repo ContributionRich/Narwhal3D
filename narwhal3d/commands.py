@@ -14950,7 +14950,7 @@ class UngroupCmd(Command):
         return None, True             # MEASURED (research_all_13 #177): silent
 
 
-def _selected_surface_edges(ctx, only_closed):
+def _selected_surface_edges(ctx, only_closed, names=None):
     """The exact edges of the selected surfaces, as ``(display_name, layer_index, curve)``.
 
     Shared by `DupEdge` (`only_closed=False`, every edge) and `DupBorder`
@@ -14969,7 +14969,13 @@ def _selected_surface_edges(ctx, only_closed):
     the display proxy's facets. A curve or point has no edges, so it is
     skipped (it contributes nothing to duplicate).
     """
-    sel = _selection_names(ctx)
+    if names is None:
+        sel = _selection_names(ctx)
+    else:
+        sel = {}
+        for nm in names:
+            if nm:
+                sel.setdefault(str(nm).lower(), str(nm))
     out = []
     for nm in sorted(sel.values()):
         geom = ctx.geom_by_name(nm)
@@ -14990,94 +14996,100 @@ def _selected_surface_edges(ctx, only_closed):
     return out
 
 
-class DupEdgeCmd(Command):
+class _DupEdgesBase(Command):
+    """Shared selection, sticky `OutputLayer`, and Rust layer-routing base for
+    `DupEdge` and `DupBorder` (#453)."""
+
+    steps = [("Select surfaces or polysurfaces:", OBJECTS_MULTI)]
+    preselect_names = 1
+    cancel_on_empty_set = True
+    records_undo = True
+    _only_closed = False
+    _base_name = "Edge"
+    _empty_msg = ""
+    _done_label = ""
+    _sticky_output_layer: dict[str, str] = {}
+    options = (
+        opts.Option("OutputLayer", opts.ENUM,
+                    default="Current", choices=("Current", "Input"),
+                    help=("Current places the curves on the current layer; "
+                          "Input places them on the same layer as each input.")),
+    )
+
+    def __init__(self):
+        super().__init__()
+        self.opt["OutputLayer"] = _DupEdgesBase._sticky_output_layer.get(
+            self.name, "Current")
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "OutputLayer":
+            if value not in ("Current", "Input"):
+                self.opt["OutputLayer"] = _DupEdgesBase._sticky_output_layer.get(
+                    self.name, "Current")
+                return (f"{self.name}: OutputLayer must be Current or Input "
+                        f"(got {value!r})"), False
+            _DupEdgesBase._sticky_output_layer[self.name] = value
+        return super().on_option_set(option, value, ctx)
+
+    def on_mode(self, name, ctx):
+        return f"{self.name}: the {name} option is not implemented yet", False
+
+    def execute(self, ctx: NarwhalContext):
+        names = self.args[0] if self.args else None
+        edges = _selected_surface_edges(ctx, only_closed=self._only_closed, names=names)
+        if not edges:
+            return self._empty_msg, True
+        mode = self.opt.get("OutputLayer") or "Current"
+        if mode not in ("Current", "Input"):
+            return (f"{self.name}: OutputLayer must be Current or Input "
+                    f"(got {mode!r})"), True
+        resolved = []
+        for _nm, layer_index, curve in edges:
+            try:
+                out_layer = native_project.resolve_output_layer(
+                    mode, input_layer=layer_index)
+            except (ValueError, RuntimeError) as exc:
+                return str(exc), True
+            resolved.append((out_layer, curve))
+        ctx.note_change(self.name)
+        for out_layer, curve in resolved:
+            ctx.add_geometry(curve, self._base_name, layer_index=out_layer)
+        return (f"Duplicate {self._done_label} -- {len(resolved)} curve(s) "
+                "from the selection"), True
+
+
+class DupEdgeCmd(_DupEdgesBase):
     """`DupEdge` -- duplicate the edges of the selected surfaces as curves.
 
-    (the command behavior): "Select the edges of a surface, mesh or
-    SubD object." Zero-step and selection-driven (the `Group` / `Unisolate`
-    shape): it acts on the current selection and creates a NEW curve object for
-    EVERY edge of each selected surface -- a cylinder's two rim circles AND its
-    seam line, a box's twelve straight lines.
-
-    The curves come from `bridge.extract_subobject(geom, "edge", id)`  --
-    the EXACT edges of the analytic master/recipe, never the display proxy's
-    facets (rule 0). `OutputLayer` (Current/Input) is a documented option that
-    is not built, so typing it reports that by name (the explicit-refusal policy).
-
-    `DupBorder` is the closed-rim variant (see `DupBorderCmd`): the same edges
-    minus the open ones (a cylinder's seam, a box's straight lines).
+    Selection-driven with sticky `OutputLayer=Current/Input` (default `Current`,
+    matching `Project` #196 and routed through Rust `native_project.resolve_output_layer`).
+    Exact curves come from `bridge.extract_subobject(geom, "edge", id)`.
     """
 
     name = "DupEdge"
     description = "Create curves from the edges of the selected surfaces."
-    steps = []
-    records_undo = True        # new curve objects are added -- undoable
-    options = (
-        opts.Option("OutputLayer", opts.MODE,
-                    help="Specifies the layer for the results (Current or Input)."),
-    )
-
-    def on_mode(self, name, ctx):
-        return f"DupEdge: the {name} option is not implemented yet", False
-
-    def execute(self, ctx: NarwhalContext):
-        edges = _selected_surface_edges(ctx, only_closed=False)
-        if not edges:
-            return ("DupEdge: select a surface or polysurface first "
-                    "(a curve or point has no edges to duplicate)"), True
-        made = 0
-        for _nm, layer_index, curve in edges:
-            if made == 0:
-                ctx.note_change("DupEdge")
-            ctx.add_geometry(curve, "Edge", layer_index=layer_index)
-            made += 1
-        return f"Duplicate Edge -- {made} curve(s) from the selection", True
+    _only_closed = False
+    _base_name = "Edge"
+    _done_label = "Edge"
+    _empty_msg = ("DupEdge: select a surface or polysurface first "
+                  "(a curve or point has no edges to duplicate)")
 
 
-class DupBorderCmd(Command):
+class DupBorderCmd(_DupEdgesBase):
     """`DupBorder` -- duplicate the CLOSED boundary of the selected surfaces.
 
-    (the command behavior): `DupBorder` is `DupEdge` restricted to
-    the closed rim edges -- the boundary loops of a surface, not its interior
-    seams or straight lines. Zero-step and selection-driven, like `DupEdge`.
-
-    distinction (probed): a cylinder is 3 edges -- two CLOSED circles
-    (its rim) plus one OPEN line (its seam); a cone is a closed base circle plus
-    an open apex-edge; a box is 12 open lines with NO closed boundary. So
-    `DupBorder` on a box yields NOTHING (correct) while `DupEdge` yields all 12.
-
-    The gate: a cylinder's `DupBorder` gives two circles of the EXACT
-    radius -- each extracted rim is a degree-2 rational curve whose tight
-    bounding box spans exactly 2r in the plane (radius = r to < 1e-9).
-
-    The curves come from `bridge.extract_subobject`  -- exact, never the
-    proxy's facets (rule 0). `OutputLayer` is refused by name (the explicit-refusal policy).
+    `DupEdge` restricted to closed rim edges (`curve.IsClosed`), with sticky
+    `OutputLayer=Current/Input` (default `Current`, matching `Project` #196 and
+    routed through Rust `native_project.resolve_output_layer`).
     """
 
     name = "DupBorder"
     description = "Create curves from the closed boundary of the selected surfaces."
-    steps = []
-    records_undo = True        # new curve objects are added -- undoable
-    options = (
-        opts.Option("OutputLayer", opts.MODE,
-                    help="Specifies the layer for the results (Current or Input)."),
-    )
-
-    def on_mode(self, name, ctx):
-        return f"DupBorder: the {name} option is not implemented yet", False
-
-    def execute(self, ctx: NarwhalContext):
-        edges = _selected_surface_edges(ctx, only_closed=True)
-        if not edges:
-            return ("DupBorder: the selected surfaces have no closed boundary "
-                    "(a box's edges are all open lines)"), True
-        made = 0
-        for _nm, layer_index, curve in edges:
-            if made == 0:
-                ctx.note_change("DupBorder")
-            ctx.add_geometry(curve, "Border", layer_index=layer_index)
-            made += 1
-        return f"Duplicate Border -- {made} curve(s) from the selection", True
+    _only_closed = True
+    _base_name = "Border"
+    _done_label = "Border"
+    _empty_msg = ("DupBorder: the selected surfaces have no closed boundary "
+                  "(a box's edges are all open lines)")
 
 
 class PurgeCmd(Command):

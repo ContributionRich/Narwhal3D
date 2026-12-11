@@ -2877,4 +2877,171 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn output_layer_v2_current_input_policy_and_ffi_safety() {
+        use std::mem::MaybeUninit;
+
+        // Pure Rust policy for Current vs Input (shared by Project, DupEdge, DupBorder).
+        assert_eq!(
+            resolve_project_output_layer_v2("Current", Some(2), None, &[]),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_project_output_layer_v2("Input", Some(2), None, &[]),
+            Ok(Some(2))
+        );
+        assert_eq!(
+            resolve_project_output_layer_v2("Input", None, None, &[]),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_project_output_layer_v2("Input", Some(-1), None, &[]),
+            Err(OutputLayerError::InvalidInput)
+        );
+        assert_eq!(
+            resolve_project_output_layer_v2("", Some(2), None, &[]),
+            Err(OutputLayerError::UnknownLayer)
+        );
+
+        let cur = b"Current";
+        let inp = b"Input";
+        let bad_utf8 = [0xFFu8, 0xFEu8];
+
+        unsafe {
+            // Current -> OK and writes -1 into uninitialized out_layer.
+            let mut out_cur = MaybeUninit::<i32>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    cur.as_ptr(),
+                    cur.len(),
+                    1,
+                    2,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    out_cur.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert_eq!(out_cur.assume_init(), -1);
+
+            // Input -> OK and writes layer index B (2) into uninitialized out_layer.
+            let mut out_inp = MaybeUninit::<i32>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    inp.as_ptr(),
+                    inp.len(),
+                    1,
+                    2,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    out_inp.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert_eq!(out_inp.assume_init(), 2);
+
+            // Null out_layer -> ERR_INVALID.
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    inp.as_ptr(),
+                    inp.len(),
+                    1,
+                    2,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                ERR_INVALID
+            );
+
+            // Invalid boolean flag (has_input_layer > 1) -> ERR_INVALID.
+            let mut out_err = MaybeUninit::<i32>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    inp.as_ptr(),
+                    inp.len(),
+                    2,
+                    2,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    out_err.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+
+            // Negative input layer -> ERR_INVALID.
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    inp.as_ptr(),
+                    inp.len(),
+                    1,
+                    -5,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    out_err.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+
+            // Invalid UTF-8 mode -> ERR_INVALID.
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    bad_utf8.as_ptr(),
+                    bad_utf8.len(),
+                    1,
+                    2,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    out_err.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+
+            // Pointer overlap: mode_ptr aliases out_layer -> ERR_INVALID.
+            let mut overlap_buf = [0i32; 4];
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    overlap_buf.as_ptr().cast::<u8>(),
+                    std::mem::size_of::<i32>(),
+                    1,
+                    2,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    overlap_buf.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+
+            // Pointer overlap: layer_names_ptr aliases out_layer -> ERR_INVALID.
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    inp.as_ptr(),
+                    inp.len(),
+                    1,
+                    2,
+                    0,
+                    0,
+                    overlap_buf.as_ptr().cast::<u8>(),
+                    std::mem::size_of::<i32>(),
+                    overlap_buf.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+        }
+    }
 }
