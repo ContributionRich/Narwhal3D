@@ -13349,8 +13349,9 @@ class ExtendCmd(Command):
     near-end (Start) selection and the boundary-object form ("Select a boundary
     object") are OUTSTANDING -- the latter needs curve/curve intersection
     against the boundary and is a separate task. `Type=Arc`'s `Center` / `ToPoint`
-    sub-options and `Join` (Yes/No) are the pick / non-merge forms and are
-    likewise outstanding.
+    sub-options are outstanding. `Join` supports ``Merge`` (default), ``Yes``
+    (PolyCurve of untouched original plus extension), and ``No`` (original kept
+    untouched, extension added as a new curve).
 
     **Object management (flagged):** the reference CAD application's `Join` default is MERGE --
     "the extension is merged into the curve itself rather than added as a
@@ -13535,77 +13536,74 @@ class ExtendCmd(Command):
                           "curves smooth. Line: a tangent line. Arc: a tangent "
                           "arc. Smooth: a curvature-continuous curve (not "
                           "implemented yet).")),
-        # MEASURED (R5 Extend): "Join=Merge" is shown; Merge is what is built.
         opts.Option("Join", opts.ENUM, choices=("Merge", "Yes", "No"), default="Merge",
-                    help="Merge: the extension becomes part of the curve."),
+                    help=("Merge: the extension becomes part of the curve. "
+                          "Yes: join the extension with the untouched original into a PolyCurve. "
+                          "No: add the extension as a separate curve.")),
     )
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Join" and value != "Merge":
-            self.opt["Join"] = "Merge"
-            return f"Extend: Join={value} is not implemented yet", False
-        return super().on_option_set(option, value, ctx)
 
     def execute(self, ctx: NarwhalContext):
         lines = []
         style = self.opt.get("Type", "Natural")
         tol = _document_tolerance(ctx)
-        for name, pick in self._targets:
-            geom = ctx.geom_by_name(name)
-            if not isinstance(geom, r3.Curve):
-                lines.append(f"Extend: {name!r} is not a curve (extending a point, surface "
-                             f"or edge is not implemented yet)")
-                continue
-            end = self._nearest_end(geom, pick)
-            try:
-                length = (self._length if self._length is not None
-                          else self._length_to_boundary(ctx, geom, end, style, tol))
-            except ValueError as e:
-                lines.append(f"Extend: {name}: {e}")
-                continue
-            lines.append(self._extend_one(ctx, name, geom, end, length))
+        bracket = (len(self._targets) > 1
+                   and hasattr(ctx, "begin_undo")
+                   and hasattr(ctx, "end_undo"))
+        if bracket:
+            ctx.begin_undo(self.name)
+        try:
+            for name, pick in self._targets:
+                geom = ctx.geom_by_name(name)
+                if not isinstance(geom, r3.Curve):
+                    lines.append(f"Extend: {name!r} is not a curve (extending a point, surface "
+                                 f"or edge is not implemented yet)")
+                    continue
+                end = self._nearest_end(geom, pick)
+                try:
+                    length = (self._length if self._length is not None
+                              else self._length_to_boundary(ctx, geom, end, style, tol))
+                except ValueError as e:
+                    lines.append(f"Extend: {name}: {e}")
+                    continue
+                lines.append(self._extend_one(ctx, name, geom, end, length))
+        finally:
+            if bracket:
+                ctx.end_undo()
         return "\n".join(lines) or "Extend: nothing was extended", True
 
     def _extend_one(self, ctx, name, geom, end, length):
         if not isinstance(geom, r3.Curve):
-            # Extend works on curves. A point, surface or edge is not a curve, and
-            # "extending a surface edge" is the boundary-object form, which is a
-            # separate task -- report it rather than ship something else (the explicit-refusal policy).
             return (f"Extend: {name!r} is not a curve (Extend works on curves; "
                     "extending a point, surface or edge is not implemented yet)"), True
 
-        # `end` is fixed at the curve's End: the reference CAD application resolves it from the click
-        # NEAREST the end, and a typed length has no click (the Start / near-end
-        # selection is outstanding -- see the docstring). The kernel is the
-        # authority on the geometry, and its ValueError messages are written to
-        # be surfaced verbatim (Smooth, Natural-on-free-form, Arc-on-non-arc,
-        # closed, non-positive length).
+        join_mode = self.opt.get("Join", "Merge")
+        style = self.opt.get("Type", "Natural")
         try:
+            plan = extend.plan_extend_output(end, join_mode)
             result = extend.extend_curve(
                 geom, end, float(length),
-                style=self.opt.get("Type", "Natural"),
-                tolerance=_document_tolerance(ctx))
+                style=style,
+                tolerance=_document_tolerance(ctx),
+                join=join_mode)
         except ValueError as e:
             return str(e)
 
-        # one undo record for the whole change -- the input removal and the
-        # extension add are a SINGLE undo step, the same shape as Project. the reference CAD application's
-        # Join default is MERGE, whose net effect is ONE longer curve, so we
-        # remove the input and add the extension (not an in-place merge --
-        # keeping the input's name/ID is outstanding, see the docstring/entry).
         ctx.note_change(self.name)
         layer_index = _layer_index_of(ctx, name)
-        oid = ctx.model.object_id_by_name(name)
-        if oid is not None:
-            ctx.model.remove_object(oid)
-        ob = ctx.object_by_name(name)
-        if ob is not None:
-            _remove_object_from_scene(ob)
+        if plan.replace_original:
+            oid = ctx.model.object_id_by_name(name)
+            if oid is not None:
+                ctx.model.remove_object(oid)
+            ob = ctx.object_by_name(name)
+            if ob is not None:
+                _remove_object_from_scene(ob)
         base = "Line" if isinstance(result, r3.LineCurve) else "Curve"
         _, display_name = ctx.add_geometry(result, base, layer_index)
-        t = self.opt.get("Type", "Natural")
-        return (f"Extended {name} by {_num(length)} (Type={t}) -> {display_name} "
-                f"(input replaced)")
+        action = ("input replaced" if join_mode == "Merge"
+                  else "joined" if join_mode == "Yes"
+                  else "input kept")
+        return (f"Extended {name} by {_num(length)} (Type={style}, Join={join_mode}) -> "
+                f"{display_name} ({action})")
 
 
 class DivideCmd(Command):
