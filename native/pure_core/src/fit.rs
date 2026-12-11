@@ -898,8 +898,9 @@ pub(crate) fn rebuild_surface_record(
     let cum_u = axis_arc_table(srf, 0, du, dv)?;
     let cum_v = axis_arc_table(srf, 1, du, dv)?;
 
-    let m_u = (point_count_u * 6).clamp(32, 192);
-    let m_v = (point_count_v * 6).clamp(32, 192);
+    let max_samples = MAX_SURFACE_AXIS_POINTS * 4;
+    let m_u = (point_count_u * 6).clamp(32, max_samples);
+    let m_v = (point_count_v * 6).clamp(32, max_samples);
     let count_u_s = if closed_u { m_u } else { m_u + 1 };
     let count_v_s = if closed_v { m_v } else { m_v + 1 };
     let s_params: Vec<f64> = (0..count_u_s).map(|i| i as f64 / m_u as f64).collect();
@@ -1348,6 +1349,36 @@ mod tests {
             worst_plane_err < 1e-12,
             "sampled plane error {worst_plane_err} exceeded 1e-12"
         );
+    }
+
+    #[test]
+    fn rebuild_surface_high_point_count_stays_overdetermined() {
+        let plane = bicubic_plane_surface();
+        for &nu in &[200usize, MAX_SURFACE_AXIS_POINTS] {
+            let (rebuilt, dev) = rebuild_surface_record(&plane, nu, 3, 4, 3, false, false).unwrap();
+            assert_eq!(rebuilt.order, [4, 4]);
+            assert_eq!(rebuilt.count, [nu, 4]);
+            assert!(
+                dev < 1e-12,
+                "high-count ({nu}x4) plane deviation too large: {dev}"
+            );
+            let du = crate::surface_offset::domain(&rebuilt, 0);
+            let dv = crate::surface_offset::domain(&rebuilt, 1);
+            let mut worst = 0.0_f64;
+            for i in 0..=25 {
+                let u = du.0 + (du.1 - du.0) * (i as f64 / 25.0);
+                for j in 0..=25 {
+                    let v = dv.0 + (dv.1 - dv.0) * (j as f64 / 25.0);
+                    let pt = crate::surface_offset::point_at(&rebuilt, u, v).unwrap();
+                    let expected_z = 0.3 * pt[0] - 0.2 * pt[1] + 1.5;
+                    worst = worst.max((pt[2] - expected_z).abs());
+                }
+            }
+            assert!(
+                worst < 1e-12,
+                "high-count ({nu}x4) sampled plane error {worst} exceeded 1e-12"
+            );
+        }
     }
 
     #[test]
