@@ -55,6 +55,7 @@ from . import ui_icon_data
 from . import ai_transport
 from . import ai_settings_popup
 from . import textfield
+from . import native_text_layout
 from . import glyphs
 from . import shell_popup
 from . import selection_menu
@@ -388,6 +389,10 @@ def _draw_centered_panel_text(rect, text, size, color):
     width, height = blf.dimensions(_DEFAULT_FONT_ID, text)
     _draw_text((rect[0]+rect[2]-width)/2, (rect[1]+rect[3]-height)/2,
                text, size, color)
+
+
+#: Persistent native single-line text layout session for the command bar (#213).
+_command_field_layout = native_text_layout.SingleLineTextLayout()
 
 
 def _text_width(text, size=13.0, font_id=_DEFAULT_FONT_ID) -> float:
@@ -2249,13 +2254,12 @@ def draw_command_bar(context=None):
             trailing_space = 0.0
 
         field = shell_input.sync(st.input_buffer)
-        selected = field.selection()
-        sel_range = (
-            (_text_width(field.text[:selected[0]], input_font),
-             _text_width(field.text[:selected[1]], input_font))
-            if selected is not None else None
+        caret_x, sel_range = _command_field_layout.layout_field(
+            field,
+            size=input_font,
+            dpi_scale=_ui_scale(),
+            font_id=_DEFAULT_FONT_ID,
         )
-        caret_x = _text_width(field.text[:field.caret], input_font)
 
         global _cmdbar_snapshot
         snap = _get_cmdbar_layout().publish_console(

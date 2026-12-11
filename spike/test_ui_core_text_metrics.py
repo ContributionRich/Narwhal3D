@@ -281,6 +281,126 @@ class TextMetricsParityTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "blf module is unavailable"):
                 native_layout.qualify_against_blf([("AV fi", 45.0)])
 
+    def test_single_line_layout_parity_invalidation_and_redraw_callbacks(self):
+        field = textfield.TextField("AV fi 日本語 e\u0301", multiline=False)
+        field.set_caret(2)
+        field.set_caret(6, select=True)
+        layout = native_layout.SingleLineTextLayout()
+        try:
+            calls = 0
+
+            def counting_measure(sub: str) -> float:
+                nonlocal calls
+                calls += 1
+                return shaped_measure(sub)
+
+            caret_x, sel_rect = layout.layout_field(
+                field, size=14.0, dpi_scale=1.0, measure=counting_measure
+            )
+            spans = [(0, len(field.text))]
+            ref_caret = textfield.caret_xy(spans, field.text, field.caret, shaped_measure, 14.0)[0]
+            ref_sel = textfield.selection_rects(spans, field.text, field.selection(), shaped_measure)[0]
+            self.assertEqual(caret_x, ref_caret)
+            self.assertEqual(sel_rect, (ref_sel[1], ref_sel[2]))
+            first_calls = calls
+            self.assertGreater(first_calls, 0)
+
+            # 20 steady-state redraws in the same epoch invoke 0 host callbacks.
+            for _ in range(20):
+                cx, sr = layout.layout_field(
+                    field, size=14.0, dpi_scale=1.0, measure=counting_measure
+                )
+                self.assertEqual((cx, sr), (ref_caret, (ref_sel[1], ref_sel[2])))
+            self.assertEqual(calls, first_calls)
+            self.assertGreater(layout.stats().cache_hits, 0)
+
+            # Text edit invalidates epoch deterministically via editor text_revision.
+            field.insert("X")
+            before_resets = layout.stats().epoch_resets
+            cx2, sr2 = layout.layout_field(
+                field, size=14.0, dpi_scale=1.0, measure=counting_measure
+            )
+            self.assertIsNone(sr2)
+            self.assertEqual(
+                cx2,
+                textfield.caret_xy([(0, len(field.text))], field.text, field.caret, shaped_measure, 14.0)[0],
+            )
+            self.assertEqual(layout.stats().epoch_resets, before_resets + 1)
+
+            # DPI/size/font/style/shaping changes each invalidate epoch.
+            for kwargs in (
+                {"size": 21.0, "dpi_scale": 1.5},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1, "font_revision": 2},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1, "font_revision": 2, "style_revision": 2},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1, "font_revision": 2, "style_revision": 2, "shaping_epoch": 2},
+            ):
+                prev = layout.stats().epoch_resets
+                layout.layout_field(field, measure=counting_measure, **kwargs)
+                self.assertEqual(layout.stats().epoch_resets, prev + 1)
+
+            # Distinct TextField instance with same initial text_revision still invalidates.
+            other = textfield.TextField("Different", multiline=False)
+            prev = layout.stats().epoch_resets
+            cx_other, _ = layout.layout_field(
+                other, size=21.0, dpi_scale=1.5, font_id=1, font_revision=2,
+                style_revision=2, shaping_epoch=2, measure=counting_measure,
+            )
+            self.assertEqual(layout.stats().epoch_resets, prev + 1)
+            self.assertEqual(cx_other, shaped_measure("Different"))
+        finally:
+            layout.close()
+
+    def test_draw_command_bar_uses_native_single_line_layout_without_inline_python(self):
+        ui_src = (ROOT / "narwhal3d" / "ui.py").read_text(encoding="utf-8")
+        self.assertIn("_command_field_layout = native_text_layout.SingleLineTextLayout()", ui_src)
+        self.assertIn("_command_field_layout.layout_field(", ui_src)
+        self.assertNotIn("_text_width(field.text[:left]", ui_src)
+        self.assertNotIn("_text_width(field.text[:right]", ui_src)
+        self.assertNotIn("_text_width(field.text[:field.caret]", ui_src)
+
+    def test_blf_qualification_corpus_and_command_field_when_blender_present(self):
+        try:
+            import blf  # noqa: F401
+        except ImportError:
+            self.skipTest("Blender blf module unavailable on offline Python host")
+
+        for dpi_scale in (1.0, 1.25, 1.5, 2.0):
+            res = native_layout.qualify_against_blf(
+                list(native_layout.BLF_QUALIFICATION_CORPUS),
+                font_id=0,
+                size=14.0,
+                dpi_scale=dpi_scale,
+            )
+            self.assertTrue(res["qualified"])
+            self.assertEqual(res["samples"], len(native_layout.BLF_QUALIFICATION_CORPUS))
+
+        # Verify production SingleLineTextLayout directly against live BLF.
+        layout = native_layout.SingleLineTextLayout()
+        try:
+            field = textfield.TextField("ExtrudeCrv AV fi 日本語 e\u0301", multiline=False)
+            field.set_caret(3)
+            field.set_caret(14, select=True)
+            cx, sr = layout.layout_field(field, size=14.0, dpi_scale=1.0, font_id=0)
+            blf.size(0, 14.0)
+            self.assertEqual(cx, float(blf.dimensions(0, field.text[:field.caret])[0]))
+            self.assertEqual(
+                sr,
+                (
+                    float(blf.dimensions(0, field.text[:3])[0]),
+                    float(blf.dimensions(0, field.text[:14])[0]),
+                ),
+            )
+            cb_before = layout.stats().callback_count
+            for _ in range(10):
+                self.assertEqual(
+                    layout.layout_field(field, size=14.0, dpi_scale=1.0, font_id=0),
+                    (cx, sr),
+                )
+            self.assertEqual(layout.stats().callback_count, cb_before)
+        finally:
+            layout.close()
+
 
 if __name__ == "__main__":
     unittest.main()
