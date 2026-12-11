@@ -265,20 +265,27 @@ class CompactIntegration(unittest.TestCase):
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         print(result.stdout, flush=True)
+        from narwhal3d import undo
+        # One real Undo step around the edit: the native history captures the exact
+        # masters with the payload, and Undo/Redo restore through that capture only.
+        stack = undo.UndoStack()
+        stack.begin('Edit tail')
         before = m.snapshot()
+        stack.capture(before)
         self.assertIs(kernel.master_of(before.by_id[master_id]['geometry']), shape)
         obj = m.file.Objects.FindId(ids[-1])
         obj.Attributes.SetUserString('tail', 'changed')
         moved = obj.Geometry.Duplicate()
         moved.Translate(r3.Vector3d(1, 0, 0))
         self.assertTrue(m.replace_geometry(ids[-1], moved))
+        stack.end()
         after = m.snapshot()
         self.assertIs(before.by_id[ids[0]], after.by_id[ids[0]])
         self.assertIsNot(before.by_id[ids[-1]], after.by_id[ids[-1]])
-        m.restore(before)
+        self.assertEqual(stack.undo(m.snapshot(), restore=m.restore).name, 'Edit tail')  # back to `before`
         self.assertEqual(m.file.Objects.FindId(ids[-1]).Attributes.GetUserString('tail'), 'original')
         self.assertEqual(m.file.Objects.FindId(ids[-1]).Geometry.PointAt(0).X, 0)
-        m.restore(after)
+        self.assertEqual(stack.redo(m.snapshot(), restore=m.restore).name, 'Edit tail')  # forward to `after`
         self.assertEqual(m.file.Objects.FindId(ids[-1]).Attributes.GetUserString('tail'), 'changed')
         self.assertEqual(m.file.Objects.FindId(ids[-1]).Geometry.PointAt(0).X, 1)
         build = m._snapshot_document
