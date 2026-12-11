@@ -387,12 +387,54 @@ class SaveAsCmd(SaveCmd):
         return filedialog.unavailable_hint(), False
 
 
+def _publish_exclusive(temporary, folder, filename, first_name):
+    """Atomically publish `temporary` to a free incremental path in `folder` without overwriting."""
+    import shutil
+    from . import native_pure
+
+    next_name = first_name
+    for attempt in range(16):
+        if attempt > 0:
+            next_name = native_pure.next_incremental_save_name(
+                filename, os.listdir(folder), case_insensitive=(os.name == "nt")
+            )
+        target = os.path.join(folder, next_name)
+        try:
+            os.link(temporary, target)
+            return target
+        except FileExistsError:
+            continue
+        except OSError:
+            if os.name == "nt":
+                try:
+                    os.rename(temporary, target)
+                    return target
+                except FileExistsError:
+                    continue
+            try:
+                fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+            except FileExistsError:
+                continue
+            try:
+                with os.fdopen(fd, "wb") as dst, open(temporary, "rb") as src:
+                    shutil.copyfileobj(src, dst)
+            except Exception:
+                try:
+                    os.unlink(target)
+                except OSError:
+                    pass
+                raise
+            return target
+    raise FileExistsError("too many concurrent filename collisions while publishing incremental copy")
+
+
 class IncrementalSaveCmd(_FileCommand):
     name = "IncrementalSave"
     description = "Save a sequentially-numbered copy without changing the current model."
     steps = []
 
     def begin(self, ctx):
+        import tempfile
         from . import narwhal_document, native_pure, save_queue
 
         save_queue.drain()
@@ -407,38 +449,39 @@ class IncrementalSaveCmd(_FileCommand):
         if not os.path.isdir(folder):
             return f"IncrementalSave: the folder {folder!r} does not exist -- nothing was saved", True
         try:
-            existing = os.listdir(folder)
             next_name = native_pure.next_incremental_save_name(
-                filename, existing, case_insensitive=(os.name == "nt")
+                filename, os.listdir(folder), case_insensitive=(os.name == "nt")
             )
         except (OSError, native_pure.NativeIncrementalSaveError) as exc:
             return str(exc), True
         target = os.path.join(folder, next_name)
-        if _export_route(target):
-            import tempfile
-            temporary = None
-            try:
-                fd, temporary = tempfile.mkstemp(prefix=".narwhal-incremental-", suffix=".3dm", dir=folder)
-                os.close(fd)
-                if not app.model.save(temporary) or os.path.getsize(temporary) == 0:
-                    raise OSError("the document writer reported failure")
-                os.replace(temporary, target)
-            except Exception as exc:  # noqa: BLE001
-                return f"IncrementalSave: could not save {target}: {exc}", True
-            finally:
-                if temporary and os.path.exists(temporary):
-                    os.unlink(temporary)
-            return f"IncrementalSave: saved copy {target} -- the current model is unchanged", True
-        norm_target, err = _normalise(target)
-        if err:
-            return f"IncrementalSave: {err}", True
+        is_3dm = bool(_export_route(target))
+        if not is_3dm:
+            _, err = _normalise(target)
+            if err:
+                return f"IncrementalSave: {err}", True
+        temporary = None
         try:
-            ok = narwhal_document.save_model(app.model, norm_target)
-            if not ok or not os.path.exists(norm_target) or os.path.getsize(norm_target) == 0:
-                raise OSError("the native document writer reported failure")
+            fd, temporary = tempfile.mkstemp(
+                prefix=".narwhal-incremental-", suffix=INTERCHANGE_EXT if is_3dm else EXT, dir=folder
+            )
+            os.close(fd)
+            if is_3dm:
+                # Preview embeds inside the .3dm bytes; defer shadow capture until `published` exists.
+                ok = app.model.save(temporary, shadow=False)
+            else:
+                ok = narwhal_document.save_model(app.model, temporary)
+            if not ok or not os.path.exists(temporary) or os.path.getsize(temporary) == 0:
+                raise OSError("the document writer reported failure")
+            published = _publish_exclusive(temporary, folder, filename, next_name)
         except Exception as exc:  # noqa: BLE001
-            return f"IncrementalSave: could not save {norm_target}: {exc}", True
-        return f"IncrementalSave: saved copy {norm_target} -- the current model is unchanged", True
+            return f"IncrementalSave: could not save {target}: {exc}", True
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+        if is_3dm:
+            app.model._mirror_shadow(published, 8)
+        return f"IncrementalSave: saved copy {published} -- the current model is unchanged", True
 
     def execute(self, ctx):          # pragma: no cover - begin() always finishes
         return self.begin(ctx)

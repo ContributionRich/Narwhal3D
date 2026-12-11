@@ -1,6 +1,7 @@
 # MEASURED 2026-12-03: state.py resolve_command (AST-extracted, exec'd verbatim) over the live registry.
 # typed (escaped)<TAB>resolved key or -
 # 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
+# 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
 a	addtogroup
 b	blendcrv
 c	cageedit
@@ -248,7 +249,7 @@ ij	-
 ik	insertknot
 il	-
 im	import
-in	insertknot
+in	incrementalsave
 io	-
 ip	-
 iq	-

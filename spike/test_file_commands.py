@@ -512,7 +512,13 @@ def run():
     os.makedirs(inc_dir, exist_ok=True)
     os.environ["NARWHAL3D_DATA_DIR"] = os.path.join(TMP, "data_inc")
     try:
-        from narwhal3d import file_commands as _fc, native_pure as _np
+        from narwhal3d import (
+            file_commands as _fc,
+            kernel as _kernel,
+            narwhal_document as _ndoc,
+            native_pure as _np,
+        )
+        from narwhal3d.kernel import occt_backend as _occt
 
         # Untitled model: refused by name, nothing written, no dialog.
         fresh()
@@ -525,24 +531,39 @@ def run():
               "IncrementalSave on an Untitled model refuses by name and writes nothing",
               f"calls={kinds(fake)} msg={last()!r}")
 
-        # Save to A 001.narwhal, then modify it.
+        # Save to A 001.narwhal, then modify it with an exact-master cylinder.
         a001 = os.path.join(inc_dir, "A 001.narwhal")
         filedialog.set_backend(Fake(save=[(OK, a001)]))
         app_state.feed_line("Save")
-        draw_line("w0,15,0", "w10,15,0")
+        app_state.feed_line("Cylinder")
+        app_state.feed_line("w0,0,0")
+        app_state.feed_line("5")
+        app_state.feed_line("10")
         check(app_state.doc_path == a001 and app_state.doc_modified(),
               "IncrementalSave setup: modified model at A 001.narwhal")
         rec_before = list(_fc.recent_items())
         undo_serial_before = app_state.ctx.undo.top_serial
 
         # Run IncrementalSave -> writes A 002.narwhal; model path, modified flag,
-        # recent list, and Undo stack are all untouched.
+        # recent list, and Undo stack are all untouched, and reopened A 002 keeps
+        # its exact analytic cylinder master ({CYLINDER: 1, PLANE: 2}).
         filedialog.set_backend(Fake())
         app_state.feed_line("IncrementalSave")
         a002 = os.path.join(inc_dir, "A 002.narwhal")
         check(os.path.exists(a002) and objects_in(a002) == 2,
               "IncrementalSave writes A 002.narwhal with current object count",
               f"exists={os.path.exists(a002)} objs={objects_in(a002)} msg={last()!r}")
+        reopened_a002 = _ndoc.load_model(a002)
+        _ndoc.commit_masters(reopened_a002)
+        exact_objs = [o for o in reopened_a002.file.Objects
+                      if _kernel.representation_of(o.Geometry) == _kernel.ANALYTIC_MASTER]
+        cyl_master = _kernel.master_of(exact_objs[0].Geometry) if exact_objs else None
+        cyl_faces = _occt.face_types(cyl_master) if cyl_master is not None else {}
+        check(len(exact_objs) == 1
+              and cyl_master is not None
+              and cyl_faces == {"CYLINDER": 1, "PLANE": 2},
+              "reopened A 002.narwhal preserves exact cylinder master ({CYLINDER: 1, PLANE: 2})",
+              f"count={len(exact_objs)} faces={cyl_faces!r}")
         check(app_state.doc_path == a001 and app_state.model.path == a001,
               "IncrementalSave leaves doc_path and model.path at A 001.narwhal",
               f"doc_path={app_state.doc_path!r} model.path={app_state.model.path!r}")
@@ -593,6 +614,43 @@ def run():
         check(os.path.exists(m002) and m001_after == b"KEEP_M001",
               "IncrementalSave on extensionless path checks collisions against .narwhal",
               f"exists={os.path.exists(m002)} msg={last()!r}")
+
+        # Exclusive publish never overwrites a file created after the initial collision probe.
+        race_tmp = os.path.join(inc_dir, ".narwhal-race-tmp.narwhal")
+        race_taken = os.path.join(inc_dir, "Race 002.narwhal")
+        with open(race_tmp, "wb") as _h:
+            _h.write(b"NEW_COPY")
+        with open(race_taken, "wb") as _h:
+            _h.write(b"CONCURRENT_EXISTING")
+        try:
+            pub = _fc._publish_exclusive(race_tmp, inc_dir, "Race 001.narwhal", "Race 002.narwhal")
+        finally:
+            if os.path.exists(race_tmp):
+                os.unlink(race_tmp)
+        with open(race_taken, "rb") as _h:
+            race_taken_after = _h.read()
+        with open(pub, "rb") as _h:
+            pub_bytes = _h.read()
+        check(os.path.basename(pub) == "Race 003.narwhal"
+              and race_taken_after == b"CONCURRENT_EXISTING"
+              and pub_bytes == b"NEW_COPY",
+              "IncrementalSave exclusive publish retries instead of overwriting a concurrent file",
+              f"pub={pub!r} taken={race_taken_after!r}")
+
+        # .3dm IncrementalSave defers shadow capture to the published path (never the deleted temp).
+        shadow_paths = []
+        orig_shadow = app_state.model._mirror_shadow
+        app_state.model._mirror_shadow = lambda p, v=8: shadow_paths.append(p)
+        try:
+            app_state.doc_path = os.path.join(inc_dir, "Part 001.3dm")
+            app_state.model.path = app_state.doc_path
+            app_state.feed_line("IncrementalSave")
+        finally:
+            app_state.model._mirror_shadow = orig_shadow
+        part002 = os.path.join(inc_dir, "Part 002.3dm")
+        check(os.path.exists(part002) and shadow_paths == [part002],
+              ".3dm IncrementalSave records shadow capture only for the published target path",
+              f"exists={os.path.exists(part002)} shadow_paths={shadow_paths!r}")
 
         # Missing DLL raises named NativeIncrementalSaveError (no Python fallback).
         prev_env = os.environ.get("NARWHAL_PURE_CORE")
