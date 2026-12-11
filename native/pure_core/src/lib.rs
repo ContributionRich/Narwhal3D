@@ -37,6 +37,7 @@ pub mod coords_message;
 pub mod coords_owned;
 pub mod cplane_ops;
 pub mod curve_direction;
+pub mod curve_extend;
 pub mod curve_fillet;
 pub mod curvex;
 pub mod curvex_cut_policy;

@@ -440,178 +440,53 @@ def _tess():
     return tessellate
 
 
-def _knot_groups(curve, lo, hi):
-    """[value, multiplicity] of every DISTINCT interior knot of a NurbsCurve, plus its
-    degree; ([], 0) for a curve with no knot list (an ArcCurve, a brep edge). One read
-    of the knot vector serves both the corner list and the probe sizing."""
-    knots = getattr(curve, "Knots", None)
-    if knots is None:
-        return [], 0
-    try:
-        vals = knots.ToList()
-        degree = int(curve.Degree)
-    except Exception:  # noqa: BLE001
-        return [], 0
-    eps = (hi - lo) * 1e-9
-    groups = []
-    for v in sorted(vals):
-        if lo + eps < v < hi - eps:
-            if groups and abs(v - groups[-1][0]) <= eps:
-                groups[-1][1] += 1
-            else:
-                groups.append([v, 1])
-    return groups, degree
-
-
-#: - probe samples per knot span when sizing a display span (a span is one
-#: polynomial piece, so 4 intervals see its bends), the probe for an ArcCurve (uniform
-#: in angle, so 8 x 45 degrees covers a full circle), and for any other curve with no
-#: knot list (a brep edge's proxy), which may hide many spans. Derivative evaluation
-#: dominates this path on large files, so probe counts stay deliberately bounded.
-PROBE_PER_SPAN = 4
-PROBE_ARC = 8
+#: - the probe for any curve with no knot list (a brep edge's proxy), which may hide
+#: many spans; `_edge_display_segments` sizes an edge with it. Derivative evaluation
+#: dominates this path on large files, so the probe stays deliberately bounded.
 PROBE_NO_KNOTS = 24
-PROBE_MAX = 512
 
 
 def _display_params(curve, tolerance: float):
     """Display sample parameters for ONE smooth (non-polyline, non-PolyCurve) curve.
 
-    The curve is cut into PIECES at its genuine C0 corners (`_interior_knot_params`,
-    the full-multiplicity knots -- ), so every corner is a sample exactly and is
-    never chorded away. Each piece is probed uniformly in parameter (`PROBE_PER_SPAN`
-    per knot span) and the probe's real turn and curvature size it
-    (`tessellate.piece_needs`):
-
-    * a one-span piece (almost every piece of a real file) is walked uniformly with
-      `piece_segments_for`'s count, aligned to the probe so its samples are reused;
-    * a many-span (or degree > 3) piece places its vertices evenly in NEED
-      (`need_positions`), so a gentle stretch is not drawn at the density of the
-      piece's tightest bend, then bisects any segment whose midpoint is off by more
-      than the tolerance (`_need_spaced`).
-
-    Simple knots are not forced.
+    Placed in Rust (`native_display`, `display.rs`): the curve is cut into PIECES at its
+    genuine C0 corners (full-multiplicity interior knots), so every corner is a sample
+    exactly and is never chorded away; each piece is probed uniformly in parameter (4 a
+    knot span; 8 for an arc and 24 for another curve with no knot list) and the probe's
+    real turn and curvature size it. A one-span piece is walked uniformly; a many-span (or
+    degree > 3) piece places its vertices evenly in NEED and bisects any segment whose
+    midpoint is off by more than the tolerance. Simple knots are not forced.
     """
     return _display_samples(curve, tolerance)[0]
 
 
-def _display_samples(curve, tolerance: float):
-    """(params, points) of `_display_params`.
+_curve_display_refusal = None
 
-    With the pure-core library loaded a `NurbsCurve` is tessellated in Rust
-    (`native_display`), which repeats `_python_display_samples` bit for bit on
-    Linux/glibc, the only runtime where that is measured (other runtimes keep Python).
-    MEASURED (i7-9700K, 301 open cubics of 4-20 points): 3.0 ms per curve in Python,
-    most of it rhino3dm evaluations. Other curves keep the Python route."""
+
+def last_curve_display_refusal():
+    """Why the last curve drew no display vertices, or None."""
+    return _curve_display_refusal
+
+
+def _display_samples(curve, tolerance: float):
+    """(params, points) of `_display_params`, from Rust (`native_display`) for every curve
+    class: NurbsCurve, ArcCurve, LineCurve, PolylineCurve and PolyCurve.
+
+    A curve Rust cannot read (another class, a 2-D record, a curve openNURBS cannot
+    evaluate) draws NOTHING: ``([], [])``, its reason logged (logger narwhal3d.display)
+    and kept in `last_curve_display_refusal()`. Display only: the vertices are never the
+    geometry, and no other route guesses at them."""
+    global _curve_display_refusal
     try:
         from . import native_display
     except ImportError:          # loaded standalone (tests / probes)
         import native_display
-    native = native_display.display_samples(curve, tolerance)
-    if native is not None:
-        return native
-    return _python_display_samples(curve, tolerance)
-
-
-def _python_display_samples(curve, tolerance: float):
-    """The Python `_display_samples`. The probe samples are REUSED as display
-    vertices wherever the count lines up (n divides the probe count), so a piece that
-    needs 1, 2, 4 or 8 segments costs no evaluation beyond its probe -- rhino3dm
-    evaluations dominate the cost on large files."""
-    tess = _tess()
-    d = curve.Domain
-    lo, hi = d.T0, d.T1
-    if not hi > lo:
-        p = curve.PointAt(lo)
-        return [lo], [(p.X, p.Y, p.Z)]
-    groups, degree = _knot_groups(curve, lo, hi)
-    corners = [v for v, m in groups if degree >= 1 and m >= degree]
-    breaks = [lo] + corners + [hi]
-    params, points = [], []
-    for a, b in zip(breaks[:-1], breaks[1:]):
-        spans = 1 + sum(1 for v, _m in groups if a < v < b) if degree else 1
-        if degree:
-            k = min(PROBE_MAX, PROBE_PER_SPAN * spans)
-        elif isinstance(curve, r3.ArcCurve):
-            k = PROBE_ARC
-        else:
-            k = PROBE_NO_KNOTS
-        pts, tans = [], []
-        for j in range(k + 1):
-            t = b if j == k else a + (b - a) * j / k   # the ends EXACTLY (corners)
-            p, v = curve.DerivativeAt(t, 1)            # point, 1st derivative
-            pts.append((p.X, p.Y, p.Z))
-            tans.append((v.X, v.Y, v.Z))
-        start = 0 if not params else 1          # a shared corner is one vertex
-        if spans > 1 or degree > 3:
-            # space by NEED, so a gentle stretch is not drawn at the density of the
-            # piece's tightest bend ('s concern), then verify
-            sub_t, sub_p = _need_spaced(curve, a, b, k, pts, tans, tolerance, tess)
-            params.extend(sub_t[start:])
-            points.extend(sub_p[start:])
-            continue
-        n = tess.align_count(tess.piece_segments_for(pts, tans, tolerance), k)
-        if k % n == 0:                          # every vertex is a probe sample
-            step = k // n
-            for i in range(start, n + 1):
-                params.append(a + (b - a) * i / n)
-                points.append(pts[i * step])
-        else:                                   # n = m*k: every m-th vertex is one
-            m = n // k
-            for i in range(start, n + 1):
-                params.append(a + (b - a) * i / n)
-                if i % m == 0:
-                    points.append(pts[i // m])
-                else:
-                    p = curve.PointAt(a + (b - a) * i / n)
-                    points.append((p.X, p.Y, p.Z))
-        params[-1] = b                          # the corner itself, to machine precision
-    return params, points
-
-
-#: - bisection rounds for `_need_spaced`'s verify pass; each round can halve a
-#: segment's error by ~4x, so 4 rounds absorb a 256x under-estimate.
-REFINE_ROUNDS = 4
-
-
-def _need_spaced(curve, a, b, k, pts, tans, tolerance, tess):
-    """(params, points) over [a, b] for a MANY-SPAN or HIGH-DEGREE piece: vertices
-    spaced evenly in need (`tess.need_positions`), then VERIFIED -- every segment whose
-    true midpoint is farther than `tolerance` from its chord is bisected, up to
-    `REFINE_ROUNDS` times. Its angle criterion is uncapped: unlike an ordinary one-span
-    fillet, a small many-span curve can hide a tight turn whose short chords satisfy a
-    coarse world tolerance but still meet at a visibly sharp angle. The probe estimates
-    need from a few samples per span; that is
-    reliable for one-span degree <= 3 pieces (worst 1.08x tol over 150 random
-    curves) but not here (worst observed 2.1x tolerance over random multi-span and
-    degree-5 curves), so these pieces pay one evaluation per segment."""
-    needs = tess.piece_needs(
-        pts, tans, tolerance, angle_min_chord_factor=0.0)
-    us = tess.need_positions(needs)
-    ts = [a] + [a + (b - a) * u / k for u in us] + [b]
-    xs = [pts[0]]
-    for t in ts[1:-1]:
-        p = curve.PointAt(t)
-        xs.append((p.X, p.Y, p.Z))
-    xs.append(pts[k])
-    if tolerance <= 0.0:
-        return ts, xs
-    for _round in range(REFINE_ROUNDS):
-        nt, nx, split = [ts[0]], [xs[0]], False
-        for i in range(len(ts) - 1):
-            tm = 0.5 * (ts[i] + ts[i + 1])
-            p = curve.PointAt(tm)
-            m = (p.X, p.Y, p.Z)
-            if tess.point_segment_distance(m, xs[i], xs[i + 1]) > tolerance:
-                nt.append(tm)
-                nx.append(m)
-                split = True
-            nt.append(ts[i + 1])
-            nx.append(xs[i + 1])
-        ts, xs = nt, nx
-        if not split:
-            break
-    return ts, xs
+    try:
+        return native_display.display_samples(curve, tolerance)
+    except native_display.DisplaySamplesRefused as exc:
+        _curve_display_refusal = str(exc)
+        logging.getLogger("narwhal3d.display").warning("%s", exc)
+        return [], []
 
 
 def display_tolerance(curve, tolerance: float = CURVE_CHORD_TOL) -> float:
@@ -1156,16 +1031,24 @@ def _build_grid(bm, surface, us, vs):
     normals do not average across the seam, producing a visible shading line. Reusing
     the first column or row in a closed direction removes that seam.
     Positions are unchanged, so nothing that reads the mesh geometry is affected.
+
+    PointAt / NormalAt come from Rust (`native_nearest.surface_grid`), the only route. A
+    surface it refuses gets NO grid; the reason is logged and kept in
+    `last_surface_display_refusal()`.
     """
     if isinstance(us, int):
         us = _uniform_params(surface.Domain(0), us)
     if isinstance(vs, int):
         vs = _uniform_params(surface.Domain(1), vs)
-    grid = _native_nearest().surface_grid(surface, us, vs)
-    if grid is None:
-        grid = ([[(p.X, p.Y, p.Z) for p in row] for row in _grid_points(surface, us, vs)],
-                [[(n.X, n.Y, n.Z) for n in row] for row in _grid_normals(surface, us, vs)])
-    grid_pts, grid_nrm = grid
+    global _surface_display_refusal
+    native = _native_nearest()
+    try:
+        grid_pts, grid_nrm = native.surface_grid(surface, us, vs)
+    except native.SurfaceGridRefused as exc:
+        # Refused by name: NO grid for this surface (display only; nothing approximates it).
+        _surface_display_refusal = str(exc)
+        logging.getLogger("narwhal3d.display").warning("%s", exc)
+        return
     nu, nv = len(us) - 1, len(vs) - 1
     closed_u = _surface_closed(surface, 0)
     closed_v = _surface_closed(surface, 1)

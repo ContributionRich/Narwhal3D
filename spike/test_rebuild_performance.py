@@ -231,11 +231,6 @@ def queries_near(curve, count, seed):
     return out
 
 
-def same_number(a, b):
-    """Bit-equal for finite values; NaN matches NaN (rhino3dm returns NaN off the domain)."""
-    return a == b or (math.isnan(a) and math.isnan(b))
-
-
 def closest_fields(c):
     return (c.t, c.point, c.distance, c.method, c.at_end, c.ambiguous)
 
@@ -286,18 +281,18 @@ for _pass in range(2):
             mismatch += arclength.parameter_at_length(c, s) != reference_parameter_at_length(c, s)
 check(mismatch == 0, f"{len(curves)} curves round-robin, two passes: every answer is its own")
 
-print("\n-- partial lengths: edges, knots and reversed bounds --")
+print("\n-- partial lengths at edges and knots: inversion through Rust's partial length --")
 for name, make in (("non-uniform open", nonuniform_open), ("closed 43 spans", closed_43_spans)):
     curve = make()
     d = curve.Domain
-    table = arclength._prepare(curve)
-    ts = [d.T0, d.T0 + 1e-13, d.T0 + 1e-6, d.T1 - 1e-6, d.T1 - 1e-13, d.T1, d.T0 - 0.5, d.T1 + 0.5]
+    ts = [d.T0, d.T0 + 1e-13, d.T0 + 1e-6, d.T1 - 1e-6, d.T1 - 1e-13, d.T1]
     for k in arclength._interior_knots(curve):
         ts += [k - 1e-9, k, k + 1e-9]
     ts += spread_parameters(curve, 4)
-    bad = [t for t in ts if not same_number(arclength._length_to(curve, table, t),
-                                            arclength.length_of(curve, d.T0, t))]
-    check(not bad, f"{name}: partial length equals length_of at {len(ts)} parameters")
+    prepared = arclength.PreparedLength(curve)
+    s_values = [arclength.length_of(curve, d.T0, t) for t in ts]
+    bad = [s for s in s_values if prepared.parameter_at(s) != reference_parameter_at_length(curve, s)]
+    check(not bad, f"{name}: inversion at {len(ts)} edge and knot lengths equals the reference")
 prepared_total = arclength.PreparedLength(closed_43_spans()).total
 check(prepared_total == arclength.length_of(closed_43_spans()),
       "the prepared total equals length_of, bit for bit (closed 43 spans)")
@@ -432,9 +427,10 @@ try:
     # Both search and fitting are required-native. Keep the fitter's explicit
     # missing-core error check and complete fitted-geometry parity below.
     fit_host = load("native_rebuild")
+    length_host = sys.modules["narwhal3d.native_arclength"]
     try:
         rebuild.rebuild_curve(cubic, 6, 3)
-    except fit_host.NativeRebuildError as error:
+    except (fit_host.NativeRebuildError, length_host.NativeArcLengthError) as error:
         check("unavailable" in str(error),
               "missing core explicitly refuses Rebuild fitting without Python replay")
     else:
@@ -452,9 +448,9 @@ curve = closed_43_spans()
 check(curve.SpanCount == 43, "fixture: the closed curve has the saved trace's 43 spans")
 total = arclength.length_of(curve)
 s_values = [total * (i + 0.5) / 60 for i in range(60)]
-# The Python route's table gate: Rust inversion (spike/test_native_arclength.py) is off here.
-with Count(arclength, "_speed") as fast_speed, \
-        Patch(arclength, "_native_pack", lambda curve, table: None):
+# The table is built once in Python (its derivative evaluations are counted here); the
+# inversions run in Rust and evaluate nothing through the host.
+with Count(arclength, "_speed") as fast_speed:
     prepared = arclength.PreparedLength(curve)
     new_out = [prepared.parameter_at(s) for s in s_values]
 with Count(arclength, "_speed") as ref_speed:

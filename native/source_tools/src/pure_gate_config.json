@@ -142,6 +142,9 @@
       "surface_records_frozen",
       "dxf_approx_frozen",
       "loft_alignment_frozen",
+      "display_record_frozen",
+      "curvex_arc_frozen",
+      "arclength_record_frozen",
       "planar_area_host_cases"
     ]
   },
@@ -159,10 +162,17 @@
       "native/pure_core/tests/dxf_approx_frozen.rs",
       "native/pure_core/tests/surface_records_frozen.rs",
       "native/pure_core/tests/loft_alignment_frozen.rs",
+      "native/pure_core/tests/display_record_frozen.rs",
+      "native/pure_core/tests/curvex_arc_frozen.rs",
+      "native/pure_core/tests/arclength_record_frozen.rs",
       "native/pure_core/tests/fixtures/offset_fit_witnesses.txt",
       "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
       "native/pure_core/tests/fixtures/dxf_approx_frozen_linux.txt",
       "native/pure_core/tests/fixtures/loft_alignment_frozen_linux.txt",
+      "native/pure_core/tests/fixtures/display_record_frozen_linux.txt",
+      "native/pure_core/tests/fixtures/curvex_arc_frozen_linux.tsv",
+      "native/pure_core/tests/fixtures/curvex_arc_parts_linux.tsv",
+      "native/pure_core/tests/fixtures/arclength_record_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_eval_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_more_linux.txt",
@@ -172,6 +182,8 @@
       "native/pure_core/tests/fixtures/surface_offset_periodic.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_random_linux.txt",
+      "native/pure_core/tests/fixtures/surface_grid_frozen_linux.txt",
+      "native/pure_core/tests/fixtures/surface_grid_poles_linux.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
       "native/pure_core/tests/fixtures/issue332_host_cases_provenance.txt",
       "native/pure_core/tests/dxf_legacy_abi.rs",
@@ -589,11 +601,6 @@
     "rows_sha256": "631022ee75f768e417a7e478b1aadb83b432dbc3c037395ac3133306d5f326c9"
   },
   "PURE_CORE_CURVE_HITS_EXPORT": "narwhal_pure_core_curve_curve_hits",
-  "PURE_CORE_CURVE_HITS_QUALIFIED_PLATFORMS": {
-    "$set": [
-      "linux"
-    ]
-  },
   "PURE_CORE_CURVE_HITS_IDENTITY": {
     "export": "narwhal_pure_core_curve_curve_hits",
     "hits": [
@@ -608,16 +615,6 @@
     "hits_sha256": "2026c8b8c27d50195edbca80fdcf337725e50254662e0dd219112c0add05c8c0"
   },
   "PURE_CORE_CURVE_RECORD_HITS_EXPORT": "narwhal_pure_core_curve_curve_record_hits",
-  "PURE_CORE_CURVE_RECORD_HITS_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_CURVE_RECORD_HITS_IDENTITY": {
     "export": "narwhal_pure_core_curve_curve_record_hits",
     "hits": [
@@ -764,16 +761,6 @@
     "surfaces_sha256": "6205d0311b01f7a5934e798d06f7d62426ccba18dcaf472c6d26820f785b52e3"
   },
   "PURE_CORE_SURFACE_GRID_EXPORT": "narwhal_pure_core_surface_grid",
-  "PURE_CORE_SURFACE_GRID_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_SURFACE_GRID_IDENTITY": {
     "export": "narwhal_pure_core_surface_grid",
     "unrecognised_record_status": 1,

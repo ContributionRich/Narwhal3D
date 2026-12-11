@@ -50,6 +50,9 @@ pub(crate) struct Arc {
     pub(crate) origin: P3,
     pub(crate) xaxis: P3,
     pub(crate) yaxis: P3,
+    pub(crate) zaxis: P3,
+    /// The plane's `plane_equation` (`x`, `y`, `z`, `d`), which `ON_Plane::IsValid` reads.
+    pub(crate) equation: [f64; 4],
     pub(crate) radius: f64,
     pub(crate) angle: (f64, f64),
     pub(crate) t: (f64, f64),
@@ -72,6 +75,8 @@ pub(crate) fn read_arc(data: &[u8]) -> Option<Arc> {
         origin: [d(0), d(1), d(2)],
         xaxis: [d(3), d(4), d(5)],
         yaxis: [d(6), d(7), d(8)],
+        zaxis: [d(9), d(10), d(11)],
+        equation: [d(12), d(13), d(14), d(15)],
         radius: d(16),
         angle: (d(26), d(27)),
         t: (d(28), d(29)),
@@ -168,7 +173,7 @@ pub(crate) fn line_point(line: &[f64; 6], t0: f64, t1: f64, t: f64) -> P3 {
 
 /// A curve read from its record.
 #[derive(Debug)]
-enum Shape {
+pub(crate) enum Shape {
     Line {
         line: [f64; 6],
         t0: f64,
@@ -188,7 +193,7 @@ enum Shape {
     },
 }
 
-fn shape_from_record(data: &[u8], depth: usize) -> Option<Shape> {
+pub(crate) fn shape_from_record(data: &[u8], depth: usize) -> Option<Shape> {
     if let Some(r) = nurbs_record::read_line(data) {
         let (t0, t1) = r.domain;
         let finite = r.line.iter().chain([&t0, &t1]).all(|v| v.is_finite());
@@ -232,7 +237,7 @@ fn shape_from_record(data: &[u8], depth: usize) -> Option<Shape> {
 }
 
 /// A [`Shape`] ready to evaluate, with its `Domain()`.
-enum Eval<'a> {
+pub(crate) enum Eval<'a> {
     Line(&'a [f64; 6], f64, f64),
     Arc(&'a Arc),
     Polyline(&'a Polyline),
@@ -243,7 +248,7 @@ enum Eval<'a> {
 impl Shape {
     /// The evaluator and domain, or None where openNURBS's `Evaluate` would fail (a
     /// domain that does not increase) or the NURBS data is not a curve.
-    fn eval(&self) -> Option<(Eval<'_>, f64, f64)> {
+    pub(crate) fn eval(&self) -> Option<(Eval<'_>, f64, f64)> {
         let out = match self {
             Shape::Line { line, t0, t1 } => (Eval::Line(line, *t0, *t1), *t0, *t1),
             Shape::Arc(a) => (Eval::Arc(a), a.t.0, a.t.1),
@@ -276,7 +281,7 @@ impl Shape {
     /// segment starts and each NURBS segment's knots mapped into its own parameter); empty
     /// for any other curve. The search brackets at these, so no sample interval straddles
     /// a joint.
-    fn segment_breaks(&self) -> Vec<f64> {
+    pub(crate) fn segment_breaks(&self) -> Vec<f64> {
         let Shape::Poly { t, segments } = self else {
             return vec![];
         };
@@ -298,8 +303,7 @@ impl Shape {
 
     /// `SpanCount()`: one for a line or an arc, the segments of a polyline, the non-empty
     /// knot spans of a NURBS curve and the sum over a polycurve's segments.
-    #[cfg(test)]
-    fn span_count(&self) -> usize {
+    pub(crate) fn span_count(&self) -> usize {
         match self {
             Shape::Line { .. } | Shape::Arc(_) => 1,
             Shape::Polyline(p) => p.span_count(),
@@ -310,11 +314,49 @@ impl Shape {
             Shape::Poly { segments, .. } => segments.iter().map(Shape::span_count).sum(),
         }
     }
+
+    /// Sorted unique interior parameter breaks where `C'(t)` may lose smoothness
+    /// (NURBS knots, polyline vertices, polycurve segment joints and mapped sub-knots).
+    pub(crate) fn interior_knots(&self, t0: f64, t1: f64) -> Vec<f64> {
+        let eps = (t1 - t0) * 1e-12;
+        let mut raw = Vec::new();
+        match self {
+            Shape::Line { .. } | Shape::Arc(_) => {}
+            Shape::Polyline(p) => raw.extend_from_slice(p.params()),
+            Shape::Nurbs { knots, .. } => raw.extend_from_slice(knots),
+            Shape::Poly { t, segments } => {
+                for (i, seg) in segments.iter().enumerate() {
+                    let (a, b) = (t[i], t[i + 1]);
+                    raw.push(a);
+                    if let Some((_, s0, s1)) = seg.eval() {
+                        if s1 > s0 {
+                            for k in seg.interior_knots(s0, s1) {
+                                raw.push(a + (b - a) * (k - s0) / (s1 - s0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        raw.retain(|&v| v.is_finite() && v > t0 + eps && v < t1 - eps);
+        raw.sort_by(f64::total_cmp);
+        raw.dedup_by(|a, b| (*a - *b).abs() <= eps);
+        raw
+    }
 }
 
 impl Eval<'_> {
     /// `Evaluate(t, 2, 3, v, 0, nullptr)`: the point and two derivatives.
-    fn derivatives(&self, t: f64) -> [P3; 3] {
+    pub(crate) fn derivatives(&self, t: f64) -> [P3; 3] {
+        self.evaluate(t, 2)
+    }
+
+    /// `Evaluate(t, der_count, 3, v, 0, nullptr)` for `der_count` <= 2: the point and
+    /// `der_count` derivatives (later rows are not meaningful). Only a NURBS curve's
+    /// evaluator depends on the count (`ON_EvaluateNurbsSpan` and the quotient rule work
+    /// to it); `ON_PolyCurve::Evaluate` passes it to its segment and scales that many
+    /// derivatives.
+    pub(crate) fn evaluate(&self, t: f64, der_count: usize) -> [P3; 3] {
         match self {
             Eval::Line(line, t0, t1) => {
                 let (from, to) = (&line[..3], &line[3..]);
@@ -324,7 +366,7 @@ impl Eval<'_> {
             }
             Eval::Arc(a) => a.evaluate(t),
             Eval::Polyline(p) => p.derivatives(t),
-            Eval::Nurbs(c) => c.derivatives(t),
+            Eval::Nurbs(c) => c.evaluate(t, der_count),
             Eval::Poly(m_t, segments) => {
                 let i = span_index(2, segments.len() + 1, m_t, t, 0, 0);
                 let (eval, s0, s1) = &segments[i];
@@ -353,11 +395,11 @@ impl Eval<'_> {
                     }
                     b * s0 + a * s1
                 };
-                let mut v = eval.derivatives(s);
+                let mut v = eval.evaluate(s, der_count);
                 if s1 - s0 != t1 - t0 && t0 != t1 {
                     let d = (s1 - s0) / (t1 - t0);
                     let mut scale = d;
-                    for slot in v.iter_mut().skip(1) {
+                    for slot in v.iter_mut().skip(1).take(der_count) {
                         for x in slot.iter_mut() {
                             *x *= scale;
                         }
@@ -377,6 +419,63 @@ pub fn derivatives_at(data: &[u8], t: f64) -> Option<[[f64; 3]; 3]> {
     let shape = shape_from_record(data, 0)?;
     let (curve, _, _) = shape.eval()?;
     Some(curve.derivatives(t))
+}
+
+/// Search `targets` against a decoded [`Shape`] using [`crate::nearest::search_with`].
+pub(crate) fn search_shape_targets(
+    shape: &Shape,
+    span_count: usize,
+    closed: bool,
+    targets: &[P3],
+) -> Result<Vec<crate::nearest::Closest>, i32> {
+    if targets.len() > MAX_SEARCH_TARGETS || !(1..=MAX_SEARCH_SPANS).contains(&span_count) {
+        return Err(ERR_INPUT);
+    }
+    let Some((curve, t0, t1)) = shape.eval() else {
+        return Err(NOT_RECOGNISED);
+    };
+    // The joints are added to, never instead of, the equal spans (as the host does).
+    let mut joints = shape.segment_breaks();
+    if !joints.is_empty() {
+        joints.extend((1..span_count).map(|i| t0 + (t1 - t0) * i as f64 / span_count as f64));
+    }
+    let Some(breaks) = callback_breaks(t0, t1, &joints, span_count) else {
+        return Err(ERR_INPUT);
+    };
+    let samples = (breaks.len() - 1) * SAMPLES_PER_SPAN + 1;
+    if !targets.iter().flatten().all(|v| v.is_finite())
+        || samples
+            .checked_mul(targets.len())
+            .is_none_or(|w| w > MAX_SEARCH_WORK)
+    {
+        return Err(ERR_INPUT);
+    }
+    let mut results = Vec::with_capacity(targets.len());
+    for &target in targets {
+        let mut calls = 0;
+        let mut eval = |t, order| {
+            calls += 1;
+            if calls > MAX_CALLBACKS {
+                return Err(ERR_INPUT);
+            }
+            let v = curve.derivatives(t);
+            let count = if order == 0 { 1 } else { 3 };
+            if !v[..count].iter().flatten().all(|x| x.is_finite()) {
+                return Err(ERR_INPUT);
+            }
+            Ok(Some(if order == 0 {
+                [v[0], [0.; 3], [0.; 3]]
+            } else {
+                v
+            }))
+        };
+        let r = search_with(&mut eval, target, closed, t0, t1, &breaks)?;
+        if !finite_result(&r) {
+            return Err(ERR_INPUT);
+        }
+        results.push(r);
+    }
+    Ok(results)
 }
 
 /// [`crate::nearest::narwhal_pure_core_nearest_on_callbacks_v1`] for the curve whose
@@ -433,55 +532,12 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_on_curve_record(
     let Some(shape) = shape_from_record(data, 0) else {
         return NOT_RECOGNISED;
     };
-    let Some((curve, t0, t1)) = shape.eval() else {
-        return NOT_RECOGNISED;
-    };
-    // The joints are added to, never instead of, the equal spans (as the host does).
-    let mut joints = shape.segment_breaks();
-    if !joints.is_empty() {
-        joints.extend((1..span_count).map(|i| t0 + (t1 - t0) * i as f64 / span_count as f64));
-    }
-    let Some(breaks) = callback_breaks(t0, t1, &joints, span_count) else {
-        return ERR_INPUT;
-    };
-    let samples = (breaks.len() - 1) * SAMPLES_PER_SPAN + 1;
-    if !points.iter().all(|v| v.is_finite())
-        || samples
-            .checked_mul(target_count)
-            .is_none_or(|w| w > MAX_SEARCH_WORK)
-    {
-        return ERR_INPUT;
-    }
+    let targets: Vec<P3> = points.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
     // Stage the complete batch so a refusal cannot publish a prefix.
-    let mut results = Vec::with_capacity(target_count);
-    for point in points.chunks_exact(3) {
-        let mut calls = 0;
-        let mut eval = |t, order| {
-            calls += 1;
-            if calls > MAX_CALLBACKS {
-                return Err(ERR_INPUT);
-            }
-            let v = curve.derivatives(t);
-            let count = if order == 0 { 1 } else { 3 };
-            if !v[..count].iter().flatten().all(|x| x.is_finite()) {
-                return Err(ERR_INPUT);
-            }
-            Ok(Some(if order == 0 {
-                [v[0], [0.; 3], [0.; 3]]
-            } else {
-                v
-            }))
-        };
-        let target = [point[0], point[1], point[2]];
-        let r = match search_with(&mut eval, target, closed == 1, t0, t1, &breaks) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        if !finite_result(&r) {
-            return ERR_INPUT;
-        }
-        results.push(r);
-    }
+    let results = match search_shape_targets(&shape, span_count, closed == 1, &targets) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let (Some(out), Some(ends)) = (
         crate::checked_slice_mut(out_values, target_count * 5),
         crate::checked_slice_mut(out_at_end, target_count),
@@ -494,6 +550,9 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_on_curve_record(
     }
     0
 }
+
+#[cfg(test)]
+pub(crate) const TEST_ARC_RECORD_HEX: &str = "fa7f02003101000000000000fbff020014000000000000002abe33cfb409d411bffb0010830122f0961cce81fcff0200f90000000000000010000000000000f03f00000000000000000000000000000080000000000000f0bf000000000000000000000000000000000000000000000000000000000000f03f000000000000000000000000000000000000000000000000000000000000f0bf00000000000000000000000000000000000000000000f0bf0000000000000080000000000000f03f000000000000000000000000000000000000000000000000ffffffffffffef3f000000000000f03f00000000000000000000000000000040075c143326a6a13c00000000000000000000000000000000182d4454fb2109400000000000000000182d4454fb21094003000000a34137b9ff7f02800000000000000000";
 
 #[cfg(test)]
 #[allow(clippy::needless_range_loop)]
@@ -551,6 +610,8 @@ mod tests {
             origin: [1.0, -2.0, 0.5],
             xaxis: [s, s, 0.0],
             yaxis: [0.0, 0.0, 1.0],
+            zaxis: [s, -s, 0.0],
+            equation: [s, -s, 0.0, -s * 1.0 - s * 2.0],
             radius: 3.0,
             angle: (0.3, 2.5),
             t: (-4.0, 7.0),

@@ -63,6 +63,8 @@ APPLICATION_CORE_EXPORTS = (
     "narwhal_load_jobs_abi", "narwhal_load_jobs_json",
     "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
     "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
+    "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
+    "narwhal_recent_files_abi", "narwhal_recent_files_json",
     # Native command sessions (native/command_core), linked into this library.
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
@@ -706,6 +708,9 @@ def verify_native_library_abis(app_root: Path, python: Path, environment: dict[s
     abi_specs.append(("application_core_runtime_hash",
                       str(app_root / "narwhal3d/native/libnarwhal_application_core.so"),
                       "narwhal_runtime_hash_abi", APPLICATION_CORE_EXPORTS))
+    abi_specs.append(("application_core_clipboard_envelope",
+                      str(app_root / "narwhal3d/native/libnarwhal_application_core.so"),
+                      "narwhal_clipboard_envelope_abi", APPLICATION_CORE_EXPORTS))
     try:
         completed = subprocess.run(
             [str(python), "-I", "-c", abi_probe, json.dumps(abi_specs)],
@@ -718,7 +723,8 @@ def verify_native_library_abis(app_root: Path, python: Path, environment: dict[s
     expected_abis = {name: expected for name, (_symbol, expected) in NATIVE_LIBRARY_ABIS.items()}
     expected_abis["application_core_history"] = APPLICATION_CORE_HISTORY_ABI
     expected_abis.update(application_core_load_jobs=1,application_core_save_jobs=1,
-                         application_core_runtime_hash=1)
+                         application_core_runtime_hash=1,
+                         application_core_clipboard_envelope=1)
     if actual_abis != expected_abis:
         raise VerificationError(
             f"packaged native accelerator ABIs: expected {expected_abis}, got {actual_abis}")

@@ -42,7 +42,7 @@ use crate::curvex::{
     line_closest_point, on_is_valid, on_length3d, span_index, ON_EPSILON, ON_UNSET_VALUE,
     ON_ZERO_TOLERANCE,
 };
-use crate::nearest::Nurbs;
+use crate::nearest::{tuneup_evaluation_parameter, Nurbs};
 use crate::nearest_record::{line_point, read_arc, Arc};
 use crate::nurbs_record::{self, class_payload, class_payload_and_crc, crc32};
 use crate::offset::{is_closed, on_unitize, points_are_coincident};
@@ -384,12 +384,12 @@ fn is_right_hand_frame(x: P3, y: P3, z: P3) -> bool {
 }
 
 /// An `ON_Plane`'s origin, axes and `plane_equation`.
-struct Plane {
-    origin: P3,
-    xaxis: P3,
-    yaxis: P3,
-    zaxis: P3,
-    equation: [f64; 4],
+pub(crate) struct Plane {
+    pub(crate) origin: P3,
+    pub(crate) xaxis: P3,
+    pub(crate) yaxis: P3,
+    pub(crate) zaxis: P3,
+    pub(crate) equation: [f64; 4],
 }
 
 impl Plane {
@@ -411,7 +411,7 @@ impl Plane {
     }
 
     /// `ON_Plane::IsValid()`.
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         let [ex, ey, ez, ed] = self.equation;
         if !self.equation.iter().all(|&v| on_is_valid(v)) {
             return false;
@@ -871,6 +871,91 @@ impl Evaluator<'_> {
         }
     }
 
+    /// `Evaluate(t, der_count, 3, v, side, nullptr)` for `der_count <= 2`: the point and the
+    /// first two derivatives (rows past `der_count` are zero). `side` is openNURBS's: 0, -1 /
+    /// +1 from below / above, or -2 / +2 as `ON_PolyCurve::Evaluate` hands a mapped parameter
+    /// on (then tuned up onto a span end within `1e-10` of the span). A line, an arc and a
+    /// polyline span ignore it beyond the span they pick. Declined where openNURBS would fail.
+    pub(crate) fn evaluate(
+        &self,
+        t: f64,
+        der_count: usize,
+        side: i32,
+    ) -> Result<[P3; 3], Declined> {
+        let mut v = [[0.0; 3]; 3];
+        match self {
+            Evaluator::Line(line, (t0, t1)) => {
+                v[0] = line_point(line, *t0, *t1, t);
+                if der_count >= 1 {
+                    let dt = t1 - t0;
+                    v[1] = std::array::from_fn(|k| (line[3 + k] - line[k]) / dt);
+                }
+            }
+            Evaluator::Arc(arc) => {
+                let w = arc.evaluate(t);
+                v[..=der_count].copy_from_slice(&w[..=der_count]);
+            }
+            Evaluator::Nurbs(n, ..) => {
+                let w = n.evaluate_from_side(t, der_count, side);
+                v[..=der_count].copy_from_slice(&w[..=der_count]);
+            }
+            Evaluator::Poly(knots, segments) => {
+                let count = segments.len();
+                let mut t = t;
+                let mut i = span_index(2, count + 1, knots, t, side, 0);
+                if side == -2 || side == 2 {
+                    if let Some(a) = tuneup_evaluation_parameter(side, knots[i], knots[i + 1], t) {
+                        t = a;
+                        i = span_index(2, count + 1, knots, t, side, i);
+                    }
+                }
+                let (segment, (s0, s1)) = &segments[i];
+                let (s0, s1) = (*s0, *s1);
+                let (t0, t1) = (knots[i], knots[i + 1]);
+                let mut side = side;
+                let s = if s0 == t0 && s1 == t1 {
+                    t
+                } else {
+                    let s = poly_map(t0, t1, s0, s1, t);
+                    if side == -1 {
+                        side = -2;
+                    } else if side == 1 {
+                        side = 2;
+                    }
+                    s
+                };
+                v = segment.evaluate(s, der_count, side)?;
+                if der_count > 0 && s1 - s0 != t1 - t0 && t0 != t1 {
+                    // The chain rule onto the polycurve's parameter.
+                    let d = (s1 - s0) / (t1 - t0);
+                    let mut f = d;
+                    for row in v.iter_mut().take(der_count + 1).skip(1) {
+                        *row = row.map(|x| f * x);
+                        f *= d;
+                    }
+                }
+            }
+            Evaluator::Polyline(points, knots) => {
+                let count = points.len();
+                let mut t = t;
+                let mut i = span_index(2, count, knots, t, side, 0);
+                if side == -2 || side == 2 {
+                    if let Some(a) = tuneup_evaluation_parameter(side, knots[i], knots[i + 1], t) {
+                        t = a;
+                        i = span_index(2, count, knots, t, side, i);
+                    }
+                }
+                let w = polyline_span(points, knots, i, t);
+                v[..=der_count.min(1)].copy_from_slice(&w[..=der_count.min(1)]);
+            }
+        }
+        if v.iter().flatten().all(|x| x.is_finite()) {
+            Ok(v)
+        } else {
+            Err(Declined)
+        }
+    }
+
     /// `IsClosed`.
     pub(crate) fn is_closed(&self) -> Result<bool, Declined> {
         match self {
@@ -919,7 +1004,16 @@ impl Evaluator<'_> {
 /// `ON_NurbsSpanIndex(2, count, m_t, t, 0, 0)`, the point `(1-s)*P[i] + s*P[i+1]` and the
 /// derivative `1/(t1-t0) * (P[i+1] - P[i])`.
 fn polyline_evaluate(points: &[P3], knots: &[f64], t: f64) -> [P3; 2] {
-    let i = span_index(2, points.len(), knots, t, 0, 0);
+    polyline_span(
+        points,
+        knots,
+        span_index(2, points.len(), knots, t, 0, 0),
+        t,
+    )
+}
+
+/// `ON_PolylineCurve::Evaluate` on the segment `i` already found.
+fn polyline_span(points: &[P3], knots: &[f64], i: usize, t: f64) -> [P3; 2] {
     let (t0, t1) = (knots[i], knots[i + 1]);
     let s = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
     let (a, b) = (points[i], points[i + 1]);
@@ -938,7 +1032,16 @@ fn poly_segment(knots: &[f64], segments: &[(Evaluator<'_>, (f64, f64))], t: f64)
     let (t0, t1) = (knots[i], knots[i + 1]);
     let s = if s0 == t0 && s1 == t1 {
         t
-    } else if (t1 - t0).abs() < ON_ZERO_TOLERANCE + ON_EPSILON * t0.abs() {
+    } else {
+        poly_map(t0, t1, s0, s1, t)
+    };
+    (i, s)
+}
+
+/// `t` mapped from a polycurve's `[t0, t1]` onto its segment's `[s0, s1]` as
+/// `ON_PolyCurve::Evaluate` maps it when the two differ.
+fn poly_map(t0: f64, t1: f64, s0: f64, s1: f64, t: f64) -> f64 {
+    if (t1 - t0).abs() < ON_ZERO_TOLERANCE + ON_EPSILON * t0.abs() {
         if (t - t0).abs() < (t - t1).abs() {
             s0
         } else {
@@ -958,8 +1061,7 @@ fn poly_segment(knots: &[f64], segments: &[(Evaluator<'_>, (f64, f64))], t: f64)
             b = 0.0;
         }
         b * s0 + a * s1
-    };
-    (i, s)
+    }
 }
 
 /// `ON_PolyCurve::HasGapAt`: the first segment's end and the next one's start are not
@@ -1047,6 +1149,36 @@ impl PlaneSurface {
         }
         let (o, x, y) = (self.origin, self.xaxis, self.yaxis);
         std::array::from_fn(|k| o[k] + s * x[k] + t * y[k])
+    }
+
+    /// `ON_PlaneSurface::Evaluate(s, t, der_count, ...)` for `der_count <= 2`: the point,
+    /// `Ds = ds * xaxis`, `Dt = dt * yaxis` with `ds`, `dt` the extents' lengths over the
+    /// domains' where they differ, and zero second partials.
+    fn evaluate(&self, s: f64, t: f64, der_count: usize) -> [P3; 6] {
+        let mut v = [[0.0; 3]; 6];
+        v[0] = self.point(s, t);
+        if der_count >= 1 {
+            let mut ds = 1.0;
+            let mut dt = 1.0;
+            if intervals_differ(self.extents[0], self.domain[0]) {
+                ds = interval_length(self.extents[0]) / interval_length(self.domain[0]);
+            }
+            if intervals_differ(self.extents[1], self.domain[1]) {
+                dt = interval_length(self.extents[1]) / interval_length(self.domain[1]);
+            }
+            v[1] = self.xaxis.map(|x| ds * x);
+            v[2] = self.yaxis.map(|y| dt * y);
+        }
+        v
+    }
+}
+
+/// A side or quadrant as a transposed surface sees it: 2 and 4 swap.
+fn swap_side(side: i32) -> i32 {
+    match side {
+        2 => 4,
+        4 => 2,
+        s => s,
     }
 }
 
@@ -1139,23 +1271,69 @@ impl RevSurface {
 
     /// `ON_RevSurface::Evaluate(s, t, 0, ...)`.
     fn point(&self, s: f64, t: f64) -> Result<P3, Declined> {
-        let (mut s, t) = if self.transposed { (t, s) } else { (s, t) };
+        Ok(self.evaluate(s, t, 0, 0)?[0])
+    }
+
+    /// `ON_RevSurface::Evaluate(s, t, der_count, 3, v, side, nullptr)` for `der_count <= 2`:
+    /// rows `P, Ds, Dt, Dss, Dst, Dtt`. Transposed, the parameters swap and so do sides 2
+    /// and 4; the angle is `m_t` mapped onto `m_angle` (each angular derivative then scaled
+    /// by `ds`); the profile is evaluated from above for sides 1 and 2 and from below for 3
+    /// and 4, its derivatives taken into the axis frame and rotated, as openNURBS does, with
+    /// a mixed or angular partial's axial component written as `0.0 * zaxis`.
+    fn evaluate(&self, s: f64, t: f64, der_count: usize, side: i32) -> Result<[P3; 6], Declined> {
+        let (mut s, t, side) = if self.transposed {
+            (t, s, swap_side(side))
+        } else {
+            (s, t, side)
+        };
+        let mut ds = 1.0;
         if intervals_differ(self.t, self.angle) && self.t.1 != self.t.0 {
+            ds = (self.angle.1 - self.angle.0) / (self.t.1 - self.t.0);
             s = parameter_at(self.angle, normalized_parameter_at(self.t, s));
         }
         let (a, b) = (s.cos(), s.sin());
-        let c = finite(self.profile()?.point(t))?;
+        let ca = [a, -b, -a, b];
+        let sa = [b, a, -b, -a];
+        let curve_side = match side {
+            1 | 2 => 1,
+            3 | 4 => -1,
+            _ => 0,
+        };
+        let c = self.profile()?.evaluate(t, der_count, curve_side)?;
         let zaxis = line_tangent(self.from, self.to);
         let xaxis = unitize_or_zero(perpendicular_to(zaxis)).0;
         let yaxis = cross(zaxis, xaxis);
-        let pt = sub(c, self.from);
-        let (v0, v1, v2) = (dot(pt, xaxis), dot(pt, yaxis), dot(pt, zaxis));
-        let x = a * v0 - b * v1;
-        let y = b * v0 + a * v1;
-        let z = v2;
-        finite(std::array::from_fn(|k| {
-            x * xaxis[k] + y * yaxis[k] + z * zaxis[k] + self.from[k]
-        }))
+        let local = |p: P3| [dot(p, xaxis), dot(p, yaxis), dot(p, zaxis)];
+        let mut cl = [[0.0; 3]; 3];
+        cl[0] = local(sub(c[0], self.from));
+        for j in 1..=der_count {
+            cl[j] = local(c[j]);
+        }
+        let mut v = [[0.0; 3]; 6];
+        for i in (0..=der_count).rev() {
+            let mut f = 1.0;
+            for j in (0..=i).rev() {
+                let src = cl[j];
+                let k = (i - j) % 4;
+                let a = f * ca[k];
+                let b = f * sa[k];
+                f *= ds;
+                let x = a * src[0] - b * src[1];
+                let y = b * src[0] + a * src[1];
+                let z = if j < i { 0.0 } else { src[2] };
+                v[i * (i + 1) / 2 + j] =
+                    std::array::from_fn(|k| x * xaxis[k] + y * yaxis[k] + z * zaxis[k]);
+            }
+        }
+        v[0] = std::array::from_fn(|k| v[0][k] + self.from[k]);
+        if self.transposed {
+            v.swap(1, 2);
+            v.swap(3, 5);
+        }
+        for row in &v {
+            finite(*row)?;
+        }
+        Ok(v)
     }
 
     /// `ON_RevSurface::IsoCurve(dir, c)`.
@@ -1189,6 +1367,9 @@ impl RevSurface {
                 origin,
                 xaxis,
                 yaxis,
+                zaxis,
+                // Only the evaluator reads this arc, and it never reads the equation.
+                equation: [0.0; 4],
                 radius,
                 angle,
                 t: self.t,
@@ -1478,6 +1659,80 @@ impl Extrusion {
         }))
     }
 
+    /// `ON_Extrusion::Evaluate(u, v, der_count, 3, v, quadrant, nullptr)` for
+    /// `der_count <= 2`: rows `P, Du, Dv, Duu, Duv, Dvv`. Transposed, the parameters swap and
+    /// so do quadrants 2 and 4; the profile is evaluated from above for quadrants 1 and 4 and
+    /// from below for 2 and 3. With derivatives both end transformations are built; the
+    /// profile's derivatives go through their blend, its point through their difference over
+    /// the path domain, and every partial with two or more path derivatives is zero.
+    fn evaluate(
+        &self,
+        u: f64,
+        v: f64,
+        der_count: usize,
+        quadrant: i32,
+    ) -> Result<[P3; 6], Declined> {
+        let (u, v, quadrant) = if self.transposed {
+            (v, u, swap_side(quadrant))
+        } else {
+            (u, v, quadrant)
+        };
+        let curve_side = match quadrant {
+            1 | 4 => 1,
+            2 | 3 => -1,
+            _ => 0,
+        };
+        let c = self.curve()?.evaluate(u, der_count, curve_side)?;
+        let t1 = normalized_parameter_at(self.path_domain, v);
+        let t0 = 1.0 - t1;
+        let zero = [[0.0; 4]; 4];
+        let x0 = if t0 != 0.0 || der_count > 0 {
+            self.end_cap(0)?
+        } else {
+            zero
+        };
+        let x1 = if t1 != 0.0 || der_count > 0 {
+            self.end_cap(1)?
+        } else {
+            zero
+        };
+        const COLUMNS: [usize; 3] = [0, 1, 3];
+        let xp: [[f64; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| t0 * x0[i][COLUMNS[j]] + t1 * x1[i][COLUMNS[j]])
+        });
+        let point = |m: &[[f64; 3]; 3], p: P3| -> P3 {
+            std::array::from_fn(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2])
+        };
+        let vector = |m: &[[f64; 3]; 3], p: P3| -> P3 {
+            std::array::from_fn(|i| m[i][0] * p[0] + m[i][1] * p[1])
+        };
+        let mut out = [[0.0; 3]; 6];
+        if der_count > 0 {
+            let mut d = self.path_domain.1 - self.path_domain.0;
+            if d > 0.0 {
+                d = 1.0 / d;
+            }
+            let xd: [[f64; 3]; 3] = std::array::from_fn(|i| {
+                std::array::from_fn(|j| d * (x1[i][COLUMNS[j]] - x0[i][COLUMNS[j]]))
+            });
+            if der_count == 2 {
+                out[3] = vector(&xp, c[2]);
+                out[4] = vector(&xd, c[1]);
+            }
+            out[1] = vector(&xp, c[1]);
+            out[2] = point(&xd, c[0]);
+        }
+        out[0] = point(&xp, c[0]);
+        if self.transposed && der_count > 0 {
+            out.swap(1, 2);
+            out.swap(3, 5);
+        }
+        for row in &out {
+            finite(*row)?;
+        }
+        Ok(out)
+    }
+
     /// `ON_Extrusion::IsoCurve(dir, c)`.
     fn iso_curve(&self, dir: usize, c: f64) -> Result<Curve, Declined> {
         let dir = if self.transposed { 1 - dir } else { dir };
@@ -1555,6 +1810,39 @@ impl Analytic {
             Analytic::Rev(r) => r.point(s, t),
             Analytic::Extrusion(e) => e.point(s, t),
         }
+    }
+
+    /// `Evaluate(s, t, der_count, 3, v, side, nullptr)` for `der_count <= 2`: rows
+    /// `P, Ds, Dt, Dss, Dst, Dtt`.
+    pub(crate) fn evaluate(
+        &self,
+        s: f64,
+        t: f64,
+        der_count: usize,
+        side: i32,
+    ) -> Result<[P3; 6], Declined> {
+        match self {
+            Analytic::Plane(p) => {
+                let v = p.evaluate(s, t, der_count);
+                for row in &v {
+                    finite(*row)?;
+                }
+                Ok(v)
+            }
+            Analytic::Rev(r) => r.evaluate(s, t, der_count, side),
+            Analytic::Extrusion(e) => e.evaluate(s, t, der_count, side),
+        }
+    }
+
+    /// `NormalAt(s, t)`: `ON_Surface::EvNormal` over this class's `Evaluate`, with its
+    /// singular-point branch; the zero vector where openNURBS finds none.
+    pub(crate) fn normal(&self, s: f64, t: f64) -> Result<P3, Declined> {
+        let domains = (self.domain(0)?, self.domain(1)?);
+        crate::surface_offset::ev_normal_at(s, t, domains, |der, side| {
+            self.evaluate(s, t, der, side)
+                .map_err(|_| crate::surface_offset::Declined)
+        })
+        .map_err(|_| Declined)
     }
 
     /// `IsoCurve(dir, c)`; a plane's is declined (never reached: see the module notes).
