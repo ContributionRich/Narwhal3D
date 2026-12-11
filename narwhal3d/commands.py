@@ -10030,16 +10030,18 @@ class _NativeLineCmd(_NativeEffectCommand, LineCmd):
 
 
 class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
-    """#220 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Circle`'s centre-and-radius circle in the active
-    CPlane runs in native/command_core and its CREATE_CIRCLE effect in native/document_adapter
-    (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add: the exact rational circle
-    `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, AroundCurve,
-    FitPoints, Tangent, Vertical, Orientation (at the Radius prompt) and the radius-equivalent
-    size options are refused natively; the circle is then handed to the Python `CircleCmd` below
-    (replaying the lines typed so far), never approximated.
+    """#220 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Circle`'s centre-and-radius (with
+    Radius/Diameter, Circumference and Area size modes), 2Point, 3Point and Vertical
+    constructions run in native/command_core and their CREATE_CIRCLE effect in
+    native/document_adapter (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add:
+    the exact rational circle `bridge.make_circle` stores, byte for byte). Deformable,
+    AroundCurve, FitPoints, Tangent, and Orientation (at the plain Radius prompt) are
+    refused natively; the circle is then handed to the Python `CircleCmd` below (replaying
+    the lines typed so far), never approximated.
     Host glue: the sticky `Radius <r>` default is `_StickySizeMixin` state Python shares with
     Sphere/Cylinder/Cone, so the host shows it and feeds it as typed text on Enter (as Scale's
-    factor). Not projected in the native mode yet: the rubber-band preview -- none shows.
+    factor). Accepted native inputs project into `args`/mode flags so `preview.segments`
+    renders the rubber-band preview in native mode.
     """
 
     _native_command_id = native_command.COMMAND_CIRCLE
@@ -10049,25 +10051,71 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
     _RADIUS = "Radius"
     _radius = None
 
+    def _reset_native_preview(self):
+        self._reset_circle_modes()
+        self.args = []
+        self.step_index = 0
+        self.steps = list(CircleCmd.steps)
+        self.size_mode = "radius"
+        self._pending_size_value = None
+        self.pending_option = None
+        self.opt = {o.name: o.default for o in self.options if o.kind != opts.MODE}
+
     def begin(self, ctx):
         if self._native_enabled():
             self._typed = []
+            self._reset_native_preview()
             return self._native_begin(ctx)
         return super().begin(ctx)
 
     @property
     def prompt(self):
-        # MEASURED: "Radius <5.000> ( Deformable=No ...": the default is host state.
+        # MEASURED: "Radius <5.000> ( ...": the default is host state (never on "Radius/Diameter").
         base = super().prompt
-        if self._native is not None and base.startswith(self._RADIUS):
+        if self._native is not None and (base.startswith("Radius (") or base == "Radius:"):
             return f"{self._RADIUS} <{self._sticky_store()[1]:.3f}>" + base[len(self._RADIUS):]
         return base
+
+    def _project_native_preview(self, line, ctx, prev_prompt, new_prompt, msg):
+        raw = (line or "").strip()
+        if new_prompt.startswith("Start of diameter"):
+            self._points_mode, self._vertical_circle, self._locked_radius, self.args = "2Point", False, None, []
+        elif new_prompt.startswith("First point"):
+            self._points_mode, self._vertical_circle, self._locked_radius, self.args = "3Point", False, None, []
+        elif (new_prompt.startswith("Center of circle") and msg is None and not self.args
+              and raw and "vertical".startswith(raw.lower())
+              and not prev_prompt.startswith(("Radius/Diameter", "Circumference", "Area"))):
+            self._points_mode, self._vertical_circle, self._locked_radius = None, True, None
+        for prefix, mode in (("Diameter (", "diameter"), ("Radius (", "radius"),
+                             ("Circumference (", "circumference"), ("Area (", "area")):
+            if new_prompt.startswith(prefix):
+                self.size_mode = mode
+                break
+        try:
+            if (prev_prompt.startswith("Center of circle")
+                    and new_prompt.startswith(("Radius (", "Diameter (", "Circumference (", "Area ("))):
+                self.args = [parse_point(line, self._active_cplane(ctx), None)]
+            elif prev_prompt.startswith("Start of diameter") and new_prompt.startswith("End of diameter"):
+                self.args = [parse_point(line, self._active_cplane(ctx), None)]
+            elif prev_prompt.startswith("First point") and new_prompt.startswith("Second point"):
+                self.args = [parse_point(line, self._active_cplane(ctx), None)]
+            elif prev_prompt.startswith("Second point") and new_prompt.startswith("Third point"):
+                self.args.append(parse_point(line, self._active_cplane(ctx), self.args[-1] if self.args else None))
+            elif (self._vertical_circle and len(self.args) == 1 and msg is None and raw
+                  and prev_prompt.startswith(("Radius (", "Diameter ("))
+                  and new_prompt.startswith(("Radius (", "Diameter ("))):
+                self._locked_radius = parse_number(raw)
+        except ValueError:
+            pass
 
     def feed(self, text, ctx):
         if self._native is None:
             return super().feed(text, ctx)
+        prev_prompt = self._native_prompt
         line = text
-        if not (text or "").strip() and self._native_prompt.startswith(self._RADIUS):
+        if (not (text or "").strip()
+                and not getattr(self, "_vertical_circle", False)
+                and (prev_prompt.startswith("Radius (") or prev_prompt == "Radius:")):
             line = repr(float(self._sticky_store()[1]))   # MEASURED: Enter takes the default
         try:
             msg, done = super().feed(line, ctx)
@@ -10075,11 +10123,15 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
             # An option the host performs: Python takes the circle over, state replayed.
             self._native.close()
             self._native = None
+            self._reset_native_preview()
             for typed in self._typed:
                 CircleCmd.feed(self, typed, ctx)
             return CircleCmd.feed(self, text, ctx)
         self._typed.append(text)
-        if done and str(msg or "").startswith("Created") and self._radius is not None:
+        if not done:
+            self._project_native_preview(line, ctx, prev_prompt, self._native_prompt, msg)
+        elif (str(msg or "").startswith("Created") and self._radius is not None
+              and not getattr(self, "_points_mode", None)):
             self._sticky_store()[1] = abs(self._radius)   # MEASURED `_StickySizeMixin._feed`
         return msg, done
 

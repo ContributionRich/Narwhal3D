@@ -250,10 +250,21 @@ impl Step {
     }
 }
 
+/// Option event emitted by `Protocol::feed_text_with_option_event` so command-specific
+/// hooks (`on_option_set`, `on_mode`) can react without duplicating option parsing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptionEvent {
+    Set(String, Value),
+    Mode(String),
+}
+
 /// The protocol state of one command instance (`Command.__init__` fields).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Protocol {
     desc: Arc<Descriptor>,
+    /// Instance-overridden steps (e.g. Circle's 2Point/3Point or Diameter label), when
+    /// different from `desc.steps`.
+    steps: Option<Vec<(String, StepKind)>>,
     pub args: Vec<Arg>,
     pub step_index: usize,
     values: Vec<Option<Value>>,
@@ -326,6 +337,7 @@ impl Protocol {
             .collect();
         Self {
             desc,
+            steps: None,
             args: Vec::new(),
             step_index: 0,
             values,
@@ -340,6 +352,51 @@ impl Protocol {
         &self.desc
     }
 
+    fn active_steps(&self) -> &[(String, StepKind)] {
+        self.steps.as_deref().unwrap_or(&self.desc.steps)
+    }
+
+    /// Replace this instance's steps (clearing back to `None` when equal to `desc.steps`).
+    pub fn set_steps(&mut self, steps: Vec<(String, StepKind)>) {
+        if steps == self.desc.steps {
+            self.steps = None;
+        } else {
+            self.steps = Some(steps);
+        }
+    }
+
+    /// Restore this instance's steps to `desc.steps`.
+    pub fn reset_steps(&mut self) {
+        self.steps = None;
+    }
+
+    /// Update the prompt label of step `index`, keeping its `StepKind`.
+    pub fn set_step_label(&mut self, index: usize, label: String) {
+        let mut steps = self.active_steps().to_vec();
+        if let Some(slot) = steps.get_mut(index) {
+            slot.0 = label;
+            self.set_steps(steps);
+        }
+    }
+
+    /// Set an option's stored value by name.
+    pub fn set_option_value(&mut self, name: &str, value: Value) {
+        if let Some(i) = self.desc.options.iter().position(|o| o.name == name) {
+            self.values[i] = Some(value);
+        }
+    }
+
+    /// Whether a value sub-prompt is currently open.
+    pub fn has_pending_option(&self) -> bool {
+        self.pending_option.is_some()
+    }
+
+    /// True when `line` matches any option (including errors/ambiguity), mirroring
+    /// `opts.match(raw, self.options, self.opt).status != opts.NONE`.
+    pub fn matches_any_option(&self, line: &str) -> bool {
+        !matches!(self.match_option(line), Match::None)
+    }
+
     pub fn option_value(&self, name: &str) -> Option<&Value> {
         let i = self.desc.options.iter().position(|o| o.name == name)?;
         self.values[i].as_ref()
@@ -352,6 +409,11 @@ impl Protocol {
 
     /// The option indices shown at the current step, in prompt order.
     fn visible_options(&self) -> Vec<usize> {
+        // MEASURED (`CircleCmd._visible_options`): per-step narrowing applies only while
+        // the instance still uses the command's default steps.
+        if self.steps.is_some() {
+            return (0..self.desc.options.len()).collect();
+        }
         match self.desc.step_options.get(self.step_index) {
             Some(shown) if !self.desc.step_options.is_empty() => shown.clone(),
             _ => (0..self.desc.options.len()).collect(),
@@ -397,7 +459,7 @@ impl Protocol {
             base.to_owned()
         } else if self.desc.variable_points {
             format!("{} Point {}:", self.desc.name, self.args.len() + 1)
-        } else if let Some((prompt, _)) = self.desc.steps.get(self.step_index) {
+        } else if let Some((prompt, _)) = self.active_steps().get(self.step_index) {
             prompt.clone()
         } else {
             return String::new();
@@ -413,9 +475,10 @@ impl Protocol {
     }
 
     fn kind(&self) -> Option<StepKind> {
-        let kind = self.desc.steps.get(self.step_index).map(|s| s.1)?;
+        let steps = self.active_steps();
+        let kind = steps.get(self.step_index).map(|s| s.1)?;
         Some(match self.last_step_kind {
-            Some(k) if self.step_index + 1 == self.desc.steps.len() => k,
+            Some(k) if self.step_index + 1 == steps.len() => k,
             _ => kind,
         })
     }
@@ -546,31 +609,38 @@ impl Protocol {
         Match::NeedsValue(i)
     }
 
-    fn apply_option(&mut self, m: Match) -> Step {
+    fn apply_option(&mut self, m: Match) -> (Step, Option<OptionEvent>) {
         match m {
             Match::Set(i, v) => {
-                self.values[i] = Some(v);
-                Step::stay(Some(self.format_option(i)))
+                let name = self.desc.options[i].name.clone();
+                self.values[i] = Some(v.clone());
+                (
+                    Step::stay(Some(self.format_option(i))),
+                    Some(OptionEvent::Set(name, v)),
+                )
             }
             Match::NeedsValue(i) => {
                 self.pending_option = Some(i);
-                Step::stay(None)
+                (Step::stay(None), None)
             }
             Match::Branch(i) => {
-                let name = &self.desc.options[i].name;
-                if let Some(switch) = self.desc.mode_switches.iter().find(|m| &m.option == name) {
+                let name = self.desc.options[i].name.clone();
+                if let Some(switch) = self.desc.mode_switches.iter().find(|m| m.option == name) {
                     self.mode = Some(i);
                     self.last_step_kind = Some(switch.last_step);
-                    return Step::stay(Some(switch.message.clone()));
+                    return (Step::stay(Some(switch.message.clone())), None);
                 }
                 // Base `on_mode`: an unimplemented mode never looks implemented, and a
                 // refused mode is not recorded as active (`_note_mode`).
-                Step::stay(Some(format!(
-                    "{}: the {} option is not implemented yet",
-                    self.desc.name, name
-                )))
+                (
+                    Step::stay(Some(format!(
+                        "{}: the {} option is not implemented yet",
+                        self.desc.name, name
+                    ))),
+                    Some(OptionEvent::Mode(name)),
+                )
             }
-            Match::Message(m) => Step::stay(Some(m)),
+            Match::Message(m) => (Step::stay(Some(m)), None),
             Match::None => unreachable!("callers handle Match::None"),
         }
     }
@@ -666,7 +736,7 @@ impl Protocol {
     fn advance(&mut self, arg: Arg) -> Step {
         self.args.push(arg);
         self.step_index += 1;
-        if self.step_index >= self.desc.steps.len() {
+        if self.step_index >= self.active_steps().len() {
             Step::execute()
         } else {
             Step::stay(None)
@@ -675,12 +745,12 @@ impl Protocol {
 
     /// `Command.begin` (selection-state bookkeeping and curve sub-objects excluded).
     pub fn begin(&mut self, ctx: &Context) -> Step {
-        if self.desc.steps.is_empty() && !self.desc.variable_points {
+        if self.active_steps().is_empty() && !self.desc.variable_points {
             return Step::execute();
         }
         let mut clear = self.take_preselection(ctx);
         clear |= self.take_objects_selection(ctx);
-        if self.step_index >= self.desc.steps.len() && !self.desc.variable_points {
+        if self.step_index >= self.active_steps().len() && !self.desc.variable_points {
             return Step {
                 clear_selection: clear,
                 ..Step::execute()
@@ -770,19 +840,31 @@ impl Protocol {
 
     /// `Command._feed` for one typed line.
     pub fn feed_text(&mut self, line: &str, ctx: &Context) -> Step {
+        self.feed_text_with_option_event(line, ctx).0
+    }
+
+    /// `Command._feed` for one typed line, also returning any option set/mode event.
+    pub fn feed_text_with_option_event(
+        &mut self,
+        line: &str,
+        ctx: &Context,
+    ) -> (Step, Option<OptionEvent>) {
         let text = strip(line);
         if let Some(i) = self.pending_option {
             let name = self.desc.options[i].name.clone();
             if text.is_empty() {
                 self.pending_option = None;
-                return Step::stay(Some(format!("{name} unchanged")));
+                return (Step::stay(Some(format!("{name} unchanged"))), None);
             }
             return match self.coerce(i, text) {
-                Err(e) => Step::stay(Some(e)),
+                Err(e) => (Step::stay(Some(e)), None),
                 Ok(v) => {
-                    self.values[i] = Some(v);
+                    self.values[i] = Some(v.clone());
                     self.pending_option = None;
-                    Step::stay(Some(self.format_option(i)))
+                    (
+                        Step::stay(Some(self.format_option(i))),
+                        Some(OptionEvent::Set(name, v)),
+                    )
                 }
             };
         }
@@ -790,49 +872,58 @@ impl Protocol {
         {
             let m = self.match_option(text);
             if !matches!(m, Match::None) {
-                if let Match::Branch(i) = m {
-                    let _ = i; // base on_mode refuses; `_note_mode` records nothing
-                }
                 return self.apply_option(m);
             }
         }
         if self.desc.variable_points {
             if text.is_empty() {
-                return Step::execute();
+                return (Step::execute(), None);
             }
-            return match self.parse(StepKind::Point, text, ctx) {
-                Ok(arg) => {
-                    self.args.push(arg);
-                    Step::stay(None)
-                }
-                Err(e) => Step::stay(Some(e)),
-            };
+            return (
+                match self.parse(StepKind::Point, text, ctx) {
+                    Ok(arg) => {
+                        self.args.push(arg);
+                        Step::stay(None)
+                    }
+                    Err(e) => Step::stay(Some(e)),
+                },
+                None,
+            );
         }
-        if self.desc.steps.is_empty() {
+        if self.active_steps().is_empty() {
             if text.is_empty() {
-                return Step::execute();
+                return (Step::execute(), None);
             }
-            return Step::finish(Some(format!(
-                "{}: unknown option {}",
-                self.desc.name,
-                text::repr(text)
-            )));
+            return (
+                Step::finish(Some(format!(
+                    "{}: unknown option {}",
+                    self.desc.name,
+                    text::repr(text)
+                ))),
+                None,
+            );
         }
         match self.kind() {
-            Some(StepKind::ObjectsMulti) => return self.feed_objects_multi(text, ctx),
-            Some(StepKind::Objects) => return self.feed_objects(text, ctx),
+            Some(StepKind::ObjectsMulti) => return (self.feed_objects_multi(text, ctx), None),
+            Some(StepKind::Objects) => return (self.feed_objects(text, ctx), None),
             _ => {}
         }
         if text.is_empty() {
-            return Step::finish(Some(format!("{} cancelled", self.desc.name)));
+            return (
+                Step::finish(Some(format!("{} cancelled", self.desc.name))),
+                None,
+            );
         }
         let Some(kind) = self.kind() else {
-            return Step::finish(None);
+            return (Step::finish(None), None);
         };
-        match self.parse(kind, text, ctx) {
-            Ok(arg) => self.advance(arg),
-            Err(e) => Step::stay(Some(e)),
-        }
+        (
+            match self.parse(kind, text, ctx) {
+                Ok(arg) => self.advance(arg),
+                Err(e) => Step::stay(Some(e)),
+            },
+            None,
+        )
     }
 
     /// A host-resolved WORLD point, exactly what a viewport click feeds (the UI
