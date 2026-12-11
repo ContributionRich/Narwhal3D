@@ -1465,6 +1465,33 @@ class NarwhalModel:
         references += [int(self.file.Layers[i].LinetypeIndex) for i in range(len(self.file.Layers))]
         return list(_purge_groups_api().unused_linetype_indices(len(self.file.Linetypes), references))
 
+    def linetype_ids(self):
+        """Linetype UUIDs in table order, read by Rust without Python `Linetype` wrappers."""
+        return _purge_groups_api().linetype_table_ids(self.linetype_records())
+
+    def linetype_names(self):
+        """Linetype names in table order, read by Rust without Python `Linetype` wrappers."""
+        return _purge_groups_api().linetype_table_names(self.linetype_records())
+
+    def purge_unused_linetypes(self):
+        """Delete every linetype no object or layer uses; returns how many were deleted.
+
+        Reads linetype UUIDs via Rust from the `.3dm` byte stream (never creating a
+        Python `Linetype` wrapper, whose release crashes rhino3dm 8.35), deletes each
+        unused UUID before round-tripping so openNURBS remaps surviving object and
+        layer `LinetypeIndex` references.
+        """
+        unused = self.unused_linetype_indices()
+        if not unused:
+            return 0
+        all_ids = self.linetype_ids()
+        ids = [all_ids[i] for i in unused]
+        for linetype_id in ids:
+            self.file.Linetypes.Delete(linetype_id)
+        self._round_trip()
+        _mark_all(self.file)          # object linetype indices were renumbered by the rewrite
+        return len(unused)
+
     def purge_unused_groups(self):
         """Delete every group with no members; returns how many were deleted.
 
@@ -1746,6 +1773,32 @@ class NarwhalModel:
         """
         return tuple(material.Encode() for material in self.file.Materials)
 
+    def linetype_records(self):
+        """Raw `TCODE_LINETYPE_TABLE` chunk bytes for Undo (wrapper-free via Rust).
+
+        API reason: indexing `File3dm.Linetypes[i]` creates a Python `Linetype`
+        wrapper whose release crashes rhino3dm 8.35; Rust extracts the raw openNURBS
+        table chunk directly from `File3dm.Encode()` bytes, preserving every field
+        openNURBS saves (name, id, pattern, segments, user strings).
+        """
+        api = _purge_groups_api()
+        if len(self.file.Linetypes) == 0:
+            return api.EMPTY_LINETYPE_TABLE_V50
+        import base64
+        return api.linetype_table_extract(base64.b64decode(self.file.Encode()))
+
+    def _replace_linetype_table(self, table_bytes):
+        """Restore the `TCODE_LINETYPE_TABLE` chunk via Rust without Python wrappers."""
+        import base64
+        api = _purge_groups_api()
+        api.linetype_table_validate(table_bytes)
+        raw = base64.b64decode(self.file.Encode())
+        restored = api.linetype_table_splice(raw, table_bytes)
+        fresh = r3.File3dm.FromByteArray(restored)
+        if fresh is None:
+            raise RuntimeError('could not decode document after restoring linetype table')
+        self._replace_backing_file(fresh)
+
     def _replace_material_table(self, records):
         decoded = [r3.CommonObject.Decode(record) for record in records]
         if any(not isinstance(material, r3.Material) for material in decoded):
@@ -1783,6 +1836,9 @@ class NarwhalModel:
         out.groups = self.group_records()           # preserve table and memberships together
         out.materials = self.material_records()
         out.material_layers = tuple((str(layer.Id), layer.RenderMaterialIndex)
+                                    for layer in self.file.Layers)
+        out.linetypes = self.linetype_records()
+        out.linetype_layers = tuple((str(layer.Id), int(layer.LinetypeIndex))
                                     for layer in self.file.Layers)
         out.extend(by_id.values())
         out.by_id = by_id
@@ -1831,6 +1887,9 @@ class NarwhalModel:
             for record in materials:
                 if not isinstance(r3.CommonObject.Decode(record), r3.Material):
                     raise ValueError('snapshot contains an invalid material definition')
+        linetypes = getattr(snap, 'linetypes', None)
+        if linetypes is not None:
+            _purge_groups_api().linetype_table_validate(linetypes)
 
     def restore(self, snap, rollback=None) -> int:
         """Make the document equal to `snap`. A failed command passes its
@@ -1907,6 +1966,20 @@ class NarwhalModel:
             for layer in self.file.Layers:
                 if str(layer.Id) in indices:
                     layer.RenderMaterialIndex = indices[str(layer.Id)]
+        linetypes = getattr(snap, 'linetypes', None)
+        if linetypes is not None and linetypes != self.linetype_records():
+            self._replace_linetype_table(linetypes)
+            whole = True
+        linetype_layers = getattr(snap, 'linetype_layers', None)
+        if linetype_layers is not None:
+            current = tuple((str(layer.Id), int(layer.LinetypeIndex))
+                            for layer in self.file.Layers)
+            if linetype_layers != current:
+                whole = True
+            indices = dict(linetype_layers)
+            for layer in self.file.Layers:
+                if str(layer.Id) in indices:
+                    layer.LinetypeIndex = indices[str(layer.Id)]
         strings = getattr(snap, "strings", None)
         if strings is not None:
             self._document_metadata.restore(strings)

@@ -357,6 +357,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/lib.rs",
             "native/pure_core/src/line_modes.rs",
             "native/pure_core/src/line_samples.rs",
+            "native/pure_core/src/linetype_table.rs",
             "native/pure_core/src/loft.rs",
             "native/pure_core/src/macro_parse.rs",
             "native/pure_core/src/macro_plan.rs",
