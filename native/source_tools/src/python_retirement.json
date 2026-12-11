@@ -2492,6 +2492,31 @@
       },
       "issue": null,
       "note": "Parity MEASURED before deletion against the Python body on 8 cases (constant, three edges, variable law, reversed anchors, mismatched anchors, empty, mixed law, cylinder rim): identical results to 1e-12 and the same refusals. bytes = 3245 retired helpers + 1972 net shrink of bevel_edge_sections."
+    },
+    {
+      "id": "curve-inputs-subcrv-numerics",
+      "python_file": "narwhal3d/curve_inputs.py",
+      "symbols": [
+        "_closed_arc_lengths",
+        "_curve_point_xyz"
+      ],
+      "bytes": 2556,
+      "native_adapter": "narwhal3d/native_subcrv.py",
+      "native_replacement": "native/pure_core/src/subcrv.rs narwhal_pure_core_subcrv_plan_record_v1, narwhal_pure_core_subcrv_plan_record_points_v1, narwhal_pure_core_subcrv_sample_record_v1 (reusing nearest_record and arclength)",
+      "status": "retired",
+      "reachable": "none: trim_subcurve, extract_subcurve_from_points, and sample_subcurve_preview delegate curve-record closest-point projection, closed-curve exact arc-length measurement, seam-wrap planning, and preview sampling to pure_core via narwhal3d/native_subcrv.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/subcrv.rs",
+          "spike/test_subcrv_input.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/subcrv.rs seam-wrap branch dropped (take_wrap forced false): closed_circle_r10_350_to_20_picks_short_30_deg_and_reverse_picks_330_deg RED",
+          "retired symbol reintroduced in narwhal3d/curve_inputs.py (_closed_arc_lengths / _curve_point_xyz): python_retirement ledger check RED"
+        ]
+      },
+      "issue": 473,
+      "note": "Deleted _closed_arc_lengths, _curve_point_xyz, and the Python preview sampling loop; curve_inputs.py keeps only rhino3dm Curve.Trim/PolyCurve joining, reference resolution, and the thin project_point_to_curve wrapper over native-backed nearest.closest_point_on_curve. bytes = 2556 shrink of narwhal3d/curve_inputs.py (-1702 net across narwhal3d/ after adding the 3 record ABI bindings to native_subcrv.py)."
     }
   ]
 }

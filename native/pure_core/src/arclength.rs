@@ -24,7 +24,9 @@ const ERR_INPUT: i32 = -2;
 const MAX_CVS: usize = 1 << 20;
 const CV_STRIDE: usize = 4;
 /// `arclength._PARAM_EPS`.
-const PARAM_EPS: f64 = 1e-12;
+pub(crate) const PARAM_EPS: f64 = 1e-12;
+/// `arclength._GL_ORDER`: 24-point Gauss-Legendre rule per smooth knot span.
+pub(crate) const GL_ORDER: usize = 24;
 const NEWTON_STEPS: usize = 60;
 
 /// Per-length status: answered here.
@@ -66,6 +68,50 @@ struct Prepared<'c, 'a> {
     weights: &'c [f64],
 }
 
+/// `_gauss_span`: Gauss-Legendre integral of `speed(t)` on `[lo, hi]`.
+pub(crate) fn gauss_span_with<F: Fn(f64) -> Option<f64>>(
+    lo: f64,
+    hi: f64,
+    nodes: &[f64],
+    weights: &[f64],
+    speed: F,
+) -> Option<f64> {
+    let half = 0.5 * (hi - lo);
+    let mid = 0.5 * (hi + lo);
+    let mut acc = 0.0;
+    for (&x, &w) in nodes.iter().zip(weights) {
+        acc += w * speed(mid + half * x)?;
+    }
+    let out = half * acc;
+    out.is_finite().then_some(out)
+}
+
+/// Integrate `speed(t)` over `[a, b]`, splitting at sorted `interior_knots` so
+/// quadrature never straddles a knot or polycurve joint.
+pub(crate) fn integrate_speed_spans<F: Fn(f64) -> Option<f64>>(
+    a: f64,
+    b: f64,
+    interior_knots: &[f64],
+    nodes: &[f64],
+    weights: &[f64],
+    speed: F,
+) -> Option<f64> {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    if hi - lo <= PARAM_EPS {
+        return Some(0.0);
+    }
+    let mut total = 0.0;
+    let mut prev = lo;
+    for &k in interior_knots {
+        if k > lo + PARAM_EPS && k < hi - PARAM_EPS && k > prev + PARAM_EPS {
+            total += gauss_span_with(prev, k, nodes, weights, &speed)?;
+            prev = k;
+        }
+    }
+    total += gauss_span_with(prev, hi, nodes, weights, &speed)?;
+    total.is_finite().then_some(total)
+}
+
 impl Prepared<'_, '_> {
     /// `_speed`: `|C'(t)|`, `None` where openNURBS cannot evaluate.
     fn speed(&self, t: f64) -> Option<f64> {
@@ -76,13 +122,7 @@ impl Prepared<'_, '_> {
 
     /// `_gauss_span`.
     fn gauss_span(&self, lo: f64, hi: f64) -> Option<f64> {
-        let half = 0.5 * (hi - lo);
-        let mid = 0.5 * (hi + lo);
-        let mut acc = 0.0;
-        for (&x, &w) in self.nodes.iter().zip(self.weights) {
-            acc += w * self.speed(mid + half * x)?;
-        }
-        Some(half * acc)
+        gauss_span_with(lo, hi, self.nodes, self.weights, |t| self.speed(t))
     }
 
     /// The table's `cuts[k]`: `[t0] + knots + [t1]`.
