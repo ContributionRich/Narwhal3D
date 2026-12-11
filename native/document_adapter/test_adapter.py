@@ -214,6 +214,7 @@ SESSIONS = {
     "move": lambda rev, names: Native(rev, MOVE, names, ["0,0,0", "1.5,-2,0.25"]),
     "copy": lambda rev, names: Native(rev, COPY, names, ["0,0,0", "1,2,3", "-1,0,0.5", None]),
     "rotate": lambda rev, names: Native(rev, ROTATE, names, ["1,1,0", "30"]),
+    "rotate_copy": lambda rev, names: Native(rev, ROTATE, names, ["c", "1,1,0", "30"]),
     "scale": lambda rev, names: Native(rev, SCALE, names, ["1,2,0", "2.5"]),
     "mirror": lambda rev, names: Native(rev, MIRROR, names, ["0.3,0.7,0", "2.1,-1.9,0"]),
     "circle": lambda rev, names=None: Native(rev, CIRCLE, None, ["0.1,0.2,0.3", "2.5"]),
@@ -419,6 +420,9 @@ CALLS = {
     "mirror": lambda a, doc, s, **kw: (ADAPTER.apply_copy_objects, (a, doc.file, *s.args(), doc.owner, "Mirror",
                                                                     kw.get("first", 1), kw.get("layer", 1),
                                                                     s.xform())),
+    "rotate_copy": lambda a, doc, s, **kw: (ADAPTER.apply_copy_objects, (a, doc.file, *s.args(), doc.owner, "Rotate",
+                                                                         kw.get("first", 1), kw.get("layer", 1),
+                                                                         s.xform())),
 }
 FIXTURE = dict(extra=("Alpha", "Beta", "alpha"), setup=with_curves)
 
@@ -948,6 +952,23 @@ class AffineTests(Case):
             start.Transform(xform)
             self.assertLess(copy.PointAtStart.DistanceTo(start), 1e-12, "direction kept: start maps to start")
         self.assertEqual([r for r in exact(self.doc) if not r[1].startswith("Mirror")], before)
+        session.destroy()
+
+    def test_exact_rotated_copies_keep_source_and_direction(self):
+        base, before = self.doc.revision(), exact(self.doc)
+        session = SESSIONS["rotate_copy"](base, ["Arc", "Curve"])
+        xform = session.xform()
+        result = applied(self, lambda: self.run_on("rotate_copy", session, first=1))
+        self.assertEqual((result["names"], result["revision"]), (["Rotate1", "Rotate2"], base + 1))
+        self.assertEqual(result["message"], "Rotated 2 copy(ies): Rotate1, Rotate2")
+        for new_id, source in zip(result["added"], ("Arc", "Curve")):
+            original = self.doc.file.Objects.FindId(self.doc.ids[source]).Geometry
+            copy = self.doc.file.Objects.FindId(new_id).Geometry
+            want = original.Duplicate()
+            want.Transform(xform)
+            self.assertEqual(copy.Encode(), want.Encode(), source)
+            self.assertEqual((type(copy), copy.Degree, copy.IsValid), (type(original), original.Degree, True))
+        self.assertEqual([r for r in exact(self.doc) if not r[1].startswith("Rotate")], before)
         session.destroy()
 
     def test_host_transform_must_be_the_sessions(self):

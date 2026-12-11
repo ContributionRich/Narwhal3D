@@ -1990,9 +1990,6 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
     }
     // Options the host performs are Unsupported (unchanged); declared ones refuse natively.
     for (command, typed, at_step) in [
-        (10, "c", 0),
-        (10, "UseLastCenter", 0),
-        (10, "Copy=Yes", 1),
         (11, "r", 0),
         (11, "Copy", 1),
         (12, "3Point", 0),
@@ -2077,6 +2074,251 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         assert_eq!((done.transition, done.message.as_str()), (3, message));
         nc_session_destroy(s);
     }
+}
+
+#[test]
+fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+
+    // Toggle Copy=Yes at the centre prompt, verify prompt updates, bitwise matrix + centre,
+    // COPY_TRANSFORMED (11), and Rotated copy(ies) outcome wording.
+    let (s, _) = create_command(10, 3, &ctx);
+    let on = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (on.transition, on.message.as_str(), on.prompt.as_str()),
+        (
+            1,
+            "Copy=Yes",
+            "Center of rotation ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    let bad = feed(s, &with_context(text(2, 3, "Copy=maybe"), &ctx)).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (1, "Copy expects Yes or No (got 'maybe')")
+    );
+    feed(s, &with_context(text(3, 3, "1,1,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 3, "30"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    let want_30 = columns([
+        ["0x1.bb67ae8584cabp-1", "0x1.fffffffffffffp-2", ZERO],
+        ["-0x1.fffffffffffffp-2", "0x1.bb67ae8584cabp-1", ZERO],
+        [ZERO, ZERO, ONE],
+        ["0x1.4498517a7b354p-1", "-0x1.76cf5d0b09954p-2", ZERO],
+    ]);
+    assert_eq!(bits(&pts[..4]), bits(&want_30));
+    assert_eq!(
+        pts.len(),
+        5,
+        "Rotate Copy carries its centre for UseLastCenter"
+    );
+    assert_eq!(pts[4], [1.0, 1.0, 0.0]);
+    assert_eq!(effect_names(s, 4, e.effect).unwrap(), ["P"]);
+    assert_eq!(
+        resolve(s, &outcome(4, e.effect, 3, OUTCOME_APPLIED, "Rotate1")).unwrap_err(),
+        MALFORMED,
+        "created copy must advance revision"
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(4, e.effect, 4, OUTCOME_APPLIED, "Rotate1, Rotate2")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "at most one copy per name"
+    );
+    let done = resolve(s, &outcome(4, e.effect, 4, OUTCOME_APPLIED, "Rotate1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Rotated 1 copy(ies): Rotate1")
+    );
+    nc_session_destroy(s);
+
+    // Toggling Copy on then off returns to TRANSFORM_OBJECTS (10).
+    let (s, _) = create_command(10, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "Copy=Yes"), &ctx)).unwrap();
+    let off = feed(s, &with_context(text(2, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (off.transition, off.message.as_str(), off.prompt.as_str()),
+        (
+            1,
+            "Copy=No",
+            "Center of rotation ( Copy=No  UseLastCenter ):"
+        )
+    );
+    feed(s, &with_context(text(3, 3, "1,1,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 3, "30"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let done = resolve(s, &outcome(4, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(done.message, "Rotated 1 object(s)");
+    nc_session_destroy(s);
+
+    // Toggling Copy at the added "Second reference point" step works identically.
+    let (s, second) = transform(10, &["1,1,0", "2,1,0"]);
+    assert_eq!(
+        second.prompt,
+        "Second reference point ( Copy=No  UseLastCenter ):"
+    );
+    let toggled = feed(s, &with_context(text(3, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            toggled.transition,
+            toggled.message.as_str(),
+            toggled.prompt.as_str()
+        ),
+        (
+            1,
+            "Copy=Yes",
+            "Second reference point ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    let bad = feed(s, &with_context(text(4, 3, "Copy=bad"), &ctx)).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (1, "Copy expects Yes or No (got 'bad')")
+    );
+    let e = feed(s, &with_context(text(5, 3, "1,3,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let pts = effect_points(s, 5, e.effect).unwrap();
+    let want_90 = columns([
+        ["0x1.1a62633145c07p-54", ONE, ZERO],
+        ["-0x1.0p+0", "0x1.1a62633145c07p-54", ZERO],
+        [ZERO, ZERO, ONE],
+        ["0x1.0p+1", ZERO, ZERO],
+    ]);
+    assert_eq!(bits(&pts[..4]), bits(&want_90));
+    assert_eq!(pts[4], [1.0, 1.0, 0.0]);
+    // Zero copies resolved at base revision.
+    let done = resolve(s, &outcome(5, e.effect, 3, OUTCOME_APPLIED, "")).unwrap();
+    assert_eq!(done.message, "Rotated 0 copy(ies): ");
+    nc_session_destroy(s);
+
+    // Toggling Copy at step 0 (Select objects to rotate) works before objects are confirmed.
+    let (s, _) = create_command(10, 0, ptr::null());
+    let on = feed(s, &text(1, 0, "Copy=Yes")).unwrap();
+    assert_eq!(
+        (on.transition, on.message.as_str(), on.prompt.as_str()),
+        (
+            1,
+            "Copy=Yes",
+            "Select objects to rotate ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    feed(s, &text(2, 0, "P")).unwrap();
+    feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    feed(s, &text(4, 0, "1,1,0")).unwrap();
+    let e = feed(s, &text(5, 0, "30")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rotate_use_last_center_refuses_at_wrong_step_or_without_history_and_takes_host_point() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+
+    // At step 0 (Select objects to rotate): refused as wrong step.
+    let (s, _) = create_command(10, 0, ptr::null());
+    let wrong0 = feed(s, &text(1, 0, "u")).unwrap();
+    assert_eq!(
+        (
+            wrong0.transition,
+            wrong0.message.as_str(),
+            wrong0.prompt.as_str()
+        ),
+        (
+            1,
+            "Rotate: UseLastCenter answers the center of rotation prompt",
+            "Select objects to rotate ( Copy=No  UseLastCenter ):"
+        )
+    );
+    nc_session_destroy(s);
+
+    // At step 1 (Center of rotation) with no host-supplied point: no previous center yet.
+    let (s, _) = create_command(10, 0, &ctx);
+    for (req, typed) in [(1, "UseLastCenter"), (2, "u")] {
+        let none = feed(s, &with_context(text(req, 0, typed), &ctx)).unwrap();
+        assert_eq!(
+            (none.transition, none.message.as_str(), none.prompt.as_str()),
+            (
+                1,
+                "Rotate: there is no previous center of rotation yet",
+                "Center of rotation ( Copy=No  UseLastCenter ):"
+            )
+        );
+    }
+    let val = feed(s, &with_context(text(3, 0, "UseLastCenter=Yes"), &ctx)).unwrap();
+    assert_eq!(
+        (val.transition, val.message.as_str()),
+        (1, "UseLastCenter does not take a value")
+    );
+    // Host supplies the previous centre as INPUT_POINT (just like Move/Scale Enter defaults).
+    let accepted = feed(s, &with_context(point(4, 0, [5.0, 5.0, 0.0]), &ctx)).unwrap();
+    assert_eq!(
+        (
+            accepted.transition,
+            accepted.message.as_str(),
+            accepted.prompt.as_str()
+        ),
+        (
+            1,
+            "",
+            "Angle or first reference point ( Copy=No  UseLastCenter ):"
+        )
+    );
+    // At step 2 (Angle or first reference point): refused as wrong step.
+    let wrong2 = feed(s, &with_context(text(5, 0, "UseLastCenter"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            wrong2.transition,
+            wrong2.message.as_str(),
+            wrong2.prompt.as_str()
+        ),
+        (
+            1,
+            "Rotate: UseLastCenter answers the center of rotation prompt",
+            "Angle or first reference point ( Copy=No  UseLastCenter ):"
+        )
+    );
+    // Relative reference point uses the reused centre (5, 5, 0) as base -> (6, 5, 0).
+    let first = feed(s, &with_context(text(6, 0, "r1,0,0"), &ctx)).unwrap();
+    assert_eq!(
+        first.prompt,
+        "Second reference point ( Copy=No  UseLastCenter ):"
+    );
+    // At step 3 (Second reference point): refused as wrong step; =value still refused.
+    let wrong3 = feed(s, &with_context(text(7, 0, "u"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            wrong3.transition,
+            wrong3.message.as_str(),
+            wrong3.prompt.as_str()
+        ),
+        (
+            1,
+            "Rotate: UseLastCenter answers the center of rotation prompt",
+            "Second reference point ( Copy=No  UseLastCenter ):"
+        )
+    );
+    let val3 = feed(s, &with_context(text(8, 0, "UseLastCenter=1"), &ctx)).unwrap();
+    assert_eq!(
+        (val3.transition, val3.message.as_str()),
+        (1, "UseLastCenter does not take a value")
+    );
+    // Complete with second reference point (5, 6, 0) -> +90 deg about (5, 5, 0).
+    let e = feed(s, &with_context(text(9, 0, "5,6,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let pts = effect_points(s, 9, e.effect).unwrap();
+    assert_eq!(pts[4], [5.0, 5.0, 0.0]);
+    // Rotation by +90 about (5,5,0) maps (6,5,0) -> (5,6,0): col3 = [10, 0, 0].
+    assert!((pts[3][0] - 10.0).abs() < 1e-12 && pts[3][1].abs() < 1e-12);
+    nc_session_destroy(s);
 }
 
 // ------------------------------------------------------------------ Circle (#220)

@@ -9954,7 +9954,8 @@ class _NativeEffectCommand:
         if reply.transition != native_command.EFFECT:
             self._native.close()
             return reply.message or None, True
-        if reply.effect_kind != self._native_effect:
+        expected = self._native_effect if isinstance(self._native_effect, tuple) else (self._native_effect,)
+        if reply.effect_kind not in expected:
             self._native.close()
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
         return self._apply_native(ctx, reply), True
@@ -10212,6 +10213,9 @@ class _NativeTransformCmd(_NativeEffectCommand):
         return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
 
     def _apply_native(self, ctx, reply):
+        self._native_copies = reply.effect_kind == native_command.EFFECT_COPY_TRANSFORMED
+        self._native_ids = "added" if self._native_copies else "moved"
+        self._native_moved = self._native_copies
         return _keeping_last_created(ctx, lambda: super(_NativeTransformCmd, self)._apply_native(ctx, reply))
 
     def _native_execute(self, module, adapter, ctx, session, reply, names):
@@ -10837,8 +10841,17 @@ class RotateCmd(_NativeTransformCmd, _AngleCmd):
     _n_axis_args = 1
     _reuse_option, _reuse_noun = "UseLastCenter", "center of rotation"
     _native_command_id = native_command.COMMAND_ROTATE
-    _native_effect = native_command.EFFECT_TRANSFORM_OBJECTS
+    _native_effect = (native_command.EFFECT_TRANSFORM_OBJECTS, native_command.EFFECT_COPY_TRANSFORMED)
     _native_ids, _native_moved = "moved", False
+
+    def _native_input(self, text, ctx):
+        if self._native_prompt.startswith("Center of rotation"):
+            m = opts.match(text, self.options)
+            if m.status == opts.BRANCH and m.option.name == self._reuse_option:
+                last = _AngleCmd._last_axis_points.get(self.name)
+                if last is not None:
+                    return native_command.INPUT_POINT, last[0]
+        return super()._native_input(text, ctx)
 
     def _native_committed(self):
         # MEASURED `_AngleCmd._commit`: UseLastCenter answers with this Rotate's centre.

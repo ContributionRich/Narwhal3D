@@ -453,7 +453,7 @@ pub enum EffectKind {
     /// the command's defining points (Rotate: the centre). APPLIED(count) as TRANSLATE.
     TransformObjects = 10,
     /// Copies of the named objects transformed by an affine matrix (columns as
-    /// TRANSFORM_OBJECTS); Mirror's default. APPLIED(names) as COPY_OBJECTS.
+    /// TRANSFORM_OBJECTS, plus any defining points such as Rotate's centre). APPLIED(names) as COPY_OBJECTS.
     CopyTransformed = 11,
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
@@ -475,7 +475,7 @@ pub enum Payload {
     CopyObjects(Vec<String>, Vec<[f64; 3]>),
     /// Names, the affine matrix's columns, and the command's defining points.
     TransformObjects(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
-    CopyTransformed(Vec<String>, [[f64; 3]; 4]),
+    CopyTransformed(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
     Execute(Vec<Arg>),
@@ -754,9 +754,14 @@ impl Session {
                     },
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
-                            Ok(Some((m, defining))) if c == CommandId::Mirror => {
-                                let _ = defining;
-                                Payload::CopyTransformed(self.object_set(), m)
+                            Ok(Some((m, defining)))
+                                if c == CommandId::Mirror
+                                    || matches!(
+                                        self.protocol.option_value("Copy"),
+                                        Some(Value::Bool(true))
+                                    ) =>
+                            {
+                                Payload::CopyTransformed(self.object_set(), m, defining)
                             }
                             Ok(Some((m, defining))) => {
                                 Payload::TransformObjects(self.object_set(), m, defining)
@@ -934,6 +939,11 @@ impl Session {
     /// POINT step, Scale's a number (the new size) or a point; relative input is read from
     /// the first reference point. Enter cancels, a typo re-prompts.
     fn second_reference(&mut self, input: Input, ctx: &Context) -> Step {
+        if let Input::Text(t) = input {
+            if let Some(step) = self.protocol.feed_option(t) {
+                return step;
+            }
+        }
         let first = match self.protocol.args.get(2) {
             Some(Arg::Point(p)) => *p,
             _ => unreachable!("a second reference follows a first reference point"),
@@ -1177,10 +1187,6 @@ impl Session {
                     }
                 }
             }
-            if self.awaiting_second && input != Input::Cancel {
-                let step = next.second_reference(input, ctx);
-                return Ok(next.after(request, step));
-            }
             // MEASURED `_ScaleBase._enter_default`: Enter at the factor step takes the
             // session's last typed factor, which the host owns.
             let blank = matches!(input, Input::Enter)
@@ -1188,6 +1194,29 @@ impl Session {
             if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
                 return Err(Error::Unsupported);
             }
+        }
+        if self.command == Some(CommandId::Rotate) {
+            if let Input::Text(t) = input {
+                // MEASURED `_AngleCmd.on_mode`: UseLastCenter answers the centre prompt
+                // (when the host has a previous centre it feeds that point directly).
+                if self.protocol.peek_mode(t, ctx) == Some("UseLastCenter") {
+                    let message = if self.protocol.step_index != 1 || self.awaiting_second {
+                        "Rotate: UseLastCenter answers the center of rotation prompt"
+                    } else {
+                        "Rotate: there is no previous center of rotation yet"
+                    };
+                    let step = Step {
+                        message: Some(message.into()),
+                        next: Next::Continue,
+                        clear_selection: false,
+                    };
+                    return Ok(next.after(request, step));
+                }
+            }
+        }
+        if self.awaiting_second && input != Input::Cancel {
+            let step = next.second_reference(input, ctx);
+            return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Copy)
             && self.protocol.step_index == 2
@@ -1231,7 +1260,6 @@ impl Session {
                 "UseLastDistance",
                 "UseLastDirection",
             ],
-            CommandId::Rotate => &["Copy", "UseLastCenter"],
             CommandId::Scale => &["Copy", "Rigid"],
             CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
@@ -1304,7 +1332,7 @@ impl Session {
             | Payload::TranslateObjects(names, _)
             | Payload::CopyObjects(names, _)
             | Payload::TransformObjects(names, ..)
-            | Payload::CopyTransformed(names, _) => names,
+            | Payload::CopyTransformed(names, ..) => names,
             _ => &[],
         })
     }
@@ -1325,10 +1353,10 @@ impl Session {
             Payload::CreatePoint(p) => vec![p],
             Payload::CreateLine(start, end) => vec![start, end],
             Payload::CopyObjects(_, ref vectors) => vectors.clone(),
-            Payload::TransformObjects(_, m, ref defining) => {
+            Payload::TransformObjects(_, m, ref defining)
+            | Payload::CopyTransformed(_, m, ref defining) => {
                 m.iter().chain(defining.iter()).copied().collect()
             }
-            Payload::CopyTransformed(_, m) => m.to_vec(),
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
@@ -1372,7 +1400,7 @@ impl Session {
             {
                 let (names, sets) = match &pending.payload {
                     Payload::CopyObjects(names, vectors) => (names, vectors.len()),
-                    Payload::CopyTransformed(names, _) => (names, 1),
+                    Payload::CopyTransformed(names, ..) => (names, 1),
                     _ => unreachable!("kind matches payload"),
                 };
                 // Text: the created display names, ", "-separated (MEASURED message).
@@ -1394,10 +1422,11 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                let verb = if pending.kind() == EffectKind::CopyTransformed {
-                    "Mirrored" // MEASURED `_TransformCmd._commit` with Copy (Mirror's verb)
-                } else {
-                    "Created"
+                let verb = match (pending.kind(), self.command) {
+                    (EffectKind::CopyTransformed, Some(CommandId::Rotate)) => "Rotated",
+                    (EffectKind::CopyTransformed, Some(CommandId::Scale)) => "Scaled",
+                    (EffectKind::CopyTransformed, _) => "Mirrored",
+                    _ => "Created",
                 };
                 (Transition::Done, format!("{verb} {made} copy(ies): {text}"))
             }

@@ -43,7 +43,7 @@ extern "C" {
 #define NC_COMMAND_MOVE 7u    /* #234: set, from, to; Vertical implemented */
 #define NC_COMMAND_LINE 8u    /* #219: start, end, BothSides; other modes are the host's (NC_UNSUPPORTED) */
 #define NC_COMMAND_COPY 9u    /* #224: set, from, repeated to; every option is the host's (NC_UNSUPPORTED) */
-#define NC_COMMAND_ROTATE 10u /* #225: set, centre, angle or two reference points; Copy/UseLastCenter: host */
+#define NC_COMMAND_ROTATE 10u /* #225: set, centre, angle or two reference points; Copy and UseLastCenter native */
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
