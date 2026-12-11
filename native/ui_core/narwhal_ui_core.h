@@ -420,6 +420,17 @@ uint32_t narwhal_ui_curve_pass_call(uint64_t handle, uint32_t op,
     const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
     size_t *required);
 
+/* Library Panel ABI 1 (#388): Library dock panel event routing, hover animation,
+ * drag-to-insert ghost geometry, menu construction, form flow, and draw layout.
+ * Buffers are caller-owned, valid, aligned, and pairwise non-overlapping.
+ * Status 0 OK, 1 ERR_ARG, 2 ERR_HANDLE, 3 ERR_SHORT (writes needed bytes to
+ * *required, no mutation), 4 ERR_POISON. */
+uint32_t narwhal_ui_library_panel_abi(void);
+uint32_t narwhal_ui_library_panel_create(uint64_t *handle_out);
+uint32_t narwhal_ui_library_panel_destroy(uint64_t handle);
+uint32_t narwhal_ui_library_panel_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
+    size_t *required);
 /* Grid Render ABI 1 (#477): CPlane analytic grid parameter validation and
  * uniform computation. Input=40 bytes, Params=32 bytes on 64-bit targets.
  * flags: bit 0=show_grid, bit 1=show_axes; other bits and reserved must be 0.

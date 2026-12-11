@@ -47,6 +47,8 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_ui_grid_render_abi', 'narwhal_ui_grid_render_parameters',
            'narwhal_ui_keymap_policy_abi', 'narwhal_ui_keymap_policy_eval_v1',
            'narwhal_ui_keymap_policy_tables_v1',
+           'narwhal_ui_library_panel_abi', 'narwhal_ui_library_panel_call',
+           'narwhal_ui_library_panel_create', 'narwhal_ui_library_panel_destroy',
            'narwhal_ui_modal_abi', 'narwhal_ui_modal_guard', 'narwhal_ui_modal_plan',
            'narwhal_ui_route_abi', 'narwhal_ui_route_console',
            'narwhal_ui_scale_compute',
@@ -91,6 +93,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
     lib.narwhal_ui_curve_pass_abi = lambda: 1
+    lib.narwhal_ui_library_panel_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     for name in missing:

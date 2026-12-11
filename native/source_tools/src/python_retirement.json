@@ -3044,6 +3044,36 @@
       },
       "issue": null,
       "note": "Inline retirement (A4): the left tool palette grid, flyout corner, floating flyout toolbar and tooltip box arithmetic and their half-open hit tests were deleted from toolbars.py; the functions remain as thin argument marshalling over ui_core."
+    },
+    {
+      "id": "library-panel-inline-policy",
+      "python_file": "narwhal3d/library_panel.py",
+      "symbols": [
+        "handle_event",
+        "_hover_tick",
+        "_ghost",
+        "_open_native_menu",
+        "_draw_panel",
+        "open_form",
+        "submit_form"
+      ],
+      "bytes": 24230,
+      "native_adapter": "narwhal3d/library_panel.py",
+      "native_replacement": "native/ui_core/src/library_panel.rs required native UI policy",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: host adapters call required ui_core; no Python policy fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/library_panel_tests.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "library_panel.rs HOVER_TOOLTIP_DELAY_S 0.55 -> 0: hover_animation_ramp_tooltip_delay_and_fade_out assertion RED, restored GREEN"
+        ]
+      },
+      "issue": 388,
+      "note": "Inline bodies retired: event routing, hover animation timing, drag ghost geometry, menu plans, form transitions and draw layout. Host functions remain for Blender events, BLF/GPU painting and ctypes serialization, which Rust cannot directly access through the current host API. Original host definition bytes are historical scope, not claimed net savings. Whole-repository and production Python growth is reported separately in the review receipt."
     }
   ]
 }

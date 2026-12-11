@@ -410,11 +410,11 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let exports = assignment(&t, "UI_CORE_EXPORTS")?;
             let sources = assignment(&t, "UI_CORE_REQUIRED_SOURCE")?;
             check(
-                exports.as_array().is_some_and(|a| a.len() == 77),
-                "77 UI exports",
+                exports.as_array().is_some_and(|a| a.len() == 81),
+                "81 UI exports",
             );
             check(
-                sources.as_array().is_some_and(|a| a.len() == 80),
+                sources.as_array().is_some_and(|a| a.len() == 83),
                 "80 required UI sources",
             );
             for p in strings(&sources) {
@@ -483,7 +483,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let s = source(root, files, "native/ui_core/README.md")?;
             for p in [
                 "Editor, popup and transcript require native support",
-                "all 60 editor/popup/transcript/content/route/modal/glyph/grid-render/sidebar-layout/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports",
+                "all 64 editor/popup/transcript/content/route/modal/glyph/grid-render/sidebar-layout/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass/library-panel exports",
                 "invalidates an older source-pinned receipt",
             ] {
                 check(s.contains(p), p)

@@ -30,6 +30,10 @@ mod keymap_policy_tests;
 mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;
+pub mod library_panel;
+mod library_panel_ffi;
+#[cfg(test)]
+mod library_panel_tests;
 mod modal_ffi;
 mod popup;
 mod popup_ffi;

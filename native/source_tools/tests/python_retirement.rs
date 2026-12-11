@@ -310,3 +310,17 @@ fn inline_retirement_needs_its_hosts_and_a_note() {
         "retired symbol",
     );
 }
+
+#[test]
+fn reviewed_ui_inline_policy_is_ledgered() {
+    let value = ledger();
+    let entries = value["entries"].as_array().unwrap();
+    for id in ["library-panel-inline-policy"] {
+        let found = entries.iter().find(|e| e["id"] == id);
+        assert!(found.is_some(), "reviewed inline retirement {id} must remain inventoried");
+        let entry = found.unwrap();
+        assert_eq!(entry["status"], "retired");
+        assert_eq!(entry["inline"], true);
+        assert_eq!(entry["issue"], 388);
+    }
+}
