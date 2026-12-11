@@ -145,7 +145,7 @@ step "Rust Library helper"
 step "Selection core (verified and staged in artifacts/selection-core)"
 # run_tests.sh runs the selection-core ABI, adapter and pick suites only when this
 # artifact exists; without it they were silently skipped on a fresh clone.
-"$PYTHON" "$ROOT/scripts/build_selection_core.py"
+"$ROOT/scripts/source_tools.sh" selection-core build
 
 OCCT_LIBS="$PATCHED/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
 NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \

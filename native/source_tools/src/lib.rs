@@ -8,6 +8,7 @@ pub mod pure_abi;
 pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
+pub mod selection_core;
 mod strict_json;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};

@@ -456,8 +456,8 @@ run "Rust selection-core unit and osnap retirement tests" cargo +1.95.0 test \
 # These Blender callers can construct editors and document history during import.
 SELECTION_CORE="$ROOT/artifacts/selection-core/linux-x86_64/libnarwhal_selection_core.so"
 if [[ -f "$SELECTION_CORE" ]]; then
-    run "Rust selection-core artifact verification" "$PYTHON" \
-        scripts/verify_selection_core.py artifacts/selection-core
+    run "Rust selection-core artifact verification" scripts/source_tools.sh \
+        selection-core verify artifacts/selection-core
     run "Rust selection-core ABI" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$PYTHON" spike/test_rust_selection_core.py
     run "Rust selection-core retirement and refusal" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
