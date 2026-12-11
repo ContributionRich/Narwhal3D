@@ -8,8 +8,7 @@ and joined-curve pick/corner selection) runs in Rust via `narwhal3d.native_fille
 
 Python keeps only `rhino3dm` SDK reads (`_primitive`, `_nurbs_pack`), exact SDK curve
 construction (`Arc` -> degree-2 rational `NurbsCurve`, `LineCurve`), and SDK trimming
-(`_trim_input`, `_trim_at_point`), plus minimal compatibility shims used by
-`narwhal3d/tangent_circle.py` until #302 lands.
+(`_trim_input`, `_trim_at_point`).
 """
 import math
 
@@ -173,16 +172,6 @@ def _fillet_general(curve_a, curve_b, radius, trim, tol=1e-7):
     return CornerResult(arc, ta, tb)
 
 
-def _fillet_newton(a, b, radius, O, e1, e2, seed, near, tol, iters=80):
-    """Delegate single-seed Newton refinement to Rust (also called by `tangent_circle.py`)."""
-    na = _nurbs_pack(a)
-    nb = _nurbs_pack(b)
-    sol = _native().fillet_newton_nurbs(*na, *nb, radius, O, e1, e2, seed, iters)
-    if sol is None:
-        return None
-    return sol.centre, sol.fa3, sol.fb3
-
-
 # --- SDK trimming & primitive extraction (host glue) -----------------------
 
 def _trim_at_point(curve, foot3, other_foot3, near, tol=1e-9):
@@ -261,14 +250,10 @@ def _pt(p):
     return (p.X, p.Y, p.Z)
 
 
-def _curve_tangent(curve, t):
-    d = curve.TangentAt(t)
-    return (d.X, d.Y, d.Z)
-
-
 def _arc_angle(plane, center, pt3):
-    v = _sub(pt3, center)
-    return math.atan2(_dot(v, _pt(plane.YAxis)), _dot(v, _pt(plane.XAxis)))
+    vx, vy, vz = pt3[0] - center[0], pt3[1] - center[1], pt3[2] - center[2]
+    x, y = _pt(plane.XAxis), _pt(plane.YAxis)
+    return math.atan2(vx * y[0] + vy * y[1] + vz * y[2], vx * x[0] + vy * x[1] + vz * x[2])
 
 
 def _arc_point(center, R, X, Y, ang):
@@ -315,140 +300,3 @@ def fillet_adjacent_segments(segments, closed, i, j, radius, trim=True, near=Non
         return res.curve, list(segments)
     rest = [s for k, s in enumerate(segments) if k not in (first, second)]
     return res.curve, rest + [res.trimmed_a, res.curve, res.trimmed_b]
-
-
-# --- Compatibility shims for narwhal3d/tangent_circle.py (retired in #302) -
-
-def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _cross(a, b):
-    return (a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0])
-
-
-def _unit(v):
-    m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-    return (0.0, 0.0, 0.0) if m < 1e-15 else (v[0] / m, v[1] / m, v[2] / m)
-
-
-def _rot90(v2):
-    return (-v2[1], v2[0])
-
-
-def _proj(P, O, e1, e2):
-    d = _sub(P, O)
-    return (_dot(d, e1), _dot(d, e2))
-
-
-def _proj2(v3, e1, e2):
-    return (_dot(v3, e1), _dot(v3, e2))
-
-
-def _from_plane(xy, O, e1, e2):
-    return (O[0] + xy[0] * e1[0] + xy[1] * e2[0],
-            O[1] + xy[0] * e1[1] + xy[1] * e2[1],
-            O[2] + xy[0] * e1[2] + xy[1] * e2[2])
-
-
-def _common_plane(pa, pb):
-    for p in (pa, pb):
-        if p[0] in ("circle", "arc"):
-            pl = p[3]
-            return (_pt(pl.Origin), _pt(pl.XAxis), _pt(pl.YAxis), _pt(pl.ZAxis))
-    da = _unit(_sub(pa[2], pa[1]))
-    db = _unit(_sub(pb[2], pb[1]))
-    n = _unit(_cross(da, db))
-    if n == (0.0, 0.0, 0.0):
-        n = (0.0, 0.0, 1.0)
-    e1 = da if da != (0.0, 0.0, 0.0) else (1.0, 0.0, 0.0)
-    return (pa[1], e1, _unit(_cross(n, e1)), n)
-
-
-def _to_plane(prim, O, e1, e2):
-    if prim[0] == "line":
-        return ("line", _proj(prim[1], O, e1, e2), _proj(prim[2], O, e1, e2))
-    return ("circle", _proj(prim[1], O, e1, e2), prim[2])
-
-
-def _offset_loci(prim, r):
-    if prim[0] == "line":
-        p0, p1 = prim[1], prim[2]
-        vx, vy = p1[0] - p0[0], p1[1] - p0[1]
-        m = math.hypot(vx, vy)
-        d = (0.0, 0.0) if m < 1e-15 else (vx / m, vy / m)
-        nrm = (-d[1], d[0])
-        return [("line", (p0[0] + nrm[0] * r, p0[1] + nrm[1] * r), d),
-                ("line", (p0[0] - nrm[0] * r, p0[1] - nrm[1] * r), d)]
-    center, R = prim[1], prim[2]
-    loci = [("circle", center, R + r)]
-    if R - r > 1e-9:
-        loci.append(("circle", center, R - r))
-    return loci
-
-
-def _locus_intersections(ca, cb):
-    if ca[0] == "line" and cb[0] == "line":
-        (ax, ay), (adx, ady) = ca[1], ca[2]
-        (bx, by), (bdx, bdy) = cb[1], cb[2]
-        det = adx * (-bdy) - ady * (-bdx)
-        if abs(det) < 1e-12:
-            return []
-        t = ((bx - ax) * (-bdy) - (by - ay) * (-bdx)) / det
-        return [(ax + adx * t, ay + ady * t)]
-    if ca[0] == "line" and cb[0] == "circle":
-        line, center, R = ca, cb[1], cb[2]
-    elif ca[0] == "circle" and cb[0] == "line":
-        line, center, R = cb, ca[1], ca[2]
-    else:
-        c0, R0, c1, R1 = ca[1], ca[2], cb[1], cb[2]
-        dx, dy = c1[0] - c0[0], c1[1] - c0[1]
-        d = math.hypot(dx, dy)
-        if d < 1e-12 or d > R0 + R1 + 1e-9 or d < abs(R0 - R1) - 1e-9:
-            return []
-        a = (R0 * R0 - R1 * R1 + d * d) / (2.0 * d)
-        h = math.sqrt(max(R0 * R0 - a * a, 0.0))
-        mx, my = c0[0] + a * dx / d, c0[1] + a * dy / d
-        ox, oy = -dy / d * h, dx / d * h
-        return [(mx + ox, my + oy), (mx - ox, my - oy)]
-    (px, py), (dx, dy) = line[1], line[2]
-    fx, fy = px - center[0], py - center[1]
-    b = 2.0 * (fx * dx + fy * dy)
-    disc = b * b - 4.0 * (fx * fx + fy * fy - R * R)
-    if disc < -1e-9:
-        return []
-    root = math.sqrt(max(disc, 0.0))
-    return [(px + dx * s, py + dy * s) for s in ((-b + root) / 2.0, (-b - root) / 2.0)]
-
-
-def _tangent_point(prim2d, c):
-    if prim2d[0] == "line":
-        p0, p1 = prim2d[1], prim2d[2]
-        vx, vy = p1[0] - p0[0], p1[1] - p0[1]
-        m = math.hypot(vx, vy)
-        d = (0.0, 0.0) if m < 1e-15 else (vx / m, vy / m)
-        s = (c[0] - p0[0]) * d[0] + (c[1] - p0[1]) * d[1]
-        return (p0[0] + d[0] * s, p0[1] + d[1] * s)
-    center, R = prim2d[1], prim2d[2]
-    vx, vy = c[0] - center[0], c[1] - center[1]
-    m = math.hypot(vx, vy)
-    return None if m < 1e-12 else (center[0] + vx / m * R, center[1] + vy / m * R)
-
-
-def _on_input(prim, pt3, tol):
-    if prim[0] == "line":
-        p0, p1 = prim[1], prim[2]
-        d = _sub(p1, p0)
-        dd = _dot(d, d)
-        return dd >= 1e-18 and -1e-9 <= _dot(_sub(pt3, p0), d) / dd <= 1.0 + 1e-9
-    if prim[0] == "circle":
-        return True
-    center, plane, sa, ea = prim[1], prim[3], prim[4], prim[5]
-    rel = (_arc_angle(plane, center, pt3) - sa) % (2.0 * math.pi)
-    return rel <= (ea - sa) + 1e-9

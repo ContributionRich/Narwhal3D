@@ -1767,24 +1767,67 @@
       "id": "fillet-tangent-circle-loci-shims",
       "python_file": "narwhal3d/fillet.py",
       "symbols": [
+        "_fillet_newton",
+        "_curve_tangent",
+        "_sub",
+        "_dot",
+        "_cross",
+        "_unit",
+        "_rot90",
+        "_proj",
+        "_proj2",
+        "_from_plane",
+        "_common_plane",
+        "_to_plane",
         "_offset_loci",
         "_locus_intersections",
         "_tangent_point",
         "_on_input"
       ],
-      "bytes": 2480,
+      "bytes": 4400,
       "native_adapter": "narwhal3d/native_fillet.py",
-      "native_replacement": "native/pure_core/src/curve_fillet.rs narwhal_pure_core_curve_fillet_primitive_candidates_v1",
-      "status": "twin",
-      "reachable": "only called by narwhal3d/tangent_circle.py until #302 migrates tangent_circle.py to Rust; fillet.py itself never calls these helpers",
+      "native_replacement": "native/pure_core/src/tangent_circle.rs narwhal_pure_core_tangent_circle_two_primitives_v1, narwhal_pure_core_tangent_circle_two_nurbs_v1, narwhal_pure_core_tangent_circle_three_lines_v1",
+      "status": "retired",
+      "reachable": "none: deleted all tangent_circle.py compatibility shims from narwhal3d/fillet.py when #302 migrated tangent_circle.py to Rust",
       "evidence": {
         "tests": [
+          "native/pure_core/src/tangent_circle.rs",
+          "spike/test_tangent_circle.py",
           "spike/test_native_fillet.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/tangent_circle.rs THREE_LINE_SIGNS[1] flipped ([1.0, 1.0, -1.0] -> [1.0, 1.0, 1.0]): three_four_five_incircle_and_all_three_excircles RED (ex_b.radius assertion failed)"
+        ]
       },
       "issue": 302,
-      "note": "Retained as compatibility shims for narwhal3d/tangent_circle.py; delete when #302 lands."
+      "note": "Retired in #302 along with narwhal3d/tangent_circle.py solver migration; _arc_angle inlined its 2-line dot/sub."
+    },
+    {
+      "id": "tangent-circle-solver",
+      "python_file": "narwhal3d/tangent_circle.py",
+      "symbols": [
+        "_score",
+        "_closed_form_two",
+        "_plane_of",
+        "_general_two",
+        "_solve3"
+      ],
+      "bytes": 4800,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/tangent_circle.rs narwhal_pure_core_tangent_circle_two_primitives_v1, narwhal_pure_core_tangent_circle_two_nurbs_v1, narwhal_pure_core_tangent_circle_three_lines_v1",
+      "status": "retired",
+      "reachable": "none: circle_tangent_to_two and circle_tangent_to_three_lines require libnarwhal_pure_core via ctypes with no Python fallback (missing/stale library raises TangentCircleError)",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/tangent_circle.rs",
+          "spike/test_tangent_circle.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/tangent_circle.rs THREE_LINE_SIGNS[1] flipped ([1.0, 1.0, -1.0] -> [1.0, 1.0, 1.0]): three_four_five_incircle_and_all_three_excircles RED (ex_b.radius assertion failed)"
+        ]
+      },
+      "issue": 302,
+      "note": "Python retains only SDK reads (fillet._primitive / fillet._nurbs_pack), flat C ABI marshaling, and TangentCircle wrapper."
     },
     {
       "id": "pickconstraint-python-twins",
