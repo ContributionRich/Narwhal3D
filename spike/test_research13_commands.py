@@ -295,6 +295,40 @@ check(done and not ctx.added and "lies on the surface" in msg and ctx.geom_by_na
       f"ThroughPoint on the surface is refused, nothing changes ({msg!r})")
 c, msg, done = drive("offsetsrf", ["-1"], ctx, select=["S"])
 check(not done and c.opt["Distance"] == 2.0, f"a non-positive typed distance is refused ({msg!r})")
+# BothSides (#463): 10x10 plane at z=0 with d=2 -> two planes at z=+2,-2 (Solid=No) and 10x10x4 box vol 400 (Solid=Yes)
+plane10 = bridge.make_planar_srf([bridge.make_rectangle((0, 0, 0), (10, 10, 0))])
+plane10 = plane10[0] if isinstance(plane10, (list, tuple)) else plane10
+ctx = Ctx()
+ctx.add(plane10, "P10")
+c, msg, done = drive("offsetsrf", ["Solid=No", "BothSides=Yes", "Distance=2", ""], ctx, select=["P10"])
+zs = [(round(g.GetBoundingBox().Min.Z, 9), round(g.GetBoundingBox().Max.Z, 9)) for g in ctx.added]
+check(done and len(ctx.added) == 2 and zs == [(2.0, 2.0), (-2.0, -2.0)] and ctx.geom_by_name("P10") is None,
+      f"BothSides Solid=No: two planes at z=+2 and z=-2 ({zs}, {msg!r})")
+ctx = Ctx()
+ctx.add(plane10, "P10")
+c, msg, done = drive("offsetsrf", ["Solid=Yes", "BothSides=Yes", "Distance=2", ""], ctx, select=["P10"])
+m = kernel.master_of(ctx.added[0]) if ctx.added else None
+lo, hi = ob.tight_bbox(m) if m is not None else ((0,) * 3, (0,) * 3)
+check(done and len(ctx.added) == 1 and m is not None and ob.is_airtight(m)
+      and ob.face_types(m) == {"PLANE": 6} and abs(ob.volume(m) - 400.0) < 1e-9
+      and (round(lo[2], 9), round(hi[2], 9)) == (-2.0, 2.0) and ctx.geom_by_name("P10") is None,
+      f"BothSides Solid=Yes: closed airtight 10x10x4 slab vol=400 ({lo[2]}..{hi[2]}, {msg!r})")
+# BothSides (#463) on cylinder side face r=5: exact CYLINDER faces r=7 and r=3; d=6 refused
+cyl5 = bridge.make_revolve(bridge.make_line((5, 0, 0), (5, 0, 10)), (0, 0, 0), (0, 0, 1))
+ctx = Ctx()
+ctx.add(cyl5, "C5")
+c, msg, done = drive("offsetsrf", ["Solid=Yes", "BothSides=Yes", "Distance=2", ""], ctx, select=["C5"])
+m = kernel.master_of(ctx.added[0]) if ctx.added else None
+want_cyl_vol = math.pi * (7.0 ** 2 - 3.0 ** 2) * 10.0
+check(done and len(ctx.added) == 1 and m is not None and ob.is_airtight(m)
+      and ob.face_types(m) == {"CYLINDER": 2, "PLANE": 2}
+      and abs(ob.volume(m) - want_cyl_vol) < 1e-6,
+      f"BothSides Solid=Yes on r=5 cylinder: airtight CYLINDER r=7 & r=3 ({msg!r})")
+ctx = Ctx()
+ctx.add(cyl5, "C5")
+c, msg, done = drive("offsetsrf", ["Solid=No", "BothSides=Yes", "Distance=6", ""], ctx, select=["C5"])
+check(done and not ctx.added and "radius of curvature" in msg and ctx.geom_by_name("C5") is not None,
+      f"BothSides d=6 > r=5 refused by name, nothing added ({msg!r})")
 type(commands.COMMANDS["offsetsrf"])().feed("Distance=1", ctx)
 
 # --- 007 ArrayPolar: the axis is the CPlane normal -------------------------------------
