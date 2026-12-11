@@ -369,22 +369,37 @@
       "id": "display-samples-nurbs",
       "python_file": "narwhal3d/bridge.py",
       "symbols": [
-        "_python_display_samples"
+        "_python_display_samples",
+        "_need_spaced",
+        "_knot_groups",
+        "PROBE_PER_SPAN",
+        "PROBE_ARC",
+        "PROBE_MAX",
+        "REFINE_ROUNDS"
       ],
       "bytes": 2599,
       "native_adapter": "narwhal3d/native_display.py",
-      "native_replacement": "native/pure_core/src/display.rs",
-      "status": "twin",
-      "reachable": "native only for NurbsCurve on Linux/glibc with the library present; it is also the normal path for other curve classes",
+      "native_replacement": "native/pure_core/src/display.rs narwhal_pure_core_curve_display_samples, narwhal_pure_core_curve_display_samples_record",
+      "status": "retired",
+      "reachable": "none: bridge._display_samples calls only native_display, which passes a NurbsCurve as arrays and every other curve class as its Encode() record; a curve Rust does not read (another class, a 2-D record, one openNURBS cannot evaluate, a NaN tolerance) is refused by name (native_display.DisplaySamplesRefused), the display draws nothing for it and logs why, a missing library raises NativeDisplayError, and the Linux/glibc platform gate is gone",
       "evidence": {
         "tests": [
-          "spike/test_native_display_samples.py",
-          "native/pure_core/tests/nurbs_golden.rs"
+          "native/pure_core/tests/display_record_frozen.rs",
+          "native/pure_core/tests/fixtures/display_record_frozen_linux.txt",
+          "native/pure_core/tests/nurbs_golden.rs",
+          "spike/test_native_display_samples.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/display.rs PROBE_ARC 8 -> 9: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/display.rs record user data not skipped: retired_route_answers_match_bit_for_bit RED",
+          "native/pure_core/src/display.rs an ArcCurve probed as a curve with no knots (24, not 8): retired_route_answers_match_bit_for_bit RED",
+          "narwhal3d/bridge.py refusal not logged: spike/test_native_display_samples.py logged-by-name check RED",
+          "narwhal3d/native_display.py ROOM refetch removed: spike/test_native_display_samples.py RED (big NurbsCurve refused)",
+          "narwhal3d/native_display.py record route only for PolyCurve: spike/test_native_display_samples.py RED (ArcCurve refused)"
+        ]
       },
       "issue": 312,
-      "note": "bridge.py was out of scope this round."
+      "note": "The retired route's answers on 285 curves (seed 20261211: 122 ArcCurves, arcs and circles with odd, reversed and trimmed domains and radii 1e-6 to 1e8; 26 LineCurves, zero length too; 38 PolylineCurves; 83 PolyCurves of arcs, lines, NURBS and polylines, nested, reversed and re-domained; each class read back from a .3dm and carrying a user string; the app's joined curve and its exploded segments; 16 NURBS curves through the record) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical): all equal bit for bit. A local re-probe of every curve the app's producers and the owner's sample files send to the display (37,548 NurbsCurves, 4,748 PolyCurves, 1,253 ArcCurves, 657 PolylineCurves, 17 LineCurves) declined none and matched the retired route bit for bit. Also retired: native_display.QUALIFIED_RUNTIME and tessellate.need_positions, point_segment_distance and align_count, which only the retired route called. Generators backed up locally."
     },
     {
       "id": "loft-section-alignment",

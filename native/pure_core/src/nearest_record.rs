@@ -168,7 +168,7 @@ pub(crate) fn line_point(line: &[f64; 6], t0: f64, t1: f64, t: f64) -> P3 {
 
 /// A curve read from its record.
 #[derive(Debug)]
-enum Shape {
+pub(crate) enum Shape {
     Line {
         line: [f64; 6],
         t0: f64,
@@ -188,7 +188,7 @@ enum Shape {
     },
 }
 
-fn shape_from_record(data: &[u8], depth: usize) -> Option<Shape> {
+pub(crate) fn shape_from_record(data: &[u8], depth: usize) -> Option<Shape> {
     if let Some(r) = nurbs_record::read_line(data) {
         let (t0, t1) = r.domain;
         let finite = r.line.iter().chain([&t0, &t1]).all(|v| v.is_finite());
@@ -232,7 +232,7 @@ fn shape_from_record(data: &[u8], depth: usize) -> Option<Shape> {
 }
 
 /// A [`Shape`] ready to evaluate, with its `Domain()`.
-enum Eval<'a> {
+pub(crate) enum Eval<'a> {
     Line(&'a [f64; 6], f64, f64),
     Arc(&'a Arc),
     Polyline(&'a Polyline),
@@ -243,7 +243,7 @@ enum Eval<'a> {
 impl Shape {
     /// The evaluator and domain, or None where openNURBS's `Evaluate` would fail (a
     /// domain that does not increase) or the NURBS data is not a curve.
-    fn eval(&self) -> Option<(Eval<'_>, f64, f64)> {
+    pub(crate) fn eval(&self) -> Option<(Eval<'_>, f64, f64)> {
         let out = match self {
             Shape::Line { line, t0, t1 } => (Eval::Line(line, *t0, *t1), *t0, *t1),
             Shape::Arc(a) => (Eval::Arc(a), a.t.0, a.t.1),
@@ -315,6 +315,15 @@ impl Shape {
 impl Eval<'_> {
     /// `Evaluate(t, 2, 3, v, 0, nullptr)`: the point and two derivatives.
     fn derivatives(&self, t: f64) -> [P3; 3] {
+        self.evaluate(t, 2)
+    }
+
+    /// `Evaluate(t, der_count, 3, v, 0, nullptr)` for `der_count` <= 2: the point and
+    /// `der_count` derivatives (later rows are not meaningful). Only a NURBS curve's
+    /// evaluator depends on the count (`ON_EvaluateNurbsSpan` and the quotient rule work
+    /// to it); `ON_PolyCurve::Evaluate` passes it to its segment and scales that many
+    /// derivatives.
+    pub(crate) fn evaluate(&self, t: f64, der_count: usize) -> [P3; 3] {
         match self {
             Eval::Line(line, t0, t1) => {
                 let (from, to) = (&line[..3], &line[3..]);
@@ -324,7 +333,7 @@ impl Eval<'_> {
             }
             Eval::Arc(a) => a.evaluate(t),
             Eval::Polyline(p) => p.derivatives(t),
-            Eval::Nurbs(c) => c.derivatives(t),
+            Eval::Nurbs(c) => c.evaluate(t, der_count),
             Eval::Poly(m_t, segments) => {
                 let i = span_index(2, segments.len() + 1, m_t, t, 0, 0);
                 let (eval, s0, s1) = &segments[i];
@@ -353,11 +362,11 @@ impl Eval<'_> {
                     }
                     b * s0 + a * s1
                 };
-                let mut v = eval.derivatives(s);
+                let mut v = eval.evaluate(s, der_count);
                 if s1 - s0 != t1 - t0 && t0 != t1 {
                     let d = (s1 - s0) / (t1 - t0);
                     let mut scale = d;
-                    for slot in v.iter_mut().skip(1) {
+                    for slot in v.iter_mut().skip(1).take(der_count) {
                         for x in slot.iter_mut() {
                             *x *= scale;
                         }

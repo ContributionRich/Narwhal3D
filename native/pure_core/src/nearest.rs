@@ -87,7 +87,7 @@ impl<'a> Nurbs<'a> {
     }
 
     /// `ON_NurbsCurve::Evaluate`: rows `C, C', C''` up to `der_count` (<= 2).
-    fn evaluate(&self, t: f64, der_count: usize) -> [[f64; 3]; 3] {
+    pub(crate) fn evaluate(&self, t: f64, der_count: usize) -> [[f64; 3]; 3] {
         let order = self.order;
         let span = self.span_index(t);
         let knot = &self.knots[span..span + 2 * order - 2];

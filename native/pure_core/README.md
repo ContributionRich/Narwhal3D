@@ -27,7 +27,7 @@ Current production routing:
 | planar-loop ear clipping and signed area | required Rust at all supported sizes | exact partial/order results; 100-point star 1752 to 45.4 us; tiny square 1.70 to 6.25 us |
 | Near snap nearest point on a curve | Rust for a `NurbsCurve` (its analytic line/arc/circle targets included); other curves stay in Python | 8× faster on a circle, 45× on a 4-point cubic, 44× at 40 points; bit-identical point (openNURBS evaluation order) |
 | uniform curve samples for previews and wireframes (`bridge.sample_curve_xyz`) | Rust for a `NurbsCurve`; other curves stay in Python | 5.7× faster at 49 samples, 11× at 217, 14× at 553 (InterpCrv preview); bit-identical to `PointAt` |
-| curve display tessellation (`bridge._display_samples`) | Rust for a `NurbsCurve` on Linux/glibc only; other curves, Windows and macOS stay in Python | 11.9× faster over 300 open cubics, 5.7× on a circle, 14.8× on a 40-point zigzag; bit-identical parameters and points on Linux/glibc (libm `pow`/`atan2` as CPython calls them); unqualified elsewhere, see below |
+| curve display tessellation (`bridge._display_samples`) | Rust only, for every curve class: a `NurbsCurve` from its knots and control points, an `ArcCurve`, `LineCurve`, `PolylineCurve` or `PolyCurve` from its `Encode()` record with the class's own openNURBS evaluator; the retired Python route's answers are frozen in `tests/nurbs_golden.rs` and `tests/display_record_frozen.rs`; a curve Rust does not read is refused by name and draws nothing | 11.9× faster over 300 open cubics, 5.7× on a circle, 14.8× on a 40-point zigzag (against the retired route); bit-identical parameters and points on Linux/glibc, see below |
 | Rebuild least-squares fit (`rebuild._fit`) | required Rust; no Python numeric replay | 30× faster per fit (40 points, 801 samples: 21.7 → 0.73 ms); bit-identical control points |
 | point at arc length (`arclength.PreparedLength.parameters_at`) | Rust for a `NurbsCurve`; other curves, refusals and the table's end branch stay in Python | 58× faster for 799 lengths on a 30-point cubic; Rebuild to 40 points 2.0 s → 0.64 s; bit-identical parameters, measured on Linux/glibc (only `+ − × ÷` and `sqrt`, no libm transcendental; Windows/macOS runtime parity unmeasured) |
 | STL decode API | Python | generic triangle-tuple reshaping was 24.9% slower |
@@ -52,18 +52,15 @@ Current production routing:
 | alias macro grammar | required Rust identity1 | prefix/command/option spans and invalid classification native-only; AliasTable state/CRUD remain host code |
 | display segment counts (`screen_segments_for`) | Python | 0.5 µs per call, below one ctypes call; not ported |
 
-**Math-library parity.** Curve display tessellation (`src/display.rs`) is bit-identical
-to the Python only because both call the same platform math library. CPython's float
-`x ** 2` is libm `pow(|x|, 2.0)`, not `x * x`: on glibc the two differ by one ulp in about
-1 of 1500 values (1,942 of ~3M measured), so Rust calls libm `pow` too, with an opaque
-exponent so the compiler cannot fold it back to `x * x`. `math.atan2` likewise reaches libm
-`atan2` after CPython's special cases. Parity is measured on Linux glibc only, so
-`narwhal3d/native_display.py` routes the display there only. Elsewhere it is NOT
-assumed: the Windows GNU DLL under Wine (msvcrt) gave three of 586 reference display
-cases different values (up to 227 ulp), and the shipped Windows CPython/UCRT and macOS
-are unmeasured. There the complete Python route runs until
-`spike/test_native_display_samples.py` passes against that platform's CPython runtime.
-A difference would only move a display vertex or change a segment count, never
+**Math-library parity.** Curve display tessellation (`src/display.rs`) repeats the retired
+Python route's arithmetic, including CPython's float `x ** 2` as libm `pow(|x|, 2.0)` (not
+`x * x`; on glibc the two differ by one ulp in about 1 of 1500 values) with an opaque
+exponent so the compiler cannot fold it, and `math.atan2` as libm `atan2` after CPython's
+special cases. The retired route's answers are frozen for Linux glibc in
+`tests/nurbs_golden.rs` and `tests/display_record_frozen.rs`. Rust is the only route on
+every platform (`narwhal3d/native_display.py`); another platform's libm may round a `pow`
+or `atan2` differently (the Windows GNU DLL under Wine moved three of 586 reference cases,
+up to 227 ulp). A difference would only move a display vertex or change a segment count, never
 document geometry.
 
 Optional slower Rust prototypes remain directly tested but inactive. Native-only retirement

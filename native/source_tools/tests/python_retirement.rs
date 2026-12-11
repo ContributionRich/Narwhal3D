@@ -122,10 +122,9 @@ fn dropping_any_adapter_entry_is_red() {
             "dropping the only entry for {adapter} must be RED: {problems:#?}"
         );
     }
-    assert!(
-        adapters_seen > 5,
-        "fallback adapters exercised: {adapters_seen}"
-    );
+    // Each retirement removes an adapter's fallback; pin the exact count so the loop is
+    // never vacuous and a new fallback adapter is noticed (6 -> 5: native_display retired).
+    assert_eq!(adapters_seen, 5, "fallback adapters exercised: {adapters_seen}");
 }
 
 #[test]
