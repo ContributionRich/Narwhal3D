@@ -2653,29 +2653,91 @@ class PyramidCmd(_PrimitiveCmd):
                                                     self._active_cplane(ctx), self.args[0])
         return super()._parse_distance(text, ctx)
 
+    def _rotated_frame(self, center, plane):
+        x, y, z = _frame(plane)
+        if self._corner is None:
+            return plane
+        v = tuple(self._corner[i] - center[i] for i in range(3))
+        v = tuple(v[i] - _dot(v, z) * z[i] for i in range(3))
+        n = math.sqrt(_dot(v, v))
+        if n <= 0.0:
+            return plane
+        # rhino3dm's inscribed polygon has a corner on +x and its circumscribed one
+        # a side midpoint on +x, so turning +x to the pick puts the
+        # corner (or the midpoint) there in both modes.
+        x = tuple(c / n for c in v)
+        y = (z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2],
+             z[0] * x[1] - z[1] * x[0])
+        return types.SimpleNamespace(xaxis=x, yaxis=y, zaxis=z)
+
     def _make(self, ctx, plane):
         center, r, h = self.args
-        x, y, z = _frame(plane)
-        frame = plane
-        if self._corner is not None:
-            v = tuple(self._corner[i] - center[i] for i in range(3))
-            v = tuple(v[i] - _dot(v, z) * z[i] for i in range(3))
-            n = math.sqrt(_dot(v, v))
-            if n > 0.0:
-                # rhino3dm's inscribed polygon has a corner on +x and its circumscribed one
-                # a side midpoint on +x, so turning +x to the pick puts the
-                # corner (or the midpoint) there in both modes.
-                x = tuple(c / n for c in v)
-                y = (z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2],
-                     z[0] * x[1] - z[1] * x[0])
-                frame = types.SimpleNamespace(xaxis=x, yaxis=y, zaxis=z)
+        frame = self._rotated_frame(center, plane)
         return bridge.make_pyramid(center, float(r), int(self.opt.get("NumSides", 5)),
                                    float(h), self.inscribed, frame,
                                    solid=bool(self.opt.get("Solid", True)))
 
 
+class TruncatedPyramidCmd(PyramidCmd):
+    """Draw a truncated pyramid (frustum) from a base polygon, height, and top radius.
+
+    Reuses ``PyramidCmd``'s base-polygon steps, typed-radius lock, ``NumSides``,
+    ``Inscribed``/``Circumscribed``, and ``Solid=No`` (open side band).
+    OURS: the top polygon has the same side count, rotation, and Inscribed/Circumscribed
+    rule as the base, centred on the axis at ``height``.
+    ``DirectionConstraint``, ``Vertical``, ``AroundCurve``, and ``Star`` are declared
+    and refuse by name.
+    """
+    name = "TruncatedPyramid"
+    base_name = "TruncatedPyramid"
+    description = "Draw a truncated pyramid: base centre, corner, height, top radius."
+    steps = [("Center of inscribed truncated pyramid:", POINT),
+             ("Corner of truncated pyramid:", commands.DISTANCE),
+             ("End of truncated pyramid:", commands.DISTANCE),
+             ("Radius at top:", commands.DISTANCE)]
+    _height_step_index = 2
+    options = (opts.Option("NumSides", opts.VALUE, default=5.0, value_kind="number",
+                           help="Specifies the number of sides."),
+               opts.Option("Inscribed", opts.MODE, help="Corners touch the circle."),
+               opts.Option("Circumscribed", opts.MODE, help="Side midpoints touch it."),
+               opts.Option("Solid", opts.TOGGLE, default=True,
+                           help="Fills the base and top with faces to form a closed solid."),
+               ) + _declared(("DirectionConstraint", "Vertical", "AroundCurve", "Star"))
+
+    def __init__(self):
+        super().__init__()
+        self.steps = list(self.steps)
+
+    def on_mode(self, name, ctx):
+        if name in ("Inscribed", "Circumscribed"):
+            self.inscribed = name == "Inscribed"
+            self.steps[0] = (f"Center of {name.lower()} truncated pyramid:", POINT)
+            return f"{self.name}: {name}", False
+        return super().on_mode(name, ctx)
+
+    def _distance_base(self):
+        if len(self.args) == 3:                       # top radius: measured from top centre
+            _x, _y, z = _frame(getattr(self, "_plane", None))
+            c, h = self.args[0], float(self.args[2])
+            return tuple(c[i] + h * z[i] for i in range(3))
+        return super()._distance_base()
+
+    def _parse_distance(self, text, ctx):
+        self._plane = self._active_cplane(ctx)
+        return super()._parse_distance(text, ctx)
+
+    def _make(self, ctx, plane):
+        center, r1, h, r2 = self.args
+        frame = self._rotated_frame(center, plane)
+        return bridge.make_truncated_pyramid(center, float(r1), float(r2),
+                                             int(self.opt.get("NumSides", 5)),
+                                             float(h), self.inscribed, frame,
+                                             solid=bool(self.opt.get("Solid", True)))
+
+
 PROVIDED = (FilletEdgeCmd, ChamferEdgeCmd, CapCmd, Sweep1Cmd, Sweep2Cmd, MoveFaceCmd,
-            MoveEdgeCmd, TorusCmd, EllipsoidCmd, TruncatedConeCmd, TubeCmd, PyramidCmd)
+            MoveEdgeCmd, TorusCmd, EllipsoidCmd, TruncatedConeCmd, TubeCmd, PyramidCmd,
+            TruncatedPyramidCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

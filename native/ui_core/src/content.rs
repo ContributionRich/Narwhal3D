@@ -390,6 +390,35 @@ impl Content {
             let pair = tuple(pair)?;
             let menu = text(&pair[0])?;
             let mut rows = tuple(&pair[1])?.clone();
+            if menu == "Solid" && registered.contains("truncatedpyramid") {
+                for row in &mut rows {
+                    if let Ok(items) = tuple(row) {
+                        if items.len() == 5 && items[0] == "popup" && items[1] == "Primitives" {
+                            if let Ok(mut children) = tuple(&items[3]).cloned() {
+                                let already = children.iter().any(|c| {
+                                    tuple(c).ok().and_then(|t| t.get(3)).and_then(Value::as_str)
+                                        == Some("truncatedpyramid")
+                                });
+                                if !already {
+                                    children.push(tup(vec![
+                                        json!("item"),
+                                        json!("Truncated Pyramid"),
+                                        json!(""),
+                                        json!("truncatedpyramid"),
+                                    ]));
+                                    *row = tup(vec![
+                                        items[0].clone(),
+                                        items[1].clone(),
+                                        items[2].clone(),
+                                        tup(children),
+                                        items[4].clone(),
+                                    ]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let mut additions = match field(self.menu("_SERVICE_GROUPS")?, menu) {
                 Ok(v) => tuple(v)?.clone(),
                 Err(_) => Vec::new(),

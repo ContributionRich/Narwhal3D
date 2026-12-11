@@ -184,6 +184,7 @@ ellipsoid	Ellipsoid	EllipsoidCmd	solid_commands
 truncatedcone	TruncatedCone	TruncatedConeCmd	solid_commands
 tube	Tube	TubeCmd	solid_commands
 pyramid	Pyramid	PyramidCmd	solid_commands
+truncatedpyramid	TruncatedPyramid	TruncatedPyramidCmd	solid_commands
 srfpt	SrfPt	SrfPtCmd	surface_commands
 cageedit	CageEdit	CageEditCmd	surface_commands
 saveas	SaveAs	SaveAsCmd	file_commands

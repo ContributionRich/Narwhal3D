@@ -109,6 +109,7 @@ pub const LATE: &[(Provider, &[&str])] = &[
             "TruncatedCone",
             "Tube",
             "Pyramid",
+            "TruncatedPyramid",
         ],
     ),
     (Provider::Surface, &["SrfPt", "CageEdit"]),
