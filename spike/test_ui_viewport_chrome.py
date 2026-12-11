@@ -262,6 +262,87 @@ def _():
             raise AssertionError(f"non-finite text_w={bad!r} was not rejected")
 
 
+@check("ui._publish_pane_chrome_snapshot prunes stale pane keys and closes native handles")
+def _():
+    import ast
+    from types import SimpleNamespace
+
+    ui_src = (ROOT / "narwhal3d" / "ui.py").read_text(encoding="utf-8")
+    tree = ast.parse(ui_src, filename="narwhal3d/ui.py")
+    wanted = {
+        "_pane_key",
+        "_pane_chrome_sig",
+        "_prune_stale_pane_chrome",
+        "_publish_pane_chrome_snapshot",
+    }
+    selected = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in wanted
+    ]
+    assert {n.name for n in selected} == wanted
+    live_areas = []
+    ns = {
+        "_vchrome": vchrome,
+        "_pane_chrome_layouts": {},
+        "_pane_chrome_snapshots": {},
+        "_view3d_areas": lambda: list(live_areas),
+        "is_maximized": lambda: False,
+        "_fpx": lambda px: float(px),
+        "LABEL_PAD": 16.0,
+        "views": SimpleNamespace(
+            TITLE_CHIP_PAD_X=10.0,
+            TITLE_CHIP_PAD_Y=6.0,
+            TITLE_ARROW_W=20.0,
+            TITLE_ARROW_HALF=4.0,
+            TITLE_ARROW_H=4.0,
+            CORNER_BUTTON=20.0,
+            CORNER_INSET=6.0,
+        ),
+    }
+    exec(compile(ast.Module(body=selected, type_ignores=[]), "narwhal3d/ui.py", "exec"), ns)
+    publish = ns["_publish_pane_chrome_snapshot"]
+    layouts = ns["_pane_chrome_layouts"]
+    snapshots = ns["_pane_chrome_snapshots"]
+
+    area_a = SimpleNamespace(x=0, y=0)
+    area_b = SimpleNamespace(x=500, y=0)
+    region = SimpleNamespace(width=500, height=400)
+    live_areas[:] = [area_a, area_b]
+    try:
+        snap_a = publish(area_a, region, "Top", 30.0, 12.0)
+        snap_b = publish(area_b, region, "Perspective", 70.0, 12.0)
+        layout_b = layouts[(500, 0)]
+        assert set(layouts) == {(0, 0), (500, 0)}
+        assert set(snapshots) == {(0, 0), (500, 0)}
+        assert snap_a.read_items() is not None
+        assert snap_b.read_items() is not None
+
+        # Close area_b: next publish for area_a must evict (500, 0) and destroy its native handle.
+        live_areas[:] = [area_a]
+        snap_a2 = publish(area_a, region, "Top", 30.0, 12.0)
+        assert set(layouts) == {(0, 0)}
+        assert set(snapshots) == {(0, 0)}
+        assert layout_b.handle == 0
+        assert snap_a2.read_items() is not None
+        try:
+            snap_b.read_items()
+        except vchrome.StaleSnapshotError:
+            pass
+        else:
+            raise AssertionError("evicted pane's native handle was not destroyed")
+
+        # Transient empty _view3d_areas() (e.g. bpy.context.screen is None) must not wipe live panes.
+        live_areas[:] = []
+        publish(area_a, region, "Top", 30.0, 12.0)
+        assert set(layouts) == {(0, 0)}
+        assert set(snapshots) == {(0, 0)}
+    finally:
+        for lay in list(layouts.values()):
+            lay.close()
+        layouts.clear()
+        snapshots.clear()
+
+
 print(f"\n{'=' * 58}")
 print(" Rust UI-core viewport chrome snapshot tests")
 print(f"{'=' * 58}")

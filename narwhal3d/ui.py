@@ -2634,6 +2634,9 @@ def draw_viewport_label(context=None):
         # Publish ONE Rust snapshot for this pane's title chip, title arrow, and
         # corner button so drawing and hit testing read the exact same geometry.
         snap = _publish_pane_chrome_snapshot(area, region, label, text_w, text_h)
+        # `_draw_text` takes the BASELINE, and glyphs grow upward from it, so
+        # `snap.baseline_y` sits a full text height below the top (`h - LABEL_PAD - text_h`)
+        # rather than `h - LABEL_PAD`, avoiding top-edge clipping.
         baseline_y = snap.baseline_y
         arrow_box = snap.arrow_rect
         chip = snap.menu_rect
@@ -9207,6 +9210,8 @@ def draw_osnap_panel():
                 tick_specs.append(("tick", cx + views.OSNAP_BOX / 2.0,
                                    cy + views.OSNAP_BOX / 2.0,
                                    views.OSNAP_BOX * 0.62))
+            # A snap the reference CAD application offers that we do not compute
+            # keeps its row and is marked rather than hidden -- same rule as menus.
             name = label if implemented else f"{label} *"
             _draw_text(cx + views.OSNAP_BOX + 6,
                        cy + views.OSNAP_BOX / 2.0 - views.OSNAP_FONT_SIZE * 0.35,
@@ -20881,9 +20886,29 @@ def _pane_chrome_sig(region, label):
     )
 
 
+def _prune_stale_pane_chrome(keep_key=None):
+    """Evict closed/split panes from `_pane_chrome_layouts` and `_pane_chrome_snapshots`."""
+    try:
+        areas = _view3d_areas()
+    except Exception:  # noqa: BLE001
+        return
+    if not areas:
+        return
+    live_keys = {_pane_key(a) for a in areas}
+    if keep_key is not None:
+        live_keys.add(keep_key)
+    stale = (set(_pane_chrome_layouts) | set(_pane_chrome_snapshots)) - live_keys
+    for k in stale:
+        _pane_chrome_snapshots.pop(k, None)
+        layout = _pane_chrome_layouts.pop(k, None)
+        if layout is not None:
+            layout.close()
+
+
 def _publish_pane_chrome_snapshot(area, region, label, text_w, text_h):
     """Publish one immutable Rust viewport-chrome snapshot for `area`."""
     key = _pane_key(area)
+    _prune_stale_pane_chrome(keep_key=key)
     layout = _pane_chrome_layouts.get(key)
     if layout is None:
         layout = _vchrome.ViewportChromeLayout()

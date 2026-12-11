@@ -685,9 +685,9 @@ impl ViewportChromeSnapshot {
             }
         }
         if delta > 0 {
-            real[0] as i64
+            real.first().copied().map_or(-1, |idx| idx as i64)
         } else {
-            *real.last().unwrap() as i64
+            real.last().copied().map_or(-1, |idx| idx as i64)
         }
     }
 }
