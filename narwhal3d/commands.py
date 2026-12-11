@@ -8837,7 +8837,8 @@ class RevolveCmd(Command):
     # - FullCircle (mode): commits immediately with 360 deg once the axis is defined
     #   (using Start angle=0 if not yet entered, or preserving an entered Start angle).
     # - Output (Surface / SubD, default Surface): SubD is explicitly refused by name.
-    # - SplitAtTangents (default No): Yes is explicitly refused by name (as ExtrudeCrv).
+    # - SplitAtTangents (default No): Yes keeps tangent joins as joined edges (analytic
+    #   surfaces); No merges tangent joins into one exact NURBS surface (#344).
     # - Deformable (default No): Yes is explicitly refused by name rather than
     #   approximating without kernel support.
     steps = [("Curve:", "name"), ("Start of revolve axis:", "point"),
@@ -9025,7 +9026,23 @@ class RevolveCmd(Command):
                 start_deg=float(start),
                 revolution_deg=float(angle),
             )
-            solid = bridge.make_revolve(geom, a1, a2, start_deg, end_deg)
+            split_at_tangents = bool(self.opt.get("SplitAtTangents", False))
+            angle_tol_rad = None
+            model_file = getattr(ctx.model, "file", None)
+            settings = getattr(model_file, "Settings", None)
+            if settings is not None:
+                tol = getattr(settings, "ModelAngleToleranceRadians", None)
+                if tol is not None:
+                    angle_tol_rad = float(tol)
+            solid = bridge.make_revolve(
+                geom,
+                a1,
+                a2,
+                start_deg,
+                end_deg,
+                split_at_tangents=split_at_tangents,
+                angle_tolerance_rad=angle_tol_rad,
+            )
         except ValueError as e:
             return str(e), True
 
