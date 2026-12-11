@@ -469,7 +469,7 @@ pub fn encode_envelope(
     let compressed = encoder
         .finish()
         .map_err(|_| EnvelopeError::new("compress_error", "could not build clipboard fragment"))?;
-    let mut text = String::with_capacity(PREFIX.len() + ((compressed.len() + 2) / 3) * 4);
+    let mut text = String::with_capacity(PREFIX.len() + compressed.len().div_ceil(3) * 4);
     text.push_str(PREFIX);
     BASE64_STANDARD.encode_string(&compressed, &mut text);
     Ok(text)
