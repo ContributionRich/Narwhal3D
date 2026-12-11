@@ -19,18 +19,23 @@
 //!   own `Transform`: `ON_TransformPointList`, `ON_Line::Transform`, or `ON_Circle::Transform`
 //!   with `ON_Plane::CreateFromFrame` and `ON_Plane::IsValid`).
 //!
-//! The profile curve may be an `ON_LineCurve`, an `ON_ArcCurve` or an `ON_NurbsCurve`, read by
-//! their own readers; any other class (a polycurve, a 2-D curve) is not recognised. Nothing
+//! The profile curve may be an `ON_LineCurve`, an `ON_ArcCurve`, an `ON_NurbsCurve`, read by
+//! their own readers, or an `ON_PolyCurve` of these (nested at most eight deep), evaluated as
+//! `ON_PolyCurve::Evaluate` does (segment from `ON_NurbsSpanIndex`, the parameter mapped onto
+//! the segment, the chain rule on derivatives), closed as `ON_PolyCurve::IsClosed` decides
+//! (`ON_Curve::IsClosed`, then `HasGapAt` with its arc allowance) and transformed segment by
+//! segment. Any other class (a polyline segment, a 2-D curve) is not recognised. Nothing
 //! is converted and nothing is approximated: each evaluator is the class's own formula on the
 //! class's own numbers. Anything not decided exactly is declined, and Python runs.
 
 use crate::curvex::{
-    line_closest_point, on_is_valid, on_length3d, ON_EPSILON, ON_UNSET_VALUE, ON_ZERO_TOLERANCE,
+    line_closest_point, on_is_valid, on_length3d, span_index, ON_EPSILON, ON_UNSET_VALUE,
+    ON_ZERO_TOLERANCE,
 };
 use crate::nearest::Nurbs;
 use crate::nearest_record::{line_point, read_arc, Arc};
 use crate::nurbs_record::{self, class_payload, class_payload_and_crc, crc32};
-use crate::offset::{is_closed, on_unitize};
+use crate::offset::{is_closed, on_unitize, points_are_coincident};
 
 type P3 = [f64; 3];
 type Xform = [[f64; 4]; 4];
@@ -473,18 +478,31 @@ pub(crate) enum Curve {
         cvs: Vec<f64>,
         rational: bool,
     },
+    /// `ON_PolyCurve`: `m_t` (strictly increasing, one more than the segments) and the
+    /// segments, each a curve of these classes.
+    Poly { t: Vec<f64>, segments: Vec<Curve> },
 }
+
+/// Deepest segment nesting a polycurve record may have (Append of a PolyCurve nests it).
+const MAX_NESTING: usize = 8;
 
 /// A curve ready to evaluate.
 pub(crate) enum Evaluator<'a> {
     Line(&'a [f64; 6], (f64, f64)),
     Arc(&'a Arc),
     Nurbs(Nurbs<'a>, &'a [f64], bool),
+    /// `m_t` and each segment with its `Domain()`.
+    Poly(&'a [f64], Vec<(Evaluator<'a>, (f64, f64))>),
 }
 
 impl Curve {
-    /// The curve in one encoded record: an `ON_LineCurve`, `ON_ArcCurve` or `ON_NurbsCurve`.
+    /// The curve in one encoded record: an `ON_LineCurve`, `ON_ArcCurve`, `ON_NurbsCurve`, or
+    /// an `ON_PolyCurve` of these nested at most [`MAX_NESTING`] deep.
     fn read(data: &[u8]) -> Option<Curve> {
+        Curve::read_at(data, 0)
+    }
+
+    fn read_at(data: &[u8], depth: usize) -> Option<Curve> {
         let data = &nurbs_record::without_user_data(data)?[..];
         if let Some(r) = nurbs_record::read_line(data) {
             let ok = r
@@ -500,6 +518,22 @@ impl Curve {
         }
         if let Some(arc) = read_arc(data) {
             return Some(Curve::Arc(arc));
+        }
+        if let Some(r) = nurbs_record::read_polycurve(data) {
+            let t = r.params();
+            if depth >= MAX_NESTING
+                || !t.iter().all(|v| v.is_finite())
+                || !t.windows(2).all(|w| w[0] < w[1])
+            {
+                return None;
+            }
+            let segments = r
+                .segments
+                .iter()
+                .map(|s| Curve::read_at(s, depth + 1))
+                .collect::<Option<Vec<_>>>()?;
+            let curve = Curve::Poly { t, segments };
+            return curve.evaluator().is_some().then_some(curve);
         }
         let r = nurbs_record::read(data)?;
         let mut knots = vec![0.0; r.knot_count];
@@ -527,6 +561,17 @@ impl Curve {
                 cvs,
                 rational,
             } => Evaluator::Nurbs(Nurbs::new(*order, knots, cvs, *rational)?, cvs, *rational),
+            // `ON_PolyCurve::Evaluate` fails on a segment whose domain is not increasing.
+            Curve::Poly { t, segments } => Evaluator::Poly(
+                t,
+                segments
+                    .iter()
+                    .map(|c| {
+                        let d = c.domain().ok()?;
+                        (d.0 < d.1).then_some((c.evaluator()?, d))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            ),
         })
     }
 
@@ -539,7 +584,24 @@ impl Curve {
                 Some(Evaluator::Nurbs(n, ..)) => n.domain(),
                 _ => return Err(Declined),
             },
+            Curve::Poly { t, .. } => (t[0], t[t.len() - 1]),
         })
+    }
+
+    /// Every number the curve carries is finite.
+    fn is_finite(&self) -> bool {
+        match self {
+            Curve::Line { line, .. } => line.iter().all(|v| v.is_finite()),
+            Curve::Arc(arc) => arc
+                .origin
+                .iter()
+                .chain(&arc.xaxis)
+                .chain(&arc.yaxis)
+                .chain([&arc.radius])
+                .all(|v| v.is_finite()),
+            Curve::Nurbs { cvs, .. } => cvs.iter().all(|v| v.is_finite()),
+            Curve::Poly { segments, .. } => segments.iter().all(Curve::is_finite),
+        }
     }
 
     /// `ON_Geometry::Rotate(angle, axis, center)` (a non-zero angle): the rotation
@@ -550,15 +612,26 @@ impl Curve {
             return Ok(());
         }
         let m = rotation(s, c, axis, center);
+        self.transform(&m)
+    }
+
+    /// The class's `Transform(xform)`; a polycurve transforms each segment
+    /// (`ON_PolyCurve::Transform`).
+    fn transform(&mut self, m: &Xform) -> Result<(), Declined> {
         match self {
             Curve::Line { line, .. } => {
-                let from = xform_point(&m, [line[0], line[1], line[2]]);
-                let to = xform_point(&m, [line[3], line[4], line[5]]);
+                let from = xform_point(m, [line[0], line[1], line[2]]);
+                let to = xform_point(m, [line[3], line[4], line[5]]);
                 line[..3].copy_from_slice(&from);
                 line[3..].copy_from_slice(&to);
             }
-            Curve::Nurbs { cvs, rational, .. } => transform_point_list(&m, *rational, cvs),
-            Curve::Arc(arc) => transform_arc(arc, &m)?,
+            Curve::Nurbs { cvs, rational, .. } => transform_point_list(m, *rational, cvs),
+            Curve::Arc(arc) => transform_arc(arc, m)?,
+            Curve::Poly { segments, .. } => {
+                for segment in segments {
+                    segment.transform(m)?;
+                }
+            }
         }
         Ok(())
     }
@@ -679,6 +752,10 @@ impl Evaluator<'_> {
             Evaluator::Line(line, (t0, t1)) => line_point(line, *t0, *t1, t),
             Evaluator::Arc(arc) => arc.point(t),
             Evaluator::Nurbs(n, ..) => n.point(t),
+            Evaluator::Poly(knots, segments) => {
+                let (i, s) = poly_segment(knots, segments, t);
+                segments[i].0.point(s)
+            }
         }
     }
 
@@ -695,6 +772,18 @@ impl Evaluator<'_> {
                 [p, d]
             }
             Evaluator::Nurbs(n, ..) => n.point_and_tangent(t),
+            Evaluator::Poly(knots, segments) => {
+                let (i, s) = poly_segment(knots, segments, t);
+                let (segment, (s0, s1)) = &segments[i];
+                let [p, mut v] = segment.point_and_tangent(s);
+                let (t0, t1) = (knots[i], knots[i + 1]);
+                // The chain rule onto the polycurve's parameter.
+                if s1 - s0 != t1 - t0 && t0 != t1 {
+                    let d = (s1 - s0) / (t1 - t0);
+                    v = v.map(|x| d * x);
+                }
+                [p, v]
+            }
         }
     }
 
@@ -706,8 +795,87 @@ impl Evaluator<'_> {
             Evaluator::Nurbs(n, cvs, rational) => {
                 is_closed(n, cvs, *rational).map_err(|_| Declined)
             }
+            Evaluator::Poly(knots, segments) => {
+                if segments.len() == 1 {
+                    return segments[0].0.is_closed();
+                }
+                // `ON_Curve::IsClosed()` and then no gap (`FindNextGap(0) <= 0`). The ends are
+                // evaluated from inside the domain; at an exact end the side changes nothing.
+                let d = (knots[0], knots[knots.len() - 1]);
+                let same = |a: P3, b: P3| points_are_coincident(3, false, &a, &b);
+                let (a, p) = (
+                    self.point(parameter_at(d, 0.0)),
+                    self.point(parameter_at(d, 1.0)),
+                );
+                if !same(a, p) {
+                    return Ok(false);
+                }
+                let b = self.point(parameter_at(d, 1.0 / 3.0));
+                let c = self.point(parameter_at(d, 2.0 / 3.0));
+                if same(a, b) || same(a, c) || same(p, b) || same(p, c) {
+                    return Ok(false);
+                }
+                Ok(!segments.windows(2).any(|w| has_gap(&w[0], &w[1])))
+            }
         }
     }
+}
+
+/// `ON_PolyCurve::Evaluate`'s segment for `t` (`ON_NurbsSpanIndex(2, count + 1, m_t, t, 0, 0)`)
+/// and `t` mapped from `[m_t[i], m_t[i+1]]` onto the segment's domain as openNURBS maps it.
+fn poly_segment(knots: &[f64], segments: &[(Evaluator<'_>, (f64, f64))], t: f64) -> (usize, f64) {
+    let i = span_index(2, segments.len() + 1, knots, t, 0, 0);
+    let (s0, s1) = segments[i].1;
+    let (t0, t1) = (knots[i], knots[i + 1]);
+    let s = if s0 == t0 && s1 == t1 {
+        t
+    } else if (t1 - t0).abs() < ON_ZERO_TOLERANCE + ON_EPSILON * t0.abs() {
+        if (t - t0).abs() < (t - t1).abs() {
+            s0
+        } else {
+            s1
+        }
+    } else {
+        let d = t1 - t0;
+        let mut a = (t - t0) / d;
+        let mut b = (t1 - t) / d;
+        if 0.0 == b {
+            a = 1.0;
+        } else if 1.0 == b {
+            a = 0.0;
+        } else if 0.0 == a {
+            b = 1.0;
+        } else if 1.0 == a {
+            b = 0.0;
+        }
+        b * s0 + a * s1
+    };
+    (i, s)
+}
+
+/// `ON_PolyCurve::HasGapAt`: the first segment's end and the next one's start are not
+/// coincident, beyond an arc's small allowance.
+fn has_gap(c0: &(Evaluator<'_>, (f64, f64)), c1: &(Evaluator<'_>, (f64, f64))) -> bool {
+    let p0 = c0.0.point(c0.1 .1);
+    let p1 = c1.0.point(c1.1 .0);
+    if points_are_coincident(3, false, &p0, &p1) {
+        return false;
+    }
+    let arc_tol = |e: &Evaluator<'_>| match e {
+        Evaluator::Arc(arc) => Some(arc.radius * (arc.angle.1 - arc.angle.0) * 1.0e-10),
+        _ => None,
+    };
+    let (a0, a1) = (arc_tol(&c0.0), arc_tol(&c1.0));
+    if a0.is_none() && a1.is_none() {
+        return true;
+    }
+    let mut tol = ON_ZERO_TOLERANCE;
+    for t in [a0.unwrap_or(0.0), a1.unwrap_or(0.0)] {
+        if tol < t {
+            tol = t;
+        }
+    }
+    on_length3d(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]) > tol
 }
 
 /// `ON_Arc::IsCircle()`.
@@ -935,18 +1103,7 @@ impl RevSurface {
             if a != 0.0 {
                 curve.rotate(a, sub(self.to, self.from), self.from)?;
             }
-            let finite_data = match &curve {
-                Curve::Line { line, .. } => line.iter().all(|v| v.is_finite()),
-                Curve::Arc(arc) => arc
-                    .origin
-                    .iter()
-                    .chain(&arc.xaxis)
-                    .chain(&arc.yaxis)
-                    .chain([&arc.radius])
-                    .all(|v| v.is_finite()),
-                Curve::Nurbs { cvs, .. } => cvs.iter().all(|v| v.is_finite()),
-            };
-            if !finite_data || curve.evaluator().is_none() {
+            if !curve.is_finite() || curve.evaluator().is_none() {
                 return Err(Declined);
             }
             Ok(curve)
@@ -1075,7 +1232,7 @@ mod tests {
     fn more_evaluations_match_rhino3dm_bit_for_bit() {
         let records = include_str!("../tests/fixtures/surface_records_more_linux.txt");
         let evals = include_str!("../tests/fixtures/surface_records_more_eval_linux.txt");
-        assert_eq!(evaluations(records, evals, 2), 34);
+        assert_eq!(evaluations(records, evals, 2), 101);
     }
 
     /// The rows of `evals` checked against `records`, whose record is field `field`.
