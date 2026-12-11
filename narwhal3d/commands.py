@@ -13442,8 +13442,8 @@ class ProjectCmd(Command):
                     )
                     result = bridge.make_point(pt)
             else:
-                # Plane projection (shared with CPlaneZ and Direction=View);
-                # migration of `project.project_curve` to Rust is tracked in #304.
+                # Plane projection (shared with CPlaneZ and Direction=View;
+                # backed by Rust pure_core via native_project).
                 proj_dir = direction if direction_mode == "View" else None
                 if is_curve:
                     result = project.project_curve(

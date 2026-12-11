@@ -174,6 +174,8 @@ class ProjectNativeCoreTests(unittest.TestCase):
             native_project._reset_for_tests()
             with self.assertRaisesRegex(RuntimeError, "narwhal_pure_core_project_direction_v1"):
                 native_project.resolve_direction("CPlaneZ", (0.0, 0.0, 1.0))
+            with self.assertRaisesRegex(RuntimeError, "narwhal_pure_core_project_plane_transform_v1"):
+                native_project.plane_projection_matrix((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))
         finally:
             if saved is None:
                 os.environ.pop("NARWHAL_PURE_CORE", None)
@@ -203,6 +205,54 @@ class ProjectNativeCoreTests(unittest.TestCase):
             ),
             1,
         )
+
+    def test_plane_projection_and_pull_native_and_host(self):
+        # Oblique projection matrix is idempotent (P * P == P) and matches project_point_to_plane.
+        m = native_project.plane_projection_matrix(
+            (0.0, 0.0, 2.0), (0.0, 0.0, 1.0), (1.0, 0.0, -1.0)
+        )
+        for i in range(4):
+            for j in range(4):
+                sq = sum(m[i * 4 + k] * m[k * 4 + j] for k in range(4))
+                self.assertAlmostEqual(sq, m[i * 4 + j], places=12)
+        pt = native_project.project_point_to_plane(
+            (1.0, 5.0, 6.0), (0.0, 0.0, 2.0), (0.0, 0.0, 1.0), (1.0, 0.0, -1.0)
+        )
+        self.assertAlmostEqual(pt[0], 5.0, places=12)
+        self.assertAlmostEqual(pt[1], 5.0, places=12)
+        self.assertAlmostEqual(pt[2], 2.0, places=12)
+        with self.assertRaisesRegex(ValueError, "lies in the plane"):
+            native_project.plane_projection_matrix(
+                (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
+            )
+        _, _, collapsed = native_project.check_bbox_collapse(
+            (0.0, 0.0, 0.0), (0.0, 0.0, 5.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.01
+        )
+        self.assertTrue(collapsed)
+        self.assertEqual(native_project.pull_foot_ambiguity(5.0, True), 10.0)
+        self.assertIsNone(native_project.pull_foot_ambiguity(5.0, False))
+        if not _HAVE_RHINO3DM:
+            return
+        from narwhal3d import project as proj_mod
+        circ = r3.Circle(r3.Point3d(0.0, 0.0, 5.0), 4.0).ToNurbsCurve()
+        tilted = r3.Plane(r3.Point3d(1.0, 2.0, 0.0), r3.Vector3d(1.0, 1.0, 2.0))
+        out = proj_mod.project_curve(circ, tilted)
+        self.assertIsInstance(out, r3.NurbsCurve)
+        self.assertEqual(out.Degree, 2)
+        self.assertTrue(out.IsRational)
+        self.assertEqual(len(out.Points), len(circ.Points))
+        for i in range(len(circ.Points)):
+            p0, p1 = circ.Points[i], out.Points[i]
+            exp = proj_mod.project_point((p0.X / p0.W, p0.Y / p0.W, p0.Z / p0.W), tilted)
+            self.assertAlmostEqual(p1.W, p0.W, places=12)
+            self.assertLess(math.dist((p1.X / p1.W, p1.Y / p1.W, p1.Z / p1.W), exp), 1e-11)
+        cyl = r3.Cylinder(r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 5.0), 10.0).ToNurbsSurface()
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            proj_mod.pull_point((0.0, 0.0, 5.0), cyl, tolerance=0.01)
+        axis_line = r3.LineCurve(r3.Point3d(0.0, 0.0, 2.0), r3.Point3d(0.0, 0.0, 8.0)).ToNurbsCurve()
+        pr = proj_mod.pull_curve(axis_line, cyl, tolerance=0.01)
+        self.assertIsNone(pr.curve)
+        self.assertIn("ambiguous", pr.warning)
 
 
 # ---------------------------------------------------------------------------

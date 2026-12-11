@@ -33,6 +33,8 @@ pub const ERR_NO_VIEW_CAMERA: i32 = -2;
 pub const ERR_PARALLEL_TO_PLANE: i32 = -3;
 pub const ERR_MISS: i32 = -4;
 pub const ERR_DEGENERATE: i32 = -5;
+pub const ERR_ZERO_NORMAL: i32 = -6;
+pub const ERR_ZERO_DIRECTION: i32 = -7;
 
 /// OURS: Conservative admission caps to bound pure-core allocations against
 /// malformed or hostile inputs.
@@ -77,6 +79,14 @@ pub enum OutputLayerError {
 pub enum SurfaceProjectError {
     InvalidInput,
     Miss { point_index: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaneProjectError {
+    InvalidInput,
+    ZeroNormal,
+    ZeroDirection,
+    ParallelToPlane,
 }
 
 fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
@@ -142,6 +152,227 @@ fn ortho_basis(d: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let e1 = unit3(cross3(d, ref_axis)).unwrap_or([0.0, 1.0, 0.0]);
     let e2 = cross3(d, e1);
     (e1, e2)
+}
+
+/// Compute the exact 4x4 row-major affine projection matrix onto the plane
+/// `(origin, normal)` along `direction` (or along `normal` when `None`).
+///
+/// Algebra for unit normal `n`, plane origin `o`, and unit direction `d` with
+/// `k = d · n`:
+///
+/// `P(x) = x - ((x - o) · n / k) * d = A x + b`
+/// `A = I - (1 / k) * d * n^T`, `b = ((o · n) / k) * d`.
+pub fn plane_projection_matrix(
+    origin: [f64; 3],
+    normal: [f64; 3],
+    direction: Option<[f64; 3]>,
+) -> Result<[f64; 16], PlaneProjectError> {
+    if !origin.iter().all(|c| c.is_finite()) || !normal.iter().all(|c| c.is_finite()) {
+        return Err(PlaneProjectError::InvalidInput);
+    }
+    let n = unit3(normal).ok_or(PlaneProjectError::ZeroNormal)?;
+    let d = match direction {
+        None => n,
+        Some(raw) => {
+            if !raw.iter().all(|c| c.is_finite()) {
+                return Err(PlaneProjectError::InvalidInput);
+            }
+            unit3(raw).ok_or(PlaneProjectError::ZeroDirection)?
+        }
+    };
+    let k = dot3(d, n);
+    if !k.is_finite() {
+        return Err(PlaneProjectError::InvalidInput);
+    }
+    if k.abs() < MIN_DIRECTION_COSINE {
+        return Err(PlaneProjectError::ParallelToPlane);
+    }
+    let on = dot3(origin, n);
+    let on_over_k = on / k;
+    let mut m = [0.0_f64; 16];
+    for i in 0..3 {
+        for j in 0..3 {
+            let delta = if i == j { 1.0 } else { 0.0 };
+            m[i * 4 + j] = delta - d[i] * n[j] / k;
+        }
+        m[i * 4 + 3] = on_over_k * d[i];
+    }
+    m[15] = 1.0;
+    if !m.iter().all(|v| v.is_finite()) {
+        return Err(PlaneProjectError::InvalidInput);
+    }
+    Ok(m)
+}
+
+/// Project a single 3D point onto the plane `(origin, normal)` along
+/// `direction` (or along `normal` when `None`).
+pub fn project_point_to_plane(
+    point: [f64; 3],
+    origin: [f64; 3],
+    normal: [f64; 3],
+    direction: Option<[f64; 3]>,
+) -> Result<[f64; 3], PlaneProjectError> {
+    if !point.iter().all(|c| c.is_finite())
+        || !origin.iter().all(|c| c.is_finite())
+        || !normal.iter().all(|c| c.is_finite())
+    {
+        return Err(PlaneProjectError::InvalidInput);
+    }
+    let n = unit3(normal).ok_or(PlaneProjectError::ZeroNormal)?;
+    let d = match direction {
+        None => n,
+        Some(raw) => {
+            if !raw.iter().all(|c| c.is_finite()) {
+                return Err(PlaneProjectError::InvalidInput);
+            }
+            unit3(raw).ok_or(PlaneProjectError::ZeroDirection)?
+        }
+    };
+    let k = dot3(d, n);
+    if !k.is_finite() {
+        return Err(PlaneProjectError::InvalidInput);
+    }
+    if k.abs() < MIN_DIRECTION_COSINE {
+        return Err(PlaneProjectError::ParallelToPlane);
+    }
+    let s = dot3(sub3(point, origin), n) / k;
+    let out = [
+        point[0] - s * d[0],
+        point[1] - s * d[1],
+        point[2] - s * d[2],
+    ];
+    if !out.iter().all(|c| c.is_finite()) {
+        return Err(PlaneProjectError::InvalidInput);
+    }
+    Ok(out)
+}
+
+/// Compute pre/post-projection bounding-box diagonals and whether projection
+/// collapsed the curve to a point within `tolerance`.
+///
+/// Only a curve that the projection collapses is flagged: a curve already
+/// smaller than `tolerance` lying flat in the plane projects to the same size
+/// and is NOT flagged as collapsed.
+pub fn check_bbox_collapse(
+    before_min: [f64; 3],
+    before_max: [f64; 3],
+    after_min: [f64; 3],
+    after_max: [f64; 3],
+    tolerance: f64,
+) -> Option<(f64, f64, bool)> {
+    if !tolerance.is_finite()
+        || tolerance < 0.0
+        || !before_min.iter().all(|c| c.is_finite())
+        || !before_max.iter().all(|c| c.is_finite())
+        || !after_min.iter().all(|c| c.is_finite())
+        || !after_max.iter().all(|c| c.is_finite())
+    {
+        return None;
+    }
+    let before = norm3(sub3(before_max, before_min));
+    let after = norm3(sub3(after_max, after_min));
+    if !before.is_finite() || !after.is_finite() {
+        return None;
+    }
+    let collapsed = after <= tolerance && (before > tolerance || after <= before * 1e-6);
+    Some((before, after, collapsed))
+}
+
+/// Compute the ambiguity separation figure (`2 * distance`, approximate ring
+/// diameter for an axis query) when a closest-point foot is flagged ambiguous.
+pub fn pull_foot_ambiguity(distance: f64, ambiguous: bool) -> Option<Option<f64>> {
+    if !distance.is_finite() || distance < 0.0 {
+        return None;
+    }
+    if !ambiguous {
+        return Some(None);
+    }
+    let sep = 2.0 * distance;
+    if !sep.is_finite() {
+        return None;
+    }
+    Some(Some(sep))
+}
+
+/// Generate `samples + 1` uniformly spaced parameter values over `[t0, t1]`.
+pub fn pull_sample_params(t0: f64, t1: f64, samples: usize) -> Option<Vec<f64>> {
+    if !t0.is_finite() || !t1.is_finite() || t1 < t0 || !(1..=MAX_SAMPLES).contains(&samples) {
+        return None;
+    }
+    let span = t1 - t0;
+    if !span.is_finite() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(samples + 1);
+    let denom = samples as f64;
+    for i in 0..=samples {
+        let t = t0 + span * (i as f64) / denom;
+        if !t.is_finite() {
+            return None;
+        }
+        out.push(t);
+    }
+    Some(out)
+}
+
+/// Scan the coarse subset (`step0 = max(1, samples / 16)`) of a sampled pull
+/// locus for an ambiguous closest-point foot.
+///
+/// Returns `Ok(Some((index, t, separation)))` on the first ambiguous coarse
+/// sample, or `Ok(None)` when every coarse sample has a unique foot.
+pub fn pull_check_locus_ambiguity(
+    params: &[f64],
+    distances: &[f64],
+    ambiguous_flags: &[u8],
+) -> Option<Option<(usize, f64, f64)>> {
+    if params.len() < 2
+        || params.len() != distances.len()
+        || params.len() != ambiguous_flags.len()
+        || params.len() - 1 > MAX_SAMPLES
+    {
+        return None;
+    }
+    for i in 0..params.len() {
+        if !params[i].is_finite()
+            || !distances[i].is_finite()
+            || distances[i] < 0.0
+            || ambiguous_flags[i] > 1
+        {
+            return None;
+        }
+    }
+    let samples = params.len() - 1;
+    let step0 = (samples / 16).max(1);
+    let mut k = 0;
+    while k <= samples {
+        if ambiguous_flags[k] == 1 {
+            let sep = 2.0 * distances[k];
+            if !sep.is_finite() {
+                return None;
+            }
+            return Some(Some((k, params[k], sep)));
+        }
+        k += step0;
+    }
+    Some(None)
+}
+
+/// Compute worst Euclidean deviation across a pull fit's sampled locus and
+/// decide whether it meets `tolerance`.
+pub fn pull_evaluate_deviations(deviations: &[f64], tolerance: f64) -> Option<(f64, bool)> {
+    if deviations.is_empty() || !tolerance.is_finite() || tolerance < 0.0 {
+        return None;
+    }
+    let mut max_dev = 0.0_f64;
+    for &d in deviations {
+        if !d.is_finite() || d < 0.0 {
+            return None;
+        }
+        if d > max_dev {
+            max_dev = d;
+        }
+    }
+    Some((max_dev, max_dev <= tolerance))
 }
 
 /// Resolve and validate the projection direction for `Project`.
@@ -2045,6 +2276,417 @@ pub unsafe extern "C" fn narwhal_pure_core_project_loose_deviation_v1(
     OK
 }
 
+/// Compute the exact 4x4 row-major affine projection matrix onto a plane
+/// across the C ABI.
+///
+/// Returns `0` on success, `-6` if plane normal is zero-length, `-7` if
+/// explicit direction is zero-length, `-3` if direction lies in the plane, or
+/// `-1` on invalid pointers/overlap/non-finite inputs.
+///
+/// # Safety
+/// `origin` and `normal` must each reference 3 `f64` values; `direction` must
+/// reference 3 `f64` values when `has_direction != 0`; `out_matrix16` must
+/// reference 16 writable `f64` values disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_project_plane_transform_v1(
+    origin: *const f64,
+    normal: *const f64,
+    has_direction: u8,
+    direction: *const f64,
+    out_matrix16: *mut f64,
+) -> i32 {
+    if has_direction > 1 {
+        return ERR_INVALID;
+    }
+    if out_matrix16.is_null()
+        || !raw_span_is_valid(out_matrix16.cast_const(), 16)
+        || ranges_overlap(origin, 3, out_matrix16.cast_const(), 16)
+        || ranges_overlap(normal, 3, out_matrix16.cast_const(), 16)
+    {
+        return ERR_INVALID;
+    }
+    if has_direction == 1 && ranges_overlap(direction, 3, out_matrix16.cast_const(), 16) {
+        return ERR_INVALID;
+    }
+    let Some(o_slice) = (unsafe { checked_slice(origin, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(n_slice) = (unsafe { checked_slice(normal, 3) }) else {
+        return ERR_INVALID;
+    };
+    let dir_opt = if has_direction == 1 {
+        let Some(d_slice) = (unsafe { checked_slice(direction, 3) }) else {
+            return ERR_INVALID;
+        };
+        Some([d_slice[0], d_slice[1], d_slice[2]])
+    } else {
+        None
+    };
+    let o = [o_slice[0], o_slice[1], o_slice[2]];
+    let n = [n_slice[0], n_slice[1], n_slice[2]];
+    match plane_projection_matrix(o, n, dir_opt) {
+        Ok(m) => {
+            unsafe {
+                std::ptr::copy_nonoverlapping(m.as_ptr(), out_matrix16, 16);
+            }
+            OK
+        }
+        Err(PlaneProjectError::InvalidInput) => ERR_INVALID,
+        Err(PlaneProjectError::ZeroNormal) => ERR_ZERO_NORMAL,
+        Err(PlaneProjectError::ZeroDirection) => ERR_ZERO_DIRECTION,
+        Err(PlaneProjectError::ParallelToPlane) => ERR_PARALLEL_TO_PLANE,
+    }
+}
+
+/// Project a single 3D point onto a plane across the C ABI.
+///
+/// Returns `0` on success, `-6` if plane normal is zero-length, `-7` if
+/// explicit direction is zero-length, `-3` if direction lies in the plane, or
+/// `-1` on invalid pointers/overlap/non-finite inputs.
+///
+/// # Safety
+/// `point`, `origin`, and `normal` must each reference 3 `f64` values;
+/// `direction` must reference 3 `f64` values when `has_direction != 0`;
+/// `out_point` must reference 3 writable `f64` values disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_project_point_plane_v1(
+    point: *const f64,
+    origin: *const f64,
+    normal: *const f64,
+    has_direction: u8,
+    direction: *const f64,
+    out_point: *mut f64,
+) -> i32 {
+    if has_direction > 1 {
+        return ERR_INVALID;
+    }
+    if out_point.is_null()
+        || !raw_span_is_valid(out_point.cast_const(), 3)
+        || ranges_overlap(point, 3, out_point.cast_const(), 3)
+        || ranges_overlap(origin, 3, out_point.cast_const(), 3)
+        || ranges_overlap(normal, 3, out_point.cast_const(), 3)
+    {
+        return ERR_INVALID;
+    }
+    if has_direction == 1 && ranges_overlap(direction, 3, out_point.cast_const(), 3) {
+        return ERR_INVALID;
+    }
+    let Some(p_slice) = (unsafe { checked_slice(point, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(o_slice) = (unsafe { checked_slice(origin, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(n_slice) = (unsafe { checked_slice(normal, 3) }) else {
+        return ERR_INVALID;
+    };
+    let dir_opt = if has_direction == 1 {
+        let Some(d_slice) = (unsafe { checked_slice(direction, 3) }) else {
+            return ERR_INVALID;
+        };
+        Some([d_slice[0], d_slice[1], d_slice[2]])
+    } else {
+        None
+    };
+    let p = [p_slice[0], p_slice[1], p_slice[2]];
+    let o = [o_slice[0], o_slice[1], o_slice[2]];
+    let n = [n_slice[0], n_slice[1], n_slice[2]];
+    match project_point_to_plane(p, o, n, dir_opt) {
+        Ok(res) => {
+            unsafe {
+                std::ptr::copy_nonoverlapping(res.as_ptr(), out_point, 3);
+            }
+            OK
+        }
+        Err(PlaneProjectError::InvalidInput) => ERR_INVALID,
+        Err(PlaneProjectError::ZeroNormal) => ERR_ZERO_NORMAL,
+        Err(PlaneProjectError::ZeroDirection) => ERR_ZERO_DIRECTION,
+        Err(PlaneProjectError::ParallelToPlane) => ERR_PARALLEL_TO_PLANE,
+    }
+}
+
+/// Compute pre/post-projection bounding-box diagonals and collapse flag across
+/// the C ABI.
+///
+/// # Safety
+/// `before_min`, `before_max`, `after_min`, `after_max` must each reference 3
+/// `f64` values; output pointers must each reference 1 writable value and be
+/// pairwise disjoint and disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_project_check_bbox_collapse_v1(
+    before_min: *const f64,
+    before_max: *const f64,
+    after_min: *const f64,
+    after_max: *const f64,
+    tolerance: f64,
+    out_before_diag: *mut f64,
+    out_after_diag: *mut f64,
+    out_collapsed: *mut u8,
+) -> i32 {
+    if out_before_diag.is_null()
+        || out_after_diag.is_null()
+        || out_collapsed.is_null()
+        || !raw_span_is_valid(out_before_diag.cast_const(), 1)
+        || !raw_span_is_valid(out_after_diag.cast_const(), 1)
+        || !raw_span_is_valid(out_collapsed.cast_const(), 1)
+        || ranges_overlap(
+            out_before_diag.cast_const(),
+            1,
+            out_after_diag.cast_const(),
+            1,
+        )
+        || ranges_overlap(
+            out_before_diag.cast_const(),
+            1,
+            out_collapsed.cast_const(),
+            1,
+        )
+        || ranges_overlap(
+            out_after_diag.cast_const(),
+            1,
+            out_collapsed.cast_const(),
+            1,
+        )
+    {
+        return ERR_INVALID;
+    }
+    let inputs = [before_min, before_max, after_min, after_max];
+    for &inp in &inputs {
+        if ranges_overlap(inp, 3, out_before_diag.cast_const(), 1)
+            || ranges_overlap(inp, 3, out_after_diag.cast_const(), 1)
+            || ranges_overlap(inp, 3, out_collapsed.cast_const(), 1)
+        {
+            return ERR_INVALID;
+        }
+    }
+    let Some(bmin) = (unsafe { checked_slice(before_min, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(bmax) = (unsafe { checked_slice(before_max, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(amin) = (unsafe { checked_slice(after_min, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(amax) = (unsafe { checked_slice(after_max, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some((before, after, collapsed)) = check_bbox_collapse(
+        [bmin[0], bmin[1], bmin[2]],
+        [bmax[0], bmax[1], bmax[2]],
+        [amin[0], amin[1], amin[2]],
+        [amax[0], amax[1], amax[2]],
+        tolerance,
+    ) else {
+        return ERR_INVALID;
+    };
+    unsafe {
+        out_before_diag.write(before);
+        out_after_diag.write(after);
+        out_collapsed.write(u8::from(collapsed));
+    }
+    OK
+}
+
+/// Evaluate single-point pull foot ambiguity across the C ABI.
+///
+/// # Safety
+/// `out_is_ambiguous` and `out_separation` must each reference 1 writable value
+/// and be disjoint from each other.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_pull_foot_ambiguity_v1(
+    distance: f64,
+    ambiguous: u8,
+    out_is_ambiguous: *mut u8,
+    out_separation: *mut f64,
+) -> i32 {
+    if ambiguous > 1
+        || out_is_ambiguous.is_null()
+        || out_separation.is_null()
+        || !raw_span_is_valid(out_is_ambiguous.cast_const(), 1)
+        || !raw_span_is_valid(out_separation.cast_const(), 1)
+        || ranges_overlap(
+            out_is_ambiguous.cast_const(),
+            1,
+            out_separation.cast_const(),
+            1,
+        )
+    {
+        return ERR_INVALID;
+    }
+    let Some(res) = pull_foot_ambiguity(distance, ambiguous == 1) else {
+        return ERR_INVALID;
+    };
+    match res {
+        Some(sep) => unsafe {
+            out_is_ambiguous.write(1);
+            out_separation.write(sep);
+        },
+        None => unsafe {
+            out_is_ambiguous.write(0);
+            out_separation.write(0.0);
+        },
+    }
+    OK
+}
+
+/// Generate `samples + 1` uniformly spaced parameter values over `[t0, t1]`
+/// across the C ABI.
+///
+/// Returns `0` on success, `1` (`ERR_SHORT_BUFFER`) if `out_cap < samples + 1`,
+/// or `-1` on invalid input.
+///
+/// # Safety
+/// `out_params` must reference `out_cap` writable `f64` values.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_pull_sample_params_v1(
+    t0: f64,
+    t1: f64,
+    samples: usize,
+    out_params: *mut f64,
+    out_cap: usize,
+) -> i32 {
+    let Some(needed) = samples.checked_add(1) else {
+        return ERR_INVALID;
+    };
+    if out_params.is_null() || !raw_span_is_valid(out_params.cast_const(), out_cap) {
+        return ERR_INVALID;
+    }
+    if out_cap < needed {
+        return ERR_SHORT_BUFFER;
+    }
+    let Some(params) = pull_sample_params(t0, t1, samples) else {
+        return ERR_INVALID;
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(params.as_ptr(), out_params, needed);
+    }
+    OK
+}
+
+/// Scan a sampled pull locus for coarse-grid foot ambiguity across the C ABI.
+///
+/// # Safety
+/// `params`, `distances`, and `ambiguous_flags` must each reference `count`
+/// values; output pointers must each reference 1 writable value and be pairwise
+/// disjoint and disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_pull_analyze_locus_v1(
+    params: *const f64,
+    distances: *const f64,
+    ambiguous_flags: *const u8,
+    count: usize,
+    out_is_ambiguous: *mut u8,
+    out_amb_index: *mut usize,
+    out_amb_t: *mut f64,
+    out_amb_sep: *mut f64,
+) -> i32 {
+    if out_is_ambiguous.is_null()
+        || out_amb_index.is_null()
+        || out_amb_t.is_null()
+        || out_amb_sep.is_null()
+        || !raw_span_is_valid(out_is_ambiguous.cast_const(), 1)
+        || !raw_span_is_valid(out_amb_index.cast_const(), 1)
+        || !raw_span_is_valid(out_amb_t.cast_const(), 1)
+        || !raw_span_is_valid(out_amb_sep.cast_const(), 1)
+        || ranges_overlap(
+            out_is_ambiguous.cast_const(),
+            1,
+            out_amb_index.cast_const(),
+            1,
+        )
+        || ranges_overlap(out_is_ambiguous.cast_const(), 1, out_amb_t.cast_const(), 1)
+        || ranges_overlap(
+            out_is_ambiguous.cast_const(),
+            1,
+            out_amb_sep.cast_const(),
+            1,
+        )
+        || ranges_overlap(out_amb_index.cast_const(), 1, out_amb_t.cast_const(), 1)
+        || ranges_overlap(out_amb_index.cast_const(), 1, out_amb_sep.cast_const(), 1)
+        || ranges_overlap(out_amb_t.cast_const(), 1, out_amb_sep.cast_const(), 1)
+        || ranges_overlap(params, count, out_is_ambiguous.cast_const(), 1)
+        || ranges_overlap(params, count, out_amb_index.cast_const(), 1)
+        || ranges_overlap(params, count, out_amb_t.cast_const(), 1)
+        || ranges_overlap(params, count, out_amb_sep.cast_const(), 1)
+        || ranges_overlap(distances, count, out_is_ambiguous.cast_const(), 1)
+        || ranges_overlap(distances, count, out_amb_index.cast_const(), 1)
+        || ranges_overlap(distances, count, out_amb_t.cast_const(), 1)
+        || ranges_overlap(distances, count, out_amb_sep.cast_const(), 1)
+        || ranges_overlap(ambiguous_flags, count, out_is_ambiguous.cast_const(), 1)
+        || ranges_overlap(ambiguous_flags, count, out_amb_index.cast_const(), 1)
+        || ranges_overlap(ambiguous_flags, count, out_amb_t.cast_const(), 1)
+        || ranges_overlap(ambiguous_flags, count, out_amb_sep.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+    let Some(p_slice) = (unsafe { checked_slice(params, count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(d_slice) = (unsafe { checked_slice(distances, count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(a_slice) = (unsafe { checked_slice(ambiguous_flags, count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(res) = pull_check_locus_ambiguity(p_slice, d_slice, a_slice) else {
+        return ERR_INVALID;
+    };
+    match res {
+        Some((idx, t, sep)) => unsafe {
+            out_is_ambiguous.write(1);
+            out_amb_index.write(idx);
+            out_amb_t.write(t);
+            out_amb_sep.write(sep);
+        },
+        None => unsafe {
+            out_is_ambiguous.write(0);
+            out_amb_index.write(0);
+            out_amb_t.write(0.0);
+            out_amb_sep.write(0.0);
+        },
+    }
+    OK
+}
+
+/// Evaluate maximum deviation across a pull fit's sampled locus and tolerance
+/// convergence across the C ABI.
+///
+/// # Safety
+/// `deviations` must reference `count` `f64` values; `out_max_dev` and
+/// `out_within_tol` must each reference 1 writable value, disjoint from each
+/// other and from `deviations`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_pull_evaluate_deviations_v1(
+    deviations: *const f64,
+    count: usize,
+    tolerance: f64,
+    out_max_dev: *mut f64,
+    out_within_tol: *mut u8,
+) -> i32 {
+    if out_max_dev.is_null()
+        || out_within_tol.is_null()
+        || !raw_span_is_valid(out_max_dev.cast_const(), 1)
+        || !raw_span_is_valid(out_within_tol.cast_const(), 1)
+        || ranges_overlap(out_max_dev.cast_const(), 1, out_within_tol.cast_const(), 1)
+        || ranges_overlap(deviations, count, out_max_dev.cast_const(), 1)
+        || ranges_overlap(deviations, count, out_within_tol.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+    let Some(d_slice) = (unsafe { checked_slice(deviations, count) }) else {
+        return ERR_INVALID;
+    };
+    let Some((max_dev, within)) = pull_evaluate_deviations(d_slice, tolerance) else {
+        return ERR_INVALID;
+    };
+    unsafe {
+        out_max_dev.write(max_dev);
+        out_within_tol.write(u8::from(within));
+    }
+    OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3042,6 +3684,285 @@ mod tests {
                 ),
                 ERR_INVALID
             );
+        }
+    }
+
+    fn mat4_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+        let mut out = [0.0_f64; 16];
+        for i in 0..4 {
+            for j in 0..4 {
+                let mut sum = 0.0;
+                for k in 0..4 {
+                    sum += a[i * 4 + k] * b[k * 4 + j];
+                }
+                out[i * 4 + j] = sum;
+            }
+        }
+        out
+    }
+
+    fn mat4_apply_point(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
+        [
+            m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+            m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+            m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+        ]
+    }
+
+    #[test]
+    fn plane_projection_world_xy_tilted_oblique_idempotent_and_refusals() {
+        // 1. World XY plane at z = 0, orthogonal projection.
+        let m_xy = plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+        let p = [3.5, -2.25, 7.0];
+        let proj = mat4_apply_point(&m_xy, p);
+        assert!((proj[0] - 3.5).abs() < 1e-13);
+        assert!((proj[1] + 2.25).abs() < 1e-13);
+        assert!(proj[2].abs() < 1e-13);
+        let direct = project_point_to_plane(p, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+        for c in 0..3 {
+            assert!((proj[c] - direct[c]).abs() < 1e-14);
+        }
+        // Idempotent: P * P == P.
+        let m_xy_sq = mat4_mul(&m_xy, &m_xy);
+        for i in 0..16 {
+            assert!((m_xy_sq[i] - m_xy[i]).abs() < 1e-13);
+        }
+
+        // 2. Tilted plane with non-unit normal (1, 1, 1) through (1, 2, 3), orthogonal.
+        let o_tilt = [1.0, 2.0, 3.0];
+        let n_tilt = [1.0, 1.0, 1.0];
+        let m_tilt = plane_projection_matrix(o_tilt, n_tilt, None).unwrap();
+        let q = [4.0, 5.0, 6.0];
+        // (q - o) = (3, 3, 3), parallel to n_tilt -> projects straight back to (1, 2, 3).
+        let q_proj = mat4_apply_point(&m_tilt, q);
+        let q_direct = project_point_to_plane(q, o_tilt, n_tilt, None).unwrap();
+        for c in 0..3 {
+            assert!((q_proj[c] - o_tilt[c]).abs() < 1e-13);
+            assert!((q_direct[c] - o_tilt[c]).abs() < 1e-13);
+        }
+        // General point projects onto the plane: (P(x) - o) . n == 0.
+        let r = [-2.0, 9.0, 1.5];
+        let r_proj = mat4_apply_point(&m_tilt, r);
+        assert!(dot3(sub3(r_proj, o_tilt), n_tilt).abs() < 1e-12);
+        let m_tilt_sq = mat4_mul(&m_tilt, &m_tilt);
+        for i in 0..16 {
+            assert!((m_tilt_sq[i] - m_tilt[i]).abs() < 1e-13);
+        }
+
+        // 3. Oblique projection onto z = 2 along direction (1, 0, -1).
+        let o_z2 = [0.0, 0.0, 2.0];
+        let n_z = [0.0, 0.0, 1.0];
+        let d_obl = [1.0, 0.0, -1.0];
+        let m_obl = plane_projection_matrix(o_z2, n_z, Some(d_obl)).unwrap();
+        // From (1, 5, 6) along (1, 0, -1) to z = 2 moves +4 in x -> (5, 5, 2).
+        let s = [1.0, 5.0, 6.0];
+        let s_proj = mat4_apply_point(&m_obl, s);
+        let s_direct = project_point_to_plane(s, o_z2, n_z, Some(d_obl)).unwrap();
+        assert!((s_proj[0] - 5.0).abs() < 1e-13);
+        assert!((s_proj[1] - 5.0).abs() < 1e-13);
+        assert!((s_proj[2] - 2.0).abs() < 1e-13);
+        for c in 0..3 {
+            assert!((s_proj[c] - s_direct[c]).abs() < 1e-14);
+        }
+        let m_obl_sq = mat4_mul(&m_obl, &m_obl);
+        for i in 0..16 {
+            assert!((m_obl_sq[i] - m_obl[i]).abs() < 1e-13);
+        }
+
+        // 4. Refusals: parallel direction, zero normal, zero direction, non-finite.
+        assert_eq!(
+            plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some([1.0, 2.0, 0.0])),
+            Err(PlaneProjectError::ParallelToPlane)
+        );
+        assert_eq!(
+            project_point_to_plane(p, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])),
+            Err(PlaneProjectError::ParallelToPlane)
+        );
+        assert_eq!(
+            plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], None),
+            Err(PlaneProjectError::ZeroNormal)
+        );
+        assert_eq!(
+            plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some([0.0, 0.0, 0.0])),
+            Err(PlaneProjectError::ZeroDirection)
+        );
+        assert_eq!(
+            plane_projection_matrix([f64::NAN, 0.0, 0.0], [0.0, 0.0, 1.0], None),
+            Err(PlaneProjectError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn bbox_collapse_refuses_perpendicular_and_preserves_tiny_planar_curve() {
+        // Vertical segment (length 10) collapsing to 0 -> collapsed = true.
+        let (b, a, c) = check_bbox_collapse(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            0.01,
+        )
+        .unwrap();
+        assert!((b - 10.0).abs() < 1e-12);
+        assert!(a.abs() < 1e-12);
+        assert!(c);
+
+        // Tiny flat curve already lying in the plane (0.00023 < tol=0.01) -> NOT collapsed.
+        let (b2, a2, c2) = check_bbox_collapse(
+            [0.0, 0.0, 0.0],
+            [0.00023, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.00023, 0.0, 0.0],
+            0.01,
+        )
+        .unwrap();
+        assert!((b2 - 0.00023).abs() < 1e-12);
+        assert!((a2 - 0.00023).abs() < 1e-12);
+        assert!(!c2);
+
+        // Tiny vertical curve (0.00023) collapsing to 0 -> collapsed = true.
+        let (_, _, c3) = check_bbox_collapse(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.00023],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            0.01,
+        )
+        .unwrap();
+        assert!(c3);
+
+        // Negative or NaN tolerance -> None.
+        assert!(check_bbox_collapse([0.0; 3], [1.0; 3], [0.0; 3], [1.0; 3], -0.01).is_none());
+        assert!(check_bbox_collapse([0.0; 3], [1.0; 3], [0.0; 3], [1.0; 3], f64::NAN).is_none());
+    }
+
+    #[test]
+    fn pull_helpers_handle_ambiguity_sampling_and_deviations() {
+        assert_eq!(pull_foot_ambiguity(5.0, false), Some(None));
+        assert_eq!(pull_foot_ambiguity(5.0, true), Some(Some(10.0)));
+        assert_eq!(pull_foot_ambiguity(-1.0, true), None);
+        assert_eq!(pull_foot_ambiguity(f64::NAN, false), None);
+
+        let params = pull_sample_params(0.0, 10.0, 16).unwrap();
+        assert_eq!(params.len(), 17);
+        assert!((params[0] - 0.0).abs() < 1e-14);
+        assert!((params[8] - 5.0).abs() < 1e-14);
+        assert!((params[16] - 10.0).abs() < 1e-14);
+        assert!(pull_sample_params(5.0, 1.0, 16).is_none());
+        assert!(pull_sample_params(0.0, 1.0, 0).is_none());
+
+        let distances = vec![3.0; 17];
+        let mut flags = vec![0u8; 17];
+        assert_eq!(
+            pull_check_locus_ambiguity(&params, &distances, &flags),
+            Some(None)
+        );
+        flags[4] = 1;
+        assert_eq!(
+            pull_check_locus_ambiguity(&params, &distances, &flags),
+            Some(Some((4, params[4], 6.0)))
+        );
+
+        let (max_d, ok) = pull_evaluate_deviations(&[0.001, 0.008, 0.004], 0.01).unwrap();
+        assert!((max_d - 0.008).abs() < 1e-14);
+        assert!(ok);
+        let (max_d2, ok2) = pull_evaluate_deviations(&[0.001, 0.025, 0.004], 0.01).unwrap();
+        assert!((max_d2 - 0.025).abs() < 1e-14);
+        assert!(!ok2);
+    }
+
+    #[test]
+    fn plane_and_pull_ffi_guards_reject_bad_pointers_and_preserve_outputs_on_error() {
+        let origin = [0.0_f64, 0.0, 0.0];
+        let normal = [0.0_f64, 0.0, 1.0];
+        let parallel = [1.0_f64, 0.0, 0.0];
+        let mut mat = [42.0_f64; 16];
+        let mut pt = [99.0_f64; 3];
+
+        unsafe {
+            // Parallel direction leaves output untouched.
+            assert_eq!(
+                narwhal_pure_core_project_plane_transform_v1(
+                    origin.as_ptr(),
+                    normal.as_ptr(),
+                    1,
+                    parallel.as_ptr(),
+                    mat.as_mut_ptr(),
+                ),
+                ERR_PARALLEL_TO_PLANE
+            );
+            assert!(mat.iter().all(|&v| v == 42.0));
+
+            // Invalid flag and overlap rejected.
+            assert_eq!(
+                narwhal_pure_core_project_plane_transform_v1(
+                    origin.as_ptr(),
+                    normal.as_ptr(),
+                    2,
+                    std::ptr::null(),
+                    mat.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+            assert_eq!(
+                narwhal_pure_core_project_plane_transform_v1(
+                    mat.as_ptr(),
+                    normal.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    mat.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+
+            // Point projection FFI error preserves output buffer.
+            assert_eq!(
+                narwhal_pure_core_project_point_plane_v1(
+                    [1.0, 2.0, 3.0].as_ptr(),
+                    origin.as_ptr(),
+                    normal.as_ptr(),
+                    1,
+                    parallel.as_ptr(),
+                    pt.as_mut_ptr(),
+                ),
+                ERR_PARALLEL_TO_PLANE
+            );
+            assert!(pt.iter().all(|&v| v == 99.0));
+
+            // Collapse check FFI rejects overlapping output pointers.
+            let mut b = 7.0_f64;
+            let mut c = 0u8;
+            assert_eq!(
+                narwhal_pure_core_project_check_bbox_collapse_v1(
+                    origin.as_ptr(),
+                    normal.as_ptr(),
+                    origin.as_ptr(),
+                    origin.as_ptr(),
+                    0.01,
+                    &mut b,
+                    &mut b,
+                    &mut c,
+                ),
+                ERR_INVALID
+            );
+
+            // Pull sample params short buffer returns ERR_SHORT_BUFFER without writing.
+            let mut short_buf = [123.0_f64; 4];
+            assert_eq!(
+                narwhal_pure_core_pull_sample_params_v1(0.0, 1.0, 8, short_buf.as_mut_ptr(), 4),
+                ERR_SHORT_BUFFER
+            );
+            assert!(short_buf.iter().all(|&v| v == 123.0));
+
+            // Pull foot ambiguity FFI.
+            let mut is_amb = 9u8;
+            let mut sep = -5.0_f64;
+            assert_eq!(
+                narwhal_pure_core_pull_foot_ambiguity_v1(4.0, 1, &mut is_amb, &mut sep),
+                OK
+            );
+            assert_eq!(is_amb, 1);
+            assert!((sep - 8.0).abs() < 1e-14);
         }
     }
 }
