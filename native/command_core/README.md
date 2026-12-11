@@ -204,11 +204,13 @@ The matrix is computed here with Python's exact float evaluation order
 
 | outcome | effect |
 |---|---|
-| Rotate (Copy=No) / Scale | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
-| Rotate (Copy=Yes) / Mirror (Copy=Yes, its default) | `COPY_TRANSFORMED` (11); APPLIED(names): "Rotated/Mirrored <n> copy(ies): <names>" |
-| Rotate `UseLastCenter` | at the centre prompt the host supplies the previous centre as a picked point (if none, "Rotate: there is no previous center of rotation yet"); at any other step "Rotate: UseLastCenter answers the center of rotation prompt" |
+| Rotate (`Copy=No`) / Scale (`Copy=No, Rigid=No`) | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
+| Rotate (`Copy=Yes`) / Mirror (`Copy=Yes`, default) / Scale (`Copy=Yes, Rigid=No`) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored/Scaled <n> copy(ies): <names>" |
+| Scale (`Rigid=Yes`, `Copy=No` / `Copy=Yes`) | `RIGID_TRANSFORM_OBJECTS` (13) / `COPY_RIGID_TRANSFORMED` (14); APPLIED: "Moved <n> object(s) rigidly" / "Moved <n> copy(ies) rigidly: <names>" |
+| Scale Enter at the factor prompt | default factor 1 natively (the host substitutes its sticky factor as text) |
 | zero factor, base-point reference, reference on the axis, degenerate plane | finishes with Python's refusal ("Scale: a scale factor of 0 would collapse the objects to a point", ...) |
-| Scale Copy/Rigid, Enter at the factor, Mirror 3Point/Copy/XAxis/YAxis/ZAxis/Object | `NC_UNSUPPORTED`: the host replays into the Python command |
+| Mirror 3Point/Copy/XAxis/YAxis/ZAxis/Object | `NC_UNSUPPORTED`: the host replays into the Python command |
+| Rotate `UseLastCenter` | host supplies its sticky centre as a picked point, or native policy reports the named missing-centre refusal |
 | SubCrv | "<Command>: the SubCrv option is not implemented yet" (as in Python) |
 
 `nc_session_effect_points` returns the matrix as four columns (the bottom row is 0 0 0 1),

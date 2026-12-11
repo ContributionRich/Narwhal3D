@@ -575,6 +575,16 @@ try:
         check(st.active_command.prompt.startswith("Scale factor or first reference point <2.5> ( Copy=No"),
               "Scale: the typed factor is the next default (shown natively)", st.active_command.prompt)
         st.cancel()
+        edit("Scale Enter default", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
+             expect=lambda: {"Line2": xf("Line2", scale)})
+        edit("Scale Copy", "Scale", ["Copy", "1,2,0", "2.5"], "Scaled 1 copy(ies): Scale1", undo="Scale",
+             inserts=1, expect=lambda: {"Scale1": xf("Line2", scale)})
+        edit("Scale Rigid", "Scale", ["Rigid", "1,2,0", "2.5"], "Moved 1 object(s) rigidly", undo="Scale",
+             python=True, handed=True,
+             expect=lambda: {"Line2": xf("Line2", commands._ScaleBase._rigid(scale, obj("Line2").Geometry))})
+        edit("Scale Copy Rigid", "Scale", ["Copy", "Rigid", "1,2,0", "2.5"],
+             "Moved 1 copy(ies) rigidly: Scale2", undo="Scale", python=True, handed=True,
+             expect=lambda: {"Scale2": xf("Line2", commands._ScaleBase._rigid(scale, obj("Line2").Geometry))})
         edit("Mirror", "Mirror", ["0.3,0.7,0", "2.1,-1.9,0"], "Mirrored 1 copy(ies): Mirror1", undo="Mirror",
              inserts=1, expect=lambda: {"Mirror1": xf("Line2", mirror)})
         source, image = obj("Line2").Geometry, obj("Mirror1").Geometry
@@ -610,8 +620,6 @@ try:
               "the mirror copy keeps its source's object colour", (image.ObjectColor, image.ColorSource))
         attrs = obj("Line2").Attributes
         attrs.ObjectColor, attrs.ColorSource = (0, 0, 0, 255), r3.ObjectColorSource.ColorFromLayer
-    edit("Scale Enter default (handed to Python)", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
-         handed=True, expect=lambda: {"Line2": xf("Line2", scale)})
     # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.
     unchanged("Scale by zero", "Line", lambda: run("Scale", "1,2,0", "0"),
               "Scale: a scale factor of 0 would collapse the objects to a point")

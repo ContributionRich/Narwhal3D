@@ -661,6 +661,23 @@ impl Protocol {
         }
     }
 
+    /// Try matching and applying an option on `line` (used by added steps like
+    /// "Second reference point" that parse their own argument).
+    pub fn try_option(&mut self, line: &str, ctx: &Context) -> Option<Step> {
+        let text = strip(line);
+        if self.pending_option.is_some()
+            || self.desc.options.is_empty()
+            || text.is_empty()
+            || self.numeric_input_wins(text, ctx)
+        {
+            return None;
+        }
+        match self.match_option(text) {
+            Match::None => None,
+            m => Some(self.apply_option(m)),
+        }
+    }
+
     /// The MODE option `line` would branch to in `feed_text`, without feeding it.
     pub fn peek_mode(&self, line: &str, ctx: &Context) -> Option<&str> {
         let text = strip(line);

@@ -635,7 +635,9 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::ShowHidden
             | engine::Payload::UnlockLocked
             | engine::Payload::TransformObjects(..)
-            | engine::Payload::CopyTransformed(..) => [0.0; 3],
+            | engine::Payload::CopyTransformed(..)
+            | engine::Payload::RigidTransformObjects(..)
+            | engine::Payload::CopyRigidTransformed(..) => [0.0; 3],
             // A Rust-only effect can never reach the C ABI.
             engine::Payload::Execute(_) => return Err(FAILED),
         };
