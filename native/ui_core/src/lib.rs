@@ -31,6 +31,10 @@ mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;
 mod modal_ffi;
+pub mod orbit_pivot;
+mod orbit_pivot_ffi;
+#[cfg(test)]
+mod orbit_pivot_tests;
 mod popup;
 mod popup_ffi;
 #[cfg(test)]

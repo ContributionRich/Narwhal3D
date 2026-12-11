@@ -442,6 +442,45 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Orbit Pivot ABI 1 (#512): Gumball orbit-pivot selection policy and turntable
+ * orbit step math. Pure: no registry or allocation. Status 0 OK, 1 ERR_ARG
+ * (nothing written). */
+typedef struct {
+    uint8_t rotate_around_gumball;
+    uint8_t gumball_visible;
+    uint8_t _pad[6];
+    double gumball_origin[3];
+    double view_location[3];
+} NarwhalOrbitPivotResolveInput;
+
+typedef struct {
+    uint8_t use_gumball_pivot;
+    uint8_t _pad[7];
+    double pivot[3];
+} NarwhalOrbitPivotResolveOutput;
+
+typedef struct {
+    double view_location[3];
+    double view_rotation_wxyz[4];
+    double pivot[3];
+    double dx_px;
+    double dy_px;
+    double sensitivity;
+} NarwhalOrbitPivotStepInput;
+
+typedef struct {
+    double view_location[3];
+    double view_rotation_wxyz[4];
+} NarwhalOrbitPivotStepOutput;
+
+uint32_t narwhal_ui_orbit_pivot_abi(void);
+uint32_t narwhal_ui_orbit_pivot_resolve(
+    const NarwhalOrbitPivotResolveInput *input, size_t input_bytes,
+    NarwhalOrbitPivotResolveOutput *output, size_t output_bytes);
+uint32_t narwhal_ui_orbit_pivot_step(
+    const NarwhalOrbitPivotStepInput *input, size_t input_bytes,
+    NarwhalOrbitPivotStepOutput *output, size_t output_bytes);
+
 #ifdef __cplusplus
 }
 #endif

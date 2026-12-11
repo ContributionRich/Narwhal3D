@@ -119,6 +119,7 @@ from . import osnap
 from . import bridge
 from . import kernel
 from . import native_gumball_frame
+from . import native_orbit_pivot
 from . import grid_settings as grid_store
 # the Gumball transform widget. Its placement, drawable geometry,
 # hit-testing and drag math are all pure and live in `gumball` (unit-tested by
@@ -11022,6 +11023,54 @@ def _right_click_enter():
     return "submit"
 
 
+def _step_pivot_orbit(op, dx, dy):
+    """Advance an active Gumball-pivot orbit by pixel delta `(dx, dy)` via Rust."""
+    if not (dx or dy):
+        return
+    rv3d = op._orbit_rv3d
+    loc, rot = native_orbit_pivot.orbit_around_pivot(
+        tuple(rv3d.view_location), tuple(rv3d.view_rotation),
+        op._orbit_pivot, dx, dy)
+    rv3d.view_location = loc
+    rv3d.view_rotation = rot
+    op._orbit_area.tag_redraw()
+
+
+def _begin_pivot_orbit(op, area, sp, event, pivot, origin_xy=None):
+    """Initialize in-operator turntable orbit state around `pivot`."""
+    rv3d = sp.region_3d
+    op._orbit_pivot = pivot
+    op._orbit_area = area
+    op._orbit_rv3d = rv3d
+    op._orbit_start_loc = tuple(rv3d.view_location)
+    op._orbit_start_rot = tuple(rv3d.view_rotation)
+    op._orbit_last_xy = (event.mouse_x, event.mouse_y)
+    if origin_xy is not None:
+        _step_pivot_orbit(op, event.mouse_x - origin_xy[0], event.mouse_y - origin_xy[1])
+    return {"RUNNING_MODAL"}
+
+
+def _modal_pivot_orbit(op, event, release_event):
+    """Handle one modal event for an active Gumball-pivot orbit."""
+    if event.type in ("MOUSEMOVE", "INBETWEEN_MOUSEMOVE"):
+        note_user_interaction()
+        lx, ly = op._orbit_last_xy
+        dx, dy = event.mouse_x - lx, event.mouse_y - ly
+        op._orbit_last_xy = (event.mouse_x, event.mouse_y)
+        _step_pivot_orbit(op, dx, dy)
+        return {"RUNNING_MODAL"}
+    if event.type == release_event and event.value == "RELEASE":
+        op._orbit_pivot = None
+        return {"FINISHED"}
+    if event.type == "ESC" and event.value == "PRESS":
+        op._orbit_rv3d.view_location = op._orbit_start_loc
+        op._orbit_rv3d.view_rotation = op._orbit_start_rot
+        op._orbit_area.tag_redraw()
+        op._orbit_pivot = None
+        return {"CANCELLED"}
+    return {"RUNNING_MODAL"}
+
+
 class NARWHAL_OT_navigate(Operator):
     """Navigate the viewport the way the reference CAD application does.
 
@@ -11096,7 +11145,7 @@ class NARWHAL_OT_navigate(Operator):
         return (dx * dx + dy * dy) ** 0.5
 
     def _start_drag(self, context, event):
-        """Hand the drag to Blender's navigation modal, as before."""
+        """Hand the drag to Blender's navigation modal, or orbit around Gumball pivot."""
         area, sp, region = _view3d_under_mouse(*self._press)
         if area is None or sp is None or region is None:
             return {"CANCELLED"}
@@ -11110,6 +11159,10 @@ class NARWHAL_OT_navigate(Operator):
             app_state.log(f"View {action}: not implemented yet")
             redraw_cmdbar()
             return {"CANCELLED"}
+        if action == nav.ROTATE:
+            use_gumball, pivot = _resolve_rotate_pivot(sp.region_3d)
+            if use_gumball:
+                return _begin_pivot_orbit(self, area, sp, event, pivot, origin_xy=self._press)
         module, func = op_id.split(".", 1)
         operator = getattr(getattr(bpy.ops, module), func)
         # The navigation modals act on the context's area/region, which is not
@@ -11121,6 +11174,9 @@ class NARWHAL_OT_navigate(Operator):
 
     def modal(self, context, event):
         import time
+
+        if getattr(self, "_orbit_pivot", None) is not None:
+            return _modal_pivot_orbit(self, event, "RIGHTMOUSE")
 
         if event.type == "MOUSEMOVE":
             note_user_interaction()
@@ -11221,11 +11277,19 @@ class NARWHAL_OT_navigate_mmb(Operator):
             app_state.log(f"View {action}: not implemented yet")
             redraw_cmdbar()
             return {"CANCELLED"}
+        if action == nav.ROTATE:
+            use_gumball, pivot = _resolve_rotate_pivot(sp.region_3d)
+            if use_gumball:
+                context.window_manager.modal_handler_add(self)
+                return _begin_pivot_orbit(self, area, sp, event, pivot)
         module, func = op_id.split(".", 1)
         operator = getattr(getattr(bpy.ops, module), func)
         with context.temp_override(area=area, region=region):
             operator("INVOKE_DEFAULT")
         return {"FINISHED"}
+
+    def modal(self, context, event):
+        return _modal_pivot_orbit(self, event, "MIDDLEMOUSE")
 
 
 # ---------------------------------------------------------------------------
@@ -11332,6 +11396,7 @@ def user_preference_snapshot():
             'toolbar': toolbar_tab(), 'inspector': rightpanel.TABS[_right_tab].name,
             'grid_snap': grid_snap_on(), 'ortho': ortho_on(),
             'gumball': gumball_enabled(), 'gumball_alignment': gumball_alignment(),
+            'gumball_rotate_view_around': gumball_rotate_view_around(),
             'viewport_tabs': viewport_tabs_visible(),
             'osnap_modes': sorted(settings.enabled), 'osnap_disabled': settings.disabled,
             'osnap_project': settings.project, 'ai_include_selection': _ai['state'].include_selection,
@@ -11341,7 +11406,7 @@ def user_preference_snapshot():
 
 def _restore_user_preferences():
     global _preferences_ready, _toolbar_tab, _right_tab, _show_unavailable
-    global _grid_snap_on, _ortho_on, _gumball_enabled, _gumball_alignment, _tabs_visible
+    global _grid_snap_on, _ortho_on, _gumball_enabled, _gumball_alignment, _gumball_rotate_view_around, _tabs_visible
     if _preferences_ready or bpy.app.background:
         return
     try:
@@ -11355,6 +11420,7 @@ def _restore_user_preferences():
     _show_unavailable = stored['show_unavailable']
     _grid_snap_on, _ortho_on = stored['grid_snap'], stored['ortho']
     _gumball_enabled, _gumball_alignment = stored['gumball'], stored['gumball_alignment']
+    _gumball_rotate_view_around = stored['gumball_rotate_view_around']
     _tabs_visible = stored['viewport_tabs']
     settings = snap_settings()
     settings.enabled = set(stored['osnap_modes'])
@@ -20419,6 +20485,32 @@ def set_gumball_autoreset(on):
     return _gumball_autoreset
 
 
+#: "Rotate View Around Gumball -- When the Gumball widget is visible, rotate the view
+#: around the Gumball origin. Otherwise, rotate the view around the center."
+#: OURS: off by default (gumball.DEFAULT_ROTATE_VIEW_AROUND).
+_gumball_rotate_view_around = gumball.DEFAULT_ROTATE_VIEW_AROUND
+
+
+def gumball_rotate_view_around():
+    return _gumball_rotate_view_around
+
+
+def set_gumball_rotate_view_around(on):
+    global _gumball_rotate_view_around
+    _gumball_rotate_view_around = bool(on)
+    _remember_preferences({'gumball_rotate_view_around': _gumball_rotate_view_around})
+    _tag_redraw_viewports()
+    return _gumball_rotate_view_around
+
+
+def _resolve_rotate_pivot(rv3d):
+    """Ask the Rust orbit-pivot policy whether to orbit around the Gumball origin."""
+    frame = gumball_frame()
+    origin = frame[0] if frame is not None else (0.0, 0.0, 0.0)
+    return native_orbit_pivot.resolve_orbit_pivot(
+        _gumball_rotate_view_around, frame is not None, origin, tuple(rv3d.view_location))
+
+
 def _undo_serial():
     try:
         return app_state.ctx.undo.top_serial
@@ -23301,6 +23393,8 @@ def _draw_gumball_menu_into(layout):
             text = f"{label}  *"
         elif key == "autoreset":
             text = f"{label}  {'*' if gumball_autoreset() else ''}".rstrip()
+        elif key == "rotate_view_around":
+            text = f"{label}  {'*' if gumball_rotate_view_around() else ''}".rstrip()
         op = layout.operator("narwhal.gumball_menu", text=text)
         op.entry = key
         if key in ("reset", "align_view", "smooth", "drag_strength"):
@@ -23537,6 +23631,10 @@ def _gumball_menu_action(key):
         on = set_gumball_autoreset(not gumball_autoreset())
         return ("AutoReset Gumball on: after a rotation the Gumball re-aligns" if on
                 else "AutoReset Gumball off: the Gumball keeps a rotation")
+    if key == "rotate_view_around":
+        on = set_gumball_rotate_view_around(not gumball_rotate_view_around())
+        return ("Rotate View Around Gumball on: orbiting uses the Gumball origin when visible" if on
+                else "Rotate View Around Gumball off: orbiting uses the view center")
     if key == "snappy":
         set_gumball_snappy(True)
         return "Snappy dragging: object snaps are used while dragging"

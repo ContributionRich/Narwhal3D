@@ -317,6 +317,11 @@ def rotate_frame(plane, axis_dir, angle):
 #: AutoReset is off by default, so a rotated widget keeps its turned orientation.
 DEFAULT_AUTORESET = False
 
+#: OURS: neither the command page nor the Gumball options page gives a default for
+#: "Rotate View Around Gumball"; off by default so orbit matches the usual view centre
+#: until the user opts in.
+DEFAULT_ROTATE_VIEW_AROUND = False
+
 #: OURS: within this angle of the view direction an axis points (almost) straight at
 #: the viewer, so its arrow and scale handle project onto the widget origin -- see
 #: `axis_faces_viewer`. The help states no threshold.
@@ -1502,7 +1507,7 @@ MENU_ENTRIES = (
     ("Snappy Dragging", "snappy", True),
     ("Smooth Dragging", "smooth", True),
     ("Merge faces after extrude", "merge_faces", False),
-    ("Rotate View Around Gumball", "rotate_view_around", False),
+    ("Rotate View Around Gumball", "rotate_view_around", True),
     ("Drag Strength", "drag_strength", True),
     ("Settings...", "settings", False),
 )
