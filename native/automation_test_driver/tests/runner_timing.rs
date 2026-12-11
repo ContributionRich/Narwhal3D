@@ -931,7 +931,7 @@ fn scratch_layout(source: &str) -> Result<&str, String> {
         .lines()
         .filter(|l| l.trim_start().starts_with("trap ") && l.contains("EXIT"))
         .collect::<Vec<_>>();
-    if traps != ["trap 'rm -rf -- \"$RUN_SCRATCH\"' EXIT"] {
+    if traps != ["trap finish_run EXIT"] {
         return Err(format!(
             "scratch root needs exactly one removing EXIT trap: {traps:?}"
         ));
@@ -974,14 +974,21 @@ fn scratch_run(producer: &str, root: &Path, tmpdir: Option<&Path>, last: &str) -
     let commands = r#"
 printf 'SCRATCH=%s\nTMP=%s\nWINE=%s\n' "$RUN_SCRATCH" "$TMPDIR" "$WINEDLLOVERRIDES"
 touch "$TMPDIR/suite-tempfile"
-host_tmpdir bash -c 'printf "HOST=%s\n" "${TMPDIR-unset}"'
+host_tmpdir bash -c 'printf "HOST=%s\nLOCK=%s\n" "${TMPDIR-unset}" "${NARWHAL_LOCK_DIR-unset}"; mkdir "$TMPDIR/blender_gui"'
 "#;
-    let script = format!("set -euo pipefail\nROOT=\"$1\"\n{producer}{commands}{last}\n");
+    // The default receipt lives beside the run root, in the caller's directory.
+    let receipt = r#"TEST_TIMINGS_FILE="${TMPDIR:-/var/tmp}/narwhal-test-timings-$$.tsv"
+: > "$TEST_TIMINGS_FILE"
+printf 'RECEIPT=%s\n' "$TEST_TIMINGS_FILE"
+"#;
+    let script = format!("set -euo pipefail\nROOT=\"$1\"\n{receipt}{producer}{commands}{last}\n");
     let mut command = Command::new("timeout");
     command
         .args(["--kill-after=2s", "10s", "bash", "-c", &script, "fixture"])
         .arg(root)
-        .env_remove("WINEDLLOVERRIDES");
+        .env_remove("WINEDLLOVERRIDES")
+        .env_remove("NARWHAL_TEST_TIMINGS_FILE")
+        .env_remove("NARWHAL_LOCK_DIR");
     match tmpdir {
         Some(path) => command.env("TMPDIR", path),
         None => command.env_remove("TMPDIR"),
@@ -1051,8 +1058,13 @@ fn scratch_contract(source: &str) -> Result<(), String> {
                 "{last}: suites do not inherit a TMPDIR inside the run root"
             ));
         }
-        if field(&output, "HOST")? != expected_host {
-            return Err(format!("{last}: GUI drivers lost the caller's TMPDIR"));
+        if field(&output, "HOST")? != run.join("tmp").display().to_string() {
+            return Err(format!(
+                "{last}: GUI drivers write scratch outside the run root"
+            ));
+        }
+        if field(&output, "LOCK")? != expected_host {
+            return Err(format!("{last}: GUI drivers lost the caller's GUI lock"));
         }
         if field(&output, "WINE")? != "winemenubuilder.exe=d" {
             return Err(format!("{last}: Wine menu builder not disabled"));
@@ -1061,10 +1073,29 @@ fn scratch_contract(source: &str) -> Result<(), String> {
             let _ = fs::remove_dir_all(&run);
             return Err(format!("{last}: run scratch survived the run"));
         }
+        // Nothing is left behind in the caller's directory, except a failed run's receipt.
+        let receipt = PathBuf::from(field(&output, "RECEIPT")?);
+        let left: Vec<_> = fs::read_dir(base)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| tmpdir != Some(&inside) || *p == receipt)
+            .collect();
+        let _ = fs::remove_file(&receipt);
+        let kept = if code == Some(0) {
+            vec![]
+        } else {
+            vec![receipt]
+        };
+        if left != kept {
+            return Err(format!("{last}: left behind {left:?}, expected {kept:?}"));
+        }
     }
     let unset = scratch_run(producer, &root, None, "true");
-    if !unset.status.success() || field(&unset, "HOST")? != "unset" {
-        return Err("unset TMPDIR must stay unset for GUI drivers".into());
+    if !unset.status.success() || field(&unset, "LOCK")? != "/tmp" {
+        return Err("unset TMPDIR must keep the GUI drivers' /tmp lock".into());
+    }
+    if Path::new(&field(&unset, "RECEIPT")?).exists() {
+        return Err("default receipt survived a passing run".into());
     }
     if !field(&unset, "SCRATCH")?.starts_with("/var/tmp/narwhal-run-") {
         return Err("unset TMPDIR scratch must default to /var/tmp".into());
@@ -1094,16 +1125,27 @@ fn run_scratch_root_owns_and_removes_every_per_run_target() {
     let source = runner();
     scratch_contract(&source).unwrap();
     let mutations = [
-        ("trap 'rm -rf -- \"$RUN_SCRATCH\"' EXIT\n", ""),
-        ("trap 'rm -rf -- \"$RUN_SCRATCH\"' EXIT", "trap 'true' EXIT"),
+        ("trap finish_run EXIT\n", ""),
+        ("    rm -rf -- \"$RUN_SCRATCH\"\n", ""),
+        (
+            "    ((status != 0)) || [[ -z \"$DEFAULT_TIMINGS_FILE\" ]] || rm -f -- \"$DEFAULT_TIMINGS_FILE\"\n",
+            "",
+        ),
+        ("    local status=$?\n", "    local status=1\n"),
         ("trap 'exit 143' TERM\n", ""),
         ("export TMPDIR=\"$RUN_SCRATCH/tmp\"", ":"),
         (
             "    \"$(realpath -- \"$ROOT\")\"/*) RUN_SCRATCH_BASE=/var/tmp ;;\n",
             "",
         ),
-        ("        TMPDIR=\"$HOST_TMPDIR\" \"$@\"", "        \"$@\""),
-        ("        env -u TMPDIR \"$@\"", "        \"$@\""),
+        (
+            "    NARWHAL_LOCK_DIR=\"${NARWHAL_LOCK_DIR:-${HOST_TMPDIR:-/tmp}}\" \"$@\"",
+            "    TMPDIR=\"$HOST_TMPDIR\" \"$@\"",
+        ),
+        (
+            "    NARWHAL_LOCK_DIR=\"${NARWHAL_LOCK_DIR:-${HOST_TMPDIR:-/tmp}}\" \"$@\"",
+            "    \"$@\"",
+        ),
         (
             "AUTOMATION_DRIVER_TARGET=\"$RUN_SCRATCH/automation-driver\"",
             "AUTOMATION_DRIVER_TARGET=\"$(mktemp -d \"/var/tmp/narwhal-automation-driver-XXXXXX\")\"",

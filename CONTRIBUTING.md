@@ -85,7 +85,8 @@ For a quick check that needs only `./scripts/bootstrap_dev_linux.sh` and the pin
 ### Keeping qualification efficient without reducing coverage
 
 The full runner prints a duration for each suite and writes incremental TSV evidence
-under TMPDIR (default `/var/tmp`); the path is printed at startup. Set
+under TMPDIR (default `/var/tmp`); the path is printed at startup, and the file is kept
+only when the run fails (the log carries every `TIME:` line). Set
 `NARWHAL_TEST_TIMINGS_FILE` for an explicit destination. Timings include setup and
 lock waits. They are measurements, never cached test verdicts. Cheap native
 provenance/platform preflights run before expensive mutation campaigns so integration

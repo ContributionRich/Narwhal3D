@@ -139,7 +139,16 @@ case "$(realpath -m -- "$RUN_SCRATCH_BASE")/" in
 esac
 if [[ -z "${GATE_MODE:-}" ]]; then
 RUN_SCRATCH="$(mktemp -d "$RUN_SCRATCH_BASE/narwhal-run-XXXXXX")"
-trap 'rm -rf -- "$RUN_SCRATCH"' EXIT
+# The default timings receipt goes with a passing run (its TIME lines are in the log); a
+# failing run keeps it as evidence at the printed path. An explicit receipt is never removed.
+DEFAULT_TIMINGS_FILE="$TEST_TIMINGS_FILE"
+[[ -z "${NARWHAL_TEST_TIMINGS_FILE:-}" ]] || DEFAULT_TIMINGS_FILE=""
+finish_run() {
+    local status=$?
+    rm -rf -- "$RUN_SCRATCH"
+    ((status != 0)) || [[ -z "$DEFAULT_TIMINGS_FILE" ]] || rm -f -- "$DEFAULT_TIMINGS_FILE"
+}
+trap finish_run EXIT
 else
     # Planner and group processes share the root their top-level run owns and removes.
     RUN_SCRATCH="$GATE_SCRATCH"
@@ -171,8 +180,15 @@ export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
 export NARWHAL_RUN_TESTS_ISOLATED=1
 mkdir -p "$NARWHAL3D_DATA_DIR" "$NARWHAL3D_LOG_DIR"
 [[ -n "${GATE_MODE:-}" ]] || printf 'Run scratch: %s\n' "$RUN_SCRATCH"
-# GUI drivers derive the shared GUI lock from TMPDIR; give them the caller's TMPDIR.
+# GUI drivers derive the shared GUI lock from ${NARWHAL_LOCK_DIR:-${TMPDIR:-/tmp}}. Pin
+# that lock to the caller's directory, but keep their TMPDIR (and every Blender and test
+# they launch) inside the run root: a shared caller TMPDIR once collected thousands
+# of blender_*, session-log and settings directories that nothing removed.
 host_tmpdir() {
+    NARWHAL_LOCK_DIR="${NARWHAL_LOCK_DIR:-${HOST_TMPDIR:-/tmp}}" "$@"
+}
+# The parallel runner's children start from the caller's TMPDIR and environment.
+caller_tmpdir() {
     if [[ -n "$HOST_TMPDIR" ]]; then
         TMPDIR="$HOST_TMPDIR" "$@"
     else
@@ -191,7 +207,7 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.
 if [[ -z "$GATE_MODE" && "$GATE_LANES" != 1 ]]; then
     gate_status=0 gate_flags=()
     [[ "$GATE_KEEP_GOING" != 1 ]] || gate_flags+=(--keep-going)
-    host_tmpdir env PYTHONPATH="$GATE_ENTRY_PYTHONPATH" LD_LIBRARY_PATH="$GATE_ENTRY_LD_LIBRARY_PATH" \
+    caller_tmpdir env PYTHONPATH="$GATE_ENTRY_PYTHONPATH" LD_LIBRARY_PATH="$GATE_ENTRY_LD_LIBRARY_PATH" \
         WINEDLLOVERRIDES="$GATE_ENTRY_WINEDLLOVERRIDES" scripts/source_tools.sh gate-run \
         --script "$ROOT/run_tests.sh" --scratch "$RUN_SCRATCH" --timings "$TEST_TIMINGS_FILE" \
         --lanes "$GATE_LANES" "${gate_flags[@]}" --history "${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/gate-history.tsv" \
