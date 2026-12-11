@@ -442,6 +442,46 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Viewport navigation & view math ABI 1 (#367):
+ * NavActionReply=16 bytes, RmbStepRequest=64 bytes, RmbStepReply=24 bytes,
+ * ViewMathRequest=88 bytes, ViewMathReply=24 bytes.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/size/aliasing/argument, 3 short/bound. */
+typedef struct NarwhalNavActionReply {
+    uint32_t action, blender_op, implemented, reserved;
+} NarwhalNavActionReply;
+typedef struct NarwhalRmbStepRequest {
+    uint32_t op, flags;
+    int64_t delay_ms_int;
+    double a, b, c, d, e, f;
+} NarwhalRmbStepRequest;
+typedef struct NarwhalRmbStepReply {
+    uint32_t outcome, valid;
+    int64_t delay_ms_int;
+    double moved_px;
+} NarwhalRmbStepReply;
+typedef struct NarwhalViewMathRequest {
+    uint32_t op, flags;
+    double v[10];
+} NarwhalViewMathRequest;
+typedef struct NarwhalViewMathReply {
+    uint32_t code, flag;
+    double out0, out1;
+} NarwhalViewMathReply;
+uint32_t narwhal_ui_nav_abi(void);
+uint32_t narwhal_ui_nav_map(uint32_t op, uint32_t arg0, uint32_t mods,
+    NarwhalNavActionReply *output, size_t output_bytes);
+uint32_t narwhal_ui_nav_rmb_step(const NarwhalRmbStepRequest *request, size_t request_bytes,
+    NarwhalRmbStepReply *output, size_t output_bytes);
+uint32_t narwhal_ui_nav_is_competitor(const uint8_t *keymap, size_t keymap_len,
+    const uint8_t *idname, size_t idname_len, uint32_t *output);
+uint32_t narwhal_ui_nav_mmb_message(const uint8_t *mode, size_t mode_len,
+    uint8_t *out_buf, size_t out_cap, size_t *out_len);
+uint32_t narwhal_ui_nav_tables(uint8_t *out_buf, size_t out_cap, size_t *out_len);
+uint32_t narwhal_ui_view_math(const NarwhalViewMathRequest *request, size_t request_bytes,
+    NarwhalViewMathReply *output, size_t output_bytes);
+uint32_t narwhal_ui_view_scene_extent(double grid_extent, const double *mins,
+    const double *maxs, size_t box_count, double *out_center, double *out_radius);
+
 #ifdef __cplusplus
 }
 #endif

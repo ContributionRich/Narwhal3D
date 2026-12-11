@@ -99,6 +99,7 @@ from . import pointdisplay
 # so every row of the table is unit-testable without Blender
 # (spike/test_navigate.py).
 from . import navigate as nav
+from . import native_navigation as _native_nav
 # view quaternions + the pure quaternion->label mapping live in the
 # bpy-free `views` module so the label logic is unit-testable without Blender.
 # Re-exported here for existing callers (tests, _assign_four_views).
@@ -4375,7 +4376,6 @@ def _scene_extent():
             )
             for value in store.snapshot().values())
     extent = max(s.extent() for s in settings)
-    lo, hi = [-extent] * 3, [extent] * 3
     from mathutils import Vector
 
     # A curve's world box is already in its curve-pass record (cached, re-read only when
@@ -4418,6 +4418,7 @@ def _scene_extent():
         else:
             boxed.append(name)             # no edges (a point object): its box
     # everything else that has a box (surfaces, solids), found by NAME first
+    mins_flat, maxs_flat = [], []
     others = (objs.keys() - app_drawn) | set(boxed)
     for name in others:
         ob = objs.get(name)
@@ -4427,17 +4428,23 @@ def _scene_extent():
             corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
         except Exception:  # noqa: BLE001
             continue
-        for c in corners:
-            for i in range(3):
-                lo[i], hi[i] = min(lo[i], c[i]), max(hi[i], c[i])
+        if corners:
+            mins_flat.extend((
+                min(c[0] for c in corners),
+                min(c[1] for c in corners),
+                min(c[2] for c in corners),
+            ))
+            maxs_flat.extend((
+                max(c[0] for c in corners),
+                max(c[1] for c in corners),
+                max(c[2] for c in corners),
+            ))
     if rec_lo:
         rl = np.min(np.array(rec_lo, dtype=np.float64), axis=0)
         rh = np.max(np.array(rec_hi, dtype=np.float64), axis=0)
-        for i in range(3):
-            lo[i], hi[i] = min(lo[i], float(rl[i])), max(hi[i], float(rh[i]))
-    center = tuple((lo[i] + hi[i]) / 2 for i in range(3))
-    radius = 0.5 * sum((hi[i] - lo[i]) ** 2 for i in range(3)) ** 0.5
-    return center, radius
+        mins_flat.extend((float(rl[0]), float(rl[1]), float(rl[2])))
+        maxs_flat.extend((float(rh[0]), float(rh[1]), float(rh[2])))
+    return _native_nav.scene_extent_from_boxes(extent, mins_flat, maxs_flat)
 
 
 def _note_clip_range(area, space, rv3d):
@@ -4446,8 +4453,9 @@ def _note_clip_range(area, space, rv3d):
     try:
         center, radius = _scene_extent_cached()
         want = clip_range_for(rv3d.view_distance, rv3d.view_location, radius, center)
-        have = (space.clip_start, space.clip_end)
-        if all(0.5 <= w / max(h, 1e-12) <= 2.0 for w, h in zip(want, have)):
+        if not _native_nav.clip_range_needs_update(
+            want[0], want[1], space.clip_start, space.clip_end
+        ):
             return
         _clip_pending[_pane_key(area)] = want
         if not _clip_armed:
@@ -10984,11 +10992,8 @@ def set_context_menu_delay_ms(ms):
     """Set the delay. 0 means "menu immediately, and no Enter", as documented."""
     global _context_menu_delay_ms
 
-    try:
-        value = int(ms)
-    except (TypeError, ValueError):
-        return None
-    if value < 0:
+    value = _native_nav.validate_context_menu_delay_ms(ms)
+    if value is None:
         return None
     _context_menu_delay_ms = value
     return _context_menu_delay_ms
@@ -11090,11 +11095,6 @@ class NARWHAL_OT_navigate(Operator):
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
 
-    def _moved_px(self, event):
-        dx = event.mouse_x - self._press[0]
-        dy = event.mouse_y - self._press[1]
-        return (dx * dx + dy * dy) ** 0.5
-
     def _start_drag(self, context, event):
         """Hand the drag to Blender's navigation modal, as before."""
         area, sp, region = _view3d_under_mouse(*self._press)
@@ -11124,11 +11124,12 @@ class NARWHAL_OT_navigate(Operator):
 
         if event.type == "MOUSEMOVE":
             note_user_interaction()
-            self._moved = max(self._moved, self._moved_px(event))
-            # Past the threshold this IS a drag, and it must start NOW rather than
-            # at release -- the user is already sweeping and expects the view to
-            # follow. Blender's navigation modal then owns the button.
-            if self._moved > nav.RMB_DRAG_THRESHOLD_PX:
+            self._moved, is_drag = _native_nav.rmb_move_step(
+                self._press[0], self._press[1],
+                event.mouse_x, event.mouse_y,
+                self._moved,
+            )
+            if is_drag:
                 return self._start_drag(context, event)
             return {"RUNNING_MODAL"}
 
@@ -15682,10 +15683,7 @@ def _pixels_per_unit(region, rv3d, depth_point):
         b = v3u.region_2d_to_location_3d(region, rv3d, (cx + span, cy), anchor)
         if a is None or b is None:
             return None
-        world = (a - b).length
-        if world <= 0.0:
-            return None
-        return span / world
+        return _native_nav.pixels_per_unit_from_points(a, b, span)
     except Exception:  # noqa: BLE001
         return None
 

@@ -30,111 +30,43 @@ rule the command options follow.
 """
 from __future__ import annotations
 
-# ---------------------------------------------------------------------------
-# actions (what the viewport should do)
-# ---------------------------------------------------------------------------
+try:
+    from . import native_navigation as _native_nav
+except ImportError:  # loaded by file path (pure tests): sibling module
+    import importlib.util as _ilu
+    import os as _os
+    import sys as _sys
+    _nav_spec = _ilu.spec_from_file_location(
+        "_narwhal_native_navigation",
+        _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "native_navigation.py"),
+    )
+    _native_nav = _ilu.module_from_spec(_nav_spec)
+    _sys.modules.setdefault("_narwhal_native_navigation", _native_nav)
+    _nav_spec.loader.exec_module(_native_nav)
 
-#: orbit the camera about the target
-ROTATE = "rotate"
-#: slide the view in its own plane
-PAN = "pan"
-#: zoom in/out
-ZOOM = "zoom"
-#: the reference CAD application calls this "pan the perspective view in/out" -- moving the camera
-#: along its view axis, which is a dolly, not a zoom.
-DOLLY = "dolly"
-#: roll about the view axis
-TILT = "tilt"
-#: change the lens focal length of a perspective view
-LENS = "lens"
-#: orbit the camera about itself
-ROTATE_CAMERA = "rotate_camera"
-#: nothing to do
-NONE = "none"
+_TABLES = _native_nav.tables()
 
-ACTIONS = (ROTATE, PAN, ZOOM, DOLLY, TILT, LENS, ROTATE_CAMERA, NONE)
+ACTIONS = tuple(_TABLES["actions"])
+ROTATE, PAN, ZOOM, DOLLY, TILT, LENS, ROTATE_CAMERA, NONE = ACTIONS
 
-# ---------------------------------------------------------------------------
-# action -> the Blender operator that performs it
-#
-# `None` means the reference CAD application supports the action but no equivalent interaction is implemented.
-# Blender 5.2.2 provides view3d.rotate, view3d.move, view3d.zoom, view3d.dolly,
-# and view3d.view_roll.
-# ---------------------------------------------------------------------------
-
-BLENDER_OP = {
-    ROTATE: "view3d.rotate",
-    PAN: "view3d.move",
-    ZOOM: "view3d.zoom",
-    DOLLY: "view3d.dolly",
-    # the reference CAD application tilts by DRAGGING (with 5-degree snapping when you drag along the
-    # view border). Blender's view3d.view_roll takes a fixed `angle`/`type` and
-    # is not a drag-modal: rotate/move/zoom/dolly expose
-    # `use_cursor_init` (the signature of a drag-modal), view_roll exposes
-    # ('angle', 'type'). Binding a drag to it would roll a fixed step per click
-    # and look implemented while behaving nothing like the reference CAD application, so it stays None
-    # until it gets a real modal implementation.
-    TILT: None,
-    # the reference CAD application's RotateCamera orbits the camera in place. Blender's view3d.rotate
-    # orbits about the pivot instead, so it is NOT a substitute -- mapping it
-    # here would make the option look implemented while doing something else.
-    ROTATE_CAMERA: None,
-    # Lens length is space.lens, not a navigation operator; needs its own modal.
-    LENS: None,
-    NONE: None,
-}
+# Derived directly from Rust `narwhal_ui_nav_tables` (single source of truth).
+BLENDER_OP = dict(_TABLES["blender_op"])
 
 
 def blender_op(action):
-    """The Blender operator id for `action`, or ``None`` if unimplemented."""
-    return BLENDER_OP.get(action)
+    """The Blender operator id for `action`, or ``None`` if unimplemented (Rust)."""
+    return _native_nav.blender_op(action)
 
 
 def is_implemented(action):
-    """True when we can actually perform `action`."""
-    return BLENDER_OP.get(action) is not None
+    """True when we can actually perform `action` (Rust)."""
+    return _native_nav.is_implemented(action)
 
-
-# ---------------------------------------------------------------------------
-# the rules
-# ---------------------------------------------------------------------------
 
 def rmb_action(perspective: bool, ctrl: bool = False, shift: bool = False,
                alt: bool = False):
-    """What a right-button drag does, per the table in this module's docstring.
-
-    `perspective` is the dragged pane's projection -- in Blender,
-    ``space.region_3d.is_perspective``. It is only consulted for an unmodified
-    drag, which is the one rule that depends on it:
-
-    >>> rmb_action(True)            # a perspective pane orbits
-    'rotate'
-    >>> rmb_action(False)           # Top/Front/Right pan instead
-    'pan'
-
-    Combinations are tested most-specific first, so ``Ctrl+Shift+Alt`` cannot be
-    captured by the ``Ctrl+Shift`` rule.
-    """
-    if ctrl and shift and alt:
-        return LENS
-    if ctrl and alt:
-        return ROTATE_CAMERA
-    if shift and alt:
-        return TILT
-    if ctrl and shift:
-        # "Force parallel view to rotate" -- so this rotates whatever the
-        # projection is, which is exactly why it must beat the bare rule below.
-        return ROTATE
-    if ctrl:
-        return ZOOM
-    if alt:
-        return DOLLY
-    if shift:
-        # "Press Shift to pan perspective views". A parallel view already pans
-        # on a bare drag, so Shift is a no-change there rather than a conflict.
-        return PAN
-    # THE core the reference CAD application rule, and the one users feel immediately.
-    return ROTATE if perspective else PAN
+    """What a right-button drag does, per the table in this module's docstring (Rust)."""
+    return _native_nav.rmb_action(perspective, ctrl=ctrl, shift=shift, alt=alt)
 
 
 # ---------------------------------------------------------------------------
@@ -176,45 +108,16 @@ RMB_MENU = "menu"
 
 RMB_OUTCOMES = (RMB_DRAG, RMB_ENTER, RMB_MENU)
 
-#: Default delay before a stationary right-button press opens a context menu.
-DEFAULT_CONTEXT_MENU_DELAY_MS = 250
+#: Default delay before a stationary right-button press opens a context menu (Rust-owned).
+DEFAULT_CONTEXT_MENU_DELAY_MS = int(_TABLES["default_context_menu_delay_ms"])
 
-#: OURS. How far the pointer may move and still count as a click rather than a
-#: drag. `select.is_click` uses 3 px for the same distinction on the LEFT button;
-#: the right button gets a little more room because a navigation drag is a
-#: deliberate sweep, and a few stray pixels during a click should not orbit the
-#: view. `options/mouse.htm` documents drag thresholds for OBJECTS and CONTROL
-#: POINTS, not for this.
-RMB_DRAG_THRESHOLD_PX = 4.0
+#: OURS. Pointer travel threshold (px) distinguishing click from drag (Rust-owned).
+RMB_DRAG_THRESHOLD_PX = float(_TABLES["rmb_drag_threshold_px"])
 
 
-def rmb_release_action(held_ms, moved_px,
-                       delay_ms=DEFAULT_CONTEXT_MENU_DELAY_MS,
-                       drag_threshold_px=RMB_DRAG_THRESHOLD_PX):
-    """What a right-button press turned out to be, decided at release.
-
-    Returns one of :data:`RMB_OUTCOMES`. See the block comment above for the three
-    quotes this encodes.
-
-    Movement wins over time: a slow navigation drag is still a drag, however long
-    it took, because the view has already been moved by the time the button comes
-    up and calling it a menu would both discard that and open something.
-
-    `delay_ms == 0` is the documented special case -- "Set 0 to make a right-click
-    immediately display the context menu and stop repeating the last command" --
-    so a stationary press can then never be Enter.
-    """
-    if moved_px > drag_threshold_px:
-        return RMB_DRAG
-    # `delay_ms == 0` needs no branch of its own: any hold satisfies `>= 0`, so a
-    # stationary press can never come out as Enter, which is exactly what "Set 0 to
-    # make a right-click immediately display the context menu and stop repeating the
-    # last command" asks for. An explicit `delay_ms <= 0` test was here first and
-    # mutation testing showed it was unreachable -- removing it changed no answer.
-    # (Negative delays cannot arrive: `ui.set_context_menu_delay_ms` refuses them.)
-    if held_ms >= delay_ms:
-        return RMB_MENU
-    return RMB_ENTER
+def rmb_release_action(held_ms, moved_px, delay_ms=None, drag_threshold_px=None):
+    """What a right-button press turned out to be, decided at release (Rust)."""
+    return _native_nav.rmb_release_action(held_ms, moved_px, delay_ms, drag_threshold_px)
 
 
 #: The three context menus, MEASURED from user_interface/cad_window.htm:
@@ -447,132 +350,36 @@ def context_menu_for(has_selection=False, has_control_points=False):
 #: default, so :data:`DEFAULT_MMB_MODE` is a project choice kept in one place.
 # ---------------------------------------------------------------------------
 
-#: MMB set to manipulate the view. The three sub-modes are the help's own names.
-MMB_PAN = "Pan"
-MMB_ROTATE = "Rotate"
-MMB_SWAP = "Swap pan and zoom"
-
-#: MMB set to do something other than manipulate the view. Recognised so a caller
-#: can report them rather than silently panning instead.
-MMB_POPUP_MENU = "Most-recently used commands popup menu"
-MMB_POPUP_TOOLBAR = "Popup this Toolbar"
-MMB_MACRO = "Run this Macro"
-
-MMB_MODES = (MMB_PAN, MMB_ROTATE, MMB_SWAP,
-             MMB_POPUP_MENU, MMB_POPUP_TOOLBAR, MMB_MACRO)
-
-#: The view-manipulation modes, which are the ones :func:`mmb_action` can answer.
-MMB_VIEW_MODES = (MMB_PAN, MMB_ROTATE, MMB_SWAP)
-
-#: Modes that require unavailable UI: an MRU popup menu, floating toolbar, or macro
-#: runner. They are reported rather than substituted with pan.
-MMB_NOT_IMPLEMENTED = (MMB_POPUP_MENU, MMB_POPUP_TOOLBAR, MMB_MACRO)
-
-#: `Pan` is the application default because the help describes it first and its
-#: unmodified action cannot otherwise be reached in this UI; rotate already uses RMB drag.
-DEFAULT_MMB_MODE = MMB_PAN
-
-#: True, and it matters: `Ctrl` means ZOOM in BOTH `Pan` and `Rotate` mode
-#: ("press Ctrl to zoom" appears in both), so that one binding is safe whatever the
-#: default turns out to be. Only `Swap pan and zoom` moves it.
+# Derived directly from Rust `narwhal_ui_nav_tables` (single source of truth).
+MMB_MODES = tuple(_TABLES["mmb_modes"])
+MMB_PAN, MMB_ROTATE, MMB_SWAP, MMB_POPUP_MENU, MMB_POPUP_TOOLBAR, MMB_MACRO = MMB_MODES
+MMB_VIEW_MODES = tuple(_TABLES["mmb_view_modes"])
+MMB_NOT_IMPLEMENTED = tuple(_TABLES["mmb_not_implemented"])
+DEFAULT_MMB_MODE = _TABLES["default_mmb_mode"]
 CTRL_MMB_IS_ZOOM_IN_BOTH_DEFAULTS = True
 
 
 def mmb_action(mode=DEFAULT_MMB_MODE, ctrl: bool = False,
                shift: bool = False, alt: bool = False):
-    """What an MMB drag does, for `mode` and the held modifiers.
-
-    Returns one of :data:`ACTIONS`. A `mode` that is not a view-manipulation mode
-    returns :data:`NONE` -- the caller must then report that mode as not
-    implemented rather than doing something else.
-
-    The three tables are transcribed from `options/mouse.htm` and nothing is
-    inferred; note that the reference CAD application gives `Pan` mode TWO rotate modifiers ("press Alt or
-    Shift to rotate"), which is why alt and shift are both tested there.
-    """
-    if mode not in MMB_VIEW_MODES:
-        return NONE
-
-    if mode == MMB_PAN:
-        # "Pan (press Alt or Shift to rotate; press Ctrl to zoom)"
-        if ctrl:
-            return ZOOM
-        if alt or shift:
-            return ROTATE
-        return PAN
-
-    if mode == MMB_ROTATE:
-        # "Rotate (press Shift to pan; press Ctrl to zoom)"
-        if ctrl:
-            return ZOOM
-        if shift:
-            return PAN
-        return ROTATE
-
-    # "Swap pan and zoom (press Ctrl to pan; press Shift to zoom)" -- the page
-    # spells out that this swaps Shift and Ctrl relative to the mode above:
-    # "Shift + middle mouse button zooms the view. Ctrl + middle mouse button
-    # pans the view."
-    if ctrl:
-        return PAN
-    if shift:
-        return ZOOM
-    return ROTATE
+    """What an MMB drag does, for `mode` and the held modifiers (Rust)."""
+    return _native_nav.mmb_action(mode, ctrl=ctrl, shift=shift, alt=alt)
 
 
 def mmb_message(mode):
-    """What to tell the user when `mode` is one we cannot honour, else None."""
-    if mode in MMB_NOT_IMPLEMENTED:
-        return (f"the middle mouse button's {mode!r} mode is not implemented yet "
-                f"(it needs UI we have not built)")
-    if mode not in MMB_MODES:
-        return f"{mode!r} is not a supported middle-mouse-button mode"
-    return None
+    """What to tell the user when `mode` is one we cannot honour, else None (Rust)."""
+    return _native_nav.mmb_message(mode)
 
 
 def scroll_action(ctrl: bool = False, shift: bool = False, alt: bool = False):
-    """What the wheel does. Alt+scroll dollies; everything else zooms.
-
-    Blender already binds a bare wheel to ``view3d.zoom``, which matches the reference CAD application,
-    so this exists for the Alt case and to make the agreement explicit and
-    tested rather than accidental.
-    """
-    if alt:
-        return DOLLY
-    return ZOOM
+    """What the wheel does: Alt+scroll dollies, everything else zooms (Rust)."""
+    return _native_nav.scroll_action(ctrl=ctrl, shift=shift, alt=alt)
 
 
-# ---------------------------------------------------------------------------
-# Blender bindings we must switch off, or they fight the reference CAD application's right button
-#
-# A `blender -b` read is not trustworthy for keymaps because per-mode keymaps
-# materialize lazily; a background read reported zero RIGHTMOUSE and wheel items,
-# which cannot be true of a factory configuration. Recorded as (keymap name, ctrl, shift, alt, idname).
-#
-# `transform.translate` is the dangerous one: a Shift+RMB drag would MOVE
-# geometry in Blender without updating the rhino3dm document, so Save would
-# write stale coordinates. Navigation therefore cannot simply be added alongside
-# these bindings.
-# ---------------------------------------------------------------------------
-
-RMB_COMPETITORS = (
-    ("Object Mode", False, False, False, "wm.call_menu"),        # context menu
-    ("3D View", False, True, False, "view3d.cursor3d"),          # Shift+RMB
-    ("3D View", False, True, False, "transform.translate"),      # Shift+RMB drag
-    ("3D View", True, False, False, "view3d.select_lasso"),      # Ctrl+RMB
-    ("3D View", True, True, False, "view3d.select_lasso"),       # Ctrl+Shift+RMB
-)
-
-#: keymaps that hold a competitor, so callers know what to walk
+# Derived directly from Rust `narwhal_ui_nav_tables` (single source of truth).
+RMB_COMPETITORS = tuple(tuple(row) for row in _TABLES["rmb_competitors"])
 RMB_COMPETITOR_KEYMAPS = tuple(dict.fromkeys(k[0] for k in RMB_COMPETITORS))
 
 
 def is_rmb_competitor(keymap_name: str, idname: str) -> bool:
-    """True if this keymap item must be disabled for the reference CAD application navigation to work.
-
-    Matched on (keymap, operator) rather than on the modifiers: Blender ships
-    several items that differ only in modifiers or in ``value``
-    (PRESS vs CLICK_DRAG), and every one of them competes with the right button.
-    """
-    return any(name == keymap_name and idname == op
-               for name, _c, _s, _a, op in RMB_COMPETITORS)
+    """True if this keymap item must be disabled for navigation to work (Rust)."""
+    return _native_nav.is_rmb_competitor(keymap_name, idname)

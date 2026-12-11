@@ -58,6 +58,8 @@ EXPORTS = (
     "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
     "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
+    "narwhal_ui_nav_abi", "narwhal_ui_nav_is_competitor", "narwhal_ui_nav_map",
+    "narwhal_ui_nav_mmb_message", "narwhal_ui_nav_rmb_step", "narwhal_ui_nav_tables",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
@@ -65,6 +67,7 @@ EXPORTS = (
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
     "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
     "narwhal_ui_theme_abi", "narwhal_ui_theme_query",
+    "narwhal_ui_view_math", "narwhal_ui_view_scene_extent",
 )
 IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
             "transcript_abi": 1, "transcript_capabilities": 7,
@@ -181,6 +184,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     lib.narwhal_ui_curve_pass_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
+    lib.narwhal_ui_nav_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -198,7 +202,7 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, nav=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
     data = bytearray(0x5200)
     data[:2] = b"MZ"
@@ -226,7 +230,7 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
         data[at(name_rva):at(name_rva) + len(name)] = name
         value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
                  "narwhal_transcript_capabilities": capabilities, "narwhal_ui_cmdbar_abi": cmdbar,
-                 "narwhal_ui_completion_abi": completion,
+                 "narwhal_ui_completion_abi": completion, "narwhal_ui_nav_abi": nav,
                  "narwhal_ui_content_abi": content, "narwhal_ui_keymap_policy_abi": keymap_policy,
                  "narwhal_ui_curve_pass_abi": curve_pass, "narwhal_ui_grid_render_abi": grid_render,
                  "narwhal_ui_text_layout_abi": text_layout,
@@ -416,7 +420,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 77)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 81)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()

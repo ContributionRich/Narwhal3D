@@ -31,6 +31,10 @@ mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;
 mod modal_ffi;
+mod navigation;
+mod navigation_ffi;
+#[cfg(test)]
+mod navigation_tests;
 mod popup;
 mod popup_ffi;
 #[cfg(test)]
@@ -49,6 +53,7 @@ mod transcript_ffi;
 #[cfg(test)]
 mod transcript_tests;
 mod unicode16;
+mod view_math;
 use editor::TextField;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
