@@ -652,7 +652,7 @@ pub fn check_linux_mem_available() -> Result<(), String> {
 
 pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
     let is_windows = cfg!(windows);
-    let root = fs::canonicalize(&args.root).unwrap_or_else(|_| args.root.clone());
+    let root = PathBuf::from(resolve_display(&args.root));
     let source_path = root.join("native/document_observer/observer.cpp");
     let test_path = root.join("spike/test_document_registry_observer.py");
 
