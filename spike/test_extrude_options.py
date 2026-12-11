@@ -170,9 +170,16 @@ g, m, msg, ctx = run("extrudecrv", [("Prof", CIRC)],
 check(ctx.geom_by_name("Prof") is None and g is not None,
       "DeleteInput=Yes removes the curve, and the extrusion is made")
 g, m, msg, _ = run("extrudecrv", [("Prof", CIRC)], ["Prof", "5"])
-check(g is not None and (kernel.recipe_of(g) or {}).get("kind") == "extrusion"
-      and "both" not in kernel.recipe_of(g) and kernel.master_of(g) is None,
-      "no options: the unchanged plain route (rhino3dm extrusion + its recipe)")
+# MEASURED (bridge.make_extrusion, 06f470d7): the plain route shares ExtrudeCrv's ONE exact
+# OCCT builder, so it carries a master and the same recipe schema (both=False) as the options.
+plain_recipe = kernel.recipe_of(g) or {}
+check(g is not None and plain_recipe.get("kind") == "extrusion"
+      and plain_recipe.get("both") is False and plain_recipe.get("solid") is True
+      and m is not None and ob.is_airtight(m)
+      and ob.face_types(m) == {"CYLINDER": 1, "PLANE": 2}
+      and rel(ob.volume(m), math.pi * 9 * 5) < 1e-12,
+      "no options: the plain route is the shared exact builder -- an airtight "
+      "{CYLINDER:1, PLANE:2} solid of volume pi r^2 h with its extrusion recipe")
 g, m, msg, _ = run("extrudecrv", [("Prof", CIRC)], ["Prof", "Output=SubD"])
 check("not implemented" in (msg or ""), f"Output=SubD says so ({msg!r})")
 
@@ -283,9 +290,10 @@ check("at least two profile curves" in helper_refusal,
 selection_ctx = Ctx(profiles, selected=("Outer", "Hole"))
 selection_cmd = commands.ExtrudeCmd()
 selection_msg, selection_done = selection_cmd.begin(selection_ctx)
+# MEASURED (research_preview_14 P36): the prompt is "Extrusion distance", see ExtrudeCmd.steps
 check(selection_cmd.steps[0][1] == commands.OBJECTS_MULTI
       and selection_cmd.args == [["Outer", "Hole"]]
-      and selection_cmd.prompt.startswith("Distance") and not selection_done,
+      and selection_cmd.prompt.startswith("Extrusion distance") and not selection_done,
       "ExtrudeCrv consumes the WHOLE selected profile set, then asks for distance")
 
 region_calls = []

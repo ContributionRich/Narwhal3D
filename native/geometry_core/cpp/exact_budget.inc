@@ -95,7 +95,11 @@ void exact_shape_budget(const TopoDS_Shape& root,std::size_t face_limit=256) {
     if (te.IsNull()) throw ExactBudgetExceeded{};
     for (const auto& representation:te->Curves()) {
       if (++budget.representations>16384 || representation.IsNull()) throw ExactBudgetExceeded{};
-      if (representation->IsCurve3D()) budget.curve3d(representation->Curve3D());
+      // A degenerated edge (the apex of a cone or revolution surface) legitimately
+      // carries a NULL 3D curve; its pcurves are still budgeted below.
+      if (representation->IsCurve3D()
+          && !(representation->Curve3D().IsNull() && BRep_Tool::Degenerated(TopoDS::Edge(em(i)))))
+        budget.curve3d(representation->Curve3D());
       if (representation->IsRegularity()) {
         budget.surface(representation->Surface()); budget.surface(representation->Surface2());
       }

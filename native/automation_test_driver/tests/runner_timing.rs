@@ -326,9 +326,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
+// and the ExtrudeCrv options suite (spike/test_extrude_options.py), never registered before.
 const REVIEWED_DISPATCH_SHA: &str =
-    "921eec937e10c8f8629c98b526cf14f6d55bdb95e5008613991dc0e25c90821c";
-const REVIEWED_ADDITIONS: [&str; 76] = [
+    "51bb80d681cf4ce1e2e552002df48b834d62c88cf2fffe6577d0b81f38394bce";
+const REVIEWED_ADDITIONS: [&str; 77] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -508,6 +509,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offset_options.py
 "#,
     r#"    spike/test_extrude_plan_options.py
+"#,
+    r#"    spike/test_extrude_options.py
 "#,
     r#"    spike/test_cage_controllers.py
 "#,
