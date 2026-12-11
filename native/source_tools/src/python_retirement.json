@@ -2677,6 +2677,36 @@
       },
       "issue": 520,
       "note": "Retired settings_path, _read_json (preserving exact for_write refusal on non-NotFound OS errors), and _atomic_write (same-directory sibling temp + fsync + MoveFileExW/rename) into native/application_core, and deleted the unused UserSettings class."
+    },
+    {
+      "id": "selection-state-inline",
+      "python_file": "narwhal3d/selection_state.py",
+      "symbols": [
+        "record_created",
+        "begin_command",
+        "last_batch",
+        "last_created",
+        "selection_changed",
+        "previous_selection",
+        "clear_all"
+      ],
+      "bytes": 4454,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/selection_state.rs narwhal_selection_state_abi and narwhal_selection_state_json",
+      "status": "retired",
+      "reachable": "none: narwhal_application_core selection_state ABI1 is required; missing or stale library raises SelectionStateUnavailable with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/selection_state_protocol.rs",
+          "spike/test_native_selection_state.py"
+        ],
+        "mutants": [
+          "native/application_core/src/selection_state.rs begin_command skips pending_batch = true: two_commands_make_sel_last_return_only_second_batch and spike/test_native_selection_state.py RED"
+        ]
+      },
+      "issue": 522,
+      "note": "Inline retirement: Python WeakKeyDictionary dict state machine (_state, _entry, batch/created/previous/current lists) was deleted; thin wrappers remain to adapt weak per-model handles to narwhal_selection_state_json in native/application_core.",
+      "inline": true
     }
   ]
 }

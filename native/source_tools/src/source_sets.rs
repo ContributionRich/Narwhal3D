@@ -514,6 +514,14 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the native selection_state state machine and its tests",
+        &[
+            "native/application_core/src/selection_state.rs",
+            "native/application_core/tests/selection_state_protocol.rs",
+            "spike/test_native_selection_state.py",
+        ],
+    ),
+    (
         "the public allowlist includes the stage-S2 native document save shadow suite",
         &["spike/test_native_document_mirror_shadow.py"],
     ),

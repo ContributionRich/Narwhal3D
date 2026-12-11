@@ -136,6 +136,13 @@ int32_t narwhal_master_store_snapshot_equal_v1(uint64_t a, uint64_t b, uint8_t *
 uint32_t narwhal_user_settings_abi(void); /* 1 */
 ptrdiff_t narwhal_user_settings_json(const uint8_t *input, size_t length,
                                      uint8_t *output, size_t capacity);
+/* Per-document SelLast / SelPrev selection-history ABI1 (selection_state.rs).
+ * Same buffer/minimum-output/overlap/no-mutation-retry contract as session ABI1.
+ * Input <=32 MiB.
+ */
+uint32_t narwhal_selection_state_abi(void); /* 1 */
+ptrdiff_t narwhal_selection_state_json(const uint8_t *input, size_t length,
+                                       uint8_t *output, size_t capacity);
 #ifdef __cplusplus
 }
 #endif

@@ -55,7 +55,7 @@ def selection_stamp(model):
     """
     from . import selection_state
 
-    return selection_state._entry(model)["current"]
+    return selection_state.selection_stamp(model)
 
 
 class PickSequence:

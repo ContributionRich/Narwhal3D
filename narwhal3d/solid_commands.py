@@ -1131,11 +1131,8 @@ def _replace_cap(ctx, name, geom):
                     ctx.counters["Capped"] = counter
                 else:
                     ctx.counters.pop("Capped", None)
-            entry = selection_state._state.get(model)
-            if entry is not None and staged[1] not in created_before:
-                entry["created"][:] = [n for n in entry["created"] if n != staged[1]]
-                if staged[1] in entry.get("batch", []):
-                    entry["batch"].remove(staged[1])
+            if staged[1] not in created_before:
+                selection_state.remove_created(model, (staged[1],))
         if record is not None and ctx.undo._open is record:
             if before is not None:
                 record.before = before

@@ -1760,11 +1760,8 @@ class NarwhalContext:
                     self.counters[base_name] = counter
                 else:
                     self.counters.pop(base_name, None)
-            entry = selection_state._state.get(model)
-            if entry is not None and name not in created_before:
-                entry["created"][:] = [n for n in entry["created"] if n != name]
-                if name in entry.get("batch", []):
-                    entry["batch"].remove(name)
+            if name not in created_before:
+                selection_state.remove_created(model, (name,))
             self._settle_failed_publication(record, before, file, baseline)
             kernel.discard_master_binding(key, master)
             raise
@@ -2919,14 +2916,12 @@ class PointCmd(Command):
         if reply.effect_kind != native_command.EFFECT_CREATE_POINT:
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
         self.args, self.step_index = [reply.point], 1
-        entry = selection_state._state.get(ctx.model)
         self._publication = {
             "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
             "record": ctx.undo._open,
             "captured": ctx.undo.captured,
             "counter": ctx.counters.get("Point"),
-            "created": None if entry is None else (
-                list(entry["created"]), list(entry["batch"]) if "batch" in entry else None),
+            "created": selection_state.snapshot_created(ctx.model),
         }
         if native_document_adapter.configured():
             return self._apply_native(ctx, session, reply), True
@@ -2990,14 +2985,8 @@ class PointCmd(Command):
                     ctx.counters.pop("Point", None)
                 else:
                     ctx.counters["Point"] = publication["counter"]
-                entry = selection_state._state.get(ctx.model)
-                if entry is not None and publication["created"] is not None:
-                    created, batch = publication["created"]
-                    entry["created"][:] = created
-                    if batch is None:
-                        entry.pop("batch", None)
-                    else:
-                        entry["batch"] = batch
+                if publication["created"] is not None:
+                    selection_state.restore_created(ctx.model, publication["created"])
         finally:
             try:
                 if stack.recording:
@@ -7889,15 +7878,9 @@ class CurveThroughPolylineCmd(Command):
         )
         counters = getattr(ctx, "counters", None)
         curve_counter = counters.get("Curve") if isinstance(counters, dict) else None
-        created_state = (
-            selection_state._state.get(model_obj)
-            if model_obj is not None and "selection_state" in globals()
-            else None
-        )
         created_snapshot = (
-            (list(created_state.get("created", ())),
-             list(created_state["batch"]) if "batch" in created_state else None)
-            if created_state is not None
+            selection_state.snapshot_created(model_obj)
+            if model_obj is not None and "selection_state" in globals()
             else None
         )
         if owns_undo:
@@ -7933,12 +7916,8 @@ class CurveThroughPolylineCmd(Command):
                     counters.pop("Curve", None)
                 else:
                     counters["Curve"] = curve_counter
-            if created_state is not None and created_snapshot is not None:
-                created_state["created"][:] = created_snapshot[0]
-                if created_snapshot[1] is None:
-                    created_state.pop("batch", None)
-                else:
-                    created_state["batch"] = created_snapshot[1]
+            if model_obj is not None and created_snapshot is not None:
+                selection_state.restore_created(model_obj, created_snapshot)
             if record is not None and not captured_before:
                 record.before = previous_before
             if owns_undo and undo_stack is not None and getattr(undo_stack, "recording", False):
@@ -9858,14 +9837,11 @@ def _keeping_last_created(ctx, run):
     back too -- host state the document restore does not touch (as PointCmd._unwind
     does). The name counters are re-derived by that restore (measured by the host proof).
     """
-    entry, keys = selection_state._entry(ctx.model), ("created", "batch", "pending_batch")
-    saved = {k: list(v) if isinstance(v, list) else v for k, v in entry.items() if k in keys}
+    saved = selection_state.snapshot_created(ctx.model)
     try:
         return run()
     except BaseException:
-        for k in keys:
-            entry.pop(k, None)
-        entry.update(saved)
+        selection_state.restore_created(ctx.model, saved)
         raise
 
 
@@ -12125,12 +12101,7 @@ class _BooleanCmd(Command):
                 master = kernel.master_of(geom)
                 if master is not None:
                     kernel.discard_master_binding(kernel.master_key_of(geom), master)
-            entry = selection_state._state.get(model)
-            if entry is not None:
-                owned_names = {name for _, name, _, _, _ in made}
-                entry["created"][:] = [n for n in entry["created"] if n not in owned_names]
-                if "batch" in entry:
-                    entry["batch"][:] = [n for n in entry["batch"] if n not in owned_names]
+            selection_state.remove_created(model, {name for _, name, _, _, _ in made})
             if (hasattr(ctx, "counters") and ctx.counters.get("Boolean", 0)
                     == counters.get("Boolean", 0) + len(made)):
                 if "Boolean" in counters:
@@ -12517,11 +12488,8 @@ class JoinCmd(Command):
                     ctx.counters[base] = counter
                 else:
                     ctx.counters.pop(base, None)
-            entry = selection_state._state.get(model)
-            if entry is not None and name not in created_before:
-                entry["created"][:] = [n for n in entry["created"] if n != name]
-                if name in entry.get("batch", []):
-                    entry["batch"].remove(name)
+            if name not in created_before:
+                selection_state.remove_created(model, (name,))
             raise
         finally:
             if model.add_object is add_result:
@@ -12654,11 +12622,8 @@ class JoinCmd(Command):
                             ctx.counters[base] = count
                         else:
                             ctx.counters.pop(base, None)
-                entry = selection_state._state.get(model)
-                if entry is not None and display not in created_before:
-                    entry["created"][:] = [n for n in entry["created"] if n != display]
-                    if display in entry.get("batch", []):
-                        entry["batch"].remove(display)
+                if display not in created_before:
+                    selection_state.remove_created(model, (display,))
             if record is not None and ctx.undo._open is record:
                 if previous_before is not None:
                     record.before = previous_before
