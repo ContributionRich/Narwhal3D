@@ -2725,7 +2725,6 @@
         "PolygonCmd.on_option_set",
         "PolygonCmd.on_mode",
         "PolygonCmd._edge_polygon",
-        "PolygonCmd._distance_base",
         "PolygonCmd._enter_default",
         "PolygonCmd._star_polygon",
         "PolygonCmd.execute"

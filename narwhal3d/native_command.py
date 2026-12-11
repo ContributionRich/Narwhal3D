@@ -274,7 +274,7 @@ class Session:
             raise CommandError(f"nc_session_polygon_state failed ({status})")
         flags = record.flags
         return PolygonState(
-            record.step_index, bool(record.pending_option), record.num_sides,
+            record.step_index, int(record.pending_option), record.num_sides,
             bool(flags & POLYGON_FLAG_INSCRIBED), bool(flags & POLYGON_FLAG_EDGE),
             bool(flags & POLYGON_FLAG_STAR), bool(flags & POLYGON_FLAG_FLIP),
             [tuple(record.points[i]) for i in range(record.point_count)])

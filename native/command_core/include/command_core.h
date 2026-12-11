@@ -189,7 +189,7 @@ typedef struct {
 typedef struct {
     uint32_t version, size;
     uint32_t step_index;
-    uint32_t pending_option;
+    uint32_t pending_option;  /* 0 = none; otherwise 1 + option index */
     uint32_t num_sides;
     uint32_t flags;           /* NC_POLYGON_FLAG_* */
     uint32_t point_count;     /* 0, 1 or 2 */

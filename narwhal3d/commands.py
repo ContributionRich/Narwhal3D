@@ -5774,7 +5774,9 @@ class PolygonCmd(Command):
         st = self._native.polygon_state()
         self.step_index = st.step_index
         self.args = list(st.points)
-        self.pending_option = self.options[0] if st.pending_option else None
+        self.pending_option = (
+            self.options[st.pending_option - 1]
+            if 0 < st.pending_option <= len(self.options) else None)
         self._inscribed = st.inscribed
         self._edge = st.edge
         self._star = st.star
@@ -5792,6 +5794,10 @@ class PolygonCmd(Command):
                  "Center of circumscribed polygon:", POINT),
                 ("Corner of polygon:" if st.inscribed else "Midpoint of polygon edge:", POINT),
             ]
+
+    def _distance_base(self):
+        # UI-only anchor: Star step 2 measures inner radius from the center.
+        return self.args[0] if self._star and self.args else super()._distance_base()
 
     def begin(self, ctx):
         # Load remembered NumSides at begin, not construction: registry deep-copies prototypes.

@@ -468,12 +468,13 @@ def install_mutation(direction=False):
         preview.PREVIEWS_WITH_CMD.pop('polygon')
         preview.PREVIEWS['polygon'] = preview.preview_polygon
     elif MODE == 'premature-memory':
-        original = commands.PolygonCmd.on_option_set
-        def premature(self, option, value, ctx):
-            result = original(self, option, value, ctx)
-            ctx._polygon_num_sides = self._num_sides
+        original = commands.PolygonCmd._feed
+        def premature(self, text, ctx):
+            result = original(self, text, ctx)
+            if not result[1]:
+                ctx._polygon_num_sides = self.opt['NumSides']
             return result
-        commands.PolygonCmd.on_option_set = premature
+        commands.PolygonCmd._feed = premature
     elif MODE == 'fixed-preview-bearing':
         import inspect
         source = inspect.getsource(preview.preview_polygon)
@@ -485,11 +486,11 @@ def install_mutation(direction=False):
     elif MODE == 'fixed-commit-frame':
         import inspect
         import textwrap
-        source = textwrap.dedent(inspect.getsource(commands.PolygonCmd.execute))
+        source = textwrap.dedent(inspect.getsource(commands.PolygonCmd._feed))
         assert source.count('plane=oriented)') == 1
         namespace = {}
-        exec(compile(source.replace('plane=oriented)', 'plane=plane)'), commands.__file__, 'exec'), commands.__dict__, namespace)
-        commands.PolygonCmd.execute = namespace['execute']
+        exec(compile(source.replace('plane=oriented)', 'plane=self._active_cplane(ctx))'), commands.__file__, 'exec'), commands.__dict__, namespace)
+        commands.PolygonCmd._feed = namespace['_feed']
     elif MODE == 'no-submitted-radius':
         original = ui.constrain_pick
         ui.constrain_pick = lambda cmd, point: original(cmd, point) if st.input_buffer else point

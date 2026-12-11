@@ -24,6 +24,7 @@ _Static_assert(sizeof(NcControllerAction) == 72, "controller action");
 _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
+_Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
 
@@ -297,6 +298,35 @@ int main(void) {
     sel.rows_capacity = 2;
     CHECK(nc_selection_compute(&sel) == NC_OK && sel.rows_len == 1 && rows[0] == 0);
     CHECK(sel.apply == NC_APPLY_VIEWPORT);
+
+    /* Polygon (#321): nc_session_polygon_state reports live state and CreatePolygon points. */
+    NcSessionConfig polygoning = {NC_ABI_VERSION, sizeof polygoning, NC_COMMAND_POLYGON, 0, 9, NULL};
+    r = reply();
+    created = nc_session_create(&polygoning, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    NcPolygonState pstate;
+    memset(&pstate, 0, sizeof pstate);
+    pstate.version = NC_ABI_VERSION;
+    pstate.size = sizeof pstate;
+    CHECK(nc_session_polygon_state(created.session, &pstate) == NC_OK);
+    CHECK(pstate.step_index == 0 && pstate.pending_option == 0 && pstate.num_sides == 5);
+    CHECK(pstate.flags == NC_POLYGON_FLAG_INSCRIBED && pstate.point_count == 0);
+    const char *pinputs[2] = {"2,3", "5,7"};
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 9;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)pinputs[i];
+        input.text_len = strlen(pinputs[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_POLYGON);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
     puts("command-core C ABI witness: ok");
     return 0;
 }

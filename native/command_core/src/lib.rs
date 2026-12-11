@@ -796,7 +796,7 @@ pub unsafe extern "C" fn nc_session_polygon_state(
             Err(error) => return code(error),
         };
         record.step_index = snap.step_index;
-        record.pending_option = u32::from(snap.pending_option);
+        record.pending_option = snap.pending_option;
         record.num_sides = snap.num_sides;
         record.flags = snap.flags;
         record.point_count = snap.point_count;

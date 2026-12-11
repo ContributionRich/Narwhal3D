@@ -84,7 +84,8 @@ impl Default for PolygonState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StateSnapshot {
     pub step_index: u32,
-    pub pending_option: bool,
+    /// `0` when no option sub-prompt is active; otherwise `1 + option_index` (1-based).
+    pub pending_option: u32,
     pub num_sides: u32,
     pub flags: u32,
     pub point_count: u32,
@@ -102,7 +103,6 @@ pub fn descriptor() -> Arc<Descriptor> {
                 default,
             };
             let mode = |name: &str| opt(name, OptionKind::Mode, None);
-            let shown = SHOWN_OPTIONS.to_vec();
             Arc::new(Descriptor {
                 name: "Polygon".into(),
                 steps: vec![
@@ -134,7 +134,9 @@ pub fn descriptor() -> Arc<Descriptor> {
                 cancel_on_empty_set: false,
                 silent_empty_cancel: false,
                 mode_switches: Vec::new(),
-                step_options: vec![shown.clone(), shown],
+                // Prompt visibility uses SHOWN_OPTIONS directly; leaving step_options empty
+                // preserves abbreviation matching for hidden options like `Circ` and `Fl`.
+                step_options: Vec::new(),
             })
         })
         .clone()
@@ -210,7 +212,7 @@ impl PolygonState {
         };
         StateSnapshot {
             step_index,
-            pending_option: protocol.pending_option().is_some(),
+            pending_option: protocol.pending_option().map_or(0, |i| i as u32 + 1),
             num_sides: self.num_sides,
             flags,
             point_count,

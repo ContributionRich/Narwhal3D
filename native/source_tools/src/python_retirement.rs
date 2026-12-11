@@ -64,16 +64,16 @@ pub fn defines(source: &str, symbol: &str) -> bool {
     };
     if let Some((class, method)) = symbol.split_once('.') {
         let head = def(class, "");
-        let Some(found) = head.find(source) else {
-            return false;
-        };
-        let body: String = source[found.end()..]
-            .lines()
-            .skip(1)
-            .take_while(|l| l.is_empty() || l.starts_with([' ', '\t']) || l.starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        return def(method, r"[ \t]+").is_match(&body);
+        let method_re = def(method, r"[ \t]+");
+        return head.find_iter(source).any(|found| {
+            let body: String = source[found.end()..]
+                .lines()
+                .skip(1)
+                .take_while(|l| l.is_empty() || l.starts_with([' ', '\t']) || l.starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n");
+            method_re.is_match(&body)
+        });
     }
     let assign = Regex::new(&format!(
         r"(?m)^{}[ \t]*(?::[^=\n]*)?=",

@@ -120,21 +120,35 @@ fn polygon_numsides_bare_inline_pending_and_invalid_retries() {
     assert_eq!(r.message, "NumSides=7");
     let (s, r) = s.feed(3, 0, Input::Text("NumSides"), &ctx).unwrap();
     assert_eq!(r.prompt, "NumSides:");
-    assert!(s.polygon_state().unwrap().pending_option);
+    assert_eq!(s.polygon_state().unwrap().pending_option, 1);
 
     // Invalid pending values keep the pending sub-prompt active and do not poison draft.
     for bad in ["2", "0", "-3", "3.5", "nan", "inf", "10001", "abc"] {
         let (s2, rb) = s.feed(4, 0, Input::Text(bad), &ctx).unwrap();
         assert_eq!(rb.transition, Transition::Prompt, "bad={bad}");
         assert!(!rb.message.is_empty(), "bad={bad}");
-        assert!(s2.polygon_state().unwrap().pending_option, "bad={bad}");
+        assert_eq!(s2.polygon_state().unwrap().pending_option, 1, "bad={bad}");
         assert_eq!(s2.polygon_state().unwrap().num_sides, 7, "bad={bad}");
     }
     // Valid value clears pending sub-prompt.
     let (s, r) = s.feed(4, 0, Input::Text("9"), &ctx).unwrap();
     assert_eq!(r.message, "NumSides=9");
-    assert!(!s.polygon_state().unwrap().pending_option);
+    assert_eq!(s.polygon_state().unwrap().pending_option, 0);
     assert_eq!(s.polygon_state().unwrap().num_sides, 9);
+
+    // Pending `Mode` reports 1-based option index 10 (not 1/NumSides), and `Circ`/`Fl` abbreviations match.
+    let (s_mode, rm) = s.feed(5, 0, Input::Text("Mode"), &ctx).unwrap();
+    assert_eq!(s_mode.polygon_state().unwrap().pending_option, 10);
+    assert!(rm.prompt.starts_with("Mode"));
+    let (s_circ, rc) = s.feed(5, 0, Input::Text("Circ"), &ctx).unwrap();
+    assert_eq!(
+        rc.message,
+        "Polygon: Circumscribed -- the radius reaches the midpoints of the sides"
+    );
+    assert_eq!(s_circ.polygon_state().unwrap().flags & FLAG_INSCRIBED, 0);
+    let (s_flip, rf) = s_circ.feed(6, 0, Input::Text("Fl"), &ctx).unwrap();
+    assert_eq!(rf.message, "Flip=Yes");
+    assert_ne!(s_flip.polygon_state().unwrap().flags & FLAG_FLIP, 0);
 
     // 3. Invalid bare & inline counts at step 0 do not poison draft or progress.
     for bad in ["2", "0", "-3", "3.5", "nan", "inf", "10001"] {
