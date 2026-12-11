@@ -225,6 +225,39 @@ mod tests {
     }
 
     #[test]
+    fn nearest_index_picks_middle_face_and_breaks_ties_to_first() {
+        // Three-face open polysurface closest-point footprints: face 0, middle face 1, face 2.
+        let face_feet = [[3.0, 0.0, 0.2], [4.5, 0.9, 0.2], [6.0, 0.0, 0.2]];
+        assert_eq!(nearest_index([4.5, 0.9, 0.2], &face_feet), Some(1));
+        assert_eq!(nearest_index([0.5, 0.2, 0.2], &face_feet), Some(0));
+        assert_eq!(nearest_index([8.0, 0.1, 0.2], &face_feet), Some(2));
+        // Exact tie between face 0 and face 1 deterministically picks the first index.
+        let tied = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        assert_eq!(nearest_index([1.0, 0.0, 0.0], &tied), Some(0));
+    }
+
+    #[test]
+    fn nearest_index_abi_rejects_non_finite_pick_or_empty_candidates() {
+        let target = [4.5, 0.9, 0.2];
+        let bad_target = [4.5, f64::NAN, 0.2];
+        let candidates = [3.0, 0.0, 0.2, 4.5, 0.9, 0.2, 6.0, 0.0, 0.2];
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_nearest_index(target.as_ptr(), candidates.as_ptr(), 3),
+                1
+            );
+            assert_eq!(
+                narwhal_pure_core_nearest_index(bad_target.as_ptr(), candidates.as_ptr(), 3),
+                i64::from(ERR_INPUT)
+            );
+            assert_eq!(
+                narwhal_pure_core_nearest_index(target.as_ptr(), candidates.as_ptr(), 0),
+                i64::from(ERR_INPUT)
+            );
+        }
+    }
+
+    #[test]
     fn corner_problems_are_named() {
         let ok = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         assert_eq!(corner_problem(&ok, 1e-9).0, 0);
