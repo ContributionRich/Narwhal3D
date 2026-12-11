@@ -186,6 +186,17 @@ impl CPlane {
             x[2] * u + y[2] * v + z[2] * w,
         ]
     }
+
+    /// `cplane.CPlane.from_world`, with Python's exact evaluation order.
+    pub fn from_world(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = [
+            p[0] - self.origin[0],
+            p[1] - self.origin[1],
+            p[2] - self.origin[2],
+        ];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
 }
 
 /// Host facts at the time of one input. The selection is object names, the same

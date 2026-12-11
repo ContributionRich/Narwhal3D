@@ -47,11 +47,14 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; Diagonal/3Point/Vertical/Center: host */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
 #define NC_INPUT_TEXT 3u      /* one typed line, parsed natively (coordinates, numbers, options) */
 #define NC_INPUT_POINT 4u     /* host-resolved WORLD point (a viewport pick); finite */
+/* 5 is reserved/unused. */
+#define NC_INPUT_TEXT_CURSOR 6u /* typed line (empty: Enter) with live WORLD cursor in point[]; finite */
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -76,10 +79,13 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* One exact box (#487): nc_session_effect_points gives {corner1, corner2, {height, 0, 0},
+ * plane.origin, plane.x, plane.y, plane.z}; point[] = corner1. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_BOX 13u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).
@@ -122,7 +128,7 @@ typedef struct {
     uint32_t version, size;
     uint64_t request, document_revision;
     uint32_t kind, reserved;
-    double point[3];          /* zero unless kind is NC_INPUT_POINT */
+    double point[3];          /* zero unless kind is NC_INPUT_POINT or NC_INPUT_TEXT_CURSOR */
     const uint8_t *text;
     size_t text_len;
     const NcContext *context;
