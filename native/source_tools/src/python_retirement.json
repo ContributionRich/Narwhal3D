@@ -2826,6 +2826,59 @@
       },
       "issue": 478,
       "note": "Inline retirement: Python zlib/base64 envelope packing and schema/layer-cycle validation bodies inside encode_fragment and decode_fragment were deleted; both functions remain as thin rhino3dm SDK wrappers over narwhal_clipboard_envelope_json."
+    },
+    {
+      "id": "grid-render-reference-math",
+      "python_file": "narwhal3d/grid_render.py",
+      "symbols": [
+        "interval_coverage",
+        "density_fade",
+        "lattice_coverage",
+        "reference_coverage",
+        "reference_ink"
+      ],
+      "bytes": 3893,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/grid_render.rs interval_coverage, density_fade, lattice_coverage, reference_coverage, reference_ink",
+      "status": "retired",
+      "reachable": "none: draw never called these scalar reference functions; test coverage moved to native/ui_core/src/grid_render_tests.rs",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/grid_render_tests.rs",
+          "spike/test_grid_render.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/grid_render.rs density_fade swapped 4 and 2 px fade bounds: density_fade_4_to_2_px_bounds_monotone_and_smooth RED",
+          "retired symbol reintroduced in grid_render.py: ledger check and test_retired_python_reference_functions_absent RED"
+        ]
+      },
+      "issue": 477,
+      "note": "Deleted all 5 Python scalar reference functions after porting their mathematical coverage, fade, lattice, and ink tests into Rust."
+    },
+    {
+      "id": "grid-render-parameters-inline",
+      "python_file": "narwhal3d/grid_render.py",
+      "symbols": [
+        "grid_parameters"
+      ],
+      "bytes": 710,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/grid_render_ffi.rs narwhal_ui_grid_render_parameters (ABI 1)",
+      "status": "retired",
+      "reachable": "none: grid_parameters delegates fail-closed to narwhal_ui_core via native_textfield.library() with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/grid_render_tests.rs",
+          "spike/test_grid_render.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/grid_render.rs density_fade swapped 4 and 2 px fade bounds: density_fade_4_to_2_px_bounds_monotone_and_smooth RED",
+          "narwhal3d/grid_render.py missing native library: test_missing_native_library_fails_closed raises GridRenderNativeError"
+        ]
+      },
+      "issue": 477,
+      "inline": true,
+      "note": "Deleted inline Python spacing/line_count/major_every/line_width/extent validation body in grid_parameters; host function now calls narwhal_ui_grid_render_parameters fail-closed and preserves identical shader uniforms on default, fine_spacing, and see_through fixtures."
     }
   ]
 }
