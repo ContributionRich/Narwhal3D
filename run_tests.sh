@@ -295,6 +295,11 @@ run "Rust host-sdk format" cargo +1.95.0 fmt --manifest-path native/host_sdk/Car
 run "Rust host-sdk Clippy" cargo +1.95.0 clippy --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
 run "Rust host-sdk conformance" cargo +1.95.0 test --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --offline --locked
 run "Rust host-sdk minimal example" cargo +1.95.0 run --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --example minimal_extension --offline --locked
+RUNTIME_PACKAGING_TEST_DIR="$PRECLOSE_TEST_DIR/runtime-packaging"
+mkdir -p "$RUNTIME_PACKAGING_TEST_DIR"
+run "Rust runtime-packaging format" cargo +1.95.0 fmt --manifest-path native/runtime_packaging/Cargo.toml --check
+run "Rust runtime-packaging Clippy" cargo +1.95.0 clippy --manifest-path native/runtime_packaging/Cargo.toml --target-dir "$RUNTIME_PACKAGING_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust runtime-packaging contracts" cargo +1.95.0 test --manifest-path native/runtime_packaging/Cargo.toml --target-dir "$RUNTIME_PACKAGING_TEST_DIR/target" --offline --locked
 COMMAND_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/command-core"
 mkdir -p "$COMMAND_CORE_TEST_DIR"
 run "Rust command-core format" cargo +1.95.0 fmt --manifest-path native/command_core/Cargo.toml --check

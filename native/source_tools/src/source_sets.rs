@@ -52,6 +52,20 @@ const HOST_SDK_SOURCES: &[&str] = &[
     "native/host_sdk/tests/conformance.rs",
 ];
 
+const RUNTIME_PACKAGING_SOURCES: &[&str] = &[
+    "native/runtime_packaging/.gitignore",
+    "native/runtime_packaging/Cargo.toml",
+    "native/runtime_packaging/Cargo.lock",
+    "native/runtime_packaging/README.md",
+    "native/runtime_packaging/src/lib.rs",
+    "native/runtime_packaging/src/main.rs",
+    "native/runtime_packaging/src/sha256.rs",
+    "native/runtime_packaging/src/canonical.rs",
+    "native/runtime_packaging/src/provenance.rs",
+    "native/runtime_packaging/src/install.rs",
+    "native/runtime_packaging/tests/packaging_contract.rs",
+];
+
 const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/.gitignore",
     "native/command_core/Cargo.toml",
@@ -233,6 +247,10 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "native contributor SDK facade, example and offline conformance closure",
         HOST_SDK_SOURCES,
+    ),
+    (
+        "native runtime packaging provenance and installed-candidate smoke closure",
+        RUNTIME_PACKAGING_SOURCES,
     ),
     (
         "native command-core session engine, C ABI and witness source closure",
@@ -690,6 +708,35 @@ mod host_core_registration_tests {
             "Rust host-sdk Clippy",
             "Rust host-sdk conformance",
             "Rust host-sdk minimal example",
+        ] {
+            assert!(gate.contains(suite), "gate missing {suite}");
+        }
+    }
+
+    #[test]
+    fn runtime_packaging_publication_audit_and_gate_closure() {
+        let config = config();
+        let native = strings(&config["NATIVE_FILES"]);
+        let required = strings(&config["REQUIRED"]);
+        for path in RUNTIME_PACKAGING_SOURCES {
+            assert!(
+                native.iter().any(|p| p == path),
+                "publication missing {path}"
+            );
+            assert!(required.iter().any(|p| p == path), "audit missing {path}");
+            assert!(root().join(path).is_file(), "source missing {path}");
+        }
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| *paths == RUNTIME_PACKAGING_SOURCES));
+        assert!(!native
+            .iter()
+            .any(|p| p.starts_with("native/runtime_packaging/target/")));
+        let gate = std::fs::read_to_string(root().join("run_tests.sh")).unwrap();
+        for suite in [
+            "Rust runtime-packaging format",
+            "Rust runtime-packaging Clippy",
+            "Rust runtime-packaging contracts",
         ] {
             assert!(gate.contains(suite), "gate missing {suite}");
         }
