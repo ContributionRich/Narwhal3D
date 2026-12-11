@@ -1645,4 +1645,113 @@ mod tests {
         assert_eq!(plan.added_count, 3);
         assert_eq!(plan.skipped_seam_count, 1);
     }
+
+    #[test]
+    fn edge_chain_zero_tangent_terminates_cleanly_under_tangency() {
+        // Pin the ABI contract: an undefined tangent crossing the C ABI as (0, 0, 0)
+        // maps to None via unit3 and terminates Tangency chaining cleanly without
+        // panicking or false-chaining (while Position still traverses the shared vertex).
+        let leaving_zero = [
+            make_edge(
+                1,
+                10,
+                20,
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ),
+            make_edge(
+                2,
+                20,
+                30,
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ),
+        ];
+        let plan_leave = plan_edge_chain(
+            &leaving_zero,
+            1,
+            CONTINUITY_TANGENCY,
+            DIRECTION_BOTH,
+            180.0,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(plan_leave.edges, vec![1]);
+        assert!(plan_leave.branch_points.is_empty());
+
+        let entering_zero = [
+            make_edge(
+                1,
+                10,
+                20,
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ),
+            make_edge(
+                2,
+                20,
+                30,
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ),
+        ];
+        let plan_enter = plan_edge_chain(
+            &entering_zero,
+            1,
+            CONTINUITY_TANGENCY,
+            DIRECTION_BOTH,
+            180.0,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(plan_enter.edges, vec![1]);
+        assert!(plan_enter.branch_points.is_empty());
+
+        // Position continuity ignores tangents and still chains across vertex 20.
+        let plan_pos = plan_edge_chain(
+            &entering_zero,
+            1,
+            CONTINUITY_POSITION,
+            DIRECTION_BOTH,
+            1.0,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(plan_pos.edges, vec![1, 2]);
+
+        // Also pin across the C ABI boundary.
+        let mut out_edges = [MaybeUninit::<u32>::uninit(); 2];
+        let mut out_edge_len = MaybeUninit::<usize>::uninit();
+        let mut out_branches = [MaybeUninit::<f64>::uninit(); 3];
+        let mut out_branch_len = MaybeUninit::<usize>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_bevel_edge_chain_v1(
+                entering_zero.as_ptr(),
+                entering_zero.len(),
+                1,
+                CONTINUITY_TANGENCY,
+                DIRECTION_BOTH,
+                180.0,
+                0.0,
+                out_edges.as_mut_ptr().cast::<u32>(),
+                out_edges.len(),
+                out_edge_len.as_mut_ptr(),
+                out_branches.as_mut_ptr().cast::<f64>(),
+                1,
+                out_branch_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, OK);
+        assert_eq!(unsafe { out_edge_len.assume_init() }, 1);
+        assert_eq!(unsafe { out_edges[0].assume_init() }, 1);
+        assert_eq!(unsafe { out_branch_len.assume_init() }, 0);
+    }
 }

@@ -104,6 +104,10 @@ class _EdgeBevelCmd(Command):
     document. A second Enter commits that candidate. ``preview_geometry`` is deliberately a
     side-effect-free getter suitable for a draw callback; all OCCT work happens while handling
     picks, options, or Enter.
+
+    OURS: ``TrimAndJoin=No`` leaves the input solid untouched and extracts the newly generated
+    bevel/corner faces as trimmed to the corner intersections (rather than extending them to
+    untrimmed surfaces).
     """
     SELECT_EDGES = "SELECT_EDGES"
     EDIT_HANDLES = "EDIT_HANDLES"
@@ -1038,9 +1042,13 @@ def _edge_options(show_name, size_name, size_help):
                     help="Display the cached exact result while editing."),
         opts.Option("Edit", opts.MODE,
                     help="Edit an existing recipe-backed filleted or chamfered solid."),
+        # OURS: TrimAndJoin=No leaves the input solid untouched and extracts the newly
+        # generated bevel/corner faces as trimmed to corner intersections (rather than
+        # extending them to untrimmed surfaces).
         opts.Option("TrimAndJoin", opts.TOGGLE, default=True,
-                    help="Yes: trim and join into a solid. No: add untrimmed bevel surfaces "
-                         "and keep the input solid."),
+                    help="Yes: trim and join into a solid. No: keep the input solid untouched "
+                         "and add the generated bevel/corner faces (trimmed to corner "
+                         "intersections, not extended to untrimmed surfaces)."),
     ) + _not_built(("History",)) + (
         opts.Option("SelectEdges", opts.MODE,
                     help="Return to edge selection after it has been closed."),
