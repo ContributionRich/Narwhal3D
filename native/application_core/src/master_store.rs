@@ -452,7 +452,17 @@ impl Store {
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 
-fn with_store<T>(f: impl FnOnce(&mut Store) -> Result<T, i32>) -> Result<T, i32> {
+/// Whether the process store holds capture `handle` (history adoption check).
+pub(crate) fn snapshot_exists(handle: u64) -> bool {
+    with_store(|store| Ok(store.snapshots.contains_key(&handle))).unwrap_or(false)
+}
+
+/// Release capture `handle` on behalf of the history record payload that owned it.
+pub(crate) fn release_snapshot(handle: u64) -> Result<(), i32> {
+    with_store(|store| store.release(handle))
+}
+
+pub(crate) fn with_store<T>(f: impl FnOnce(&mut Store) -> Result<T, i32>) -> Result<T, i32> {
     catch_unwind(AssertUnwindSafe(|| {
         let mut guard = STORE
             .get_or_init(|| Mutex::new(Store::default()))

@@ -42,6 +42,15 @@ pub(crate) enum Request {
         history: u64,
         payload: u64,
     },
+    AttachMasters {
+        history: u64,
+        payload: u64,
+        snapshot: u64,
+    },
+    PayloadMasters {
+        history: u64,
+        payload: u64,
+    },
     Begin {
         history: u64,
         name: String,
@@ -133,6 +142,8 @@ impl Request {
             | Self::Info { history }
             | Self::RegisterPayload { history }
             | Self::DropPayload { history, .. }
+            | Self::AttachMasters { history, .. }
+            | Self::PayloadMasters { history, .. }
             | Self::Begin { history, .. }
             | Self::Capture { history, .. }
             | Self::End { history }
@@ -217,6 +228,9 @@ pub(crate) enum Output {
     Garbage {
         payloads: Vec<u64>,
     },
+    Masters {
+        masters: Option<u64>,
+    },
 }
 #[derive(Serialize)]
 pub(crate) struct Header {
@@ -269,6 +283,10 @@ struct History {
     payloads: HashMap<u64, usize>,
     garbage: BTreeSet<u64>,
     pending: Option<Pending>,
+    /// Payload -> exact master capture (`master_store` snapshot) this history OWNS.
+    /// Released natively when the payload retires, so a record's masters live exactly
+    /// as long as the record that can restore them.
+    masters: HashMap<u64, u64>,
 }
 #[derive(Default)]
 struct Budget {
@@ -320,6 +338,7 @@ impl Registry {
                 payloads: HashMap::new(),
                 garbage: BTreeSet::new(),
                 pending: None,
+                masters: HashMap::new(),
             };
             let info = Some(h.header());
             self.histories.insert(id, h);
@@ -335,7 +354,10 @@ impl Registry {
             self.budget.payloads -= h.payloads.len();
             self.budget.names -= h.records.values().map(|r| r.name.len()).sum::<usize>();
             self.budget.leases -= h.records.values().map(|r| r.leases).sum::<usize>();
-            self.histories.remove(&id);
+            let h = self.histories.remove(&id).unwrap();
+            for snapshot in h.masters.into_values() {
+                let _ = crate::master_store::release_snapshot(snapshot);
+            }
             return Ok(Reply {
                 result: Output::Null,
                 info: None,
@@ -400,6 +422,12 @@ impl History {
             }
         }
     }
+    fn release_masters(&mut self, payload: u64) {
+        if let Some(snapshot) = self.masters.remove(&payload) {
+            // ABSENT cannot happen: only this history may release an adopted capture.
+            let _ = crate::master_store::release_snapshot(snapshot);
+        }
+    }
     fn reap(&mut self, id: u64, budget: &mut Budget) {
         let r = &self.records[&id];
         if r.stacked || r.leases != 0 {
@@ -456,8 +484,31 @@ impl History {
                 }
                 self.payloads.remove(&payload);
                 self.garbage.remove(&payload);
+                self.release_masters(payload);
                 budget.payloads -= 1;
                 Output::Null
+            }
+            AttachMasters {
+                payload, snapshot, ..
+            } => {
+                self.payload(Some(payload))?;
+                if self.masters.contains_key(&payload) {
+                    return Err("masters_attached");
+                }
+                if self.masters.values().any(|s| *s == snapshot) {
+                    return Err("masters_owned");
+                }
+                if !crate::master_store::snapshot_exists(snapshot) {
+                    return Err("masters_unknown");
+                }
+                self.masters.insert(payload, snapshot);
+                Output::Null
+            }
+            PayloadMasters { payload, .. } => {
+                self.payload(Some(payload))?;
+                Output::Masters {
+                    masters: self.masters.get(&payload).copied(),
+                }
             }
             Begin { name, .. } => {
                 name_check(&name)?;
@@ -768,6 +819,7 @@ impl History {
                 for id in payloads {
                     self.garbage.remove(&id);
                     self.payloads.remove(&id);
+                    self.release_masters(id);
                     budget.payloads -= 1;
                 }
                 Output::Null

@@ -679,6 +679,17 @@ class MasterStoreSnapshot:
         self.handle = store.snapshot()
         self._finalizer = weakref.finalize(self, store.release, self.handle)
 
+    def adopt_into_history(self, attach):
+        """Transfer ownership of this capture to an application_core history payload.
+
+        `attach(handle)` must make Rust own the handle (or raise); only then is the
+        Python release detached, so the capture is released exactly once, natively.
+        """
+        if not self._finalizer.alive:
+            return
+        attach(self.handle)
+        self._finalizer.detach()
+
     def restore(self, keys=None):
         """Reinstate the captured exact entries of `keys` (all, plus every object
         binding, when None)."""
