@@ -12340,6 +12340,143 @@ def _mirror_xform(origin, normal):
     return _affine(m3, origin)
 
 
+class DistributeCmd(Command):
+    """`Distribute` -- evenly space objects along an active CPlane axis.
+
+    Supports ``XAxis``, ``YAxis``, and ``ZAxis`` along the active construction
+    plane, ``Mode=Gap|Center``, and ``Spacing=Automatic``. Free ``Direction``
+    pick and ``Spacing=Distance`` are declared and refuse by name.
+
+    OURS:
+    - Bounding boxes are measured in the active CPlane frame.
+    - Sort key is the unit's bounding-box centre along the chosen axis, ties
+      broken by document order.
+    - The first and last objects (or groups) do not move; only the chosen axis
+      component changes.
+    """
+
+    name = "Distribute"
+    description = "Evenly space selected objects along a CPlane axis."
+    preselect_names = 1
+    cancel_on_empty_set = True
+    steps = [
+        ("Select objects to distribute:", OBJECTS_MULTI),
+        ("Direction:", POINT),
+    ]
+    options = (
+        opts.Option("XAxis", opts.MODE,
+                    help="Distributes objects along the active CPlane x-axis."),
+        opts.Option("YAxis", opts.MODE,
+                    help="Distributes objects along the active CPlane y-axis."),
+        opts.Option("ZAxis", opts.MODE,
+                    help="Distributes objects along the active CPlane z-axis."),
+        opts.Option("Direction", opts.MODE,
+                    help="Pick two points to define a free distribution direction."),
+        opts.Option("Mode", opts.ENUM, default="Gap",
+                    choices=("Gap", "Center"),
+                    help="Spaces by Gap between bounding boxes or Center-to-center."),
+        opts.Option("Spacing", opts.ENUM, default="Automatic",
+                    choices=("Automatic", "Distance"),
+                    help="Calculates spacing automatically or uses a fixed distance."),
+    )
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Spacing" and value == "Distance":
+            return "Distribute: Spacing=Distance is not implemented yet", True
+        return None
+
+    def on_mode(self, name, ctx):
+        if name == "Direction":
+            return "Distribute: Direction pick is not implemented yet", True
+        if name in ("XAxis", "YAxis", "ZAxis"):
+            if not self.args:
+                return f"Distribute: select objects before {name}", False
+            return self._distribute_along(ctx, name)
+        return super().on_mode(name, ctx)
+
+    def execute(self, ctx: NarwhalContext):
+        if self.opt.get("Spacing", "Automatic") != "Automatic":
+            return "Distribute: Spacing=Distance is not implemented yet", True
+        # Reaching execute via the Direction: POINT step means a free Direction pick.
+        return "Distribute: free Direction pick is not implemented yet", True
+
+    def _distribute_along(self, ctx: NarwhalContext, axis_name: str):
+        from . import analysis, bounding_boxes
+
+        if self.opt.get("Spacing", "Automatic") != "Automatic":
+            return "Distribute: Spacing=Distance is not implemented yet", True
+
+        raw_names = list(self.args[0]) if self.args and isinstance(self.args[0], list) else []
+        if not raw_names:
+            return "Distribute: Nothing selected", True
+
+        doc_objects = list(ctx.model.file.Objects)
+        doc_index = _document_name_index(doc_objects)
+        for nm in raw_names:
+            if _first_document_object(doc_index, nm) is None:
+                return f"Distribute: no object named {nm!r}", True
+
+        expanded_names = _expanded_group_names(ctx.model, raw_names)
+        wanted_low = {nm.lower() for nm in expanded_names}
+        targets = [
+            fobj for fobj in doc_objects
+            if (fobj.Attributes.Name or "").lower() in wanted_low
+        ]
+        if len(targets) < 3:
+            return (
+                "Distribute: requires at least 3 objects "
+                f"(groups count as one; got {len(targets)})"
+            ), True
+
+        world_bounds = []
+        group_lists = []
+        for fobj in targets:
+            lo, hi = analysis.bounding_box(fobj.Geometry)
+            world_bounds.append(((float(lo.X), float(lo.Y), float(lo.Z)),
+                                 (float(hi.X), float(hi.Y), float(hi.Z))))
+            group_lists.append([int(g) for g in (fobj.Attributes.GetGroupList2() or [])])
+
+        frame = self._active_cplane(ctx)
+        mode = self.opt.get("Mode", "Gap")
+        try:
+            deltas, unit_count = bounding_boxes.distribute_offsets(
+                world_bounds, group_lists, frame, axis_name, mode=mode
+            )
+        except bounding_boxes.TooFewDistributeUnitsError as exc:
+            return f"Distribute: {exc}", True
+        except (ValueError, bounding_boxes.NativeBoundingBoxError) as exc:
+            return f"Distribute: {exc}", True
+
+        try:
+            from mathutils import Matrix
+        except ImportError:
+            Matrix = None
+
+        ctx.note_change(self.name)
+        moved = 0
+        for fobj, (dx, dy, dz) in zip(targets, deltas):
+            if dx == 0.0 and dy == 0.0 and dz == 0.0:
+                continue
+            xform = _translation((dx, dy, dz))
+            old = fobj.Geometry
+            new = bridge.transform_geometry(old, xform)
+            if new is not None and new is not old:
+                ctx.model.replace_geometry(fobj.Attributes.Id, new)
+            nm = fobj.Attributes.Name or ""
+            ob = ctx.object_by_name(nm) if nm else None
+            if Matrix is not None and ob is not None and hasattr(ob, "matrix_world"):
+                mm = Matrix([
+                    (xform.M00, xform.M01, xform.M02, xform.M03),
+                    (xform.M10, xform.M11, xform.M12, xform.M13),
+                    (xform.M20, xform.M21, xform.M22, xform.M23),
+                    (xform.M30, xform.M31, xform.M32, xform.M33),
+                ])
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
+                bridge.note_display_changed(nm)
+            moved += 1
+        return f"Distributed {unit_count} item(s) along {axis_name} ({mode}; moved {moved})", True
+
+
 class MirrorCmd(_NativeTransformCmd, _TransformCmd):
     """`Mirror` -- the command behavior.
 
@@ -23561,7 +23698,7 @@ def _build_registry():
                 MoveCmd, RotateCmd, ScaleCmd, CopyCmd, ArrayLinearCmd,
                 CopyToClipboardCmd, CutCmd, PasteCmd,
                 Rotate3DCmd, Scale1DCmd, Scale2DCmd, OrientCmd, Orient3PtCmd,
-                ArrayPolarCmd, MirrorCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
+                ArrayPolarCmd, MirrorCmd, DistributeCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
                 ProjectCmd, ProjectToCPlaneCmd, ExtendCmd, DivideCmd, ExtractWireframeCmd,
                 SelectCmd, ZoomCmd,
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,

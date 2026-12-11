@@ -332,9 +332,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// Distribute command (#357).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "0b96a6e0505a7726bb5a9d6b806f45ee623c7cf702d31e023dd678ffdb1d7915";
+const REVIEWED_ADDITIONS: [&str; 82] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -482,6 +483,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offset_shell.py
 "#,
     r#"    spike/test_transform_normal_options.py
+"#,
+    r#"    spike/test_distribute.py
 "#,
     r#"    spike/test_array_linear_spacing.py
 "#,

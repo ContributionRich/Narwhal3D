@@ -65,6 +65,13 @@ def _binding():
                      ctypes.POINTER(ctypes.c_size_t), _DP, ctypes.c_size_t],
                     "bounding_box_face_rectangles_v1",
                 ),
+                "distribute": (
+                    [_DP, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+                     ctypes.POINTER(ctypes.c_int32), ctypes.c_size_t,
+                     _DP, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                     _DP, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)],
+                    "distribute_v1",
+                ),
             }
             fns = {}
             for name, (argtypes, symbol) in specs.items():
@@ -208,6 +215,81 @@ def face_rectangles(bounds, frame, tol=1e-12):
         tuple((out[base + j], out[base + j + 1], out[base + j + 2]) for j in range(0, 15, 3))
         for base in range(0, used, 15)
     )
+
+
+_DISTRIBUTE_AXIS = {"XAxis": 0, "YAxis": 1, "ZAxis": 2, 0: 0, 1: 1, 2: 2}
+_DISTRIBUTE_MODE = {"Gap": 0, "Center": 1, 0: 0, 1: 1}
+
+
+class TooFewDistributeUnitsError(ValueError):
+    """Fewer than three objects (groups counted once) were supplied to Distribute."""
+
+
+def distribute_offsets(world_bounds, group_lists, frame, axis, mode="Gap"):
+    """Compute per-object world translation vectors for ``Distribute`` in Rust.
+
+    ``world_bounds`` is a sequence of ``(min_pt, max_pt)`` triples in document order;
+    ``group_lists`` is a parallel sequence of integer group-index iterables.
+    Returns ``(offsets, unit_count)`` where ``offsets`` is a tuple of ``(dx, dy, dz)``
+    world translations in input order.
+    """
+    global _native_calls
+    if axis not in _DISTRIBUTE_AXIS:
+        raise ValueError(f"unsupported Distribute axis: {axis!r}")
+    if mode not in _DISTRIBUTE_MODE:
+        raise ValueError(f"unsupported Distribute mode: {mode!r}")
+    bounds_seq = list(world_bounds)
+    groups_seq = list(group_lists)
+    if len(bounds_seq) != len(groups_seq):
+        raise ValueError("world_bounds and group_lists must have the same length")
+    n = len(bounds_seq)
+    if n == 0:
+        raise TooFewDistributeUnitsError(
+            "Distribute requires at least 3 objects (groups count as one)"
+        )
+    fn = _binding()["distribute"]
+    flat_bounds = array.array("d")
+    for lo, hi in bounds_seq:
+        flat_bounds.extend(_vec3(lo))
+        flat_bounds.extend(_vec3(hi))
+    offsets_list = [0]
+    gids_list = []
+    for glist in groups_seq:
+        for gid in glist:
+            gids_list.append(int(gid))
+        offsets_list.append(len(gids_list))
+    c_offsets = (ctypes.c_size_t * len(offsets_list))(*offsets_list)
+    c_gids = (ctypes.c_int32 * len(gids_list))(*gids_list) if gids_list else None
+    frame_vals, has_z = _frame_values(frame)
+    frame_buf = array.array("d", frame_vals)
+    out_len = n * 3
+    out = array.array("d", [_SENTINEL]) * out_len
+    unit_count = ctypes.c_size_t(0xDEADBEEF)
+    try:
+        code = fn(
+            _view(flat_bounds), n, c_offsets, c_gids, len(gids_list),
+            _view(frame_buf), has_z, _DISTRIBUTE_AXIS[axis], _DISTRIBUTE_MODE[mode],
+            _view(out), out_len, ctypes.byref(unit_count),
+        )
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeBoundingBoxError(f"Distribute native ABI call failed: {exc}") from exc
+    if code != 0:
+        if unit_count.value != 0xDEADBEEF or any(
+                ctypes.c_uint64.from_buffer_copy(ctypes.c_double(v)).value != _SENTINEL_BITS
+                for v in out):
+            raise NativeBoundingBoxError("Distribute native error wrote output buffer")
+        if code == -5:
+            raise TooFewDistributeUnitsError(
+                "Distribute requires at least 3 objects (groups count as one)"
+            )
+        if code == -2:
+            raise ValueError("invalid bounding-box coordinates, groups, or CPlane frame")
+        raise NativeBoundingBoxError(f"Distribute native protocol failure ({code})")
+    if not all(math.isfinite(v) for v in out):
+        raise NativeBoundingBoxError("Distribute native returned non-finite output")
+    _native_calls += 1
+    deltas = tuple((out[i], out[i + 1], out[i + 2]) for i in range(0, out_len, 3))
+    return deltas, int(unit_count.value)
 
 
 def report(label, bounds):

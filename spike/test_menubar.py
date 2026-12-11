@@ -63,7 +63,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Solid": 18,
     "Mesh": 0,
     "Drafting": 2,
-    "Transform": 16,
+    "Transform": 17,
     "Analyze": 13,
     "Render": 0,
     "Tools": 8,
@@ -103,7 +103,7 @@ def walk_rows(rows, path=()):
 
 
 print("\n-- live registry and authored structure --")
-check(len(REGISTERED) == 194, "the bare-package live registry has 194 commands",
+check(len(REGISTERED) == 195, "the bare-package live registry has 195 commands",
       repr(len(REGISTERED)))
 check(SIBLING_PINS <= REGISTERED,
       "commands unique to every sibling provider are present",

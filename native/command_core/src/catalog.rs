@@ -69,7 +69,7 @@ pub const BASE: &[&str] = &[
     "Polygon", "Arc", "Conic", "Parabola", "Parabola3Pt", "Hyperbola", "Catenary", "Helix",
     "Spiral", "ExtrudeCrv", "Revolve", "Loft", "Offset", "Move", "Rotate", "Scale", "Copy",
     "Array", "CopyToClipboard", "Cut", "Paste", "Rotate3D", "Scale1D", "Scale2D", "Orient",
-    "Orient3Pt", "ArrayPolar", "Mirror", "Delete", "Join", "JoinCopy", "Explode", "CloseCrv",
+    "Orient3Pt", "ArrayPolar", "Mirror", "Distribute", "Delete", "Join", "JoinCopy", "Explode", "CloseCrv",
     "Project", "ProjectToCPlane", "Extend", "Divide", "ExtractWireframe", "Select", "Zoom",
     "Undo", "Redo", "ClearUndo", "PointsOn", "PointsOff", "SelAll", "SelNone", "Invert",
     "SelCrv", "SelSrf", "SelPolysrf", "SelPt", "SelClosedCrv", "SelOpenCrv", "SelDup",
