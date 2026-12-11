@@ -38,6 +38,7 @@ from . import coords
 # without Blender. Imported as `opts` because `Command`
 # has its own `options` attribute (the per-command tuple) and the two names would
 # otherwise read as the same thing.
+from . import native_array_polar
 from . import native_command
 from . import native_document_adapter
 from . import native_extrude_plan
@@ -11764,12 +11765,11 @@ class ArrayLinearCmd(Command):
 class ArrayPolarCmd(Command):
     name = "ArrayPolar"
     description = "Polar array of selected objects about the CPlane normal."
-    # MEASURED (research_all_13 #007): the centre prompt, Enter there = the CPlane origin;
-    # at "Number of items" a count below 2 prints "Number must be bigger than or equal to
-    # 2" and asks again, a non-whole count is silently asked again; then "Angle to fill or
-    # first reference point <360>", Enter = 360, then "Press Enter to accept", Enter
-    # creates. There is no axis question: the default axis is the CPlane normal through the
-    # centre. Only the full 360 fill was measured; other fill angles are refused by name.
+    # MEASURED (research_all_13 #007) + spec (docs/ARRAYPOLAR_PARTIAL_FILL_SPEC.md):
+    # Enter at centre = CPlane origin; count < 2 prints "Number must be bigger than or equal to 2"
+    # and asks again; non-whole count is silently asked again; Enter at fill angle = 360;
+    # Enter at accept creates. Axis is the CPlane normal through centre; partial and negative
+    # fill angles are computed by Rust (`native_array_polar`); fill 0 is refused by name.
     steps = [("Select objects to array:", OBJECTS_MULTI),
              ("Center of polar array. Press Enter to use the CPlane origin:", POINT),
              ("Number of items:", NUMBER),
@@ -11807,18 +11807,23 @@ class ArrayPolarCmd(Command):
         center, count, fill = self.args[1:4]
         if not ctx.selected_objects():
             return "Nothing selected", True
-        if abs(float(fill) - 360.0) > 1e-12:
-            return ("ArrayPolar: a fill angle other than 360 is not implemented yet. "
-                    "Nothing was created."), True
         count = int(count)
-        axis = r3.Vector3d(*(float(c) for c in self._active_cplane(ctx).zaxis))
-        step = math.radians(360.0 / count)
+        axis = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
+        try:
+            steps = native_array_polar.compute_polar_steps(center, axis, count, float(fill))
+        except native_array_polar.ArrayPolarInputError as exc:
+            return f"ArrayPolar: {exc}. Nothing was created.", True
+        note_change = getattr(ctx, "note_change", None)
+        if callable(note_change):
+            note_change(self.name)
         names = [ob.name for ob in ctx.selected_objects()]
         made = []
-        # the count INCLUDES the original; going to count+1 would put a copy back on
-        # top of the original after a full turn. One copy set (one new group) per element.
-        for i in range(1, count):
-            xform = r3.Transform.Rotation(step * i, axis, r3.Point3d(*center))
+        # Step 0 is the original; steps[1:] are the copies with Rust-computed 4x4 matrices.
+        for _angle_deg, mat in steps[1:]:
+            xform = r3.Transform(1.0)
+            for r in range(4):
+                for c in range(4):
+                    setattr(xform, f"M{r}{c}", mat[r * 4 + c])
             made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
         return f"Created {len(made)} array element(s)", True
 
