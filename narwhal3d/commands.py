@@ -12025,11 +12025,15 @@ class _BooleanCmd(Command):
         self._native = session
         try:
             reply = self._sync_preset_options(session, ctx, session.first)
-            if len(self.steps) == 2 and self.args and not all(isinstance(a, (list, tuple)) for a in self.args[:2]):
-                flat = self._operand_names()
-                groups = [flat[:1], flat[1:]]
+            if self.operation == "DIFFERENCE":
+                if len(self.args) >= 2 and all(isinstance(a, (list, tuple)) for a in self.args[:2]):
+                    groups = [list(self.args[0]), list(self.args[1])]
+                else:
+                    flat = self._operand_names()
+                    groups = [flat[:1], flat[1:]]
             else:
-                groups = [list(a) if isinstance(a, (list, tuple)) else [a] for a in self.args]
+                flat = self._operand_names()
+                groups = [flat] if len(self.steps) == 1 else [flat[:1], flat[1:]]
             for group in groups:
                 if reply.transition != native_command.PROMPT or not group:
                     break
