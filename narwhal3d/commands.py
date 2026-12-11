@@ -8578,10 +8578,12 @@ class ShellCmd(Command):
 
     OURS (`EditThickness`): Replays the durable `"shell"` recipe stored on a shelled solid
     with the new thickness, preserving its base solid recipe, removed face indices, and any
-    post-shell transform (`xform`). May be chosen either before selecting the shelled solid
-    (step 0) or at the face-removal prompt (step 1). Pressing Enter at the new-thickness
-    prompt uses the current `Thickness` option value. Non-shelled or recipe-less objects are
-    refused by name with no document change."""
+    post-shell transform (`xform`). Always replaces the edited object in place (keeping its
+    Id, name, layer, colour, and all other attributes) in a single Undo step, regardless of
+    `DeleteInput` (which governs shell creation only). May be chosen either before selecting
+    the shelled solid (step 0) or at the face-removal prompt (step 1). Pressing Enter at the
+    new-thickness prompt uses the current `Thickness` option value. Non-shelled or
+    recipe-less objects are refused by name with no document change."""
     name = "Shell"
     description = "Hollow a solid to a wall thickness, removing the picked faces."
     steps = [("Select the solid to shell:", OBJECTS),
@@ -8682,14 +8684,28 @@ class ShellCmd(Command):
                 out = bridge.edit_shell_thickness_occt(geom, thickness)
             except ValueError as e:
                 return f"Shell: {e}", True
-            if self.opt.get("DeleteInput", True):
-                ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
-                if ob is not None:
-                    _remove_object_from_scene(ob)
-                oid = ctx.model.object_id_by_name(name)
-                if oid is not None:
-                    ctx.model.remove_object(oid)
-            _, display = ctx.add_geometry(out, "Shell")
+            # OURS: EditThickness always replaces the shelled object in place, keeping its
+            # Id, name, layer, colour, and all other attributes in one Undo step;
+            # DeleteInput applies only to shell creation and is not consulted here.
+            oid = ctx.model.object_id_by_name(name)
+            if oid is None:
+                return f"Shell: no object named {name!r}", True
+            note = getattr(ctx, "note_change", None)
+            if callable(note):
+                note(self.name)
+            if not ctx.model.replace_geometry(oid, out):
+                return f"Shell: no object named {name!r}", True
+            display = name
+            file_objs = getattr(getattr(ctx.model, "file", None), "Objects", None)
+            if file_objs is not None and hasattr(file_objs, "FindId"):
+                fobj = file_objs.FindId(str(oid))
+                if fobj is not None and getattr(fobj.Attributes, "Name", None):
+                    display = fobj.Attributes.Name
+            try:
+                if not bridge.rebuild_object_mesh(display, out) and hasattr(ctx, "rebuild_display"):
+                    ctx.rebuild_display()
+            except ImportError:
+                pass                                   # headless: no display to update
             return f"Updated {display} (thickness {_num(thickness)})", True
         try:
             out = bridge.shell_occt(geom, self._picks, float(self.opt.get("Thickness", 1.0)),
