@@ -1723,6 +1723,7 @@
       "native/source_tools/src/pure_gate.rs",
       "native/source_tools/src/pure_gate_config.json",
       "native/source_tools/tests/gate_runner.rs",
+      "native/source_tools/tests/pure_admission.rs",
       "native/source_tools/tests/pure_gate.rs",
       "native/source_tools/tests/pure_mutations.rs",
       "native/source_tools/tests/mutation_build.rs",

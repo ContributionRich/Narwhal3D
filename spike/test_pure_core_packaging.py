@@ -1,8 +1,8 @@
-"""Actual native-library, host packaging and source-admission contracts.
+"""Host release-builder, assembler and verifier packaging contracts.
 
-Pure ABI semantics, negative controls and driver lifecycle tests live in
-native/source_tools/tests/pure_gate.rs and pure_mutations.rs. These tests retain
-the Python packaging API/AST and real copied-library coverage.
+Pure ABI semantics, negative controls, library admission, closure and driver
+lifecycle tests live in native/source_tools/tests/{pure_gate,pure_mutations,pure_admission}.rs.
+These tests retain only the Python release builder/assembler/verifier contracts.
 """
 from __future__ import annotations
 
@@ -105,49 +105,6 @@ def pe_fixture(*, parser_abi=2, missing="", svg_abi=14, alias_abi=1, dxf_abi=2, 
 
 
 class PackageTests(unittest.TestCase):
-    def test_round20_public_closure_retains_host_suites(self):
-        # Path/AST metadata only: never load the golden corpora into this test.
-        closure = gate.require_rust_public_closure(ROOT / "native/pure_core")
-        self.assertEqual(set(closure), set(gate.RUST_INTEGRATION_FILES))
-        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 67)
-        for suite in ("coords_message_golden", "legacy_v1_cases", "interpolate32_properties", "curve_construction_host_cases", "options29_engine", "options29_ffi", "options29_prompt",
-                      "options29_prompt_ffi", "options29_registration"):
-            self.assertIn(suite, gate.RUST_INTEGRATION_SUITES)
-        import source_tools
-        public = set(source_tools.NATIVE_FILES + source_tools.TEST_FILES)
-        for host in ("spike/test_native_nearest.py", "spike/test_native_display_samples.py",
-                     "spike/test_native_curve_samples.py", "spike/test_native_arclength.py",
-                     "spike/test_coil_owned.py", "spike/test_interpolate.py",
-                     "spike/test_stl_import_boundary.py",
-                     "spike/test_catenary.py", "spike/test_catenary_owned.py",
-                     "spike/test_native_obj.py",
-                     "spike/test_dxf_writer_owned.py", "spike/test_native_admission_owned.py"):
-            self.assertIn(host, gate.PURE_CORE_PYTESTS)
-            self.assertIn(host, public)
-            self.assertTrue((ROOT / host).is_file(), host)
-
-    def test_round22_required_obj_adapter_and_host_routes_are_public(self):
-        import source_tools as public
-        self.assertTrue((ROOT / "narwhal3d/native_obj.py").is_file())
-        self.assertIn("narwhal3d/native_obj.py", public.recursive_files("narwhal3d"))
-        for host in ("spike/test_catenary.py", "spike/test_catenary_owned.py",
-                     "spike/test_native_obj.py"):
-            self.assertIn(host, gate.PURE_CORE_PYTESTS)
-        self.assertEqual(gate.PURE_CORE_RETIREMENT_IDENTITY["retirement_abi"], 26)
-        for export in ("narwhal_pure_core_catenary_plan_v2", "narwhal_pure_core_obj_encode_into"):
-            self.assertIn(export, gate.PURE_CORE_RETIREMENT_EXPORTS)
-
-    def test_independent_binary_stl_capture_needs_no_public_audit_exception(self):
-        import source_tools as audit_public_tree
-        path = "native/pure_core/tests/fixtures/stl_prefix_headers.bin"
-        self.assertEqual((ROOT / path).stat().st_size, 40960)
-        data = (ROOT / path).read_bytes()
-        self.assertEqual(len(data), 40960)
-        self.assertEqual(hashlib.sha256(data).hexdigest(),
-                         "c8ca18b3fb9048eb7a6a116e7aafdb7d36361ceded90aa2abd58de851df00b8a")
-        self.assertEqual(audit_public_tree.audit_entries({path: ("100644", data)}, require_manifest=False), [])
-        self.assertIn(path, gate.RUST_INTEGRATION_FILES)
-
     def test_linux_build_inventory_tracks_new_header_and_capture_bytes(self):
         paths = ("native/pure_core/tests/catenary_v2.h",
                  "native/pure_core/tests/fixtures/stl_prefix_headers.bin",
@@ -465,69 +422,9 @@ class RetirementPackageTests(unittest.TestCase):
         self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
 
 
-ROUND23_NATIVE_FILES = {
-    'native/pure_core/tests/dxf_owned.h',
-    'native/pure_core/tests/dxf_owned.rs',
-    'native/pure_core/tests/encoder_legacy_abi.rs',
-    'native/pure_core/tests/fixtures/dxf_legacy23.txt',
-    'native/pure_core/tests/fixtures/dxf_writer23/all-aci.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/capture.json',
-    'native/pure_core/tests/fixtures/dxf_writer23/color-sentinel.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/decoder-mixed.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/decoder-no-layers.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/empty.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/key-alias.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/latin1.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/mixed-closed.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/poly-one.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/poly-open.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/poly-zero.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/random-coordinates.bin',
-    'native/pure_core/tests/fixtures/dxf_writer23/random-floats.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/short-poly-chain.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/signed-exponents.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/spline-closed.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/unicode-frame.utf8',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Angstroms.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Centimeters.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Decimeters.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Dekameters.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Feet.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Gigameters.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Hectometers.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Inches.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Kilometers.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Meters.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Microinches.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Microns.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Miles.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Millimeters.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Mils.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Nanometers.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-UnknownUnit.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-Yards.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-default.dxf',
-    'native/pure_core/tests/fixtures/dxf_writer23/units-empty.dxf',
-    'native/pure_core/tests/fixtures/encoder_legacy23_provenance.txt',
-    'native/pure_core/tests/fixtures/tween_host23.json',
-    'native/pure_core/tests/fixtures/tween_lengths23.txt',
-    'native/pure_core/tests/fixtures/tween_original23.txt',
-    'native/pure_core/tests/fixtures/tween_provenance23.txt',
-    'native/pure_core/tests/fixtures/vector23_golden.txt',
-    'native/pure_core/tests/fixtures/vector23_provenance.txt',
-    'native/pure_core/tests/fixtures/vector23_titles.txt',
-    'native/pure_core/tests/fixtures/vector_legacy23.txt',
-    'native/pure_core/tests/obj_legacy_abi.rs',
-    'native/pure_core/tests/tween_golden.rs',
-    'native/pure_core/tests/tween_v1.h',
-    'native/pure_core/tests/vector23_api.h',
-    'native/pure_core/tests/vector23_golden.rs',
-}
-
-
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux copied-ELF fixtures; native Windows semantics run in its verifier")
-class ActualRound23ProbeTests(unittest.TestCase):
-    """Execute the real ABI; malformed libraries are private temporary ELF copies."""
+class LinuxBuilderStaleElfTests(unittest.TestCase):
+    """Exercise build_linux_native.py against private temporary stale ELF copies."""
     def setUp(self):
         self.library = Path(os.environ.get('NARWHAL_PURE_CORE',
             ROOT/'native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so'))
@@ -539,32 +436,6 @@ class ActualRound23ProbeTests(unittest.TestCase):
         self.entries = module.elf_export_entries(self.original)
         self.temp = tempfile.TemporaryDirectory(prefix='pure-owned23-')
         self.addCleanup(self.temp.cleanup)
-        self.copied = Path(self.temp.name)/'core.so'
-
-    def assert_refused_with_parser_intact(self, data):
-        self.copied.write_bytes(data)
-        self.assertEqual(gate.probe_pure_core_parser(self.copied), gate.PURE_CORE_PARSE_IDENTITY)
-        with self.assertRaisesRegex(ValueError,'required retirement'):
-            gate.probe_pure_core_retirement(self.copied)
-
-    def test_matching_real_library_has_stable_parser_and_round23_semantics(self):
-        self.assertEqual(gate.probe_pure_core_parser(self.library),gate.PURE_CORE_PARSE_IDENTITY)
-        self.assertEqual(gate.probe_pure_core_retirement(self.library),gate.PURE_CORE_RETIREMENT_IDENTITY)
-        self.assertEqual(gate.PURE_CORE_RETIREMENT_IDENTITY['retirement_abi'],26)
-        self.assertEqual(len(gate.PURE_CORE_RETIREMENT_EXPORTS),30)
-
-    def test_stale22_and_each_new_missing_export_refused_with_real_parser(self):
-        old = {'stl_size_owned','stl_encode_owned','stl_file_size','stl_file_decode',
-               'stl_import_mesh_decode','stl_normal','interpolate_helper_v1','catenary_plan_v2','obj_encode_into'}
-        new = list(ROUND23_ADDED_EXPORTS)
-        self.assertTrue(set(new) <= set(gate.PURE_CORE_RETIREMENT_EXPORTS))
-        self.assertEqual(len(new),13)
-        for missing in [[name] for name in new]+[new]:
-            with self.subTest(missing=missing):
-                data = bytearray(self.original)
-                for name in missing:
-                    data[self.entries[name][0]+4] &= 0x0f
-                self.assert_refused_with_parser_intact(data)
 
     def test_linux_builder_real_stale_library_refused_before_staging(self):
         data = bytearray(self.original)
@@ -591,147 +462,6 @@ class ActualRound23ProbeTests(unittest.TestCase):
         receipt = json.loads((output/'pure_core-build-receipt.json').read_text())
         self.assertNotIn('pure_core_retirement',receipt)
 
-    def test_no_write_new_semantic_exports_and_wrong_owned_version_refused(self):
-        for suffix in ('vector_encode_v1','vector_len_v1','vector_copy_v1','vector_validate_v1',
-                       'dxf_owned_colors','dxf_owned_units','dxf_owned_capacity','dxf_owned_encode',
-                       'tween_plan_v1','tween_knots_v1','tween_lengths_v1'):
-            with self.subTest(export=suffix):
-                data = bytearray(self.original)
-                _entry,value,size,section = self.entries['narwhal_pure_core_'+suffix]
-                self.assertGreaterEqual(size,3)
-                self.assertEqual(struct.unpack_from('<H',data,18)[0],62)
-                offset = section[4]+value-section[3]
-                data[offset:offset+3] = b'\x31\xc0\xc3'
-                self.assert_refused_with_parser_intact(data)
-        data = bytearray(self.original)
-        entry = self.entries['narwhal_pure_core_dxf_owned_abi_version'][0]
-        _,value,size,_ = self.entries['narwhal_pure_core_abi_version']
-        struct.pack_into('<QQ',data,entry+8,value,size)
-        self.assert_refused_with_parser_intact(data)
-
-
-class Round23ClosureTests(unittest.TestCase):
-    def test_new_sources_headers_data_hosts_and_required_exports_are_public(self):
-        import source_tools as public
-        self.assertTrue(ROUND23_NATIVE_FILES <= set(gate.require_rust_public_closure(ROOT/'native/pure_core')))
-        self.assertTrue(ROUND23_NATIVE_FILES <= set(public.NATIVE_FILES))
-        self.assertTrue({'dxf_owned','vector23_golden','tween_golden','obj_legacy_abi','encoder_legacy_abi'}
-                        <= set(gate.RUST_INTEGRATION_SUITES))
-        for host in ('spike/test_dxf_writer_owned.py','spike/test_native_admission_owned.py'):
-            self.assertIn(host,gate.PURE_CORE_PYTESTS)
-            self.assertIn(host,public.TEST_FILES)
-        for module in ('narwhal3d/native_dxf.py','narwhal3d/native_vector_export.py'):
-            self.assertIn(module,public.recursive_files('narwhal3d'))
-        new = ('vector_encode_v1','vector_len_v1','vector_copy_v1','vector_free_v1','vector_validate_v1',
-               'dxf_owned_abi_version','dxf_owned_colors','dxf_owned_units','dxf_owned_capacity','dxf_owned_encode',
-               'tween_plan_v1','tween_knots_v1','tween_lengths_v1')
-        self.assertEqual(gate.PURE_CORE_RETIREMENT_IDENTITY['retirement_abi'],26)
-        for name in new:
-            self.assertIn('narwhal_pure_core_'+name,gate.PURE_CORE_RETIREMENT_EXPORTS)
-
-    def test_exact_dxf_capture_audit_preserves_path_hash_and_raw_secret_guards(self):
-        import source_tools as audit
-        paths = {path for path in ROUND23_NATIVE_FILES if '/dxf_writer23/' in path}
-        self.assertEqual(set(audit.FROZEN_DXF23_FILES),paths)
-        for path in sorted(paths):
-            data = (ROOT/path).read_bytes()
-            with self.subTest(path=path):
-                self.assertEqual(audit.audit_entries({path:('100644',data)},require_manifest=False),[])
-                self.assertTrue(audit.audit_entries({path:('120000',data)},require_manifest=False))
-                changed = bytes([data[0]^1])+data[1:]
-                problems = audit.audit_entries({path:('100644',changed)},require_manifest=False)
-                self.assertTrue(any('provenance hash mismatch' in error for error in problems),problems)
-                self.assertNotEqual(audit.frozen_dxf23_scan('unregistered.dxf',data),audit.frozen_dxf23_scan(path,data))
-        path = 'native/pure_core/tests/fixtures/dxf_writer23/units-default.dxf'
-        data = (ROOT/path).read_bytes()
-        self.assertTrue(audit.audit_entries({path+'.unregistered':('100644',data)},require_manifest=False))
-        secret = audit.SECRET_MARKERS[0]
-        changed = data+secret
-        with patch.dict(audit.FROZEN_DXF23_FILES,{path:(len(changed),hashlib.sha256(changed).hexdigest())}):
-            errors = audit.audit_entries({path:('100644',changed)},require_manifest=False)
-            self.assertTrue(any('possible secret marker' in error for error in errors),errors)
-
-    def test_exact_capture_audit_guard_mutation_is_red_then_green(self):
-        import source_tools as audit
-        method = 'test_exact_dxf_capture_audit_preserves_path_hash_and_raw_secret_guards'
-        with patch.object(audit,'frozen_dxf23_scan',return_value=b'claimed frozen data'):
-            result = unittest.TestResult()
-            Round23ClosureTests(method).run(result)
-            self.assertFalse(result.wasSuccessful())
-        restored = unittest.TestResult()
-        Round23ClosureTests(method).run(restored)
-        self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
-
-    def test_import_fixture_respects_qualified_library_and_root_default(self):
-        tree = ast.parse((ROOT/'spike/test_import.py').read_text())
-        assignment = next(n for n in tree.body if isinstance(n,ast.Assign)
-                          and any(isinstance(t,ast.Name) and t.id=='PURE_LIB' for t in n.targets))
-        def require_environment(node):
-            code = compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),
-                           '<import-library-fixture>','exec')
-            scope = {'os':os,'ROOT':'/owned/test-root'}
-            with patch.dict(os.environ,{'NARWHAL_PURE_CORE':'/qualified/round23.so'}):
-                exec(code,scope)
-                self.assertEqual(scope['PURE_LIB'],'/qualified/round23.so')
-            with patch.dict(os.environ,clear=True):
-                exec(code,scope)
-                self.assertEqual(scope['PURE_LIB'],'/owned/test-root/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so')
-        require_environment(assignment)
-        mutant = ast.parse(ast.unparse(assignment)).body[0]
-        self.assertIsInstance(mutant.value,ast.BoolOp)
-        mutant.value = mutant.value.values[1]
-        with self.assertRaises(AssertionError): require_environment(mutant)
-        require_environment(assignment)
-
-    def test_new_closure_checks_are_load_bearing(self):
-        method = 'test_new_sources_headers_data_hosts_and_required_exports_are_public'
-        for host in ('spike/test_dxf_writer_owned.py','spike/test_native_admission_owned.py'):
-            with patch.object(gate,'PURE_CORE_PYTESTS',tuple(p for p in gate.PURE_CORE_PYTESTS if p!=host)):
-                result = unittest.TestResult()
-                Round23ClosureTests(method).run(result)
-                self.assertFalse(result.wasSuccessful())
-        for export in ROUND23_ADDED_EXPORTS:
-            with patch.object(gate,'PURE_CORE_RETIREMENT_EXPORTS',tuple(e for e in gate.PURE_CORE_RETIREMENT_EXPORTS if e!=export)):
-                result = unittest.TestResult()
-                Round23ClosureTests(method).run(result)
-                self.assertFalse(result.wasSuccessful())
-        restored = unittest.TestResult()
-        Round23ClosureTests(method).run(restored)
-        self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
-
-
-@unittest.skipUnless(sys.platform.startswith('linux'), 'copied ELF faults; native Windows semantics run in its verifier')
-class ActualRound24ProbeTests(unittest.TestCase):
-    setUp = ActualRound23ProbeTests.setUp
-    assert_refused_with_parser_intact = ActualRound23ProbeTests.assert_refused_with_parser_intact
-
-    def test_stale23_and_each_new_required_export_refused_with_parser_working(self):
-        newly_introduced = [name for name in ROUND24_ADDED_EXPORTS if name not in (
-            'narwhal_pure_core_ear_clip_display','narwhal_pure_core_control_point_curve_preview')]
-        self.assertEqual(len(newly_introduced),4)
-        for missing in [[name] for name in ROUND24_ADDED_EXPORTS]+[newly_introduced]:
-            with self.subTest(missing=missing):
-                data = bytearray(self.original)
-                for name in missing: data[self.entries[name][0]+4] &= 0x0f
-                self.assert_refused_with_parser_intact(data)
-
-    def test_new_no_write_exports_and_wrong_reader_identity_refused(self):
-        for name in ROUND24_ADDED_EXPORTS:
-            if name.endswith('abi_version'): continue
-            with self.subTest(symbol=name):
-                data = bytearray(self.original)
-                _entry,value,size,section = self.entries[name]
-                self.assertGreaterEqual(size,3)
-                self.assertEqual(struct.unpack_from('<H',data,18)[0],62)
-                offset = section[4]+value-section[3]
-                data[offset:offset+3] = b'\x31\xc0\xc3'
-                self.assert_refused_with_parser_intact(data)
-        data = bytearray(self.original)
-        entry = self.entries['narwhal_pure_core_dxf_reader24_abi_version'][0]
-        _,value,size,_ = self.entries['narwhal_pure_core_dxf_owned_abi_version']
-        struct.pack_into('<QQ',data,entry+8,value,size)
-        self.assert_refused_with_parser_intact(data)
-
     def test_linux_builder_refuses_real_parser_working_stale23_before_staging(self):
         data = bytearray(self.original)
         for name in ROUND24_ADDED_EXPORTS:
@@ -755,129 +485,19 @@ class ActualRound24ProbeTests(unittest.TestCase):
         self.assertFalse((output/'bin/libnarwhal_pure_core.so').exists())
 
 
-class Round24ClosureTests(unittest.TestCase):
-    def test_new_header_data_producer_and_host_closure_is_real(self):
-        import source_tools as public
-        self.assertTrue(ROUND24_NATIVE_FILES <= set(gate.require_rust_public_closure(ROOT/'native/pure_core')))
-        self.assertTrue(ROUND24_NATIVE_FILES | ROUND24_MODULES <= set(public.NATIVE_FILES))
-        self.assertTrue(ROUND24_MODULES <= set(gate.RUST_REQUIRED_MODULE_FILES))
-        self.assertTrue({'earclip24_golden','preview24_golden','dxf_reader24'} <= set(gate.RUST_INTEGRATION_SUITES))
-        for host in ('spike/test_preview24_boundaries.py','spike/test_dxf_reader24_boundaries.py'):
-            self.assertIn(host,gate.PURE_CORE_PYTESTS)
-            self.assertIn(host,public.TEST_FILES)
-        for support in ('spike/dxf_reader24_fixtures.py',):
-            self.assertIn(support,public.TEST_FILES)
-        for module in ('narwhal3d/native_preview.py','narwhal3d/native_dxf_reader.py','narwhal3d/dxf_reader.py'):
-            self.assertIn(module,public.recursive_files('narwhal3d'))
-        self.assertTrue(set(ROUND23_ADDED_EXPORTS + ROUND24_ADDED_EXPORTS) <= set(gate.PURE_CORE_RETIREMENT_EXPORTS))
-        self.assertEqual(gate.PURE_CORE_RETIREMENT_IDENTITY['retirement_abi'],26)
-        self.assertEqual(len(gate.PURE_CORE_RETIREMENT_EXPORTS),30)
-
-    def test_new_configuration_guards_are_load_bearing(self):
-        method = 'test_new_header_data_producer_and_host_closure_is_real'
-        mutants = [patch.object(gate,'PURE_CORE_RETIREMENT_EXPORTS',tuple(
-                       name for name in gate.PURE_CORE_RETIREMENT_EXPORTS if name!=missing))
-                   for missing in ROUND24_ADDED_EXPORTS]
-        mutants += [patch.object(gate,'PURE_CORE_PYTESTS',tuple(
-                        name for name in gate.PURE_CORE_PYTESTS if name!=missing))
-                    for missing in ('spike/test_preview24_boundaries.py','spike/test_dxf_reader24_boundaries.py')]
-        import source_tools as public
-        recursive = public.recursive_files
-        mutants += [patch.object(public,'TEST_FILES',tuple(
-                        name for name in public.TEST_FILES if name!='spike/dxf_reader24_fixtures.py')),
-                    patch.object(public,'recursive_files',side_effect=lambda *args: [
-                        name for name in recursive(*args) if name!='narwhal3d/dxf_reader.py']),
-                    patch.object(gate,'RUST_REQUIRED_MODULE_FILES',()),
-                    patch.dict(gate.PURE_CORE_RETIREMENT_IDENTITY,{'retirement_abi':23})]
-        for mutant in mutants:
-            with mutant:
-                broken = unittest.TestResult()
-                Round24ClosureTests(method).run(broken)
-                self.assertFalse(broken.wasSuccessful())
-        restored = unittest.TestResult()
-        Round24ClosureTests(method).run(restored)
-        self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
-
-
-class DxfLegacyClosureTests(unittest.TestCase):
-    def test_legacy_decoder_coverage_is_in_rust_and_public(self):
-        import source_tools as public
-        paths = {
-            "native/pure_core/tests/dxf_legacy_abi.rs",
-            "native/pure_core/tests/dxf_legacy_abi.h",
-            "native/pure_core/tests/fixtures/dxf_legacy_abi/README.md",
-            "native/pure_core/tests/fixtures/dxf_legacy_abi/analytic.dxf",
-            "native/pure_core/tests/fixtures/dxf_legacy_abi/analytic.packed",
-            "native/pure_core/tests/fixtures/dxf_legacy_abi/empty.packed",
-            "native/pure_core/tests/fixtures/dxf_legacy_abi/specification.json",
-        }
-        self.assertTrue(paths <= set(gate.require_rust_public_closure(ROOT / "native/pure_core")))
-        self.assertTrue(paths <= set(public.NATIVE_FILES))
-        self.assertIn("dxf_legacy_abi", gate.RUST_INTEGRATION_SUITES)
-
-    def test_legacy_decoder_suite_omission_is_red_then_green(self):
-        method = "test_legacy_decoder_coverage_is_in_rust_and_public"
-        with patch.object(gate, "RUST_INTEGRATION_SUITES", tuple(
-                name for name in gate.RUST_INTEGRATION_SUITES if name != "dxf_legacy_abi")):
-            broken = unittest.TestResult()
-            DxfLegacyClosureTests(method).run(broken)
-            self.assertFalse(broken.wasSuccessful(), "legacy decoder suite omission survived")
-        restored = unittest.TestResult()
-        DxfLegacyClosureTests(method).run(restored)
-        self.assertTrue(restored.wasSuccessful(), restored.errors or restored.failures)
-
-
 class GuardMutationTests(unittest.TestCase):
-    def test_round20_host_retention_check_goes_red_when_manifest_is_trimmed(self):
-        method = "test_round20_public_closure_retains_host_suites"
-        for host in ("spike/test_native_nearest.py", "spike/test_native_display_samples.py",
-                     "spike/test_native_curve_samples.py", "spike/test_native_arclength.py",
-                     "spike/test_coil_owned.py", "spike/test_interpolate.py",
-                     "spike/test_stl_import_boundary.py",
-                     "spike/test_catenary.py", "spike/test_catenary_owned.py",
-                     "spike/test_native_obj.py",
-                     "spike/test_dxf_writer_owned.py", "spike/test_native_admission_owned.py"):
-            with self.subTest(host=host), patch.object(
-                gate, "PURE_CORE_PYTESTS", tuple(p for p in gate.PURE_CORE_PYTESTS if p != host)
-            ):
-                result = unittest.TestResult()
-                PackageTests(method).run(result)
-                self.assertFalse(result.wasSuccessful(), "host omission survived: " + host)
+    def test_linux_build_inventory_guard_goes_red(self):
+        inventory = linux_build.inventory
+        method = "test_linux_build_inventory_tracks_new_header_and_capture_bytes"
+        with patch.object(linux_build, "inventory", side_effect=lambda *args: {
+            k: v for k, v in inventory(*args).items() if not k.endswith(".bin")
+        }):
+            result = unittest.TestResult()
+            PackageTests(method).run(result)
+            self.assertFalse(result.wasSuccessful(), "inventory guard mutation survived")
         restored = unittest.TestResult()
         PackageTests(method).run(restored)
         self.assertTrue(restored.wasSuccessful(), restored.errors or restored.failures)
-
-    def test_round22_required_boundary_and_fixed_capture_guards_go_red(self):
-        import source_tools as public
-        method = "test_round22_required_obj_adapter_and_host_routes_are_public"
-        cases = [(patch.object(gate, "PURE_CORE_RETIREMENT_EXPORTS", tuple(
-                    e for e in gate.PURE_CORE_RETIREMENT_EXPORTS if e != missing)), method)
-                 for missing in ("narwhal_pure_core_catenary_plan_v2", "narwhal_pure_core_obj_encode_into")]
-        cases.extend([
-            (patch.dict(gate.PURE_CORE_RETIREMENT_IDENTITY, {"retirement_abi":22}), method),
-            (patch.object(public,"recursive_files",return_value=[]), method),
-            (patch.object(gate,"PURE_CORE_PYTESTS",tuple(
-                f for f in gate.PURE_CORE_PYTESTS if f != "spike/test_catenary_owned.py")), method),
-        ])
-        inventory = linux_build.inventory
-        cases.append((patch.object(linux_build,"inventory",side_effect=lambda *args: {
-            k:v for k,v in inventory(*args).items() if not k.endswith(".bin")}),
-            "test_linux_build_inventory_tracks_new_header_and_capture_bytes"))
-        original_read = Path.read_bytes
-        capture = ROOT / "native/pure_core/tests/fixtures/stl_prefix_headers.bin"
-        data = capture.read_bytes()
-        def damaged(path):
-            return bytes([data[0]^1])+data[1:] if path == capture else original_read(path)
-        cases.append((patch.object(Path,"read_bytes",damaged),
-                      "test_independent_binary_stl_capture_needs_no_public_audit_exception"))
-        for mutant, method in cases:
-            with mutant:
-                result = unittest.TestResult()
-                PackageTests(method).run(result)
-                self.assertFalse(result.wasSuccessful(), "round22 qualification guard mutation survived")
-            restored = unittest.TestResult()
-            PackageTests(method).run(restored)
-            self.assertTrue(restored.wasSuccessful(), restored.errors or restored.failures)
 
     def test_windows_additive_export_admission_is_load_bearing(self):
         original=win_verify.verify_pure_core_identity
@@ -926,12 +546,7 @@ class GuardMutationTests(unittest.TestCase):
 
 
 class JointAdmissionTests(unittest.TestCase):
-    def test_source_closure_and_all_package_entrypoints_require_joint(self):
-        name = "native/pure_core/src/remove_join_cv.rs"
-        self.assertIn(name, gate.RUST_REQUIRED_MODULE_FILES)
-        import source_tools
-        self.assertIn(name, source_tools.NATIVE_FILES)
-        self.assertIn(name, source_tools.REQUIRED)
+    def test_all_package_entrypoints_require_joint(self):
         for module, function in ((linux_build, "main"),
                                  (linux_assemble, "validate_native_components"),
                                  (linux_verify, "verify_native_library_abis")):
@@ -942,12 +557,6 @@ class JointAdmissionTests(unittest.TestCase):
             self.assertIn("probe_pure_core_polycurve_samples", calls)
             for probe in ("probe_pure_core_offset_fit", "probe_pure_core_surface_offset", "probe_pure_core_surface_grid", "probe_pure_core_surface_display", "probe_pure_core_dxf_approx", "probe_pure_core_planar_area"):
                 self.assertIn(probe, calls)
-
-    def test_actual_joint_probe_retains_data_and_refusals(self):
-        library = Path(os.environ.get("NARWHAL_PURE_CORE") or
-                       ROOT / "narwhal3d/native/libnarwhal_pure_core.so")
-        self.assertTrue(gate.probe_pure_core_remove_join_cv(library)["retained_data"])
-        self.assertTrue(gate.probe_pure_core_remove_join_cv(library)["refusals_no_write"])
 
 
 if __name__ == "__main__":
