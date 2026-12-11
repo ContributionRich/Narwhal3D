@@ -150,15 +150,33 @@ pub fn inspect_pe(bytes: &[u8]) -> Result<PeInspection, String> {
 
     let data_dir_offset = if is_pe32_plus { 112 } else { 96 };
     let num_rva_offset = if is_pe32_plus { 108 } else { 92 };
-    let import_rva = if size_of_optional >= data_dir_offset + 16 {
-        let count = read_u32(bytes, opt + num_rva_offset)?;
-        if count >= 2 {
-            read_u32(bytes, opt + data_dir_offset + 8)?
+    let (import_rva, delay_import_rva) = if size_of_optional >= data_dir_offset + 16 {
+        let count = read_u32(
+            bytes,
+            opt.checked_add(num_rva_offset)
+                .ok_or("PE offset overflow")?,
+        )?;
+        let import_rva = if count >= 2 {
+            read_u32(
+                bytes,
+                opt.checked_add(data_dir_offset + 8)
+                    .ok_or("PE offset overflow")?,
+            )?
         } else {
             0
-        }
+        };
+        let delay_import_rva = if count >= 14 && size_of_optional >= data_dir_offset + 14 * 8 {
+            read_u32(
+                bytes,
+                opt.checked_add(data_dir_offset + 13 * 8)
+                    .ok_or("PE offset overflow")?,
+            )?
+        } else {
+            0
+        };
+        (import_rva, delay_import_rva)
     } else {
-        0
+        (0, 0)
     };
 
     let sec_table = opt
@@ -243,6 +261,88 @@ pub fn inspect_pe(bytes: &[u8]) -> Result<PeInspection, String> {
         }
     }
 
+    if delay_import_rva != 0 {
+        let base = rva_to_offset(&sections, delay_import_rva)
+            .ok_or("corrupt PE: delay-load import directory RVA unmapped")?;
+        let mut terminated = false;
+        for i in 0..MAX_IMPORT_DESCRIPTORS {
+            let desc = base
+                .checked_add(
+                    i.checked_mul(32)
+                        .ok_or("PE delay-load descriptor overflow")?,
+                )
+                .ok_or("PE delay-load descriptor overflow")?;
+            let attrs = read_u32(bytes, desc)?;
+            let name_rva = read_u32(
+                bytes,
+                desc.checked_add(4)
+                    .ok_or("PE delay-load descriptor overflow")?,
+            )?;
+            let hmod = read_u32(
+                bytes,
+                desc.checked_add(8)
+                    .ok_or("PE delay-load descriptor overflow")?,
+            )?;
+            let iat = read_u32(
+                bytes,
+                desc.checked_add(12)
+                    .ok_or("PE delay-load descriptor overflow")?,
+            )?;
+            let int = read_u32(
+                bytes,
+                desc.checked_add(16)
+                    .ok_or("PE delay-load descriptor overflow")?,
+            )?;
+            let bound_iat = read_u32(
+                bytes,
+                desc.checked_add(20)
+                    .ok_or("PE delay-load descriptor overflow")?,
+            )?;
+            let unload_iat = read_u32(
+                bytes,
+                desc.checked_add(24)
+                    .ok_or("PE delay-load descriptor overflow")?,
+            )?;
+            let time_date = read_u32(
+                bytes,
+                desc.checked_add(28)
+                    .ok_or("PE delay-load descriptor overflow")?,
+            )?;
+            if attrs == 0
+                && name_rva == 0
+                && hmod == 0
+                && iat == 0
+                && int == 0
+                && bound_iat == 0
+                && unload_iat == 0
+                && time_date == 0
+            {
+                terminated = true;
+                break;
+            }
+            if (attrs & 1) == 0 {
+                return Err(
+                    "corrupt PE: delay-load import descriptor uses legacy VA instead of RVA"
+                        .to_owned(),
+                );
+            }
+            if name_rva == 0 {
+                return Err("corrupt PE: delay-load import descriptor has zero name RVA".to_owned());
+            }
+            let name_off = rva_to_offset(&sections, name_rva)
+                .ok_or("corrupt PE: delay-load import DLL name RVA unmapped")?;
+            let dll = read_cstr_ascii(bytes, name_off)?;
+            if !imports.contains(&dll) {
+                imports.push(dll);
+            }
+        }
+        if !terminated {
+            return Err(format!(
+                "corrupt PE: delay-load import table exceeds {MAX_IMPORT_DESCRIPTORS} descriptors without terminator"
+            ));
+        }
+    }
+
     Ok(PeInspection {
         machine,
         is_dll: (characteristics & IMAGE_FILE_DLL) != 0,
@@ -303,6 +403,18 @@ pub fn crt_linkage_from_imports(imports: &[String]) -> &'static str {
 /// (wrong architecture, non-DLL image, or debug CRT import).
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn build_minimal_pe_fixture(machine: u16, is_dll: bool, imports: &[&str]) -> Vec<u8> {
+    build_minimal_pe_fixture_with_delay_imports(machine, is_dll, imports, &[])
+}
+
+/// Build a minimal, non-executable PE data fixture with both normal (data directory 1)
+/// and delay-load (data directory 13) import tables.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn build_minimal_pe_fixture_with_delay_imports(
+    machine: u16,
+    is_dll: bool,
+    imports: &[&str],
+    delay_imports: &[&str],
+) -> Vec<u8> {
     let mut data = vec![0u8; 0x1000];
     data[0..2].copy_from_slice(b"MZ");
     data[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -325,13 +437,14 @@ pub fn build_minimal_pe_fixture(machine: u16, is_dll: bool, imports: &[&str]) ->
     let num_rva_off = opt + if is_64 { 108 } else { 92 };
     data[num_rva_off..num_rva_off + 4].copy_from_slice(&16u32.to_le_bytes());
 
+    let data_dir_base = opt + if is_64 { 112 } else { 96 };
     let import_rva: u32 = if imports.is_empty() { 0 } else { 0x1000 };
     let import_size: u32 = if imports.is_empty() {
         0
     } else {
         ((imports.len() + 1) * 20) as u32
     };
-    let dir_off = opt + if is_64 { 112 } else { 96 } + 8;
+    let dir_off = data_dir_base + 8;
     data[dir_off..dir_off + 4].copy_from_slice(&import_rva.to_le_bytes());
     data[dir_off + 4..dir_off + 8].copy_from_slice(&import_size.to_le_bytes());
 
@@ -343,14 +456,40 @@ pub fn build_minimal_pe_fixture(machine: u16, is_dll: bool, imports: &[&str]) ->
     data[sec + 16..sec + 20].copy_from_slice(&0x0c00u32.to_le_bytes()); // raw_size
     data[sec + 20..sec + 24].copy_from_slice(&0x0400u32.to_le_bytes()); // raw_pointer
 
+    let rdata_off = 0x400usize;
+    let mut cursor = rdata_off;
     if !imports.is_empty() {
-        let table_off = 0x400usize;
+        let table_off = cursor;
         let mut str_cursor = table_off + (imports.len() + 1) * 20;
         for (idx, dll) in imports.iter().enumerate() {
             let desc = table_off + idx * 20;
-            let name_rva = 0x1000u32 + (str_cursor - table_off) as u32;
+            let name_rva = 0x1000u32 + (str_cursor - rdata_off) as u32;
             data[desc + 12..desc + 16].copy_from_slice(&name_rva.to_le_bytes());
             data[desc + 16..desc + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+            let bytes = dll.as_bytes();
+            data[str_cursor..str_cursor + bytes.len()].copy_from_slice(bytes);
+            data[str_cursor + bytes.len()] = 0;
+            str_cursor += bytes.len() + 1;
+        }
+        cursor = (str_cursor + 3) & !3;
+    }
+
+    if !delay_imports.is_empty() {
+        let delay_table_off = cursor;
+        let delay_rva = 0x1000u32 + (delay_table_off - rdata_off) as u32;
+        let delay_size = ((delay_imports.len() + 1) * 32) as u32;
+        let delay_dir_off = data_dir_base + 13 * 8;
+        data[delay_dir_off..delay_dir_off + 4].copy_from_slice(&delay_rva.to_le_bytes());
+        data[delay_dir_off + 4..delay_dir_off + 8].copy_from_slice(&delay_size.to_le_bytes());
+
+        let mut str_cursor = delay_table_off + (delay_imports.len() + 1) * 32;
+        for (idx, dll) in delay_imports.iter().enumerate() {
+            let desc = delay_table_off + idx * 32;
+            let name_rva = 0x1000u32 + (str_cursor - rdata_off) as u32;
+            // grAttrs bit 0 (dlattrRva = 1) marks RVA-based delay-load descriptors.
+            data[desc..desc + 4].copy_from_slice(&1u32.to_le_bytes());
+            data[desc + 4..desc + 8].copy_from_slice(&name_rva.to_le_bytes());
+            data[desc + 12..desc + 16].copy_from_slice(&0x1000u32.to_le_bytes());
             let bytes = dll.as_bytes();
             data[str_cursor..str_cursor + bytes.len()].copy_from_slice(bytes);
             data[str_cursor + bytes.len()] = 0;
@@ -432,5 +571,58 @@ mod tests {
         // Corrupt / truncated bytes
         let err = validate_windows_x64_dll_bytes(b"not a PE binary").unwrap_err();
         assert!(err.contains("corrupt PE"), "{err}");
+    }
+
+    #[test]
+    fn scans_delay_load_imports_and_refuses_delay_loaded_debug_crt() {
+        // Release DLL with a clean delay-load import succeeds and records it.
+        let clean = build_minimal_pe_fixture_with_delay_imports(
+            IMAGE_FILE_MACHINE_AMD64,
+            true,
+            &["KERNEL32.dll", "VCRUNTIME140.dll"],
+            &["ADVAPI32.dll"],
+        );
+        let info = validate_windows_x64_dll_bytes(&clean).unwrap();
+        assert_eq!(
+            info.imports,
+            vec!["kernel32.dll", "vcruntime140.dll", "advapi32.dll"]
+        );
+
+        // Debug CRT pulled in exclusively via delay-load import (Data Directory 13) is refused by name.
+        let delayed_vcrt = build_minimal_pe_fixture_with_delay_imports(
+            IMAGE_FILE_MACHINE_AMD64,
+            true,
+            &["KERNEL32.dll"],
+            &["VCRUNTIME140D.dll"],
+        );
+        let err = validate_windows_x64_dll_bytes(&delayed_vcrt).unwrap_err();
+        assert!(
+            err.contains("forbidden debug CRT") && err.contains("vcruntime140d.dll"),
+            "{err}"
+        );
+
+        let delayed_ucrt = build_minimal_pe_fixture_with_delay_imports(
+            IMAGE_FILE_MACHINE_AMD64,
+            true,
+            &["KERNEL32.dll", "VCRUNTIME140.dll"],
+            &["ADVAPI32.dll", "ucrtbased.dll"],
+        );
+        let err = validate_windows_x64_dll_bytes(&delayed_ucrt).unwrap_err();
+        assert!(
+            err.contains("forbidden debug CRT") && err.contains("ucrtbased.dll"),
+            "{err}"
+        );
+
+        // Legacy non-RVA delay-load descriptor (grAttrs bit 0 cleared) is rejected as corrupt.
+        let mut legacy = build_minimal_pe_fixture_with_delay_imports(
+            IMAGE_FILE_MACHINE_AMD64,
+            true,
+            &[],
+            &["VCRUNTIME140D.dll"],
+        );
+        // Delay-load table starts at file offset 0x400 when normal imports are empty.
+        legacy[0x400..0x404].copy_from_slice(&0u32.to_le_bytes());
+        let err = validate_windows_x64_dll_bytes(&legacy).unwrap_err();
+        assert!(err.contains("legacy VA"), "{err}");
     }
 }

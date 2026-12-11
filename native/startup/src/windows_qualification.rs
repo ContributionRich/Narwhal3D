@@ -17,9 +17,10 @@ use crate::fixtures::{build_stub, Stub};
 use crate::pe::{self, IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_I386};
 use crate::pe::{build_minimal_pe_fixture, IMAGE_FILE_MACHINE_AMD64};
 use crate::windows_packaging::{
-    rollback_candidate, sha256_file_hex, upgrade_candidate, verify_and_admit_installed_candidate,
-    ArtifactRecord, CompilerIdentity, CrtIdentity, WindowsBridgeReceipt, EXPECTED_CRT_LINKAGE,
-    RECEIPT_SCHEMA, WINDOWS_PLATFORM, WINDOWS_TARGET_TRIPLE,
+    rollback_candidate, sha256_file_hex, upgrade_candidate, upgrade_candidate_with_post_verify,
+    verify_and_admit_installed_candidate, ArtifactRecord, CompilerIdentity, CrtIdentity,
+    WindowsBridgeReceipt, EXPECTED_CRT_LINKAGE, RECEIPT_SCHEMA, WINDOWS_PLATFORM,
+    WINDOWS_TARGET_TRIPLE,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -161,6 +162,81 @@ fn unicode_spaces_install_upgrade_rollback_and_clean_shutdown() {
     //    when every LoadLibraryExW handle has been released via FreeLibrary.
     fs::remove_dir_all(base.parent().unwrap()).unwrap();
     assert!(!live.exists());
+}
+
+#[test]
+fn upgrade_preserves_preexisting_rollback_on_verification_failure_and_cleans_after_success() {
+    let base = unicode_scratch("stale-rollback");
+    let live = base.join("Narwhal3D Candidate");
+    let v1_receipt = stage_complete_candidate(&live, "0.4.15-win.1");
+    fs::write(live.join("version.txt"), "v1").unwrap();
+
+    // First upgrade v1 -> v2 creates `.rollback` containing v1.
+    let v2_stage = base.join("staged-v2");
+    let v2_receipt = stage_complete_candidate(&v2_stage, "0.4.15-win.2");
+    fs::write(v2_stage.join("version.txt"), "v2").unwrap();
+    let rollback_dir = upgrade_candidate(&live, &v2_stage, &v2_receipt).unwrap();
+    assert_eq!(fs::read_to_string(live.join("version.txt")).unwrap(), "v2");
+    assert_eq!(
+        fs::read_to_string(rollback_dir.join("version.txt")).unwrap(),
+        "v1"
+    );
+
+    // Case A: Gate 1 failure leaves both live (v2) and pre-existing `.rollback` (v1) intact.
+    let bad_v3_stage = base.join("staged-v3-bad");
+    let mut bad_v3_receipt = stage_complete_candidate(&bad_v3_stage, "0.4.15-win.3-bad");
+    bad_v3_receipt.artifacts[0].sha256 = "0".repeat(64);
+    let err = upgrade_candidate(&live, &bad_v3_stage, &bad_v3_receipt).unwrap_err();
+    assert!(err.contains("upgrade refused before swap"), "{err}");
+    assert_eq!(fs::read_to_string(live.join("version.txt")).unwrap(), "v2");
+    assert_eq!(
+        fs::read_to_string(rollback_dir.join("version.txt")).unwrap(),
+        "v1"
+    );
+    verify_and_admit_installed_candidate(&rollback_dir, &v1_receipt).unwrap();
+
+    // Case B: Gate 2 (post-swap verification) failure restores BOTH live (v2) AND the
+    // pre-existing `.rollback` (v1), leaving no `.rollback.stale` directory behind.
+    let fail_post_stage = base.join("staged-v3-post-fail");
+    let fail_post_receipt = stage_complete_candidate(&fail_post_stage, "0.4.15-win.3-post-fail");
+    fs::write(fail_post_stage.join("version.txt"), "v3-bad-post").unwrap();
+    let err =
+        upgrade_candidate_with_post_verify(&live, &fail_post_stage, &fail_post_receipt, |_, _| {
+            Err("simulated post-swap failure".to_owned())
+        })
+        .unwrap_err();
+    assert!(
+        err.contains("post-swap verification failed (rolled back)")
+            && err.contains("simulated post-swap failure"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(live.join("version.txt")).unwrap(), "v2");
+    assert_eq!(
+        fs::read_to_string(rollback_dir.join("version.txt")).unwrap(),
+        "v1"
+    );
+    verify_and_admit_installed_candidate(&live, &v2_receipt).unwrap();
+    verify_and_admit_installed_candidate(&rollback_dir, &v1_receipt).unwrap();
+    let stale_rollback = base.join("Narwhal3D Candidate.rollback.stale");
+    assert!(!stale_rollback.exists());
+
+    // Case C: Subsequent valid upgrade v2 -> v3 succeeds, replaces `.rollback` with v2,
+    // and deletes `.rollback.stale` only after Gate 2 passes.
+    let v3_stage = base.join("staged-v3");
+    let v3_receipt = stage_complete_candidate(&v3_stage, "0.4.15-win.3");
+    fs::write(v3_stage.join("version.txt"), "v3").unwrap();
+    let new_rollback = upgrade_candidate(&live, &v3_stage, &v3_receipt).unwrap();
+    assert_eq!(new_rollback, rollback_dir);
+    assert_eq!(fs::read_to_string(live.join("version.txt")).unwrap(), "v3");
+    assert_eq!(
+        fs::read_to_string(rollback_dir.join("version.txt")).unwrap(),
+        "v2"
+    );
+    assert!(!stale_rollback.exists());
+    verify_and_admit_installed_candidate(&live, &v3_receipt).unwrap();
+    verify_and_admit_installed_candidate(&rollback_dir, &v2_receipt).unwrap();
+
+    fs::remove_dir_all(base.parent().unwrap()).unwrap();
 }
 
 #[cfg(windows)]

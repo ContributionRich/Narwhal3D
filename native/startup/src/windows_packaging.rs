@@ -327,33 +327,67 @@ fn sibling_path(path: &Path, suffix: &str) -> Result<PathBuf, String> {
 ///
 /// The staged candidate is fully verified (receipt, SHA-256, PE headers, and on Windows real
 /// `LoadLibraryExW` ABI admission + `FreeLibrary` teardown) BEFORE `live_root` is moved.
-/// Any failure refuses the upgrade and leaves `live_root` intact. Returns the rollback
-/// backup path on success.
+/// Any pre-existing `.rollback` backup is renamed aside to `.rollback.stale` before the swap
+/// and deleted only after the new candidate is swapped in and re-verified; any failure refuses
+/// or rolls back the upgrade while preserving both `live_root` and the older `.rollback` backup.
+/// Returns the rollback backup path on success.
 pub fn upgrade_candidate(
     live_root: &Path,
     staged_root: &Path,
     staged_receipt: &WindowsBridgeReceipt,
 ) -> Result<PathBuf, String> {
+    upgrade_candidate_with_post_verify(
+        live_root,
+        staged_root,
+        staged_receipt,
+        verify_and_admit_installed_candidate,
+    )
+}
+
+pub(crate) fn upgrade_candidate_with_post_verify<F>(
+    live_root: &Path,
+    staged_root: &Path,
+    staged_receipt: &WindowsBridgeReceipt,
+    post_verify: F,
+) -> Result<PathBuf, String>
+where
+    F: FnOnce(&Path, &WindowsBridgeReceipt) -> Result<(), String>,
+{
     // Gate 1: verify staged candidate before touching the live installation.
     verify_and_admit_installed_candidate(staged_root, staged_receipt)
         .map_err(|err| format!("upgrade refused before swap: {err}"))?;
 
     let rollback = sibling_path(live_root, ".rollback")?;
+    let stale_rollback = sibling_path(live_root, ".rollback.stale")?;
+    let mut has_stale_rollback = false;
     if rollback.exists() {
-        fs::remove_dir_all(&rollback)
-            .map_err(|err| format!("cannot clear stale rollback directory: {err}"))?;
+        if stale_rollback.exists() {
+            fs::remove_dir_all(&stale_rollback)
+                .map_err(|err| format!("cannot clear leftover stale rollback directory: {err}"))?;
+        }
+        fs::rename(&rollback, &stale_rollback)
+            .map_err(|err| format!("cannot move stale rollback directory aside: {err}"))?;
+        has_stale_rollback = true;
     }
 
-    fs::rename(live_root, &rollback)
-        .map_err(|err| format!("cannot move live candidate to rollback slot: {err}"))?;
+    if let Err(err) = fs::rename(live_root, &rollback) {
+        if has_stale_rollback {
+            let _ = fs::rename(&stale_rollback, &rollback);
+        }
+        return Err(format!(
+            "cannot move live candidate to rollback slot: {err}"
+        ));
+    }
 
     if let Err(err) = fs::rename(staged_root, live_root) {
-        let _ = fs::rename(&rollback, live_root);
+        if fs::rename(&rollback, live_root).is_ok() && has_stale_rollback {
+            let _ = fs::rename(&stale_rollback, &rollback);
+        }
         return Err(format!("upgrade swap failed (restored live): {err}"));
     }
 
     // Gate 2: re-verify at the final installed path (including spaces/Unicode).
-    if let Err(err) = verify_and_admit_installed_candidate(live_root, staged_receipt) {
+    if let Err(err) = post_verify(live_root, staged_receipt) {
         let failed = sibling_path(live_root, ".failed")?;
         let _ = fs::remove_dir_all(&failed);
         let restored =
@@ -364,10 +398,18 @@ pub fn upgrade_candidate(
                 rollback.display()
             ));
         }
+        if has_stale_rollback {
+            let _ = fs::rename(&stale_rollback, &rollback);
+        }
         let _ = fs::remove_dir_all(&failed);
         return Err(format!(
             "post-swap verification failed (rolled back): {err}"
         ));
+    }
+
+    // Delete the older backup only after the new candidate is swapped in and verified.
+    if has_stale_rollback {
+        let _ = fs::remove_dir_all(&stale_rollback);
     }
 
     Ok(rollback)
