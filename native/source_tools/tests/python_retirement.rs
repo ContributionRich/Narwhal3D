@@ -123,9 +123,10 @@ fn dropping_any_adapter_entry_is_red() {
         );
     }
     // Each retirement removes an adapter's fallback; pin the exact count so the loop is
-    // never vacuous and a new fallback adapter is noticed (6 -> 5 -> 4 -> 3: native_display, native_arclength, native_intersect retired).
+    // never vacuous and a new fallback adapter is noticed (6 -> 5 -> 4 -> 3: native_display, native_arclength, native_intersect retired;
+    // 3 -> 4: native_nearest's curve-sampling fallback recorded as a twin at gate29).
     assert_eq!(
-        adapters_seen, 3,
+        adapters_seen, 4,
         "fallback adapters exercised: {adapters_seen}"
     );
 }
