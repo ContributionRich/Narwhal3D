@@ -40,6 +40,7 @@ if(UNIX AND NOT APPLE)
     "LINKER:--export-dynamic-symbol=nh_scene_publish_mesh"
     "LINKER:--export-dynamic-symbol=nh_scene_set_properties"
     "LINKER:--export-dynamic-symbol=nh_scene_object_new"
+    "LINKER:--export-dynamic-symbol=nh_scene_mesh_clone"
     "LINKER:--export-dynamic-symbol=nh_scene_remove"
     "LINKER:--export-dynamic-symbol=nh_scene_app_collection"
     "LINKER:--export-dynamic-symbol=nh_scene_append_material"
@@ -57,6 +58,7 @@ elseif(WIN32)
     "LINKER:/EXPORT:nh_scene_publish_mesh"
     "LINKER:/EXPORT:nh_scene_set_properties"
     "LINKER:/EXPORT:nh_scene_object_new"
+    "LINKER:/EXPORT:nh_scene_mesh_clone"
     "LINKER:/EXPORT:nh_scene_remove"
     "LINKER:/EXPORT:nh_scene_app_collection"
     "LINKER:/EXPORT:nh_scene_append_material"
@@ -720,6 +722,7 @@ mod tests {
             "\"LINKER:--export-dynamic-symbol=nh_scene_publish_mesh\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_set_properties\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_object_new\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_mesh_clone\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_remove\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_app_collection\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_append_material\"",
@@ -742,7 +745,7 @@ mod tests {
                 &name[..name.find('(').unwrap()]
             })
             .collect();
-        assert_eq!(shim_exports.len(), 12, "{shim_exports:?}");
+        assert_eq!(shim_exports.len(), 13, "{shim_exports:?}");
         for name in shim_exports {
             let unix = format!("\"LINKER:--export-dynamic-symbol={name}\"");
             let win = format!("\"LINKER:/EXPORT:{name}\"");

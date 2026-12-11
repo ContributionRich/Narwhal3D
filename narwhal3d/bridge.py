@@ -2395,6 +2395,82 @@ def new_shared_object(name, mesh):
     return bpy.data.objects[result.object_name.decode()]
 
 
+_NATIVE_MESH_CLONE = None
+
+
+def _native_mesh_clone():
+    """``(function, MeshClone, Result)`` bound to the executable, or None if absent."""
+    global _NATIVE_MESH_CLONE
+    if _NATIVE_MESH_CLONE is None:
+        import ctypes as c
+
+        class MeshClone(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("scene", c.c_char_p), ("source_object", c.c_char_p),
+                        ("name", c.c_char_p), ("faceless_collection", c.c_char_p),
+                        ("transform", c.c_void_p), ("flags", c.c_uint32),
+                        ("reserved", c.c_uint32)]
+
+        try:
+            _fn, _Part, _Req, Result = _native_scene()
+            function = _executable_module().nh_scene_mesh_clone
+        except (AttributeError, NativeScenePublishUnavailable):
+            _NATIVE_MESH_CLONE = False
+        else:
+            function.argtypes = [c.POINTER(MeshClone), c.POINTER(Result)]
+            function.restype = c.c_int32
+            _NATIVE_MESH_CLONE = (function, MeshClone, Result)
+    return None if _NATIVE_MESH_CLONE is False else _NATIVE_MESH_CLONE
+
+
+def can_clone_display_object() -> bool:
+    """True when the running runtime exports `nh_scene_mesh_clone` (#493)."""
+    return _native_mesh_clone() is not None
+
+
+def clone_display_object(source_name: str, name: str, transform=None, *, allocations=None):
+    """Clone `source_name`'s display mesh rigidly into a new object `name`, natively (#493).
+
+    Bypasses BMesh rebuild, edge-split and normal recomputation by duplicating the source
+    `Mesh` datablock directly in C++ (`BKE_id_copy`) and transforming positions in-place.
+    """
+    import ctypes as c
+
+    import bpy
+    import numpy as np
+
+    bound = _native_mesh_clone()
+    if bound is None:
+        raise NativeScenePublishUnavailable(
+            "native display-mesh clone is not in this runtime: the executable does not "
+            "export nh_scene_mesh_clone")
+    function, MeshClone, Result = bound
+    keep = None
+    mat_ptr = None
+    if transform is not None:
+        keep = np.ascontiguousarray(np.asarray(transform, dtype=np.float32).reshape(4, 4).T)
+        mat_ptr = keep.ctypes.data
+    request = MeshClone(1, c.sizeof(MeshClone), bpy.context.scene.name.encode(),
+                        source_name.encode(), name.encode(), CURVE_COLLECTION.encode(),
+                        mat_ptr, 0, 0)
+    result = Result()
+    result.version, result.size = 1, c.sizeof(Result)
+    status = function(c.byref(request), c.byref(result))
+    del keep
+    if status != 0:
+        raise _refused(name, status)
+    ob = bpy.data.objects.get(result.object_name.decode())
+    if ob is None or ob.session_uid != result.session_uid:
+        raise NativeScenePublishRefused(
+            f"native display clone of {name!r} reported an object that is not there")
+    if allocations is not None:
+        allocations["meshes"].append(ob.data)
+        allocations["objects"].append(ob)
+    if result.faces == 0:
+        note_display_changed(ob.name)
+    return ob
+
+
 REMOVE_ORPHANS, REMOVE_ORPHANS_MESH_ONLY, REMOVE_UNUSED_MESHES = 1, 3, 4
 
 

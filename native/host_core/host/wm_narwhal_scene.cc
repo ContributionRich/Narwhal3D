@@ -50,6 +50,7 @@
 #include "BKE_main.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.h"
+#include "BKE_mesh.hh"
 #include "BKE_mesh_types.hh"
 #include "BKE_object.hh"
 #include "BKE_report.hh"
@@ -581,6 +582,7 @@ namespace blender {
 
 static_assert(sizeof(NhSceneProperty) == 64, "scene property ABI");
 static_assert(sizeof(NhSceneObjectNew) == 40, "scene object ABI");
+static_assert(sizeof(NhSceneMeshClone) == 56, "scene mesh clone ABI");
 static_assert(sizeof(NhSceneRemove) == 32, "scene removal ABI");
 static_assert(sizeof(NhSceneCollection) == 32, "scene collection ABI");
 static_assert(NH_SCENE_IDP_NAME_MAX + 1 == MAX_IDPROP_NAME, "runtime ID-property name length");
@@ -855,6 +857,114 @@ extern "C" int32_t nh_scene_object_new(const NhSceneObjectNew *request,
     copy_name(result->mesh_name, *mesh);
   }
   return NH_OK;
+}
+
+extern "C" int32_t nh_scene_mesh_clone(const NhSceneMeshClone *request,
+                                       NhScenePublishResult *result)
+{
+  using namespace blender;
+  if (result == nullptr || result->size != sizeof(NhScenePublishResult)) {
+    return NH_MALFORMED;
+  }
+  if (result->version != NH_ABI_VERSION) {
+    return NH_VERSION_MISMATCH;
+  }
+  std::memset(reinterpret_cast<char *>(result) + 8, 0, sizeof(NhScenePublishResult) - 8);
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_mesh_clone_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  if (bmain == nullptr) {
+    return NH_FAILED;
+  }
+  Scene *scene = reinterpret_cast<Scene *>(BKE_libblock_find_name(bmain, ID_SCE, request->scene));
+  Object *source_object = reinterpret_cast<Object *>(
+      BKE_libblock_find_name(bmain, ID_OB, request->source_object));
+  if (scene == nullptr || scene->master_collection == nullptr || source_object == nullptr) {
+    return NH_STALE;
+  }
+  if (source_object->type != OB_MESH || source_object->data == nullptr) {
+    return NH_FAILED;
+  }
+  Mesh *source_mesh = reinterpret_cast<Mesh *>(source_object->data);
+  if (!DEG_is_original(source_object) || ID_IS_LINKED(&source_mesh->id) ||
+      source_mesh->runtime->edit_mesh)
+  {
+    return NH_FAILED;
+  }
+  Collection *collection = editable_collection(scene->master_collection);
+  if (collection == nullptr) {
+    return NH_FAILED;
+  }
+  if (source_mesh->faces_num == 0 && request->faceless_collection != nullptr) {
+    ID *found = BKE_libblock_find_name(bmain, ID_GR, request->faceless_collection);
+    if (found == nullptr) {
+      return NH_SCENE_NEEDS_COLLECTION;
+    }
+    collection = editable_collection(reinterpret_cast<Collection *>(found));
+    if (collection == nullptr) {
+      return NH_FAILED;
+    }
+  }
+  Mesh *mesh = nullptr;
+  try {
+    ID *copied_id = BKE_id_copy(bmain, &source_mesh->id);
+    if (copied_id == nullptr) {
+      return NH_FAILED;
+    }
+    mesh = reinterpret_cast<Mesh *>(copied_id);
+    id_us_min(&mesh->id);
+
+    char name[MAX_ID_NAME - 2];
+    validated_name(request->name, name);
+    PointerRNA mesh_ptr = RNA_id_pointer_create(&mesh->id);
+    PropertyRNA *name_prop = RNA_struct_find_property(&mesh_ptr, "name");
+    if (name_prop != nullptr && RNA_property_type(name_prop) == PROP_STRING &&
+        RNA_property_editable(&mesh_ptr, name_prop))
+    {
+      RNA_property_string_set(&mesh_ptr, name_prop, name);
+    }
+
+    if (request->transform != nullptr) {
+      MutableSpan<float3> positions = mesh->vert_positions_for_write();
+      if (nh_scene_mesh_clone_is_pure_translation(request->transform) == 1) {
+        const float3 delta(request->transform[12], request->transform[13], request->transform[14]);
+        if (delta.x != 0.0f || delta.y != 0.0f || delta.z != 0.0f) {
+          for (float3 &co : positions) {
+            co += delta;
+          }
+          mesh->tag_positions_changed_uniformly();
+        }
+      }
+      else {
+        const float (*mat)[4] = reinterpret_cast<const float (*)[4]>(request->transform);
+        for (float3 &co : positions) {
+          mul_m4_v3(mat, co);
+        }
+        mesh->tag_positions_changed();
+      }
+    }
+    DEG_id_tag_update(&mesh->id, ID_RECALC_GEOMETRY_ALL_MODES);
+    WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
+
+    Object *object = new_linked_object(bmain, collection, name, &mesh->id);
+    if (object == nullptr) {
+      BKE_id_delete(bmain, mesh);
+      return NH_FAILED;
+    }
+    report(result, *object, *mesh);
+    return NH_OK;
+  }
+  catch (...) {
+    if (mesh != nullptr) {
+      BKE_id_delete(bmain, mesh);
+    }
+    return NH_FAILED;
+  }
 }
 
 extern "C" int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *removed)

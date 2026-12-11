@@ -1620,14 +1620,15 @@ class NarwhalContext:
     # -- create a Blender object from rhino3dm geometry
     def add_geometry(self, geom, base_name: str,
                      layer_index: int | None = None, *, publication_check=None,
-                     attributes=None) -> tuple[str, str]:
+                     attributes=None, clone_source=None) -> tuple[str, str]:
         """`attributes`: a complete r3.ObjectAttributes for the new object (a copy's
         source attributes); its Name and LayerIndex are set here, everything else kept."""
         if publication_check is not None:
-            if attributes is not None:
+            if attributes is not None or clone_source is not None:
                 raise TypeError("a guarded publication takes no source attributes")
             return self._guarded_geometry_add(geom, base_name, layer_index, publication_check)
-        return self._add_geometry(geom, base_name, layer_index, attributes=attributes)
+        return self._add_geometry(geom, base_name, layer_index, attributes=attributes,
+                                  clone_source=clone_source)
 
     @staticmethod
     def _same_publication_document(before, after):
@@ -1771,7 +1772,8 @@ class NarwhalContext:
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
-    def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None):
+    def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None,
+                      clone_source=None):
         import bpy
 
         def check():
@@ -1797,10 +1799,11 @@ class NarwhalContext:
                     else layer_index)
         _assign_picture_material(self.model, obj_id, geom)
         if publication is None:
-            self._make_display_object(geom, display_name, resolved)
+            self._make_display_object(geom, display_name, resolved, clone_source=clone_source)
         else:
             display = self._make_display_object(
-                geom, display_name, resolved, allocations=publication["allocations"])
+                geom, display_name, resolved, allocations=publication["allocations"],
+                clone_source=clone_source)
             if display is None:
                 raise RuntimeError("publication did not create a display object")
         check()
@@ -1923,7 +1926,8 @@ class NarwhalContext:
         return self._make_display_object(geom, name, layer_index, fobj=fobj, layers=layers)
 
     def _make_display_object(self, geom, display_name: str, layer_index: int = 0,
-                             fobj=None, layers=None, *, allocations=None, prepared_display=None):
+                             fobj=None, layers=None, *, allocations=None, prepared_display=None,
+                             clone_source=None):
         """Tessellate `geom` into a Blender object named `display_name`.
 
         Shared by add_geometry (new geometry) and rebuild_display (after Open). `fobj` (the
@@ -1933,6 +1937,25 @@ class NarwhalContext:
         loop (rebuild_display reads it ONCE, then passes it in). When None (add_geometry, or
         a direct call), it is read here as before -- other callers are unchanged.
         """
+        if (clone_source is not None and prepared_display is None
+                and isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface))
+                and bridge.picture_frame(geom) is None
+                and bridge.can_clone_display_object()):
+            import bpy
+            import numpy as np
+
+            src_name, rigid_m = clone_source
+            src_ob = bpy.data.objects.get(src_name)
+            if (src_ob is not None and src_ob.type == "MESH" and src_ob.data is not None
+                    and len(src_ob.data.polygons) > 0
+                    and np.allclose(np.asarray(src_ob.matrix_world), np.eye(4), atol=1e-6)):
+                ob = bridge.clone_display_object(
+                    src_name, display_name, rigid_m, allocations=allocations)
+                if not ob.data.materials:
+                    if layers is None:
+                        layers = self.model.layers()
+                    self._apply_layer_material(ob, layer_index, layers)
+                return ob
         # Native publication (blocker A5): the producers RECORD the mesh and the runtime
         # builds it; `bmesh_to_object` hands the recorded mesh to the runtime.
         produce = bridge.geometry_display_spec
@@ -11291,7 +11314,10 @@ def _duplicate_with_transform(ctx: NarwhalContext, name: str, xform: r3.Transfor
     # groups (`_group_copies` maps them to NEW groups) are not copied.
     attrs, _holder = _source_attributes(ctx, name)      # the holder owns attrs: keep it
     layer = int(attrs.LayerIndex) if attrs is not None else None
-    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs)
+    rigid_m = bridge._rigid_matrix(bridge._xform_matrix(xform))
+    clone_source = (name, rigid_m) if rigid_m is not None else None
+    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs,
+                                       clone_source=clone_source)
     return display_name
 
 

@@ -31,6 +31,10 @@ _Static_assert(sizeof(NhSceneProperty) == 64 && offsetof(NhSceneProperty, number
 _Static_assert(sizeof(NhSceneObjectNew) == 40 && sizeof(NhSceneRemove) == 32 &&
                offsetof(NhSceneRemove, count) == 16 && sizeof(NhSceneCollection) == 32,
                "scene lifecycle ABI");
+_Static_assert(sizeof(NhSceneMeshClone) == 56 &&
+               offsetof(NhSceneMeshClone, source_object) == 16 &&
+               offsetof(NhSceneMeshClone, transform) == 40,
+               "scene mesh clone ABI");
 _Static_assert(sizeof(NhSceneMaterial) == 72 && offsetof(NhSceneMaterial, color) == 32 &&
                offsetof(NhSceneMaterial, kind) == 64, "scene material ABI");
 _Static_assert(sizeof(NhSceneSelect) == 56 && offsetof(NhSceneSelect, active) == 40,
@@ -184,6 +188,15 @@ int main(void) {
     NhSceneObjectNew shared = {NH_ABI_VERSION, sizeof(NhSceneObjectNew), "Scene", "Box1.001",
                                "Box1", 0};
     assert(nh_scene_object_new_check(&shared) == NH_OK);
+    const float translate[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -7, 0, 0, 1};
+    const float mirrored[16] = {-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    NhSceneMeshClone clone = {NH_ABI_VERSION, sizeof(NhSceneMeshClone), "Scene", "Box1",
+                              "Copy1", "narwhal_curves", translate, 0, 0};
+    assert(nh_scene_mesh_clone_check(&clone) == NH_OK);
+    assert(nh_scene_mesh_clone_is_pure_translation(translate) == 1);
+    clone.transform = mirrored;
+    assert(nh_scene_mesh_clone_check(&clone) == NH_MALFORMED);
+    assert(nh_scene_mesh_clone_is_pure_translation(mirrored) == 0);
     NhSceneMaterial layer = {NH_ABI_VERSION, sizeof(NhSceneMaterial), "Box1", "narwhal_layer_0",
                              NULL, {0.5, 0.25, 1.0, 1.0}, NH_SCENE_MATERIAL_LAYER, 0};
     assert(nh_scene_material_check(&layer) == NH_OK);
