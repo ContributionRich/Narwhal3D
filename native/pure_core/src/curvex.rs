@@ -381,6 +381,7 @@ enum Eval<'a> {
     Nurbs(Nurbs<'a>),
     Polyline(&'a Polyline),
     Line(&'a Line),
+    Arc(&'a Arc),
     Poly(PolyEval<'a>),
 }
 
@@ -391,6 +392,7 @@ enum Shape {
     Nurbs(Curve),
     Polyline(Polyline),
     Line(Line),
+    Arc(Box<Arc>),
     Poly(Poly),
 }
 
@@ -400,6 +402,7 @@ impl Shape {
             Shape::Nurbs(c) => c.piece(),
             Shape::Polyline(p) => p.piece(),
             Shape::Line(l) => l.piece(),
+            Shape::Arc(a) => arc_piece(a),
             Shape::Poly(p) => p.piece(),
         }
     }
@@ -410,6 +413,7 @@ impl Shape {
             Shape::Polyline(p) => point_list_bbox(p.points.iter().map(|&q| Some(q))),
             // `ON_LineCurve::GetBBox`: `ON_GetPointListBoundingBox` over `from` and `to`.
             Shape::Line(l) => point_list_bbox([Some(l.from), Some(l.to)].into_iter()),
+            Shape::Arc(a) => arc_bbox(a),
             Shape::Poly(p) => p.bbox(),
         }
     }
@@ -421,6 +425,9 @@ impl Shape {
                 .split(t)
                 .map(|(l, r)| (Shape::Polyline(l), Shape::Polyline(r))),
             Shape::Line(line) => line.split(t).map(|(l, r)| (Shape::Line(l), Shape::Line(r))),
+            Shape::Arc(a) => {
+                arc_split(a, t).map(|(l, r)| (Shape::Arc(Box::new(l)), Shape::Arc(Box::new(r))))
+            }
             Shape::Poly(p) => p.split(t).map(|(l, r)| (Shape::Poly(l), Shape::Poly(r))),
         }
     }
@@ -956,6 +963,228 @@ impl Line {
     }
 }
 
+use crate::nearest_record::Arc;
+
+/// `ON_ArcCurve` pieces: the arc's own parameter `m_t`, evaluated by
+/// `nearest_record::Arc::point` (`ON_ArcCurve::Evaluate`).
+fn arc_piece(a: &Arc) -> Option<Piece<'_>> {
+    is_increasing(a.t).then_some(Piece {
+        eval: Eval::Arc(a),
+        t0: a.t.0,
+        t1: a.t.1,
+    })
+}
+
+/// `ON_Arc::IsValid()`: `ON_Circle::IsValid()` (a valid positive radius and
+/// `ON_Plane::IsValid()`), a valid angle interval, and an angle in
+/// `(ON_ZERO_TOLERANCE, 2 pi + ON_ZERO_TOLERANCE]`.
+fn arc_is_valid(a: &Arc) -> bool {
+    let plane = crate::surface_record::Plane {
+        origin: a.origin,
+        xaxis: a.xaxis,
+        yaxis: a.yaxis,
+        zaxis: a.zaxis,
+        equation: a.equation,
+    };
+    let angle = a.angle.1 - a.angle.0;
+    on_is_valid(a.radius)
+        && a.radius > 0.0
+        && plane.is_valid()
+        && interval_is_valid(a.angle)
+        && angle > ON_ZERO_TOLERANCE
+        && angle <= 2.0 * std::f64::consts::PI + ON_ZERO_TOLERANCE
+}
+
+/// `ON_Arc::IsCircle()`.
+fn arc_is_circle(a: &Arc) -> bool {
+    ((a.angle.1 - a.angle.0).abs() - 2.0 * std::f64::consts::PI).abs() <= ON_ZERO_TOLERANCE
+}
+
+/// `ON_Arc::PointAt(angle)` (`ON_Circle::PointAt`): `plane.PointAt(cos(t)*r, sin(t)*r)`,
+/// `origin + s*xaxis + t*yaxis`.
+fn arc_point_at_angle(a: &Arc, t: f64) -> P3 {
+    let (s, u) = (t.cos() * a.radius, t.sin() * a.radius);
+    std::array::from_fn(|k| a.origin[k] + s * a.xaxis[k] + u * a.yaxis[k])
+}
+
+/// `ArcDeFuzz` (opennurbs_arccurve.cpp): a value within `1024 ON_EPSILON` of a multiple of
+/// 1/128, after scaling by 128, snaps to it.
+fn arc_defuzz(d: f64) -> f64 {
+    let x = d * 128.0;
+    let i = x.trunc();
+    let f = x - i; // `modf`: exact
+    if f != 0.0 && f.abs() <= 1024.0 * ON_EPSILON {
+        i * 0.0078125
+    } else {
+        d
+    }
+}
+
+/// `NurbsCurveArc(arc, 3, nurb)` behind `ON_Arc::GetNurbForm`: the rational quadratic's
+/// homogeneous control points (stride 4), or None where the arc is not valid.
+fn arc_nurb_cvs(a: &Arc) -> Option<Vec<[f64; 4]>> {
+    if !arc_is_valid(a) {
+        return None;
+    }
+    const PI: f64 = std::f64::consts::PI;
+    let center = a.origin;
+    let mut angle = a.angle.1 - a.angle.0;
+    let angle0 = a.angle.0;
+    let start = arc_point_at_angle(a, a.angle.0);
+    let end = if arc_is_circle(a) {
+        start
+    } else {
+        arc_point_at_angle(a, a.angle.1)
+    };
+    let lim = (0.5 + ON_SQRT_EPSILON) * PI;
+    let span_count = if angle <= lim {
+        1
+    } else if angle <= 2.0 * lim {
+        2
+    } else {
+        4
+    };
+    let cv_count = 2 * span_count + 1;
+    let w1 = |p: P3| [p[0], p[1], p[2], 1.0];
+    let mut cv = vec![[0.0; 4]; cv_count];
+    cv[0] = w1(start);
+    cv[cv_count - 1] = w1(end);
+    let fractions: &[f64] = match span_count {
+        1 => &[0.50],
+        2 => &[0.25, 0.50, 0.75],
+        _ => &[0.125, 0.250, 0.375, 0.500, 0.625, 0.750, 0.875],
+    };
+    for (j, f) in fractions.iter().enumerate() {
+        cv[j + 1] = w1(arc_point_at_angle(a, angle0 + f * angle));
+    }
+    match span_count {
+        2 => angle *= 0.5,
+        4 => angle *= 0.25,
+        _ => {}
+    }
+    let wa = (0.5 * angle).cos();
+    let b = wa - 1.0;
+    let spans = 2 * span_count;
+    let mut j = 1;
+    while j < spans {
+        for (x, c) in cv[j].iter_mut().zip(center) {
+            *x += b * c;
+        }
+        cv[j][3] = wa;
+        cv[j + 1][3] = 1.0;
+        j += 2;
+    }
+    let mut j = 1;
+    while j < spans {
+        let w = cv[j][3];
+        let winv = 1.0 / w;
+        for v in cv[j][..3].iter_mut() {
+            let x = *v * winv;
+            let y = arc_defuzz(x);
+            if x != y {
+                *v = y * w;
+            }
+        }
+        j += 2;
+    }
+    Some(cv)
+}
+
+/// `ON_ArcCurve::GetBBox`: `m_arc.BoundingBox()`, the box of `GetNurbForm`'s control points
+/// (`ON_NurbsCurve::GetBBox`); None where `m_arc.IsValid()` fails.
+fn arc_bbox(a: &Arc) -> Option<(P3, P3)> {
+    let cvs = arc_nurb_cvs(a)?;
+    point_list_bbox(cvs.iter().map(|cv| {
+        if cv[3] == 0.0 {
+            return None;
+        }
+        let w = 1.0 / cv[3];
+        Some([w * cv[0], w * cv[1], w * cv[2]])
+    }))
+}
+
+/// `ON_ArcCurve::IsValid()` for a record read as input: increasing `m_t`, a valid arc, a
+/// radius of at least `ON_ZERO_TOLERANCE`, and coincident ends exactly when it is a circle.
+fn arc_curve_is_valid(a: &Arc) -> bool {
+    is_increasing(a.t)
+        && arc_is_valid(a)
+        && a.radius >= ON_ZERO_TOLERANCE
+        && crate::offset::points_are_coincident(3, false, &a.point(a.t.0), &a.point(a.t.1))
+            == arc_is_circle(a)
+}
+
+/// `ON_ArcCurve::Trim(trimt)` on a copy; None where it returns false.
+fn arc_trim(a: &Arc, trimt: (f64, f64)) -> Option<Arc> {
+    if !is_increasing(trimt) {
+        return None;
+    }
+    let includes = |t: f64, open: bool| {
+        on_is_valid(t) && on_is_valid(a.t.0) && on_is_valid(a.t.1) && {
+            let (lo, hi) = interval_min_max(a.t);
+            if open {
+                lo < t && t < hi
+            } else {
+                lo <= t && t <= hi
+            }
+        }
+    };
+    let proper = includes(trimt.0, false)
+        && includes(trimt.1, false)
+        && (includes(trimt.0, true) || includes(trimt.1, true));
+    if proper {
+        let norm = (
+            normalized_parameter_at(a.t, trimt.0),
+            normalized_parameter_at(a.t, trimt.1),
+        );
+        let start = a.point(trimt.0);
+        let end = a.point(trimt.1);
+        let angle = (parameter_at(a.angle, norm.0), parameter_at(a.angle, norm.1));
+        // `ON_Arc::SetAngleIntervalRadians`.
+        let set_ok = is_increasing(angle)
+            && angle.1 - angle.0 < (1.0 + ON_SQRT_EPSILON) * 2.0 * std::f64::consts::PI;
+        if angle.1 - angle.0 > ON_ZERO_TOLERANCE
+            && !crate::offset::points_are_coincident(3, false, &start, &end)
+            && set_ok
+        {
+            let mut out = a.clone();
+            out.angle = angle;
+            out.t = trimt;
+            return Some(out);
+        }
+        None
+    } else if a.t == trimt {
+        Some(a.clone())
+    } else {
+        None
+    }
+}
+
+/// `ON_ArcCurve::Split(t, left, right)` into two new arcs; None where it returns false.
+fn arc_split(a: &Arc, t: f64) -> Option<(Arc, Arc)> {
+    let dom = a.t;
+    let angles = a.angle;
+    let includes = |d: (f64, f64), x: f64| {
+        on_is_valid(x) && on_is_valid(d.0) && on_is_valid(d.1) && {
+            let (lo, hi) = interval_min_max(d);
+            lo <= x && x <= hi
+        }
+    };
+    if !includes(dom, t) {
+        return None;
+    }
+    let x = if dom == angles {
+        t
+    } else {
+        parameter_at(angles, normalized_parameter_at(dom, t))
+    };
+    if !includes(angles, x) {
+        return None;
+    }
+    let left = arc_trim(a, (dom.0, t))?;
+    let right = arc_trim(a, (t, dom.1))?;
+    Some((left, right))
+}
+
 /// An `ON_PolyCurve` (what Join makes): `m_t` (strictly increasing, one more than the
 /// segments) and its segments, each a curve this module reads.
 #[derive(Clone)]
@@ -1227,6 +1456,7 @@ impl Piece<'_> {
             Eval::Nurbs(n) => n.point(t),
             Eval::Polyline(p) => p.point(t),
             Eval::Line(l) => l.point(t),
+            Eval::Arc(a) => a.point(t),
             Eval::Poly(p) => p.point(t),
         }
     }
@@ -1811,6 +2041,9 @@ fn shape_from_record(data: &[u8]) -> Result<Shape, i32> {
 const MAX_NESTING: usize = 8;
 
 fn shape_at_depth(data: &[u8], depth: usize) -> Result<Shape, i32> {
+    // User data never changes how a curve evaluates, bounds or splits.
+    let data = crate::nurbs_record::without_user_data(data).ok_or(ERR_INPUT)?;
+    let data = &data[..];
     if let Some(r) = crate::nurbs_record::read_polycurve(data) {
         let t = r.params();
         if depth >= MAX_NESTING
@@ -1853,6 +2086,14 @@ fn shape_at_depth(data: &[u8], depth: usize) -> Result<Shape, i32> {
             t0,
             t1,
         }));
+    }
+    if let Some(arc) = crate::nearest_record::read_arc(data) {
+        // `ON_ArcCurve::IsValid`, which the caller's `IsValid` checked of the SDK curve.
+        return if arc_curve_is_valid(&arc) {
+            Ok(Shape::Arc(Box::new(arc)))
+        } else {
+            Err(ERR_INPUT)
+        };
     }
     polyline_from_record(data)
         .map(Shape::Polyline)
@@ -2960,5 +3201,63 @@ mod record_region_tests {
         };
         assert_eq!((code, count), (ERR_INPUT, 0));
         assert_eq!(out, [123.0; 10]);
+    }
+}
+
+/// `ON_ArcCurve::GetBBox` and `ON_ArcCurve::Split` against the SDK, frozen: every arc of
+/// the frozen arc pairs (standalone and polycurve segments) and arcs of radius 1e-6 to 1e8
+/// with sweeps from 1e-9 to just under a full turn, axis-aligned arcs whose middle control
+/// points `ArcDeFuzz` snaps, and circles edited to a hair over a full turn; each halved two
+/// levels deep, and split at both ends, outside, a hair inside each end and at random.
+#[cfg(test)]
+mod arc_parts_frozen {
+    use super::tests::unhex;
+    use super::*;
+    use crate::nearest_record::read_arc;
+
+    fn d(hex: &str) -> f64 {
+        f64::from_le_bytes(unhex(hex).try_into().unwrap())
+    }
+
+    #[test]
+    fn arc_bbox_and_split_match_the_sdk_bit_for_bit() {
+        let text = include_str!("../tests/fixtures/curvex_arc_parts_linux.tsv");
+        let (mut rows, mut splits, mut refusals) = (0, 0, 0);
+        for (n, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f.len(), 5, "row {n}");
+            let arc = read_arc(&unhex(f[0])).expect("arc record");
+            let want: Vec<u64> = f[1].split(',').map(|x| d(x).to_bits()).collect();
+            let (lo, hi) = arc_bbox(&arc).expect("valid arc has a box");
+            let got: Vec<u64> = lo.iter().chain(&hi).map(|v| v.to_bits()).collect();
+            assert_eq!(got, want, "row {n}: bounding box");
+            let t = d(f[2]);
+            let halves = |h: &str| -> Vec<u64> { h.split(',').map(|x| d(x).to_bits()).collect() };
+            let parts = |a: &Arc| -> Vec<u64> {
+                [a.angle.0, a.angle.1, a.t.0, a.t.1]
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect()
+            };
+            match (arc_split(&arc, t), f[3], f[4]) {
+                (None, "-", "-") => refusals += 1,
+                (Some((l, r)), lh, rh) if lh != "-" && rh != "-" => {
+                    assert_eq!(parts(&l), halves(lh), "row {n}: left half");
+                    assert_eq!(parts(&r), halves(rh), "row {n}: right half");
+                    for half in [&l, &r] {
+                        let same_circle = (half.origin, half.xaxis, half.yaxis, half.radius)
+                            == (arc.origin, arc.xaxis, arc.yaxis, arc.radius);
+                        assert!(same_circle, "row {n}: a half left the circle");
+                    }
+                    splits += 1;
+                }
+                (got, _, _) => panic!("row {n}: split {} where the SDK did not", got.is_some()),
+            }
+            rows += 1;
+        }
+        assert!(
+            (rows, splits, refusals) == (4462, 2777, 1685),
+            "{rows} {splits} {refusals}"
+        );
     }
 }
