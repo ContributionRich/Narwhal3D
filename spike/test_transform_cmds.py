@@ -70,6 +70,7 @@ class Ctx:
         self.plane = plane
         self.sel = []
         self.n = 0
+        self.undo_changes = []
 
     def add(self, geom, name):
         self.model.add_object(geom, name, 0)
@@ -98,7 +99,7 @@ class Ctx:
         return None
 
     def note_change(self, label=None):
-        pass
+        self.undo_changes.append(label)
 
     def active_cplane(self):
         return self.plane
@@ -628,12 +629,13 @@ if ob.available():
     check(done and got_proj == [(1, 4, 0), (2, 4, 0)],
           f"Move Normal: picked point (9,4,7) projects onto Wall's normal ({got_proj}, {msg!r})")
 
-    # Move Normal refuses a non-surface by name without moving anything.
+    # Move Normal refuses a curve as not implemented yet without moving anything.
     ctx = normal_ctx()
     c, msg, done = run(ctx, "move", ["Normal", "L"])
-    check(done and "L is not a surface" in (msg or "")
-          and ends(ctx.geom_by_name("L")) == [(1, 0, 0), (2, 0, 0)],
-          f"Move Normal with a curve is refused by name ({msg!r})")
+    check(done and msg == "Move: Normal from a curve is not implemented yet"
+          and ends(ctx.geom_by_name("L")) == [(1, 0, 0), (2, 0, 0)]
+          and ctx.undo_changes == [],
+          f"Move Normal with a curve is refused as not implemented yet ({msg!r})")
 
     # Non-axis-aligned tilted planar surface: plane through origin with x=(1,0,0),
     # y=(0, 0.8, -0.6) -> exact unit normal +/-(0, 0.6, 0.8).
@@ -666,6 +668,56 @@ if ob.available():
         [(0, 0.8, -0.6), (0, 1.6, -1.2)],
         [(0, -0.8, 0.6), (0, -1.6, 1.2)],
     ), f"Rotate3D SurfaceNormal 90 deg on tilted plane: ({got_tilt_rot}, {msg!r})")
+
+    # #403: Trimmed cylinder r=2, h=5 with a second box to move/rotate.
+    def cyl_box_ctx():
+        ctx = Ctx()
+        ctx.add(bridge.make_box((5, 1, 0), (6, 2, 0), 1.0), "Box")
+        ctx.model.add_object(bridge.make_cylinder((0, 0, 0), 2.0, 5.0), "Cyl", 0)
+        return ctx
+
+    def box_verts(brep):
+        return [(v.Location.X, v.Location.Y, v.Location.Z) for v in brep.Vertices]
+
+    ctx = cyl_box_ctx()
+    before = box_verts(ctx.geom_by_name("Box"))
+    c, msg, done = run(ctx, "move", ["Normal", "Cyl", "1.9,1.9,5"])
+    check(done and msg == "Move: the picked point is not on Cyl"
+          and box_verts(ctx.geom_by_name("Box")) == before and ctx.undo_changes == [],
+          f"Move Normal refuses off-trim pick (1.9,1.9,5) on Cyl ({msg!r})")
+
+    for label, pick_txt, delta in (
+        ("top cap (1,1,5)", "1,1,5", (0.0, 0.0, 3.0)),
+        ("wall (2,0,2.5)", "2,0,2.5", (3.0, 0.0, 0.0)),
+        ("bottom cap reversed (1,1,0)", "1,1,0", (0.0, 0.0, -3.0)),
+        ("above cap inside trim (1,1,5.3)", "1,1,5.3", (0.0, 0.0, 3.0)),
+    ):
+        ctx = cyl_box_ctx()
+        before = box_verts(ctx.geom_by_name("Box"))
+        c, msg, done = run(ctx, "move", ["Normal", "Cyl", pick_txt, "3"])
+        after = box_verts(ctx.geom_by_name("Box"))
+        ok = done and all(
+            math.dist(a, (b[0] + delta[0], b[1] + delta[1], b[2] + delta[2])) <= 1e-12
+            for b, a in zip(before, after)
+        )
+        check(ok, f"Move Normal on Cyl {label} dist 3 -> delta {delta} ({msg!r})")
+
+    ctx = cyl_box_ctx()
+    before = box_verts(ctx.geom_by_name("Box"))
+    c, msg, done = run(ctx, "rotate3d", ["SurfaceNormal", "Cyl", "1.9,1.9,5"])
+    check(done and msg == "Rotate3D: the picked point is not on Cyl"
+          and box_verts(ctx.geom_by_name("Box")) == before and ctx.undo_changes == [],
+          f"Rotate3D SurfaceNormal refuses off-trim pick (1.9,1.9,5) on Cyl ({msg!r})")
+
+    ctx = cyl_box_ctx()
+    before = box_verts(ctx.geom_by_name("Box"))
+    c, msg, done = run(ctx, "rotate3d", ["SurfaceNormal", "Cyl", "2,0,2.5", "90"])
+    after = box_verts(ctx.geom_by_name("Box"))
+    ok_rot = done and all(
+        math.dist(a, (b[0], 2.5 - b[2], 2.5 + b[1])) <= 1e-12
+        for b, a in zip(before, after)
+    )
+    check(ok_rot, f"Rotate3D SurfaceNormal 90 deg about Cyl wall normal at (2,0,2.5) ({msg!r})")
 else:
     print("  skip  Rotate3D SurfaceNormal & Move Normal (no OCCT)")
 
