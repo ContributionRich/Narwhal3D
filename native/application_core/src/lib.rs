@@ -8,6 +8,8 @@ pub mod master_store;
 mod object_registry;
 pub mod observation;
 mod ordinal_map;
+mod recent_files;
+pub use recent_files::{narwhal_recent_files_abi, narwhal_recent_files_json};
 mod runtime_hash;
 pub use runtime_hash::{narwhal_runtime_hash_abi, narwhal_runtime_hash_file_v1};
 mod save_jobs;

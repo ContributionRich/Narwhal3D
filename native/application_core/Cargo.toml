@@ -16,6 +16,8 @@ sha2 = "=0.10.9"
 # Command sessions (#203/#205) ship inside this already-packaged library; their
 # `nc_*` C ABI is re-exported unchanged. Path crates: provenance inventories include them.
 narwhal_command_core = { path = "../command_core" }
+# Shared recent-files (MRU) contract (#519), also linked directly by native/welcome.
+narwhal-startup = { path = "../startup" }
 
 [profile.dev]
 debug = 0

@@ -99,6 +99,7 @@
       "native/startup/Cargo.toml",
       "native/startup/src/lib.rs",
       "native/startup/src/admission.rs",
+      "native/startup/src/recent_files.rs",
       "native/startup/src/request.rs",
       "native/startup/src/fixtures.rs"
     ]
@@ -1194,6 +1195,8 @@
       "native/application_core/OPENNURBS_LICENSE",
       "native/application_core/include/narwhal_application_core.h",
       "native/application_core/src/lib.rs",
+      "native/application_core/src/recent_files.rs",
+      "native/application_core/tests/recent_files_protocol.rs",
       "native/application_core/src/runtime_hash.rs",
       "native/application_core/tests/runtime_hash_protocol.rs",
       "native/application_core/src/session.rs",

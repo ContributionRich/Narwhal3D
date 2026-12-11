@@ -2446,6 +2446,31 @@
       },
       "issue": null,
       "note": "Parity MEASURED before deletion against the Python body on 8 cases (constant, three edges, variable law, reversed anchors, mismatched anchors, empty, mixed law, cylinder rim): identical results to 1e-12 and the same refusals. bytes = 3245 retired helpers + 1972 net shrink of bevel_edge_sections."
+    },
+    {
+      "id": "recent-files-mru-store",
+      "python_file": "narwhal3d/recent_files.py",
+      "symbols": [
+        "RecentFiles"
+      ],
+      "bytes": 3520,
+      "native_adapter": null,
+      "native_replacement": "native/startup/src/recent_files.rs RecentFiles + read_welcome_recent (linked directly by native/welcome) and native/application_core/src/recent_files.rs narwhal_recent_files_abi + narwhal_recent_files_json",
+      "status": "retired",
+      "reachable": "none: narwhal3d/recent_files.py deleted; narwhal3d/file_commands.py calls native_document_session.recent_files_call with no Python fallback and native/welcome calls narwhal_startup::recent_files::read_welcome_recent directly",
+      "evidence": {
+        "tests": [
+          "native/startup/src/recent_files.rs",
+          "native/application_core/tests/recent_files_protocol.rs",
+          "spike/test_file_commands.py"
+        ],
+        "mutants": [
+          "native/startup/src/recent_files.rs add_with_cwd drops de-duplication (self.items.retain removed): duplicate_paths_normalize_and_deduplicate_to_one_entry RED and abi_round_trip_dedup_limit_existence_tolerant_load_and_atomic_save RED",
+          "retired symbol RecentFiles reintroduced in narwhal3d/recent_files.py: ledger check RED"
+        ]
+      },
+      "issue": 519,
+      "note": "Single Rust MRU contract shared by native/welcome (display cap 8) and narwhal3d/file_commands.py via narwhal_application_core C ABI (storage limit 10, lexical path normalization, existence filtering preserving missing entries across save/load, atomic sibling save, tolerant JSON load)."
     }
   ]
 }

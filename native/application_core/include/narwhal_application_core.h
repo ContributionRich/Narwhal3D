@@ -127,6 +127,15 @@ int32_t narwhal_master_store_object_stats_v1(uint64_t *bound);
 /* 1 in *equal when two snapshots hold the same (key, generation, recipe) entries and
  * the same object bindings. */
 int32_t narwhal_master_store_snapshot_equal_v1(uint64_t a, uint64_t b, uint8_t *equal);
+/* Shared recent-files (MRU) ABI1 (#519): delegates to narwhal_startup::recent_files.
+ * UTF-8 JSON request/reply, same descriptor, overlap and minimum-output (4096) contract
+ * as narwhal_session_json. Input <=1 MiB. Operations:
+ *   {"op":"add","store":"...","path":"...","limit":10} -> {"status":"ok","path":"..."}
+ *   {"op":"items","store":"...","limit":10,"include_missing":false} -> {"status":"ok","items":[...]}
+ */
+uint32_t narwhal_recent_files_abi(void); /* 1 */
+ptrdiff_t narwhal_recent_files_json(const uint8_t *input, size_t length,
+                                    uint8_t *output, size_t capacity);
 #ifdef __cplusplus
 }
 #endif

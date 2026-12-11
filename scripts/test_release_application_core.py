@@ -44,7 +44,8 @@ EXPORTS = ("narwhal_history_abi", "narwhal_history_json",
            "narwhal_session_abi", "narwhal_session_json")
 JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
                "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
-               "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1")
+               "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
+               "narwhal_recent_files_abi", "narwhal_recent_files_json")
 COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
                    "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
@@ -71,6 +72,8 @@ def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1):
         setattr(library,f"narwhal_{kind}_jobs_json",lambda:None)
     library.narwhal_runtime_hash_abi = lambda: runtime_hash_abi
     library.narwhal_runtime_hash_file_v1 = lambda: None
+    library.narwhal_recent_files_abi = lambda: 1
+    library.narwhal_recent_files_json = lambda: None
     for symbol in COMMAND_EXPORTS:
         setattr(library, symbol, lambda: 1)
     for symbol in missing:
@@ -92,7 +95,7 @@ def execute_probe(command, **kwargs):
 
 def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi=1):
     """Small mapped x86-64 DLL with real export RVAs, ordinals and imports."""
-    data = bytearray(0x1200)
+    data = bytearray(0x2200)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3c, 0x80)
     data[0x80:0x84] = b"PE\0\0"
@@ -100,21 +103,21 @@ def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi
     struct.pack_into("<H", data, 0x98, 0x20b)
     struct.pack_into("<I", data, 0x98 + 60, 0x200)
     struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, 0x100, 0x1100, 40)
-    struct.pack_into("<IIII", data, 0x188 + 8, 0x1000, 0x1000, 0x1000, 0x200)
+    struct.pack_into("<IIII", data, 0x188 + 8, 0x2000, 0x1000, 0x2000, 0x200)
     def at(rva):
         return rva - 0x1000 + 0x200
     results = {"narwhal_history_abi": history_abi, "narwhal_object_registry_abi": registry_abi,
                "narwhal_object_observation_abi": observation_abi}
     symbols = [name for name in WINDOWS_EXPORTS if name not in missing]
-    # Tables sized for up to 32 exports: ordinals 0x1040, names 0x1500, functions 0x1580;
-    # name strings at 0x1800 (32 bytes each), clear of the tables.
-    assert len(symbols) <= 32
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1580, 0x1500, 0x1040)
+    # Tables sized for up to 64 exports: ordinals 0x1200, names 0x1300, functions 0x1400;
+    # stubs at 0x1600 (16 bytes each), name strings at 0x1a00 (32 bytes each).
+    assert len(symbols) <= 64
+    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1400, 0x1300, 0x1200)
     for index, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1800 + 0x20 * index, 0x1600 + 0x10 * index
-        struct.pack_into("<I", data, at(0x1500) + 4 * index, name_rva)
-        struct.pack_into("<I", data, at(0x1580) + 4 * index, function_rva)
-        struct.pack_into("<H", data, at(0x1040) + 2 * index, index)
+        name_rva, function_rva = 0x1a00 + 0x20 * index, 0x1600 + 0x10 * index
+        struct.pack_into("<I", data, at(0x1300) + 4 * index, name_rva)
+        struct.pack_into("<I", data, at(0x1400) + 4 * index, function_rva)
+        struct.pack_into("<H", data, at(0x1200) + 2 * index, index)
         value = symbol.encode() + b"\0"
         data[at(name_rva):at(name_rva) + len(value)] = value
         result = results.get(symbol, abi)
@@ -162,7 +165,7 @@ class ApplicationPackaging(unittest.TestCase):
             (root / "launch/narwhal3d.png").write_bytes(b"icon")
             self.assertEqual({k: v for k, v in mac_build.source_inputs(root).items()
                               if k.startswith(("native/application_core/", "native/command_core/",
-                                                "native/pure_core/"))}, inputs)
+                                                "native/pure_core/", "native/startup/"))}, inputs)
         self.assertIn("native/command_core/src/engine.rs", inputs)
         self.assertIn("native/pure_core/src/coords_owned.rs", inputs)
         notices = (ROOT / "licenses/Native-Rust-Dependencies.txt").read_text()
@@ -690,7 +693,7 @@ class ApplicationPackaging(unittest.TestCase):
             crate = source / "native/application_core"
             crate.mkdir(parents=True)
             (crate / "Cargo.toml").write_text("source fixture")
-            for path_crate in ("command_core", "pure_core"):
+            for path_crate in ("command_core", "pure_core", "startup"):
                 (source / "native" / path_crate).mkdir(parents=True)
                 (source / "native" / path_crate / "Cargo.toml").write_text(path_crate)
             snapshot = root / "before.json"
