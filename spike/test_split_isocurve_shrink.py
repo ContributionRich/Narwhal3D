@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Tests for Split Isocurve and Shrink (Issue #46).
 
-Runs deterministic pure-core Rust DLL parity, refusal, and mocked SplitCmd
-state-machine checks everywhere (including Windows hosts via ``--native-only``),
-and runs full NarwhalModel / OCCT exact surface-split, Shrink=Yes domain-trimming,
+Runs Python ctypes adapter failure checks and mocked SplitCmd state-machine
+checks everywhere (including Windows hosts via ``--native-only``), and runs
+full NarwhalModel / OCCT exact surface-split, Shrink=Yes domain-trimming,
 recipe rebuild, and single-Undo-step tests when rhino3dm + OCP are available.
+Pure planner parity and refusal cases live in Rust (`split_isocurve.rs`).
 
 Missing rhino3dm/OCP in default mode fails loudly rather than silently skipping
 full surface-split verification.
@@ -13,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import math
 import os
 from pathlib import Path
 import sys
@@ -74,72 +74,8 @@ _ensure_native_library()
 native_split = _load("narwhal3d.native_split_isocurve", "narwhal3d/native_split_isocurve.py")
 
 
-def _reference_plan(u_domain, v_domain, direction, uv_points, *, u_period=0.0, v_period=0.0,
-                    param_tol=0.0):
-    """Independent Python oracle for parity comparison against Rust pure_core."""
-    d_norm = direction.strip().lower()
-    if d_norm not in ("u", "v", "both"):
-        raise ValueError("direction")
-    u0, u1 = u_domain
-    v0, v1 = v_domain
-    if not (math.isfinite(u0) and math.isfinite(u1) and u1 > u0):
-        raise ValueError("domain")
-    if not (math.isfinite(v0) and math.isfinite(v1) and v1 > v0):
-        raise ValueError("domain")
-    if not uv_points:
-        raise ValueError("empty")
-    u_eps = param_tol if param_tol > 0 else max((u1 - u0) * 1e-9, 1e-12)
-    v_eps = param_tol if param_tol > 0 else max((v1 - v0) * 1e-9, 1e-12)
-
-    def wrap(val, lo, hi, period, eps):
-        if period <= 0 or (lo - eps <= val <= hi + eps):
-            return val
-        w = val - math.floor((val - lo) / period) * period
-        if w < lo - eps:
-            w += period
-        elif w > hi + eps and (w - period) >= lo - eps:
-            w -= period
-        return w
-
-    us, vs = [], []
-    # Reference CAD convention (`Surface.IsoCurve`):
-    # Direction=U -> U isocurve (u varies, v is constant -> v_params).
-    # Direction=V -> V isocurve (v varies, u is constant -> u_params).
-    need_const_v = d_norm in ("u", "both")
-    need_const_u = d_norm in ("v", "both")
-    for raw_u, raw_v in uv_points:
-        if not (math.isfinite(raw_u) and math.isfinite(raw_v)):
-            raise ValueError("non-finite")
-        u = wrap(raw_u, u0, u1, u_period, u_eps)
-        v = wrap(raw_v, v0, v1, v_period, v_eps)
-        if not (u0 - u_eps <= u <= u1 + u_eps and v0 - v_eps <= v <= v1 + v_eps):
-            raise ValueError("out-of-domain")
-        if need_const_u and not (u0 + u_eps < u < u1 - u_eps):
-            raise ValueError("boundary")
-        if need_const_v and not (v0 + v_eps < v < v1 - v_eps):
-            raise ValueError("boundary")
-        if need_const_u:
-            us.append(u)
-        if need_const_v:
-            vs.append(v)
-
-    def dedup(vals, eps):
-        out = []
-        for x in sorted(vals):
-            if not out or abs(x - out[-1]) > eps:
-                out.append(x)
-        return tuple(out)
-
-    canon = {"u": "U", "v": "V", "both": "Both"}[d_norm]
-    return native_split.IsocurveSplitPlan(
-        direction=canon,
-        u_params=dedup(us, u_eps),
-        v_params=dedup(vs, v_eps),
-    )
-
-
 class NativeIsocurvePlanTests(unittest.TestCase):
-    """Deterministic Rust DLL parity & refusal tests runnable without rhino3dm."""
+    """Python ctypes adapter failure tests runnable without rhino3dm."""
 
     def test_missing_or_empty_library_is_refused(self):
         prev = os.environ.get("NARWHAL_PURE_CORE")
@@ -158,60 +94,6 @@ class NativeIsocurvePlanTests(unittest.TestCase):
             else:
                 os.environ.pop("NARWHAL_PURE_CORE", None)
             native_split._reset_for_tests()
-
-    def test_rust_matches_independent_reference_for_u_v_both_and_periodic(self):
-        cases = [
-            # Direction=U (constant v): u=0 on U-boundary is allowed; v must be strictly interior
-            ((0.0, 10.0), (0.0, 10.0), "U", [(0.0, 7.0), (10.0, 3.0), (8.0, 3.0 + 5e-10)], 0.0, 0.0, 1e-9),
-            # Direction=V (constant u): v=0 on V-boundary is allowed; u must be strictly interior
-            ((0.0, 10.0), (-4.0, 6.0), "v", [(3.0, -4.0), (7.5, 6.0), (3.0, 1.0)], 0.0, 0.0, 1e-9),
-            ((-2.0, 8.0), (1.0, 5.0), "Both", [(3.0, 2.5), (0.5, 4.0), (3.0, 2.5)], 0.0, 0.0, 0.0),
-            # Periodic U domain with Direction=V wraps u into (0, 2*pi)
-            ((0.0, 2.0 * math.pi), (0.0, 12.0), "V", [(-0.75, 6.0), (2.0 * math.pi + 1.25, 4.0)], 2.0 * math.pi, 0.0, 0.0),
-        ]
-        for u_dom, v_dom, direction, pts, up, vp, tol in cases:
-            got = native_split.plan_isocurve_split(
-                u_dom, v_dom, direction, pts, u_period=up, v_period=vp, param_tol=tol
-            )
-            want = _reference_plan(
-                u_dom, v_dom, direction, pts, u_period=up, v_period=vp, param_tol=tol
-            )
-            self.assertEqual(got, want)
-
-    def test_u_isocurve_is_constant_v_and_v_isocurve_is_constant_u(self):
-        # Asymmetric pick (u=3, v=1) on [0, 10] x [0, 6]:
-        # Direction=U -> U isocurve (u varies, v=1 constant) -> v_params=(1.0,), u_params=()
-        # Direction=V -> V isocurve (v varies, u=3 constant) -> u_params=(3.0,), v_params=()
-        plan_u = native_split.plan_isocurve_split((0.0, 10.0), (0.0, 6.0), "U", [(3.0, 1.0)])
-        self.assertEqual(plan_u.u_params, ())
-        self.assertEqual(plan_u.v_params, (1.0,))
-
-        plan_v = native_split.plan_isocurve_split((0.0, 10.0), (0.0, 6.0), "V", [(3.0, 1.0)])
-        self.assertEqual(plan_v.u_params, (3.0,))
-        self.assertEqual(plan_v.v_params, ())
-
-    def test_refuses_invalid_direction_domain_boundary_and_out_of_domain(self):
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split((0.0, 10.0), (0.0, 10.0), "Diag", [(5.0, 5.0)])
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split((10.0, 0.0), (0.0, 10.0), "U", [(5.0, 5.0)])
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split((0.0, 10.0), (0.0, 10.0), "U", [])
-        # Direction=U requires v strictly interior -> v=0.0 is refused
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split((0.0, 10.0), (0.0, 10.0), "U", [(5.0, 0.0)])
-        # Direction=V requires u strictly interior -> u=10.0 is refused
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split((0.0, 10.0), (0.0, 10.0), "V", [(10.0, 5.0)])
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split((0.0, 10.0), (0.0, 10.0), "Both", [(5.0, 0.0)])
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split((0.0, 10.0), (0.0, 10.0), "U", [(-1.0, 5.0)])
-        with self.assertRaises(ValueError):
-            native_split.plan_isocurve_split(
-                (0.0, 2.0 * math.pi), (0.0, 10.0), "V", [(2.0 * math.pi, 5.0)],
-                u_period=2.0 * math.pi,
-            )
 
 
 def _install_mock_r3_if_needed():

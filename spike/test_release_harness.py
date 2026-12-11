@@ -40,7 +40,7 @@ LIVE_SUITES = (
     'test_preferences_gui.py', 'test_window_overlay_gui.py', 'test_native_painter_gui.py',
     'test_gumball_extrude_scale_gui.py',
     'test_face_pick_gui.py',
-    'test_edge_pick_gui.py', 'test_workspace_dialogs_gui.py',
+    'test_edge_pick_gui.py', 'test_split_isocurve_pick_gui.py', 'test_workspace_dialogs_gui.py',
 )
 BUG_LIVE = ('test_right_dock_rmb_gui.py', 'test_project_to_cplane_gui.py',
             'test_report121_124_gui.py', 'test_trim_live_performance_gui.py')
