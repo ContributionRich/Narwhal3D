@@ -274,6 +274,25 @@ fn test_translated_and_tilted_axis_frame() {
     .unwrap();
     assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
 
+    // The Revolve step must carry the supplied axis/sweep/solid unchanged, so
+    // downstream admission revolves the transformed profile about this axis.
+    match &batch.steps[1].action {
+        Action::Revolve {
+            source,
+            axis_start,
+            axis_end,
+            start_degrees,
+            end_degrees,
+            solid,
+        } => {
+            assert_eq!(source, "meridian_profile");
+            assert_eq!(*axis_start, [10.0, -3.0, 5.0]);
+            assert_eq!(*axis_end, [10.0, -2.0, 6.0]);
+            assert_eq!((*start_degrees, *end_degrees, *solid), (0.0, 360.0, false));
+        }
+        _ => panic!("Second step is not Revolve"),
+    }
+
     let points = match &batch.steps[0].action {
         Action::Nurbs { points, .. } => points.clone(),
         _ => panic!("First step is not Nurbs"),
@@ -354,6 +373,103 @@ fn test_y_parallel_axis_fallback_frame() {
         ],
         "Y-parallel axis must use the fallback radial frame"
     );
+}
+
+#[test]
+fn test_x_axis_frame() {
+    // Axis along +X from (5,2,3): axial=+X, radial=Y x X=-Z, so a control
+    // (r,h) lands at (5+h, 2, 3-r). The raw cubic midpoint is (r=2,h=2),
+    // hence the world midpoint (7,2,1).
+    let raw = [[2.0, 0.0], [3.0, 1.0], [1.0, 3.0], [2.0, 4.0]];
+    let controls = make_controls(&raw, 1.0);
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [5.0, 2.0, 3.0],
+        [6.0, 2.0, 3.0],
+        0.0,
+        360.0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
+
+    let points = match &batch.steps[0].action {
+        Action::Nurbs { points, .. } => points.clone(),
+        _ => panic!("First step is not Nurbs"),
+    };
+    let expected: Vec<[f64; 4]> = raw
+        .iter()
+        .map(|&[r, h]| [5.0 + h, 2.0, 3.0 - r, 1.0])
+        .collect();
+    assert_eq!(points, expected, "X axis must use radial=-Z, axial=+X");
+    match &batch.steps[1].action {
+        Action::Revolve {
+            axis_start,
+            axis_end,
+            ..
+        } => {
+            assert_eq!(*axis_start, [5.0, 2.0, 3.0]);
+            assert_eq!(*axis_end, [6.0, 2.0, 3.0]);
+        }
+        _ => panic!("Second step is not Revolve"),
+    }
+
+    let cartesian: Vec<[f64; 3]> = points.iter().map(|p| [p[0], p[1], p[2]]).collect();
+    assert_eq!(cubic_midpoint3(&cartesian), [7.0, 2.0, 1.0]);
+}
+
+#[test]
+fn test_reversed_z_axis_frame() {
+    // Axis from (10,0,4) toward (10,0,3): axial=-Z, radial=Y x (-Z)=-X, so a
+    // control (r,h) lands at (10-r, 0, 4-h). The raw cubic midpoint is
+    // (r=2,h=2), hence the world midpoint (8,0,2).
+    let raw = [[2.0, 0.0], [3.0, 1.0], [1.0, 3.0], [2.0, 4.0]];
+    let controls = make_controls(&raw, 1.0);
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [10.0, 0.0, 4.0],
+        [10.0, 0.0, 3.0],
+        0.0,
+        360.0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
+
+    let points = match &batch.steps[0].action {
+        Action::Nurbs { points, .. } => points.clone(),
+        _ => panic!("First step is not Nurbs"),
+    };
+    let expected: Vec<[f64; 4]> = raw
+        .iter()
+        .map(|&[r, h]| [10.0 - r, 0.0, 4.0 - h, 1.0])
+        .collect();
+    assert_eq!(
+        points, expected,
+        "reversed Z axis must use radial=-X, axial=-Z"
+    );
+    match &batch.steps[1].action {
+        Action::Revolve {
+            axis_start,
+            axis_end,
+            ..
+        } => {
+            assert_eq!(*axis_start, [10.0, 0.0, 4.0]);
+            assert_eq!(*axis_end, [10.0, 0.0, 3.0]);
+        }
+        _ => panic!("Second step is not Revolve"),
+    }
+
+    let cartesian: Vec<[f64; 3]> = points.iter().map(|p| [p[0], p[1], p[2]]).collect();
+    assert_eq!(cubic_midpoint3(&cartesian), [8.0, 0.0, 2.0]);
 }
 
 #[test]
