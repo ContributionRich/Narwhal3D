@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "bridge-display-mesh-part-tree",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_spec_parts"
+      ],
+      "bytes": 1967,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_mesh_tree.rs narwhal_pure_core_mesh_tree_packet_v1",
+      "status": "retired",
+      "reachable": "none: bridge._spec_parts delegates preorder mesh-part tree assembly directly to pure_core via native_preview.build_mesh_part_tree fail-closed with no Python traversal or descendant-counting fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_mesh_tree.rs",
+          "spike/test_async_display_host.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_mesh_tree.rs group descendants counted direct children only (children.len()) instead of full subtree (packet.parts.len() - finished.part_idx - 1): literal_control_root_a_g_b_c_safe_and_c_abi RED (root descendants 2 != expected 4)"
+        ]
+      },
+      "issue": 760,
+      "inline": true,
+      "note": "Deleted inline recursive preorder traversal, descendant counting, and MeshPart field assembly in bridge._spec_parts; thin host wrapper now delegates fail-closed to native_preview.build_mesh_part_tree (narwhal_pure_core_mesh_tree_packet_v1) and returns the caller-owned ctypes Part array and buffer lifetime handle."
     }
   ]
 }

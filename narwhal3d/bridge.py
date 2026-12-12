@@ -2084,56 +2084,11 @@ def curve_display_spec(curve, tolerance=None, seg_cache=None):
 
 def _spec_parts(spec, Part):
     """The preorder part array of `spec` and the buffers it points into."""
-    import ctypes as c
-
-    import numpy as np
-
-    keep, parts = [], []
-
-    def ptr(array):
-        if array is None or len(array) == 0:
-            return None
-        array = np.ascontiguousarray(array)
-        keep.append(array)
-        return array.ctypes.data
-
-    def visit(node, matrix):
-        index = len(parts)
-        parts.append(None)
-        part = Part()
-        part.version, part.size = 1, c.sizeof(Part)
-        part.matrix = ptr(matrix)
-        if isinstance(node, DisplayMeshGroup):
-            for child, child_matrix in node.children:
-                visit(child, child_matrix)
-            part.flags = 1                                   # NH_SCENE_PART_GROUP
-            part.descendants = len(parts) - index - 1
-        else:
-            pos = np.ascontiguousarray(node.positions(), dtype=np.float64).reshape(-1)
-            offsets, indices = node.polygons()
-            loose = np.asarray(node._loose, dtype=np.uint32).reshape(-1)
-            split = (np.zeros(0, np.uint32) if node.split_edges is None else
-                     np.asarray(node.split_edges, dtype=np.uint32).reshape(-1))
-            program = np.asarray(node.program, dtype=np.uint8)
-            part.positions = ptr(pos)
-            part.face_count = len(offsets) - 1
-            part.face_offsets = ptr(offsets) if part.face_count else None
-            part.face_indices = ptr(indices)
-            part.loose_edges, part.loose_edge_count = ptr(loose), len(loose) // 2
-            part.split_edges, part.split_edge_count = ptr(split), len(split) // 2
-            part.program, part.program_length = ptr(program), len(program)
-            if node.uv_frame is not None:
-                part.uv_frame = ptr(np.asarray(node.uv_frame, dtype=np.float64))
-            part.vertex_count = len(pos) // 3
-            part.weld_distance = node.params.get("weld_distance", 0.0)
-            part.sharp_angle = node.params.get("sharp_angle", 0.0)
-            part.dissolve_angle = node.params.get("dissolve_angle", 0.0)
-        parts[index] = part
-
-    visit(spec, None)
-    array = (Part * len(parts))(*parts)
-    keep.append(array)
-    return array, keep
+    if __package__:
+        from . import native_preview
+    else:
+        import native_preview
+    return native_preview.build_mesh_part_tree(spec, Part, DisplayMeshGroup)
 
 
 def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=None,
