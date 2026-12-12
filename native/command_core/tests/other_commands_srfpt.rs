@@ -5,12 +5,12 @@
 //! values derived from another call to the planner.
 
 use narwhal_command_core::other_commands::srfpt::v1::{
-    ComponentKindV1, ComponentRefV1, CornerSurfaceKindV1, CornerSurfaceProducerV1,
-    CorrelationV1, ErrorCodeV1, EventV1, EventValueV1, FamilyInputV1,
+    ComponentKindV1, ComponentRefV1, CornerSurfaceKindV1, CornerSurfaceProducerV1, CorrelationV1,
+    ErrorCodeV1, ErrorV1, EventV1, EventValueV1, FamilyFieldV1, FamilyInputV1,
     FamilyOptionActionV1, FamilyPlanV1, FamilyServiceKindV1, FamilyServiceRequestV1,
     FamilyServiceResultV1, HistoryIntentV1, InputV1, OperandRefV1, ParsedInputV1, PlanV1,
-    SCHEMA_VERSION_V1, ServiceCorrelationV1, ServiceReplyV1, Session, SrfPtOperationV1,
-    StepOutcomeV1,
+    ServiceCorrelationV1, ServiceReplyV1, Session, SrfPtOperationV1, StepOutcomeV1,
+    SCHEMA_VERSION_V1,
 };
 
 const DOC: [u8; 16] = [17; 16];
@@ -697,6 +697,109 @@ fn named_refusal_reply_is_terminal_refused() {
         s.feed(corner(41, 7, [0.0, 0.0, 0.0])).unwrap_err().code,
         ErrorCodeV1::AlreadyComplete
     );
+}
+
+fn named_refusal_event(
+    session_id: u64,
+    request: u64,
+    pending: ServiceCorrelationV1,
+    nested: Option<CorrelationV1>,
+) -> EventV1 {
+    EventV1 {
+        schema_version: 1,
+        correlation: corr(session_id, request),
+        value: EventValueV1::ServiceReply(ServiceReplyV1 {
+            schema_version: 1,
+            correlation: pending,
+            result: FamilyServiceResultV1::NamedRefusal {
+                error: ErrorV1 {
+                    schema_version: 1,
+                    code: ErrorCodeV1::InvalidCornerConfiguration,
+                    correlation: nested,
+                    field: FamilyFieldV1::Corners,
+                    diagnostic: "the first three corners are in a line".into(),
+                    retryable: false,
+                },
+            },
+        }),
+    }
+}
+
+#[test]
+fn named_refusal_nested_correlation_must_match_local_session() {
+    let (mut s, pending) = drive_to_triangle_pending(41);
+    let watermark = s.last_request_id();
+
+    let foreign_session = CorrelationV1 {
+        session_id: 42,
+        ..corr(41, 6)
+    };
+    let foreign_document = CorrelationV1 {
+        document_id: [23; 16],
+        ..corr(41, 6)
+    };
+    let stale_revision = CorrelationV1 {
+        document_revision: 6,
+        ..corr(41, 6)
+    };
+    let nil_document = CorrelationV1 {
+        document_id: [0; 16],
+        ..corr(41, 6)
+    };
+    let nil_session = CorrelationV1 {
+        session_id: 0,
+        ..corr(41, 6)
+    };
+    let nil_request = CorrelationV1 {
+        request_id: 0,
+        ..corr(41, 6)
+    };
+    let wrong_request = CorrelationV1 {
+        request_id: 7,
+        ..corr(41, 6)
+    };
+
+    for (nested, code) in [
+        (foreign_session, ErrorCodeV1::InvalidIdentity),
+        (foreign_document, ErrorCodeV1::InvalidIdentity),
+        (stale_revision, ErrorCodeV1::StaleRevision),
+        (nil_document, ErrorCodeV1::InvalidIdentity),
+        (nil_session, ErrorCodeV1::InvalidIdentity),
+        (nil_request, ErrorCodeV1::InvalidIdentity),
+        (wrong_request, ErrorCodeV1::ReplyMismatch),
+    ] {
+        let err = s
+            .feed(named_refusal_event(41, 6, pending, Some(nested)))
+            .unwrap_err();
+        assert_eq!(err.code, code, "nested correlation {nested:?}");
+        assert!(
+            !s.is_closed(),
+            "nested correlation {nested:?} closed the session"
+        );
+        assert_eq!(s.last_request_id(), watermark);
+    }
+
+    // The pending request survives every rejection: a corrected reply at the
+    // same request ID is accepted as terminal once.
+    let step = s
+        .feed(named_refusal_event(41, 6, pending, Some(corr(41, 6))))
+        .unwrap();
+    assert!(matches!(
+        step.outcome,
+        StepOutcomeV1::Refused { terminal: true, .. }
+    ));
+    assert!(s.is_closed());
+}
+
+#[test]
+fn named_refusal_without_nested_correlation_remains_terminal() {
+    let (mut s, pending) = drive_to_triangle_pending(41);
+    let step = s.feed(named_refusal_event(41, 6, pending, None)).unwrap();
+    assert!(matches!(
+        step.outcome,
+        StepOutcomeV1::Refused { terminal: true, .. }
+    ));
+    assert!(s.is_closed());
 }
 
 #[test]

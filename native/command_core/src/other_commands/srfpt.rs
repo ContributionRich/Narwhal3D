@@ -995,6 +995,40 @@ pub mod v1 {
 
             match reply.result {
                 FamilyServiceResultV1::NamedRefusal { error } => {
+                    if let Some(nested) = error.correlation {
+                        if nested.session_id != self.session_id
+                            || nested.document_id != self.document_id
+                        {
+                            return Err(make_error(
+                                ErrorCodeV1::InvalidIdentity,
+                                Some(correlation),
+                                FamilyFieldV1::ServiceReply,
+                                "nested refusal correlation session_id or document_id does not match this session",
+                                false,
+                            ));
+                        }
+                        if nested.document_revision != self.document_revision {
+                            return Err(make_error(
+                                ErrorCodeV1::StaleRevision,
+                                Some(correlation),
+                                FamilyFieldV1::ServiceReply,
+                                format!(
+                                    "nested refusal document_revision {} does not match session revision {}",
+                                    nested.document_revision, self.document_revision
+                                ),
+                                false,
+                            ));
+                        }
+                        if nested.request_id != correlation.request_id {
+                            return Err(make_error(
+                                ErrorCodeV1::ReplyMismatch,
+                                Some(correlation),
+                                FamilyFieldV1::ServiceReply,
+                                "nested refusal request_id does not match the reply event request_id",
+                                false,
+                            ));
+                        }
+                    }
                     self.last_request_id = correlation.request_id;
                     self.phase = Phase::Closed;
                     self.pending = None;
@@ -1269,6 +1303,20 @@ pub mod v1 {
                                 ),
                                 false,
                             ));
+                        }
+                        if let Some(nested) = error.correlation {
+                            if nested.session_id == 0
+                                || nested.request_id == 0
+                                || is_nil_id(nested.document_id)
+                            {
+                                return Err(make_error(
+                                    ErrorCodeV1::InvalidIdentity,
+                                    correlation,
+                                    FamilyFieldV1::ServiceReply,
+                                    "nested refusal correlation requires nonzero session_id, nonzero request_id, and nonnil document_id",
+                                    false,
+                                ));
+                            }
                         }
                         validate_text_bounds(
                             &error.diagnostic,
