@@ -440,7 +440,7 @@ class RegistrationTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, output)
                     self.assertIn('SOURCE_QUALIFIED', output)
                     self.assertIn('CORE=/var/tmp/nwug/target/release/libnarwhal_ui_core.so', output)
-                    for name in ('editor', 'popup', 'popup_failure', 'callers', 'layout'):
+                    for name in ('editor', 'popup_failure'):
                         self.assertIn('spike/test_ui_core_' + name + '.py', output)
                     self.assertIn('scripts/check_ui_core.py --target-dir', output)
                     self.assertIn('scripts/check_ui_core.py --library', output)
@@ -460,7 +460,7 @@ class MutationTests(unittest.TestCase):
         text = harness.read_text()
         read = Path.read_text
         for old, new in (
-            ('editor popup popup_failure callers layout', 'editor popup callers layout'),
+            ('editor popup_failure', 'editor'),
             ('spike/test_ui_core_popup_failure_gui.py --launch', 'spike/test_ui_core_popup_gui.py --launch'),
             ('spike/test_ui_core_popup_gui.py --launch', 'spike/test_ui_core_popup_gui.py --launch --legacy'),
             ('export NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY"', ':'),

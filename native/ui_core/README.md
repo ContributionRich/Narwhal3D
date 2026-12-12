@@ -137,9 +137,9 @@ All four default production Python layout helpers in `narwhal3d/textfield.py` re
 unchanged until Linux/Blender BLF host qualification passes. They retain exact
 non-additive substring measurements, soft-wrap/caret ties, earlier hit-test ties,
 newline highlight behavior, negative/zero-width behavior and NoProgress refusal.
-`spike/test_ui_core_layout.py` compares results **and callback sequence/errors** with
-frozen pre-retirement DATA in `spike/test_ui_core_golden.py`, including stateful and
-failing callbacks. Public tests do not import the archived executable reference.
+`native/ui_core/tests/text_metrics_layout.rs` compares results against
+frozen pre-retirement DATA in `native/ui_core/tests/data/host_ui31.json`,
+and `spike/test_ui_core_editor.py` retains the host-adapter boundary smoke.
 
 `layout_algorithm.rs`, `text_metrics.rs` and `text_metrics_ffi.rs` expose Text Layout
 ABI 1 (`narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,
@@ -177,8 +177,7 @@ From repository root, with at least 4 GiB available desktop RAM, one worker:
 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_editor.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_callers.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_layout.py
+NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_failure.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_mutations.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_benchmark.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_textfield.py

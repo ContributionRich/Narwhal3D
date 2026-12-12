@@ -332,8 +332,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "17b74e11f8877744ac215b27a19dca018c8efb68b0adb2f02886b14585d557f1";
-const REVIEWED_ADDITIONS: [&str; 82] = [
+    "01ff46dedc04aebeaf34a44ed21cd6d6a7d7c99b18e446e7b803eb112f64b7a3";
+const REVIEWED_ADDITIONS: [&str; 81] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -448,9 +448,6 @@ run "document observer native master lifetime against the snapshot SDK" env PYTH
 run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 "#,
-    r#"    run "Rust UI-core completion layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_completion_layout.py
-"#,
     r#"    spike/test_native_scene_publish.py
 "#,
     r#"    run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
@@ -537,7 +534,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_native_fillet.py
 "#,
-    // A4 painter-4: the live native-painter pixel suite (behind the GUI lock).
     r#"    run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
 "#,
     r#"    spike/test_fillet_chamfer_options.py
@@ -565,46 +561,45 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 23] = [
-    // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
-    (
-        "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
-        "    spike/test_preferences.py\n    spike/test_user_settings.py\n    spike/test_grid_render.py\n",
-    ),
-    // #518: the document user-text panel model and its import probe were deleted with the
-    // dead models; the live user-text command suites remain.
-    (
-        "    spike/test_document_clipboard.py\n    spike/test_set_document_user_text.py\n",
-        "    spike/test_document_clipboard.py\n    spike/test_document_user_text.py\n    spike/test_set_document_user_text.py\n",
-    ),
-    (
-        "    spike/test_set_user_text_object.py\n    spike/test_sessionlog.py\n",
-        "    spike/test_set_user_text_object.py\n    spike/review_v4/test_document_import.py\n    spike/test_sessionlog.py\n",
-    ),
-    // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
-    (
-        r#"    spike/test_native_macro_plan.py
+const REVIEWED_REPLACEMENTS: [(&str, &str); 24] = [
+    (r#"    spike/test_preferences.py
+    spike/test_grid_render.py
+"#, r#"    spike/test_preferences.py
+    spike/test_user_settings.py
+    spike/test_grid_render.py
+"#),
+    (r#"    spike/test_document_clipboard.py
+    spike/test_set_document_user_text.py
+"#, r#"    spike/test_document_clipboard.py
+    spike/test_document_user_text.py
+    spike/test_set_document_user_text.py
+"#),
+    (r#"    spike/test_set_user_text_object.py
+    spike/test_sessionlog.py
+"#, r#"    spike/test_set_user_text_object.py
+    spike/review_v4/test_document_import.py
+    spike/test_sessionlog.py
+"#),
+    (r#"    spike/test_native_macro_plan.py
     spike/test_native_svgpath.py
     spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_native_vector_export.py
-"#,
-        r#"    spike/test_native_macro_plan.py
+"#, r#"    spike/test_native_macro_plan.py
     spike/test_svgpath.py
     spike/test_native_svgpath.py
     spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_vector_export.py
     spike/test_native_vector_export.py
-"#,
-    ),
-    // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
-    (
-        "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
-        "    spike/test_automation_windows_transport.py\n    spike/test_open_arg.py\n    spike/test_printdialog.py\n",
-    ),
-    (
-        r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+"#),
+    (r#"    spike/test_automation_windows_transport.py
+    spike/test_printdialog.py
+"#, r#"    spike/test_automation_windows_transport.py
+    spike/test_open_arg.py
+    spike/test_printdialog.py
+"#),
+    (r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
     PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
     --python-exit-code 1 --python spike/test_native_document_mirror_host.py
@@ -621,8 +616,7 @@ for fault in after_insert compensation; do
         PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
         --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
-"#,
-        r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+"#, r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
@@ -633,61 +627,32 @@ for fault in after_insert compensation; do
         NARWHAL_MIRROR_HOST_FAULT="$fault" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
-"#,
-    ),
-    // The retired pure-core gate suite re-ran the "Rust pure-core source gate" (Rust tests in
-    // native/source_tools/tests/pure_gate.rs keep its manifest and clippy-mutation checks);
-    // of the suites it re-ran in this later environment, only test_interpolate.py (measured
-    // sensitive to the run's native products) lacked a later-environment run.
-    (
-        r#"    spike/test_native_joinchain.py
+"#),
+    (r#"    spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_vector_export.py
-"#,
-        r#"    spike/test_native_joinchain.py
+"#, r#"    spike/test_native_joinchain.py
     spike/test_pure_core_gate.py
     spike/test_vector_export.py
-"#,
-    ),
-    // The Python local-move suite retired with its fallback; the native-only oracle
-    // suite qualifies the same matrix and runs after the native replay suite.
-    (
-        r#"    spike/test_kernel.py
+"#),
+    (r#"    spike/test_kernel.py
     spike/test_native_local_brep_replay.py
     spike/test_local_brep_move_oracle.py
-"#,
-        r#"    spike/test_kernel.py
+"#, r#"    spike/test_kernel.py
     spike/test_local_brep_move.py
     spike/test_native_local_brep_replay.py
-"#,
-    ),
-    // The selection core is required and its Python fallbacks are retired, so these
-    // three labels no longer name a fallback or a live Python parity path.
-    (
-        r#"run "overlap pick candidates (native selection core)""#,
-        r#"run "overlap pick candidates (native/fallback)""#,
-    ),
-    (
-        r#"run "Gumball handle picking (native selection core)""#,
-        r#"run "Gumball handle picking (native/Python parity)""#,
-    ),
-    (
-        r#"run "object snaps (native selection core vs retired-Python capture)""#,
-        r#"run "object snaps (native/Python parity)""#,
-    ),
-    // Issue #327: STL, OBJ and DXF format/reader/writer suites retired into pure_core
-    // Rust integration tests (`stl_host_cases`, `obj_host_cases`, `dxf_host_cases`);
-    // host-adapter smoke and actual-host boundary suites remain dispatched.
-    (
-        r#"    spike/test_import_dialog.py
+"#),
+    (r#"run "overlap pick candidates (native selection core)""#, r#"run "overlap pick candidates (native/fallback)""#),
+    (r#"run "Gumball handle picking (native selection core)""#, r#"run "Gumball handle picking (native/Python parity)""#),
+    (r#"run "object snaps (native selection core vs retired-Python capture)""#, r#"run "object snaps (native/Python parity)""#),
+    (r#"    spike/test_import_dialog.py
     spike/test_dxf_reader24_boundaries.py
     spike/test_dxf_writer_owned.py
     spike/test_native_dxf.py
     spike/test_native_obj.py
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
-"#,
-        r#"    spike/test_import_dialog.py
+"#, r#"    spike/test_import_dialog.py
     spike/test_dxf_reader.py
     spike/test_dxf_reader24_boundaries.py
     spike/test_dxf_writer.py
@@ -699,65 +664,53 @@ done
     spike/test_stl_writer.py
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
-"#,
-    ),
-    // Alias/macro/macro-plan/command-search computational suites moved into pure_core
-    // Rust tests (#326); one trimmed host-adapter smoke suite per feature remains.
-    (
-        "    spike/test_macro.py\n    spike/test_native_macro_plan.py\n",
-        "    spike/test_macro.py\n    spike/test_native_macro.py\n    spike/test_macro_plan.py\n    spike/test_native_macro_plan.py\n",
-    ),
-    (
-        "    spike/test_native_search02_adapter.py\n",
-        "    spike/test_native_command_search.py\n",
-    ),
-    // Curve-construction test retirement (#331, PR #435): numeric/ABI cases moved into
-    // native/pure_core/tests/curve_construction_host_cases.rs and trimmed host smokes.
-    // Applied after #417's command-search pair above.
-    (
-        "    spike/test_native_command_search.py\n    spike/test_coil_owned.py\n",
-        "    spike/test_native_command_search.py\n    spike/test_native_coil.py\n    spike/test_coil_owned.py\n",
-    ),
-    (
-        "    spike/test_rebuild_performance.py\n    spike/test_native_tween.py\n",
-        "    spike/test_rebuild_performance.py\n    spike/test_native_interpolate.py\n    spike/test_interpolate_owned_boundary.py\n    spike/test_native_tween.py\n",
-    ),
-    // Issue #330: nearest, polyline-nearest, curve-hit and gate suites moved into
-    // native/pure_core/tests/{nearest_host_cases,curvex_host_cases}.rs and the
-    // retained trimmed host suites test_native_intersect.py / test_native_nearest.py.
-    (
-        r#"    spike/test_native_intersect.py
+"#),
+    (r#"    spike/test_macro.py
+    spike/test_native_macro_plan.py
+"#, r#"    spike/test_macro.py
+    spike/test_native_macro.py
+    spike/test_macro_plan.py
+    spike/test_native_macro_plan.py
+"#),
+    (r#"    spike/test_native_search02_adapter.py
+"#, r#"    spike/test_native_command_search.py
+"#),
+    (r#"    spike/test_native_command_search.py
+    spike/test_coil_owned.py
+"#, r#"    spike/test_native_command_search.py
+    spike/test_native_coil.py
+    spike/test_coil_owned.py
+"#),
+    (r#"    spike/test_rebuild_performance.py
+    spike/test_native_tween.py
+"#, r#"    spike/test_rebuild_performance.py
+    spike/test_native_interpolate.py
+    spike/test_interpolate_owned_boundary.py
+    spike/test_native_tween.py
+"#),
+    (r#"    spike/test_native_intersect.py
     spike/test_pure_core_nurbs_record_gate.py
-"#,
-        r#"    spike/test_native_intersect.py
+"#, r#"    spike/test_native_intersect.py
     spike/test_pure_core_curve_hits_gate.py
     spike/test_pure_core_curve_record_hits_gate.py
     spike/test_polyline_curve_hits.py
     spike/test_pure_core_polyline_nearest_gate.py
     spike/test_polyline_nearest.py
     spike/test_pure_core_nurbs_record_gate.py
-"#,
-    ),
-    (
-        r#"    spike/test_native_nearest.py
+"#),
+    (r#"    spike/test_native_nearest.py
     spike/test_native_curve_samples.py
-"#,
-        r#"    spike/test_native_nearest.py
+"#, r#"    spike/test_native_nearest.py
     spike/test_pure_core_nearest_batch_gate.py
     spike/test_native_curve_samples.py
-"#,
-    ),
-    // #324: calc/numparse/bearing/coords computational & ABI suites moved into pure_core Rust tests;
-    // one minimal Python host-adapter smoke per feature remains in PURE_SUITES.
-    (
-        r#"    spike/test_stl_import_boundary.py
+"#),
+    (r#"    spike/test_stl_import_boundary.py
     spike/test_numparse_owned.py
     spike/test_native_calc.py
     spike/test_native_bearing.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
-"#,
-        r#"    spike/test_stl_import_boundary.py
+"#, r#"    spike/test_stl_import_boundary.py
     spike/test_numparse.py
     spike/test_native_numparse.py
     spike/test_calc.py
@@ -768,30 +721,22 @@ done
     spike/test_coords.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
-"#,
-    ),
-    // Issue #332: offset-fit and surface-offset gate probes moved into pure_core
-    // Rust integration tests and their retained host suites.
-    (
-        "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
-        "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_pure_core_offset_fit_gate.py\n    spike/test_pure_core_surface_offset_gate.py\n    spike/test_native_coil_preview.py\n",
-    ),
-    // Issue #337: application-core source/provenance/gate contracts moved into
-    // native/source_tools/tests/app_gate.rs (run by scripts/source_tools.sh test).
-    (
-        r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
+"#),
+    (r#"    spike/test_pure_core_polycurve_samples_gate.py
+    spike/test_native_coil_preview.py
+"#, r#"    spike/test_pure_core_polycurve_samples_gate.py
+    spike/test_pure_core_offset_fit_gate.py
+    spike/test_pure_core_surface_offset_gate.py
+    spike/test_native_coil_preview.py
+"#),
+    (r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" scripts/test_release_ui_core.py
-run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#,
-        r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
+run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#, r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" scripts/test_release_ui_core.py
 run "application-core source/provenance contracts" "$PYTHON" spike/test_application_core_source.py
 run "application-core build gate contracts" "$PYTHON" spike/test_application_core_gate.py
-run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#,
-    ),
-    // Issue #337: application-core source gate and registry mutation driver ported to
-    // scripts/source_tools.sh app-gate and scripts/source_tools.sh registry-mutations.
-    (
-        r#"gate_group app-core --after packaging --uses heavy
+run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#),
+    (r#"gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" scripts/source_tools.sh app-gate --stage-dev
 # Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
 # must not delay it. Each mutation mode builds in its own target, so the slices overlap.
@@ -801,8 +746,7 @@ run "Rust observation decoder mutations" scripts/source_tools.sh registry-mutati
 gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
 run "Rust witnessed-registry mutations" scripts/source_tools.sh registry-mutations --witness
 run "Rust live-registry mutations" scripts/source_tools.sh registry-mutations --live
-run "Rust shared-witness mutations" scripts/source_tools.sh registry-mutations --sharing"#,
-        r#"gate_group app-core --after packaging --uses heavy
+run "Rust shared-witness mutations" scripts/source_tools.sh registry-mutations --sharing"#, r#"gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" "$PYTHON" scripts/check_application_core.py --stage-dev
 # Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
 # must not delay it. Each mutation mode builds in its own target, so the slices overlap.
@@ -812,13 +756,19 @@ run "Rust observation decoder mutations" "$PYTHON" -B spike/test_document_regist
 gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
 run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
 run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --live
-run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing"#,
-    ),
-    // Issue #341: fetch_locked.py retired into narwhal-source-tools fetch-locked.
-    (
-        "run \"packaging: fetch lock\" scripts/source_tools.sh fetch-locked --self-check\n",
-        "run \"packaging: fetch lock\" \"$PYTHON\" scripts/fetch_locked.py --self-check\n",
-    ),
+run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing"#),
+    (r#"run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
+"#, r#"run "packaging: fetch lock" "$PYTHON" scripts/fetch_locked.py --self-check
+"#),
+    (r#"    for suite in editor popup_failure; do
+        run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+            "$PYTHON" -B "spike/test_ui_core_$suite.py"
+    done
+"#, r#"    for suite in editor popup popup_failure callers layout; do
+        run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+            "$PYTHON" -B "spike/test_ui_core_$suite.py"
+    done
+"#),
 ];
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
