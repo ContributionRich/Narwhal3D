@@ -1324,4 +1324,318 @@ mod tests {
         };
         assert_eq!(rc_null, ERR_ABI);
     }
+
+    const TEST_18_P0: CPlaneFrame = CPlaneFrame {
+        origin: [0.0, 0.0, 0.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 1.0, 0.0],
+    };
+    const TEST_18_P1: CPlaneFrame = CPlaneFrame {
+        origin: [0.0, 0.0, 0.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 0.0, 1.0],
+    };
+    const TEST_18_P2: CPlaneFrame = CPlaneFrame {
+        origin: [0.0, 0.0, 0.0],
+        xaxis: [0.0, 1.0, 0.0],
+        yaxis: [0.0, 0.0, 1.0],
+    };
+    const TEST_18_P3: CPlaneFrame = CPlaneFrame {
+        origin: [1.0, 2.0, 3.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 1.0, 0.0],
+    };
+    const TEST_18_P4: CPlaneFrame = CPlaneFrame {
+        origin: [4.0, 5.0, 6.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 1.0, 0.0],
+    };
+
+    fn test_18_verify_undo_redo_calibration(
+        actual: &[Option<CPlaneFrame>],
+        expected: &[Option<CPlaneFrame>],
+    ) -> Result<(), &'static str> {
+        if actual.len() != expected.len() {
+            return Err("row count mismatch");
+        }
+        for (got, want) in actual.iter().zip(expected.iter()) {
+            if got != want {
+                return Err("frame state mismatch");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_18_bounded_capacity3_per_key_history_sequence() {
+        assert!(CPlaneHistory::new(0).is_none());
+        let mut hist = CPlaneHistory::new(3).unwrap();
+
+        let transitions: [(&str, CPlaneFrame, CPlaneFrame, bool); 6] = [
+            ("vpA", TEST_18_P0, TEST_18_P0, false),
+            ("vpA", TEST_18_P0, TEST_18_P1, true),
+            ("vpA", TEST_18_P1, TEST_18_P2, true),
+            ("vpA", TEST_18_P2, TEST_18_P3, true),
+            ("vpA", TEST_18_P3, TEST_18_P4, true),
+            ("vpB", TEST_18_P0, TEST_18_P2, true),
+        ];
+        assert_eq!(transitions.len(), 6);
+
+        for (idx, &(vp, prev, next, expected_recorded)) in transitions.iter().enumerate() {
+            assert_eq!(hist.record(vp, prev, next), expected_recorded);
+            if idx == 0 {
+                assert!(!hist.can_undo("vpA"));
+                assert!(!hist.can_redo("vpA"));
+            }
+        }
+
+        let u1 = hist.commit_undo("vpA", TEST_18_P4);
+        assert_eq!(
+            u1,
+            Some(CPlaneFrame {
+                origin: [1.0, 2.0, 3.0],
+                xaxis: [1.0, 0.0, 0.0],
+                yaxis: [0.0, 1.0, 0.0],
+            })
+        );
+        let u2 = hist.commit_undo("vpA", u1.unwrap());
+        assert_eq!(
+            u2,
+            Some(CPlaneFrame {
+                origin: [0.0, 0.0, 0.0],
+                xaxis: [0.0, 1.0, 0.0],
+                yaxis: [0.0, 0.0, 1.0],
+            })
+        );
+        let u3 = hist.commit_undo("vpA", u2.unwrap());
+        assert_eq!(
+            u3,
+            Some(CPlaneFrame {
+                origin: [0.0, 0.0, 0.0],
+                xaxis: [1.0, 0.0, 0.0],
+                yaxis: [0.0, 0.0, 1.0],
+            })
+        );
+        // Bound is 3, so P0 was evicted and the fourth undo must return None.
+        let u4 = hist.commit_undo("vpA", u3.unwrap());
+        assert_eq!(u4, None);
+
+        let r1 = hist.commit_redo("vpA", u3.unwrap());
+        assert_eq!(
+            r1,
+            Some(CPlaneFrame {
+                origin: [0.0, 0.0, 0.0],
+                xaxis: [0.0, 1.0, 0.0],
+                yaxis: [0.0, 0.0, 1.0],
+            })
+        );
+
+        let actual_rows = [u1, u2, u3, u4, r1];
+        let expected_rows = [
+            Some(TEST_18_P3),
+            Some(TEST_18_P2),
+            Some(TEST_18_P1),
+            None,
+            Some(TEST_18_P2),
+        ];
+        assert_eq!(expected_rows.len(), 5);
+        assert_eq!(
+            test_18_verify_undo_redo_calibration(&actual_rows, &expected_rows),
+            Ok(())
+        );
+        // Prove truncated and edited fixtures fail calibration.
+        assert_eq!(
+            test_18_verify_undo_redo_calibration(&actual_rows, &expected_rows[..4]),
+            Err("row count mismatch")
+        );
+        let mut edited_rows = expected_rows;
+        edited_rows[3] = Some(TEST_18_P0);
+        assert_eq!(
+            test_18_verify_undo_redo_calibration(&actual_rows, &edited_rows),
+            Err("frame state mismatch")
+        );
+
+        assert!(hist.can_undo("vpB"));
+        assert!(!hist.can_redo("vpB"));
+        assert_eq!(hist.peek_undo("vpB"), Some(TEST_18_P0));
+
+        hist.clear(Some("vpB"));
+        assert!(!hist.can_undo("vpB"));
+        assert!(!hist.can_redo("vpB"));
+        assert_eq!(hist.peek_undo("vpB"), None);
+        assert!(hist.can_undo("vpA"));
+        assert_eq!(hist.peek_undo("vpA"), Some(TEST_18_P1));
+        assert!(hist.can_redo("vpA"));
+        assert_eq!(hist.peek_redo("vpA"), Some(TEST_18_P3));
+    }
+
+    #[test]
+    fn test_18_per_key_isolation_independent_of_capacity() {
+        let mut hist = CPlaneHistory::new(4).unwrap();
+        assert!(hist.record("vpA", TEST_18_P0, TEST_18_P1));
+        assert!(hist.record("vpB", TEST_18_P0, TEST_18_P2));
+
+        assert_eq!(hist.commit_undo("vpA", TEST_18_P1), Some(TEST_18_P0));
+        assert!(!hist.can_undo("vpA"));
+        assert!(hist.can_redo("vpA"));
+        assert_eq!(hist.peek_redo("vpA"), Some(TEST_18_P1));
+
+        // vpB must remain unaffected by vpA's undo.
+        assert!(hist.can_undo("vpB"));
+        assert!(!hist.can_redo("vpB"));
+        assert_eq!(hist.peek_undo("vpB"), Some(TEST_18_P0));
+
+        // Recording on vpB must not clear vpA's redo stack.
+        assert!(hist.record("vpB", TEST_18_P2, TEST_18_P3));
+        assert!(hist.can_redo("vpA"));
+        assert_eq!(hist.peek_redo("vpA"), Some(TEST_18_P1));
+
+        // Clearing vpB must leave vpA intact; clearing None empties all keys.
+        hist.clear(Some("vpB"));
+        assert!(!hist.can_undo("vpB"));
+        assert!(hist.can_redo("vpA"));
+        assert_eq!(hist.peek_redo("vpA"), Some(TEST_18_P1));
+
+        hist.clear(None);
+        assert!(!hist.can_undo("vpA"));
+        assert!(!hist.can_redo("vpA"));
+    }
+
+    #[test]
+    fn test_18_ffi_history_capacity3_and_canaries() {
+        let h = narwhal_pure_core_cplane_history_new(3);
+        assert!(!h.is_null());
+
+        let vp_a = b"vpA";
+        let vp_b = b"vpB";
+        let a0 = TEST_18_P0.to_array();
+        let a1 = TEST_18_P1.to_array();
+        let a2 = TEST_18_P2.to_array();
+        let a3 = TEST_18_P3.to_array();
+        let a4 = TEST_18_P4.to_array();
+
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_cplane_history_record(
+                    h,
+                    vp_a.as_ptr(),
+                    vp_a.len(),
+                    a0.as_ptr(),
+                    a0.as_ptr()
+                ),
+                0
+            );
+            assert_eq!(
+                narwhal_pure_core_cplane_history_can_undo(h, vp_a.as_ptr(), vp_a.len()),
+                0
+            );
+            for (prev, next) in [(a0, a1), (a1, a2), (a2, a3), (a3, a4)] {
+                assert_eq!(
+                    narwhal_pure_core_cplane_history_record(
+                        h,
+                        vp_a.as_ptr(),
+                        vp_a.len(),
+                        prev.as_ptr(),
+                        next.as_ptr(),
+                    ),
+                    1
+                );
+            }
+            assert_eq!(
+                narwhal_pure_core_cplane_history_record(
+                    h,
+                    vp_b.as_ptr(),
+                    vp_b.len(),
+                    a0.as_ptr(),
+                    a2.as_ptr(),
+                ),
+                1
+            );
+
+            let mut out = [MaybeUninit::<f64>::uninit(); 9];
+            for (cur, expected) in [(a4, a3), (a3, a2), (a2, a1)] {
+                assert_eq!(
+                    narwhal_pure_core_cplane_history_commit_undo(
+                        h,
+                        vp_a.as_ptr(),
+                        vp_a.len(),
+                        cur.as_ptr(),
+                        out.as_mut_ptr().cast::<f64>(),
+                        9,
+                    ),
+                    OK
+                );
+                let got: [f64; 9] = std::mem::transmute(out);
+                assert_eq!(got, expected);
+            }
+
+            // Fourth undo must return STATUS_EMPTY without touching the canary buffer.
+            let mut canary = [999.0_f64; 9];
+            assert_eq!(
+                narwhal_pure_core_cplane_history_commit_undo(
+                    h,
+                    vp_a.as_ptr(),
+                    vp_a.len(),
+                    a1.as_ptr(),
+                    canary.as_mut_ptr(),
+                    9,
+                ),
+                STATUS_EMPTY
+            );
+            assert_eq!(canary, [999.0_f64; 9]);
+
+            // Redo restores a2 while vpB remains undoable with no redo.
+            assert_eq!(
+                narwhal_pure_core_cplane_history_commit_redo(
+                    h,
+                    vp_a.as_ptr(),
+                    vp_a.len(),
+                    a1.as_ptr(),
+                    out.as_mut_ptr().cast::<f64>(),
+                    9,
+                ),
+                OK
+            );
+            let redo_got: [f64; 9] = std::mem::transmute(out);
+            assert_eq!(redo_got, a2);
+            assert_eq!(
+                narwhal_pure_core_cplane_history_can_undo(h, vp_b.as_ptr(), vp_b.len()),
+                1
+            );
+            assert_eq!(
+                narwhal_pure_core_cplane_history_can_redo(h, vp_b.as_ptr(), vp_b.len()),
+                0
+            );
+
+            // Clearing vpB leaves vpA undoable.
+            assert_eq!(
+                narwhal_pure_core_cplane_history_clear(h, vp_b.as_ptr(), vp_b.len()),
+                OK
+            );
+            assert_eq!(
+                narwhal_pure_core_cplane_history_can_undo(h, vp_b.as_ptr(), vp_b.len()),
+                0
+            );
+            assert_eq!(
+                narwhal_pure_core_cplane_history_can_undo(h, vp_a.as_ptr(), vp_a.len()),
+                1
+            );
+
+            // Null-handle ABI guards and safe null free.
+            assert_eq!(
+                narwhal_pure_core_cplane_history_can_undo(
+                    std::ptr::null(),
+                    vp_a.as_ptr(),
+                    vp_a.len()
+                ),
+                ERR_ABI
+            );
+            assert_eq!(
+                narwhal_pure_core_cplane_history_clear(std::ptr::null_mut(), std::ptr::null(), 0),
+                ERR_ABI
+            );
+            narwhal_pure_core_cplane_history_free(std::ptr::null_mut());
+            narwhal_pure_core_cplane_history_free(h);
+        }
+    }
 }
