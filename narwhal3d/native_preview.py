@@ -171,7 +171,9 @@ _EXACT_MAX_CURVE_CVS = 1 << 20
 _EXACT_MAX_SURFACE_CVS = 1 << 22
 _EXACT_MAX_LOOPS = 1 << 16
 _EXACT_MAX_TRIMS = 1 << 20
+_EXACT_MAX_SIZE_T = C.c_size_t(-1).value
 _EXACT_STATUS_CAPACITY = -11
+_NUMERIC_MV_FORMATS = frozenset("dfehHiIlLqQnN")
 _EXACT_INPUT_ERRORS = {
     -2: "invalid NURBS degree",
     -3: "inconsistent NURBS control grid",
@@ -286,10 +288,18 @@ def _exact_admission_binding():
 
 
 def _f64_array(seq):
-    if isinstance(seq, memoryview):
-        return array.array("d", seq.cast("B").cast("d")) if seq.nbytes else array.array("d")
     try:
+        if isinstance(seq, memoryview):
+            if seq.nbytes == 0:
+                return array.array("d")
+            if seq.format == "d" and seq.c_contiguous:
+                return array.array("d", seq.cast("B").cast("d"))
+            if seq.ndim != 1 or seq.format not in _NUMERIC_MV_FORMATS:
+                raise PreviewInputError("exact admission expects real numeric arrays")
+            return array.array("d", seq)
         return array.array("d", seq)
+    except PreviewInputError:
+        raise
     except (TypeError, ValueError, OverflowError) as exc:
         raise PreviewInputError("exact admission expects real numeric arrays") from exc
 
@@ -370,6 +380,10 @@ def exact_admission_face(degree_u, degree_v, count_u, count_v, rational, face_re
         raise PreviewInputError("exact admission rejected: invalid NURBS degree")
     if cu < 0 or cv < 0 or ec < 0 or any(v < 0 for v in ltc):
         raise PreviewInputError("exact admission rejected: negative grid or loop count")
+    if (cu > _EXACT_MAX_SURFACE_CVS or cv > _EXACT_MAX_SURFACE_CVS or
+            ec > _EXACT_MAX_SIZE_T or len(ltc) > _EXACT_MAX_LOOPS or
+            any(v > _EXACT_MAX_TRIMS for v in ltc)):
+        raise PreviewInputError("exact admission rejected: NURBS payload exceeds native resource limits")
     if len(loop_outer) != len(ltc) or len(tei) != len(trim_reversed):
         raise PreviewInputError("exact admission rejected: invalid B-Rep trim edge reference or loop count")
     ctrl_arr = _f64_array(controls)
@@ -422,6 +436,8 @@ def exact_admission_face(degree_u, degree_v, count_u, count_v, rational, face_re
     if code != 0:
         _raise_exact_status(code)
     if (meta2.pole_doubles != meta.pole_doubles or meta2.weight_count != meta.weight_count or
+            meta2.knots_u_count != meta.knots_u_count or meta2.knots_v_count != meta.knots_v_count or
+            meta2.degree_u != du or meta2.degree_v != dv or
             meta2.loop_count != meta.loop_count or meta2.trim_count != meta.trim_count or
             out_offsets[0] != 0 or out_offsets[meta2.loop_count] != meta2.trim_count):
         raise NativePreviewError("exact admission face pass-2 metadata mismatch")
