@@ -3088,3 +3088,112 @@ fn subobject_pick_part_priority_occlusion_and_toggle_abi() {
     assert_eq!((rc, out_count), (0, 2));
     assert_eq!(&out[..2], &[1, 4]);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #769: Projected point / sample tie calibration and boundary queries
+// ---------------------------------------------------------------------------
+#[test]
+fn test_07_projected_point_and_sample_tie_calibration() {
+    // Independent read-only calibration pinned from spike/test_native_selection.py:
+    //   1. nearest projected point on duplicate origin points -> (1, 0.0)
+    //   2. symmetric pair at exact equal distance 100.0 -> last index 1 (<= in lib.rs)
+    //   3. inclusive point rectangle on (400, 300, 800, 600) -> indices [0, 1, 2]
+    //   4. source nearest-sample exact tie -> earliest index 0, squared distance 10000.0 (< in lib.rs)
+    let point_values = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+    let (code, index, distance) =
+        nearest_point(&IDENTITY, &point_values, 800.0, 600.0, [400.0, 300.0], 1.0);
+    assert_eq!((code, index, distance), (1, 1, 0.0));
+
+    let symmetric = [-0.25, 0.0, 0.0, 0.25, 0.0, 0.0];
+    let (sym_code, sym_index, sym_distance) =
+        nearest_point(&IDENTITY, &symmetric, 800.0, 600.0, [400.0, 300.0], 100.0);
+    assert_eq!(
+        (sym_code, sym_index, sym_distance),
+        (1, 1, 100.0),
+        "narwhal_nearest_projected_point_f64 must select last index 1 on exact symmetric tie"
+    );
+
+    let (rect_code, inside) = points_rect(
+        &IDENTITY,
+        &point_values,
+        800.0,
+        600.0,
+        &[400.0, 300.0, 800.0, 600.0],
+    );
+    assert_eq!(rect_code, 0);
+    let hit_indices: Vec<usize> = inside
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &flag)| (flag == 1).then_some(idx))
+        .collect();
+    assert_eq!(hit_indices, vec![0, 1, 2]);
+
+    let mut sample_index = U64_MAX;
+    let mut sample_distance2 = F64_INF;
+    let sample_code = unsafe {
+        narwhal_selection_core::narwhal_nearest_projected_sample_f64(
+            IDENTITY.as_ptr(),
+            symmetric.as_ptr(),
+            2,
+            800.0,
+            600.0,
+            [400.0, 300.0].as_ptr(),
+            &mut sample_index,
+            &mut sample_distance2,
+        )
+    };
+    assert_eq!(
+        (sample_code, sample_index, sample_distance2),
+        (1, 0, 10_000.0),
+        "narwhal_nearest_projected_sample_f64 must select earliest index 0 on exact symmetric tie"
+    );
+}
+
+#[test]
+fn test_07_adversarial_point_exact_boundary_queries() {
+    let adversarial_matrix: [f64; 16] = [
+        1.027998685836792,
+        -0.42524489760398865,
+        -0.466378778219223,
+        0.6437168717384338,
+        0.3514747619628906,
+        1.8906302452087402,
+        -0.9491537809371948,
+        9.998909950256348,
+        -0.4969795048236847,
+        -0.3138795793056488,
+        -0.8092533946037292,
+        6.88346529006958,
+        -0.49688011407852173,
+        -0.3138168156147003,
+        -0.8090915679931641,
+        7.08206844329834,
+    ];
+    let adversarial_point = [6.764359507293101, -9.856076443526845, 0.48392038233675194];
+    let expected_pixel = [2688.388427734375_f64, -24.773237228393555_f64];
+
+    let (pick_code, pick_index, pick_distance) = nearest_point(
+        &adversarial_matrix,
+        &adversarial_point,
+        1920.0,
+        1080.0,
+        expected_pixel,
+        0.0,
+    );
+    assert_eq!((pick_code, pick_index, pick_distance), (1, 0, 0.0));
+
+    let (rect_code, inside) = points_rect(
+        &adversarial_matrix,
+        &adversarial_point,
+        1920.0,
+        1080.0,
+        &[
+            expected_pixel[0],
+            expected_pixel[1],
+            expected_pixel[0],
+            expected_pixel[1],
+        ],
+    );
+    assert_eq!(rect_code, 0);
+    assert_eq!(inside, vec![1]);
+}
