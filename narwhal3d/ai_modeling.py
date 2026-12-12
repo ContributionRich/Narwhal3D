@@ -10,13 +10,13 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
-    def __init__(self, app, version, document_session, scope_check):
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.compare_candidates', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    def __init__(self, app, version, document_session, scope_check, *, library_path=None):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
         self._app, self._document_session, self._scope_check = app, document_session, scope_check
         state = ai_assistant.AssistantState(provider=ai_assistant.set_provider('openai_compatible', 'mcp-local-reviewed', 'http://localhost/v1'))
-        self._workflow = ai_assistant.WorkflowSession(state, document_session, allow_reads=True)
+        self._workflow = ai_assistant.WorkflowSession(state, document_session, allow_reads=True, library_path=library_path)
         self._export_timer = None
         self._visual_pending = None
 
@@ -49,6 +49,14 @@ class ModelingReader:
                 raise ReadError('object_not_found') from None
         if tool == 'narwhal.export':
             return self._stage_export(arguments)
+        if tool == 'narwhal.compare_candidates':
+            try:
+                result = self._workflow._exchange(dict(op='compare_candidates', **arguments))
+                self._scope_check()
+                return result
+            except ai_assistant.WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'invalid_arguments'
+                raise ReadError(code) from None
         if tool in ('narwhal.curve_samples','narwhal.compare_curves'):
             try:
                 result = (sample_curve(self._app,**arguments) if tool == 'narwhal.curve_samples' else

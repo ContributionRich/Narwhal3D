@@ -957,6 +957,13 @@ class WorkflowSession:
                 'measurement': measurement,
             })
             return {'call_id': call_id, 'output': output, 'is_error': False}
+        if plan['kind'] == 'candidate_diff':
+            try:
+                output = self._exchange({'op': 'compare_candidates', **plan['arguments']})
+                return {'call_id': call_id, 'output': output, 'is_error': False}
+            except WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'candidate_diff_unavailable'
+                return {'call_id': call_id, 'output': {'code': code, 'applied': False}, 'is_error': True}
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:
