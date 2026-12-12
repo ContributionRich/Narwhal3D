@@ -12,8 +12,8 @@ What this pins
     "The Unisolate command shows all objects hidden by the Isolate command."
 
 The load-bearing difference from `Show` / `ShowSelected`: `Unisolate` restores
-EXACTLY the set of names that `Isolate` hid, which `Isolate` records in the
-pure `isolate_state` module (keyed by the model). The document alone cannot
+EXACTLY the set of object UUIDs that `Isolate` hid, which `Isolate` records in
+the native `application_core` document session. The document alone cannot
 tell Isolate-hidden objects apart from manually-hidden ones (both carry
 `ObjectMode.Hidden`), so the set is remembered separately. This test pins:
 
@@ -379,6 +379,93 @@ def _():
     assert names[0] == "Unisolate", (
         f"the top undo step should be 'Unisolate', got {names}")
     assert "Isolate" in names, "the earlier Isolate step is still on the stack"
+
+
+@check("nested Isolate accumulates (unions) and Unisolate restores all of them")
+def _():
+    ctx = _ctx_with(["A", "B", "C"], selected=["A", "B"])
+    new_isolate().begin(ctx)          # hides C; records {id(C)}
+    assert ctx.mode_of("C") == r3.ObjectMode.Hidden
+    assert ctx.mode_of("B") == r3.ObjectMode.Normal
+    ctx._selected = ["A"]
+    new_isolate().begin(ctx)          # hides B; unions {id(B), id(C)}
+    assert ctx.mode_of("B") == r3.ObjectMode.Hidden
+    msg, done = new_unisolate().begin(ctx)
+    assert done is True, msg
+    assert ctx.mode_of("B") == r3.ObjectMode.Normal, "nested Isolate's B must be restored"
+    assert ctx.mode_of("C") == r3.ObjectMode.Normal, "outer Isolate's C must be restored"
+    assert msg == "Showing 2 hidden objects.", f"got {msg!r}"
+
+
+@check("renaming an isolated object does not lose it (keyed by UUID)")
+def _():
+    ctx = _ctx_with(["A", "B"], selected=["A"])
+    new_isolate().begin(ctx)
+    assert ctx.mode_of("B") == r3.ObjectMode.Hidden
+    for fobj in ctx.model.file.Objects:
+        if (fobj.Attributes.Name or "").lower() == "b":
+            fobj.Attributes.Name = "B_renamed"
+    msg, done = new_unisolate().begin(ctx)
+    assert done is True, msg
+    assert ctx.mode_of("B_renamed") == r3.ObjectMode.Normal, (
+        "renaming an isolated object must not lose it from Unisolate")
+    assert msg == "Showing one hidden object.", f"got {msg!r}"
+
+
+@check("undo of Isolate leaves no stale remembered set; redo restores it")
+def _():
+    ctx = _ctx_with(["A", "B", "C"], selected=["A"])
+    new_isolate().begin(ctx)
+    assert len(ctx.model.peek_isolated()) == 2
+    assert ctx.undo_last() == "Isolate"
+    assert ctx.model.peek_isolated() == (), (
+        f"undo of Isolate must leave no stale remembered set, got {ctx.model.peek_isolated()!r}")
+    msg, done = new_unisolate().begin(ctx)
+    assert done is True and ("not run first" in (msg or "").lower() or "nothing to restore" in (msg or "").lower()), (
+        f"Unisolate after Undo of Isolate must refuse, got {msg!r}")
+    assert ctx.redo_last() == "Isolate"
+    assert ctx.mode_of("B") == r3.ObjectMode.Hidden
+    assert len(ctx.model.peek_isolated()) == 2
+    msg, done = new_unisolate().begin(ctx)
+    assert done is True and msg == "Showing 2 hidden objects.", msg
+    assert ctx.mode_of("B") == r3.ObjectMode.Normal
+    assert ctx.mode_of("C") == r3.ObjectMode.Normal
+
+
+@check("undo of Unisolate restores both Hidden modes and the remembered set")
+def _():
+    ctx = _ctx_with(["A", "B"], selected=["A"])
+    new_isolate().begin(ctx)
+    new_unisolate().begin(ctx)
+    assert ctx.mode_of("B") == r3.ObjectMode.Normal
+    assert ctx.model.peek_isolated() == ()
+    assert ctx.undo_last() == "Unisolate"
+    assert ctx.mode_of("B") == r3.ObjectMode.Hidden
+    assert len(ctx.model.peek_isolated()) == 1
+    msg, done = new_unisolate().begin(ctx)
+    assert done is True and msg == "Showing one hidden object.", msg
+    assert ctx.mode_of("B") == r3.ObjectMode.Normal
+
+
+@check("Hide C, Isolate A, Unisolate leaves pre-hidden C hidden")
+def _():
+    ctx = _ctx_with(["A", "B", "C"], selected=["A"])
+    for fobj in ctx.model.file.Objects:
+        if (fobj.Attributes.Name or "").lower() == "c":
+            fobj.Attributes.Mode = r3.ObjectMode.Hidden
+    msg, done = new_isolate().begin(ctx)
+    assert done is True, msg
+    assert ctx.mode_of("A") == r3.ObjectMode.Normal
+    assert ctx.mode_of("B") == r3.ObjectMode.Hidden
+    assert ctx.mode_of("C") == r3.ObjectMode.Hidden
+    assert len(ctx.model.peek_isolated()) == 1, (
+        f"Isolate must skip already-hidden C, got {ctx.model.peek_isolated()!r}")
+    msg, done = new_unisolate().begin(ctx)
+    assert done is True, msg
+    assert ctx.mode_of("B") == r3.ObjectMode.Normal, "Unisolate must restore B"
+    assert ctx.mode_of("C") == r3.ObjectMode.Hidden, (
+        "C was hidden before Isolate and must stay hidden after Unisolate")
+    assert msg == "Showing one hidden object.", f"got {msg!r}"
 
 
 # ===========================================================================

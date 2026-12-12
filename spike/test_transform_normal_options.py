@@ -272,7 +272,7 @@ def _install_isolated_commands(test_case):
         "nurbs_data", "gumball", "native_metadata", "native_revolve", "model", "undo",
         "divide", "project", "extend", "trim", "offset", "intersect", "fillet",
         "blend", "curve_bool", "planar_area", "user_text",
-        "named_cplanes", "isolate_state", "layer_states",
+        "named_cplanes", "layer_states",
         "alias_table", "document_clipboard",
         "analysis", "state", "surface_commands", "solid_commands",
         "display_commands", "import_commands", "subd_commands", "mesh_commands",

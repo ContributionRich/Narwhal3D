@@ -189,7 +189,6 @@ def _run_command_wiring_tests():
         "narwhal3d.display_commands",
         "narwhal3d.import_commands",
         "narwhal3d.named_cplanes",
-        "narwhal3d.isolate_state",
         "narwhal3d.selection_state",
         "narwhal3d.user_text",
         "narwhal3d.grid_settings",

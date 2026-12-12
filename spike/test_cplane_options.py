@@ -886,7 +886,7 @@ def _isolated_commands_env():
         sel_stub.previous_selection = lambda _m: []
         sys.modules["narwhal3d.selection_state"] = sel_stub
 
-        for pure_mod in ("gumball", "osnap", "grid_settings", "divide", "isolate_state"):
+        for pure_mod in ("gumball", "osnap", "grid_settings", "divide"):
             _load_direct(f"narwhal3d.{pure_mod}", f"narwhal3d/{pure_mod}.py")
 
         for mod_name in (

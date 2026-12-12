@@ -888,6 +888,18 @@ class NarwhalModel:
         return dict(self._object_registry.native.info(), scope='object_registry',
                     owner=self._object_registry.native.handle)
 
+    def remember_isolated(self, object_ids):
+        """Record UUIDs hidden by Isolate in the Rust object-registry session."""
+        return self._object_registry.native.remember_isolated(object_ids)
+
+    def peek_isolated(self):
+        """Return remembered Isolate UUIDs without clearing (empty tuple if none)."""
+        return tuple(self._object_registry.native.peek_isolated()['ids'])
+
+    def pop_isolated(self):
+        """Return and clear remembered Isolate UUIDs, or None if Isolate did not run."""
+        return self._object_registry.native.pop_isolated()
+
     def rebuild_object_registry(self):
         """Explicit recovery from observed current host state; does not create Undo."""
         out = self._object_registry.snapshot(self._snapshot_document, rebuild=True)

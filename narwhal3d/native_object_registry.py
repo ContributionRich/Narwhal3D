@@ -26,10 +26,11 @@ if native is None:
 _MIN_OUTPUT = 4096
 _MAX_OUTPUT = 512 * 1024 * 1024
 _MAX_REQUEST = 32 * 1024 * 1024
-_READ = frozenset(('info', 'rows', 'get', 'find_name', 'dirty', 'ticket_rows', 'ticket_diff', 'order_pending', 'normalize_plan'))
-_OPS = _READ | frozenset(('create', 'close', 'snapshot', 'release_snapshot', 'prepare',
-                          'prepare_restore', 'prepare_edits', 'reserve_payloads', 'begin_apply', 'commit', 'abort', 'invalidate',
-                          'track', 'mark', 'mark_all', 'bind_display'))
+_READ = frozenset(('info', 'rows', 'get', 'find_name', 'dirty', 'ticket_rows', 'ticket_diff', 'order_pending', 'normalize_plan', 'isolate_peek'))
+_NEGOTIABLE = _READ | frozenset(('isolate_pop',))
+_OPS = _NEGOTIABLE | frozenset(('create', 'close', 'snapshot', 'release_snapshot', 'prepare',
+                                'prepare_restore', 'prepare_edits', 'reserve_payloads', 'begin_apply', 'commit', 'abort', 'invalidate',
+                                'track', 'mark', 'mark_all', 'bind_display', 'isolate_remember'))
 
 
 class RegistryError(RuntimeError):
@@ -122,6 +123,12 @@ def _validate(op, reply):
     elif op == 'find_name':
         valid = (keys == {'revision', 'id'} and _uint(reply['revision'])
                  and (reply['id'] is None or _uuid(reply['id'])))
+    elif op == 'isolate_remember':
+        valid = keys == {'count'} and _uint(reply['count']) and reply['count'] <= 100_000
+    elif op in ('isolate_peek', 'isolate_pop'):
+        valid = (keys == {'has_record', 'ids'} and type(reply['has_record']) is bool
+                 and type(reply['ids']) is list and len(reply['ids']) <= 100_000
+                 and all(_uuid(oid) for oid in reply['ids']))
     else:
         valid = False
     if not valid:
@@ -162,7 +169,7 @@ def _call(function, request):
         if type(size) is not int or size <= 0 or size > _MAX_OUTPUT:
             raise RegistryError('invalid_reply')
         if size > capacity:
-            if op not in _READ:
+            if op not in _NEGOTIABLE:
                 raise RegistryError('mutation_reply_overflow')
             capacity = size
             continue
@@ -349,6 +356,16 @@ class Registry:
 
     def bind_display(self, object_id, display):
         return self.request('bind_display', id=str(object_id), display=display)
+
+    def remember_isolated(self, ids):
+        return self.request('isolate_remember', ids=[str(oid) for oid in ids])['count']
+
+    def peek_isolated(self):
+        return self.request('isolate_peek')
+
+    def pop_isolated(self):
+        reply = self.request('isolate_pop')
+        return tuple(reply['ids']) if reply['has_record'] else None
 
     def sync_index(self, data):
         return self._observed('index', data, revision=self.info()['revision'])

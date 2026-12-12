@@ -1271,6 +1271,7 @@
       "native/document_mirror/src/tests.rs",
       "native/document_mirror/src/snapshot.rs",
       "native/application_core/src/object_registry.rs",
+      "native/application_core/src/isolate_state.rs",
       "native/application_core/src/object_registry_tests.rs",
       "native/application_core/src/object_witness.rs",
       "native/application_core/src/observation.rs",

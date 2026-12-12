@@ -502,3 +502,330 @@ fn stale_revision_and_duplicate_uuid_do_not_mutate_over_abi() {
     );
     close(&owner);
 }
+
+#[test]
+fn isolate_remember_peek_pop_and_second_unisolate_over_abi() {
+    let r1 = row(1, "A");
+    let r2 = row(2, "B");
+    let r3 = row(3, "C");
+    let owner = request(json!({"op": "create", "rows": [r1, r2, r3]}))["owner"].clone();
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner})),
+        json!({"status": "ok", "has_record": false, "ids": []})
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_pop", "owner": owner})),
+        json!({"status": "ok", "has_record": false, "ids": []})
+    );
+    let id_b = r2["id"].as_str().unwrap();
+    let id_c = r3["id"].as_str().unwrap();
+    assert_eq!(
+        request(json!({"op": "isolate_remember", "owner": owner, "ids": [id_c, id_b]})),
+        json!({"status": "ok", "count": 2})
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner})),
+        json!({"status": "ok", "has_record": true, "ids": [id_b, id_c]})
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_pop", "owner": owner})),
+        json!({"status": "ok", "has_record": true, "ids": [id_b, id_c]})
+    );
+    // Second Unisolate sees no remembered set.
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner})),
+        json!({"status": "ok", "has_record": false, "ids": []})
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_pop", "owner": owner})),
+        json!({"status": "ok", "has_record": false, "ids": []})
+    );
+    close(&owner);
+}
+
+#[test]
+fn isolate_pop_capacity_negotiation_preserves_state_until_reply_fits() {
+    let owner = request(json!({"op": "create", "rows": []}))["owner"].clone();
+    // 140 UUIDs produce >5,400 bytes of JSON, exceeding MIN_OUTPUT_CAPACITY (4096).
+    let ids: Vec<String> = (1u128..=140)
+        .map(|n| format!("00000000-0000-4000-8000-{n:012x}"))
+        .collect();
+    assert_eq!(
+        request(json!({"op": "isolate_remember", "owner": owner, "ids": ids})),
+        json!({"status": "ok", "count": 140})
+    );
+    let pop_input = serde_json::to_vec(&json!({"op": "isolate_pop", "owner": owner})).unwrap();
+    let mut small = vec![0u8; 4096];
+    let required = unsafe {
+        narwhal_object_registry_json(
+            pop_input.as_ptr(),
+            pop_input.len(),
+            small.as_mut_ptr(),
+            small.len(),
+        )
+    };
+    assert!(required > 4096, "expected >4096 byte reply, got {required}");
+    // Because the reply did not fit, the remembered set must still be intact.
+    let peek_input = serde_json::to_vec(&json!({"op": "isolate_peek", "owner": owner})).unwrap();
+    let mut peek_buf = vec![0u8; required as usize];
+    let peek_n = unsafe {
+        narwhal_object_registry_json(
+            peek_input.as_ptr(),
+            peek_input.len(),
+            peek_buf.as_mut_ptr(),
+            peek_buf.len(),
+        )
+    };
+    assert_eq!(peek_n, required);
+    let peek_reply: Value = serde_json::from_slice(&peek_buf[..peek_n as usize]).unwrap();
+    assert_eq!(peek_reply["has_record"], true);
+    assert_eq!(peek_reply["ids"].as_array().unwrap().len(), 140);
+    let mut large = vec![0u8; required as usize];
+    let written = unsafe {
+        narwhal_object_registry_json(
+            pop_input.as_ptr(),
+            pop_input.len(),
+            large.as_mut_ptr(),
+            large.len(),
+        )
+    };
+    assert_eq!(written, required);
+    let reply: Value = serde_json::from_slice(&large[..written as usize]).unwrap();
+    assert_eq!(reply["status"], "ok");
+    assert_eq!(reply["has_record"], true);
+    assert_eq!(reply["ids"].as_array().unwrap().len(), 140);
+    // Now that the reply fit and was copied, the remembered set is cleared.
+    assert_eq!(
+        request(json!({"op": "isolate_pop", "owner": owner})),
+        json!({"status": "ok", "has_record": false, "ids": []})
+    );
+    close(&owner);
+}
+
+#[test]
+fn isolate_nested_unions_and_renaming_object_preserves_uuid() {
+    let r1 = row(1, "A");
+    let r2 = row(2, "B");
+    let r3 = row(3, "C");
+    let id_b = r2["id"].as_str().unwrap().to_string();
+    let id_c = r3["id"].as_str().unwrap().to_string();
+    let owner =
+        request(json!({"op": "create", "rows": [r1.clone(), r2, r3.clone()]}))["owner"].clone();
+    // Nested Isolate accumulates by set union.
+    assert_eq!(
+        request(json!({"op": "isolate_remember", "owner": owner, "ids": [id_c]})),
+        json!({"status": "ok", "count": 1})
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_remember", "owner": owner, "ids": [id_b, id_c]})),
+        json!({"status": "ok", "count": 2})
+    );
+    // Rename object B -> B_renamed while keeping its UUID.
+    let mut r2_renamed = row(2, "B_renamed");
+    r2_renamed["id"] = json!(id_b);
+    let ticket = request(json!({
+        "op": "prepare",
+        "owner": owner,
+        "revision": 0,
+        "rows": [r1, r2_renamed, r3],
+        "rebuild": false,
+    }))["ticket"]
+        .clone();
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": ticket}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "commit", "owner": owner, "ticket": ticket}))["status"],
+        "ok"
+    );
+    // Remembered set is keyed by UUID, so renaming B does not lose it.
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner})),
+        json!({"status": "ok", "has_record": true, "ids": [id_b, id_c]})
+    );
+    assert_eq!(
+        request(json!({"op": "get", "owner": owner, "id": id_b}))["row"]["name"],
+        "B_renamed"
+    );
+    close(&owner);
+}
+
+#[test]
+fn isolate_undo_and_redo_restore_remembered_set() {
+    let r1 = row(1, "A");
+    let r2 = row(2, "B");
+    let id_b = r2["id"].as_str().unwrap().to_string();
+    let owner = request(json!({"op": "create", "rows": [r1, r2]}))["owner"].clone();
+    // Pre-Isolate snapshot has no remembered set.
+    let before = request(json!({"op": "snapshot", "owner": owner}))["snapshot"].clone();
+    assert_eq!(
+        request(json!({"op": "isolate_remember", "owner": owner, "ids": [id_b]}))["status"],
+        "ok"
+    );
+    // Post-Isolate snapshot captures the remembered set.
+    let after = request(json!({"op": "snapshot", "owner": owner}))["snapshot"].clone();
+    // Aborted restore leaves the remembered set intact.
+    let aborted = request(json!({
+        "op": "prepare_restore",
+        "owner": owner,
+        "revision": 0,
+        "snapshot": before,
+    }))["ticket"]
+        .clone();
+    assert_eq!(
+        request(json!({"op": "abort", "owner": owner, "ticket": aborted}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner}))["has_record"],
+        true
+    );
+    // Undo Isolate: commit restore to `before` clears the remembered set.
+    let undo_ticket = request(json!({
+        "op": "prepare_restore",
+        "owner": owner,
+        "revision": 0,
+        "snapshot": before,
+    }))["ticket"]
+        .clone();
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": undo_ticket}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "commit", "owner": owner, "ticket": undo_ticket}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner})),
+        json!({"status": "ok", "has_record": false, "ids": []})
+    );
+    // Redo Isolate: commit restore to `after` restores the remembered set.
+    let redo_ticket = request(json!({
+        "op": "prepare_restore",
+        "owner": owner,
+        "revision": 0,
+        "snapshot": after,
+    }))["ticket"]
+        .clone();
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": redo_ticket}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "commit", "owner": owner, "ticket": redo_ticket}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner})),
+        json!({"status": "ok", "has_record": true, "ids": [id_b]})
+    );
+    // A fresh owner (as on reload) has no remembered set.
+    let reloaded = request(json!({"op": "create", "rows": []}))["owner"].clone();
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": reloaded})),
+        json!({"status": "ok", "has_record": false, "ids": []})
+    );
+    close(&reloaded);
+    close(&owner);
+}
+
+#[test]
+fn isolate_ffi_maybe_uninit_overlap_and_invalid_args() {
+    use std::mem::MaybeUninit;
+
+    let owner = request(json!({"op": "create", "rows": []}))["owner"].clone();
+    let id = row(7, "G")["id"].as_str().unwrap().to_string();
+
+    // 1. MaybeUninit uninitialized output buffers for all isolate ops.
+    for payload in [
+        json!({"op": "isolate_remember", "owner": owner, "ids": [id]}),
+        json!({"op": "isolate_peek", "owner": owner}),
+        json!({"op": "isolate_pop", "owner": owner}),
+    ] {
+        let input = serde_json::to_vec(&payload).unwrap();
+        let mut out = MaybeUninit::<[u8; 4096]>::uninit();
+        let written = unsafe {
+            narwhal_object_registry_json(
+                input.as_ptr(),
+                input.len(),
+                out.as_mut_ptr().cast::<u8>(),
+                4096,
+            )
+        };
+        assert!((1..=4096).contains(&written));
+        let slice =
+            unsafe { std::slice::from_raw_parts(out.as_ptr().cast::<u8>(), written as usize) };
+        let reply: Value = serde_json::from_slice(slice).unwrap();
+        assert_eq!(reply["status"], "ok");
+    }
+
+    // 2. Pointer overlap (input and output share the same buffer).
+    for payload in [
+        json!({"op": "isolate_remember", "owner": owner, "ids": [id]}),
+        json!({"op": "isolate_peek", "owner": owner}),
+        json!({"op": "isolate_pop", "owner": owner}),
+    ] {
+        let input = serde_json::to_vec(&payload).unwrap();
+        let mut buf = vec![0u8; 4096];
+        buf[..input.len()].copy_from_slice(&input);
+        let written = unsafe {
+            narwhal_object_registry_json(buf.as_ptr(), input.len(), buf.as_mut_ptr(), buf.len())
+        };
+        assert!((1..=4096).contains(&written));
+        let reply: Value = serde_json::from_slice(&buf[..written as usize]).unwrap();
+        assert_eq!(reply["status"], "ok");
+    }
+
+    // 3. Invalid arguments: undersized buffer refuses without mutating, invalid UUID, unknown owner, null pointers.
+    let remember_bytes =
+        serde_json::to_vec(&json!({"op": "isolate_remember", "owner": owner, "ids": [id]}))
+            .unwrap();
+    let mut small = [0u8; 128];
+    let n = unsafe {
+        narwhal_object_registry_json(
+            remember_bytes.as_ptr(),
+            remember_bytes.len(),
+            small.as_mut_ptr(),
+            small.len(),
+        )
+    };
+    assert!((1..=128).contains(&n));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&small[..n as usize]).unwrap()["code"],
+        "output_too_small"
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": owner}))["has_record"],
+        false
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_remember", "owner": owner, "ids": ["not-a-uuid"]}))["code"],
+        "invalid_uuid"
+    );
+    assert_eq!(
+        request(json!({"op": "isolate_peek", "owner": 999_999}))["code"],
+        "invalid_owner"
+    );
+    assert_eq!(
+        unsafe {
+            narwhal_object_registry_json(
+                remember_bytes.as_ptr(),
+                remember_bytes.len(),
+                std::ptr::null_mut(),
+                4096,
+            )
+        },
+        -1
+    );
+    let mut out = [0u8; 4096];
+    let null_n =
+        unsafe { narwhal_object_registry_json(std::ptr::null(), 0, out.as_mut_ptr(), out.len()) };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out[..null_n as usize]).unwrap()["code"],
+        "null_input"
+    );
+
+    close(&owner);
+}
