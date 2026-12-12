@@ -546,21 +546,12 @@ fn enter_cancels_a_fixed_step() {
 fn invalid_answers_reprompt_at_the_same_stage_with_typed_diagnostics() {
     let mut driver = Driver::new();
     driver.feed(ParsedInputV1::BaseCenter([0.0, 0.0, 0.0]));
-    for bad in [
-        ParsedInputV1::Scalar(f64::NAN),
-        ParsedInputV1::Scalar(f64::INFINITY),
-        ParsedInputV1::Scalar(0.0),
-        ParsedInputV1::Scalar(-1.0),
-        ParsedInputV1::FirstWallRadius(f64::NAN),
-    ] {
+    for bad in [ParsedInputV1::Scalar(0.0), ParsedInputV1::Scalar(-1.0)] {
         let step = driver.feed(bad);
         let (prompt, error) = diagnostic(&step);
         assert_eq!(prompt, FamilyPromptV1::FirstWallRadius);
         assert!(error.retryable);
-        match error.code {
-            ErrorCodeV1::NonFinite | ErrorCodeV1::InvalidWallRadius => {}
-            other => panic!("unexpected code {other:?}"),
-        }
+        assert_eq!(error.code, ErrorCodeV1::InvalidWallRadius);
         assert_eq!(
             driver.session.prompt(),
             Some(FamilyPromptV1::FirstWallRadius)
@@ -574,6 +565,81 @@ fn invalid_answers_reprompt_at_the_same_stage_with_typed_diagnostics() {
     assert_eq!(prompt, FamilyPromptV1::Height);
     assert_eq!(error.code, ErrorCodeV1::InvalidHeight);
     assert!(error.retryable);
+}
+
+#[test]
+fn nonfinite_parsed_payloads_are_rejected_without_advancing() {
+    let mut driver = Driver::new();
+    driver.feed(ParsedInputV1::BaseCenter([0.0, 0.0, 0.0]));
+    let accepted = driver.session.correlation().request_id;
+    for bad in [
+        ParsedInputV1::Point([f64::NAN, 0.0, 0.0]),
+        ParsedInputV1::Scalar(f64::NAN),
+        ParsedInputV1::Scalar(f64::INFINITY),
+        ParsedInputV1::BaseCenter([f64::INFINITY, 0.0, 0.0]),
+        ParsedInputV1::FirstWallRadius(f64::NAN),
+        ParsedInputV1::SecondWallRadius(f64::INFINITY),
+        ParsedInputV1::Height(f64::NAN),
+    ] {
+        let error = driver
+            .session
+            .feed(event(driver.correlation(), bad))
+            .expect_err("a nonfinite payload is rejected");
+        assert_eq!(error.code, ErrorCodeV1::NonFinite);
+        assert!(!error.retryable);
+        assert_eq!(driver.session.correlation().request_id, accepted);
+        assert_eq!(
+            driver.session.prompt(),
+            Some(FamilyPromptV1::FirstWallRadius)
+        );
+    }
+    let step = driver.feed(ParsedInputV1::FirstWallRadius(3.0));
+    assert_eq!(prompt(&step), FamilyPromptV1::SecondWallRadius);
+}
+
+#[test]
+fn operand_budgets_count_nested_components_without_advancing_on_rejection() {
+    let operand = OperandRefV1 {
+        object_id: [1; 16],
+        revision: 1,
+        component: Some(ComponentRefV1 {
+            owner_id: [2; 16],
+            kind: ComponentKindV1::Face,
+            occurrence: 0,
+            revision: 1,
+        }),
+    };
+    let half = MAX_RECORDS / 2;
+
+    let at_limit = InputV1 {
+        operands: vec![operand.clone(); half],
+        ..input(1, REVISION)
+    };
+    Session::begin(at_limit).expect("exactly the aggregate record limit is admitted");
+
+    let over = InputV1 {
+        operands: vec![operand.clone(); half + 1],
+        ..input(1, REVISION)
+    };
+    assert_eq!(
+        Session::begin(over).unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
+    );
+
+    let mut driver = Driver::new();
+    let step = driver.feed(ParsedInputV1::Select(vec![operand.clone(); half]));
+    let (seen, error) = diagnostic(&step);
+    assert_eq!(seen, FamilyPromptV1::BaseCenter);
+    assert_eq!(error.code, ErrorCodeV1::UnsupportedRoute);
+
+    let rejected_at = driver.next_request;
+    let error = driver
+        .try_feed(ParsedInputV1::Select(vec![operand; half + 1]))
+        .expect_err("the selection exceeds the aggregate record limit");
+    assert_eq!(error.code, ErrorCodeV1::LimitExceeded);
+    assert_eq!(driver.next_request, rejected_at);
+    let step = driver.feed(ParsedInputV1::BaseCenter([0.0, 0.0, 0.0]));
+    assert_eq!(prompt(&step), FamilyPromptV1::FirstWallRadius);
 }
 
 #[test]

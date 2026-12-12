@@ -171,6 +171,8 @@ pub mod v1 {
         FirstWallRadius,
         SecondWallRadius,
         Height,
+        Point,
+        Scalar,
         CPlane,
         Construction,
         Operand,
@@ -519,9 +521,16 @@ pub mod v1 {
             }
             let correlation = Some(self.correlation);
             validate_identity(&self.correlation)?;
-            let records = self
-                .expected_operands
-                .len()
+            let operands = operand_records(&self.expected_operands).ok_or_else(|| {
+                ErrorV1::new(
+                    ErrorCodeV1::LimitExceeded,
+                    correlation,
+                    FamilyFieldV1::Plan,
+                    "Tube: the plan record count overflows",
+                    false,
+                )
+            })?;
+            let records = operands
                 .checked_add(self.consume_ids.len())
                 .ok_or_else(|| {
                     ErrorV1::new(
@@ -655,6 +664,81 @@ pub mod v1 {
                     false,
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Count one operand record plus its optional nested component record.
+    fn operand_records(operands: &[OperandRefV1]) -> Option<usize> {
+        let mut records = 0usize;
+        for operand in operands {
+            records = records.checked_add(1)?;
+            if operand.component.is_some() {
+                records = records.checked_add(1)?;
+            }
+        }
+        Some(records)
+    }
+
+    fn validate_operand_budget(
+        operands: &[OperandRefV1],
+        correlation: CorrelationV1,
+        field: FamilyFieldV1,
+        diagnostic: &str,
+    ) -> Result<(), ErrorV1> {
+        let records = operand_records(operands).ok_or_else(|| {
+            ErrorV1::new(
+                ErrorCodeV1::LimitExceeded,
+                Some(correlation),
+                field,
+                diagnostic,
+                false,
+            )
+        })?;
+        if records > MAX_RECORDS {
+            return Err(ErrorV1::new(
+                ErrorCodeV1::LimitExceeded,
+                Some(correlation),
+                field,
+                diagnostic,
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_finite_scalar(
+        value: f64,
+        correlation: CorrelationV1,
+        field: FamilyFieldV1,
+        diagnostic: &str,
+    ) -> Result<(), ErrorV1> {
+        if !value.is_finite() {
+            return Err(ErrorV1::new(
+                ErrorCodeV1::NonFinite,
+                Some(correlation),
+                field,
+                diagnostic,
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_finite_point(
+        point: Point3,
+        correlation: CorrelationV1,
+        field: FamilyFieldV1,
+        diagnostic: &str,
+    ) -> Result<(), ErrorV1> {
+        if !point.iter().all(|value| value.is_finite()) {
+            return Err(ErrorV1::new(
+                ErrorCodeV1::NonFinite,
+                Some(correlation),
+                field,
+                diagnostic,
+                false,
+            ));
         }
         Ok(())
     }
@@ -1324,15 +1408,12 @@ pub mod v1 {
                 false,
             ));
         }
-        if input.operands.len() > MAX_RECORDS {
-            return Err(ErrorV1::new(
-                ErrorCodeV1::LimitExceeded,
-                Some(input.correlation),
-                FamilyFieldV1::Operand,
-                "Tube: the operand list exceeds the record limit",
-                false,
-            ));
-        }
+        validate_operand_budget(
+            &input.operands,
+            input.correlation,
+            FamilyFieldV1::Operand,
+            "Tube: the operand list exceeds the record limit",
+        )?;
         for operand in &input.operands {
             validate_operand(operand)?;
         }
@@ -1375,39 +1456,74 @@ pub mod v1 {
     }
 
     fn validate_event_bounds(event: &EventV1) -> Result<(), ErrorV1> {
-        let correlation = Some(event.correlation);
+        let correlation = event.correlation;
         match &event.value {
-            EventValueV1::Parsed(ParsedInputV1::Text(text)) => {
-                if text.len() > MAX_TEXT_BYTES {
-                    return Err(ErrorV1::new(
-                        ErrorCodeV1::LimitExceeded,
-                        correlation,
-                        FamilyFieldV1::Text,
-                        "Tube: the text exceeds the text limit",
-                        false,
-                    ));
+            EventValueV1::Parsed(input) => match input {
+                ParsedInputV1::Text(text) => {
+                    if text.len() > MAX_TEXT_BYTES {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::LimitExceeded,
+                            Some(correlation),
+                            FamilyFieldV1::Text,
+                            "Tube: the text exceeds the text limit",
+                            false,
+                        ));
+                    }
                 }
-            }
-            EventValueV1::Parsed(ParsedInputV1::Select(operands)) => {
-                if operands.len() > MAX_RECORDS {
-                    return Err(ErrorV1::new(
-                        ErrorCodeV1::LimitExceeded,
+                ParsedInputV1::Select(operands) => {
+                    validate_operand_budget(
+                        operands,
                         correlation,
                         FamilyFieldV1::Operand,
                         "Tube: the selection exceeds the record limit",
-                        false,
-                    ));
+                    )?;
+                    for operand in operands {
+                        validate_operand(operand)?;
+                    }
                 }
-                for operand in operands {
-                    validate_operand(operand)?;
-                }
-            }
-            EventValueV1::Parsed(_) => {}
+                ParsedInputV1::Point(point) => validate_finite_point(
+                    *point,
+                    correlation,
+                    FamilyFieldV1::Point,
+                    "Tube: the point is not finite",
+                )?,
+                ParsedInputV1::Scalar(value) => validate_finite_scalar(
+                    *value,
+                    correlation,
+                    FamilyFieldV1::Scalar,
+                    "Tube: the scalar is not finite",
+                )?,
+                ParsedInputV1::BaseCenter(point) => validate_finite_point(
+                    *point,
+                    correlation,
+                    FamilyFieldV1::BaseCenter,
+                    "Tube: the base centre is not finite",
+                )?,
+                ParsedInputV1::FirstWallRadius(value) => validate_finite_scalar(
+                    *value,
+                    correlation,
+                    FamilyFieldV1::FirstWallRadius,
+                    "Tube: the wall radius is not finite",
+                )?,
+                ParsedInputV1::SecondWallRadius(value) => validate_finite_scalar(
+                    *value,
+                    correlation,
+                    FamilyFieldV1::SecondWallRadius,
+                    "Tube: the wall radius is not finite",
+                )?,
+                ParsedInputV1::Height(value) => validate_finite_scalar(
+                    *value,
+                    correlation,
+                    FamilyFieldV1::Height,
+                    "Tube: the height is not finite",
+                )?,
+                ParsedInputV1::Enter | ParsedInputV1::Cancel | ParsedInputV1::Option(_) => {}
+            },
             EventValueV1::ServiceReply(reply) => {
                 if reply.schema_version != SCHEMA_VERSION {
                     return Err(ErrorV1::new(
                         ErrorCodeV1::UnsupportedVersion,
-                        correlation,
+                        Some(correlation),
                         FamilyFieldV1::SchemaVersion,
                         "Tube: unsupported service reply schema version",
                         false,
