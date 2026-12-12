@@ -102,6 +102,13 @@ class ModelingHost(unittest.TestCase):
             reader.read('narwhal.context_pack', dict(selection, reads=[
                 {'object_id': ids[0], 'scalar_facts': {'name': 'forged'}}]))
 
+        # The shared Python consumer helper (MCP _read_context_pack and the
+        # in-app read_tool_result both delegate to it) refuses forged facts
+        # at native selection validation, before any trusted gathering.
+        with self.assertRaises(ai_modeling.ContextPackRefused) as refused:
+            ai_modeling.build_context_pack_with_workflow(self.w, reader._reader, self.app, forged)
+        self.assertEqual(refused.exception.code, 'invalid_context_pack_arguments')
+
         # Curve detail is explicit (available or unavailable), never silent,
         # and the exact budget still holds at a larger budget.
         detail_pack = reader.read('narwhal.context_pack', dict(
@@ -135,6 +142,15 @@ class ModelingHost(unittest.TestCase):
         with self.assertRaises(ReadError):
             reader.read('narwhal.context_pack', dict(
                 object_ids=ids[:1], budget_bytes=10))
+
+        # In-app consumer: a forged provider call is refused at conversation
+        # acceptance, before read_tool_result can gather or build anything.
+        self.call += 1
+        prepared = self.w.prepare(DOC, user_text='Inspect the current curve')
+        outcome = self.w.finish(base.send(prepared, base.payload(
+            'openai_compatible', '', [(f'forge{self.call}', 'narwhal_context_pack', forged)])), DOC)
+        self.assertNotEqual(outcome['status'], 'tool_calls', outcome)
+        self.assertNotIn('pack', outcome)
 
     def stage(self, steps, continuation=False):
         self.call += 1
