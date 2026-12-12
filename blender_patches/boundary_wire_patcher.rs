@@ -127,6 +127,27 @@ fn ensure_safe_source_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
             ));
         }
     }
+    // Also validate ancestors above the root: walk up from the root's parent and check
+    // that no component of the path above the root is a symlink. This prevents writes from
+    // following parent symlinks outside the requested source tree.
+    let mut current = root.parent();
+    while let Some(parent) = current {
+        let meta = fs::symlink_metadata(parent)
+            .map_err(|_e| format!("PATCH FAILED: {rel}: ancestor above root: {}", parent.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "PATCH FAILED: {rel}: symlinked ancestor above root: {}",
+                parent.display()
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(format!(
+                "PATCH FAILED: {rel}: ancestor above root is not a directory: {}",
+                parent.display()
+            ));
+        }
+        current = parent.parent();
+    }
     let mut cur = root.to_path_buf();
     let rel_path = Path::new(rel);
     let components: Vec<_> = rel_path.components().collect();
