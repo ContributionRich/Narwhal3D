@@ -8,6 +8,7 @@ from __future__ import annotations
 import array
 import ctypes
 import itertools
+import math
 import os
 from pathlib import Path
 import sys
@@ -131,5 +132,164 @@ def signed_area(poly):
 
 def _reset_for_tests():
     global _cache, _native_calls, _native_area_calls
+    global _piece_needs_cache, _native_piece_needs_calls, _native_piece_segments_calls
     with _lock:
         _cache, _native_calls, _native_area_calls = None, 0, 0
+        _piece_needs_cache, _native_piece_needs_calls, _native_piece_segments_calls = None, 0, 0
+
+
+_MAX_PIECE_SEGMENTS = 1 << 20
+_DEFAULT_MAX_ANGLE_DEG = 5.0
+_DEFAULT_MIN_CHORD_FACTOR = 4.0
+_piece_needs_cache = None
+_native_piece_needs_calls = 0
+_native_piece_segments_calls = 0
+
+
+def _piece_needs_binding():
+    global _piece_needs_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _piece_needs_cache is not None and _piece_needs_cache[0] == key:
+        return _piece_needs_cache[1]
+    with _lock:
+        if _piece_needs_cache is not None and _piece_needs_cache[0] == key:
+            return _piece_needs_cache[1]
+        path = (Path(key).expanduser() if key != "<packaged>" else
+                Path(__file__).resolve().parent / "native" / _library_name())
+        try:
+            library = ctypes.CDLL(str(path))
+            version = library.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != 1:
+                raise NativeTessellateError(f"required display piece-needs core ABI mismatch: {path}")
+            dp = ctypes.POINTER(ctypes.c_double)
+            up = ctypes.POINTER(ctypes.c_uint64)
+            sz, d = ctypes.c_size_t, ctypes.c_double
+            needs_fn = library.narwhal_pure_core_display_piece_needs_v1
+            needs_fn.argtypes = [dp, sz, dp, sz, d, d, d, dp, sz, up]
+            needs_fn.restype = ctypes.c_int32
+            seg_fn = library.narwhal_pure_core_display_piece_segments_v1
+            seg_fn.argtypes = [dp, sz, dp, sz, d, d, d, sz, up]
+            seg_fn.restype = ctypes.c_int32
+        except (OSError, AttributeError) as error:
+            raise NativeTessellateError(
+                f"required display piece-needs native library missing or stale: {path}: {error}"
+            ) from error
+        binding = library, needs_fn, seg_fn
+        _piece_needs_cache = key, binding
+        return binding
+
+
+def _pack_points3(seq, label):
+    try:
+        n = len(seq)
+    except TypeError as error:
+        raise TessellationInputError(f"{label} must be a sized sequence: {error}") from error
+    if n > _MAX_POINTS:
+        raise TessellationInputError(f"{label} point count exceeds {_MAX_POINTS}")
+    try:
+        values = array.array("d", [v for x, y, z in itertools.islice(seq, n + 1) for v in (x, y, z)])
+    except (TypeError, ValueError, OverflowError) as error:
+        raise TessellationInputError(f"{label} needs binary64 xyz triples: {error}") from error
+    if len(values) != 3 * n:
+        raise TessellationInputError(f"{label} point count changed during packing")
+    view = (ctypes.c_double * len(values)).from_buffer(values)
+    return n, values, view
+
+
+def _as_float(value, label):
+    if isinstance(value, bool):
+        raise TessellationInputError(f"{label} must be a finite float")
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise TessellationInputError(f"{label} must be a finite float: {error}") from error
+    if not math.isfinite(out):
+        raise TessellationInputError(f"{label} must be finite")
+    return out
+
+
+def piece_needs(points, tangents, tolerance, max_angle_deg=None, angle_min_chord_factor=None):
+    """Per-interval probe demand computed by required Rust support."""
+    global _native_piece_needs_calls
+    _library, needs_fn, _seg_fn = _piece_needs_binding()
+    n_pts, _p_owned, p_view = _pack_points3(points, "piece_needs points")
+    n_tans, _t_owned, t_view = _pack_points3(tangents, "piece_needs tangents")
+    if n_pts != n_tans:
+        raise TessellationInputError(
+            f"piece_needs length mismatch: {n_pts} points vs {n_tans} tangents"
+        )
+    tol = _as_float(tolerance, "tolerance")
+    angle = _as_float(_DEFAULT_MAX_ANGLE_DEG if max_angle_deg is None else max_angle_deg, "max_angle_deg")
+    factor = _as_float(
+        _DEFAULT_MIN_CHORD_FACTOR if angle_min_chord_factor is None else angle_min_chord_factor,
+        "angle_min_chord_factor",
+    )
+    max_needed = max(0, n_pts - 1)
+    capacity = max_needed
+    output = array.array("d", [math.nan]) * capacity
+    out_view = (ctypes.c_double * capacity).from_buffer(output)
+    out_len = ctypes.c_uint64(_UNWRITTEN)
+    try:
+        code = needs_fn(p_view, n_pts, t_view, n_tans, tol, angle, factor, out_view, capacity, ctypes.byref(out_len))
+    except Exception as error:
+        raise NativeTessellateError(f"required piece_needs ABI call failed: {error}") from error
+    if code == -3:
+        required = out_len.value
+        if required > max_needed:
+            raise NativeTessellateError("required piece_needs requested size exceeding bounded maximum")
+        output = array.array("d", [math.nan]) * required
+        out_view = (ctypes.c_double * required).from_buffer(output)
+        out_len = ctypes.c_uint64(_UNWRITTEN)
+        try:
+            code = needs_fn(p_view, n_pts, t_view, n_tans, tol, angle, factor, out_view, required, ctypes.byref(out_len))
+        except Exception as error:
+            raise NativeTessellateError(f"required piece_needs ABI call failed: {error}") from error
+    if code == -2:
+        raise TessellationInputError("piece_needs rejected invalid or nonfinite input")
+    if code != 0:
+        raise NativeTessellateError(f"required piece_needs ABI refused a valid host span ({code})")
+    if out_len.value != max_needed:
+        raise NativeTessellateError("required piece_needs returned an unwritten/invalid length")
+    result = output.tolist()
+    if not all(math.isfinite(v) for v in result):
+        raise NativeTessellateError("required piece_needs returned a nonfinite demand value")
+    _native_piece_needs_calls += 1
+    return result
+
+
+def piece_segments_for(points, tangents, tolerance, max_angle_deg=None, maximum=1024):
+    """Adaptive piece segment count computed by required Rust support."""
+    global _native_piece_segments_calls
+    _library, _needs_fn, seg_fn = _piece_needs_binding()
+    n_pts, _p_owned, p_view = _pack_points3(points, "piece_segments_for points")
+    n_tans, _t_owned, t_view = _pack_points3(tangents, "piece_segments_for tangents")
+    if n_pts != n_tans:
+        raise TessellationInputError(
+            f"piece_segments_for length mismatch: {n_pts} points vs {n_tans} tangents"
+        )
+    tol = _as_float(tolerance, "tolerance")
+    angle = _as_float(_DEFAULT_MAX_ANGLE_DEG if max_angle_deg is None else max_angle_deg, "max_angle_deg")
+    if isinstance(maximum, bool):
+        raise TessellationInputError("piece_segments_for maximum must be an integer >= 1")
+    try:
+        max_val = int(maximum)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise TessellationInputError(f"piece_segments_for maximum must be an integer: {error}") from error
+    if max_val < 1 or max_val > _MAX_PIECE_SEGMENTS:
+        raise TessellationInputError(f"piece_segments_for maximum must be in 1..={_MAX_PIECE_SEGMENTS}")
+    out_seg = ctypes.c_uint64(_UNWRITTEN)
+    try:
+        code = seg_fn(
+            p_view, n_pts, t_view, n_tans, tol, angle, _DEFAULT_MIN_CHORD_FACTOR, max_val, ctypes.byref(out_seg)
+        )
+    except Exception as error:
+        raise NativeTessellateError(f"required piece_segments_for ABI call failed: {error}") from error
+    if code == -2:
+        raise TessellationInputError("piece_segments_for rejected invalid or nonfinite input")
+    if code != 0:
+        raise NativeTessellateError(f"required piece_segments_for ABI refused a valid host span ({code})")
+    if out_seg.value < 1 or out_seg.value > max_val:
+        raise NativeTessellateError("required piece_segments_for returned an unwritten/invalid segment count")
+    _native_piece_segments_calls += 1
+    return int(out_seg.value)

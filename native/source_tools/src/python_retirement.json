@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "display-piece-needs",
+      "python_file": "narwhal3d/tessellate.py",
+      "symbols": [
+        "piece_needs",
+        "piece_segments_for"
+      ],
+      "inline": true,
+      "bytes": 3190,
+      "native_adapter": "narwhal3d/native_tessellate.py",
+      "native_replacement": "native/pure_core/src/preview_compute_display_piece_needs.rs narwhal_pure_core_display_piece_needs_v1, narwhal_pure_core_display_piece_segments_v1 (delegating to display::piece_needs_configured and display::piece_segments_for_configured)",
+      "status": "retired",
+      "reachable": "none: tessellate.piece_needs and tessellate.piece_segments_for delegate directly to narwhal3d/native_tessellate.py (fail-closed ctypes boundary); _turn and the Python numeric bodies are deleted",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_display_piece_needs.rs",
+          "spike/test_native_tessellate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/display.rs piece_segments_for_configured: replace needs.len() as f64 * worst with py_sum(&needs): literal_two_intervals_uses_k_times_worst_not_sum and c_abi_two_pass_size_query_write_and_transactional_sentinels RED"
+        ]
+      },
+      "issue": 754,
+      "note": "Deleted _turn and the Python numeric bodies of piece_needs and piece_segments_for in narwhal3d/tessellate.py (-3190 bytes); thin delegation wrappers remain for bridge._edge_display_segments and host callers."
     }
   ]
 }
