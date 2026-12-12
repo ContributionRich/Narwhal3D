@@ -13,6 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// OURS: hard upper bound on emitted diff records; exceeding it refuses rather
 /// than returning a truncated diff.
 pub const MAX_DIFF_RECORDS: usize = 256;
+/// OURS: stay safely below `Conversation::results`'s 16,384-byte
+/// `tool_result_budget` so accepted provider tool calls always fit on return.
+pub const MAX_CONVERSATION_RESULT_BYTES: usize = 14_336;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -93,7 +96,7 @@ pub fn schema() -> Value {
     })
 }
 
-/// Strict validation for both provider tool calls and opted-in MCP requests.
+/// Strict validation for opted-in MCP requests.
 /// Validates both batches and enforces `MAX_DIFF_RECORDS` before accepting.
 pub fn validate_args(args: &Map<String, Value>) -> Result<(), &'static str> {
     if args.len() != 2 || !args.contains_key("base") || !args.contains_key("candidate") {
@@ -104,6 +107,26 @@ pub fn validate_args(args: &Map<String, Value>) -> Result<(), &'static str> {
     compare(&request.base, &request.candidate).map(|_| ())
 }
 
+/// Strict validation for provider conversation tool calls.
+/// In addition to `validate_args`, verifies the serialized diff fits within
+/// `MAX_CONVERSATION_RESULT_BYTES` so `Conversation::results` cannot reject it
+/// with `tool_result_budget`.
+pub fn validate_conversation_args(args: &Map<String, Value>) -> Result<(), &'static str> {
+    if args.len() != 2 || !args.contains_key("base") || !args.contains_key("candidate") {
+        return Err("invalid_candidate_diff_arguments");
+    }
+    let request: Request = serde_json::from_value(Value::Object(args.clone()))
+        .map_err(|_| "invalid_candidate_diff_arguments")?;
+    let report = compare(&request.base, &request.candidate)?;
+    let bytes = serde_json::to_vec(&report)
+        .map_err(|_| "invalid_modeling_batch")?
+        .len();
+    if bytes > MAX_CONVERSATION_RESULT_BYTES {
+        return Err("candidate_diff_result_too_large");
+    }
+    Ok(())
+}
+
 /// Compare two strictly validated modeling batches without executing, staging,
 /// or approving either.
 pub fn compare(base: &Batch, candidate: &Batch) -> Result<Value, &'static str> {
@@ -111,10 +134,12 @@ pub fn compare(base: &Batch, candidate: &Batch) -> Result<Value, &'static str> {
     candidate.validate(0.0)?;
 
     let mut changes: Vec<FieldChange> = Vec::new();
+    let mut record_count: usize = 0;
     let label_changed = base.label != candidate.label;
     if label_changed {
         push_change(
             &mut changes,
+            &mut record_count,
             FieldChange {
                 path: "label".into(),
                 kind: ChangeKind::Changed,
@@ -154,6 +179,7 @@ pub fn compare(base: &Batch, candidate: &Batch) -> Result<Value, &'static str> {
                 let old_val = serde_json::to_value(b_step).map_err(|_| "invalid_modeling_batch")?;
                 push_change(
                     &mut changes,
+                    &mut record_count,
                     FieldChange {
                         path: path.clone(),
                         kind: ChangeKind::Removed,
@@ -181,6 +207,7 @@ pub fn compare(base: &Batch, candidate: &Batch) -> Result<Value, &'static str> {
             }
             Some(&(ci, c_step)) => {
                 if bi != ci {
+                    reserve_record(&mut record_count)?;
                     reordered_steps.push(StepOrderChange {
                         id: b_step.id.clone(),
                         base_index: bi,
@@ -188,7 +215,7 @@ pub fn compare(base: &Batch, candidate: &Batch) -> Result<Value, &'static str> {
                     });
                 }
                 let start_idx = changes.len();
-                compare_step(b_step, c_step, &mut changes)?;
+                compare_step(b_step, c_step, &mut changes, &mut record_count)?;
                 let c_refs = step_references(&c_step.action);
                 let (refs_added, refs_removed) = diff_string_lists(&b_refs, &c_refs);
 
@@ -244,6 +271,7 @@ pub fn compare(base: &Batch, candidate: &Batch) -> Result<Value, &'static str> {
         let new_val = serde_json::to_value(c_step).map_err(|_| "invalid_modeling_batch")?;
         push_change(
             &mut changes,
+            &mut record_count,
             FieldChange {
                 path: path.clone(),
                 kind: ChangeKind::Added,
@@ -379,15 +407,25 @@ pub fn compare(base: &Batch, candidate: &Batch) -> Result<Value, &'static str> {
             "removed": rep_removed,
             "unchanged": rep_unchanged,
         },
-        "diff_record_count": changes.len(),
+        "diff_record_count": record_count,
         "diff_record_limit": MAX_DIFF_RECORDS,
     }))
 }
 
-fn push_change(changes: &mut Vec<FieldChange>, change: FieldChange) -> Result<(), &'static str> {
-    if changes.len() >= MAX_DIFF_RECORDS {
+fn reserve_record(record_count: &mut usize) -> Result<(), &'static str> {
+    if *record_count >= MAX_DIFF_RECORDS {
         return Err("candidate_diff_limit_exceeded");
     }
+    *record_count += 1;
+    Ok(())
+}
+
+fn push_change(
+    changes: &mut Vec<FieldChange>,
+    record_count: &mut usize,
+    change: FieldChange,
+) -> Result<(), &'static str> {
+    reserve_record(record_count)?;
     changes.push(change);
     Ok(())
 }
@@ -396,11 +434,13 @@ fn compare_step(
     base: &Step,
     candidate: &Step,
     changes: &mut Vec<FieldChange>,
+    record_count: &mut usize,
 ) -> Result<(), &'static str> {
     let id = &base.id;
     if base.name != candidate.name {
         push_change(
             changes,
+            record_count,
             FieldChange {
                 path: format!("steps.{id}.name"),
                 kind: ChangeKind::Changed,
@@ -414,6 +454,7 @@ fn compare_step(
     if base.publish != candidate.publish {
         push_change(
             changes,
+            record_count,
             FieldChange {
                 path: format!("steps.{id}.publish"),
                 kind: ChangeKind::Changed,
@@ -428,6 +469,7 @@ fn compare_step(
         (None, Some(new_u)) => {
             push_change(
                 changes,
+                record_count,
                 FieldChange {
                     path: format!("steps.{id}.replace"),
                     kind: ChangeKind::Added,
@@ -441,6 +483,7 @@ fn compare_step(
         (Some(old_u), None) => {
             push_change(
                 changes,
+                record_count,
                 FieldChange {
                     path: format!("steps.{id}.replace"),
                     kind: ChangeKind::Removed,
@@ -454,6 +497,7 @@ fn compare_step(
         (Some(old_u), Some(new_u)) if old_u != new_u => {
             push_change(
                 changes,
+                record_count,
                 FieldChange {
                     path: format!("steps.{id}.replace"),
                     kind: ChangeKind::Changed,
@@ -478,6 +522,7 @@ fn compare_step(
     if base_op != cand_op {
         push_change(
             changes,
+            record_count,
             FieldChange {
                 path: format!("steps.{id}.action.op"),
                 kind: ChangeKind::Changed,
@@ -503,6 +548,7 @@ fn compare_step(
                 let category = classify_action_field(cand_op, key);
                 push_change(
                     changes,
+                    record_count,
                     FieldChange {
                         path,
                         kind: ChangeKind::Added,
@@ -517,6 +563,7 @@ fn compare_step(
                 let category = classify_action_field(base_op, key);
                 push_change(
                     changes,
+                    record_count,
                     FieldChange {
                         path,
                         kind: ChangeKind::Removed,
@@ -535,6 +582,7 @@ fn compare_step(
                 if bv.is_null() {
                     push_change(
                         changes,
+                        record_count,
                         FieldChange {
                             path,
                             kind: ChangeKind::Added,
@@ -547,6 +595,7 @@ fn compare_step(
                 } else if cv.is_null() {
                     push_change(
                         changes,
+                        record_count,
                         FieldChange {
                             path,
                             kind: ChangeKind::Removed,
@@ -557,10 +606,11 @@ fn compare_step(
                         },
                     )?;
                 } else if base_op == cand_op && is_sequence_field(base_op, key) {
-                    compare_sequence_field(id, &path, category, bv, cv, changes)?;
+                    compare_sequence_field(id, &path, category, bv, cv, changes, record_count)?;
                 } else if !values_equal_strict(bv, cv) {
                     push_change(
                         changes,
+                        record_count,
                         FieldChange {
                             path,
                             kind: ChangeKind::Changed,
@@ -597,11 +647,13 @@ fn compare_sequence_field(
     base: &Value,
     candidate: &Value,
     changes: &mut Vec<FieldChange>,
+    record_count: &mut usize,
 ) -> Result<(), &'static str> {
     let (Some(ba), Some(ca)) = (base.as_array(), candidate.as_array()) else {
         if !values_equal_strict(base, candidate) {
             push_change(
                 changes,
+                record_count,
                 FieldChange {
                     path: base_path.into(),
                     kind: ChangeKind::Changed,
@@ -627,10 +679,19 @@ fn compare_sequence_field(
                         .as_array()
                         .is_some_and(|row| row.first().is_some_and(Value::is_array))
                 {
-                    compare_sequence_field(step_id, &elem_path, category, bv, cv, changes)?;
+                    compare_sequence_field(
+                        step_id,
+                        &elem_path,
+                        category,
+                        bv,
+                        cv,
+                        changes,
+                        record_count,
+                    )?;
                 } else if !values_equal_strict(bv, cv) {
                     push_change(
                         changes,
+                        record_count,
                         FieldChange {
                             path: elem_path,
                             kind: ChangeKind::Changed,
@@ -645,6 +706,7 @@ fn compare_sequence_field(
             (None, Some(cv)) => {
                 push_change(
                     changes,
+                    record_count,
                     FieldChange {
                         path: elem_path,
                         kind: ChangeKind::Added,
@@ -658,6 +720,7 @@ fn compare_sequence_field(
             (Some(bv), None) => {
                 push_change(
                     changes,
+                    record_count,
                     FieldChange {
                         path: elem_path,
                         kind: ChangeKind::Removed,

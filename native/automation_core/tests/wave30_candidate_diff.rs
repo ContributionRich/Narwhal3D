@@ -459,6 +459,98 @@ fn diff_record_limit_is_256_and_refuses_rather_than_truncates() {
         candidate_diff::compare(&make_curve(0.0, "base"), &make_curve(1.0, "cand")),
         Err("candidate_diff_limit_exceeded")
     );
+
+    // 256 point changes + 2 order changes (258 total records): order changes count toward limit.
+    let mut base_reord = make_curve(0.0, "same");
+    let mut cand_reord = make_curve(1.0, "same");
+    let c1 = Step {
+        id: "r1".into(),
+        name: "R1".into(),
+        publish: true,
+        replace: None,
+        action: Action::Circle {
+            center: [0.0, 0.0, 0.0],
+            radius: 1.0,
+        },
+    };
+    let c2 = Step {
+        id: "r2".into(),
+        name: "R2".into(),
+        publish: true,
+        replace: None,
+        action: Action::Circle {
+            center: [5.0, 0.0, 0.0],
+            radius: 1.0,
+        },
+    };
+    base_reord.steps.push(c1.clone());
+    base_reord.steps.push(c2.clone());
+    cand_reord.steps.push(c2);
+    cand_reord.steps.push(c1);
+    assert_eq!(
+        candidate_diff::compare(&base_reord, &cand_reord),
+        Err("candidate_diff_limit_exceeded")
+    );
+
+    // Provider conversation boundary refuses oversized reports (> 14 KiB) with a
+    // clean recoverable error instead of accepting a call that would later fail
+    // Conversation::results with tool_result_budget.
+    let make_curve_n = |n: usize, offset: f64| Batch {
+        label: "same".into(),
+        steps: vec![Step {
+            id: "c".into(),
+            name: "Spline".into(),
+            publish: true,
+            replace: None,
+            action: Action::Curve {
+                points: (0..n)
+                    .map(|i| [i as f64 + offset, (i % 7) as f64, 0.0])
+                    .collect(),
+                closed: false,
+            },
+        }],
+    };
+    let b1 = binding("doc-R1");
+    let mut conv = Conversation::new(11, b1.clone()).unwrap();
+    let ready = conv
+        .begin(
+            b1.clone(),
+            Some("big diff".into()),
+            Value::Null,
+            30_000,
+            2048,
+        )
+        .unwrap();
+    let tok: Token = serde_json::from_value(ready["token"].clone()).unwrap();
+    let outcome = conv.complete(
+        tok.clone(),
+        b1.clone(),
+        Some(raw_tool(
+            "oversized_1",
+            "narwhal_compare_candidates",
+            &json!({"base": make_curve_n(80, 0.0), "candidate": make_curve_n(80, 1.0)}),
+        )),
+        None,
+    );
+    assert_eq!(outcome["status"], "tool_calls");
+    let resolved = conv.resolve_call(&tok, b1.clone(), "oversized_1").unwrap();
+    assert_eq!(resolved["kind"], "result");
+    assert_eq!(resolved["is_error"], true);
+    assert_eq!(
+        resolved["output"]["code"],
+        "candidate_diff_result_too_large"
+    );
+    // The canonical error result fits cleanly into Conversation::results().
+    conv.results(
+        tok,
+        b1,
+        vec![narwhal_automation::provider::ToolResult {
+            call_id: "oversized_1".into(),
+            is_error: true,
+            output: resolved["output"].clone(),
+        }],
+    )
+    .unwrap();
 }
 
 #[test]

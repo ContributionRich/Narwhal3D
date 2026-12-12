@@ -285,7 +285,7 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
         return crate::curve_inspection::validate_compare(&call.arguments);
     }
     if call.name == "narwhal_compare_candidates" {
-        return crate::candidate_diff::validate_args(&call.arguments);
+        return crate::candidate_diff::validate_conversation_args(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);
