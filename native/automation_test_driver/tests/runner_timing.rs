@@ -331,9 +331,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
+// #508: ChangeDegree curve degree lowering approximation suite.
 const REVIEWED_DISPATCH_SHA: &str =
     "74094edfc3c1a8a8384b5825f3ef6d276bbd81200b929763bcea4aba51c1a5e0";
-const REVIEWED_ADDITIONS: [&str; 94] = [
+const REVIEWED_ADDITIONS: [&str; 95] = [
     r#"run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
 "#,
@@ -590,6 +591,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_grid_settings_native.py
 "#,
     r#"    spike/test_gumball_rotate_view.py
+"#,
+    r#"    spike/test_changedegree_lower.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
