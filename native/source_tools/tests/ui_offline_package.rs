@@ -381,15 +381,17 @@ fn zip_activation_fails_closed_pending_t10_shared_boundary() {
     assert!(make_error.contains("pending T10"), "{make_error}");
     assert!(!zip_path.exists(), "make_zip must not create an archive");
     // Dispatch must surface the same fail-closed refusal, not a substitute ZIP.
-    let dispatch_error = narwhal_source_tools::dispatch(&json!({
-        "op": "ui_offline_package",
-        "action": "make_zip",
-        "stage": fx.stage.to_string_lossy(),
-        "zip": zip_path.to_string_lossy(),
-    }))
-    .unwrap_err();
-    assert!(dispatch_error.contains("pending T10"), "{dispatch_error}");
-    assert!(!zip_path.exists());
+    for action in ["validate_zip", "make_zip"] {
+        let dispatch_error = narwhal_source_tools::dispatch(&json!({
+            "op": "ui_offline_package",
+            "action": action,
+            "stage": fx.stage.to_string_lossy(),
+            "zip": zip_path.to_string_lossy(),
+        }))
+        .unwrap_err();
+        assert!(dispatch_error.contains("pending T10"), "{action}: {dispatch_error}");
+        assert!(!zip_path.exists(), "{action} must not create an archive");
+    }
 }
 
 #[test]
