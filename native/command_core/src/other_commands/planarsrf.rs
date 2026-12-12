@@ -560,18 +560,14 @@ pub mod v1 {
             for op in &self.expected_operands {
                 validate_operand(op, corr, FamilyFieldV1::OperandId)?;
             }
-            let mut seen_consume = std::collections::BTreeSet::new();
-            for id in &self.consume_ids {
-                if *id == [0; 16] || seen_consume.contains(id) {
-                    return Err(make_error(
-                        ErrorCodeV1::InvalidIdentity,
-                        corr,
-                        FamilyFieldV1::ConsumeIds,
-                        "consume_ids must be nonnil and distinct",
-                        false,
-                    ));
-                }
-                seen_consume.insert(*id);
+            if !self.consume_ids.is_empty() {
+                return Err(make_error(
+                    ErrorCodeV1::InvalidIdentity,
+                    corr,
+                    FamilyFieldV1::ConsumeIds,
+                    "consume_ids must be empty: this family retains its boundary operands",
+                    false,
+                ));
             }
             validate_id_list(
                 retained_boundary_ids,

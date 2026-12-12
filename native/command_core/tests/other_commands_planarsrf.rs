@@ -827,6 +827,13 @@ fn plan_validate_rejects_structural_tampering() {
         tampered.validate().unwrap_err().code,
         ErrorCodeV1::InvalidIdentity
     );
+    // A fresh nonnil deletion ID is still refused: this family retains its
+    // boundary operands and must never consume them.
+    let mut tampered = plan.clone();
+    tampered.consume_ids = vec![[42; 16]];
+    let err = tampered.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::InvalidIdentity);
+    assert_eq!(err.field, FamilyFieldV1::ConsumeIds);
     let mut tampered = plan;
     match &mut tampered.family {
         FamilyPlanV1::PlanarSurfaces {
