@@ -342,6 +342,23 @@ inference): SelLayer no longer selects hidden or locked objects and counts only 
 it selects; SelDup never selects a locked copy (a locked original still makes its
 copies duplicates). The Python host selected them.
 
+## Plane offline V1 foundation (#713)
+
+`src/other_commands/plane.rs` is a family-local Rust V1 session
+(`other_commands::plane::v1`), not a catalog entry, `CommandId`, C ABI
+export or host dispatch route; the Python `PlaneCmd` remains the only
+production route. It covers the `Default` branch (two opposite corners,
+or a typed length then a width or Enter-for-length), `ThreePoint` and
+`Vertical` (Enter at Height uses the edge length), refusing
+`EdgeMidpoint`, `Center` and `AroundCurve` by name. A completed session
+emits an immutable `PlanV1` carrying a `PlaneSurface` with the
+`ExactPlanarFace` producer tag (never `RectangleCurve`), empty
+`consume_ids` and an `ExistingSingleRecordOnApply` history intent; that
+is a planning intent only, not a document effect or Undo record.
+Corner resolution is a typed service request/reply input to the
+session, and `tests/other_commands_plane.rs` pins the literal traces,
+version/correlation controls and bounds.
+
 ## Not implemented yet (refused, never approximated)
 
 - **Command-specific hooks.** `on_mode` keeps the base "the X option is not implemented
