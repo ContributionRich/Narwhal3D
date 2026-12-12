@@ -161,23 +161,19 @@ try:
     check(native_selection.oriented_bbox_center((), rotated_plane) == (),
           "oriented bbox adapter distinguishes an empty selection")
     static_curve = ui.osnap.SnapTarget(
-        points=((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        vertices=((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        knots=((4.0, 0.0, 0.0),), center=(5.0, 1.0, 0.0))
+        points=((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
+        vertices=((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)))
     static_point = ui.osnap.SnapTarget.point((0.0, 0.0, 0.0), name="P")
     static_targets = (static_curve, static_point)
     static_rows = native_selection.discrete_snap_survivors(
-        static_targets, ("End", "Mid", "Cen", "Quad", "Point", "Knot"),
+        static_targets, ("End", "Point"),
         ui.cplane.WORLD_TOP, np.identity(4), 100, 100, (50.0, 50.0), 1000.0)
     static_packed = native_selection._discrete_snap_pack_cache["packed"]
     static_repeat = native_selection.discrete_snap_survivors(
-        static_targets, ("End", "Mid", "Cen", "Quad", "Point", "Knot"),
+        static_targets, ("End", "Point"),
         ui.cplane.WORLD_TOP, np.identity(4), 100, 100, (50.0, 50.0), 1000.0)
-    check(static_rows is not None and static_repeat == static_rows
-          and any(row[:3] == ((5.0, 0.0, 0.0), 0, "Mid") for row in static_rows)
-          and [row[2] for row in static_rows if row[1] == 1] == ["Point"],
-          "discrete-snap adapter preserves static candidate identities and modes")
-    check(native_selection._discrete_snap_pack_cache["packed"] is static_packed,
+    check(bool(static_rows) and static_repeat == static_rows
+          and native_selection._discrete_snap_pack_cache["packed"] is static_packed,
           "discrete-snap adapter reuses immutable packed target metadata")
     original_static_points = static_curve.points
     static_curve.points = tuple((point[0] + 1.0, point[1], point[2])

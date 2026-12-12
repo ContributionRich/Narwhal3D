@@ -839,6 +839,373 @@ fn discrete_snaps_arc_mid_closed_seam_point_only() {
     assert_eq!(point_modes, vec![5], "point-only mode rows {rows:?}");
 }
 
+// Tests-only retirement (#764) of portable discrete snap kind/order fixtures
+// formerly in `spike/test_native_selection.py` L163-179; host cache-reuse,
+// invalidation, and malformed-CDLL boundary checks remain in that suite.
+// No production `narwhal3d/` Python symbol was removed (+0 B production delta),
+// so `native/source_tools/src/python_retirement.json` is retained unchanged.
+
+const TEST_02_CURVE_POINTS: [f64; 9] = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 10.0, 0.0, 0.0];
+const TEST_02_POINT_POINTS: [f64; 3] = [0.0, 0.0, 0.0];
+const TEST_02_WORLD_TOP_FRAME: [f64; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+// Independent literal expected rows for the 2-target fixture (open curve
+// 0..2..10 with knot (4,0,0) and center (5,1,0), plus point target at origin)
+// under WORLD_TOP, identity matrix, 100x100 viewport, mouse (50,50), r=1000.
+// Mode IDs are pinned directly as literals (1=End, 2=Mid, 3=Cen, 4=Quad,
+// 5=Point, 6=Knot) rather than derived from any production kind table.
+const TEST_02_CURVE_EXPECTED_ROWS: [([f64; 3], u64, u8); 10] = [
+    ([0.0, 0.0, 0.0], 0, 1),
+    ([2.0, 0.0, 0.0], 0, 1),
+    ([10.0, 0.0, 0.0], 0, 1),
+    ([1.0, 0.0, 0.0], 0, 2),
+    ([6.0, 0.0, 0.0], 0, 2),
+    ([5.0, 0.0, 0.0], 0, 2),
+    ([5.0, 1.0, 0.0], 0, 3),
+    ([0.0, 0.0, 0.0], 0, 4),
+    ([10.0, 0.0, 0.0], 0, 4),
+    ([4.0, 0.0, 0.0], 0, 6),
+];
+const TEST_02_POINT_EXPECTED_ROW: ([f64; 3], u64, u8) = ([0.0, 0.0, 0.0], 1, 5);
+
+fn test_02_sha256_hex(bytes: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = bytes.to_vec();
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        hex.push_str(&format!("{word:08x}"));
+    }
+    hex
+}
+
+fn test_02_verify_snap200_pin(bytes: &[u8], provenance: &str) -> Result<(), String> {
+    const EXPECTED_SIZE: usize = 344_349;
+    const EXPECTED_SHA256: &str =
+        "322dae45a2cd429be6090b31c8e4ab71bd46b0433a8fe52bc8e90e693f159f99";
+    if bytes.len() != EXPECTED_SIZE {
+        return Err(format!(
+            "snap200 capture size {} != pinned {}",
+            bytes.len(),
+            EXPECTED_SIZE
+        ));
+    }
+    let digest = test_02_sha256_hex(bytes);
+    if digest != EXPECTED_SHA256 {
+        return Err(format!(
+            "snap200 capture sha256 {digest} != pinned {EXPECTED_SHA256}"
+        ));
+    }
+    for required in [
+        "\"file\": \"selection26_snap200.bin\"",
+        "\"count\": 200",
+        "\"size\": 344349",
+        "\"sha256\": \"322dae45a2cd429be6090b31c8e4ab71bd46b0433a8fe52bc8e90e693f159f99\"",
+        "\"points\"",
+        "\"mouse\"",
+        "\"radius\"",
+        "\"indices\"",
+        "\"distances\"",
+    ] {
+        if !provenance.contains(required) {
+            return Err(format!("provenance missing pinned token {required}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_02_discrete_snaps_literal_mid_point_only_and_order() {
+    let mut points = Vec::with_capacity(12);
+    points.extend_from_slice(&TEST_02_CURVE_POINTS);
+    points.extend_from_slice(&TEST_02_POINT_POINTS);
+    let point_offsets = [0u64, 3, 4];
+    let vertices = TEST_02_CURVE_POINTS;
+    let vertex_offsets = [0u64, 3, 3];
+    let knots = [4.0, 0.0, 0.0];
+    let knot_offsets = [0u64, 1, 1];
+    let centers = [5.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let center_valid = [1u8, 0];
+    let flags = [0u8, 1];
+
+    let (code, rows) = discrete_snaps(
+        &points,
+        &point_offsets,
+        &vertices,
+        &vertex_offsets,
+        &knots,
+        &knot_offsets,
+        &centers,
+        &center_valid,
+        &flags,
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        63,
+    );
+    assert_eq!(code, 0, "discrete snaps failed with code {code}");
+    // Literal controls first (before repeatability/round-trip checks):
+    assert!(
+        rows.contains(&([5.0, 0.0, 0.0], 0, 2)),
+        "literal full-polyline Mid row ((5,0,0), 0, Mid) missing from {rows:?}"
+    );
+    let target1_rows: Vec<([f64; 3], u64, u8)> =
+        rows.iter().copied().filter(|(_, t, _)| *t == 1).collect();
+    assert_eq!(
+        target1_rows,
+        vec![TEST_02_POINT_EXPECTED_ROW],
+        "point target must emit only Point mode"
+    );
+    let mut expected = TEST_02_CURVE_EXPECTED_ROWS.to_vec();
+    expected.push(TEST_02_POINT_EXPECTED_ROW);
+    assert_eq!(
+        rows, expected,
+        "full survivor order and literal candidates drifted"
+    );
+
+    // Repeatability check against the same packed fixture.
+    let (code_repeat, rows_repeat) = discrete_snaps(
+        &points,
+        &point_offsets,
+        &vertices,
+        &vertex_offsets,
+        &knots,
+        &knot_offsets,
+        &centers,
+        &center_valid,
+        &flags,
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        63,
+    );
+    assert_eq!(code_repeat, 0);
+    assert_eq!(rows_repeat, rows);
+}
+
+#[test]
+fn test_02_discrete_snaps_empty_kind_and_target_kind_mismatch_controls() {
+    let mut both_points = Vec::with_capacity(12);
+    both_points.extend_from_slice(&TEST_02_CURVE_POINTS);
+    both_points.extend_from_slice(&TEST_02_POINT_POINTS);
+    let both_point_offsets = [0u64, 3, 4];
+    let both_vertex_offsets = [0u64, 3, 3];
+    let knots = [4.0, 0.0, 0.0];
+    let both_knot_offsets = [0u64, 1, 1];
+    let both_centers = [5.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let both_center_valid = [1u8, 0];
+    let both_flags = [0u8, 1];
+
+    // Empty-enabled-kind control (mode_mask == 0) must be rejected with ERR_INPUT (-2).
+    let (empty_code, empty_rows) = discrete_snaps(
+        &both_points,
+        &both_point_offsets,
+        &TEST_02_CURVE_POINTS,
+        &both_vertex_offsets,
+        &knots,
+        &both_knot_offsets,
+        &both_centers,
+        &both_center_valid,
+        &both_flags,
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        0,
+    );
+    assert_eq!(empty_code, -2, "empty mode_mask must return ERR_INPUT");
+    assert!(empty_rows.is_empty());
+
+    // Unknown mode bit outside bits 0..5 must also be rejected with ERR_INPUT (-2).
+    let (bad_bit_code, bad_bit_rows) = discrete_snaps(
+        &both_points,
+        &both_point_offsets,
+        &TEST_02_CURVE_POINTS,
+        &both_vertex_offsets,
+        &knots,
+        &both_knot_offsets,
+        &both_centers,
+        &both_center_valid,
+        &both_flags,
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        64,
+    );
+    assert_eq!(bad_bit_code, -2, "unknown mode bit must return ERR_INPUT");
+    assert!(bad_bit_rows.is_empty());
+
+    // Target-kind mismatch control 1: Point-only mode (16) on curve-only target emits no rows.
+    let (curve_pt_code, curve_pt_rows) = discrete_snaps(
+        &TEST_02_CURVE_POINTS,
+        &[0u64, 3],
+        &TEST_02_CURVE_POINTS,
+        &[0u64, 3],
+        &knots,
+        &[0u64, 1],
+        &[5.0, 1.0, 0.0],
+        &[1u8],
+        &[0u8],
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        16,
+    );
+    assert_eq!(curve_pt_code, 0);
+    assert!(
+        curve_pt_rows.is_empty(),
+        "curve target must emit no Point rows: {curve_pt_rows:?}"
+    );
+
+    // Target-kind mismatch control 2: non-Point modes (End|Mid|Cen|Quad|Knot = 47)
+    // on point-only target emits no rows.
+    let (pt_curve_code, pt_curve_rows) = discrete_snaps(
+        &TEST_02_POINT_POINTS,
+        &[0u64, 1],
+        &[],
+        &[0u64, 0],
+        &[],
+        &[0u64, 0],
+        &[0.0, 0.0, 0.0],
+        &[0u8],
+        &[1u8],
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        47,
+    );
+    assert_eq!(pt_curve_code, 0);
+    assert!(
+        pt_curve_rows.is_empty(),
+        "point target must emit no curve-mode rows: {pt_curve_rows:?}"
+    );
+
+    // Mixed 2-target mismatch controls: Point-only selects only target 1; non-Point only target 0.
+    let (only_point_code, only_point_rows) = discrete_snaps(
+        &both_points,
+        &both_point_offsets,
+        &TEST_02_CURVE_POINTS,
+        &both_vertex_offsets,
+        &knots,
+        &both_knot_offsets,
+        &both_centers,
+        &both_center_valid,
+        &both_flags,
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        16,
+    );
+    assert_eq!(only_point_code, 0);
+    assert_eq!(only_point_rows, vec![TEST_02_POINT_EXPECTED_ROW]);
+
+    let (only_curve_code, only_curve_rows) = discrete_snaps(
+        &both_points,
+        &both_point_offsets,
+        &TEST_02_CURVE_POINTS,
+        &both_vertex_offsets,
+        &knots,
+        &both_knot_offsets,
+        &both_centers,
+        &both_center_valid,
+        &both_flags,
+        &TEST_02_WORLD_TOP_FRAME,
+        &IDENTITY,
+        [50.0, 50.0],
+        1000.0,
+        47,
+    );
+    assert_eq!(only_curve_code, 0);
+    assert_eq!(only_curve_rows, TEST_02_CURVE_EXPECTED_ROWS);
+}
+
+#[test]
+fn test_02_discrete_snaps_capture_pin_rejects_truncated_or_edited_copy() {
+    let snap200 = include_bytes!("data/selection26_snap200.bin");
+    let provenance = include_str!("data/selection26_provenance.json");
+    assert_eq!(test_02_verify_snap200_pin(snap200, provenance), Ok(()));
+
+    // Truncated copy must be rejected.
+    let truncated = &snap200[..snap200.len() - 1];
+    assert!(
+        test_02_verify_snap200_pin(truncated, provenance).is_err(),
+        "truncated snap200 capture must fail the pin"
+    );
+
+    // Single-bit edited copy (same length) must be rejected by the SHA-256 pin.
+    let mut edited = snap200.to_vec();
+    let mid = edited.len() / 2;
+    edited[mid] ^= 0x01;
+    assert!(
+        test_02_verify_snap200_pin(&edited, provenance).is_err(),
+        "edited snap200 capture must fail the sha256 pin"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Oriented bbox (narwhal_oriented_bbox_center_f64)
 // ---------------------------------------------------------------------------
