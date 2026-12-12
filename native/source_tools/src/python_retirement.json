@@ -709,7 +709,9 @@
       "evidence": {
         "tests": [
           "spike/test_osnap_native_parity.py",
-          "spike/test_native_selection.py"
+          "spike/test_native_selection.py",
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_random.rs"
         ],
         "mutants": []
       },
