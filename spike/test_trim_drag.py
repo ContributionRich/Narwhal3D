@@ -112,6 +112,7 @@ try:
     # hit tests are neutral so the viewport point route receives the event.
     # Title interception also runs during commands; the fake area has no Blender spaces.
     for name, value in (
+            ("pane_corner_button_at", lambda *_args: None),
             ("pane_title_arrow_at", lambda *_args: None),
             ("pane_title_at", lambda *_args: None),
             ("_click_command_bar", lambda *_args: None),
