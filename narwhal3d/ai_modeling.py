@@ -50,7 +50,10 @@ class ModelingReader:
         if tool == 'narwhal.export':
             return self._stage_export(arguments)
         if tool == 'narwhal.rail_pipe_design':
-            return self._workflow._exchange(dict(op='compile_rail_pipe_design', request=arguments))['packet']
+            try:
+                return self._workflow._exchange(dict(op='compile_rail_pipe_design', request=arguments))['packet']
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('read_failed') from None
         if tool in ('narwhal.curve_samples','narwhal.compare_curves'):
             try:
                 result = (sample_curve(self._app,**arguments) if tool == 'narwhal.curve_samples' else

@@ -389,7 +389,7 @@ fn strict_validation_rejects_unknown_fields_bad_bounds_and_metadata_readers() {
         json!({"rail_step_id":"same","pipe_step_id":"same","rail":{"kind":"hermite","p0":[0,0,0],"p3":[2,0,2],"start_handle":[0,0,1],"end_handle":[0,0,1]},"radius":0.1,"cap":true}),
         // Sample count out of bounds
         json!({"sample_count":4,"rail":{"kind":"hermite","p0":[0,0,0],"p3":[2,0,2],"start_handle":[0,0,1],"end_handle":[0,0,1]},"radius":0.1,"cap":true}),
-        json!({"sample_count":65,"rail":{"kind":"hermite","p0":[0,0,0],"p3":[2,0,2],"start_handle":[0,0,1],"end_handle":[0,0,1]},"radius":0.1,"cap":true}),
+        json!({"sample_count":25,"rail":{"kind":"hermite","p0":[0,0,0],"p3":[2,0,2],"start_handle":[0,0,1],"end_handle":[0,0,1]},"radius":0.1,"cap":true}),
         // Closed flag true when endpoints are distinct
         json!({"rail":{"kind":"nurbs","degree":3,"points":[[0,0,0,1],[0,0,1,1],[2,0,1,1],[2,0,2,1]],"knots":[0,0,0,1,1,1],"closed":true},"radius":0.1,"cap":true}),
     ];
@@ -716,4 +716,117 @@ fn ffi_compile_rail_pipe_design_dispatches_and_refuses_invalid_inputs() {
     }));
     assert_eq!(bad_response["status"], "failed");
     assert_eq!(bad_response["code"], "zero_rail_handle");
+}
+
+#[test]
+fn worst_case_max_samples_and_non_terminating_floats_fit_tool_result_budget() {
+    // 64 control points with non-terminating f64 coordinates/weights and max sample_count (24).
+    let n = 64usize;
+    let points: Vec<[f64; 4]> = (0..n)
+        .map(|i| {
+            let f = i as f64;
+            let w = 1.0 + (f % 3.0) / 7.0;
+            let x = (f + 1.0 / 3.0) * w;
+            let y = ((f * 1.13).sin() + 1.0 / 7.0) * w;
+            let z = ((f * 0.71).cos() + 1.0 / 9.0) * w;
+            [x, y, z, w]
+        })
+        .collect();
+    // OpenNURBS clamped cubic knot vector: length n + 3 - 1 = n + 2 = 66.
+    let internal = n - 3; // 61
+    let mut knots = vec![0.0, 0.0, 0.0];
+    for k in 1..internal {
+        knots.push((k as f64) / (internal as f64));
+    }
+    knots.extend_from_slice(&[1.0, 1.0, 1.0]);
+    assert_eq!(knots.len(), n + 2);
+
+    let args = json!({
+        "label": "Worst case non-terminating float cubic NURBS rail pipe",
+        "rail": {
+            "kind": "nurbs",
+            "degree": 3,
+            "points": points,
+            "knots": knots,
+            "closed": false
+        },
+        "radius": 1.0 / 11.0,
+        "cap": true,
+        "sample_count": 24
+    });
+
+    // Must compile within the 14,500-byte ceiling and survive Conversation::results() (16,384-byte tool_result_budget).
+    let packet = rail_pipe_design::compile_from_args(args.as_object().unwrap()).unwrap();
+    let packet_bytes = serde_json::to_vec(&packet).unwrap().len();
+    assert!(
+        packet_bytes <= 14_500,
+        "packet_bytes {packet_bytes} exceeded 14,500"
+    );
+
+    // Also test a valid provider call under MAX_TOOL_ARGUMENT_BYTES (4,096 bytes) with 24 samples
+    // through Conversation::begin -> complete -> resolve_call -> results().
+    let mut small_points = Vec::new();
+    for i in 0..16usize {
+        let f = i as f64;
+        let w = 1.0 + (f % 3.0) / 7.0;
+        small_points.push([
+            (f + 1.0 / 3.0) * w,
+            ((f * 0.9).sin() + 1.0 / 7.0) * w,
+            ((f * 0.5).cos() + 1.0 / 9.0) * w,
+            w,
+        ]);
+    }
+    let mut small_knots = vec![0.0, 0.0, 0.0];
+    for k in 1..13usize {
+        small_knots.push((k as f64) / 13.0);
+    }
+    small_knots.extend_from_slice(&[1.0, 1.0, 1.0]);
+    let provider_args = json!({
+        "rail": {
+            "kind": "nurbs",
+            "degree": 3,
+            "points": small_points,
+            "knots": small_knots,
+            "closed": false
+        },
+        "radius": 1.0 / 11.0,
+        "cap": true,
+        "sample_count": 24
+    });
+    assert!(serde_json::to_vec(&provider_args).unwrap().len() <= 4_096);
+
+    let bind = binding("doc-budget");
+    let mut conv = Conversation::new(7, bind.clone()).unwrap();
+    let begin = conv
+        .begin(
+            bind.clone(),
+            Some("Compile dense smooth rail".into()),
+            Value::Null,
+            30_000,
+            4096,
+        )
+        .unwrap();
+    let tok: Token = serde_json::from_value(begin["token"].clone()).unwrap();
+    let raw = serde_json::to_string(&openai_tool_reply(
+        "dense-1",
+        "narwhal_rail_pipe_design",
+        &provider_args,
+    ))
+    .unwrap();
+    let accepted = conv.complete(tok.clone(), bind.clone(), Some(raw), None);
+    assert_eq!(accepted["status"], "tool_calls");
+    let resolved = conv.resolve_call(&tok, bind.clone(), "dense-1").unwrap();
+    assert_eq!(resolved["kind"], "rail_pipe_design");
+    let out = resolved["output"].clone();
+    assert!(serde_json::to_vec(&out).unwrap().len() <= 14_500);
+    conv.results(
+        tok,
+        bind,
+        vec![ToolResult {
+            call_id: "dense-1".into(),
+            is_error: false,
+            output: out,
+        }],
+    )
+    .expect("worst-case compiled packet must fit Conversation::results() tool_result_budget");
 }

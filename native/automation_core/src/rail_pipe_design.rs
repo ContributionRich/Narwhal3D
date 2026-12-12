@@ -19,12 +19,14 @@ use serde_json::{Map, Value, json};
 const DEGREE: usize = 3;
 const MAX_POINTS: usize = 64;
 const SAMPLE_COUNT_MIN: usize = 8;
-const SAMPLE_COUNT_MAX: usize = 64;
+const SAMPLE_COUNT_MAX: usize = 24;
 const DEFAULT_SAMPLE_COUNT: usize = 8;
+const MAX_PACKET_BYTES: usize = 14_500;
 const COORD_LIMIT: f64 = 1e6;
 const HOMOGENEOUS_LIMIT: f64 = 1e9;
 const WEIGHT_MIN: f64 = 1e-9;
 const WEIGHT_MAX: f64 = 1e9;
+const RADIUS_MIN: f64 = 1e-6;
 const HANDLE_NORM_SQ_MIN: f64 = 1e-18;
 const ENDPOINT_EPS: f64 = 1e-6;
 
@@ -80,7 +82,7 @@ fn bounded(v: f64) -> bool {
 }
 
 fn positive_radius(v: f64) -> bool {
-    bounded(v) && v > WEIGHT_MIN
+    bounded(v) && v > RADIUS_MIN
 }
 
 fn valid_vec3(v: &[f64; 3]) -> bool {
@@ -437,7 +439,7 @@ pub fn schema() -> Value {
             "radius": {"type": "number", "exclusiveMinimum": 0},
             "cap": {"type": "boolean"},
             "publish_rail": {"type": "boolean"},
-            "sample_count": {"type": "integer", "minimum": 8, "maximum": 64}
+            "sample_count": {"type": "integer", "minimum": 8, "maximum": 24}
         },
         "required": ["rail", "radius", "cap"],
         "additionalProperties": false
@@ -590,7 +592,7 @@ pub fn compile(request: &RailPipeDesignRequest) -> Result<Value, &'static str> {
         .map(|s| s.id.as_str())
         .collect();
 
-    Ok(json!({
+    let packet = json!({
         "schema": "narwhal.rail_pipe_design.v1",
         "draft_only": true,
         "applied": false,
@@ -645,7 +647,15 @@ pub fn compile(request: &RailPipeDesignRequest) -> Result<Value, &'static str> {
                 }
             }
         }
-    }))
+    });
+    if serde_json::to_vec(&packet)
+        .map_err(|_| "rail_pipe_packet_budget")?
+        .len()
+        > MAX_PACKET_BYTES
+    {
+        return Err("rail_pipe_packet_budget");
+    }
+    Ok(packet)
 }
 
 #[cfg(test)]
