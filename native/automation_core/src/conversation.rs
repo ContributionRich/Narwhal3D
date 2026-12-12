@@ -703,6 +703,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_revolved_profile_design"
                 ) {
                     return Err(code);
                 }
@@ -1132,6 +1133,10 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
+        }
+        if call.name == crate::revolved_profile_design::TOOL_NAME {
+            let output = crate::revolved_profile_design::compile_value(&call.arguments)?;
+            return Ok(json!({"kind":"result","output":output}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -1924,6 +1929,9 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    CompileRevolvedProfileDesign {
+        design: serde_json::Map<String, Value>,
     },
     Activity {
         status: String,
@@ -3038,7 +3046,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

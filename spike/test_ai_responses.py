@@ -449,7 +449,8 @@ class ResponsesTests(unittest.TestCase):
                     "narwhal_object_summary", "narwhal_objects", "narwhal_layers", "narwhal_groups",
                     "narwhal_workspace", "narwhal_components", "narwhal_operations", "narwhal_model",
                     "narwhal_inspect", "narwhal_measure", "narwhal_capture_view", "narwhal_export",
-                    "narwhal_frame", "narwhal_curve_samples", "narwhal_compare_curves"}
+                    "narwhal_frame", "narwhal_curve_samples", "narwhal_compare_curves",
+                    "narwhal_revolved_profile_design"}
         with workflow.workflow(PROVIDER) as (_state, session):
             prepared = session.prepare(DOC, user_text="Discover operations.")
             tools = prepared.data["body"]["tools"]
