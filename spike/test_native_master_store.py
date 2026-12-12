@@ -652,7 +652,14 @@ class ProductionBindingTests(unittest.TestCase):
             # The command changes the exact masters, then fails part-way.
             model.replace_geometry(oid, bridge.make_box((0, 0, 0), (1, 1, 0), 1))
             self.assertTrue(store.drop(moved_key), 'the live moved master was not dropped')
-            self.assertEqual(store.open_rollbacks(), open_before + len(taken))
+            # snapshot() may open and close its own publication-recovery scope;
+            # only the command's final capture remains live during the paste.
+            if taken:
+                self.assertTrue(store.snapshots_equal(taken[-1], taken[-1]))
+                for token in taken[:-1]:
+                    with self.assertRaisesRegex(kernel.KernelError, 'absent'):
+                        store.snapshots_equal(token, token)
+            self.assertEqual(store.open_rollbacks(), open_before + bool(taken))
             raise RuntimeError('forced failure')
         real = commands._paste_document_fragment
         commands._paste_document_fragment = failing_paste
