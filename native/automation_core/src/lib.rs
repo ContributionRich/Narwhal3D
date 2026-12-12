@@ -21,6 +21,7 @@ pub mod plan_review;
 pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
+pub mod recipe_lineage;
 pub mod resume_capsule;
 pub mod verification;
 pub mod visual;
@@ -158,6 +159,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::SummarizeRecipeLineage(lineage_input) = request {
+        return recipe_lineage::summarize(&lineage_input);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -905,8 +909,9 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // 19 advertised tools (~318 B for narwhal_recipe_lineage across 4 begin calls -> ~100.9 KB).
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

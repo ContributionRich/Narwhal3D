@@ -980,6 +980,13 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='viewport_capture_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'recipe_lineage':
+            from .ai_modeling import read_recipe_lineage
+            try:
+                output = read_recipe_lineage(reader._app, self, plan['arguments']['object_id'])
+            except Exception:
+                output = {'available': False, 'code': 'recipe_lineage_unavailable'}
+            return {'call_id': call_id, 'output': output, 'is_error': not output.get('available', False)}
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:
