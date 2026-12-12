@@ -19,6 +19,7 @@ from . import native_textfield
 
 ABI_VERSION = 1
 
+U64_MAX = (1 << 64) - 1
 MAX_PROJECTED_POINTS = 1_048_576
 MAX_POLYLINES = 262_144
 MAX_OUTPUT_ITEMS = 2_097_152
@@ -222,8 +223,15 @@ def compute_hover_snapshot(
     min_revision: int = 1,
 ) -> HoverHighlightSnapshot:
     """Compute a hover highlight snapshot via `narwhal_ui_core` (fail-closed)."""
-    if revision < 0 or min_revision < 0:
-        raise HoverHighlightNativeError("revision values must be non-negative")
+    if (
+        type(revision) is not int
+        or revision < 0
+        or revision > U64_MAX
+        or type(min_revision) is not int
+        or min_revision < 0
+        or min_revision > U64_MAX
+    ):
+        raise HoverHighlightNativeError("revision values must be integers in 0..=2^64-1")
     fn = _bind_native()
 
     pts: list[tuple[float, float, int]] = []
