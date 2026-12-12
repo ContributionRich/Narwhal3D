@@ -155,6 +155,7 @@ fn test_translated_axis_frame_places_controls_relative_to_axis() {
         false,
     )
     .unwrap();
+    assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
 
     let points = match &batch.steps[0].action {
         Action::Nurbs { points, .. } => points.clone(),
@@ -208,6 +209,7 @@ fn test_tilted_axis_frame_respects_radius_and_height() {
         false,
     )
     .unwrap();
+    assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
 
     let points = match &batch.steps[0].action {
         Action::Nurbs { points, .. } => points.clone(),
@@ -270,6 +272,7 @@ fn test_translated_and_tilted_axis_frame() {
         false,
     )
     .unwrap();
+    assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
 
     let points = match &batch.steps[0].action {
         Action::Nurbs { points, .. } => points.clone(),
@@ -373,6 +376,7 @@ fn test_nonunit_weight_on_translated_axis() {
         false,
     )
     .unwrap();
+    assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
 
     let points = match &batch.steps[0].action {
         Action::Nurbs { points, .. } => points.clone(),
