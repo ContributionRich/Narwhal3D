@@ -280,43 +280,24 @@ try:
                                             matrix, 800, 600) is None,
           "invalid segment shape is declined (None)")
 
-    intersection_lines = (
-        ((0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        ((8.0, -2.0, 0.0), (8.0, 2.0, 0.0)),
-        ((5.0, -2.0, 0.0), (5.0, 2.0, 0.0)),
-        ((2.0, -2.0, 1.0), (2.0, 2.0, 1.0)),
-    )
-    intersections = native_selection.intersection_points(intersection_lines, 0.0)
-    packed_first = native_selection._dynamic_snap_pack_cache["packed"]
-    repeated = native_selection.intersection_points(intersection_lines, 0.0)
-    check(intersections == (((8.0, 0.0, 0.0), 0), ((5.0, 0.0, 0.0), 0))
-          and repeated == intersections,
-          "adapter returns ordered deduplicated native intersections", repr(intersections))
-    check(native_selection._dynamic_snap_pack_cache["packed"] is packed_first,
-          "immutable intersection polylines reuse their packed f64 buffer")
-    boundary = native_selection.intersection_points(intersection_lines, 1.0)
-    check(boundary is not None and ((2.0, 0.0, 0.5), 0) in boundary,
-          "adapter preserves inclusive intersection tolerance", repr(boundary))
-    check(native_selection.intersection_points(intersection_lines, -1.0) is None,
-          "invalid intersection tolerance is declined (None)")
-
-    dynamic_lines = (
+    # Dynamic intersection and Perp/Tan numeric twins moved to Rust
+    # (native/selection_core/tests/selection26_static.rs::test_03_*).
+    # Retain only the Python ctypes cache-reuse and metadata-admission boundaries.
+    packed_lines = (
         ((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
-         (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)),
+        ((5.0, -2.0, 0.0), (5.0, 2.0, 0.0)),
     )
-    tangent_rows = native_selection.perpendicular_tangent_points(
-        dynamic_lines, (False, True), (2.0, -2.0, 0.0), perp=False)
-    check(tangent_rows == (
-        ((0.75, 0.25, 0.0), 1, "Tan"),
-        ((-0.25, -0.75, 0.0), 1, "Tan")),
-          "adapter preserves tangent crossings over a closed seam", repr(tangent_rows))
-    perp_rows = native_selection.perpendicular_tangent_points(
-        dynamic_lines, (False, True), (4.0, 3.0, 0.0), tan=False)
-    check(perp_rows is not None and perp_rows[0] == ((4.0, 0.0, 0.0), 0, "Perp"),
-          "adapter preserves strict interior Perp feet", repr(perp_rows))
+    intersections = native_selection.intersection_points(packed_lines, 0.0)
+    packed_first = native_selection._dynamic_snap_pack_cache["packed"]
+    repeated = native_selection.intersection_points(packed_lines, 0.0)
+    check(intersections is not None and len(intersections) == 1
+          and repeated == intersections
+          and packed_first is not None
+          and native_selection._dynamic_snap_pack_cache["packed"] is packed_first,
+          "immutable intersection polylines reuse their packed f64 buffer",
+          repr(intersections))
     check(native_selection.perpendicular_tangent_points(
-        dynamic_lines, (False,), (4.0, 3.0, 0.0)) is None,
+        packed_lines, (False,), (4.0, 3.0, 0.0)) is None,
           "invalid Perp/Tan target metadata is declined (None)")
 
     identity = np.identity(4, dtype=np.float64)
