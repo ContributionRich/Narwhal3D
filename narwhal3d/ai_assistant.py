@@ -992,12 +992,15 @@ class WorkflowSession:
                     'is_error': not output.get('valid', output.get('available', False))}
         if plan['kind'] in ('clarified_parameter_template', 'clarified_parameter_answers'):
             doc_units = None
-            try:
-                workspace = reader.read("narwhal.workspace", {})
-                if isinstance(workspace, dict) and isinstance(workspace.get("units"), str):
-                    doc_units = workspace["units"]
-            except ReadError:
-                doc_units = None
+            if reader is not None:
+                try:
+                    workspace = reader.read("narwhal.workspace", {})
+                    if isinstance(workspace, dict):
+                        unit_val = workspace.get("unit_system") or workspace.get("units")
+                        if isinstance(unit_val, str):
+                            doc_units = unit_val
+                except ReadError:
+                    doc_units = None
             try:
                 output = self._exchange({
                     "op": plan["kind"],
