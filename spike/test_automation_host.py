@@ -8,6 +8,10 @@ locally `scripts/setup_dev_native.sh` or copy the cargo build output into
 `artifacts/automation/linux-x86_64/`). Planner-dependent tests skip with that
 instruction when it is absent, except under NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
 (the qualification gate), where absence fails instead of skipping.
+The malformed/mismatched-reply tests are static validation only: fake-planner
+replies prove the launcher refuses wrong shapes/values, and the real-planner
+tests prove execution on this host. Neither proves planner-binary provenance
+(no hash/signature identity) nor runtime qualification on another platform.
 Run: python3 -B spike/test_automation_host.py
 Mutations load only these owned source variants in memory, never edit the tree.
 """
@@ -519,6 +523,9 @@ class CliTests(unittest.TestCase):
         return patch.object(self.cli, "_planner_binary", return_value=script)
 
     def test_malformed_and_mismatched_planner_replies_refused(self):
+        # Static reply validation against fake planners (plus one well-formed
+        # positive control): refusal here is not binary provenance or
+        # cross-platform runtime qualification. See the module docstring.
         def reply(value):
             return json.dumps({"ok": True, "value": value}) + "\n"
 

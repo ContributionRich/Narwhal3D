@@ -88,6 +88,12 @@ def runtime_key():
 # only bootstraps the planner from fixed packaged locations, sends one
 # explicit JSON packet, validates the static reply, and executes the plan.
 # Untrusted PATH and NARWHAL_AUTOMATION_SERVER never select executables.
+# Static reply validation only: the checks below prove a reply's shape and
+# values match this exact request (fixed paths, key, version, bridge/session
+# values, allowlisted environment keys). They do NOT prove planner-binary
+# provenance (no hash/signature/packaging identity is checked here), and a
+# passing validation on one host is not runtime qualification on another
+# platform (e.g. Windows loopback execution still needs a real Windows run).
 _PLANNER_TIMEOUT = 10.0
 _PLANNER_MAX_REPLY = 4_194_304
 _PLANNER_ERRORS = frozenset({

@@ -1173,7 +1173,7 @@ mod tests {
         }
         // An oversized packet refuses by the same static name.
         let mut out = Vec::new();
-        let code = run_cli(&vec![b'x'; MAX_REQUEST + 1], &mut out);
+        let code = run_cli(vec![b'x'; MAX_REQUEST + 1].as_slice(), &mut out);
         assert_eq!(code, 1);
         let reply: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(reply, json!({"ok": false, "error": ERR_INVALID_REQUEST}));
