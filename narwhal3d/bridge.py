@@ -1548,32 +1548,17 @@ def _store_display_tessellation(master, entry):
         _DISPLAY_TESS.popitem(last=False)
 
 
-def _rigid_matrix(matrix):
-    """A 4x4 numpy matrix if row-major ``matrix`` is a proper rigid motion, else None.
-
-    Rotation + translation only: a scale changes BRepMesh's deflection and a mirror flips
-    triangle winding, so those re-mesh rather than reuse."""
-    import numpy as np
-
-    m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
-    r = m[:3, :3]
-    if (np.abs(m[3] - (0.0, 0.0, 0.0, 1.0)).max() > 1e-12
-            or np.abs(r @ r.T - np.eye(3)).max() > 1e-9 or np.linalg.det(r) <= 0.0):
-        return None
-    return m
-
-
 def _carry_display_tessellation(old_master, new_master, matrix):
     """`transform_geometry` moved ``old_master`` rigidly: its display mesh, moved, is
     ``new_master``'s. O(1) -- the composed matrix is applied when the mesh is used."""
     hit = _DISPLAY_TESS.get(id(old_master))
     if hit is None or hit[0] is not old_master:
         return
-    m = _rigid_matrix(matrix)
-    if m is None:
+    from . import native_preview
+    composed = native_preview.admit_rigid_display_transform(matrix, hit[4])
+    if composed is None:
         return
-    _store_display_tessellation(
-        new_master, (new_master, hit[1], hit[2], hit[3], m if hit[4] is None else m @ hit[4]))
+    _store_display_tessellation(new_master, (new_master, hit[1], hit[2], hit[3], composed))
 
 
 def _master_tessellation(master):
@@ -1591,7 +1576,10 @@ def _master_tessellation(master):
         DISPLAY_TESS_STATS["reused"] += 1
         verts = hit[1]
         if hit[4] is not None:
-            verts = verts @ hit[4][:3, :3].T + hit[4][:3, 3]
+            import numpy as np
+            from . import native_preview
+            flat = native_preview.apply_rigid_display_vertices(verts, hit[4])
+            verts = np.frombuffer(flat, dtype=np.float64).reshape(-1, 3)
         return verts, hit[2], hit[3]
     DISPLAY_TESS_STATS["meshed"] += 1
     verts, tris, edges = display_tessellation(master)

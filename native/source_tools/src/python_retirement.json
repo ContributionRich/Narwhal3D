@@ -2952,6 +2952,54 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "master-display-rigid-matrix",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_rigid_matrix"
+      ],
+      "bytes": 460,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_rigid_display.rs narwhal_pure_core_rigid_display_reuse_v1",
+      "status": "retired",
+      "reachable": "none: _rigid_matrix deleted from narwhal3d/bridge.py; _carry_display_tessellation calls native_preview.admit_rigid_display_transform directly with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_rigid_display.rs",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_rigid_display.rs is_proper_rigid admits any orthogonal matrix without positive determinant (det > 0.0 -> det != 0.0): reflection_scale_and_shear_refuse_rigid_reuse_as_cache_miss RED"
+        ]
+      },
+      "issue": 757,
+      "note": "Deleted _rigid_matrix NumPy orthogonality/determinant check from narwhal3d/bridge.py and moved proper-rigid admission into pure_core."
+    },
+    {
+      "id": "master-display-rigid-reuse-inline",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_carry_display_tessellation",
+        "_master_tessellation"
+      ],
+      "bytes": 135,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_rigid_display.rs narwhal_pure_core_rigid_display_reuse_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: cache-hit matrix composition (m @ hit[4]) and bulk display-vertex transform (verts @ hit[4][:3, :3].T + hit[4][:3, 3]) deleted from bridge.py and routed fail-closed through native_preview.admit_rigid_display_transform and native_preview.apply_rigid_display_vertices; only cache lifetime bookkeeping and exact OCCT re-meshing remain in Python",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_rigid_display.rs",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_rigid_display.rs is_proper_rigid admits any orthogonal matrix without positive determinant (det > 0.0 -> det != 0.0): reflection_scale_and_shear_refuse_rigid_reuse_as_cache_miss RED"
+        ]
+      },
+      "issue": 757,
+      "note": "Deleted inline NumPy rigid matrix composition and bulk display-vertex transform bodies in _carry_display_tessellation and _master_tessellation; host cache dictionary and OCCT re-meshing remain."
     }
   ]
 }
