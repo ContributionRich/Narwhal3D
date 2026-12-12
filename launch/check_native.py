@@ -198,6 +198,17 @@ def check_pure_consumers():
                 ('Point ( ', None), ('2Point', '2Point'), ('  ', None),
                 ('3Point', '3Point'), (' ):', None)]:
             raise RuntimeError('option prompt lost native text or clickable labels')
+        if options.parse_bool('Yes') is not True:
+            raise RuntimeError('option parse_bool lost native truthiness')
+        if options.format_bool(True) != 'Yes':
+            raise RuntimeError('option format_bool lost native rendering')
+        if options.key_split('3Point', 'o') != ('3P', 'o', 'int'):
+            raise RuntimeError('option key_split lost native split')
+        dist = options.Option('Distance', options.VALUE)
+        if options.coerce(dist, '2.5cm', model_unit='Millimeters') != (25.0, None):
+            raise RuntimeError('option coerce lost native unit coercion')
+        if options.coerce(dist, '2.5cm')[1] is None:
+            raise RuntimeError('option coerce accepted unit suffix without model_unit')
 
     for owner, probe in (('interpolation', interpolation), ('coil', coil),
                          ('catenary', catenary), ('STL', stl), ('OBJ', obj),

@@ -14,6 +14,11 @@
 //! * `narwhal_pure_core_options_abi() -> u32` — returns the ABI version (`1`).
 //! * `narwhal_pure_core_options_resolve(words, word_count, op, out, capacity, out_count) -> i32`
 //! * `narwhal_pure_core_options_prompt(words, word_count, mode, out, capacity, out_count) -> i32`
+//! * `narwhal_pure_core_options_parse_bool(text, text_len, out_value) -> i32`
+//! * `narwhal_pure_core_options_format_bool(value, out, capacity, out_len) -> i32`
+//! * `narwhal_pure_core_options_key_split(text, text_len, key, key_len, out_start, out_end, out_found) -> i32`
+//! * `narwhal_pure_core_options_format_option(kind, name, name_len, val_tag, val_int, val_float, val_text, val_text_len, out, capacity, out_len) -> i32`
+//! * `narwhal_pure_core_options_coerce(req_json, req_len, out, capacity, out_len) -> i32`
 //!
 //! # `op` codes
 //!
@@ -63,6 +68,9 @@
 
 use std::slice;
 
+use crate::options_coerce::{
+    self, OptionKind, OptionValue, MAX_JSON_BYTES, MAX_OUT_BYTES, MAX_TEXT_BYTES,
+};
 use crate::options_owned::{self, Name, Query};
 use crate::options_prompt;
 
@@ -597,4 +605,317 @@ pub unsafe extern "C" fn narwhal_pure_core_options_prompt(
         *out_count = result_len;
     }
     OPTIONS_OK
+}
+
+/// Write `bytes` to an uninitialized-safe output buffer `(out, capacity, out_len)`
+/// after validating all output metadata and pairwise disjointness against `inputs`.
+/// Performs zero writes on any error.
+unsafe fn write_utf8_output(
+    bytes: &[u8],
+    inputs: &[Option<(usize, usize)>],
+    out: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if !raw_span_is_valid(out_len as *const usize, 1) {
+        return OPTIONS_MALFORMED;
+    }
+    if capacity > MAX_OUT_BYTES {
+        return OPTIONS_BOUND;
+    }
+    if out.is_null() {
+        if capacity != 0 {
+            return OPTIONS_MALFORMED;
+        }
+    } else if !raw_span_is_valid(out as *const u8, capacity) {
+        return OPTIONS_MALFORMED;
+    }
+
+    let out_range = if out.is_null() {
+        Some((0, 0))
+    } else {
+        span_byte_range(out as usize, capacity, std::mem::size_of::<u8>())
+    };
+    let len_range = span_byte_range(out_len as usize, 1, std::mem::size_of::<usize>());
+    if ranges_overlap(out_range, len_range) {
+        return OPTIONS_MALFORMED;
+    }
+    for &inp in inputs {
+        if ranges_overlap(inp, out_range) || ranges_overlap(inp, len_range) {
+            return OPTIONS_MALFORMED;
+        }
+    }
+
+    if capacity < bytes.len() {
+        return OPTIONS_SHORT_OUTPUT;
+    }
+    if !bytes.is_empty() {
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+        }
+    }
+    unsafe {
+        std::ptr::write(out_len, bytes.len());
+    }
+    OPTIONS_OK
+}
+
+/// Parse a boolean toggle string (`Yes`/`No`/`On`/`Off`/`True`/`False`/`Y`/`N`/`1`/`0`,
+/// any case, CPython-stripped). Writes `1` (true), `0` (false), or `-1` (unrecognised)
+/// to `*out_value`. Zero writes on error.
+///
+/// # Safety
+///
+/// * `text` must reference `text_len` initialized UTF-8 bytes (null only if `text_len == 0`).
+/// * `out_value` must be a writable, aligned `i32` (may be uninitialized) disjoint from `text`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_options_parse_bool(
+    text: *const u8,
+    text_len: usize,
+    out_value: *mut i32,
+) -> i32 {
+    if text_len > MAX_TEXT_BYTES {
+        return OPTIONS_BOUND;
+    }
+    let Some(bytes) = (unsafe { checked_slice::<u8>(text, text_len) }) else {
+        return OPTIONS_MALFORMED;
+    };
+    let Ok(s) = std::str::from_utf8(bytes) else {
+        return OPTIONS_MALFORMED;
+    };
+    if !raw_span_is_valid(out_value as *const i32, 1) {
+        return OPTIONS_MALFORMED;
+    }
+    let text_range = if text.is_null() {
+        Some((0, 0))
+    } else {
+        span_byte_range(text as usize, text_len, std::mem::size_of::<u8>())
+    };
+    let out_range = span_byte_range(out_value as usize, 1, std::mem::size_of::<i32>());
+    if ranges_overlap(text_range, out_range) {
+        return OPTIONS_MALFORMED;
+    }
+    let encoded = match options_coerce::parse_bool(s) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    };
+    unsafe {
+        std::ptr::write(out_value, encoded);
+    }
+    OPTIONS_OK
+}
+
+/// Format a boolean toggle as `"Yes"` (`value != 0`) or `"No"` (`value == 0`).
+/// Zero writes on error.
+///
+/// # Safety
+///
+/// * `out` must reference `capacity` writable bytes (may be uninitialized; null only if `capacity == 0`).
+/// * `out_len` must be a writable, aligned `usize` (may be uninitialized) disjoint from `out`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_options_format_bool(
+    value: i32,
+    out: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> i32 {
+    let rendered = options_coerce::format_bool(value != 0).as_bytes();
+    unsafe { write_utf8_output(rendered, &[], out, capacity, out_len) }
+}
+
+/// Split `text` at the first case-insensitive occurrence of `key`.
+/// Writes char indices `(*out_start, *out_end)` and `*out_found = 1` if found,
+/// or `(0, 0, 0)` if empty/absent. Zero writes on error.
+///
+/// # Safety
+///
+/// * `text` / `key` must reference their declared UTF-8 byte lengths (null only if len == 0).
+/// * `out_start`, `out_end`, `out_found` must be writable, aligned, pairwise disjoint,
+///   and disjoint from `text` and `key` (may be uninitialized).
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_options_key_split(
+    text: *const u8,
+    text_len: usize,
+    key: *const u8,
+    key_len: usize,
+    out_start: *mut usize,
+    out_end: *mut usize,
+    out_found: *mut i32,
+) -> i32 {
+    if text_len > MAX_TEXT_BYTES || key_len > MAX_TEXT_BYTES {
+        return OPTIONS_BOUND;
+    }
+    let (Some(text_bytes), Some(key_bytes)) =
+        (unsafe { checked_slice::<u8>(text, text_len) }, unsafe {
+            checked_slice::<u8>(key, key_len)
+        })
+    else {
+        return OPTIONS_MALFORMED;
+    };
+    let (Ok(text_str), Ok(key_str)) = (
+        std::str::from_utf8(text_bytes),
+        std::str::from_utf8(key_bytes),
+    ) else {
+        return OPTIONS_MALFORMED;
+    };
+    if !raw_span_is_valid(out_start as *const usize, 1)
+        || !raw_span_is_valid(out_end as *const usize, 1)
+        || !raw_span_is_valid(out_found as *const i32, 1)
+    {
+        return OPTIONS_MALFORMED;
+    }
+    let text_range = if text.is_null() {
+        Some((0, 0))
+    } else {
+        span_byte_range(text as usize, text_len, std::mem::size_of::<u8>())
+    };
+    let key_range = if key.is_null() {
+        Some((0, 0))
+    } else {
+        span_byte_range(key as usize, key_len, std::mem::size_of::<u8>())
+    };
+    let s_range = span_byte_range(out_start as usize, 1, std::mem::size_of::<usize>());
+    let e_range = span_byte_range(out_end as usize, 1, std::mem::size_of::<usize>());
+    let f_range = span_byte_range(out_found as usize, 1, std::mem::size_of::<i32>());
+    let outputs = [s_range, e_range, f_range];
+    for i in 0..outputs.len() {
+        if ranges_overlap(text_range, outputs[i]) || ranges_overlap(key_range, outputs[i]) {
+            return OPTIONS_MALFORMED;
+        }
+        for j in (i + 1)..outputs.len() {
+            if ranges_overlap(outputs[i], outputs[j]) {
+                return OPTIONS_MALFORMED;
+            }
+        }
+    }
+    match options_coerce::key_split_char_index(text_str, key_str) {
+        Some((start, end)) => unsafe {
+            std::ptr::write(out_start, start);
+            std::ptr::write(out_end, end);
+            std::ptr::write(out_found, 1);
+        },
+        None => unsafe {
+            std::ptr::write(out_start, 0);
+            std::ptr::write(out_end, 0);
+            std::ptr::write(out_found, 0);
+        },
+    }
+    OPTIONS_OK
+}
+
+/// Format one command option (`Name` or `Name=Value`) into UTF-8 `out`.
+/// `kind`: `0=mode, 1=toggle, 2=enum, 3=value`.
+/// `val_tag`: `0=none, 1=bool(val_int!=0), 2=int(val_int), 3=float(val_float), 4=text(val_text)`.
+/// Zero writes on error.
+///
+/// # Safety
+///
+/// * `name` / `val_text` must reference their declared UTF-8 byte lengths (null only if len == 0).
+/// * `out` / `out_len` must be writable, aligned, disjoint from each other and from inputs
+///   (may be uninitialized).
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_options_format_option(
+    kind: u32,
+    name: *const u8,
+    name_len: usize,
+    val_tag: u32,
+    val_int: i64,
+    val_float: f64,
+    val_text: *const u8,
+    val_text_len: usize,
+    out: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> i32 {
+    let Some(opt_kind) = OptionKind::from_u32(kind) else {
+        return OPTIONS_MALFORMED;
+    };
+    if val_tag > 4 {
+        return OPTIONS_MALFORMED;
+    }
+    if name_len > MAX_TEXT_BYTES || val_text_len > MAX_TEXT_BYTES {
+        return OPTIONS_BOUND;
+    }
+    let (Some(name_bytes), Some(val_bytes)) =
+        (unsafe { checked_slice::<u8>(name, name_len) }, unsafe {
+            checked_slice::<u8>(val_text, val_text_len)
+        })
+    else {
+        return OPTIONS_MALFORMED;
+    };
+    let (Ok(name_str), Ok(val_str)) = (
+        std::str::from_utf8(name_bytes),
+        std::str::from_utf8(val_bytes),
+    ) else {
+        return OPTIONS_MALFORMED;
+    };
+    let val = match val_tag {
+        0 => OptionValue::None,
+        1 => OptionValue::Bool(val_int != 0),
+        2 => OptionValue::Int(val_int),
+        3 => OptionValue::Float(val_float),
+        4 => OptionValue::Text(val_str),
+        _ => return OPTIONS_MALFORMED,
+    };
+    let rendered = options_coerce::format_option(opt_kind, name_str, val);
+    let name_range = if name.is_null() {
+        Some((0, 0))
+    } else {
+        span_byte_range(name as usize, name_len, std::mem::size_of::<u8>())
+    };
+    let val_range = if val_text.is_null() {
+        Some((0, 0))
+    } else {
+        span_byte_range(val_text as usize, val_text_len, std::mem::size_of::<u8>())
+    };
+    unsafe {
+        write_utf8_output(
+            rendered.as_bytes(),
+            &[name_range, val_range],
+            out,
+            capacity,
+            out_len,
+        )
+    }
+}
+
+/// Coerce raw user text for an option described by a UTF-8 JSON object in `req_json`,
+/// writing a UTF-8 JSON reply to `out`. Zero writes on error.
+///
+/// # Safety
+///
+/// * `req_json` must reference `req_len` initialized UTF-8 bytes (null only if `req_len == 0`).
+/// * `out` / `out_len` must be writable, aligned, disjoint from each other and from `req_json`
+///   (may be uninitialized).
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_options_coerce(
+    req_json: *const u8,
+    req_len: usize,
+    out: *mut u8,
+    capacity: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if req_len > MAX_JSON_BYTES {
+        return OPTIONS_BOUND;
+    }
+    let Some(bytes) = (unsafe { checked_slice::<u8>(req_json, req_len) }) else {
+        return OPTIONS_MALFORMED;
+    };
+    let Ok(json_str) = std::str::from_utf8(bytes) else {
+        return OPTIONS_MALFORMED;
+    };
+    let req = match options_coerce::parse_coerce_request_json(json_str) {
+        Ok(r) => r,
+        Err(options_coerce::JsonError::Malformed) => return OPTIONS_MALFORMED,
+        Err(options_coerce::JsonError::Bound) => return OPTIONS_BOUND,
+    };
+    let reply = options_coerce::encode_coerce_reply_json(&options_coerce::coerce(&req));
+    let req_range = if req_json.is_null() {
+        Some((0, 0))
+    } else {
+        span_byte_range(req_json as usize, req_len, std::mem::size_of::<u8>())
+    };
+    unsafe { write_utf8_output(reply.as_bytes(), &[req_range], out, capacity, out_len) }
 }

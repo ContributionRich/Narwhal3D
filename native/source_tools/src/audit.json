@@ -1785,7 +1785,9 @@
       "native/ui_core/src/grid_settings.rs",
       "native/ui_core/src/grid_settings_ffi.rs",
       "native/ui_core/src/grid_settings_tests.rs",
-      "spike/test_grid_settings_native.py"
+      "spike/test_grid_settings_native.py",
+      "native/pure_core/src/options_coerce.rs",
+      "native/pure_core/tests/options_coerce_prompt.rs"
     ]
   },
   "FORBIDDEN_EXACT": {

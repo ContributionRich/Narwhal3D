@@ -20,16 +20,25 @@
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const OPTIONS_FFI_RS: &str = include_str!("../src/options_ffi.rs");
 
-/// The two modules `src/lib.rs` must declare for the options engine to be part
+/// The modules `src/lib.rs` must declare for the options engine to be part
 /// of the compiled crate. Exact `pub mod` lines, as they must appear.
-const REQUIRED_LIB_MODULES: [&str; 2] = ["pub mod options_owned;", "pub mod options_ffi;"];
+const REQUIRED_LIB_MODULES: [&str; 3] = [
+    "pub mod options_owned;",
+    "pub mod options_ffi;",
+    "pub mod options_coerce;",
+];
 
-/// The two option C ABI symbols `src/options_ffi.rs` must export, by exact
+/// The option C ABI symbols `src/options_ffi.rs` must export, by exact
 /// name, under a `#[no_mangle]` attribute.
-const REQUIRED_EXPORT_SYMBOLS: [&str; 3] = [
+const REQUIRED_EXPORT_SYMBOLS: [&str; 8] = [
     "pub extern \"C\" fn narwhal_pure_core_options_abi() -> u32 {",
     "pub unsafe extern \"C\" fn narwhal_pure_core_options_resolve(",
     "pub unsafe extern \"C\" fn narwhal_pure_core_options_prompt(",
+    "pub unsafe extern \"C\" fn narwhal_pure_core_options_parse_bool(",
+    "pub unsafe extern \"C\" fn narwhal_pure_core_options_format_bool(",
+    "pub unsafe extern \"C\" fn narwhal_pure_core_options_key_split(",
+    "pub unsafe extern \"C\" fn narwhal_pure_core_options_format_option(",
+    "pub unsafe extern \"C\" fn narwhal_pure_core_options_coerce(",
 ];
 
 /// The `#[no_mangle]` marker that must directly precede each exported symbol.

@@ -3266,6 +3266,61 @@
       },
       "issue": 521,
       "note": "Exact deleted pure-Python method bodies (excluding signatures, docstrings, constants, copy, to_dict, and invalidate_grid_caches) from upstream/main:narwhal3d/grid_settings.py: GridSettings.__post_init__ (1251 B) + from_dict (670 B) + application_plan (711 B) + GridSettingsStore.__init__ (771 B) + viewport_ids (37 B) + sync_viewports (696 B) + settings_for (171 B) + snapshot (36 B) + apply (379 B) + apply_snap_spacing (629 B) + undo (114 B) + undo_count (31 B) = 5496 B. GridSettings and GridSettingsStore remain as thin required ctypes wrappers over native/ui_core alongside invalidate_grid_caches."
+    },
+    {
+      "id": "options-python-coerce-helpers",
+      "python_file": "narwhal3d/options.py",
+      "symbols": [
+        "_TRUE",
+        "_FALSE",
+        "_coerce"
+      ],
+      "bytes": 751,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/options_coerce.rs + native/pure_core/src/options_ffi.rs narwhal_pure_core_options_{parse_bool,format_bool,coerce,format_option,key_split}",
+      "status": "retired",
+      "reachable": "none: _TRUE, _FALSE, and _coerce are deleted; narwhal3d/options.py delegates all coercion and formatting to narwhal_pure_core",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/options_coerce_prompt.rs",
+          "spike/test_cmdbar_hits.py"
+        ],
+        "mutants": [
+          "options_coerce.rs parse_bool treats \"off\" as true: options_coerce_prompt RED (3 failed: parse_bool_accepts_all_case_variants_and_rejects_unknown, coerce_toggle_enum_value_units_bounds_and_mode, ffi_maybe_uninit_roundtrips) and spike/test_cmdbar_hits.py RED",
+          "options_coerce.rs defaults model_unit: None to \"Millimeters\" with length=true: options_coerce_prompt RED (2 failed: coerce_toggle_enum_value_units_bounds_and_mode, ffi_maybe_uninit_roundtrips)",
+          "retired symbol _TRUE/_FALSE/_coerce reintroduced in narwhal3d/options.py: ledger check RED"
+        ]
+      },
+      "issue": 479,
+      "note": "20 representative command prompt goldens captured from unmodified options.py at dbd19c2e before deletion; bytes = 751 net shrink of narwhal3d/options.py."
+    },
+    {
+      "id": "options-python-coerce-prompt-inline",
+      "python_file": "narwhal3d/options.py",
+      "symbols": [
+        "parse_bool",
+        "format_bool",
+        "coerce",
+        "format_option",
+        "key_split"
+      ],
+      "bytes": 0,
+      "inline": true,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/options_coerce.rs + native/pure_core/src/options_ffi.rs narwhal_pure_core_options_{parse_bool,format_bool,coerce,format_option,key_split}",
+      "status": "retired",
+      "reachable": "none: public host wrappers retain only fail-closed ctypes marshalling to narwhal_pure_core",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/options_coerce_prompt.rs",
+          "spike/test_cmdbar_hits.py"
+        ],
+        "mutants": [
+          "options_coerce.rs parse_bool treats \"off\" as true: options_coerce_prompt RED (3 failed) and spike/test_cmdbar_hits.py RED"
+        ]
+      },
+      "issue": 479,
+      "note": "Deleted Python bool parsing/formatting, value coercion, %g option formatting, and key_split bodies inside these public host functions (bytes counted in options-python-coerce-helpers)."
     }
   ]
 }
