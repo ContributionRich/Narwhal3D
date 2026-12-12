@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod section_curve_family;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -158,6 +159,16 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::CompileSectionCurveFamily {
+        arguments,
+        approved_replacements,
+    } = request
+    {
+        return section_curve_family::compile_draft_args_with_approved(
+            &arguments,
+            &approved_replacements,
+        );
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -905,8 +916,9 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // 19 agent tools + 3 fixture tools serialized across 3 begin calls (~105 KB).
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 110_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,
