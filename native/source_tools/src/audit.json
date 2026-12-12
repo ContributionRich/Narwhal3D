@@ -112,6 +112,7 @@
       "native/command_core/src/selection.rs",
       "native/command_core/tests/selection.rs",
       "blender_patches/apply_preclose.rs",
+      "blender_patches/boundary_wire_patcher.rs",
       "docs/UI_DESIGNER_BUNDLE.md",
       "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
       "docs/NATIVE_INPUT_EVENTS.md",

@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PATCH_DIR="$ROOT_DIR/blender_patches"
 BRANDING_PATCH="$PATCH_DIR/apply_narwhal3d_branding.py"
 APP_DRAWN_PATCH="$PATCH_DIR/apply_app_drawn.py"
-BOUNDARY_PATCH="$PATCH_DIR/apply_cad_boundary_wires.py"
+BOUNDARY_PATCH="$PATCH_DIR/boundary_wire_patcher.rs"
 DEFERRED_PRESENT_PATCH="$PATCH_DIR/apply_deferred_first_present.py"
 STATUSBAR_HEIGHT_PATCH="$PATCH_DIR/apply_statusbar_height.py"
 PRECLOSE_PATCH="$PATCH_DIR/apply_preclose.rs"
@@ -205,6 +205,7 @@ ACTUAL_COMMIT="$(git --no-pager -C "$SOURCE_DIR" rev-parse HEAD)"
 PRECLOSE_TOOL_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$PRECLOSE_TOOL_DIR"' EXIT
 rustc --edition 2024 "$PRECLOSE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_preclose"
+rustc --edition 2024 "$BOUNDARY_PATCH" -o "$PRECLOSE_TOOL_DIR/boundary_wire_patcher"
 rustc +1.95.0 --edition 2024 "$HOST_CORE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_host_core"
 rustc +1.95.0 --edition 2024 "$NATIVE_STARTUP_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_startup"
 rustc +1.95.0 --edition 2024 "$NATIVE_PAINTER_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_painter"
@@ -215,7 +216,7 @@ build_native() {
   exit 2
 }
 
-python3 - "$SOURCE_DIR" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" <<'PY'
+python3 - "$SOURCE_DIR" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" <<'PY'
 import importlib.util
 from pathlib import Path
 import sys
@@ -223,11 +224,10 @@ import sys
 source = Path(sys.argv[1])
 branding_path = Path(sys.argv[2])
 app_drawn_path = Path(sys.argv[3])
-boundary_path = Path(sys.argv[4])
-deferred_path = Path(sys.argv[5])
-statusbar_path = Path(sys.argv[6])
-icon = Path(sys.argv[7])
-overlay_path = Path(sys.argv[8])
+deferred_path = Path(sys.argv[4])
+statusbar_path = Path(sys.argv[5])
+icon = Path(sys.argv[6])
+overlay_path = Path(sys.argv[7])
 
 def load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -241,7 +241,6 @@ branding = load("narwhal3d_branding", branding_path)
 changed = branding.apply(str(source), str(icon))
 print(f"branding patch applied ({len(changed)} changed paths)")
 for name, path in (("narwhal3d_app_drawn", app_drawn_path),
-                   ("narwhal3d_boundary_wires", boundary_path),
                    ("narwhal3d_deferred_present", deferred_path)):
     module = load(name, path)
     module.SRC = str(source / "source" / "blender")
@@ -256,6 +255,7 @@ changed = overlay.apply(source / "source" / "blender")
 print(f"window-overlay patch applied ({len(changed)} changed paths)")
 PY
 
+"$PRECLOSE_TOOL_DIR/boundary_wire_patcher" "$SOURCE_DIR/source/blender"
 "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender"
 "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender"
 # Requires the host_core ABI header installed just above.
@@ -337,6 +337,7 @@ for name, patch_path in (("statusbar", sys.argv[2]), ("window-overlay", sys.argv
         if not header.is_file() or header.read_text(encoding="utf-8") != module.HEADER_TEXT:
             raise SystemExit(f"installed provenance requires the current window-overlay header: {module.HEADER}")
 PY
+  "$PRECLOSE_TOOL_DIR/boundary_wire_patcher" "$SOURCE_DIR/source/blender" --check
   "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender" --check
   "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender" --check
 "$PRECLOSE_TOOL_DIR/apply_native_startup" "$SOURCE_DIR/source/blender" --check
@@ -409,7 +410,7 @@ version_first_line = sys.argv[5]
 logical_inputs = (
     ("blender_patches/apply_narwhal3d_branding.py", Path(sys.argv[6])),
     ("blender_patches/apply_app_drawn.py", Path(sys.argv[7])),
-    ("blender_patches/apply_cad_boundary_wires.py", Path(sys.argv[8])),
+    ("blender_patches/boundary_wire_patcher.rs", Path(sys.argv[8])),
     ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[9])),
     ("blender_patches/apply_statusbar_height.py", Path(sys.argv[10])),
     ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[11])),

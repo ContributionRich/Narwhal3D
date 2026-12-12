@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 COMMIT = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c"
 INPUTS = (
     "blender_patches/apply_app_drawn.py",
-    "blender_patches/apply_cad_boundary_wires.py",
+    "blender_patches/boundary_wire_patcher.rs",
     "blender_patches/apply_deferred_first_present.py",
     "blender_patches/apply_narwhal3d_branding.py",
     "blender_patches/apply_preclose.rs",
@@ -147,7 +147,9 @@ def apply(source, icon):
     assert Path(icon).name == 'narwhal3d_app_icon.svg'
     return []
 """)
-        for name in INPUTS[:3]:
+        # App-drawn and deferred-present keep stub drivers; CAD boundary wires
+        # are applied by the real Rust patcher against stock anchors below.
+        for name in (INPUTS[0], INPUTS[2]):
             write(self.root / name, """from pathlib import Path
 def main():
     assert Path(SRC).parts[-2:] == ('source', 'blender')
@@ -213,6 +215,24 @@ def main():
             text = (path.read_text() if path.exists() else '') + anchors
             write(path, text)
             self.preclose_originals[name] = text
+        self.boundary_originals = {
+            "makesdna/DNA_mesh_types.h": '  ME_FLAG_UNUSED_6 = 1 << 6,     /* cleared */\n',
+            "makesrna/intern/rna_mesh.cc": '  RNA_define_verify_sdna(false);\n'
+                '  prop = RNA_def_property(srna, "has_custom_normals", PROP_BOOLEAN, PROP_NONE);\n',
+            "draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc":
+                '  const BitSpan optimal_display_edges = mr.mesh->runtime->subsurf_optimal_display_edges;\n\n'
+                '  Array<int8_t> edge_face_count(mr.edges_num, 0);\n'
+                '          const float factor = edge_factor_calc(face_normals[other_face], face_normals[face]);\n'
+                '          vbo_data[medata->corner_a] = factor;\n',
+        }
+        for name, anchors in self.boundary_originals.items():
+            write(self.native_source / name, anchors)
+        self.boundary_tool = self.root / 'boundary_wire_patcher'
+        subprocess.run(['rustc', '--edition', '2024',
+                        str(ROOT / 'blender_patches/boundary_wire_patcher.rs'),
+                        '-o', str(self.boundary_tool)], check=True, capture_output=True, timeout=15)
+        subprocess.run([str(self.boundary_tool), str(self.native_source)],
+                       check=True, capture_output=True, timeout=5)
         self.host_tool = self.root / 'apply_host_core'
         subprocess.run(['rustc', '+1.95.0', '--edition', '2024',
                         str(ROOT / 'blender_patches/apply_host_core.rs'), '-o', str(self.host_tool)],
@@ -346,8 +366,15 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
     def test_clean_build_applies_explicit_source_and_records_all_inputs(self):
         for name, text in self.preclose_originals.items():
             write(self.native_source / name, text)
+        for name, text in self.boundary_originals.items():
+            write(self.native_source / name, text)
         (self.native_source / 'windowmanager/WM_narwhal_close.hh').unlink()
         self.build()
+        self.assertIn('ME_NARWHAL_BOUNDARY_WIRES = 1 << 6,',
+                      (self.native_source / 'makesdna/DNA_mesh_types.h').read_text())
+        self.assertIn('const float factor = boundary_wires_only ?\n                                   1.0f :',
+                      (self.native_source /
+                       'draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc').read_text())
         self.assertIn('NARWHAL_PRECLOSE_V1', (self.native_source / 'windowmanager/intern/wm_window.cc').read_text())
         for module in (statusbar, overlay):
             for relative, _, new in module.EDITS:
@@ -471,6 +498,16 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         header.unlink()
         self.assertIn('missing preclose header', self.record(ok=False))
         self.assertFalse(header.exists())
+        self.assertEqual(self.marker.read_bytes(), before)
+
+    def test_record_refuses_unapplied_boundary_wires_without_repairing_it(self):
+        self.build()
+        before = self.marker.read_bytes()
+        extractor = self.native_source / 'draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc'
+        write(extractor, self.boundary_originals['draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc'])
+        self.assertIn('boundary wires patch not applied', self.record(ok=False))
+        self.assertEqual(extractor.read_text(),
+                         self.boundary_originals['draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc'])
         self.assertEqual(self.marker.read_bytes(), before)
 
     def test_clean_build_still_refuses_dirty_source(self):
