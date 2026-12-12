@@ -49,6 +49,17 @@ pub const PRIM_LINE: u32 = 0;
 pub const PRIM_CIRCLE: u32 = 1;
 pub const PRIM_ARC: u32 = 2;
 
+pub const EXT_NONE: u8 = 0;
+pub const EXT_START: u8 = 1;
+pub const EXT_END: u8 = 2;
+pub const EXT_TRIM_FROM_START: u8 = 3;
+pub const EXT_TRIM_FROM_END: u8 = 4;
+
+const CUBIC_BEZIER_KNOTS: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+const SMOOTH_EXT_SCALES: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+const SMOOTH_HIT_SAMPLES: usize = 64;
+const SMOOTH_HIT_TOL: f64 = 1e-6;
+
 const MAX_NEWTON_ITERS: usize = 80;
 const NEWTON_STEP_TOL: f64 = 1e-12;
 /// Documented Newton residual tolerance: `|dist(C, A) - r| <= 1e-6` and `|dist(C, B) - r| <= 1e-6`.
@@ -104,6 +115,15 @@ fn sub3(a: P3, b: P3) -> P3 {
 
 fn scale3(a: P3, s: f64) -> P3 {
     [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn lerp3(a: P3, b: P3, u: f64) -> P3 {
+    let w = 1.0 - u;
+    [
+        w * a[0] + u * b[0],
+        w * a[1] + u * b[1],
+        w * a[2] + u * b[2],
+    ]
 }
 
 fn dot3(a: P3, b: P3) -> f64 {
@@ -1154,6 +1174,691 @@ pub fn chamfer_general_nurbs(
 }
 
 // ---------------------------------------------------------------------------
+// Smooth (G2) NURBS extension for Fillet and Chamfer (ExtendOtherCurvesBy=Smooth)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct SmoothExtension {
+    pub end: u8,
+    pub cvs: [P3; 4],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SmoothGeneralFilletSolution {
+    pub fillet: GeneralFilletSolution,
+    pub ext_a: Option<SmoothExtension>,
+    pub ext_b: Option<SmoothExtension>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SmoothGeneralChamferSolution {
+    pub chamfer: GeneralChamferSolution,
+    pub ext_a: Option<SmoothExtension>,
+    pub ext_b: Option<SmoothExtension>,
+}
+
+fn cubic_cvs4(q: &[P3; 4]) -> [f64; 16] {
+    [
+        q[0][0], q[0][1], q[0][2], 1.0, q[1][0], q[1][1], q[1][2], 1.0, q[2][0], q[2][1], q[2][2],
+        1.0, q[3][0], q[3][1], q[3][2], 1.0,
+    ]
+}
+
+fn subdivide_cubic_left(q: [P3; 4], u: f64) -> [P3; 4] {
+    let a0 = lerp3(q[0], q[1], u);
+    let a1 = lerp3(q[1], q[2], u);
+    let a2 = lerp3(q[2], q[3], u);
+    let b0 = lerp3(a0, a1, u);
+    let b1 = lerp3(a1, a2, u);
+    let c0 = lerp3(b0, b1, u);
+    [q[0], a0, b0, c0]
+}
+
+fn reverse_cubic(q: [P3; 4]) -> [P3; 4] {
+    [q[3], q[2], q[1], q[0]]
+}
+
+/// Build a single-span cubic Bezier (`u in [0, 1]`) extending `curve` outward from
+/// `at_start` (`t0`, outward `-C'(t0)`) or end (`t1`, outward `+C'(t1)`) with exact
+/// G2 (position, tangent, curvature) continuity at `u = 0`.
+///
+/// Proof of G2 continuity at `u = 0`:
+/// Let `P0 = C(t_end)`, `T = v1 / ||v1||` (outward unit tangent), and
+/// `kappa = (C''(t_end) - (C''(t_end) . T) T) / ||v1||^2` (intrinsic curvature vector,
+/// invariant under parameter reversal). Setting
+/// - `Q0 = P0`
+/// - `Q1 = P0 + (L/3) T`
+/// - `Q2 = P0 + (2L/3) T + (L^2/6) kappa`
+/// - `Q3 = P0 + L T + (L^2/3) kappa`
+///
+/// This gives `B(0) = P0`, `B'(0) = 3(Q1 - Q0) = L T`, and
+/// `B''(0) = 6(Q2 - 2 Q1 + Q0) = L^2 kappa` (orthogonal to `T`). Therefore the unit
+/// tangent is `T` and the curvature vector is `B''(0)_perp / ||B'(0)||^2 = kappa`.
+/// Furthermore `B'(u) . T = L > 0` and `B''(u) = L^2 (1 - u) kappa` for all `u in [0, 1]`,
+/// so curvature tapers smoothly to 0 at `u = 1` without cusps or backward folding.
+/// De Casteljau subdivision on `[0, u_cut]` scales `B'(0)` by `u_cut` and `B''(0)` by
+/// `u_cut^2`, leaving position, unit tangent, and curvature invariant at the joint.
+pub fn build_smooth_extension_bezier(
+    curve: &Nurbs,
+    at_start: bool,
+    length: f64,
+) -> Option<[P3; 4]> {
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    let (t0, t1) = curve.domain();
+    let t_end = if at_start { t0 } else { t1 };
+    let [p0, d1_raw, d2] = curve.derivatives(t_end);
+    if !(finite3(p0) && finite3(d1_raw) && finite3(d2)) {
+        return None;
+    }
+    let v1 = if at_start {
+        scale3(d1_raw, -1.0)
+    } else {
+        d1_raw
+    };
+    let s2 = dot3(v1, v1);
+    let s = s2.sqrt();
+    let domain_span = (t1 - t0).abs().max(1e-30);
+    if !s.is_finite() || s <= 0.0 || s * domain_span < 1e-12 {
+        return None;
+    }
+    let t_hat = scale3(v1, 1.0 / s);
+    let d2_perp = sub3(d2, scale3(t_hat, dot3(d2, t_hat)));
+    let kappa = scale3(d2_perp, 1.0 / s2);
+
+    let l = length;
+    let l2 = l * l;
+    let q0 = p0;
+    let q1 = add3(p0, scale3(t_hat, l / 3.0));
+    let q2 = add3(
+        add3(p0, scale3(t_hat, 2.0 * l / 3.0)),
+        scale3(kappa, l2 / 6.0),
+    );
+    let q3 = add3(add3(p0, scale3(t_hat, l)), scale3(kappa, l2 / 3.0));
+    if !(finite3(q1) && finite3(q2) && finite3(q3)) {
+        return None;
+    }
+    Some([q0, q1, q2, q3])
+}
+
+/// Refine a seed `(u_init, tb_init)` to a transversal crossing of `ext` (`u in [0, 1]`)
+/// and `target` using damped 2-variable Gauss-Newton on `||ext(u) - target(tb)||^2`.
+fn refine_crossing_nurbs(
+    ext: &Nurbs,
+    target: &Nurbs,
+    u_init: f64,
+    tb_init: f64,
+) -> (f64, f64, P3, f64) {
+    let (tb_lo, tb_hi) = target.domain();
+    let mut u = u_init.clamp(0.0, 1.0);
+    let mut tb = tb_init.clamp(tb_lo, tb_hi);
+    for _ in 0..32 {
+        let [pe, de] = ext.point_and_tangent(u);
+        let [pt, dt] = target.point_and_tangent(tb);
+        if !(finite3(pe) && finite3(de) && finite3(pt) && finite3(dt)) {
+            break;
+        }
+        let err = sub3(pe, pt);
+        let err2 = dot3(err, err);
+        if err2 <= 1e-24 {
+            return (u, tb, pe, err2.sqrt());
+        }
+        let j0 = de;
+        let j1 = scale3(dt, -1.0);
+        let a00 = dot3(j0, j0);
+        let a01 = dot3(j0, j1);
+        let a11 = dot3(j1, j1);
+        let g0 = dot3(j0, err);
+        let g1 = dot3(j1, err);
+        let det = a00 * a11 - a01 * a01;
+        if !det.is_finite() || det.abs() < 1e-24 {
+            break;
+        }
+        let du = -(a11 * g0 - a01 * g1) / det;
+        let dtb = -(-a01 * g0 + a00 * g1) / det;
+        if !(du.is_finite() && dtb.is_finite()) {
+            break;
+        }
+        let mut alpha = 1.0;
+        let mut accepted = false;
+        for _ in 0..10 {
+            let nu = (u + alpha * du).clamp(0.0, 1.0);
+            let ntb = (tb + alpha * dtb).clamp(tb_lo, tb_hi);
+            let npe = ext.point(nu);
+            let npt = target.point(ntb);
+            let nerr = sub3(npe, npt);
+            let nerr2 = dot3(nerr, nerr);
+            if nerr2.is_finite() && nerr2 < err2 {
+                u = nu;
+                tb = ntb;
+                accepted = true;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !accepted || (alpha * du).hypot(alpha * dtb) < 1e-13 {
+            break;
+        }
+    }
+    let pe = ext.point(u);
+    let pt = target.point(tb);
+    let d = dist3(pe, pt);
+    (
+        u,
+        tb,
+        [
+            0.5 * (pe[0] + pt[0]),
+            0.5 * (pe[1] + pt[1]),
+            0.5 * (pe[2] + pt[2]),
+        ],
+        d,
+    )
+}
+
+/// First intersection `u in (1e-9, 1 - 1e-9)` of `ext` with `target` within `hit_tol`.
+fn first_intersection_cubic_nurbs(
+    ext: &Nurbs,
+    target: &Nurbs,
+    closed_target: bool,
+    hit_tol: f64,
+) -> Option<(f64, f64, P3)> {
+    let mut samples = Vec::with_capacity(SMOOTH_HIT_SAMPLES + 1);
+    for k in 0..=SMOOTH_HIT_SAMPLES {
+        let u = (k as f64) / (SMOOTH_HIT_SAMPLES as f64);
+        let rb = search(target, ext.point(u), closed_target);
+        samples.push((u, rb.t, rb.distance));
+    }
+    let mut seeds = Vec::new();
+    let mut best_k = 1usize;
+    let mut best_d = f64::INFINITY;
+    for k in 1..=SMOOTH_HIT_SAMPLES {
+        if let Some(&(_, _, d)) = samples.get(k) {
+            if d < best_d {
+                best_d = d;
+                best_k = k;
+            }
+        }
+        if k < SMOOTH_HIT_SAMPLES {
+            if let (Some(&(_, _, d_prev)), Some(&(u, tb, d_cur)), Some(&(_, _, d_next))) =
+                (samples.get(k - 1), samples.get(k), samples.get(k + 1))
+            {
+                if d_cur <= d_prev && d_cur <= d_next {
+                    seeds.push((u, tb));
+                }
+            }
+        }
+    }
+    if let Some(&(u, tb, _)) = samples.get(best_k) {
+        seeds.push((u, tb));
+    }
+    let mut best_hit: Option<(f64, f64, P3)> = None;
+    for (u_seed, tb_seed) in seeds {
+        let (u, tb, pt, d) = refine_crossing_nurbs(ext, target, u_seed, tb_seed);
+        if u > 1e-9 && u < 1.0 - 1e-9 && d <= hit_tol && best_hit.is_none_or(|cur| u < cur.0) {
+            best_hit = Some((u, tb, pt));
+        }
+    }
+    best_hit
+}
+
+fn extension_ends_ordered(curve: &Nurbs, other: &Nurbs, closed_other: bool) -> [(bool, f64); 2] {
+    let (t0, t1) = curve.domain();
+    let d_start = search(other, curve.point(t0), closed_other).distance;
+    let d_end = search(other, curve.point(t1), closed_other).distance;
+    if d_end <= d_start {
+        [(false, d_end), (true, d_start)]
+    } else {
+        [(true, d_start), (false, d_end)]
+    }
+}
+
+fn smooth_fillet_extend_one(
+    ext_curve: &Nurbs,
+    other: &Nurbs,
+    closed_other: bool,
+    ext_is_a: bool,
+    radius: f64,
+    tol: f64,
+) -> Option<(GeneralFilletSolution, SmoothExtension)> {
+    for (at_start, d_gap) in extension_ends_ordered(ext_curve, other, closed_other) {
+        let base_len = (2.0 * d_gap + 2.0 * radius).max(1.0);
+        for &scale in &SMOOTH_EXT_SCALES {
+            let Some(ext_cvs) =
+                build_smooth_extension_bezier(ext_curve, at_start, base_len * scale)
+            else {
+                break;
+            };
+            let ext_raw = cubic_cvs4(&ext_cvs);
+            let Some(ext_nurbs) = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ext_raw, false) else {
+                break;
+            };
+            let Some((u_hit, _tb_hit, _p_hit)) =
+                first_intersection_cubic_nurbs(&ext_nurbs, other, closed_other, SMOOTH_HIT_TOL)
+            else {
+                continue;
+            };
+            let to_hit_cvs = subdivide_cubic_left(ext_cvs, u_hit);
+            let to_hit_raw = cubic_cvs4(&to_hit_cvs);
+            let Some(to_hit_nurbs) = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &to_hit_raw, false) else {
+                break;
+            };
+            let res = if ext_is_a {
+                fillet_general_nurbs(&to_hit_nurbs, false, other, closed_other, radius, tol)
+            } else {
+                fillet_general_nurbs(other, closed_other, &to_hit_nurbs, false, radius, tol)
+            };
+            if let Ok(sol) = res {
+                let u_cut = if ext_is_a { sol.ta } else { sol.tb };
+                let trimmed_cvs = subdivide_cubic_left(to_hit_cvs, u_cut);
+                let oriented_cvs = if at_start {
+                    reverse_cubic(trimmed_cvs)
+                } else {
+                    trimmed_cvs
+                };
+                let ext = SmoothExtension {
+                    end: if at_start { EXT_START } else { EXT_END },
+                    cvs: oriented_cvs,
+                };
+                return Some((sol, ext));
+            }
+            break;
+        }
+    }
+    None
+}
+
+/// General NURBS curve/curve fillet with optional G2 smooth extension (`ExtendOtherCurvesBy=Smooth`).
+#[allow(clippy::too_many_arguments)]
+pub fn fillet_general_nurbs_smooth(
+    a: &Nurbs,
+    closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    allow_extend_a: bool,
+    allow_extend_b: bool,
+    radius: f64,
+    tol: f64,
+) -> Result<SmoothGeneralFilletSolution, i32> {
+    if !radius.is_finite() || !tol.is_finite() || tol < 0.0 {
+        return Err(ERR_INPUT);
+    }
+    if radius <= 0.0 {
+        return Err(ERR_NONPOSITIVE_RADIUS);
+    }
+    let first_err = match fillet_general_nurbs(a, closed_a, b, closed_b, radius, tol) {
+        Ok(sol) => {
+            return Ok(SmoothGeneralFilletSolution {
+                fillet: sol,
+                ext_a: None,
+                ext_b: None,
+            });
+        }
+        Err(code) => code,
+    };
+    if allow_extend_a && !closed_a {
+        if let Some((sol, ext_a)) = smooth_fillet_extend_one(a, b, closed_b, true, radius, tol) {
+            return Ok(SmoothGeneralFilletSolution {
+                fillet: sol,
+                ext_a: Some(ext_a),
+                ext_b: None,
+            });
+        }
+    }
+    if allow_extend_b && !closed_b {
+        if let Some((sol, ext_b)) = smooth_fillet_extend_one(b, a, closed_a, false, radius, tol) {
+            return Ok(SmoothGeneralFilletSolution {
+                fillet: sol,
+                ext_a: None,
+                ext_b: Some(ext_b),
+            });
+        }
+    }
+    if allow_extend_a && !closed_a && allow_extend_b && !closed_b {
+        for (a_start, d_a) in extension_ends_ordered(a, b, closed_b) {
+            for (b_start, d_b) in extension_ends_ordered(b, a, closed_a) {
+                let base_len = (2.0 * d_a.max(d_b) + 2.0 * radius).max(1.0);
+                for &scale in &SMOOTH_EXT_SCALES {
+                    let (Some(ea_cvs), Some(eb_cvs)) = (
+                        build_smooth_extension_bezier(a, a_start, base_len * scale),
+                        build_smooth_extension_bezier(b, b_start, base_len * scale),
+                    ) else {
+                        break;
+                    };
+                    let (ea_raw, eb_raw) = (cubic_cvs4(&ea_cvs), cubic_cvs4(&eb_cvs));
+                    let (Some(ea_nurbs), Some(eb_nurbs)) = (
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ea_raw, false),
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &eb_raw, false),
+                    ) else {
+                        break;
+                    };
+                    let Some((ua_hit, ub_hit, _)) =
+                        first_intersection_cubic_nurbs(&ea_nurbs, &eb_nurbs, false, SMOOTH_HIT_TOL)
+                    else {
+                        continue;
+                    };
+                    let to_a_cvs = subdivide_cubic_left(ea_cvs, ua_hit);
+                    let to_b_cvs = subdivide_cubic_left(eb_cvs, ub_hit);
+                    let (to_a_raw, to_b_raw) = (cubic_cvs4(&to_a_cvs), cubic_cvs4(&to_b_cvs));
+                    let (Some(to_a), Some(to_b)) = (
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &to_a_raw, false),
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &to_b_raw, false),
+                    ) else {
+                        break;
+                    };
+                    if let Ok(sol) = fillet_general_nurbs(&to_a, false, &to_b, false, radius, tol) {
+                        let trim_a = subdivide_cubic_left(to_a_cvs, sol.ta);
+                        let trim_b = subdivide_cubic_left(to_b_cvs, sol.tb);
+                        return Ok(SmoothGeneralFilletSolution {
+                            fillet: sol,
+                            ext_a: Some(SmoothExtension {
+                                end: if a_start { EXT_START } else { EXT_END },
+                                cvs: if a_start {
+                                    reverse_cubic(trim_a)
+                                } else {
+                                    trim_a
+                                },
+                            }),
+                            ext_b: Some(SmoothExtension {
+                                end: if b_start { EXT_START } else { EXT_END },
+                                cvs: if b_start {
+                                    reverse_cubic(trim_b)
+                                } else {
+                                    trim_b
+                                },
+                            }),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    Err(first_err)
+}
+
+type WalkBackExtResult = Result<(P3, f64, f64, Option<SmoothExtension>), (i32, f64)>;
+
+fn walk_back_extended_arm(
+    orig: &Nurbs,
+    at_start: bool,
+    to_hit_cvs: [P3; 4],
+    to_hit_nurbs: &Nurbs,
+    dist: f64,
+) -> WalkBackExtResult {
+    let (t0, t1) = orig.domain();
+    let len_ext = nurbs_arc_length(to_hit_nurbs, 0.0, 1.0).ok_or((ERR_INPUT, 0.0))?;
+    let len_orig = nurbs_arc_length(orig, t0, t1).ok_or((ERR_INPUT, 0.0))?;
+    let total_arm = len_ext + len_orig;
+    if dist > total_arm + 1e-9 {
+        return Err((ERR_DIST_TOO_LARGE, total_arm));
+    }
+    if dist <= len_ext - 1e-9 {
+        let s = (len_ext - dist).clamp(0.0, len_ext);
+        let u_cut =
+            nurbs_parameter_at_length(to_hit_nurbs, s).ok_or((ERR_DIST_TOO_LARGE, total_arm))?;
+        let pt = to_hit_nurbs.point(u_cut);
+        if !finite3(pt) {
+            return Err((ERR_INPUT, total_arm));
+        }
+        let trimmed_cvs = subdivide_cubic_left(to_hit_cvs, u_cut);
+        let oriented_cvs = if at_start {
+            reverse_cubic(trimmed_cvs)
+        } else {
+            trimmed_cvs
+        };
+        let ext = SmoothExtension {
+            end: if at_start { EXT_START } else { EXT_END },
+            cvs: oriented_cvs,
+        };
+        return Ok((pt, u_cut, total_arm, Some(ext)));
+    }
+    if (dist - len_ext).abs() <= 1e-9 {
+        let t_end = if at_start { t0 } else { t1 };
+        let pt = orig.point(t_end);
+        if !finite3(pt) {
+            return Err((ERR_INPUT, total_arm));
+        }
+        return Ok((
+            pt,
+            t_end,
+            total_arm,
+            Some(SmoothExtension {
+                end: if at_start {
+                    EXT_TRIM_FROM_START
+                } else {
+                    EXT_TRIM_FROM_END
+                },
+                cvs: [[0.0; 3]; 4],
+            }),
+        ));
+    }
+    let rem = dist - len_ext;
+    let t_end = if at_start { t0 } else { t1 };
+    let (pt, t, _) = walk_back_nurbs(orig, t_end, rem).map_err(|(code, _)| (code, total_arm))?;
+    Ok((
+        pt,
+        t,
+        total_arm,
+        Some(SmoothExtension {
+            end: if at_start {
+                EXT_TRIM_FROM_START
+            } else {
+                EXT_TRIM_FROM_END
+            },
+            cvs: [[0.0; 3]; 4],
+        }),
+    ))
+}
+
+fn smooth_chamfer_extend_one(
+    ext_curve: &Nurbs,
+    other: &Nurbs,
+    closed_other: bool,
+    ext_is_a: bool,
+    dist_ext: f64,
+    dist_other: f64,
+    saved_err: &mut Option<(i32, f64, f64)>,
+) -> Option<SmoothGeneralChamferSolution> {
+    for (at_start, d_gap) in extension_ends_ordered(ext_curve, other, closed_other) {
+        let base_len = (2.0 * d_gap + 2.0 * (dist_ext + dist_other)).max(1.0);
+        for &scale in &SMOOTH_EXT_SCALES {
+            let Some(ext_cvs) =
+                build_smooth_extension_bezier(ext_curve, at_start, base_len * scale)
+            else {
+                break;
+            };
+            let ext_raw = cubic_cvs4(&ext_cvs);
+            let Some(ext_nurbs) = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ext_raw, false) else {
+                break;
+            };
+            let Some((u_hit, tb_hit, _p_hit)) =
+                first_intersection_cubic_nurbs(&ext_nurbs, other, closed_other, SMOOTH_HIT_TOL)
+            else {
+                continue;
+            };
+            let to_hit_cvs = subdivide_cubic_left(ext_cvs, u_hit);
+            let to_hit_raw = cubic_cvs4(&to_hit_cvs);
+            let Some(to_hit_nurbs) = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &to_hit_raw, false) else {
+                break;
+            };
+            let (p_ext, t_ext, arm_ext, ext_seg) = match walk_back_extended_arm(
+                ext_curve,
+                at_start,
+                to_hit_cvs,
+                &to_hit_nurbs,
+                dist_ext,
+            ) {
+                Ok(v) => v,
+                Err((code, arm)) => {
+                    if saved_err.is_none() {
+                        *saved_err = Some(if ext_is_a {
+                            (code, arm, 0.0)
+                        } else {
+                            (code, 0.0, arm)
+                        });
+                    }
+                    break;
+                }
+            };
+            let (p_oth, t_oth, arm_oth) = match walk_back_nurbs(other, tb_hit, dist_other) {
+                Ok(v) => v,
+                Err((code, arm)) => {
+                    if saved_err.is_none() {
+                        *saved_err = Some(if ext_is_a {
+                            (code, arm_ext, arm)
+                        } else {
+                            (code, arm, arm_ext)
+                        });
+                    }
+                    break;
+                }
+            };
+            if ext_is_a {
+                return Some(SmoothGeneralChamferSolution {
+                    chamfer: GeneralChamferSolution {
+                        pa3: p_ext,
+                        ta: t_ext,
+                        pb3: p_oth,
+                        tb: t_oth,
+                        arm_a: arm_ext,
+                        arm_b: arm_oth,
+                    },
+                    ext_a: ext_seg,
+                    ext_b: None,
+                });
+            }
+            return Some(SmoothGeneralChamferSolution {
+                chamfer: GeneralChamferSolution {
+                    pa3: p_oth,
+                    ta: t_oth,
+                    pb3: p_ext,
+                    tb: t_ext,
+                    arm_a: arm_oth,
+                    arm_b: arm_ext,
+                },
+                ext_a: None,
+                ext_b: ext_seg,
+            });
+        }
+    }
+    None
+}
+
+/// General NURBS curve/curve chamfer with optional G2 smooth extension (`ExtendOtherCurvesBy=Smooth`).
+#[allow(clippy::too_many_arguments)]
+pub fn chamfer_general_nurbs_smooth(
+    a: &Nurbs,
+    closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    hits: &[(P3, f64, f64)],
+    allow_extend_a: bool,
+    allow_extend_b: bool,
+    dist_a: f64,
+    dist_b: f64,
+) -> Result<SmoothGeneralChamferSolution, (i32, f64, f64)> {
+    if !dist_a.is_finite() || !dist_b.is_finite() {
+        return Err((ERR_INPUT, 0.0, 0.0));
+    }
+    if dist_a < 0.0 || dist_b < 0.0 {
+        return Err((ERR_NEGATIVE_DIST, 0.0, 0.0));
+    }
+    if !hits.is_empty() {
+        let sol = chamfer_general_nurbs(a, closed_a, b, closed_b, hits, dist_a, dist_b)?;
+        return Ok(SmoothGeneralChamferSolution {
+            chamfer: sol,
+            ext_a: None,
+            ext_b: None,
+        });
+    }
+    let mut saved_err: Option<(i32, f64, f64)> = None;
+    if allow_extend_a && !closed_a {
+        if let Some(sol) =
+            smooth_chamfer_extend_one(a, b, closed_b, true, dist_a, dist_b, &mut saved_err)
+        {
+            return Ok(sol);
+        }
+    }
+    if allow_extend_b && !closed_b {
+        if let Some(sol) =
+            smooth_chamfer_extend_one(b, a, closed_a, false, dist_b, dist_a, &mut saved_err)
+        {
+            return Ok(sol);
+        }
+    }
+    if allow_extend_a && !closed_a && allow_extend_b && !closed_b {
+        for (a_start, d_a) in extension_ends_ordered(a, b, closed_b) {
+            for (b_start, d_b) in extension_ends_ordered(b, a, closed_a) {
+                let base_len = (2.0 * d_a.max(d_b) + 2.0 * (dist_a + dist_b)).max(1.0);
+                for &scale in &SMOOTH_EXT_SCALES {
+                    let (Some(ea_cvs), Some(eb_cvs)) = (
+                        build_smooth_extension_bezier(a, a_start, base_len * scale),
+                        build_smooth_extension_bezier(b, b_start, base_len * scale),
+                    ) else {
+                        break;
+                    };
+                    let (ea_raw, eb_raw) = (cubic_cvs4(&ea_cvs), cubic_cvs4(&eb_cvs));
+                    let (Some(ea_nurbs), Some(eb_nurbs)) = (
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ea_raw, false),
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &eb_raw, false),
+                    ) else {
+                        break;
+                    };
+                    let Some((ua_hit, ub_hit, _)) =
+                        first_intersection_cubic_nurbs(&ea_nurbs, &eb_nurbs, false, SMOOTH_HIT_TOL)
+                    else {
+                        continue;
+                    };
+                    let to_a_cvs = subdivide_cubic_left(ea_cvs, ua_hit);
+                    let to_b_cvs = subdivide_cubic_left(eb_cvs, ub_hit);
+                    let (to_a_raw, to_b_raw) = (cubic_cvs4(&to_a_cvs), cubic_cvs4(&to_b_cvs));
+                    let (Some(to_a), Some(to_b)) = (
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &to_a_raw, false),
+                        Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &to_b_raw, false),
+                    ) else {
+                        break;
+                    };
+                    let (pa3, ta, arm_a, ext_a) =
+                        match walk_back_extended_arm(a, a_start, to_a_cvs, &to_a, dist_a) {
+                            Ok(v) => v,
+                            Err((code, arm)) => {
+                                if saved_err.is_none() {
+                                    saved_err = Some((code, arm, 0.0));
+                                }
+                                break;
+                            }
+                        };
+                    let (pb3, tb, arm_b, ext_b) =
+                        match walk_back_extended_arm(b, b_start, to_b_cvs, &to_b, dist_b) {
+                            Ok(v) => v,
+                            Err((code, arm)) => {
+                                if saved_err.is_none() {
+                                    saved_err = Some((code, arm_a, arm));
+                                }
+                                break;
+                            }
+                        };
+                    return Ok(SmoothGeneralChamferSolution {
+                        chamfer: GeneralChamferSolution {
+                            pa3,
+                            ta,
+                            pb3,
+                            tb,
+                            arm_a,
+                            arm_b,
+                        },
+                        ext_a,
+                        ext_b,
+                    });
+                }
+            }
+        }
+    }
+    Err(saved_err.unwrap_or((ERR_NO_HITS, 0.0, 0.0)))
+}
+
+// ---------------------------------------------------------------------------
 // Joined-curve pick selection & adjacent-segment corner validation
 // ---------------------------------------------------------------------------
 
@@ -1956,6 +2661,284 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_general_nurbs_v1(
     }
 }
 
+fn pack_smooth_ext(ext: Option<SmoothExtension>, out: &mut [f64; 13]) {
+    if let Some(e) = ext {
+        out[0] = f64::from(e.end);
+        for (i, p) in e.cvs.iter().enumerate() {
+            out[1 + i * 3] = p[0];
+            out[2 + i * 3] = p[1];
+            out[3 + i * 3] = p[2];
+        }
+    }
+}
+
+/// General NURBS curve/curve fillet with optional G2 smooth extension.
+/// Writes 41 doubles to `out` on `OK`:
+/// `[0..15]` fillet solution, `[15..28]` ext_a `(flag, 4*xyz)`, `[28..41]` ext_b `(flag, 4*xyz)`.
+///
+/// # Safety
+/// Curve knot/CV pointers must be readable for their counts; `out` must be writable for
+/// 41 `f64` values and disjoint from all input spans.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    allow_extend_a: u8,
+    allow_extend_b: u8,
+    radius: f64,
+    tol: f64,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 41) {
+        return ERR_NULL;
+    }
+    let Some(rout) = region(out.cast_const(), 41) else {
+        return ERR_NULL;
+    };
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if !separate(&[rka, rca, rkb, rcb], &[rout]) {
+        return ERR_NULL;
+    }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    match fillet_general_nurbs_smooth(
+        &na,
+        closed_a != 0,
+        &nb,
+        closed_b != 0,
+        allow_extend_a != 0,
+        allow_extend_b != 0,
+        radius,
+        tol,
+    ) {
+        Ok(sol) => {
+            let f = sol.fillet;
+            let mut vals = [0.0_f64; 41];
+            let head = [
+                f.centre[0],
+                f.centre[1],
+                f.centre[2],
+                f.fa3[0],
+                f.fa3[1],
+                f.fa3[2],
+                f.mid[0],
+                f.mid[1],
+                f.mid[2],
+                f.fb3[0],
+                f.fb3[1],
+                f.fb3[2],
+                f.ta,
+                f.tb,
+                f.sweep,
+            ];
+            vals[..15].copy_from_slice(&head);
+            let mut ea = [0.0_f64; 13];
+            let mut eb = [0.0_f64; 13];
+            pack_smooth_ext(sol.ext_a, &mut ea);
+            pack_smooth_ext(sol.ext_b, &mut eb);
+            vals[15..28].copy_from_slice(&ea);
+            vals[28..41].copy_from_slice(&eb);
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// General NURBS curve/curve chamfer with optional G2 smooth extension.
+/// Writes 36 doubles to `out` on `OK`:
+/// `[0..10]` chamfer solution, `[10..23]` ext_a `(flag, 4*xyz)`, `[23..36]` ext_b `(flag, 4*xyz)`.
+/// Writes `[8..10]` (`arm_a, arm_b`) on `ERR_DIST_TOO_LARGE`.
+///
+/// # Safety
+/// Curve knot/CV pointers and hit arrays must be readable for their counts; `out` must be
+/// writable for 36 `f64` values and disjoint from all input spans.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    hits_xyz: *const f64,
+    hits_ta: *const f64,
+    hits_tb: *const f64,
+    hit_count: usize,
+    allow_extend_a: u8,
+    allow_extend_b: u8,
+    dist_a: f64,
+    dist_b: f64,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 36) {
+        return ERR_NULL;
+    }
+    let Some(hit_xyz_len) = hit_count.checked_mul(3) else {
+        return ERR_INPUT;
+    };
+    let (Some(rhp), Some(rhta), Some(rhtb), Some(rout)) = (
+        region(hits_xyz, hit_xyz_len),
+        region(hits_ta, hit_count),
+        region(hits_tb, hit_count),
+        region(out.cast_const(), 36),
+    ) else {
+        return ERR_NULL;
+    };
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if !separate(&[rka, rca, rkb, rcb, rhp, rhta, rhtb], &[rout]) {
+        return ERR_NULL;
+    }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (Some(s_xyz), Some(s_ta), Some(s_tb)) = (
+        unsafe { checked_slice(hits_xyz, hit_xyz_len) },
+        unsafe { checked_slice(hits_ta, hit_count) },
+        unsafe { checked_slice(hits_tb, hit_count) },
+    ) else {
+        return ERR_NULL;
+    };
+    let mut hits = Vec::with_capacity(hit_count);
+    for idx in 0..hit_count {
+        let (Some(&x), Some(&y), Some(&z), Some(&ta), Some(&tb)) = (
+            s_xyz.get(idx * 3),
+            s_xyz.get(idx * 3 + 1),
+            s_xyz.get(idx * 3 + 2),
+            s_ta.get(idx),
+            s_tb.get(idx),
+        ) else {
+            return ERR_INPUT;
+        };
+        let p = [x, y, z];
+        if !finite3(p) || !ta.is_finite() || !tb.is_finite() {
+            return ERR_INPUT;
+        }
+        hits.push((p, ta, tb));
+    }
+    match chamfer_general_nurbs_smooth(
+        &na,
+        closed_a != 0,
+        &nb,
+        closed_b != 0,
+        &hits,
+        allow_extend_a != 0,
+        allow_extend_b != 0,
+        dist_a,
+        dist_b,
+    ) {
+        Ok(sol) => {
+            let c = sol.chamfer;
+            let mut vals = [0.0_f64; 36];
+            let head = [
+                c.pa3[0], c.pa3[1], c.pa3[2], c.ta, c.pb3[0], c.pb3[1], c.pb3[2], c.tb, c.arm_a,
+                c.arm_b,
+            ];
+            vals[..10].copy_from_slice(&head);
+            let mut ea = [0.0_f64; 13];
+            let mut eb = [0.0_f64; 13];
+            pack_smooth_ext(sol.ext_a, &mut ea);
+            pack_smooth_ext(sol.ext_b, &mut eb);
+            vals[10..23].copy_from_slice(&ea);
+            vals[23..36].copy_from_slice(&eb);
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err((code, arm_a, arm_b)) => {
+            if code == ERR_DIST_TOO_LARGE {
+                let mut vals = [0.0; 36];
+                vals[8] = arm_a;
+                vals[9] = arm_b;
+                unsafe { write_f64_slice(out, &vals) };
+            }
+            code
+        }
+    }
+}
+
 /// Resolve two pick points on a joined curve to a corner segment pair `(i, j)`.
 /// Writes 2 `usize` values to `out_indices` on `OK`.
 ///
@@ -2638,5 +3621,269 @@ mod tests {
             )
         };
         assert_eq!(rc_nurbs_overlap, ERR_NULL);
+    }
+
+    fn unit_angle(a: P3, b: P3) -> f64 {
+        let c = cross3(a, b);
+        dot3(c, c).sqrt().atan2(dot3(a, b))
+    }
+
+    fn curvature_vec(curve: &Nurbs, t: f64) -> ([f64; 3], [f64; 3], [f64; 3], f64) {
+        let [p, d1, d2] = curve.derivatives(t);
+        let s2 = dot3(d1, d1);
+        let s = s2.sqrt();
+        let tan = scale3(d1, 1.0 / s);
+        let d2_perp = sub3(d2, scale3(tan, dot3(d2, tan)));
+        let kvec = scale3(d2_perp, 1.0 / s2);
+        let kmag = dot3(kvec, kvec).sqrt();
+        (p, tan, kvec, kmag)
+    }
+
+    #[test]
+    fn smooth_fillet_cubic_nurbs_short_of_line_g2_and_tangency() {
+        // Degree-3 Bezier stopping at x=4, curving upward with exact closed-form curvature
+        // at t=1: C'(1) = (4.5, 3.0, 0), C''(1) = (0, 3.0, 0),
+        // kappa = |4.5 * 3.0| / (4.5^2 + 3.0^2)^(3/2) = 13.5 / 29.25^(3/2).
+        let knots_a = CUBIC_BEZIER_KNOTS;
+        let cvs_a = [
+            0.0, 0.0, 0.0, 1.0, //
+            1.0, 0.0, 0.0, 1.0, //
+            2.5, 0.5, 0.0, 1.0, //
+            4.0, 1.5, 0.0, 1.0,
+        ];
+        let knots_b = [0.0, 1.0];
+        let cvs_b = [
+            7.0, -2.0, 0.0, 1.0, //
+            7.0, 10.0, 0.0, 1.0,
+        ];
+        let a = Nurbs::new(4, &knots_a, &cvs_a, false).unwrap();
+        let b = Nurbs::new(2, &knots_b, &cvs_b, false).unwrap();
+
+        // Line behaviour (no smooth extension) refuses because curve A stops short
+        assert_eq!(
+            fillet_general_nurbs(&a, false, &b, false, 1.0, 1e-7).unwrap_err(),
+            ERR_NO_CONVERGENCE
+        );
+
+        let sol = fillet_general_nurbs_smooth(&a, false, &b, false, true, false, 1.0, 1e-7)
+            .expect("smooth fillet should extend A to meet B");
+        let ext = sol.ext_a.expect("curve A should have a smooth extension");
+        assert_eq!(ext.end, EXT_END);
+        assert!(sol.ext_b.is_none());
+
+        let ext_raw = cubic_cvs4(&ext.cvs);
+        let ext_nurbs = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ext_raw, false).unwrap();
+
+        // Independent G2 check at the joint: orig(1.0) vs ext(0.0)
+        let (p_orig, t_orig, kv_orig, km_orig) = curvature_vec(&a, 1.0);
+        let (p_ext, t_ext, kv_ext, km_ext) = curvature_vec(&ext_nurbs, 0.0);
+        let expected_kappa = 13.5 / (29.25_f64).powf(1.5);
+        assert!(
+            (km_orig - expected_kappa).abs() / expected_kappa < 1e-12,
+            "independent closed-form curvature check: {km_orig} vs {expected_kappa}"
+        );
+        assert!(
+            dist3(p_orig, p_ext) < 1e-12,
+            "G0 position mismatch: {}",
+            dist3(p_orig, p_ext)
+        );
+        let tan_angle = unit_angle(t_orig, t_ext);
+        assert!(tan_angle < 1e-9, "G1 tangent angle mismatch: {tan_angle}");
+        let k_rel = dist3(kv_orig, kv_ext) / km_orig;
+        assert!(
+            k_rel < 1e-6 && (km_ext - km_orig).abs() / km_orig < 1e-6,
+            "G2 curvature mismatch: rel={k_rel}, orig={km_orig}, ext={km_ext}"
+        );
+
+        // Fillet arc is tangent to the extension at fa3 and to the line at fb3
+        let f = sol.fillet;
+        assert!((dist3(f.centre, f.fa3) - 1.0).abs() <= 1e-6);
+        assert!((dist3(f.centre, f.fb3) - 1.0).abs() <= 1e-6);
+        assert!((dist3(f.centre, f.mid) - 1.0).abs() <= 1e-12);
+        assert!(dist3(ext_nurbs.point(1.0), f.fa3) < 1e-9);
+        assert!((f.fb3[0] - 7.0).abs() < 1e-9);
+
+        let ext_end_tan = unit3(ext_nurbs.point_and_tangent(1.0)[1]);
+        let rad_a = unit3(sub3(f.centre, f.fa3));
+        assert!(
+            dot3(ext_end_tan, rad_a).abs() < 1e-6,
+            "fillet arc must be tangent to extension: dot={}",
+            dot3(ext_end_tan, rad_a)
+        );
+        let rad_b = unit3(sub3(f.centre, f.fb3));
+        assert!(
+            dot3([0.0, 1.0, 0.0], rad_b).abs() < 1e-6,
+            "fillet arc must be tangent to line: dot={}",
+            dot3([0.0, 1.0, 0.0], rad_b)
+        );
+    }
+
+    #[test]
+    fn smooth_chamfer_cubic_nurbs_short_of_line_end_and_start_g2() {
+        let knots_a = CUBIC_BEZIER_KNOTS;
+        let cvs_a = [
+            0.0, 0.0, 0.0, 1.0, //
+            1.0, 0.0, 0.0, 1.0, //
+            2.5, 0.5, 0.0, 1.0, //
+            4.0, 1.5, 0.0, 1.0,
+        ];
+        let knots_b = [0.0, 1.0];
+        let cvs_b = [
+            7.0, -2.0, 0.0, 1.0, //
+            7.0, 10.0, 0.0, 1.0,
+        ];
+        let a = Nurbs::new(4, &knots_a, &cvs_a, false).unwrap();
+        let b = Nurbs::new(2, &knots_b, &cvs_b, false).unwrap();
+
+        // Line behaviour (no hits, no smooth extend) refuses with ERR_NO_HITS
+        assert_eq!(
+            chamfer_general_nurbs_smooth(&a, false, &b, false, &[], false, false, 1.0, 1.0)
+                .unwrap_err()
+                .0,
+            ERR_NO_HITS
+        );
+
+        let sol = chamfer_general_nurbs_smooth(&a, false, &b, false, &[], true, false, 1.0, 1.0)
+            .expect("smooth chamfer should extend A to meet B");
+        let ext = sol.ext_a.expect("curve A should have a smooth extension");
+        assert_eq!(ext.end, EXT_END);
+        let ext_raw = cubic_cvs4(&ext.cvs);
+        let ext_nurbs = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ext_raw, false).unwrap();
+
+        let (p_orig, t_orig, kv_orig, km_orig) = curvature_vec(&a, 1.0);
+        let (p_ext, t_ext, kv_ext, km_ext) = curvature_vec(&ext_nurbs, 0.0);
+        assert!(dist3(p_orig, p_ext) < 1e-12);
+        assert!(unit_angle(t_orig, t_ext) < 1e-9);
+        assert!(dist3(kv_orig, kv_ext) / km_orig < 1e-6);
+        assert!((km_ext - km_orig).abs() / km_orig < 1e-6);
+        assert!(dist3(ext_nurbs.point(1.0), sol.chamfer.pa3) < 1e-9);
+        assert!((sol.chamfer.pb3[0] - 7.0).abs() < 1e-9);
+
+        // Reversed curve A so its Start (t=0) is the end near x=7
+        let cvs_rev = [
+            4.0, 1.5, 0.0, 1.0, //
+            2.5, 0.5, 0.0, 1.0, //
+            1.0, 0.0, 0.0, 1.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        let a_rev = Nurbs::new(4, &knots_a, &cvs_rev, false).unwrap();
+        let sol_rev =
+            chamfer_general_nurbs_smooth(&a_rev, false, &b, false, &[], true, false, 1.0, 1.0)
+                .expect("smooth chamfer at Start should succeed");
+        let ext_rev = sol_rev.ext_a.expect("start extension expected");
+        assert_eq!(ext_rev.end, EXT_START);
+        let ext_rev_raw = cubic_cvs4(&ext_rev.cvs);
+        let ext_rev_nurbs = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ext_rev_raw, false).unwrap();
+
+        // Start extension runs from pa3 (u=0) to orig(0.0) (u=1)
+        let (p0_o, t0_o, kv0_o, km0_o) = curvature_vec(&a_rev, 0.0);
+        let (p1_e, t1_e, kv1_e, km1_e) = curvature_vec(&ext_rev_nurbs, 1.0);
+        assert!(dist3(p0_o, p1_e) < 1e-12);
+        assert!(unit_angle(t0_o, t1_e) < 1e-9);
+        assert!(dist3(kv0_o, kv1_e) / km0_o < 1e-6);
+        assert!((km1_e - km0_o).abs() / km0_o < 1e-6);
+        assert!(dist3(ext_rev_nurbs.point(0.0), sol_rev.chamfer.pa3) < 1e-9);
+    }
+
+    #[test]
+    fn smooth_ffi_maybe_uninit_and_overlap_soundness() {
+        let knots_a = CUBIC_BEZIER_KNOTS;
+        let cvs_a = [
+            0.0, 0.0, 0.0, 1.0, //
+            1.0, 0.0, 0.0, 1.0, //
+            2.5, 0.5, 0.0, 1.0, //
+            4.0, 1.5, 0.0, 1.0,
+        ];
+        let knots_b = [0.0, 1.0];
+        let cvs_b = [
+            7.0, -2.0, 0.0, 1.0, //
+            7.0, 10.0, 0.0, 1.0,
+        ];
+        let mut out_f = MaybeUninit::<[f64; 41]>::uninit();
+        let rc_f = unsafe {
+            narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1(
+                4,
+                knots_a.as_ptr(),
+                knots_a.len(),
+                cvs_a.as_ptr(),
+                4,
+                0,
+                0,
+                2,
+                knots_b.as_ptr(),
+                knots_b.len(),
+                cvs_b.as_ptr(),
+                2,
+                0,
+                0,
+                1,
+                0,
+                1.0,
+                1e-7,
+                out_f.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_f, OK);
+        let vals_f = unsafe { out_f.assume_init() };
+        assert_eq!(vals_f[15] as u8, EXT_END);
+
+        let mut out_c = MaybeUninit::<[f64; 36]>::uninit();
+        let rc_c = unsafe {
+            narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1(
+                4,
+                knots_a.as_ptr(),
+                knots_a.len(),
+                cvs_a.as_ptr(),
+                4,
+                0,
+                0,
+                2,
+                knots_b.as_ptr(),
+                knots_b.len(),
+                cvs_b.as_ptr(),
+                2,
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                1,
+                0,
+                1.0,
+                1.0,
+                out_c.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_c, OK);
+        let vals_c = unsafe { out_c.assume_init() };
+        assert_eq!(vals_c[10] as u8, EXT_END);
+
+        // Overlap rejection before any input reads
+        let mut alias = MaybeUninit::<[f64; 41]>::uninit();
+        let rc_overlap = unsafe {
+            narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1(
+                4,
+                knots_a.as_ptr(),
+                knots_a.len(),
+                alias.as_ptr().cast(),
+                4,
+                0,
+                0,
+                2,
+                knots_b.as_ptr(),
+                knots_b.len(),
+                cvs_b.as_ptr(),
+                2,
+                0,
+                0,
+                1,
+                0,
+                1.0,
+                1e-7,
+                alias.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_overlap, ERR_NULL);
     }
 }
