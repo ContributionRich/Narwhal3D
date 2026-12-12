@@ -768,8 +768,13 @@ mod tests {
             ("HOME", "/home/example"),
             ("OPENAI_API_KEY", "secret"),
             ("PYTHONPATH", "/evil"),
+            ("PYTHONHOME", "/evil"),
             ("LD_PRELOAD", "/evil"),
+            ("LD_LIBRARY_PATH", "/evil"),
+            ("BASH_ENV", "/evil"),
+            ("ENV", "/evil"),
             ("PATH", "/evil"),
+            ("NARWHAL_AUTOMATION_SERVER", "/evil"),
             ("NARWHAL3D_WELCOME_REQUEST", "/evil"),
             ("NARWHAL_GEOMETRY_CORE", "/evil"),
         ]);
@@ -793,7 +798,12 @@ mod tests {
         for key in [
             "OPENAI_API_KEY",
             "PYTHONPATH",
+            "PYTHONHOME",
             "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "BASH_ENV",
+            "ENV",
+            "NARWHAL_AUTOMATION_SERVER",
             "NARWHAL3D_WELCOME_REQUEST",
             "NARWHAL_GEOMETRY_CORE",
         ] {
@@ -880,6 +890,12 @@ mod tests {
             ("SYSTEMROOT", r"C:\Windows"),
             ("OPENAI_API_KEY", "private-canary"),
             ("PYTHONPATH", r"C:\evil"),
+            ("PYTHONHOME", r"C:\evil"),
+            ("LD_PRELOAD", r"C:\evil.dll"),
+            ("BASH_ENV", r"C:\evil"),
+            ("DISPLAY", ":evil"),
+            ("HOME", r"C:\evil-home"),
+            ("NARWHAL_AUTOMATION_SERVER", r"C:\evil.exe"),
             ("NARWHAL_GEOMETRY_CORE", r"C:\evil.dll"),
         ]);
         let pairs = application_environment(
@@ -897,11 +913,18 @@ mod tests {
         for key in [
             "OPENAI_API_KEY",
             "PYTHONPATH",
+            "PYTHONHOME",
+            "LD_PRELOAD",
+            "BASH_ENV",
+            "DISPLAY",
+            "HOME",
+            "NARWHAL_AUTOMATION_SERVER",
             "NARWHAL_GEOMETRY_CORE",
             "NARWHAL_AUTOMATION_FD",
         ] {
             assert_eq!(get(&pairs, key), None, "forbidden key leaked: {key}");
         }
+        assert_eq!(get(&pairs, "SYSTEMROOT"), Some(r"C:\Windows"));
         assert_eq!(
             get(&pairs, "NARWHAL_AUTOMATION_ADDR"),
             Some("127.0.0.1:41234")
@@ -1060,6 +1083,38 @@ mod tests {
         assert!(path_string(&plan.app).ends_with("tools/Blender.app/Contents/MacOS/Blender"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_root_resolves_to_canonical_identity() {
+        let real = TempRoot::new("linkreal");
+        stage_linux_install(&real);
+        touch(
+            &real,
+            "packaging/release-manifest.json",
+            br#"{"identity":{"version":"0.4.6-preview.1"}}"#,
+        );
+        let holder = TempRoot::new("linkholder");
+        let link = holder.path("install-link");
+        std::os::unix::fs::symlink(&real.0, &link).unwrap();
+        let plan = resolve_runtime(&link, "linux-x86_64", &env_of(&[])).unwrap();
+        assert_eq!(plan.root, real.resolved());
+        assert_eq!(
+            plan.server,
+            real.resolved()
+                .join("runtime/linux-x86_64/bin/narwhal-automation")
+        );
+        assert_eq!(
+            plan.app,
+            real.resolved().join("tools/blender-patched/blender")
+        );
+        assert_eq!(plan.version, "0.4.6-preview.1");
+        // The version read through the symlink is the same install manifest.
+        assert_eq!(
+            product_version(&link, &env_of(&[])).unwrap(),
+            "0.4.6-preview.1"
+        );
+    }
+
     #[test]
     fn cli_round_trip_and_malformed_packets() {
         let root = TempRoot::new("cli");
@@ -1090,6 +1145,17 @@ mod tests {
                "bridge_addr": null, "lifetime_addr": null, "token": null,
                "path_separator": ":"})
             .to_string(),
+            // A multi-character or foreign path separator is malformed, and
+            // a bad packet must never echo request values (secrets) back.
+            json!({"op": "application_environment", "runtime": {
+                "root": "x", "app": "y", "server": "z", "bootstrap": "b",
+                "key": "linux-x86_64", "version": "1"
+            }, "private_dir": "p", "fd": 7, "nonce": "n",
+               "environ": {"PYTHONPATH": "private-canary-xyz"},
+               "bridge_addr": null, "lifetime_addr": null, "token": null,
+               "path_separator": "|"})
+            .to_string(),
+            json!({"op": "nope", "environ": {"OPENAI_API_KEY": "private-canary-xyz"}}).to_string(),
         ] {
             let mut out = Vec::new();
             let code = run_cli(bad.as_bytes(), &mut out);
@@ -1100,6 +1166,16 @@ mod tests {
                 json!({"ok": false, "error": ERR_INVALID_REQUEST}),
                 "{bad}"
             );
+            assert!(
+                !String::from_utf8_lossy(&out).contains("private-canary-xyz"),
+                "error reply echoed a request value: {bad}"
+            );
         }
+        // An oversized packet refuses by the same static name.
+        let mut out = Vec::new();
+        let code = run_cli(&vec![b'x'; MAX_REQUEST + 1], &mut out);
+        assert_eq!(code, 1);
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply, json!({"ok": false, "error": ERR_INVALID_REQUEST}));
     }
 }

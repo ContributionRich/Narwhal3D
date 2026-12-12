@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import select
 import selectors
@@ -98,6 +99,25 @@ _PLANNER_ERRORS = frozenset({
     "Windows loopback bridge parameters required",
     "invalid launch plan request",
 })
+_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+\-]{0,127}")
+
+
+def _valid_version(version) -> bool:
+    return type(version) is str and _VERSION_RE.fullmatch(version) is not None
+
+
+def _plain_path(text: str) -> Path:
+    # Rust canonicalize on Windows returns verbatim (\\?\) paths; strip that
+    # prefix (and its UNC form) so identity comparison is prefix-insensitive.
+    path = Path(text)
+    rendered = str(path)
+    for prefix in ("\\\\?\\", "\\\\.\\"):
+        if rendered.startswith(prefix):
+            rest = rendered[len(prefix):]
+            if rest.startswith("UNC\\"):
+                rest = "\\\\" + rest[4:]
+            return Path(rest)
+    return path
 
 
 def _planner_binary() -> Path:
@@ -127,7 +147,7 @@ def _planner_rpc(request: dict) -> dict:
         raise LaunchError("native launch planner timed out") from None
     except (OSError, subprocess.SubprocessError):
         raise LaunchError("native launch planner unavailable") from None
-    if len(result.stdout) > _PLANNER_MAX_REPLY:
+    if len(result.stdout) > _PLANNER_MAX_REPLY or result.stderr:
         raise LaunchError("native launch planner failed")
     try:
         reply = json.loads(result.stdout.decode("utf-8"))
@@ -135,10 +155,18 @@ def _planner_rpc(request: dict) -> dict:
         raise LaunchError("native launch planner failed") from None
     if not isinstance(reply, dict):
         raise LaunchError("native launch planner failed")
-    if reply.get("ok") is True and isinstance(reply.get("value"), dict):
+    # The reply shape and the exit category must agree exactly; a mismatched
+    # or extra-field reply is a planner failure, never plan data to execute.
+    if reply.get("ok") is True:
+        if result.returncode != 0 or set(reply) != {"ok", "value"} \
+                or not isinstance(reply.get("value"), dict):
+            raise LaunchError("native launch planner failed")
         return reply["value"]
-    if reply.get("error") in _PLANNER_ERRORS:
-        raise LaunchError(reply["error"])
+    if reply.get("ok") is False:
+        if result.returncode != 1 or set(reply) != {"ok", "error"}:
+            raise LaunchError("native launch planner failed")
+        if reply.get("error") in _PLANNER_ERRORS:
+            raise LaunchError(reply["error"])
     raise LaunchError("native launch planner failed")
 
 
@@ -158,7 +186,7 @@ def product_version(root: Path, env: Mapping[str, str]) -> str:
     # version grammar; this wrapper only transports the explicit packet.
     plan = _planner_rpc({"op": "product_version", "root": str(root), "env": dict(env)})
     version = plan.get("version")
-    if type(version) is not str:
+    if not _valid_version(version):
         raise LaunchError("native launch planner failed")
     return version
 
@@ -180,8 +208,32 @@ def resolve_runtime(root: Path = ROOT, env: Mapping[str, str] | None = None) -> 
         raise LaunchError("native launch planner failed") from None
     if any(type(value) is not str for value in values.values()) or values["key"] != key:
         raise LaunchError("native launch planner failed")
-    return Runtime(Path(values["root"]), Path(values["app"]), Path(values["server"]),
-                   Path(values["bootstrap"]), values["key"], values["version"])
+    # Mismatched-reply guard: the executed paths must be exactly the fixed
+    # locations under the resolved root identity (a symlinked root resolves
+    # to the same identity on both sides), never planner-chosen paths.
+    expected_root = Path(root).resolve()
+    server_name = "narwhal-automation.exe" if key.startswith("windows-") else "narwhal-automation"
+    server_candidates = (expected_root / "runtime" / key / "bin" / server_name,
+                         expected_root / "artifacts/automation" / key / server_name)
+    if key.startswith("macos-"):
+        app_candidates = (expected_root / "tools/blender-patched/Blender.app/Contents/MacOS/Blender",
+                          expected_root / "tools/Blender.app/Contents/MacOS/Blender")
+    elif key.startswith("windows-"):
+        app_candidates = (expected_root / "tools/blender-patched/blender.exe",
+                          expected_root / "tools/blender-5.2.2-windows-x64/blender.exe")
+    else:
+        app_candidates = (expected_root / "tools/blender-patched/blender",)
+        if key == "linux-x86_64":
+            app_candidates += (expected_root / "tools/blender-5.2.2-linux-x64/blender",)
+    if _plain_path(values["root"]).resolve() != expected_root \
+            or _plain_path(values["server"]) not in server_candidates \
+            or _plain_path(values["app"]) not in app_candidates \
+            or _plain_path(values["bootstrap"]) != expected_root / "launch/bootstrap.py" \
+            or not _valid_version(values["version"]):
+        raise LaunchError("native launch planner failed")
+    return Runtime(_plain_path(values["root"]), _plain_path(values["app"]),
+                   _plain_path(values["server"]), _plain_path(values["bootstrap"]),
+                   values["key"], values["version"])
 
 
 def application_environment(runtime: Runtime, private_dir: Path, fd: int | None, nonce: str,
@@ -214,6 +266,63 @@ def application_environment(runtime: Runtime, private_dir: Path, fd: int | None,
             not isinstance(pair, list) or len(pair) != 2
             or type(pair[0]) is not str or type(pair[1]) is not str
             for pair in pairs):
+        raise LaunchError("native launch planner failed")
+    # Mismatched-reply guard: no duplicate or unallowlisted keys (an inherited
+    # PYTHONPATH/provider secret can never ride in), and every fixed private
+    # path, session and bridge value must equal the explicit request values.
+    planned = dict(pairs)
+    windows = runtime.key.startswith("windows-")
+    keep = ({"SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "LOCALAPPDATA",
+             "APPDATA", "TEMP", "TMP", "NUMBER_OF_PROCESSORS",
+             "PROCESSOR_ARCHITECTURE", "PATHEXT"} if windows else
+            {"HOME", "USER", "LOGNAME", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
+             "XDG_RUNTIME_DIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"})
+    allowed = keep | {
+        "PATH", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE", "BLENDER_USER_CONFIG",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "NARWHAL3D_DATA_DIR",
+        "NARWHAL3D_SETTINGS_FILE", "NARWHAL3D_LOG_DIR", "NARWHAL3D_VERSION",
+        "NARWHAL3D_DEFER_FIRST_PRESENT", "NARWHAL3D_STATUSBAR_HEIGHT",
+        "NARWHAL_AUTOMATION_OPT_IN", "NARWHAL_AUTOMATION_ROOT",
+        "NARWHAL_AUTOMATION_SESSION", "NARWHAL_DOCUMENT_CORE",
+        "NARWHAL_PURE_CORE", "NARWHAL_SELECTION_CORE", "NARWHAL_CDR_CORE",
+        "NARWHAL_GEOMETRY_CORE", "NARWHAL_PLATFORM_CORE",
+    }
+    if windows:
+        allowed |= {"NARWHAL_AUTOMATION_ADDR", "NARWHAL_AUTOMATION_LIFETIME_ADDR",
+                    "NARWHAL_AUTOMATION_TOKEN"}
+    else:
+        allowed.add("NARWHAL_AUTOMATION_FD")
+        if runtime.key.startswith("linux-"):
+            allowed.add("LD_LIBRARY_PATH")
+    bin_dir = str(runtime.root / "runtime" / runtime.key / "bin")
+    expected = {
+        "BLENDER_USER_CONFIG": str(private_dir / "blender"),
+        "XDG_CONFIG_HOME": str(private_dir / "config"),
+        "XDG_DATA_HOME": str(private_dir / "data"),
+        "XDG_CACHE_HOME": str(private_dir / "cache"),
+        "NARWHAL3D_DATA_DIR": str(private_dir / "data/narwhal3d"),
+        "NARWHAL3D_SETTINGS_FILE": str(private_dir / "preferences.json"),
+        "NARWHAL3D_LOG_DIR": str(private_dir / "logs"),
+        "NARWHAL3D_VERSION": runtime.version,
+        "NARWHAL_AUTOMATION_OPT_IN": OPT_IN,
+        "NARWHAL_AUTOMATION_ROOT": str(runtime.root),
+        "NARWHAL_AUTOMATION_SESSION": nonce,
+    }
+    if windows:
+        expected.update({
+            "NARWHAL_AUTOMATION_ADDR": bridge_addr,
+            "NARWHAL_AUTOMATION_LIFETIME_ADDR": lifetime_addr,
+            "NARWHAL_AUTOMATION_TOKEN": token,
+        })
+    else:
+        expected["NARWHAL_AUTOMATION_FD"] = None if fd is None else str(fd)
+    if len(planned) != len(pairs) \
+            or any(not name or "=" in name or "\x00" in name or "\x00" in value
+                   for name, value in pairs) \
+            or any(name not in allowed for name in planned) \
+            or any(value is None or planned.get(name) != value
+                   for name, value in expected.items()) \
+            or not planned.get("PATH", "").startswith(bin_dir + os.pathsep):
         raise LaunchError("native launch planner failed")
     return dict(pairs)
 

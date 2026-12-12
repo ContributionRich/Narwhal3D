@@ -6,7 +6,8 @@ CliTests additionally execute the real Rust launch planner
 location, so stage it first (the gate does this in the automation-core group;
 locally `scripts/setup_dev_native.sh` or copy the cargo build output into
 `artifacts/automation/linux-x86_64/`). Planner-dependent tests skip with that
-instruction when it is absent.
+instruction when it is absent, except under NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
+(the qualification gate), where absence fails instead of skipping.
 Run: python3 -B spike/test_automation_host.py
 Mutations load only these owned source variants in memory, never edit the tree.
 """
@@ -375,6 +376,13 @@ class CliTests(unittest.TestCase):
         try:
             self.cli._planner_binary()
         except self.cli.LaunchError:
+            # Qualification (run_tests.sh sets NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
+            # after staging the real planner) must fail, never pass by skipping:
+            # planner-dependent assertions have to actually execute there.
+            if os.environ.get("NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER") == "1":
+                self.fail("native launch planner unavailable in qualification run; "
+                          "stage it at artifacts/automation/<key>/ first "
+                          "(scripts/setup_dev_native.sh)")
             self.skipTest("native launch planner unavailable; stage it at "
                           "artifacts/automation/<key>/ first (scripts/setup_dev_native.sh)")
 
@@ -405,12 +413,15 @@ class CliTests(unittest.TestCase):
         self.require_planner()
         env = self.cli.application_environment(self.runtime, self.root, 7, NONCE, {
             "DISPLAY": ":7", "WAYLAND_DISPLAY": "wayland-1", "HOME": "/home/example", "OPENAI_API_KEY": "secret",
-            "PYTHONPATH": "/evil", "LD_PRELOAD": "/evil", "PATH": "/evil",
+            "PYTHONPATH": "/evil", "PYTHONHOME": "/evil", "LD_PRELOAD": "/evil", "LD_LIBRARY_PATH": "/evil",
+            "BASH_ENV": "/evil", "ENV": "/evil", "PATH": "/evil", "NARWHAL_AUTOMATION_SERVER": "/evil",
             "NARWHAL3D_WELCOME_REQUEST": "/evil", "NARWHAL_GEOMETRY_CORE": "/evil"})
         # Required display authority survives even though nothing forbidden does.
         self.assertEqual(env["DISPLAY"], ":7")
         self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-1")
-        for key in ("OPENAI_API_KEY", "PYTHONPATH", "LD_PRELOAD", "NARWHAL3D_WELCOME_REQUEST", "NARWHAL_GEOMETRY_CORE"):
+        for key in ("OPENAI_API_KEY", "PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "LD_LIBRARY_PATH",
+                    "BASH_ENV", "ENV", "NARWHAL_AUTOMATION_SERVER",
+                    "NARWHAL3D_WELCOME_REQUEST", "NARWHAL_GEOMETRY_CORE"):
             self.assertNotIn(key, env)
         self.assertEqual(env["NARWHAL3D_VERSION"], VERSION)
         self.assertEqual(env["NARWHAL_AUTOMATION_ROOT"], str(self.root))
@@ -472,6 +483,131 @@ class CliTests(unittest.TestCase):
         self.assertEqual(runtime.server, app_root.resolve() / "runtime/linux-x86_64/bin/narwhal-automation")
         self.assertEqual((data / "recent.json").read_text(), '["private-existing-document.narwhal"]')
         self.assertEqual((data / "autosave/private.narwhal").read_bytes(), b"private recovery canary")
+
+    def test_symlinked_root_resolves_to_canonical_identity(self):
+        self.require_planner()
+        real = self.root / "install-real"
+        for name in ("runtime/linux-x86_64/bin/narwhal-automation", "tools/blender-patched/blender", "launch/bootstrap.py"):
+            path = real / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            path.chmod(0o700)
+        (real / "packaging").mkdir()
+        (real / "packaging/release-manifest.json").write_text(json.dumps({"identity": {"version": VERSION}}))
+        link = self.root / "install-link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable on this host")
+        with patch.object(self.cli, "runtime_key", return_value="linux-x86_64"):
+            runtime = self.cli.resolve_runtime(link, {})
+        self.assertEqual(runtime.root, real.resolve())
+        self.assertEqual(runtime.server,
+                         real.resolve() / "runtime/linux-x86_64/bin/narwhal-automation")
+        self.assertEqual(runtime.app, real.resolve() / "tools/blender-patched/blender")
+        self.assertEqual(runtime.bootstrap, real.resolve() / "launch/bootstrap.py")
+        self.assertEqual(runtime.version, VERSION)
+
+    def _fake_planner(self, stdout_text, exit_code=0, stderr_text=""):
+        script = self.root / ("fake-planner-" + uuid.uuid4().hex)
+        script.write_text(
+            "#!/usr/bin/env python3\nimport sys\n"
+            f"sys.stdout.write({stdout_text!r})\n"
+            f"sys.stderr.write({stderr_text!r})\n"
+            f"sys.exit({exit_code})\n")
+        script.chmod(0o700)
+        return patch.object(self.cli, "_planner_binary", return_value=script)
+
+    def test_malformed_and_mismatched_planner_replies_refused(self):
+        def reply(value):
+            return json.dumps({"ok": True, "value": value}) + "\n"
+
+        root = self.root.resolve()
+        good_runtime = {
+            "root": str(root), "app": str(root / "tools/blender-patched/blender"),
+            "server": str(root / "runtime/linux-x86_64/bin/narwhal-automation"),
+            "bootstrap": str(root / "launch/bootstrap.py"),
+            "key": "linux-x86_64", "version": VERSION,
+        }
+        rpc_cases = [
+            ("malformed-json", "not json\n", 0, ""),
+            ("ok-with-exit-1", reply({"version": "1.2.3"}), 1, ""),
+            ("error-with-exit-0", json.dumps({"ok": False, "error": "invalid product version"}), 0, ""),
+            ("extra-field", json.dumps({"ok": True, "value": {"version": "1.2.3"}, "extra": 1}), 0, ""),
+            ("unknown-error", json.dumps({"ok": False, "error": "evil detail"}), 1, ""),
+            ("stderr-noise", reply({"version": "1.2.3"}), 0, "noise\n"),
+        ]
+        for name, stdout_text, code, stderr_text in rpc_cases:
+            with self.subTest(name=name), self._fake_planner(stdout_text, code, stderr_text):
+                with self.assertRaises(self.cli.LaunchError):
+                    self.cli._planner_rpc({"op": "product_version", "root": str(root), "env": {}})
+        # Verbatim-prefix normalization (Rust canonicalize on Windows).
+        self.assertEqual(str(self.cli._plain_path("\\\\?\\C:\\install")), "C:\\install")
+        self.assertEqual(str(self.cli._plain_path("\\\\?\\UNC\\server\\share")),
+                         "\\\\server\\share")
+        # Positive control: a well-formed reply for this exact request is
+        # accepted (the guard must not be stricter than the real contract).
+        with patch.object(self.cli, "runtime_key", return_value="linux-x86_64"), \
+                self._fake_planner(reply(good_runtime)):
+            accepted = self.cli.resolve_runtime(self.root, {})
+        self.assertEqual(accepted.server, root / "runtime/linux-x86_64/bin/narwhal-automation")
+        self.assertEqual(accepted.version, VERSION)
+        # A reply shape the RPC accepts but whose values are mismatched for
+        # this request must still refuse at the consuming wrapper.
+        with patch.object(self.cli, "runtime_key", return_value="linux-x86_64"):
+            for name, value in [
+                ("server-elsewhere", {**good_runtime, "server": "/evil/narwhal-automation"}),
+                ("root-elsewhere", {**good_runtime, "root": "/evil"}),
+                ("app-elsewhere", {**good_runtime, "app": "/evil/blender"}),
+                ("bootstrap-elsewhere", {**good_runtime, "bootstrap": "/evil/bootstrap.py"}),
+                ("bad-version", {**good_runtime, "version": "bad\nversion"}),
+            ]:
+                with self.subTest(name=name), self._fake_planner(reply(value)):
+                    with self.assertRaises(self.cli.LaunchError):
+                        self.cli.resolve_runtime(self.root, {})
+            with self.subTest(name="bad-product-version"), \
+                    self._fake_planner(reply({"version": "bad\nversion"})):
+                with self.assertRaises(self.cli.LaunchError):
+                    self.cli.product_version(self.root, {})
+        private = self.root / "private"
+        bin_dir = str(self.runtime.root / "runtime/linux-x86_64/bin")
+        good_pairs = [
+            ["PATH", bin_dir + os.pathsep + "/usr/bin:/bin"],
+            ["DISPLAY", ":7"],
+            ["BLENDER_USER_CONFIG", str(private / "blender")],
+            ["XDG_CONFIG_HOME", str(private / "config")],
+            ["XDG_DATA_HOME", str(private / "data")],
+            ["XDG_CACHE_HOME", str(private / "cache")],
+            ["NARWHAL3D_DATA_DIR", str(private / "data/narwhal3d")],
+            ["NARWHAL3D_SETTINGS_FILE", str(private / "preferences.json")],
+            ["NARWHAL3D_LOG_DIR", str(private / "logs")],
+            ["NARWHAL3D_VERSION", VERSION],
+            ["NARWHAL_AUTOMATION_OPT_IN", self.cli.OPT_IN],
+            ["NARWHAL_AUTOMATION_ROOT", str(self.runtime.root)],
+            ["NARWHAL_AUTOMATION_SESSION", NONCE],
+            ["NARWHAL_AUTOMATION_FD", "7"],
+        ]
+        env_cases = [
+            ("forbidden-key", good_pairs + [["PYTHONPATH", "/evil"]]),
+            ("duplicate-key", good_pairs + [["PATH", good_pairs[0][1]]]),
+            ("inherited-data-dir", [[k, "/existing-user-data" if k == "NARWHAL3D_DATA_DIR" else v]
+                                   for k, v in good_pairs]),
+            ("wrong-session", [[k, "wrong" if k == "NARWHAL_AUTOMATION_SESSION" else v]
+                               for k, v in good_pairs]),
+            ("missing-required", good_pairs[:-2]),
+            ("not-pairs", {"PATH": good_pairs[0][1]}),
+        ]
+        for name, pairs in env_cases:
+            with self.subTest(name=name), self._fake_planner(reply({"env": pairs})):
+                with self.assertRaises(self.cli.LaunchError):
+                    self.cli.application_environment(
+                        self.runtime, private, 7, NONCE, {"DISPLAY": ":7"})
+        # Positive control for the environment guard with the same shape.
+        with self._fake_planner(reply({"env": good_pairs})):
+            accepted_env = self.cli.application_environment(
+                self.runtime, private, 7, NONCE, {"DISPLAY": ":7"})
+        self.assertEqual(accepted_env["NARWHAL_AUTOMATION_SESSION"], NONCE)
+        self.assertEqual(accepted_env["NARWHAL3D_DATA_DIR"], str(private / "data/narwhal3d"))
 
     def test_filtered_logs_never_echo_payloads(self):
         output = io.StringIO()
