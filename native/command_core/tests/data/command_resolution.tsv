@@ -34,7 +34,7 @@ ad	addtogroup
 ae	-
 af	-
 ag	-
-ah	matchcrvdir
+ah	-
 ai	-
 aj	-
 ak	snaptolocked
@@ -320,7 +320,7 @@ ld	-
 le	length
 lf	-
 lg	-
-lh	length
+lh	-
 li	line
 lj	-
 lk	-
@@ -372,7 +372,7 @@ nd	-
 ne	new
 nf	-
 ng	-
-nh	length
+nh	-
 ni	-
 nj	-
 nk	-
@@ -424,7 +424,7 @@ pd	-
 pe	-
 pf	-
 pg	-
-ph	sphere
+ph	-
 pi	picture
 pj	-
 pk	snaptolocked
