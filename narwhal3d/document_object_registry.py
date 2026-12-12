@@ -189,8 +189,17 @@ class Binding:
         if self.suspended:
             return self.restore_current
         data = self.observer.observe(self.file)
-        ticket = self.native.capture(data, rebuild=rebuild)
+        ticket = None
+        model = self.model()
+        rollback = None
+        applying = False
+        bindings = sys.modules[model.__module__]._BINDINGS
+        prior_bindings = (bindings['owner'], set(bindings['ever']))
         try:
+            kernel = sys.modules.get("narwhal3d.kernel")
+            if getattr(kernel, "_STORE", None) is not None:
+                rollback = model.rollback_scope()
+            ticket = self.native.capture(data, rebuild=rebuild)
             rows = self.native.rows(ticket=ticket.handle)
             names = {row['id']: row['display'] for row in rows if row['display'] is not None}
             entries = {}
@@ -212,22 +221,30 @@ class Binding:
                     raise native.RegistryError('host_payload_owner_mismatch')
                 entries[row['id']] = entry
             out = build(entries, names)
+            master_index = model._snapshot_master_index(out)
+            applying = True
             ticket.begin_apply()
             observed = self.observer.observe(self.file)
             ticket.commit_observed(observed)
+            model._publish_snapshot_masters(master_index)
+            self.native.check_observation(self.observer.observe(self.file))
             self.last_witness = observed if _MIRROR_WITNESS() else None   # opt-in mirror only
             out.registry = self.native.snapshot()
             self.payloads = {entry['_registry_payload']: entry for entry in entries.values()}
             model.last_snapshot = ('full' if copied == len(entries) and copied else 'shared', copied)
             return out
         except BaseException:
-            if not ticket.closed:
-                if ticket._applying[0]:
-                    self.native.invalidate()
-                else:
-                    ticket.abort()
+            if applying:
+                self.native.invalidate()
+            elif ticket is not None and not ticket.closed:
+                ticket.abort()
+            if rollback is not None:
+                rollback.restore()
+            bindings['owner'], bindings['ever'] = prior_bindings
             raise
         finally:
+            if rollback is not None:
+                rollback.release()
             self.attribute_holder = None
 
     def validate_snapshot(self, snapshot):

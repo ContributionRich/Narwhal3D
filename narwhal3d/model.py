@@ -62,7 +62,7 @@ def _loaded_kernel():
 _BINDINGS = {"owner": None, "ever": set()}
 
 
-def _binding_kernel(model, claim=False):
+def _binding_kernel(model, claim=False, *, publish=True):
     """The kernel if `model` owns the object bindings (claiming them when it is the
     document and the previous owner is another model), else None."""
     kernel = _loaded_kernel()
@@ -78,7 +78,8 @@ def _binding_kernel(model, claim=False):
         # When the model is collected its registry owner closes, which drops its
         # bindings natively (`registry_owner_closed`).
         kernel.master_store().set_binding_owner(model._object_registry.native.handle)
-        _publish_masters(model)
+        if publish:
+            _publish_masters(model)
     return kernel
 
 
@@ -1762,11 +1763,40 @@ class NarwhalModel:
         out.extend(by_id.values())
         out.by_id = by_id
         out.names = dict(names)
-        if _binding_kernel(self) is not None:
-            # Before this record captures the bindings: in-place edits (a fresh master
-            # key), unknown-extent edits and removals, derived natively.
-            _publish_masters(self)
         return out
+
+    def _snapshot_master_index(self, snapshot):
+        """Validate host references without publishing into a pending/invalid registry.
+
+        Host glue only: the SDK supplies NWIDX02 and Rust still parses/adopts it.
+        The independent selected-object scan prevents an empty or mismatched index
+        from granting authority over a different set of exact host references.
+        """
+        registry = self._object_registry
+        ids = [str(obj.Attributes.Id) for obj in self.file.Objects
+               if str(obj.Attributes.Id) in snapshot.by_id]
+        if set(ids) != set(snapshot.by_id):
+            raise _registry_api().native.RegistryError('snapshot_master_membership_mismatch')
+        kernel = _loaded_kernel()
+        for oid in ids:
+            live = self.file.Objects.FindId(oid).Geometry
+            saved = snapshot.by_id[oid]['geometry']
+            # Use the kernel's public key accessor, not a second key convention.
+            if kernel is not None:
+                key = kernel.master_key_of(live)
+                if key != kernel.master_key_of(saved):
+                    raise _registry_api().native.RegistryError('snapshot_master_reference_mismatch')
+                if key and not kernel.master_store().info(key)[0]:
+                    raise _registry_api().native.RegistryError('snapshot_master_missing')
+        data = registry.observer.index(self.file)
+        if data != registry.observer.masters(self.file, ids):
+            raise _registry_api().native.RegistryError('snapshot_master_index_mismatch')
+        return data
+
+    def _publish_snapshot_masters(self, data):
+        if _binding_kernel(self, publish=False) is not None:
+            self._object_registry.native.publish_masters((), data, complete=True)
+            _BINDINGS['ever'].update(str(o.Attributes.Id) for o in self.file.Objects)
 
     def rollback_scope(self):
         """A failed command's native rollback scope over the exact masters

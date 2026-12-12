@@ -265,7 +265,10 @@ class CompactIntegration(unittest.TestCase):
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         print(result.stdout, flush=True)
-        from narwhal3d import undo
+        from narwhal3d import undo, state
+        self.enterContext(patch.object(state.app_state, 'model', m))
+        model._binding_kernel(m, claim=True)
+        self.assertIsNotNone(kernel.object_master_handle(master_id))
         # One real Undo step around the edit: the native history captures the exact
         # masters with the payload, and Undo/Redo restore through that capture only.
         stack = undo.UndoStack()
@@ -303,7 +306,94 @@ class CompactIntegration(unittest.TestCase):
                 m.snapshot()
         self.assertEqual(m.file.Objects.FindId(ids[-1]).Geometry.PointAt(749999).X, original_x + 2)
         self.assertFalse(m._object_registry.native.info()['pending'])
-        m.rebuild_object_registry()
+        registry = m._object_registry
+        store = kernel.master_store()
+        bound = kernel.object_master_handle(master_id)
+        self.assertIsNotNone(bound)
+        master = kernel.master_of(m.file.Objects.FindId(master_id).Geometry)
+        base = m._base
+        outer_scope = kernel.master_rollback()
+        self.addCleanup(outer_scope.release)
+        scopes = store.open_rollbacks()
+        exact = kernel.master_store_entry(m.file.Objects.FindId(master_id).Geometry)
+        history = (stack.undo_names(), stack.redo_names())
+
+        def still_invalid():
+            self.assertFalse(registry.native.info()['pending'])
+            self.assertFalse(registry.native.info()['authoritative'])
+            with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'authority_invalid'):
+                m.snapshot()
+            with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'authority_invalid'):
+                model._publish_masters(m)
+            self.assertEqual(kernel.object_master_handle(master_id), bound)
+            self.assertIs(kernel.master_of(m.file.Objects.FindId(master_id).Geometry), master)
+            self.assertIs(m._base, base)
+            self.assertEqual(store.open_rollbacks(), scopes)
+            self.assertEqual(kernel.master_store_entry(m.file.Objects.FindId(master_id).Geometry), exact)
+            self.assertEqual((stack.undo_names(), stack.redo_names()), history)
+
+        still_invalid()
+        for failure in (RuntimeError('rebuild construction failed'), KeyboardInterrupt()):
+            with patch.object(m, '_snapshot_document', side_effect=failure):
+                with self.assertRaises(type(failure)):
+                    m.rebuild_object_registry()
+            still_invalid()
+
+        def changed_during_rebuild(entries, names):
+            out = build(entries, names)
+            model._SUSPEND[0] += 1
+            try:
+                m.file.Objects.FindId(ids[-1]).Geometry.Transform(r3.Transform.Translation(3, 0, 0))
+                m.file.Objects.FindId(ids[-1]).Attributes.PlotWeight = 9.25
+            finally:
+                model._SUSPEND[0] -= 1
+            return out
+        with patch.object(m, '_snapshot_document', changed_during_rebuild):
+            with self.assertRaises(model._registry_api().native.RegistryError):
+                m.rebuild_object_registry()
+        still_invalid()
+
+        # Real SDK NWIDX02 with a forged master key, then an empty index: neither
+        # may grant authority or silently release the exact current-document binding.
+        index = registry.observer.index
+        key = kernel.master_key_of(m.file.Objects.FindId(master_id).Geometry).encode()
+        for corrupt in (lambda data: data.replace(key, b'x' * len(key)),
+                        lambda data: b'NWIDX02\0' + bytes(4)):
+            with patch.object(registry.observer, 'index', side_effect=lambda file: corrupt(index(file))):
+                with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'snapshot_master_index_mismatch'):
+                    m.rebuild_object_registry()
+            still_invalid()
+
+        def mismatched_reference(entries, names):
+            out = build(entries, names)
+            out.by_id[master_id] = dict(out.by_id[master_id], geometry=r3.Point(r3.Point3d(0, 0, 0)))
+            return out
+        with patch.object(m, '_snapshot_document', mismatched_reference):
+            with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'snapshot_master_reference_mismatch'):
+                m.rebuild_object_registry()
+        still_invalid()
+
+        publish = m._publish_snapshot_masters
+        def canceled_after_publication(data):
+            publish(data)
+            # Exercise real partial binding side effects before cancellation.
+            store.set_binding_owner(0)
+            raise KeyboardInterrupt()
+        with patch.object(m, '_publish_snapshot_masters', canceled_after_publication):
+            with self.assertRaises(KeyboardInterrupt):
+                m.rebuild_object_registry()
+        still_invalid()
+        recovered = m.rebuild_object_registry()
+        self.assertTrue(registry.native.info()['authoritative'])
+        self.assertEqual(set(recovered.by_id), set(ids) | {master_id})
+        self.assertEqual(kernel.object_master_handle(master_id), bound)
+        self.assertIs(kernel.master_of(m.file.Objects.FindId(master_id).Geometry), master)
+        self.assertEqual((stack.undo_names(), stack.redo_names()), history)
+        self.assertEqual(store.open_rollbacks(), scopes)
+        self.assertEqual(m.file.Objects.FindId(ids[-1]).Geometry.PointAt(749999).X, original_x + 5)
+        self.assertEqual(m.file.Objects.FindId(ids[-1]).Attributes.PlotWeight, 9.25)
+        outer_scope.release()
+        self.assertEqual(store.open_rollbacks(), scopes - 1)
         old = signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
         try:
             signal.setitimer(signal.ITIMER_REAL, .01)
