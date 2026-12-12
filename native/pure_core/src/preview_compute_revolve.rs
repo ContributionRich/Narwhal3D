@@ -5,7 +5,8 @@
 //! Authority: DISPLAY ONLY. The returned rows are viewport samples/guides,
 //! never authoritative curves, surfaces, or recipes.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 use std::slice;
 
 use crate::preview_primitives;
@@ -192,13 +193,10 @@ pub fn compute_revolve_preview(
 }
 
 fn byte_range<T>(ptr: *const T, count: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+    if !crate::raw_span_is_valid(ptr, count) {
         return None;
     }
     let bytes = count.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     Some((ptr as usize, (ptr as usize).checked_add(bytes)?))
 }
 
@@ -329,37 +327,45 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_revolve_v1(
 
     if positions_capacity < meta.values || row_offsets_capacity < needed_offsets {
         // SAFETY: `metadata` was validated non-null, aligned, and non-overlapping.
+        // Using `ptr::write` supports uninitialized (`MaybeUninit`) caller storage.
         unsafe {
-            *metadata = meta;
+            metadata.write(meta);
         }
         return STATUS_CAPACITY;
     }
 
     if meta.values != 0 {
-        // SAFETY: `positions` was validated for `positions_capacity >= meta.values`.
-        let out_pos = unsafe { slice::from_raw_parts_mut(positions, meta.values) };
-        for (dst, value) in out_pos.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *value;
+        let mut write_idx: usize = 0;
+        for row in &rows {
+            for pt in row {
+                // SAFETY: `positions` was validated for `positions_capacity >= meta.values`,
+                // aligned, non-wrapping, and non-overlapping. `copy_nonoverlapping` avoids
+                // forming `&mut [f64]` over potentially uninitialized caller storage.
+                unsafe {
+                    ptr::copy_nonoverlapping(pt.as_ptr(), positions.add(write_idx), 3);
+                }
+                write_idx += 3;
+            }
         }
     }
 
     if needed_offsets != 0 {
-        // SAFETY: `row_offsets` was validated for `row_offsets_capacity >= needed_offsets`.
-        let out_off = unsafe { slice::from_raw_parts_mut(row_offsets, needed_offsets) };
         let mut cursor: usize = 0;
-        let mut offset_iter = out_off.iter_mut();
-        if let Some(first) = offset_iter.next() {
-            *first = 0;
-        }
-        for (dst, row) in offset_iter.zip(rows.iter()) {
-            cursor += row.len();
-            *dst = cursor;
+        // SAFETY: `row_offsets` was validated for `row_offsets_capacity >= needed_offsets`,
+        // aligned, non-wrapping, and non-overlapping. `ptr::write` avoids forming
+        // `&mut [usize]` over potentially uninitialized caller storage.
+        unsafe {
+            row_offsets.write(0);
+            for (idx, row) in rows.iter().enumerate() {
+                cursor += row.len();
+                row_offsets.add(idx + 1).write(cursor);
+            }
         }
     }
 
     // SAFETY: `metadata` was validated non-null, aligned, and non-overlapping.
     unsafe {
-        *metadata = meta;
+        metadata.write(meta);
     }
     STATUS_OK
 }

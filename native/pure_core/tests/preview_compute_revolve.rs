@@ -3,6 +3,8 @@
 //! Independent literal controls, refusal cases, and C ABI transactional tests
 //! for `preview_compute_revolve` (#745).
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_revolve::{
     compute_revolve_preview, narwhal_pure_core_preview_revolve_v1, RevolvePreviewMetadata,
     MAX_POSITIONS_VALUES, MAX_ROW_OFFSETS_CAPACITY, MAX_SEGMENTS, STAGE_AXIS_END, STAGE_AXIS_START,
@@ -641,6 +643,233 @@ fn c_abi_two_pass_transactional_and_pointer_safety() {
         assert_eq!(
             &pos[guide_start..guide_start + 6],
             &[1.0, 2.0, 3.0, 4.0, 2.0, 7.0]
+        );
+    }
+}
+
+#[test]
+fn c_abi_accepts_uninitialized_outputs_and_preserves_short_error_sentinels() {
+    let o = [1.0, 2.0, 3.0];
+    let e = [1.0, 4.0, 3.0];
+    let axis = [0.0, 1.0, 0.0];
+    let cursor = [4.0, 9.0, 7.0];
+    let data = [
+        o[0], o[1], o[2], e[0], e[1], e[2], o[0], o[1], o[2], axis[0], axis[1], axis[2], cursor[0],
+        cursor[1], cursor[2],
+    ];
+    const EXPECTED_VALUES: usize = 69 * 3;
+    const EXPECTED_ROWS: usize = 3;
+    const EXPECTED_OFFSETS: usize = 4;
+
+    unsafe {
+        // 1. Pass-1 capacity query into uninitialized MaybeUninit metadata.
+        let mut uninit_meta = MaybeUninit::<RevolvePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_revolve_v1(
+                STAGE_AXIS_END,
+                1,
+                data.as_ptr(),
+                data.len(),
+                64,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                uninit_meta.as_mut_ptr(),
+            ),
+            STATUS_CAPACITY
+        );
+        assert_eq!(
+            uninit_meta.assume_init(),
+            RevolvePreviewMetadata {
+                values: EXPECTED_VALUES,
+                rows: EXPECTED_ROWS,
+            }
+        );
+
+        // 2. Short-capacity sentinel controls leave output buffers untouched while updating metadata.
+        let mut pos_sentinel = [-987.654_f64; EXPECTED_VALUES];
+        let mut off_sentinel = [0xDEAD_BEEF_usize; EXPECTED_OFFSETS];
+        let mut short_meta = MaybeUninit::<RevolvePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_revolve_v1(
+                STAGE_AXIS_END,
+                1,
+                data.as_ptr(),
+                data.len(),
+                64,
+                pos_sentinel.as_mut_ptr(),
+                EXPECTED_VALUES - 1,
+                off_sentinel.as_mut_ptr(),
+                EXPECTED_OFFSETS,
+                short_meta.as_mut_ptr(),
+            ),
+            STATUS_CAPACITY
+        );
+        assert_eq!(pos_sentinel, [-987.654_f64; EXPECTED_VALUES]);
+        assert_eq!(off_sentinel, [0xDEAD_BEEF_usize; EXPECTED_OFFSETS]);
+        assert_eq!(
+            short_meta.assume_init(),
+            RevolvePreviewMetadata {
+                values: EXPECTED_VALUES,
+                rows: EXPECTED_ROWS,
+            }
+        );
+
+        let mut short_meta2 = MaybeUninit::<RevolvePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_revolve_v1(
+                STAGE_AXIS_END,
+                1,
+                data.as_ptr(),
+                data.len(),
+                64,
+                pos_sentinel.as_mut_ptr(),
+                EXPECTED_VALUES,
+                off_sentinel.as_mut_ptr(),
+                EXPECTED_OFFSETS - 1,
+                short_meta2.as_mut_ptr(),
+            ),
+            STATUS_CAPACITY
+        );
+        assert_eq!(pos_sentinel, [-987.654_f64; EXPECTED_VALUES]);
+        assert_eq!(off_sentinel, [0xDEAD_BEEF_usize; EXPECTED_OFFSETS]);
+        assert_eq!(
+            short_meta2.assume_init(),
+            RevolvePreviewMetadata {
+                values: EXPECTED_VALUES,
+                rows: EXPECTED_ROWS,
+            }
+        );
+
+        // 3. Error sentinel controls (-2 input error and -1 overlap) leave all sentinels untouched.
+        let meta_sentinel = RevolvePreviewMetadata {
+            values: 321,
+            rows: 123,
+        };
+        let mut err_meta = meta_sentinel;
+        let mut bad_data = data;
+        bad_data[0] = f64::INFINITY;
+        assert_eq!(
+            narwhal_pure_core_preview_revolve_v1(
+                STAGE_AXIS_END,
+                1,
+                bad_data.as_ptr(),
+                bad_data.len(),
+                64,
+                pos_sentinel.as_mut_ptr(),
+                EXPECTED_VALUES,
+                off_sentinel.as_mut_ptr(),
+                EXPECTED_OFFSETS,
+                &mut err_meta,
+            ),
+            STATUS_INPUT_ERROR
+        );
+        assert_eq!(pos_sentinel, [-987.654_f64; EXPECTED_VALUES]);
+        assert_eq!(off_sentinel, [0xDEAD_BEEF_usize; EXPECTED_OFFSETS]);
+        assert_eq!(err_meta, meta_sentinel);
+
+        assert_eq!(
+            narwhal_pure_core_preview_revolve_v1(
+                STAGE_AXIS_END,
+                1,
+                data.as_ptr(),
+                data.len(),
+                64,
+                pos_sentinel.as_mut_ptr(),
+                EXPECTED_VALUES,
+                pos_sentinel.as_mut_ptr() as *mut usize,
+                EXPECTED_OFFSETS,
+                &mut err_meta,
+            ),
+            STATUS_POINTER_ERROR
+        );
+        assert_eq!(pos_sentinel, [-987.654_f64; EXPECTED_VALUES]);
+        assert_eq!(off_sentinel, [0xDEAD_BEEF_usize; EXPECTED_OFFSETS]);
+        assert_eq!(err_meta, meta_sentinel);
+
+        // 4. Pass-2 write into completely uninitialized MaybeUninit output storage.
+        let mut uninit_pos = [MaybeUninit::<f64>::uninit(); EXPECTED_VALUES];
+        let mut uninit_off = [MaybeUninit::<usize>::uninit(); EXPECTED_OFFSETS];
+        let mut uninit_meta2 = MaybeUninit::<RevolvePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_revolve_v1(
+                STAGE_AXIS_END,
+                1,
+                data.as_ptr(),
+                data.len(),
+                64,
+                uninit_pos.as_mut_ptr().cast::<f64>(),
+                EXPECTED_VALUES,
+                uninit_off.as_mut_ptr().cast::<usize>(),
+                EXPECTED_OFFSETS,
+                uninit_meta2.as_mut_ptr(),
+            ),
+            STATUS_OK
+        );
+        let init_meta = uninit_meta2.assume_init();
+        assert_eq!(
+            init_meta,
+            RevolvePreviewMetadata {
+                values: EXPECTED_VALUES,
+                rows: EXPECTED_ROWS,
+            }
+        );
+        let init_off: [usize; EXPECTED_OFFSETS] = uninit_off.map(|elem| elem.assume_init());
+        assert_eq!(init_off, [0, 2, 67, 69]);
+        let init_pos: [f64; EXPECTED_VALUES] = uninit_pos.map(|elem| elem.assume_init());
+        assert_eq!(&init_pos[0..6], &[1.0, 2.0, 3.0, 1.0, 4.0, 3.0]);
+        assert_point_close(
+            [init_pos[6], init_pos[7], init_pos[8]],
+            [4.0, 2.0, 7.0],
+            1e-12,
+            "uninit circle start Q",
+        );
+        let opp_start = 6 + 32 * 3;
+        assert_point_close(
+            [
+                init_pos[opp_start],
+                init_pos[opp_start + 1],
+                init_pos[opp_start + 2],
+            ],
+            [-2.0, 2.0, -1.0],
+            1e-12,
+            "uninit circle opposite",
+        );
+        let guide_start = init_off[2] * 3;
+        assert_eq!(
+            &init_pos[guide_start..guide_start + 6],
+            &[1.0, 2.0, 3.0, 4.0, 2.0, 7.0]
+        );
+
+        // 5. Stage 1 write into uninitialized MaybeUninit buffers.
+        let stage1_data = [o[0], o[1], o[2], cursor[0], cursor[1], cursor[2]];
+        let mut s1_pos = [MaybeUninit::<f64>::uninit(); 6];
+        let mut s1_off = [MaybeUninit::<usize>::uninit(); 2];
+        let mut s1_meta = MaybeUninit::<RevolvePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_revolve_v1(
+                STAGE_AXIS_START,
+                0,
+                stage1_data.as_ptr(),
+                stage1_data.len(),
+                64,
+                s1_pos.as_mut_ptr().cast::<f64>(),
+                6,
+                s1_off.as_mut_ptr().cast::<usize>(),
+                2,
+                s1_meta.as_mut_ptr(),
+            ),
+            STATUS_OK
+        );
+        assert_eq!(
+            s1_meta.assume_init(),
+            RevolvePreviewMetadata { values: 6, rows: 1 }
+        );
+        assert_eq!(s1_off.map(|elem| elem.assume_init()), [0, 2]);
+        assert_eq!(
+            s1_pos.map(|elem| elem.assume_init()),
+            [o[0], o[1], o[2], cursor[0], cursor[1], cursor[2]]
         );
     }
 }

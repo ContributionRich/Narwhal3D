@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import logging
 import math
 import os
 from pathlib import Path
@@ -413,6 +414,87 @@ class RevolveNativeTests(unittest.TestCase):
         # Preview motion and cancel leave document and Undo depth unchanged.
         self.assertEqual(len(ctx.model.objects), 1)
         self.assertEqual(ctx.undo.undo_names(), [])
+
+    def test_segments_surfaces_named_refusal_on_native_preview_error(self):
+        cplane = _load_pkg_module("cplane", "narwhal3d/cplane.py")
+        native_preview = _load_pkg_module("native_preview", "narwhal3d/native_preview.py")
+        preview = _load_pkg_module("preview", "narwhal3d/preview.py")
+        o, e, axis, cursor = (1.0, 2.0, 3.0), (1.0, 4.0, 3.0), (0.0, 1.0, 0.0), (4.0, 9.0, 7.0)
+        cmd = types.SimpleNamespace(angle_frame=lambda _r, _p: (o, axis, (1.0, 0.0, 0.0)))
+        ctx = _StubCtx(cplane.WORLD_TOP)
+        ctx.model.add_object(types.SimpleNamespace(pts=[(4.0, 2.0, 7.0), (4.0, 4.0, 7.0)]), "Prof")
+
+        # 1. Missing required native library through production dispatcher preview.segments.
+        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(ROOT / "missing_revolve_preview.dll")}):
+            with patch.object(native_preview, "_revolve_cache", None):
+                with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as logs:
+                    rows = preview.segments(
+                        "revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP,
+                        resolve=ctx.geom_by_name, cmd=cmd,
+                    )
+        self.assertEqual(rows, [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("revolve:", refusal)
+        self.assertIn("missing or stale", refusal)
+        self.assertTrue(any("missing or stale" in msg for msg in logs.output))
+
+        # 2. Stale/mismatched ABI version through preview.segments.
+        stale_lib = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
+        with patch.object(native_preview, "_revolve_cache", None), \
+                patch.object(native_preview.C, "CDLL", return_value=stale_lib):
+            with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as logs:
+                rows = preview.segments(
+                    "revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP,
+                    resolve=ctx.geom_by_name, cmd=cmd,
+                )
+        self.assertEqual(rows, [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("revolve:", refusal)
+        self.assertIn("ABI version mismatch", refusal)
+        self.assertTrue(any("ABI version mismatch" in msg for msg in logs.output))
+
+        # 3. Malformed native reply through preview.segments.
+        calls = []
+
+        def bad_pass2_meta(*args):
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            calls.append(1)
+            if len(calls) == 1:
+                meta.rows, meta.values = 1, 6
+                return -3
+            meta.rows, meta.values = 1, 9
+            return 0
+
+        with patch.object(native_preview, "_revolve_binding", return_value=bad_pass2_meta):
+            with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as logs:
+                rows = preview.segments(
+                    "revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP,
+                    resolve=ctx.geom_by_name, cmd=cmd,
+                )
+        self.assertEqual(rows, [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("revolve:", refusal)
+        self.assertIn("pass-2 metadata mismatch", refusal)
+        self.assertTrue(any("pass-2 metadata mismatch" in msg for msg in logs.output))
+
+        # 4. Ordinary empty stage clears the refusal so it is distinguishable from a failure.
+        empty_rows = preview.segments(
+            "revolve", ["Prof"], cursor, cplane.WORLD_TOP,
+            resolve=ctx.geom_by_name, cmd=cmd,
+        )
+        self.assertEqual(empty_rows, [])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # 5. Subsequent healthy revolve preview also clears the refusal.
+        healthy_rows = preview.segments(
+            "revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP,
+            resolve=ctx.geom_by_name, cmd=cmd,
+        )
+        self.assertEqual(len(healthy_rows), 3)
+        self.assertIsNone(preview.last_preview_refusal())
 
 
 class RevolveCommandMockTests(unittest.TestCase):
