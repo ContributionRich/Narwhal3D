@@ -30,6 +30,13 @@ _lock = threading.Lock()
 _signature = None
 _bindings = None
 _native_calls = 0
+_stitch_signature = None
+_stitch_fn = None
+_stitch_calls = 0
+_ERR_POINTER = -1
+_ERR_INPUT = -2
+_MAX_STITCH_SEGMENTS = 1 << 18
+_MAX_STITCH_POINTS = 1 << 20
 
 
 class NativeDisplayError(RuntimeError):
@@ -143,3 +150,103 @@ def display_samples(curve, tolerance):
     _native_calls += 1
     return (params[:n].tolist(),
             list(zip(points[0:3 * n:3], points[1:3 * n:3], points[2:3 * n:3])))
+
+
+def _stitch_binding():
+    """Required polycurve display stitch export; raises NativeDisplayError if missing/stale."""
+    global _stitch_signature, _stitch_fn
+    explicit = os.environ.get(_ENV)
+    signature = explicit or "<packaged>"
+    if _stitch_signature == signature and _stitch_fn is not None:
+        return _stitch_fn
+    with _lock:
+        if _stitch_signature == signature and _stitch_fn is not None:
+            return _stitch_fn
+        packaged = Path(__file__).resolve().parent / "native" / _library_name()
+        path = Path(explicit).expanduser() if explicit else packaged
+        try:
+            lib = ctypes.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes = []
+            version.restype = ctypes.c_uint32
+            if version() != 1:
+                raise NativeDisplayError(f"pure-core ABI version mismatch at {path}")
+            fn = lib.narwhal_pure_core_polycurve_display_stitch_v1
+        except (AttributeError, OSError) as exc:
+            raise NativeDisplayError(
+                f"pure-core polycurve stitch export unavailable at {path}: {exc}"
+            ) from exc
+        fn.argtypes = [
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        fn.restype = ctypes.c_int32
+        _stitch_signature, _stitch_fn = signature, fn
+        return _stitch_fn
+
+
+def stitch_polycurve_display_points(segments):
+    """Concatenate ordered per-segment 3D display points in Rust without joint loss."""
+    global _stitch_calls
+    fn = _stitch_binding()
+    coords = array.array("d")
+    offsets = [0]
+    total_points = 0
+    for seg in segments:
+        if len(offsets) - 1 >= _MAX_STITCH_SEGMENTS:
+            raise DisplaySamplesRefused("display: polycurve segment count exceeds native bound")
+        for pt in seg:
+            try:
+                x, y, z = pt
+                coords.append(float(x))
+                coords.append(float(y))
+                coords.append(float(z))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise DisplaySamplesRefused("display: malformed 3D polycurve display point") from exc
+            total_points += 1
+            if total_points > _MAX_STITCH_POINTS:
+                raise DisplaySamplesRefused("display: polycurve point count exceeds native bound")
+        offsets.append(total_points)
+
+    segment_count = len(offsets) - 1
+    pts_buf = (ctypes.c_double * len(coords)).from_buffer(coords) if coords else None
+    off_buf = (ctypes.c_size_t * len(offsets))(*offsets)
+    out_count = ctypes.c_size_t(0)
+    code = fn(pts_buf, total_points, off_buf, segment_count, None, 0, ctypes.byref(out_count))
+    if code == 0:
+        if out_count.value != 0:
+            raise NativeDisplayError(
+                f"display: native stitch returned non-zero count {out_count.value} for zero capacity"
+            )
+        _stitch_calls += 1
+        return []
+    if code == _ERR_SIZE:
+        required = out_count.value
+        if required == 0 or required > total_points or required > _MAX_STITCH_POINTS:
+            raise NativeDisplayError(
+                f"display: native stitch returned invalid count {required} for {total_points} input points"
+            )
+        out_coords = array.array("d", bytes(24 * required))
+        out_buf = (ctypes.c_double * (3 * required)).from_buffer(out_coords)
+        written = ctypes.c_size_t(0)
+        code = fn(pts_buf, total_points, off_buf, segment_count, out_buf, required, ctypes.byref(written))
+        if code != 0 or written.value != required:
+            raise NativeDisplayError(
+                f"display: native stitch pass-2 protocol error (status {code}, count {written.value}, expected {required})"
+            )
+        _stitch_calls += 1
+        return list(zip(
+            out_coords[0:3 * required:3],
+            out_coords[1:3 * required:3],
+            out_coords[2:3 * required:3],
+        ))
+    if code == _ERR_INPUT:
+        raise DisplaySamplesRefused(
+            f"display: Rust refused polycurve segment stitch input (status {code})"
+        )
+    raise NativeDisplayError(f"display: native polycurve stitch protocol error (status {code})")
