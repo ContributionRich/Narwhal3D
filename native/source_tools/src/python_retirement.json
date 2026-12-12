@@ -2952,6 +2952,29 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "catenary-preview-sag-solver",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_catenary"
+      ],
+      "bytes": 1384,
+      "inline": true,
+      "native_replacement": "native/pure_core/src/preview_compute_catenary.rs narwhal_pure_core_preview_catenary_v1 (reusing coil::solve_symmetric_catenary_parameter)",
+      "status": "retired",
+      "reachable": "none: preview_catenary delegates all stages, guide outcomes, sag solving, and 65-point sampling to pure_core via narwhal3d/native_preview.py::catenary with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_catenary.rs",
+          "spike/test_catenary.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_catenary.rs invert gravity sign during sample displacement: literal_control_a_equals_one_endpoints_midpoint_and_samples RED (midpoint y = +0.5430806348152437), c_abi_two_pass_query_write_and_transactional_errors RED, host_fixture_midpoint_sag_and_3d_gravity_frame RED"
+        ]
+      },
+      "issue": 747,
+      "note": "Deleted nested Python value(a) sag function, 80-step bisection, and 65-cosh sample loop from narwhal3d/preview.py::preview_catenary; preview_catenary keeps only host point filtering and the thin native_preview.catenary call."
     }
   ]
 }
