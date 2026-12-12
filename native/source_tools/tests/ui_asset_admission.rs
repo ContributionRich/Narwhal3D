@@ -86,6 +86,7 @@ fn asset_destination_maps_roots_exactly() {
         "assets/branding/narwhal3d_app_icon.svg"
     );
 }
+#[cfg(unix)]
 #[test]
 fn read_input_reads_and_refuses_symlink_missing_unsafe() {
     let dir = scratch();
