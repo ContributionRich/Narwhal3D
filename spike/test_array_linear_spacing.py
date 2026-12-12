@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import logging
 import os
 from pathlib import Path
 import sys
@@ -637,11 +638,85 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
         self.assertEqual(ctx._geoms["P0"]._representation, "exact-master-token")
         self.assertEqual(len(stack.undo_names()), 0)
 
-        # Missing native library fails closed
+        # Missing native library fails closed on the direct wrapper
         with patch.object(native_preview, "_array_cache", None), \
                 patch.dict(os.environ, {"NARWHAL_PURE_CORE": "/nonexistent/narwhal_pure_core.dll"}):
             with self.assertRaises(native_preview.NativePreviewError):
                 native_preview.array_repeated_wires([[(1.0, 2.0, 3.0)]], [(0.0, 0.0, 0.0)])
+
+        # Production preview.segments dispatcher: preserves command safety (returns [])
+        # while surfacing a named diagnostic/refusal and logging a warning on
+        # NativePreviewError (missing library or malformed native reply), and resets on
+        # ordinary empty stages.
+        seen_warnings = []
+
+        class _SeenHandler(logging.Handler):
+            def emit(self, record):
+                seen_warnings.append(record.getMessage())
+
+        logger = logging.getLogger("narwhal3d.preview")
+        handler = _SeenHandler()
+        logger.addHandler(handler)
+        try:
+            with patch.object(
+                sys.modules["narwhal3d.bridge"], "extract_wireframe", lambda _g: ([], []), create=True
+            ):
+                # 1. Missing/stale native library for array_repeated_wires through preview.segments
+                with patch.object(native_preview, "_array_cache", None), \
+                        patch.object(native_preview.C, "CDLL", side_effect=OSError("missing test dll")):
+                    out = preview_mod.segments(
+                        "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                        resolve=ctx.geom_by_name, cmd=cmd,
+                    )
+                self.assertEqual(out, [])
+                refusal = preview_mod.last_preview_refusal()
+                self.assertIsNotNone(refusal)
+                self.assertIn("array", refusal)
+                self.assertIn("NativePreviewError", refusal)
+                self.assertIn("missing or stale", refusal)
+                self.assertTrue(any("NativePreviewError" in m for m in seen_warnings))
+
+                # 2. Malformed native reply through preview.segments
+                seen_warnings.clear()
+
+                def _bad_reply(*_args):
+                    return 99
+
+                cur_key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+                with patch.object(native_preview, "_array_cache", (cur_key, _bad_reply)):
+                    out_bad = preview_mod.segments(
+                        "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                        resolve=ctx.geom_by_name, cmd=cmd,
+                    )
+                self.assertEqual(out_bad, [])
+                refusal_bad = preview_mod.last_preview_refusal()
+                self.assertIsNotNone(refusal_bad)
+                self.assertIn("array", refusal_bad)
+                self.assertIn("NativePreviewError", refusal_bad)
+                self.assertIn("protocol status 99", refusal_bad)
+                self.assertTrue(any("protocol status 99" in m for m in seen_warnings))
+
+                # 3. Ordinary empty stage resets last_preview_refusal() to None
+                cmd_none = self.commands.ArrayLinearCmd()
+                cmd_none.begin(ctx)
+                self.assertEqual(
+                    preview_mod.segments(
+                        "array", [["P0"]], (5.0, 5.0, 0.0), self.cplane.WORLD_TOP,
+                        resolve=ctx.geom_by_name, cmd=cmd_none,
+                    ),
+                    [],
+                )
+                self.assertIsNone(preview_mod.last_preview_refusal())
+
+                # 4. Subsequent valid accept stage succeeds with no refusal
+                rows_after = preview_mod.segments(
+                    "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                    resolve=ctx.geom_by_name, cmd=cmd,
+                )
+                self.assertEqual(len(rows_after), 5)
+                self.assertIsNone(preview_mod.last_preview_refusal())
+        finally:
+            logger.removeHandler(handler)
 
 
 if __name__ == "__main__":

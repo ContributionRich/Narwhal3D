@@ -5,7 +5,8 @@
 //! Authority: DISPLAY ONLY. The returned rows are viewport samples/guides,
 //! never authoritative curves, faces, or recipes.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 /// Maximum number of copies drawn by `Array` preview.
 pub const ARRAY_PREVIEW_COPIES: usize = 400;
@@ -208,13 +209,10 @@ pub fn build_array_preview_packet(
 }
 
 fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+    if len == 0 || !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
     Some((start, end))
@@ -337,25 +335,33 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_array_v1(
     };
 
     if out_values_cap < meta.values || out_row_offsets_cap < required_row_offsets {
-        unsafe { *metadata = meta };
+        // SAFETY: `metadata` was validated via `byte_range` (non-null, aligned,
+        // non-wrapping, non-overlapping, writable for one `ArrayPreviewMetadata`).
+        // Using `ptr::write` avoids forming `&mut ArrayPreviewMetadata` over
+        // uninitialized caller memory.
+        unsafe { ptr::write(metadata, meta) };
         return STATUS_CAPACITY;
     }
 
-    if meta.values > 0 {
-        let Some(dst_vals) = (unsafe { crate::checked_slice_mut(out_values, meta.values) }) else {
-            return STATUS_PTR_LAYOUT;
-        };
-        dst_vals.copy_from_slice(&packet.values);
+    // SAFETY: `metadata`, `out_values` (for `meta.values <= out_values_cap`), and
+    // `out_row_offsets` (for `required_row_offsets <= out_row_offsets_cap`) were
+    // validated via `raw_span_is_valid` and `byte_range` for non-null, alignment,
+    // non-wrapping byte span, sufficient capacity, and pairwise disjointness from
+    // every other input/output buffer. Using `ptr::copy_nonoverlapping` and
+    // `ptr::write` avoids forming `&mut [T]` or `&mut T` over uninitialized
+    // (`MaybeUninit`) caller-owned output storage.
+    unsafe {
+        if meta.values > 0 {
+            ptr::copy_nonoverlapping(packet.values.as_ptr(), out_values, meta.values);
+        }
+        if required_row_offsets > 0 {
+            ptr::copy_nonoverlapping(
+                packet.row_offsets.as_ptr(),
+                out_row_offsets,
+                required_row_offsets,
+            );
+        }
+        ptr::write(metadata, meta);
     }
-    if required_row_offsets > 0 {
-        let Some(dst_rows) =
-            (unsafe { crate::checked_slice_mut(out_row_offsets, required_row_offsets) })
-        else {
-            return STATUS_PTR_LAYOUT;
-        };
-        dst_rows.copy_from_slice(&packet.row_offsets);
-    }
-
-    unsafe { *metadata = meta };
     STATUS_OK
 }
