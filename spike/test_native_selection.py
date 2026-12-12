@@ -321,35 +321,18 @@ try:
 
     identity = np.identity(4, dtype=np.float64)
     query_lines = np.array((((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),), dtype=np.float32)
-    check(native_selection.projected_segments_rect_query(
-        query_lines, identity, 800, 600, (390.0, 290.0, 410.0, 310.0))
-          == native_selection.RECT_HIT,
-          "native rectangle query returns an exact crossing hit")
-    check(native_selection.projected_segments_rect_query(
-        query_lines, identity, 800, 600, (0.0, 0.0, 10.0, 10.0))
-          == native_selection.RECT_MISS,
-          "native rectangle query returns an authoritative projectable miss")
     no_evidence = query_lines.copy()
     no_evidence[0, 0, 0] = np.nan
+    miss_lines = np.array((((-1.0, -1.0, 0.0), (-0.9, -0.9, 0.0)),),
+                          dtype=np.float32)
     check(native_selection.projected_segments_rect_query(
-        no_evidence, identity, 800, 600, (0.0, 0.0, 10.0, 10.0))
-          == native_selection.RECT_NO_EVIDENCE,
-          "native rectangle query preserves no-projectable-evidence state")
-    check(native_selection.projected_segments_rect_query(
-        np.empty((0, 2, 3), dtype=np.float32), identity, 800, 600,
-        (0.0, 0.0, 10.0, 10.0)) == native_selection.RECT_NO_EVIDENCE,
-          "empty native rectangle input has no projectable evidence")
+        np.array((((-0.5, 0.0, 0.0), (0.0, 0.0, 0.0)),), dtype=np.float32),
+        identity, 800, 600, (400.0, 290.0, 410.0, 310.0))
+          == native_selection.RECT_HIT,
+          "native rectangle query retains closed-boundary endpoint hit")
     check(native_selection.projected_segments_rect_query(
         query_lines, identity, 800, 600, (10.0, 0.0, 0.0, 10.0)) is None,
           "unordered rectangle is declined (None)")
-    miss_lines = np.array((((-1.0, -1.0, 0.0), (-0.9, -0.9, 0.0)),),
-                          dtype=np.float32)
-    check(native_selection.projected_curves_rect_query(
-        (query_lines, miss_lines, no_evidence, np.empty((0, 2, 3), dtype=np.float32)),
-        identity, 800, 600, (390.0, 290.0, 410.0, 310.0))
-          == (native_selection.RECT_HIT, native_selection.RECT_MISS,
-              native_selection.RECT_NO_EVIDENCE, native_selection.RECT_NO_EVIDENCE),
-          "native batch query returns one ordered three-state result per curve")
     check(native_selection.projected_curves_rect_query(
         (query_lines, np.empty((3, 3), dtype=np.float32)),
         identity, 800, 600, (0.0, 0.0, 10.0, 10.0)) is None,

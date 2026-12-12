@@ -764,11 +764,13 @@
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
-          "native/selection_core/tests/selection26_static.rs"
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_random.rs"
         ],
         "mutants": [
           "narwhal3d/ui.py _native_selection_rect_names invalid-index fault replaced by skipping: 'descending compact indices are a named native fault' RED",
-          "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED"
+          "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED",
+          "native/selection_core/src/lib.rs segment_crosses_rect lo > hi -> lo >= hi: test_04_projected_segments_rect_query_endpoint_only_control RED (interior crossing remains GREEN)"
         ]
       },
       "issue": 384

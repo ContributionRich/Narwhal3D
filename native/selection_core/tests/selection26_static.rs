@@ -3088,3 +3088,198 @@ fn subobject_pick_part_priority_occlusion_and_toggle_abi() {
     assert_eq!((rc, out_count), (0, 2));
     assert_eq!(&out[..2], &[1, 4]);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #766 (test_04): projected segment/curve rectangle fixture retirement
+// and independently derived closed-boundary endpoint-only calibration control
+// ---------------------------------------------------------------------------
+#[test]
+fn test_04_projected_segments_rect_query_interior_crossing_and_states() {
+    // Transferred from spike/test_native_selection.py L322-344:
+    // Segment [(-1, 0, 0), (1, 0, 0)] under 4x4 identity @ 800x600 projects to
+    // [(0, 300), (800, 300)].
+    let query_lines: [f32; 6] = [-1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+    // 1. Positive-length interior crossing: crosses [390, 410] x [290, 310]
+    //    over clipping interval t in [0.4875, 0.5125].
+    let (hit_code, hit_ev) = projected_query(
+        &IDENTITY,
+        &query_lines,
+        1,
+        800.0,
+        600.0,
+        &[390.0, 290.0, 410.0, 310.0],
+    );
+    assert_eq!(
+        (hit_code, hit_ev),
+        (1, 1),
+        "interior crossing must return (1, 1)"
+    );
+
+    // 2. Authoritative projectable miss against [0, 0, 10, 10].
+    let (miss_code, miss_ev) = projected_query(
+        &IDENTITY,
+        &query_lines,
+        1,
+        800.0,
+        600.0,
+        &[0.0, 0.0, 10.0, 10.0],
+    );
+    assert_eq!(
+        (miss_code, miss_ev),
+        (0, 1),
+        "projectable miss must return (0, 1)"
+    );
+
+    // 3. NaN endpoint -> no projectable evidence.
+    let no_evidence: [f32; 6] = [f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let (nan_code, nan_ev) = projected_query(
+        &IDENTITY,
+        &no_evidence,
+        1,
+        800.0,
+        600.0,
+        &[0.0, 0.0, 10.0, 10.0],
+    );
+    assert_eq!(
+        (nan_code, nan_ev),
+        (0, 0),
+        "NaN endpoint must return no-projectable-evidence (0, 0)"
+    );
+
+    // 4. Empty segment batch -> no projectable evidence (sentinel cleared).
+    let mut empty_ev = 7u8;
+    let empty_code = unsafe {
+        narwhal_selection_core::narwhal_projected_segments_rect_query_f32(
+            IDENTITY.as_ptr(),
+            std::ptr::null(),
+            0,
+            800.0,
+            600.0,
+            [0.0, 0.0, 10.0, 10.0].as_ptr(),
+            &mut empty_ev,
+        )
+    };
+    assert_eq!(
+        (empty_code, empty_ev),
+        (0, 0),
+        "empty segment input must return (0, 0)"
+    );
+
+    // 5. Unordered rectangle [10, 0, 0, 10] -> ERR_INPUT and cleared evidence.
+    let mut bad_ev = 7u8;
+    let bad_code = unsafe {
+        narwhal_selection_core::narwhal_projected_segments_rect_query_f32(
+            IDENTITY.as_ptr(),
+            query_lines.as_ptr(),
+            1,
+            800.0,
+            600.0,
+            [10.0, 0.0, 0.0, 10.0].as_ptr(),
+            &mut bad_ev,
+        )
+    };
+    assert_eq!(
+        (bad_code, bad_ev),
+        (ERR_INPUT, 0),
+        "unordered rectangle must be rejected with ERR_INPUT and evidence=0"
+    );
+}
+
+#[test]
+fn test_04_projected_segments_rect_query_endpoint_only_control() {
+    // Independently derived closed-boundary endpoint-only control:
+    // Matrix: 4x4 identity; viewport: 800 x 600.
+    // Exactly one open segment [(-0.5, 0, 0), (0, 0, 0)] projects to
+    // [(200, 300), (400, 300)].
+    // Closed crossing rectangle [400, 290, 410, 310] is touched only at screen
+    // endpoint (400, 300), with clipping interval lo = hi = 1.0.
+    let endpoint_segment: [f32; 6] = [-0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let rect: [f64; 4] = [400.0, 290.0, 410.0, 310.0];
+
+    let (code, any_projectable) =
+        projected_query(&IDENTITY, &endpoint_segment, 1, 800.0, 600.0, &rect);
+    assert_eq!(
+        (code, any_projectable),
+        (1, 1),
+        "endpoint-only closed-boundary touch must return HIT (1) with any_projectable=1"
+    );
+
+    // Same single open curve through the batch ABI (offsets [0, 1]):
+    // aggregate ABI return is 0 (OK), per-curve status mask is [1] (HIT).
+    let (batch_code, statuses) = projected_batch(
+        &IDENTITY,
+        &endpoint_segment,
+        1,
+        &[0u64, 1],
+        1,
+        800.0,
+        600.0,
+        &rect,
+    );
+    assert_eq!(batch_code, 0, "batch ABI aggregate return must be 0");
+    assert_eq!(
+        statuses,
+        vec![1u8],
+        "batch ABI per-curve status must be [1] (HIT)"
+    );
+}
+
+#[test]
+fn test_04_projected_curves_rect_query_ordered_batch_and_refusals() {
+    // Transferred from spike/test_native_selection.py L345-355:
+    // Four curves in order: hit, projectable miss, NaN no-evidence, empty.
+    let segments: [f32; 18] = [
+        -1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        -1.0,
+        -1.0,
+        0.0,
+        -0.9,
+        -0.9,
+        0.0,
+        f32::NAN,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+    ];
+    let offsets = [0u64, 1, 2, 3, 3];
+    let (code, statuses) = projected_batch(
+        &IDENTITY,
+        &segments,
+        3,
+        &offsets,
+        4,
+        800.0,
+        600.0,
+        &[390.0, 290.0, 410.0, 310.0],
+    );
+    assert_eq!(code, 0, "ordered 4-curve batch must return 0");
+    assert_eq!(
+        statuses,
+        vec![1u8, 0, 2, 2],
+        "ordered 4-curve batch must return [HIT, MISS, NO_EVIDENCE, NO_EVIDENCE]"
+    );
+
+    // Unordered rectangle rejected on the batch ABI with ERR_INPUT.
+    let (bad_code, _bad_statuses) = projected_batch(
+        &IDENTITY,
+        &segments,
+        3,
+        &offsets,
+        4,
+        800.0,
+        600.0,
+        &[10.0, 0.0, 0.0, 10.0],
+    );
+    assert_eq!(
+        bad_code, ERR_INPUT,
+        "unordered rectangle must be rejected with ERR_INPUT on batch ABI"
+    );
+}
