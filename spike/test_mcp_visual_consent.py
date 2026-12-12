@@ -419,6 +419,49 @@ class McpVisualConsentTests(unittest.TestCase):
             self.assertEqual(polled["result"]["output"]["code"], "modeling_cancelled")
             self.assertFalse(polled["result"]["output"]["applied"])
 
+    def test_model_cancel_awaiting_preserves_unrelated_sending_state(self):
+        harness = FakeUIHarness()
+        with patch.dict(sys.modules, {"narwhal3d.ui": harness.module}), patch.object(
+            pkg, "ui", harness.module, create=True
+        ), patch.object(ai_modeling, "context", return_value=make_context()):
+            reader = self._make_reader(harness)
+            self._reader_under_test = reader
+            self._stage_model(harness, "cancel_awaiting_sending")
+            # 'sending' here was not set by this pending's approval (no job
+            # exists yet), so cancelling the awaiting review must not reset it.
+            harness.module._ai["state"].status = "sending"
+
+            cancelled = reader.read(
+                "narwhal.model_cancel", {"request_id": "cancel_awaiting_sending"})
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertIsNone(harness.module._ai.get("modeling_pending"))
+            self.assertEqual(harness.module._ai["state"].status, "sending")
+
+    def test_model_cancel_close_replacing_pending_keeps_new_pending(self):
+        harness = FakeUIHarness()
+        with patch.dict(sys.modules, {"narwhal3d.ui": harness.module}), patch.object(
+            pkg, "ui", harness.module, create=True
+        ), patch.object(ai_modeling, "context", return_value=make_context()):
+            reader = self._make_reader(harness)
+            self._reader_under_test = reader
+            pending = self._stage_model(harness, "cancel_close_replaces")
+            self.assertTrue(harness.apply_modeling(True, pending))
+            replacement = dict(external=True, descriptor=pending["descriptor"])
+
+            class ReplacingJob:
+                def close(self):
+                    harness.module._ai["modeling_pending"] = replacement
+
+            pending["job"] = ReplacingJob()
+
+            cancelled = reader.read(
+                "narwhal.model_cancel", {"request_id": "cancel_close_replaces"})
+            self.assertEqual(cancelled["status"], "cancelled")
+            # The entry installed by close() is not the cancelled pending:
+            # identity-guarded detach keeps it (and its 'sending' state).
+            self.assertIs(harness.module._ai.get("modeling_pending"), replacement)
+            self.assertEqual(harness.module._ai["state"].status, "sending")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

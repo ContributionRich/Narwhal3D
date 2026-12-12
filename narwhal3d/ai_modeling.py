@@ -98,10 +98,14 @@ class ModelingReader:
                             job.close()
                         except Exception:
                             pass
-                    ui._ai.pop('modeling_pending', None)
-                    state = ui._ai.get('state')
-                    if state is not None and getattr(state, 'status', None) == 'sending':
-                        state.status = 'connected'
+                    # Identity-guarded detach (cf. ui._ai_finish_modeling): a
+                    # job.close() side effect must not lose a newer pending
+                    # entry, and only an approved job set state to 'sending'.
+                    if ui._ai.get('modeling_pending') is pending:
+                        ui._ai.pop('modeling_pending', None)
+                        state = ui._ai.get('state')
+                        if job is not None and state is not None and getattr(state, 'status', None) == 'sending':
+                            state.status = 'connected'
             return outcome
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
