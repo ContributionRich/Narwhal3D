@@ -60,7 +60,7 @@ fn chat_ok(text: &str) -> String {
 #[test]
 fn native_http_roundtrip_and_state_capability_flag() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(narwhal_workflow_api_revision(), 11);
+    assert_eq!(narwhal_workflow_api_revision(), 12);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {

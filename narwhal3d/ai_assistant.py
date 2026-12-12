@@ -628,13 +628,13 @@ def _load_workflow_library(library_path=None):
         revision=getattr(lib,'narwhal_workflow_api_revision',None)
         if revision is not None:
             revision.restype=ctypes.c_uint32
-        if revision is None or revision()!=11:
+        if revision is None or revision()!=12:
             lib=_refresh_workflow_library(library_path)
             lib.narwhal_workflow_abi.restype=ctypes.c_uint32
             revision=getattr(lib,'narwhal_workflow_api_revision',None)
             if revision is not None:
                 revision.restype=ctypes.c_uint32
-            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=11:
+            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=12:
                 raise WorkflowUnavailable('native_modeling_update_required')
         call = lib.narwhal_workflow_json
         call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
@@ -990,6 +990,29 @@ class WorkflowSession:
                 output = {'available': False, 'code': 'exact_measurement_unavailable'}
             return {'call_id': call_id, 'output': output,
                     'is_error': not output.get('valid', output.get('available', False))}
+        if plan['kind'] in ('clarified_parameter_template', 'clarified_parameter_answers'):
+            doc_units = None
+            if reader is not None:
+                try:
+                    workspace = reader.read("narwhal.workspace", {})
+                    if isinstance(workspace, dict):
+                        unit_val = workspace.get("unit_system") or workspace.get("units")
+                        if isinstance(unit_val, str):
+                            doc_units = unit_val
+                except ReadError:
+                    doc_units = None
+            try:
+                output = self._exchange({
+                    "op": plan["kind"],
+                    "token": token,
+                    "binding": self._binding(document_context),
+                    "call_id": call_id,
+                    "document_units": doc_units,
+                })
+                return {"call_id": call_id, "output": output, "is_error": False}
+            except WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else "parameter_resolution_failed"
+                return {"call_id": call_id, "output": {"code": code, "resolved": False, "batch": None, "authority_carried": False}, "is_error": True}
         if plan['kind'] == 'modeling_batch':
             raise WorkflowUnavailable('modeling_requires_review')
         if plan["kind"] == "proposal_only":

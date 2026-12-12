@@ -377,7 +377,7 @@ def _native_workflow_rpc(library, handle: int, payload: dict) -> dict:
     if revision is None:
         raise TransportError("native_modeling_update_required")
     revision.restype = ctypes.c_uint32
-    if revision() != 11:
+    if revision() != 12:
         raise TransportError("native_modeling_update_required")
     call = library.narwhal_workflow_json
     call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]

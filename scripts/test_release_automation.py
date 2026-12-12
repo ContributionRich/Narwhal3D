@@ -178,7 +178,7 @@ class AutomationPackaging(unittest.TestCase):
             expected = ROOT / "runtime" / f"{system}-{arch}" / "bin" / name
             abi = lambda: 1
             exchange = lambda: None
-            revision = lambda: 11
+            revision = lambda: 12
             library = types.SimpleNamespace(narwhal_workflow_abi=abi, narwhal_workflow_json=exchange, narwhal_workflow_api_revision=revision)
             with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
                  patch("platform.machine", return_value=machine), \
@@ -190,7 +190,7 @@ class AutomationPackaging(unittest.TestCase):
 
     def test_missing_or_old_json_contract_requires_update(self):
         load = resolver()
-        for version in (None, 8, 9, 10):
+        for version in (None, 8, 9, 10, 11):
             library = types.SimpleNamespace(narwhal_workflow_abi=lambda: 1)
             if version is not None:
                 library.narwhal_workflow_api_revision = lambda: version

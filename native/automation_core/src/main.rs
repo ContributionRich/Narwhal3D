@@ -31,6 +31,8 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
                 | "narwhal.capture_view_result"
+                | "narwhal.parameter_template"
+                | "narwhal.parameter_answers"
         )
     {
         return narwhal_automation::modeling::validate_mcp(name, args);
@@ -101,6 +103,14 @@ fn tool_list() -> Vec<Tool> {
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
             ),
+            (
+                "narwhal.parameter_template",
+                "Author or update a question-bearing draft modeling template with up to 16 typed numeric or explicit enum-choice slots bound to allowlisted Action fields. Explicit document units only; never guesses defaults or carries approval/execution authority.",
+            ),
+            (
+                "narwhal.parameter_answers",
+                "Bind explicit typed user answers to a draft parameter template at its current template_revision and explicit document units. Produces an ordinary Batch only when all required slots are answered; never approves or executes modeling.",
+            ),
         ] {
             tools.push(
                 Tool::new(
@@ -119,6 +129,8 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
+                                | "narwhal.parameter_template"
+                                | "narwhal.parameter_answers"
                         ))
                         .destructive(false)
                         .idempotent(!matches!(
