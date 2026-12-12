@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-arraypolar-angle-guide",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_arraypolar"
+      ],
+      "bytes": 316,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_arraypolar.rs narwhal_pure_core_preview_arraypolar_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_arraypolar delegates angle-stage admission, 3D radius calculation, circle sampling, and guide packet construction to pure_core via narwhal3d/native_preview.py::arraypolar with fail-closed NativePreviewError/PreviewInputError and no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_arraypolar.rs",
+          "spike/test_array_polar_partial_fill.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_arraypolar.rs in-plane 2D radius substituted for actual 3D distance: literal_control_off_plane_cursor_xy_yields_radius_5_circle_and_exact_guide RED (first point x=4 instead of x=6)"
+        ]
+      },
+      "issue": 742,
+      "note": "Inline retirement: deleted Python angle-stage admission, 3D distance calculation, circle_polyline call, and guide-line assembly from preview_arraypolar; thin host wrapper remains to dispatch to narwhal3d/native_preview.py::arraypolar."
     }
   ]
 }

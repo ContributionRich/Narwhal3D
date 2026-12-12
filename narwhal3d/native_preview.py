@@ -164,3 +164,116 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class PacketMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_arraypolar_cache = None
+
+
+def _arraypolar_binding():
+    global _arraypolar_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _arraypolar_cache is not None and _arraypolar_cache[0] == key:
+        return _arraypolar_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _arraypolar_cache is not None and _arraypolar_cache[0] == key:
+            return _arraypolar_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_arraypolar_v1
+            fn.argtypes = [
+                C.POINTER(C.c_uint8), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(PacketMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required arraypolar preview library missing or stale: {path}: {exc}") from exc
+        _arraypolar_cache = key, fn
+        return fn
+
+
+def arraypolar(args, cursor, plane, segments):
+    """Display-only ArrayPolar angle-stage guide packet via required native C ABI."""
+    global _native_calls
+    fn = _arraypolar_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    arg_list = list(args or ())
+    arg_count = len(arg_list)
+    kinds = array.array(
+        "B",
+        (1 if (isinstance(a, (tuple, list)) and len(a) == 3
+               and all(isinstance(c, (int, float)) for c in a))
+         else 0 for a in arg_list),
+    )
+    center = _point(arg_list[1]) if arg_count > 1 and kinds[1] == 1 else (0.0, 0.0, 0.0)
+    frame = array.array("d", center + _point(cursor) + _point(plane.xaxis) + _point(plane.yaxis))
+    kinds_ptr = (C.c_uint8 * arg_count).from_buffer(kinds) if arg_count else None
+    frame_ptr = (C.c_double * len(frame)).from_buffer(frame)
+
+    meta1 = PacketMetadata()
+    code = fn(kinds_ptr, arg_count, frame_ptr, len(frame), n,
+              None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native arraypolar preview refused nonfinite, malformed or excessive input/output")
+    if code == 0:
+        if meta1.rows != 0 or meta1.values != 0:
+            raise NativePreviewError("native arraypolar preview returned inconsistent empty metadata")
+        _native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native arraypolar preview protocol status {code}")
+    if meta1.rows == 0:
+        if meta1.values != 0:
+            raise NativePreviewError("native arraypolar preview returned nonzero values for zero rows")
+        _native_calls += 1
+        return []
+    if meta1.values == 0 or meta1.values % 3 != 0 or meta1.values > (n + 3) * 3:
+        raise NativePreviewError("native arraypolar preview returned invalid size metadata")
+
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None:
+        raise NativePreviewError("native arraypolar preview failed to allocate positions buffer")
+    pos_buf = (C.c_double * meta1.values).from_buffer(positions)
+    off_buf = (C.c_size_t * (meta1.rows + 1))()
+    meta2 = PacketMetadata()
+    code = fn(kinds_ptr, arg_count, frame_ptr, len(frame), n,
+              pos_buf, meta1.values, off_buf, meta1.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native arraypolar preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native arraypolar preview protocol status {code}")
+    if meta2.rows != meta1.rows or meta2.values != meta1.values:
+        raise NativePreviewError("native arraypolar preview changed metadata between query and write")
+    if meta2.rows == 0 and meta2.values != 0:
+        raise NativePreviewError("native arraypolar preview returned nonzero values for zero rows")
+    if off_buf[0] != 0 or off_buf[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native arraypolar preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start_pt, stop_pt = off_buf[i], off_buf[i + 1]
+        if stop_pt < start_pt:
+            raise NativePreviewError("native arraypolar preview returned non-monotonic row offsets")
+        start, stop = start_pt * 3, stop_pt * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
