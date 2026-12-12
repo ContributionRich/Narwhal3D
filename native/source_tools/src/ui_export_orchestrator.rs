@@ -235,8 +235,10 @@ fn copy_input(
 fn asset_destination(rel: &str) -> String {
     if let Some(tail) = rel.strip_prefix("narwhal3d/icons/") {
         format!("assets/icons/{tail}")
-    } else if let Some(tail) = rel.strip_prefix("artwork/") {
-        format!("assets/{tail}")
+    } else if rel.starts_with("artwork/") {
+        // Frozen Python mapping keeps the artwork/ segment (`assets/artwork/...`);
+        // dropping it collides artwork originals with runtime icons.
+        format!("assets/{rel}")
     } else {
         format!("assets/branding/{}", rel.rsplit('/').next().unwrap_or(rel))
     }
@@ -288,11 +290,15 @@ impl Snapshot {
                 })
                 .collect()
         }
+        let symbols = value["symbols"].clone();
+        if !symbols.is_object() {
+            return Err("inventory packet has no symbols map".into());
+        }
         Ok(Snapshot {
             sources: decode_map("sources", value)?,
             assets: decode_map("assets", value)?,
             preview: decode_map("preview", value)?,
-            symbols: value["symbols"].clone(),
+            symbols,
         })
     }
 
@@ -561,6 +567,16 @@ fn coverage_value(root: &Path, snapshot: &Snapshot, data: &Value) -> Result<Valu
         })
         .collect();
     let tabs: Vec<Value> = inspector.iter().map(|tab| tab["name"].clone()).collect();
+    // Fail closed on malformed export data (the Python producer indexed these
+    // keys directly); never fabricate a zero count.
+    let categories = data["categories"]
+        .as_array()
+        .ok_or("export data has no categories")?
+        .len();
+    let menus = data["menus"]
+        .as_array()
+        .ok_or("export data has no menus")?
+        .len();
     Ok(json!({
         "surfaces": surfaces,
         "native_ui_sources": NATIVE_ROOTS,
@@ -577,8 +593,8 @@ fn coverage_value(root: &Path, snapshot: &Snapshot, data: &Value) -> Result<Valu
                 "browser_validation": "Run source/scripts/ui_bundle/test_preview.cjs against an extracted package; receipts are separate from source-backed layout coverage",
                         "source_only": ["CAD geometry and command execution", "unmodeled command-specific dialogs/operators: inspect source_symbols.json"],
         "excluded": ["credentials and environment values", "preferences and recent files", "user models", "bug report content", "VM captures", "More_Data", "vendor/runtime", "compiled artifacts", "old design packs"],
-        "categories": data["categories"].as_array().map_or(0, Vec::len),
-        "menus": data["menus"].as_array().map_or(0, Vec::len),
+        "categories": categories,
+        "menus": menus,
         "inspector_tabs": tabs,
     }))
 }
@@ -913,5 +929,68 @@ mod tests {
             assert!(safe_rel(rel).is_err(), "{rel}");
         }
         assert!(safe_rel("source/narwhal3d/ui.py").is_ok());
+    }
+
+    #[test]
+    fn asset_destinations_match_the_frozen_python_mapping() {
+        // Frozen literals from the retired Python `asset_destination` producer.
+        assert_eq!(
+            asset_destination("narwhal3d/icons/v4-panel-ai-assistant.png"),
+            "assets/icons/v4-panel-ai-assistant.png"
+        );
+        assert_eq!(
+            asset_destination("artwork/icons/3dface.png"),
+            "assets/artwork/icons/3dface.png"
+        );
+        assert_eq!(
+            asset_destination("artwork/Logo/narwhal.png"),
+            "assets/artwork/Logo/narwhal.png"
+        );
+        assert_eq!(
+            asset_destination("launch/narwhal3d.png"),
+            "assets/branding/narwhal3d.png"
+        );
+        assert_eq!(
+            asset_destination("blender_patches/narwhal3d_app_icon.svg"),
+            "assets/branding/narwhal3d_app_icon.svg"
+        );
+        // The paired generated-panel-library files exist under both icon roots;
+        // their bundle destinations must not collide and overwrite each other.
+        assert_ne!(
+            asset_destination("artwork/icons/generated-panel-library.png"),
+            asset_destination("narwhal3d/icons/generated-panel-library.png")
+        );
+    }
+
+    #[test]
+    fn inventory_packet_without_symbols_map_fails_closed() {
+        let packet = json!({"sources": {}, "assets": {}, "preview": {}});
+        let err = Snapshot::from_packet(&packet).unwrap_err();
+        assert!(err.contains("symbols map"), "{err}");
+        let packet = json!({"sources": {}, "assets": {}, "preview": {}, "symbols": {}});
+        assert!(Snapshot::from_packet(&packet).is_ok());
+    }
+
+    #[test]
+    fn coverage_requires_categories_and_menus_arrays() {
+        let tmp = tmpdir();
+        let root = tmp.join("root");
+        let snapshot = fixture(&root);
+        let missing = coverage_value(
+            &root,
+            &snapshot,
+            &json!({"inspector_tabs": [{"name": "AI settings"}]}),
+        )
+        .unwrap_err();
+        assert!(missing.contains("categories"), "{missing}");
+        let coverage = coverage_value(
+            &root,
+            &snapshot,
+            &json!({"categories": [{}], "menus": [{}, {}], "inspector_tabs": []}),
+        )
+        .unwrap();
+        assert_eq!(coverage["categories"], 1);
+        assert_eq!(coverage["menus"], 2);
+        fs::remove_dir_all(tmp).unwrap();
     }
 }
