@@ -810,14 +810,16 @@ fn console_layout_three_options_active_mode_caret_selection_at_scale_1_and_2() {
             .iter()
             .find(|it| it.kind == ITEM_CARET_RECT)
             .expect("caret rect item");
-        let expected_caret_x0 = expected_input_x + req.caret_x + CONSOLE_CARET_X_OFFSET * scale;
-        let expected_caret_w = (CONSOLE_CARET_WIDTH * scale).max(1.0);
+        // Historical host endpoints: left has a literal pixel inset; right is scaled.
+        // Keep these independent of production constants to catch a width/end confusion.
+        let expected_caret_x0 = expected_input_x + req.caret_x + 1.0;
+        let expected_caret_x1 = expected_input_x + req.caret_x + 1.5 * scale;
         assert_eq!(
             caret.rect,
             [
                 expected_caret_x0,
                 expected_prompt_y - CONSOLE_CARET_BELOW * scale,
-                expected_caret_x0 + expected_caret_w,
+                expected_caret_x1,
                 expected_prompt_y + CONSOLE_CARET_ABOVE * scale,
             ]
         );

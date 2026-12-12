@@ -20,7 +20,7 @@ pub const CONSOLE_PROMPT_DROP: f64 = 4.0;
 pub const CONSOLE_FOCUS_INSET_Y: f64 = 1.0;
 pub const CONSOLE_FOCUS_HEIGHT: f64 = 1.0;
 pub const CONSOLE_CARET_X_OFFSET: f64 = 1.0;
-pub const CONSOLE_CARET_WIDTH: f64 = 1.5;
+pub const CONSOLE_CARET_RIGHT_OFFSET: f64 = 1.5;
 pub const CONSOLE_CARET_BELOW: f64 = 2.0;
 pub const CONSOLE_CARET_ABOVE: f64 = 12.0;
 pub const CONSOLE_UNDERLINE_Y0: f64 = 3.0;
@@ -763,12 +763,15 @@ fn build_console_snapshot(
     }
 
     if params.flags & REQ_INPUT_ACTIVE != 0 {
-        let caret_x0 = input_origin_x + params.caret_x + CONSOLE_CARET_X_OFFSET * scale;
-        let caret_w = (CONSOLE_CARET_WIDTH * scale).max(1.0);
+        // Preserve the host fill endpoints, not a minimum-width stroke:
+        // fill(x + 1, ..., x + scaled(1.5), ...).
+        let caret_origin = input_origin_x + params.caret_x;
+        let caret_x0 = caret_origin + CONSOLE_CARET_X_OFFSET;
+        let caret_x1 = caret_origin + CONSOLE_CARET_RIGHT_OFFSET * scale;
         let caret_unclipped = [
             caret_x0,
             prompt_y - CONSOLE_CARET_BELOW * scale,
-            caret_x0 + caret_w,
+            caret_x1,
             prompt_y + CONSOLE_CARET_ABOVE * scale,
         ];
         if let Some(clipped) = rect_intersect(caret_unclipped, clip_rect) {

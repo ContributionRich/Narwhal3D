@@ -708,6 +708,19 @@ def run():
         ui.app_state.feed_line(line)
     yield from settle()
     original_theme = ui.design.THEME
+    # The frozen painter oracle predates later command registrations. Exercise the
+    # real completion model/draw path with its historical catalog input, not a
+    # moving list whose new fuzzy matches displace the pixels under comparison.
+    painter_commands = (
+        'Circle', 'Conic', 'Cylinder', 'CageEdit', 'CopyToClipboard',
+        'CurveThroughPolyline', 'TracePicture', 'MatchCrvDir', 'AreaCentroid',
+        'ExtractWireframe', 'VolumeCentroid',
+    )
+    original_commands = ui.COMMANDS
+    painter_catalog = {key: command for key, command in original_commands.items()
+                       if command.name in painter_commands}
+    check({command.name for command in painter_catalog.values()} == set(painter_commands),
+          'historical painter catalog commands are still registered')
     for theme in ('light', 'dark'):
         ui.set_shell_theme(theme)
         yield from settle()
@@ -738,7 +751,11 @@ def run():
         ui.set_right_tab(original_tab)
         ui.app_state.cancel()
         ui.app_state.input_buffer = ''
-        yield from compare_view3d(theme + '_view3d')
+        ui.COMMANDS = painter_catalog
+        try:
+            yield from compare_view3d(theme + '_view3d')
+        finally:
+            ui.COMMANDS = original_commands
         preview = RESULT['components'][theme + '_print_dialog']['preview']
         check(preview['inside_sheet'] > 0, theme + ': print preview has visible line points')
         check(preview['outside_sheet'] > 0, theme + ': preview overflows the sheet, so it is clipped')
