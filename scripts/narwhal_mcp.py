@@ -841,6 +841,28 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                 if log_filter is None or log_drained:
                     return
                 log_drained = True
+                if server_stderr_stream is not None:
+                    try:
+                        poll.unregister(server_stderr_stream)
+                    except (KeyError, ValueError, OSError):
+                        pass
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline:
+                        try:
+                            chunk = os.read(server_stderr_stream.fileno(), 4096)
+                        except BlockingIOError:
+                            break
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        log_to_filter.extend(chunk)
+                        if len(log_to_filter) > MAX_PENDING:
+                            break
+                    try:
+                        poll.unregister(server_stderr_stream)
+                    except (KeyError, ValueError, OSError):
+                        pass
                 for registered in (server_stderr_stream, log_filter.stdout, log_filter_fd):
                     if registered is None or registered == -1:
                         continue
@@ -849,10 +871,17 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                     except (KeyError, ValueError, OSError):
                         pass
                 try:
-                    os.set_blocking(log_filter_fd, True)
-                    while log_to_filter:
-                        sent = os.write(log_filter_fd, log_to_filter[:4096])
-                        del log_to_filter[:sent]
+                    drain_deadline = time.monotonic() + 1.0
+                    while time.monotonic() < drain_deadline and log_to_filter:
+                        try:
+                            sent = os.write(log_filter_fd, log_to_filter[:4096])
+                            del log_to_filter[:sent]
+                        except BlockingIOError:
+                            time.sleep(0.01)
+                            if time.monotonic() >= drain_deadline:
+                                break
+                        except OSError:
+                            break
                 except (BlockingIOError, OSError):
                     pass
                 if log_filter.stdin is not None:
