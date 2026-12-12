@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod surface_net_variation;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -158,6 +159,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::SurfaceNetVariation { request } = request {
+        return surface_net_variation::author_draft(&request);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());

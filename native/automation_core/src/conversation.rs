@@ -703,6 +703,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_surface_net_variation"
                 ) {
                     return Err(code);
                 }
@@ -1132,6 +1133,11 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_surface_net_variation" {
+            let request = crate::surface_net_variation::parse_and_validate(&call.arguments)?;
+            let draft = crate::surface_net_variation::author_draft(&request)?;
+            return Ok(json!({"kind":"result","output":draft}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -1924,6 +1930,9 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    SurfaceNetVariation {
+        request: crate::surface_net_variation::VariationRequest,
     },
     Activity {
         status: String,
@@ -3038,7 +3047,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()
