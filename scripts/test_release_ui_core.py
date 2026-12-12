@@ -630,7 +630,7 @@ class UiPackaging(unittest.TestCase):
                 self.assertFalse(mac_build.reuse_output(source, output))
 
     def test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen(self):
-        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"text_layout": 2}, {"unknown": True},
+        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"grip_visibility": 2}, {"text_layout": 2}, {"unknown": True},
                  {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
         cases += [{"missing": (name,)} for name in EXPORTS]
         with tempfile.TemporaryDirectory() as directory:

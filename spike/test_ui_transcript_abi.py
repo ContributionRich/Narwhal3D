@@ -56,9 +56,9 @@ class AbiTests(unittest.TestCase):
         self.assertEqual(set(identity['exports']), set(packaging.UI_CORE_EXPORTS) | set(EXPORTS))
         # 45 transcript/editor/popup exports, 17 A4 native-painter narwhal_ui_draw_list_* exports
         # (11 from #214/#217, image/blend from round 2, 4 more from painter-4 / Draw-list ABI 4),
-        # the 4 #418 theme exports, the 3 #439 keymap-policy exports, the 4 #441 curve-pass exports
-        # and the 2 #477 grid-render exports.
-        self.assertEqual(len(identity['exports']), 75)
+        # the 4 #418 theme exports, the 3 #439 keymap-policy exports, the 4 #441 curve-pass exports,
+        # the 2 #477 grid-render exports, and the 4 #825 grip-visibility exports.
+        self.assertEqual(len(identity['exports']), 79)
 
     def test_main_additive_packaging_identity_is_not_duplicated(self):
         library = native.library()._name
