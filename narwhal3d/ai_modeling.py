@@ -67,9 +67,12 @@ class ModelingReader:
         if tool == 'narwhal.inspect':
             return inspect_object(self._app, arguments['object_id'])
         if tool == 'narwhal.recipe_lineage':
-            result = read_recipe_lineage(self._app, self._workflow, arguments['object_id'])
-            self._scope_check()
-            return result
+            try:
+                result = read_recipe_lineage(self._app, self._workflow, arguments['object_id'])
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
         workflow = self._workflow

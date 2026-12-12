@@ -345,6 +345,20 @@ impl Walker {
             "join_exact" => {
                 if let Some(operands) = recipe.get("operands").and_then(Value::as_array) {
                     for (index, operand) in operands.iter().enumerate() {
+                        if depth + 1 > MAX_DEPTH {
+                            self.depth_truncated = true;
+                            out.push(json!({
+                                "role": "operand",
+                                "index": index,
+                                "node": {
+                                    "kind": "truncated",
+                                    "truncated": true,
+                                    "reason": "max_depth_exceeded",
+                                    "depth": depth + 1
+                                }
+                            }));
+                            break;
+                        }
                         if self.node_count >= MAX_NODES {
                             self.node_truncated = true;
                             out.push(json!({
