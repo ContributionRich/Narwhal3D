@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod schema_sessions;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -155,6 +156,31 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         return Ok(
             json!({"status":"catalog","tools":catalog::definitions(),"operations":actions::operations()}),
         );
+    }
+    if matches!(request, Input::CompactToolDiscovery) {
+        let discovery = schema_sessions::compact_discovery();
+        return Ok(json!({
+            "status": "compact_tool_discovery",
+            "catalog_digest": discovery.catalog_digest,
+            "tool_count": discovery.tool_count,
+            "tools": discovery.tools,
+            "enables_tools": discovery.enables_tools,
+        }));
+    }
+    if handle == 0
+        && let Input::ToolSchema {
+            ref name,
+            ref expected_catalog_digest,
+        } = request
+    {
+        let record = schema_sessions::tool_schema(name, expected_catalog_digest.as_deref())?;
+        return Ok(json!({
+            "status": "tool_schema",
+            "catalog_digest": record.catalog_digest,
+            "schema_digest": record.schema_digest,
+            "tool": record.tool,
+            "enables_tool": record.enables_tool,
+        }));
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
@@ -419,6 +445,15 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             is_error,
         } => conversation.modeling_publication(ticket, binding, output, is_error),
         Input::ModelingResult { ticket } => conversation.modeling_result(ticket),
+        Input::ToolSchema {
+            name,
+            expected_catalog_digest,
+        } => conversation.tool_schema(&name, expected_catalog_digest.as_deref()),
+        Input::SetToolSubset {
+            binding,
+            tool_names,
+            expected_catalog_digest,
+        } => conversation.set_tool_subset(binding, tool_names, expected_catalog_digest),
         Input::Reset { binding } => conversation.rebind(binding),
         Input::Begin {
             binding,
@@ -426,7 +461,19 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             context,
             timeout_ms,
             max_tokens,
-        } => conversation.begin(binding, text, context, timeout_ms, max_tokens),
+            tool_subset,
+            catalog_digest,
+        } => conversation.begin_with_tool_subset(
+            binding,
+            text,
+            context,
+            timeout_ms,
+            max_tokens,
+            schema_sessions::TurnSchemaRequest {
+                tool_subset,
+                expected_catalog_digest: catalog_digest,
+            },
+        ),
         Input::Complete {
             token,
             binding,

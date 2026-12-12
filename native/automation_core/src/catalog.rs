@@ -153,6 +153,13 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
         .collect()
 }
 
+/// Reuse the live agent catalog as the single source of truth for per-tool schema lookup.
+pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
+    agent_definitions()
+        .into_iter()
+        .find(|tool| tool.name == name)
+}
+
 #[cfg(test)]
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {

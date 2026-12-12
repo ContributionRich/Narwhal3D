@@ -762,7 +762,8 @@ class WorkflowSession:
         return result
 
     def prepare(self, document_context, *, user_text=None, context=None,
-                timeout_ms=None, max_tokens=8192, continuation=False):
+                timeout_ms=None, max_tokens=8192, continuation=False,
+                tool_subset=None, catalog_digest=None):
         from .ai_transport import PreparedTurn
         from dataclasses import replace
         import threading
@@ -784,8 +785,13 @@ class WorkflowSession:
         text = None if continuation else (self._state.input_text if user_text is None else user_text)
         if not self._state.include_selection:
             context = None
-        ready = self._exchange({"op": "begin", "binding": self._binding(), "text": text,
-                                "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens})
+        request = {"op": "begin", "binding": self._binding(), "text": text,
+                   "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens}
+        if tool_subset is not None:
+            request["tool_subset"] = list(tool_subset) if isinstance(tool_subset, tuple) else tool_subset
+        if catalog_digest is not None:
+            request["catalog_digest"] = catalog_digest
+        ready = self._exchange(request)
         self._cancel_event = threading.Event()
         self._active_binding = ready["binding"]
         if text is not None:
