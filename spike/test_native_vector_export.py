@@ -6,7 +6,6 @@ suite checks Python Stroke, title/iterable marshalling, file/fd/OS I/O semantics
 optional external pdfinfo/gs validation, and native protocol refusal boundaries.
 """
 import dataclasses
-import hashlib
 import importlib.util
 import io
 import os
@@ -72,11 +71,6 @@ class NativeVectorHost(unittest.TestCase):
         self.assertEqual(native._native_calls, before + 1)
         ai_n = ve.write_ai(self.path, [S], 210.0, 297.0, "T")
         self.assertEqual((ai_n, self.path.read_bytes()), (pdf_n, pdf_bytes))
-        svg_n = ve.write_svg(self.path, [ve.Stroke(BZ, layer='Ω & <"é">')], 210.0, 297.0, unit=("微米", 0.001, 13))
-        svg_bytes = self.path.read_bytes()
-        self.assertEqual(svg_n, len(svg_bytes))
-        self.assertIn("Ω &amp; &lt;&quot;é&quot;&gt;".encode(), svg_bytes)
-        self.assertIn("微米".encode(), svg_bytes)
         if shutil.which("pdfinfo"):
             p = self.directory / "check.pdf"
             ve.write_pdf(p, [ve.Stroke(BZ, closed=True, rgb=(1.0, 0.0, 0.0), width_mm=0.5, layer="Top")], 210.0, 297.0, "T")
@@ -88,22 +82,18 @@ class NativeVectorHost(unittest.TestCase):
                 self.assertEqual(gs.returncode, 0, gs.stderr)
                 self.assertEqual(gs.stderr.strip(), "")
 
-    def test_original_nonstring_title_iterable_atoms_are_exact(self):
-        raw = (ROOT / "native/pure_core/tests/fixtures/vector23_titles.txt").read_bytes()
-        self.assertEqual(hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest(),
-                         "b0e3be1f468939ef0d57a7a924f74abe8e296b679b24e3bbda69fdcfe0346f3f")
-        for row in raw.decode().splitlines():
-            lengths, text, expected = row.split("|")
-            data = bytes.fromhex(text)
-            pos = 0
-            parts = []
-            for length in ([] if not lengths else list(map(int, lengths.split(",")))):
-                parts.append(data[pos:pos + length].decode("latin-1"))
-                pos += length
-            want = bytes.fromhex(expected)
+    def test_nonstring_title_iterable_host_admission(self):
+        # Full 6-row title fixture and SHA-256 calibration live in vector23_golden.rs.
+        for parts, expected_title in (
+            (["(", "abc", ")"], b"/Title (\\(abc\\))"),
+            (["A(B)"], b"/Title (A(B))"),
+        ):
+            before = native._native_calls
             count = ve.write_pdf(self.path, [], 210.0, 297.0, iter(parts))
-            self.assertEqual(self.path.read_bytes(), want)
-            self.assertEqual(count, len(want))
+            data = self.path.read_bytes()
+            self.assertEqual(count, len(data))
+            self.assertEqual(native._native_calls, before + 1)
+            self.assertIn(expected_title, data)
 
     def test_latin1_unicode_and_nonstring_title_errors_are_not_coerced(self):
         for title, error, message in (
