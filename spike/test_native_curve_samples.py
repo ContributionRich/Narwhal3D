@@ -10,9 +10,9 @@ Parity is exact: on a `NurbsCurve`, `bridge.sample_curve_xyz` returns the points
 `sample_curve` gives, bit for bit. Rust evaluates the curve with the Near snap's port
 of openNURBS's `ON_NurbsCurve::Evaluate` (`native/pure_core/src/nearest.rs`) at the
 parameters Python computes, `T0 + (T1 - T0) * i / n`, on the curve's own `Domain`.
-A `LineCurve` takes the Rust line route where it is qualified (spike/test_line_samples.py),
-with the same bits, and so do a `PolylineCurve` (spike/test_polyline_samples.py) and a
-`PolyCurve` (spike/test_polycurve_samples.py). Other curves keep `sample_curve`.
+A `LineCurve`, `PolylineCurve`, and `PolyCurve` always take the required Rust routes
+(spike/test_line_samples.py, spike/test_polyline_samples.py, spike/test_polycurve_samples.py),
+with the same bits. Other curves keep `sample_curve`.
 """
 import importlib.util
 import math
@@ -109,21 +109,17 @@ for name, curve in NURBS.items():
     check(not differ, f"{name}: {len(results)} sample counts, differing at {differ or 'none'}")
 joined = polycurve()
 check(bridge.sample_curve_xyz(joined, 12) == python_samples(joined, 12)
-      and (native.sample(joined, 12) is not None)
-      == (native.polycurve_sample_capability() == "qualified"),
-      f"poly curve: sample_curve's bits, through Rust only where qualified "
-      f"({native.polycurve_sample_capability()})")
+      and native.sample(joined, 12) == python_samples(joined, 12),
+      "poly curve: sample_curve's bits, unconditionally through Rust")
 for name, curve in POLYLINES.items():
     check(type(curve) is r3.PolylineCurve
           and bridge.sample_curve_xyz(curve, 12) == python_samples(curve, 12)
-          and (native.sample(curve, 12) is not None)
-          == (native.polyline_sample_capability() == "qualified"),
-          f"{name}: sample_curve's bits, through Rust only where qualified "
-          f"({native.polyline_sample_capability()})")
+          and native.sample(curve, 12) == python_samples(curve, 12),
+          f"{name}: sample_curve's bits, unconditionally through Rust")
 seg = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 3, 1))
 check(bridge.sample_curve_xyz(seg, 12) == python_samples(seg, 12)
-      and (native.sample(seg, 12) is not None) == (native.line_capability() == "qualified"),
-      f"LineCurve: sample_curve's bits, through Rust only where qualified ({native.line_capability()})")
+      and native.sample(seg, 12) == python_samples(seg, 12),
+      "LineCurve: sample_curve's bits, unconditionally through Rust")
 
 print("\n-- random curves: degrees 1-5, rational, multiple knots, shifted domains --")
 

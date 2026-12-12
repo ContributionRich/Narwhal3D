@@ -19,20 +19,22 @@
 //! eb92af3): the segment from `ON_NurbsSpanIndex(2, count + 1, m_t, ...)`, the parameter
 //! mapped from `[m_t[i], m_t[i+1]]` onto the segment's domain as `b * s0 + a * s1` (with
 //! openNURBS's guards for exact ends and very short segments), then the segment's own
-//! `Evaluate`: the line and polyline ones above, `ON_NurbsCurve::Evaluate` as `nearest::Nurbs`
-//! ports it, or a nested polycurve's. The curve comes from its `Encode()` record, which
-//! holds every segment's record; a segment of any other class (an `ArcCurve` from a file)
-//! is not recognised and the host calls `PointAt`.
+//! `Evaluate`: the line, arc (`nearest_record::Arc`), and polyline ones above,
+//! `ON_NurbsCurve::Evaluate` as `nearest::Nurbs` ports it, or a nested polycurve's. The
+//! curve comes from its `Encode()` record, which holds every segment's record; an unknown
+//! or malformed segment is refused with `NOT_RECOGNISED` (1).
 //!
 //! Every operation is one IEEE-754 multiply, add, subtract or divide; Rust never fuses
-//! them. So the samples are bit-identical to rhino3dm's wherever rhino3dm does not fuse
-//! them either. The Python adapter (`native_nearest.sample`) admits only a qualified
-//! platform; the SDK bits on the witness curves are frozen in tests/sample_witnesses.rs. The
-//! parameters are `bridge.sample_curve`'s own, computed with Python's float semantics
-//! (`span * i` then `/ n`).
+//! them. These samples are display-only (viewport previews, wireframes, snap targets;
+//! never document geometry). The SDK bits on the witness curves are frozen in
+//! `tests/sample_witnesses.rs`, and the Python adapter (`native_nearest.sample`) requires
+//! these exports directly with no Python `PointAt` fallback. The parameters are
+//! `bridge.sample_curve`'s own, computed with Python's float semantics (`span * i` then
+//! `/ n`).
 
 use crate::curvex::{span_index, Polyline, ON_EPSILON, ON_ZERO_TOLERANCE};
 use crate::nearest::Nurbs;
+use crate::nearest_record::{read_arc, Arc};
 use crate::nurbs_record;
 
 const ERR_NULL: i32 = -1;
@@ -89,7 +91,9 @@ pub unsafe extern "C" fn narwhal_pure_core_line_samples(
     let Some(line) = (unsafe { crate::checked_slice(line, 6) }) else {
         return ERR_NULL;
     };
-    let line: &[f64; 6] = line.try_into().unwrap();
+    let Ok(line): Result<&[f64; 6], _> = line.try_into() else {
+        return ERR_NULL;
+    };
     let finite = line.iter().chain([&t0, &t1]).all(|v| v.is_finite());
     if !finite || t0 >= t1 || n == 0 || n > MAX_INTERVALS {
         return ERR_INPUT;
@@ -187,6 +191,7 @@ enum Segment {
         t0: f64,
         t1: f64,
     },
+    Arc(Arc),
     Polyline(Polyline),
     Nurbs {
         order: usize,
@@ -213,6 +218,7 @@ struct SegmentEval<'a> {
 
 enum Eval<'a> {
     Line(&'a [f64; 6]),
+    Arc(&'a Arc),
     Polyline(&'a Polyline),
     Nurbs(Nurbs<'a>),
     Poly(PolyEval<'a>),
@@ -255,6 +261,9 @@ fn segment_from_record(data: &[u8], depth: usize) -> Option<Segment> {
             t1,
         });
     }
+    if let Some(arc) = read_arc(data) {
+        return Some(Segment::Arc(arc));
+    }
     if let Some(p) = crate::curvex::polyline_from_record(data) {
         return Some(Segment::Polyline(p));
     }
@@ -293,6 +302,7 @@ impl PolyCurve {
             .map(|segment| {
                 let (eval, (s0, s1)) = match segment {
                     Segment::Line { line, t0, t1 } => (Eval::Line(line), (*t0, *t1)),
+                    Segment::Arc(a) => (Eval::Arc(a), a.t),
                     Segment::Polyline(p) => (Eval::Polyline(p), p.ends()),
                     Segment::Nurbs {
                         order,
@@ -351,6 +361,7 @@ impl PolyEval<'_> {
         };
         match eval {
             Eval::Line(line) => line_point(line, s0, s1, s),
+            Eval::Arc(a) => a.point(s),
             Eval::Polyline(p) => p.point(s),
             Eval::Nurbs(c) => c.point(s),
             Eval::Poly(p) => p.point(s),
@@ -1115,6 +1126,7 @@ mod polycurve_tests {
                 let s = b.mul_add(*s0, a * s1);
                 let fused = match seg {
                     Eval::Line(l) => line_point(l, *s0, *s1, s),
+                    Eval::Arc(a) => a.point(s),
                     Eval::Polyline(p) => p.point(s),
                     Eval::Nurbs(c) => c.point(s),
                     Eval::Poly(p) => p.point(s),
@@ -1335,5 +1347,49 @@ mod polycurve_tests {
             }
         }
         assert!(answered > 0);
+    }
+
+    #[test]
+    fn polycurve_with_arc_segment_is_sampled_exactly() {
+        // ON_ArcCurve: semicircle from (0,0,0) through (1,1,0) to (2,0,0), center (1,0,0),
+        // radius 1, angle [0, pi], domain [0, pi].
+        const ARC_UUID: [u8; 16] = [
+            0x2A, 0xBE, 0x33, 0xCF, 0xB4, 0x09, 0xD4, 0x11, 0xBF, 0xFB, 0x00, 0x10, 0x83, 0x01,
+            0x22, 0xF0,
+        ];
+        let mut payload = vec![0x10u8];
+        let mut vals = [0.0f64; 30];
+        // origin = (1, 0, 0), xaxis = (-1, 0, 0), yaxis = (0, 1, 0), zaxis = (0, 0, -1)
+        vals[0] = 1.0;
+        vals[3] = -1.0;
+        vals[7] = 1.0;
+        vals[11] = -1.0;
+        vals[16] = 1.0; // radius
+        vals[26] = 0.0; // angle0
+        vals[27] = std::f64::consts::PI; // angle1
+        vals[28] = 0.0; // t0
+        vals[29] = std::f64::consts::PI; // t1
+        for v in vals {
+            payload.extend(v.to_le_bytes());
+        }
+        payload.extend(3i32.to_le_bytes()); // m_dim = 3
+        payload.extend(crate::nurbs_record::crc32(&payload).to_le_bytes());
+        let arc_rec = framed(&ARC_UUID, &payload);
+
+        let line_rec = line([2.0, 0.0, 0.0], [4.0, 0.0, 0.0], (0.0, 2.0));
+        let pc_rec = polycurve_record(&[0.0, 1.0, 2.0], &[arc_rec, line_rec]);
+        let (status, out) = call(&pc_rec, 4, 15);
+        assert_eq!(status, 0);
+        // i=0 (t=0.0): arc start (0, 0, 0)
+        // i=1 (t=0.5): arc mid (1, 1, 0)
+        // i=2 (t=1.0): joint (2, 0, 0)
+        // i=3 (t=1.5): line mid (3, 0, 0)
+        // i=4 (t=2.0): line end (4, 0, 0)
+        let expect = [
+            0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 4.0, 0.0, 0.0,
+        ];
+        for (a, b) in out.iter().zip(expect) {
+            assert!((a - b).abs() < 1e-12, "got {a}, expect {b}");
+        }
     }
 }
