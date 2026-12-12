@@ -8,14 +8,13 @@ an executable, evaluate code, open a document, or authorize a mutation.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hmac
 import json
 import os
 from pathlib import Path
 import platform
-import re
 import secrets
 import select
 import selectors
@@ -82,11 +81,65 @@ def runtime_key():
     return f"{system}-{arch}"
 
 
-def _executable(candidates: Iterable[Path]) -> Path:
-    for path in candidates:
-        if path.is_file() and os.access(path, os.X_OK):
-            return path
+# Native launch planner: the bundled automation binary in `--mcp-launch-plan`
+# mode owns fixed runtime resolution and application-environment planning
+# (native/automation_core/src/mcp_launch_resolution.rs). This host launcher
+# only bootstraps the planner from fixed packaged locations, sends one
+# explicit JSON packet, validates the static reply, and executes the plan.
+# Untrusted PATH and NARWHAL_AUTOMATION_SERVER never select executables.
+_PLANNER_TIMEOUT = 10.0
+_PLANNER_MAX_REPLY = 4_194_304
+_PLANNER_ERRORS = frozenset({
+    "required bundled executable missing; ask Main to package the automation runtime",
+    "invalid package version manifest",
+    "invalid product version",
+    "normal application bootstrap missing",
+    "unsupported application runtime platform",
+    "Windows loopback bridge parameters required",
+    "invalid launch plan request",
+})
+
+
+def _planner_binary() -> Path:
+    # Bootstrap self-location only: the planner re-derives and validates the
+    # server location from the requested root, so this fixed lookup (the same
+    # packaged runtime / staged artifacts locations the planner itself uses)
+    # merely finds the trusted binary to ask. Build outputs under
+    # native/automation_core/target are deliberately NOT a fallback; the
+    # development gate stages its build into artifacts/automation first.
+    key = runtime_key()
+    server_name = "narwhal-automation.exe" if key.startswith("windows-") else "narwhal-automation"
+    for candidate in (ROOT / "runtime" / key / "bin" / server_name,
+                      ROOT / "artifacts/automation" / key / server_name):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
     raise LaunchError("required bundled executable missing; ask Main to package the automation runtime")
+
+
+def _planner_rpc(request: dict) -> dict:
+    planner = _planner_binary()
+    try:
+        result = subprocess.run([str(planner), "--mcp-launch-plan"],
+                                input=json.dumps(request).encode("utf-8"),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=_PLANNER_TIMEOUT, check=False)
+    except TimeoutError:
+        raise LaunchError("native launch planner timed out") from None
+    except (OSError, subprocess.SubprocessError):
+        raise LaunchError("native launch planner unavailable") from None
+    if len(result.stdout) > _PLANNER_MAX_REPLY:
+        raise LaunchError("native launch planner failed")
+    try:
+        reply = json.loads(result.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise LaunchError("native launch planner failed") from None
+    if not isinstance(reply, dict):
+        raise LaunchError("native launch planner failed")
+    if reply.get("ok") is True and isinstance(reply.get("value"), dict):
+        return reply["value"]
+    if reply.get("error") in _PLANNER_ERRORS:
+        raise LaunchError(reply["error"])
+    raise LaunchError("native launch planner failed")
 
 
 @dataclass(frozen=True)
@@ -100,23 +153,13 @@ class Runtime:
 
 
 def product_version(root: Path, env: Mapping[str, str]) -> str:
-    # AppRun exports this version. Direct installed CLI launches use its manifest.
-    version = env.get("NARWHAL3D_VERSION")
-    if version is None:
-        manifest = root / "packaging/release-manifest.json"
-        if manifest.is_file():
-            try:
-                with manifest.open("rb") as stream:
-                    data = stream.read(1_048_577)
-                if len(data) > 1_048_576:
-                    raise ValueError
-                version = json.loads(data)["identity"]["version"]
-            except (OSError, ValueError, KeyError, TypeError):
-                raise LaunchError("invalid package version manifest") from None
-        else:
-            version = "source-unversioned"
-    if type(version) is not str or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,127}", version):
-        raise LaunchError("invalid product version")
+    # AppRun exports this version. Direct installed CLI launches use its
+    # manifest. The Rust planner owns the capped manifest read and the
+    # version grammar; this wrapper only transports the explicit packet.
+    plan = _planner_rpc({"op": "product_version", "root": str(root), "env": dict(env)})
+    version = plan.get("version")
+    if type(version) is not str:
+        raise LaunchError("native launch planner failed")
     return version
 
 
@@ -124,29 +167,21 @@ def resolve_runtime(root: Path = ROOT, env: Mapping[str, str] | None = None) -> 
     """Fixed installed/artifact locations only; no PATH or request override.
 
     Main's release builder owns staging the binary into one of these locations.
-    /tmp build outputs are deliberately NOT a production fallback.
+    /tmp build outputs are deliberately NOT a production fallback. The Rust
+    planner owns candidate order and checks; this host only executes its plan.
     """
     env = os.environ if env is None else env
     key = runtime_key()
-    root = Path(root).resolve()
-    server_name = "narwhal-automation.exe" if key.startswith("windows-") else "narwhal-automation"
-    server = _executable((root / "runtime" / key / "bin" / server_name,
-                          root / "artifacts/automation" / key / server_name))
-    if key.startswith("macos-"):
-        candidates = (root / "tools/blender-patched/Blender.app/Contents/MacOS/Blender",
-                      root / "tools/Blender.app/Contents/MacOS/Blender")
-    elif key.startswith("windows-"):
-        candidates = (root / "tools/blender-patched/blender.exe",
-                      root / "tools/blender-5.2.2-windows-x64/blender.exe")
-    else:
-        candidates = (root / "tools/blender-patched/blender",)
-        if key == "linux-x86_64":
-            candidates += (root / "tools/blender-5.2.2-linux-x64/blender",)
-    app = _executable(candidates)
-    bootstrap = root / "launch/bootstrap.py"
-    if not bootstrap.is_file():
-        raise LaunchError("normal application bootstrap missing")
-    return Runtime(root, app, server, bootstrap, key, product_version(root, env))
+    plan = _planner_rpc({"op": "resolve_runtime", "root": str(root), "key": key,
+                         "env": dict(env)})
+    try:
+        values = {name: plan[name] for name in ("root", "app", "server", "bootstrap", "key", "version")}
+    except (KeyError, TypeError):
+        raise LaunchError("native launch planner failed") from None
+    if any(type(value) is not str for value in values.values()) or values["key"] != key:
+        raise LaunchError("native launch planner failed")
+    return Runtime(Path(values["root"]), Path(values["app"]), Path(values["server"]),
+                   Path(values["bootstrap"]), values["key"], values["version"])
 
 
 def application_environment(runtime: Runtime, private_dir: Path, fd: int | None, nonce: str,
@@ -154,77 +189,33 @@ def application_environment(runtime: Runtime, private_dir: Path, fd: int | None,
                             bridge_addr: str | None = None,
                             lifetime_addr: str | None = None,
                             token: str | None = None) -> dict[str, str]:
-    # No inherited provider tokens, PYTHONPATH, LD_PRELOAD, shell hooks, startup
-    # document/welcome requests or executable overrides. Desktop display authority
-    # is necessary for this private visible app, but never passed to Rust.
-    if runtime.key.startswith("windows-"):
-        keep = ("SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "LOCALAPPDATA",
-                "APPDATA", "TEMP", "TMP", "NUMBER_OF_PROCESSORS",
-                "PROCESSOR_ARCHITECTURE", "PATHEXT")
-    else:
-        keep = ("HOME", "USER", "LOGNAME", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
-                "XDG_RUNTIME_DIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
-    env = {key: environ[key] for key in keep if key in environ}
-    bin_dir = runtime.root / "runtime" / runtime.key / "bin"
-    if runtime.key.startswith("windows-"):
-        sys_root = environ.get("SYSTEMROOT", r"C:\Windows")
-        path_val = str(bin_dir) + os.pathsep + str(Path(sys_root) / "System32") + os.pathsep + sys_root
-    else:
-        path_val = str(bin_dir) + os.pathsep + "/usr/bin:/bin"
-    env.update({
-        "PATH": path_val,
-        "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
-        "BLENDER_USER_CONFIG": str(private_dir / "blender"),
-        "XDG_CONFIG_HOME": str(private_dir / "config"),
-        "XDG_DATA_HOME": str(private_dir / "data"),
-        "XDG_CACHE_HOME": str(private_dir / "cache"),
-        # Recent/recovery paths use this override, not XDG_DATA_HOME alone.
-        "NARWHAL3D_DATA_DIR": str(private_dir / "data/narwhal3d"),
-        "NARWHAL3D_SETTINGS_FILE": str(private_dir / "preferences.json"),
-        "NARWHAL3D_LOG_DIR": str(private_dir / "logs"),
-        "NARWHAL3D_VERSION": runtime.version,
-        "NARWHAL3D_DEFER_FIRST_PRESENT": "1", "NARWHAL3D_STATUSBAR_HEIGHT": "37",
-        "NARWHAL_AUTOMATION_OPT_IN": OPT_IN,
-        "NARWHAL_AUTOMATION_ROOT": str(runtime.root),
-        "NARWHAL_AUTOMATION_SESSION": nonce,
+    # The Rust planner owns the sanitized environment: no inherited provider
+    # tokens, PYTHONPATH, LD_PRELOAD, shell hooks, startup document/welcome
+    # requests or executable overrides. Desktop display authority is necessary
+    # for this private visible app, but is never passed to the Rust server.
+    # This host only sends the explicit runtime/private/environ packet,
+    # validates the ordered reply pairs, and executes the returned plan.
+    plan = _planner_rpc({
+        "op": "application_environment",
+        "runtime": {"root": str(runtime.root), "app": str(runtime.app),
+                    "server": str(runtime.server), "bootstrap": str(runtime.bootstrap),
+                    "key": runtime.key, "version": runtime.version},
+        "private_dir": str(private_dir),
+        "fd": fd,
+        "nonce": nonce,
+        "environ": dict(environ),
+        "bridge_addr": bridge_addr,
+        "lifetime_addr": lifetime_addr,
+        "token": token,
+        "path_separator": os.pathsep,
     })
-    if runtime.key.startswith("windows-"):
-        if bridge_addr is None or lifetime_addr is None or token is None:
-            raise LaunchError("Windows loopback bridge parameters required")
-        env["NARWHAL_AUTOMATION_ADDR"] = bridge_addr
-        env["NARWHAL_AUTOMATION_LIFETIME_ADDR"] = lifetime_addr
-        env["NARWHAL_AUTOMATION_TOKEN"] = token
-    else:
-        env["NARWHAL_AUTOMATION_FD"] = str(fd)
-    # Match the normal source launch's fixed native-core precedence without
-    # invoking its desktop installer or welcome process (which would own the FD).
-    target = {"linux-x86_64": "x86_64-unknown-linux-gnu",
-              "linux-arm64": "aarch64-unknown-linux-gnu",
-              "macos-x86_64": "x86_64-apple-darwin",
-              "macos-arm64": "aarch64-apple-darwin",
-              "windows-x86_64": "x86_64-pc-windows-msvc",
-              "windows-arm64": "aarch64-pc-windows-msvc"}[runtime.key]
-    if runtime.key.startswith("windows-"):
-        prefix, suffix = "", ".dll"
-    else:
-        prefix, suffix = "lib", ".dylib" if runtime.key.startswith("macos-") else ".so"
-    for core in ("pure", "selection", "cdr", "geometry", "platform"):
-        name = f"{prefix}narwhal_{core}_core{suffix}"
-        for candidate in (runtime.root / "narwhal3d/native" / name, bin_dir / name,
-                          runtime.root / "native" / f"{core}_core" / "target" / target / "release" / name,
-                          runtime.root / "native" / f"{core}_core" / "target/release" / name):
-            if candidate.is_file():
-                env[f"NARWHAL_{core.upper()}_CORE"] = str(candidate)
-                break
-    doc_name = "narwhal-document-core.exe" if runtime.key.startswith("windows-") else "narwhal-document-core"
-    document = bin_dir / doc_name
-    if document.is_file():
-        env["NARWHAL_DOCUMENT_CORE"] = str(document)
-    if runtime.key.startswith("linux-"):
-        libraries = runtime.app.parent / "5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
-        if libraries.is_dir():
-            env["LD_LIBRARY_PATH"] = str(libraries)
-    return env
+    pairs = plan.get("env")
+    if not isinstance(pairs, list) or any(
+            not isinstance(pair, list) or len(pair) != 2
+            or type(pair[0]) is not str or type(pair[1]) is not str
+            for pair in pairs):
+        raise LaunchError("native launch planner failed")
+    return dict(pairs)
 
 
 class LogFilter:

@@ -502,6 +502,13 @@ if command -v cargo >/dev/null 2>&1; then
     run "Rust automation-core build" timeout --kill-after=5s 180s cargo +1.95.0 build \
         --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
         --locked --offline --jobs "${CARGO_BUILD_JOBS:-2}"
+    # Stage the fresh planner/server binary at the fixed artifact location the
+    # Python launcher resolves (scripts/setup_dev_native.sh does the same for
+    # release builds); the platform group consumes it through narwhal_mcp.py.
+    if [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" && -x "$AUTOMATION_SERVER" ]]; then
+        mkdir -p "$ROOT/artifacts/automation/linux-x86_64"
+        cp "$AUTOMATION_SERVER" "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation"
+    fi
     if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -674,7 +681,10 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core surface movability (every open surface, every part)" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_surface_movability.py
-        gate_group platform --after packaging
+        # Platform suites execute the Rust launch planner through
+        # scripts/narwhal_mcp.py, so automation-core must build and stage
+        # artifacts/automation/linux-x86_64/narwhal-automation first.
+        gate_group platform --after packaging,automation-core
         run "Rust platform-core format" cargo +1.95.0 fmt --manifest-path native/platform_core/Cargo.toml --check
         run "Rust platform-core Clippy" cargo +1.95.0 clippy \
             --manifest-path native/platform_core/Cargo.toml --all-targets -- -D warnings

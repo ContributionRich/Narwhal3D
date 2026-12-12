@@ -179,6 +179,10 @@ class LoopbackContractTests(unittest.TestCase):
         self.addCleanup(lambda: sys.modules.pop(self.cli_name, None))
 
     def test_windows_runtime_key_and_environment_isolation(self):
+        try:
+            self.cli._planner_binary()
+        except self.cli.LaunchError:
+            self.skipTest("native launch planner unavailable; build native/automation_core first")
         with patch.object(self.cli.sys, "platform", "win32"), \
              patch.object(self.cli.platform, "machine", return_value="AMD64"):
             self.assertEqual(self.cli.runtime_key(), "windows-x86_64")
@@ -215,6 +219,13 @@ class LoopbackContractTests(unittest.TestCase):
             self.assertEqual(env["NARWHAL_AUTOMATION_LIFETIME_ADDR"], "127.0.0.1:41235")
             self.assertEqual(env["NARWHAL_AUTOMATION_TOKEN"], TOKEN)
             self.assertEqual(env["NARWHAL_AUTOMATION_SESSION"], SESSION)
+            # Fixed Windows PATH: bundled bin first, then System32, then the
+            # Windows root, joined by the host path separator.
+            sep = self.cli.os.pathsep
+            self.assertTrue(env["PATH"].startswith(
+                str(root / "runtime" / "windows-x86_64" / "bin") + sep))
+            self.assertIn("System32", env["PATH"])
+            self.assertTrue(env["PATH"].endswith(sep + r"C:\Windows"))
 
     def test_launcher_accept_single_peer_and_refuse_wrong_token(self):
         listener, addr = self.cli._bind_loopback_listener()

@@ -1,6 +1,12 @@
 """Pure lifecycle tests: mocked children and native pump ABI + real Unix socketpairs/pipes.
 
-No Blender window, builds, network, provider credentials or user documents.
+No Blender window, network, provider credentials or user documents.
+CliTests additionally execute the real Rust launch planner
+(`narwhal-automation --mcp-launch-plan`) found at the fixed staged-artifact
+location, so stage it first (the gate does this in the automation-core group;
+locally `scripts/setup_dev_native.sh` or copy the cargo build output into
+`artifacts/automation/linux-x86_64/`). Planner-dependent tests skip with that
+instruction when it is absent.
 Run: python3 -B spike/test_automation_host.py
 Mutations load only these owned source variants in memory, never edit the tree.
 """
@@ -365,7 +371,15 @@ class CliTests(unittest.TestCase):
         self.runtime = self.cli.Runtime(self.root, self.root / "blender", self.root / "server",
                                        self.root / "launch/bootstrap.py", "linux-x86_64", VERSION)
 
+    def require_planner(self):
+        try:
+            self.cli._planner_binary()
+        except self.cli.LaunchError:
+            self.skipTest("native launch planner unavailable; stage it at "
+                          "artifacts/automation/<key>/ first (scripts/setup_dev_native.sh)")
+
     def test_fixed_resolver_and_manifest(self):
+        self.require_planner()
         for name in ("runtime/linux-x86_64/bin/narwhal-automation", "tools/blender-patched/blender", "launch/bootstrap.py"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -380,6 +394,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.cli.product_version(self.root, {"NARWHAL3D_VERSION": "1.2.3"}), "1.2.3")
 
     def test_source_version_not_legacy_and_invalid_version_refused(self):
+        self.require_planner()
         self.assertEqual(self.cli.product_version(self.root, {}), "source-unversioned")
         with self.assertRaises(self.cli.LaunchError):
             self.cli.product_version(self.root, {"NARWHAL3D_VERSION": "private\npayload"})
@@ -387,18 +402,22 @@ class CliTests(unittest.TestCase):
             self.cli.resolve_runtime(self.root, {})
 
     def test_environment_no_secrets_or_injection(self):
+        self.require_planner()
         env = self.cli.application_environment(self.runtime, self.root, 7, NONCE, {
-            "DISPLAY": ":7", "HOME": "/home/example", "OPENAI_API_KEY": "secret",
+            "DISPLAY": ":7", "WAYLAND_DISPLAY": "wayland-1", "HOME": "/home/example", "OPENAI_API_KEY": "secret",
             "PYTHONPATH": "/evil", "LD_PRELOAD": "/evil", "PATH": "/evil",
             "NARWHAL3D_WELCOME_REQUEST": "/evil", "NARWHAL_GEOMETRY_CORE": "/evil"})
+        # Required display authority survives even though nothing forbidden does.
+        self.assertEqual(env["DISPLAY"], ":7")
+        self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-1")
         for key in ("OPENAI_API_KEY", "PYTHONPATH", "LD_PRELOAD", "NARWHAL3D_WELCOME_REQUEST", "NARWHAL_GEOMETRY_CORE"):
             self.assertNotIn(key, env)
-        self.assertEqual(env["DISPLAY"], ":7")
         self.assertEqual(env["NARWHAL3D_VERSION"], VERSION)
         self.assertEqual(env["NARWHAL_AUTOMATION_ROOT"], str(self.root))
         self.assertEqual(env["NARWHAL3D_SETTINGS_FILE"], str(self.root / "preferences.json"))
 
     def test_private_data_environment_is_stable(self):
+        self.require_planner()
         private = self.root / "private"
         expected = {"NARWHAL3D_DATA_DIR": str(private / "data/narwhal3d"),
                     "XDG_DATA_HOME": str(private / "data"),
@@ -411,6 +430,14 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("/existing-user-data", env.values())
 
     def test_resolver_never_reads_existing_user_data(self):
+        # The planner now runs in the Rust child, so in-process open tracing
+        # cannot observe it. The host-side guard below fails if this launcher
+        # ever reads user data itself (the mutation variant does exactly
+        # that), the outcome must come only from the install manifest despite
+        # every user-data override, and the canaries must stay byte-identical.
+        # The Rust twin (resolver_ignores_existing_user_data_overrides) plants
+        # a decoy manifest under the user-data tree and asserts the same.
+        self.require_planner()
         app_root = self.root / "install"
         for name in ("runtime/linux-x86_64/bin/narwhal-automation",
                      "tools/blender-patched/blender", "launch/bootstrap.py"):
@@ -428,24 +455,23 @@ class CliTests(unittest.TestCase):
         (data / "autosave/private.narwhal").write_bytes(b"private recovery canary")
         inherited = {"HOME": str(user_home), "NARWHAL3D_DATA_DIR": str(data),
                      "XDG_DATA_HOME": str(data.parent), "XDG_CACHE_HOME": str(user_home / ".cache")}
-        opened = []
-        real_open = io.open
+        real_read_text = Path.read_text
 
-        def only_manifest(path, *args, **kwargs):
-            self.assertEqual(Path(path), manifest, "resolver must only read the package manifest")
-            opened.append(Path(path))
-            return real_open(path, *args, **kwargs)
+        def never_user_data(path, *args, **kwargs):
+            if Path(path).name == "recent.json":
+                raise AssertionError("resolver must only read the package manifest")
+            return real_read_text(path, *args, **kwargs)
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(self.cli, "runtime_key", return_value="linux-x86_64"))
             stack.enter_context(patch.dict(os.environ, inherited, clear=True))
-            stack.enter_context(patch("builtins.open", side_effect=only_manifest))
-            stack.enter_context(patch.object(io, "open", side_effect=only_manifest))
-            stack.enter_context(patch.object(os, "open", side_effect=AssertionError("no raw file reads")))
-            stack.enter_context(patch.object(os, "scandir", side_effect=AssertionError("no data enumeration")))
+            stack.enter_context(patch.object(Path, "read_text", never_user_data))
             runtime = self.cli.resolve_runtime(app_root)
         self.assertEqual(runtime.version, VERSION)
-        self.assertEqual(opened, [manifest])
+        self.assertEqual(runtime.root, app_root.resolve())
+        self.assertEqual(runtime.server, app_root.resolve() / "runtime/linux-x86_64/bin/narwhal-automation")
+        self.assertEqual((data / "recent.json").read_text(), '["private-existing-document.narwhal"]')
+        self.assertEqual((data / "autosave/private.narwhal").read_bytes(), b"private recovery canary")
 
     def test_filtered_logs_never_echo_payloads(self):
         output = io.StringIO()
@@ -502,6 +528,7 @@ class CliTests(unittest.TestCase):
             self.supervise_case("overflow")
 
     def supervise_case(self, mode):
+        self.require_planner()
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         config = self.cli.PrivateConfig()
@@ -512,6 +539,7 @@ class CliTests(unittest.TestCase):
         output = stack.enter_context(tempfile.TemporaryFile())
         children = []
         received = bytearray()
+        real_popen = subprocess.Popen
         request = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
         if mode == "eof":
             writer.close()
@@ -519,6 +547,10 @@ class CliTests(unittest.TestCase):
             writer.write(request)
 
         def popen(args, **kwargs):
+            if "--mcp-launch-plan" in args:
+                # The planner RPC is internal transport, not an application
+                # or server child; keep it on the real subprocess path.
+                return real_popen(args, **kwargs)
             child = Child()
             child.args, child.kwargs = args, kwargs
             children.append(child)
@@ -680,22 +712,25 @@ def mutation_checks():
         (CliTests, "test_ready_eof_preserves_app_and_config",
          ("elif self.app.poll() is None:\n            return",
           "elif self.app.poll() is None:\n            shutil.rmtree(self.path)\n            return")),
+        # The environment producer is now the Rust planner; the former
+        # per-key Python override mutants are retired with it. This boundary
+        # mutant copies the inherited data-dir override into the executed
+        # plan, and the Rust suite asserts each private key individually.
         (CliTests, "test_private_data_environment_is_stable",
-         ('"NARWHAL3D_DATA_DIR": str(private_dir / "data/narwhal3d")',
-          '"NARWHAL3D_DATA_DIR": environ.get("NARWHAL3D_DATA_DIR", str(private_dir / "data/narwhal3d"))')),
-        (CliTests, "test_private_data_environment_is_stable",
-         ('"XDG_DATA_HOME": str(private_dir / "data")',
-          '"XDG_DATA_HOME": environ.get("XDG_DATA_HOME", str(private_dir / "data"))')),
-        (CliTests, "test_private_data_environment_is_stable",
-         ('"XDG_CACHE_HOME": str(private_dir / "cache")',
-          '"XDG_CACHE_HOME": environ.get("XDG_CACHE_HOME", str(private_dir / "cache"))')),
+         ('return dict(pairs)',
+          'env = dict(pairs)\n    if "NARWHAL3D_DATA_DIR" in environ:\n        env["NARWHAL3D_DATA_DIR"] = environ["NARWHAL3D_DATA_DIR"]\n    return env')),
         (CliTests, "test_resolver_never_reads_existing_user_data",
          ('env = os.environ if env is None else env',
           'env = os.environ if env is None else env\n    Path(env["NARWHAL3D_DATA_DIR"]).joinpath("recent.json").read_text()')),
         (CliTests, "test_filtered_logs_never_echo_payloads",
          ("text in SAFE_LOGS and text not in self.seen", "text not in self.seen")),
+        # Required producer mutation: copy inherited PYTHONPATH into the
+        # generated environment. The explicit forbidden-key assertion must
+        # fail while every required display key stays preserved (the test
+        # asserts DISPLAY/WAYLAND_DISPLAY before the forbidden loop).
         (CliTests, "test_environment_no_secrets_or_injection",
-         ('"LC_ALL", "LC_CTYPE", "TZ"', '"LC_ALL", "LC_CTYPE", "TZ", "OPENAI_API_KEY"')),
+         ('return dict(pairs)',
+          'env = dict(pairs)\n    env["PYTHONPATH"] = environ.get("PYTHONPATH", "")\n    return env')),
     )
     for base, test, replacement in variants:
         mutated = type("Mutated" + base.__name__, (base,), {"mutation": replacement})
