@@ -171,7 +171,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                     capability_manifest::HostHooks::metadata_only()
                 }
                 capability_manifest::ReaderScope::Modeling => {
-                    capability_manifest::HostHooks::present()
+                    capability_manifest::HostHooks::metadata_only()
                 }
             }),
             local_review_required: local_review_required

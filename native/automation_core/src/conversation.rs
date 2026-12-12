@@ -1134,7 +1134,7 @@ impl Conversation {
             };
             let request = crate::capability_manifest::ManifestRequest {
                 scope: crate::capability_manifest::ReaderScope::Modeling,
-                hooks: crate::capability_manifest::HostHooks::present(),
+                hooks: crate::capability_manifest::HostHooks::metadata_only(),
                 local_review_required: self.modeling.mode() == crate::modeling::Mode::Review,
                 expected_version,
             };
