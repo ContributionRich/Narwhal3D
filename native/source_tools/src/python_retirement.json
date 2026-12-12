@@ -2952,6 +2952,32 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "polycurve-display-stitch",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_curve_display_points"
+      ],
+      "bytes": 161,
+      "native_adapter": "narwhal3d/native_display.py",
+      "native_replacement": "native/pure_core/src/preview_compute_polycurve_stitch.rs narwhal_pure_core_polycurve_display_stitch_v1",
+      "status": "retired",
+      "reachable": "none: bridge._curve_display_points delegates ordered PolyCurve segment stitching to pure_core via narwhal3d/native_display.py with no Python fallback; missing/stale library or invalid input raises NativeDisplayError/DisplaySamplesRefused",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_polycurve_stitch.rs",
+          "spike/test_native_display_samples.py",
+          "spike/test_curve_display_copy_explode.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_polycurve_stitch.rs unconditional first-point drop: literal_disjoint_segment_retains_both_points_without_gap_repair RED (dropped (5,1,0))",
+          "native/pure_core/src/preview_compute_polycurve_stitch.rs threshold < 1e-9 changed to <= 1e-9: literal_strict_threshold_at_exact_1e_9_and_5e_10 RED (dropped (1e-9,0,0))"
+        ]
+      },
+      "issue": 755,
+      "note": "Inline retirement: deleted the Python shared-joint suppression and concatenation loop inside bridge._curve_display_points; host SDK segment explosion, tolerance-cache lookup, and recursive segment sampling remain in Python and delegate ordered row stitching to narwhal3d/native_display.py.",
+      "inline": true
     }
   ]
 }

@@ -552,7 +552,7 @@ def _curve_display_points(curve, tolerance: float, seg_cache=None):
         return verts3d
     segments = _explode_to_segments(curve)
     if segments is not None and len(segments) > 1:
-        pts = []
+        seg_rows = []
         fresh = {} if seg_cache is not None else None
         for seg in segments:
             seg_pts = fp = None
@@ -570,12 +570,15 @@ def _curve_display_points(curve, tolerance: float, seg_cache=None):
                 seg_pts = _curve_display_points(seg, tolerance)
                 if fresh is not None and fp is not None:
                     fresh[fp] = (tolerance, seg_pts)
-            if pts and seg_pts and _dist3(pts[-1], seg_pts[0]) < 1e-9:
-                seg_pts = seg_pts[1:]        # the shared joint is one vertex
-            pts.extend(seg_pts)
+            seg_rows.append(seg_pts)
         if seg_cache is not None:
             seg_cache.clear()                # only the segments the curve has NOW
             seg_cache.update(fresh)
+        try:
+            from . import native_display
+        except ImportError:          # loaded standalone (tests / probes)
+            import native_display
+        pts = native_display.stitch_polycurve_display_points(seg_rows)
         if len(pts) >= 2:
             return pts
     return _display_samples(curve, tolerance)[1]
