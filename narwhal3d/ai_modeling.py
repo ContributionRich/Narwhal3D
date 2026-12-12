@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.recipe_lineage', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -66,6 +66,13 @@ class ModelingReader:
                 raise ReadError('read_failed') from None
         if tool == 'narwhal.inspect':
             return inspect_object(self._app, arguments['object_id'])
+        if tool == 'narwhal.recipe_lineage':
+            try:
+                result = read_recipe_lineage(self._app, self._workflow, arguments['object_id'])
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
         workflow = self._workflow
@@ -286,6 +293,24 @@ def inspect_object(app, object_id, *, surface_net=True):
                 attributes=dict(layer_id=str(layer.Id), color=list(obj.Attributes.ObjectColor),
                                 color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible)),
                 **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
+
+
+def read_recipe_lineage(app, workflow, object_id):
+    """Read SDK object/recipe metadata and delegate bounded redaction to Rust."""
+    from . import kernel
+    ai_assistant.WorkflowSession._main_thread()
+    obj = app.model.file.Objects.FindId(object_id)
+    if obj is None:
+        return workflow._exchange(dict(op='summarize_recipe_lineage', object_id=object_id, object_found=False))
+    geom = obj.Geometry
+    valid = bool(geom is not None and geom.IsValid)
+    recipe = kernel.recipe_of(geom) if valid else None
+    has_master = bool(valid and kernel.master_of(geom) is not None)
+    honesty_issue = bool(valid and kernel.honesty_problem(geom))
+    return workflow._exchange(dict(
+        op='summarize_recipe_lineage', object_id=object_id, object_found=True,
+        geometry_valid=valid, has_exact_master=has_master,
+        honesty_problem_present=honesty_issue, recipe=recipe))
 
 
 def _inspection_curve(app, object_id):
