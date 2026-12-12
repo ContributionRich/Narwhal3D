@@ -164,3 +164,93 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class PyramidMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("offsets_len", C.c_size_t)]
+
+
+_pyramid_cache = None
+
+
+def _pyramid_binding():
+    global _pyramid_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _pyramid_cache is not None and _pyramid_cache[0] == key:
+        return _pyramid_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _pyramid_cache is not None and _pyramid_cache[0] == key:
+            return _pyramid_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_pyramid_v1
+            fn.argtypes = [
+                C.c_uint32, C.c_size_t, C.c_uint32,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(PyramidMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _pyramid_cache = key, fn
+        return fn
+
+
+def pyramid(stage, plane, center, cursor, sides, *, inscribed=True,
+            locked_radius=None, settled_radius=0.0, corner=None):
+    global _native_calls
+    fn = _pyramid_binding()
+    try:
+        n = operator.index(sides)
+    except TypeError as exc:
+        raise PreviewInputError("pyramid sides must be an integer") from exc
+    if not 3 <= n <= 10000:
+        raise PreviewInputError("pyramid sides must be in 3..10000")
+    has_locked = stage == 1 and locked_radius is not None
+    has_corner = corner is not None
+    flags = (1 if inscribed else 0) | (2 if has_locked else 0) | (4 if has_corner else 0)
+    data = (
+        _point(center) + _point(plane.xaxis) + _point(plane.yaxis) + _point(plane.zaxis) +
+        _point(cursor) + (_point(corner) if has_corner else (0.0, 0.0, 0.0)) +
+        (_scalar(locked_radius) if has_locked else _scalar(settled_radius),)
+    )
+    values = array.array("d", data)
+    buf = (C.c_double * 19).from_buffer(values)
+    meta = PyramidMetadata()
+    code = fn(stage, n, flags, buf, 19, None, 0, None, 0, C.byref(meta))
+    if code == 0 and meta.rows == 0 and meta.values == 0 and meta.offsets_len == 0:
+        _native_calls += 1
+        return []
+    if code == -2:
+        raise PreviewInputError("native pyramid preview refused invalid or nonfinite input")
+    if code != -3:
+        raise NativePreviewError(f"native pyramid preview protocol status {code}")
+    if meta.rows > n + 1 or meta.offsets_len != meta.rows + 1 or meta.values > 3 * (3 * n + 1):
+        raise NativePreviewError("native pyramid preview returned invalid size metadata")
+    pos = array.array("d", bytes(meta.values * 8))
+    offs = (C.c_size_t * meta.offsets_len)()
+    code = fn(stage, n, flags, buf, 19, (C.c_double * meta.values).from_buffer(pos),
+              meta.values, offs, meta.offsets_len, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native pyramid preview refused invalid or nonfinite input")
+    if code != 0:
+        raise NativePreviewError(f"native pyramid preview protocol status {code}")
+    if offs[0] != 0 or offs[meta.rows] * 3 != meta.values:
+        raise NativePreviewError("native pyramid preview returned invalid row offsets")
+    rows = []
+    for i in range(meta.rows):
+        a, b = offs[i] * 3, offs[i + 1] * 3
+        rows.append(list(zip(pos[a:b:3], pos[a + 1:b:3], pos[a + 2:b:3])))
+    _native_calls += 1
+    return rows
