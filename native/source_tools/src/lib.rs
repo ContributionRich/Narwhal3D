@@ -1,6 +1,7 @@
 mod audit_cases;
 pub mod checks;
 pub mod gate_runner;
+pub mod geometry_artifact_receipt;
 pub mod pdf_bundle;
 pub mod pe_appicon;
 pub mod policy;
@@ -1487,6 +1488,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             request["name"].as_str().ok_or("probe name missing")?
         )?),
         "pdf_bundle" => pdf_bundle::dispatch(request)?,
+        "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
         "pure_gate_metadata" => wire(&pure_gate::metadata()),
         "pure_gate" => pure_gate::dispatch(request, &c)?,
         "pure_abi_probe" => pure_abi::probe(

@@ -1747,6 +1747,8 @@
       "native/source_tools/tests/release_pdf_closure.rs",
       "native/source_tools/tests/windows_preclose_release.rs",
       "native/source_tools/tests/windows_transport.rs",
+      "native/source_tools/src/geometry_artifact_receipt.rs",
+      "native/source_tools/tests/geometry_artifact_receipt.rs",
       "packaging/linux-pdf.lock.json",
       "packaging/pdf-fonts.conf"
     ]

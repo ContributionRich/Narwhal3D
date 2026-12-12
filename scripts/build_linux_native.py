@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 from check_pure_core import probe_pure_core_curve_hits, probe_pure_core_curve_record_hits, probe_pure_core_line_samples, probe_pure_core_nearest_batch, probe_pure_core_nurbs_record, probe_pure_core_offset_fit, probe_pure_core_surface_offset, probe_pure_core_surface_grid, probe_pure_core_surface_display, probe_pure_core_parser, probe_pure_core_polycurve_samples, probe_pure_core_polyline_nearest, probe_pure_core_polyline_samples, probe_pure_core_retirement, probe_pure_core_remove_join_cv, probe_pure_core_dxf_approx, probe_pure_core_planar_area
+import source_tools as _native
 
 IMAGE = "quay.io/pypa/manylinux_2_28_x86_64@sha256:1e7b8460ad8fb3fb0fbe1cd818845159ac896b4fd17452d56e892c291f3b97a8"
 COMPONENTS = {
@@ -36,76 +37,14 @@ COMPONENTS = {
 }
 
 
-GEOMETRY_CORE_EXPORTS = (
-    "narwhal_geometry_core_abi_version",
-    "narwhal_geometry_core_capabilities",
-    "narwhal_geometry_core_cap_exact_v1",
-    "narwhal_geometry_core_verify_cap_v1",
-    "narwhal_geometry_core_nurbs_convert_seam_safe_v1",
-    "narwhal_geometry_core_edit_session_import",
-    "narwhal_geometry_core_edit_session_move",
-    "narwhal_geometry_core_edit_session_move_mode",
-    "narwhal_geometry_core_edit_session_release",
-    "narwhal_geometry_core_inspect_brep",
-    "narwhal_geometry_core_join_exact_v1",
-    "narwhal_geometry_core_join_mapped_v1",
-    "narwhal_geometry_core_make_box_brep",
-    "narwhal_geometry_core_move_component_brep",
-    "narwhal_geometry_core_prepare_freeform_v1",
-    "narwhal_geometry_core_recipe_replay_v1",
-    "narwhal_geometry_core_resolve_edge_targets_v1",
-    "narwhal_geometry_core_step_export_v1",
-    "narwhal_geometry_core_sweep1_freeform_approx_v1",
-    "narwhal_geometry_core_sweep1_parallel_v1",
-    "narwhal_geometry_core_surface_properties_v1",
-    "narwhal_geometry_core_verify_join_v1",
-    "narwhal_geometry_core_volume_properties_v1",
-    "narwhal_geometry_core_document_differences_v1",
-    "narwhal_geometry_core_face_covers_translated_v1",
-    "narwhal_geometry_core_curve_section_v1",
-    "narwhal_geometry_core_split_face_v1",
-    "narwhal_geometry_core_bevel_affected_edges_v1",
-    "narwhal_geometry_core_bevel_sections_v1",
-)
-GEOMETRY_CORE_REQUIRED_CAPABILITIES = (1 << 13) - 1
-GEOMETRY_CORE_SOURCE = "geometry-core-source.json"
-GEOMETRY_CORE_REQUIRED_SOURCE = (
-    '.gitignore',
-    'Cargo.lock',
-    'Cargo.toml',
-    'README.md',
-    'build.rs',
-    'cpp/cap_adapter.inc',
-    'cpp/exact_budget.inc',
-    'cpp/exact_conversion.inc',
-    'cpp/freeform_adapter.inc',
-    'cpp/join_adapter.inc',
-    'cpp/occt_adapter.cpp',
-    'cpp/preparation_adapter.inc',
-    'cpp/recipe_adapter.inc',
-    'cpp/recipe_composite.inc',
-    'cpp/recipe_bevels.inc',
-    'cpp/recipe_profiles.inc',
-    'cpp/step_adapter.inc',
-    'cpp/recipe_surfaces.inc',
-    'cpp/sweep_adapter.inc',
-    'include/narwhal_geometry_core.h',
-    'src/cap.rs',
-    'src/exact_conversion.rs',
-    'src/freeform.rs',
-    'src/freeform_math.rs',
-    'src/height_field.rs',
-    'src/join.rs',
-    'src/lib.rs',
-    'src/preparation.rs',
-    'src/recipe.rs',
-    'src/recipe_composite.rs',
-    'src/recipe_bevels.rs',
-    'src/recipe_profiles.rs',
-    'src/step.rs',
-    'src/recipe_surfaces.rs',
-    'src/surfacing.rs',
-)
+# Geometry-core receipt policy lives in Rust (geometry_artifact_receipt);
+# these names remain only as caller-compatible views of its metadata.
+_GEOMETRY_CORE_METADATA = _native._rpc(
+    "geometry_artifact_receipt", action="metadata")
+GEOMETRY_CORE_EXPORTS = tuple(_GEOMETRY_CORE_METADATA["exports"])
+GEOMETRY_CORE_REQUIRED_CAPABILITIES = _GEOMETRY_CORE_METADATA["required_capabilities"]
+GEOMETRY_CORE_SOURCE = _GEOMETRY_CORE_METADATA["source_receipt"]
+GEOMETRY_CORE_REQUIRED_SOURCE = tuple(_GEOMETRY_CORE_METADATA["required_source"])
 
 # Packaging contract from native/ui_core/narwhal_ui_core.h. Python only loads the
 # C ABI and checks receipts; all editor and popup behavior remains in Rust.
@@ -413,33 +352,22 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def _geometry_rpc(action, **arguments):
+    # Transport only: inventory, receipt parsing and Join/Cap admission
+    # policy all live in native/source_tools geometry_artifact_receipt.
+    try:
+        return _native._rpc("geometry_artifact_receipt", action=action, **arguments)
+    except _native.AuditError as error:
+        raise ValueError(str(error)) from error
+
+
 def geometry_source_inventory(root):
-    root = Path(root)
-    for name in GEOMETRY_CORE_REQUIRED_SOURCE:
-        path = root / "native/geometry_core" / name
-        if not path.is_file() or path.is_symlink():
-            raise ValueError("missing geometry-core source: " + name)
-    return inventory(root, "geometry_core")
+    return _geometry_rpc("inventory", geometry_root=str(root))
 
 
 def verify_geometry_core_source(directory, root, library_name="libnarwhal_geometry_core.so"):
-    receipt, binary = Path(directory) / GEOMETRY_CORE_SOURCE, Path(directory) / library_name
-    if any(not path.is_file() or path.is_symlink() for path in (receipt, binary)):
-        raise ValueError("missing regular geometry-core source receipt/library")
-    record = json.loads(receipt.read_text())
-    if record.get("inputs") != geometry_source_inventory(root) or record.get("sha256") != digest(binary):
-        raise ValueError("geometry-core source/binary receipt differs")
-    probe = record.get("geometry_core", {})
-    if (probe.get("abi") != 4
-            or probe.get("capabilities", 0) & GEOMETRY_CORE_REQUIRED_CAPABILITIES != GEOMETRY_CORE_REQUIRED_CAPABILITIES
-            or probe.get("exports") != list(GEOMETRY_CORE_EXPORTS)
-            or probe.get("join_semantics") != {"suite": "exact Join startup", "exact_faces": 3,
-                "closed": True, "operand_count": 3, "recipe_verified": True}):
-        raise ValueError("geometry-core source receipt lacks exact Join qualification")
-    if probe.get("cap_semantics") != {"suite": "exact Cap startup", "exact_faces": 3,
-            "closed": True, "recipe_verified": True, "supervised": True, "shifted_cone": True}:
-        raise ValueError("geometry-core source receipt lacks supervised exact Cap qualification")
-    return record
+    return _geometry_rpc("verify_source", directory=str(directory),
+                         geometry_root=str(root), library_name=library_name)
 
 
 COMMAND_SESSION_PROBE = (
@@ -478,30 +406,18 @@ def probe_command_session(library, root, python=None, *, env=None):
 
 
 def probe_geometry_core_join(library, root=None, python=None, *, env=None):
-    """Check all existing exports/capabilities and, with a root, actual SDK semantics."""
-    code = 'import ctypes,json,os,sys,types,runpy\nfrom pathlib import Path\npath,root,exports,required=sys.argv[1:]\nlib=ctypes.CDLL(path)\nfor name in json.loads(exports): getattr(lib,name)\nlib.narwhal_geometry_core_abi_version.restype=ctypes.c_uint32\nlib.narwhal_geometry_core_capabilities.restype=ctypes.c_uint64\nabi=int(lib.narwhal_geometry_core_abi_version()); caps=int(lib.narwhal_geometry_core_capabilities())\nassert abi==4 and caps & int(required)==int(required),(abi,caps)\nresult=dict(abi=abi,capabilities=caps,exports=json.loads(exports))\nif root:\n    os.environ["NARWHAL_GEOMETRY_CORE"]=path\n    package=types.ModuleType("narwhal3d"); package.__path__=[str(Path(root)/"narwhal3d")]\n    sys.modules["narwhal3d"]=package\n    namespace=runpy.run_path(str(Path(root)/"launch/check_native.py"),run_name="geometry_join_admission")\n    result["join_semantics"]=namespace["check_geometry_consumers"]()\n    result["cap_semantics"]=namespace["check_cap_consumers"]()\nprint(json.dumps(result,sort_keys=True))\n'
-    try:
-        completed = subprocess.run(
-            [str(python or sys.executable), "-I", "-c", code, str(Path(library).resolve()),
-             str(Path(root).resolve()) if root else "", json.dumps(GEOMETRY_CORE_EXPORTS),
-             str(GEOMETRY_CORE_REQUIRED_CAPABILITIES)],
-            env=env, text=True, capture_output=True, timeout=60, check=True)
-        result = json.loads(completed.stdout.strip())
-        if (result.get("abi") != 4 or result.get("capabilities", 0) & GEOMETRY_CORE_REQUIRED_CAPABILITIES
-                != GEOMETRY_CORE_REQUIRED_CAPABILITIES
-                or result.get("exports") != list(GEOMETRY_CORE_EXPORTS)):
-            raise ValueError("geometry ABI/export/capability admission differs")
-        if root and result.get("join_semantics") != {
-                "suite": "exact Join startup", "exact_faces": 3, "closed": True,
-                "operand_count": 3, "recipe_verified": True}:
-            raise ValueError("exact Join SDK admission differs")
-        if root and result.get("cap_semantics") != {"suite": "exact Cap startup",
-                "exact_faces": 3, "closed": True, "recipe_verified": True, "supervised": True, "shifted_cone": True}:
-            raise ValueError("exact Cap SDK admission differs")
-        return result
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
-        raise ValueError("exact Join/Cap geometry admission failed: " + str(error)) from error
+    """Check all existing exports/capabilities and, with a root, actual SDK semantics.
 
+    Rust orchestrates the host child (which only loads the candidate library
+    and calls launch/check_native.py's exact Join/Cap producers, whose
+    OCCT/openNURBS APIs live in that Python host) and owns admission.
+    """
+    arguments = dict(library=str(library), python=str(python or sys.executable))
+    if root:
+        arguments["probe_root"] = str(root)
+    if env is not None:
+        arguments["environment"] = env
+    return _geometry_rpc("probe", **arguments)
 
 def inventory(root: Path, crate: str) -> dict[str, str]:
     roots = [root / "native" / crate]
