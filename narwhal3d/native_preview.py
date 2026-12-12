@@ -164,3 +164,284 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+_EXACT_MAX_DEGREE = 31
+_EXACT_MAX_CURVE_CVS = 1 << 20
+_EXACT_MAX_SURFACE_CVS = 1 << 22
+_EXACT_MAX_LOOPS = 1 << 16
+_EXACT_MAX_TRIMS = 1 << 20
+_EXACT_STATUS_CAPACITY = -11
+_EXACT_INPUT_ERRORS = {
+    -2: "invalid NURBS degree",
+    -3: "inconsistent NURBS control grid",
+    -4: "invalid NURBS knot vector",
+    -5: "nonfinite NURBS input coordinate or knot",
+    -6: "zero, negative, or nonfinite NURBS weight",
+    -7: "nonfinite dehomogenized NURBS pole",
+    -8: "invalid boolean flag",
+    -9: "invalid B-Rep trim edge reference or loop count",
+    -10: "NURBS payload exceeds native resource limits",
+}
+
+
+class CurveAdmissionMetadata(C.Structure):
+    _fields_ = [("pole_doubles", C.c_size_t), ("weight_count", C.c_size_t),
+                ("knot_count", C.c_size_t), ("degree", C.c_uint32),
+                ("periodic", C.c_uint8), ("rational", C.c_uint8),
+                ("_reserved", C.c_uint8 * 2)]
+
+
+class CurveAdmissionInput(C.Structure):
+    _fields_ = [("degree", C.c_uint32), ("rational", C.c_uint8),
+                ("periodic", C.c_uint8), ("_reserved", C.c_uint8 * 2),
+                ("controls", C.POINTER(C.c_double)), ("controls_len", C.c_size_t),
+                ("knots", C.POINTER(C.c_double)), ("knots_len", C.c_size_t)]
+
+
+class CurveAdmissionOutput(C.Structure):
+    _fields_ = [("poles", C.POINTER(C.c_double)), ("poles_cap", C.c_size_t),
+                ("weights", C.POINTER(C.c_double)), ("weights_cap", C.c_size_t),
+                ("knots", C.POINTER(C.c_double)), ("knots_cap", C.c_size_t)]
+
+
+class FaceAdmissionMetadata(C.Structure):
+    _fields_ = [("pole_doubles", C.c_size_t), ("weight_count", C.c_size_t),
+                ("knots_u_count", C.c_size_t), ("knots_v_count", C.c_size_t),
+                ("count_u", C.c_size_t), ("count_v", C.c_size_t),
+                ("loop_count", C.c_size_t), ("trim_count", C.c_size_t),
+                ("degree_u", C.c_uint32), ("degree_v", C.c_uint32),
+                ("face_reversed", C.c_uint8), ("rational", C.c_uint8),
+                ("_reserved", C.c_uint8 * 2)]
+
+
+class FaceAdmissionInput(C.Structure):
+    _fields_ = [("degree_u", C.c_uint32), ("degree_v", C.c_uint32),
+                ("rational", C.c_uint8), ("face_reversed", C.c_uint8),
+                ("_reserved", C.c_uint8 * 2), ("count_u", C.c_size_t),
+                ("count_v", C.c_size_t), ("edge_count", C.c_size_t),
+                ("controls", C.POINTER(C.c_double)), ("controls_len", C.c_size_t),
+                ("knots_u", C.POINTER(C.c_double)), ("knots_u_len", C.c_size_t),
+                ("knots_v", C.POINTER(C.c_double)), ("knots_v_len", C.c_size_t),
+                ("loop_outer", C.POINTER(C.c_uint8)),
+                ("loop_trim_counts", C.POINTER(C.c_size_t)),
+                ("loop_count", C.c_size_t),
+                ("trim_edge_indices", C.POINTER(C.c_int64)),
+                ("trim_reversed", C.POINTER(C.c_uint8)),
+                ("trim_count", C.c_size_t)]
+
+
+class FaceAdmissionOutput(C.Structure):
+    _fields_ = [("poles", C.POINTER(C.c_double)), ("poles_cap", C.c_size_t),
+                ("weights", C.POINTER(C.c_double)), ("weights_cap", C.c_size_t),
+                ("knots_u", C.POINTER(C.c_double)), ("knots_u_cap", C.c_size_t),
+                ("knots_v", C.POINTER(C.c_double)), ("knots_v_cap", C.c_size_t),
+                ("loop_offsets", C.POINTER(C.c_size_t)),
+                ("loop_offsets_cap", C.c_size_t),
+                ("loop_outer", C.POINTER(C.c_uint8)),
+                ("loop_outer_cap", C.c_size_t),
+                ("trim_edge_indices", C.POINTER(C.c_int64)),
+                ("trim_edge_indices_cap", C.c_size_t),
+                ("trim_reversed", C.POINTER(C.c_uint8)),
+                ("trim_reversed_cap", C.c_size_t)]
+
+
+_exact_admission_cache = None
+_exact_admission_calls = 0
+
+
+def _exact_admission_binding():
+    global _exact_admission_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _exact_admission_cache is not None and _exact_admission_cache[0] == key:
+        return _exact_admission_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _exact_admission_cache is not None and _exact_admission_cache[0] == key:
+            return _exact_admission_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required exact-admission ABI version mismatch")
+            curve_fn = lib.narwhal_pure_core_exact_admission_curve_v1
+            curve_fn.argtypes = [C.POINTER(CurveAdmissionInput),
+                                 C.POINTER(CurveAdmissionOutput),
+                                 C.POINTER(CurveAdmissionMetadata)]
+            curve_fn.restype = C.c_int32
+            face_fn = lib.narwhal_pure_core_exact_admission_face_v1
+            face_fn.argtypes = [C.POINTER(FaceAdmissionInput),
+                                C.POINTER(FaceAdmissionOutput),
+                                C.POINTER(FaceAdmissionMetadata)]
+            face_fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required exact-admission library missing or stale: {path}: {exc}") from exc
+        pair = (curve_fn, face_fn)
+        _exact_admission_cache = key, pair
+        return pair
+
+
+def _f64_array(seq):
+    if isinstance(seq, memoryview):
+        return array.array("d", seq.cast("B").cast("d")) if seq.nbytes else array.array("d")
+    try:
+        return array.array("d", seq)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("exact admission expects real numeric arrays") from exc
+
+
+def _buf_ptr(buf, ctype):
+    return (ctype * len(buf)).from_buffer(buf) if len(buf) else None
+
+
+def _raise_exact_status(code):
+    if code in _EXACT_INPUT_ERRORS:
+        raise PreviewInputError(f"exact admission rejected: {_EXACT_INPUT_ERRORS[code]}")
+    raise NativePreviewError(f"exact admission protocol status {code}")
+
+
+def exact_admission_curve(degree, rational, periodic, controls, knots):
+    """Dehomogenize and validate a NURBS curve payload via native pure_core."""
+    global _exact_admission_calls
+    curve_fn, _ = _exact_admission_binding()
+    try:
+        deg = operator.index(degree)
+    except TypeError as exc:
+        raise PreviewInputError("exact admission curve degree must be an integer") from exc
+    if not 1 <= deg <= _EXACT_MAX_DEGREE:
+        raise PreviewInputError("exact admission rejected: invalid NURBS degree")
+    ctrl_arr = _f64_array(controls)
+    knot_arr = _f64_array(knots)
+    inp = CurveAdmissionInput(
+        degree=deg, rational=1 if rational else 0, periodic=1 if periodic else 0,
+        controls=_buf_ptr(ctrl_arr, C.c_double), controls_len=len(ctrl_arr),
+        knots=_buf_ptr(knot_arr, C.c_double), knots_len=len(knot_arr),
+    )
+    meta = CurveAdmissionMetadata()
+    code = curve_fn(C.byref(inp), C.byref(CurveAdmissionOutput()), C.byref(meta))
+    if code != _EXACT_STATUS_CAPACITY:
+        _raise_exact_status(code)
+    if (meta.weight_count > _EXACT_MAX_CURVE_CVS or
+            meta.pole_doubles != meta.weight_count * 3 or
+            meta.knot_count != len(knot_arr) or meta.degree != deg):
+        raise NativePreviewError("exact admission curve returned invalid output metadata")
+    poles_arr = array.array("d", bytes(meta.pole_doubles * 8))
+    weights_arr = array.array("d", bytes(meta.weight_count * 8))
+    knots_arr = array.array("d", bytes(meta.knot_count * 8))
+    out = CurveAdmissionOutput(
+        poles=_buf_ptr(poles_arr, C.c_double), poles_cap=len(poles_arr),
+        weights=_buf_ptr(weights_arr, C.c_double), weights_cap=len(weights_arr),
+        knots=_buf_ptr(knots_arr, C.c_double), knots_cap=len(knots_arr),
+    )
+    meta2 = CurveAdmissionMetadata()
+    code = curve_fn(C.byref(inp), C.byref(out), C.byref(meta2))
+    if code != 0:
+        _raise_exact_status(code)
+    if (meta2.pole_doubles != meta.pole_doubles or meta2.weight_count != meta.weight_count or
+            meta2.knot_count != meta.knot_count or meta2.degree != deg):
+        raise NativePreviewError("exact admission curve pass-2 metadata mismatch")
+    poles = [[poles_arr[i], poles_arr[i + 1], poles_arr[i + 2]]
+             for i in range(0, meta2.pole_doubles, 3)]
+    _exact_admission_calls += 1
+    return {"ctype": "nurbs", "degree": int(meta2.degree), "poles": poles,
+            "weights": list(weights_arr), "knots": list(knots_arr),
+            "periodic": bool(meta2.periodic)}
+
+
+def exact_admission_face(degree_u, degree_v, count_u, count_v, rational, face_reversed,
+                         edge_count, controls, knots_u, knots_v,
+                         loop_outer, loop_trim_counts, trim_edge_indices, trim_reversed):
+    """Dehomogenize and validate a NURBS B-Rep face payload via native pure_core."""
+    global _exact_admission_calls
+    _, face_fn = _exact_admission_binding()
+    try:
+        du, dv = operator.index(degree_u), operator.index(degree_v)
+        cu, cv = operator.index(count_u), operator.index(count_v)
+        ec = operator.index(edge_count)
+        ltc = [operator.index(v) for v in loop_trim_counts]
+        tei = array.array("q", (operator.index(v) for v in trim_edge_indices))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("exact admission face expects integer counts and edge indices") from exc
+    if not (1 <= du <= _EXACT_MAX_DEGREE and 1 <= dv <= _EXACT_MAX_DEGREE):
+        raise PreviewInputError("exact admission rejected: invalid NURBS degree")
+    if cu < 0 or cv < 0 or ec < 0 or any(v < 0 for v in ltc):
+        raise PreviewInputError("exact admission rejected: negative grid or loop count")
+    if len(loop_outer) != len(ltc) or len(tei) != len(trim_reversed):
+        raise PreviewInputError("exact admission rejected: invalid B-Rep trim edge reference or loop count")
+    ctrl_arr = _f64_array(controls)
+    ku_arr = _f64_array(knots_u)
+    kv_arr = _f64_array(knots_v)
+    lo_arr = bytearray(1 if v else 0 for v in loop_outer)
+    tr_arr = bytearray(1 if v else 0 for v in trim_reversed)
+    ltc_buf = (C.c_size_t * len(ltc))(*ltc) if ltc else None
+    inp = FaceAdmissionInput(
+        degree_u=du, degree_v=dv, rational=1 if rational else 0,
+        face_reversed=1 if face_reversed else 0, count_u=cu, count_v=cv, edge_count=ec,
+        controls=_buf_ptr(ctrl_arr, C.c_double), controls_len=len(ctrl_arr),
+        knots_u=_buf_ptr(ku_arr, C.c_double), knots_u_len=len(ku_arr),
+        knots_v=_buf_ptr(kv_arr, C.c_double), knots_v_len=len(kv_arr),
+        loop_outer=_buf_ptr(lo_arr, C.c_uint8), loop_trim_counts=ltc_buf, loop_count=len(lo_arr),
+        trim_edge_indices=_buf_ptr(tei, C.c_int64), trim_reversed=_buf_ptr(tr_arr, C.c_uint8),
+        trim_count=len(tei),
+    )
+    meta = FaceAdmissionMetadata()
+    code = face_fn(C.byref(inp), C.byref(FaceAdmissionOutput()), C.byref(meta))
+    if code != _EXACT_STATUS_CAPACITY:
+        _raise_exact_status(code)
+    if (meta.weight_count > _EXACT_MAX_SURFACE_CVS or
+            meta.count_u != cu or meta.count_v != cv or
+            meta.weight_count != cu * cv or meta.pole_doubles != meta.weight_count * 3 or
+            meta.knots_u_count != len(ku_arr) or meta.knots_v_count != len(kv_arr) or
+            meta.loop_count > _EXACT_MAX_LOOPS or meta.trim_count > _EXACT_MAX_TRIMS or
+            meta.loop_count != len(lo_arr) or meta.trim_count != len(tei)):
+        raise NativePreviewError("exact admission face returned invalid output metadata")
+    poles_arr = array.array("d", bytes(meta.pole_doubles * 8))
+    weights_arr = array.array("d", bytes(meta.weight_count * 8))
+    out_ku = array.array("d", bytes(meta.knots_u_count * 8))
+    out_kv = array.array("d", bytes(meta.knots_v_count * 8))
+    out_offsets = (C.c_size_t * (meta.loop_count + 1))()
+    out_outer = bytearray(meta.loop_count)
+    out_tr_idx = array.array("q", bytes(meta.trim_count * 8))
+    out_tr_rev = bytearray(meta.trim_count)
+    out = FaceAdmissionOutput(
+        poles=_buf_ptr(poles_arr, C.c_double), poles_cap=len(poles_arr),
+        weights=_buf_ptr(weights_arr, C.c_double), weights_cap=len(weights_arr),
+        knots_u=_buf_ptr(out_ku, C.c_double), knots_u_cap=len(out_ku),
+        knots_v=_buf_ptr(out_kv, C.c_double), knots_v_cap=len(out_kv),
+        loop_offsets=out_offsets, loop_offsets_cap=len(out_offsets),
+        loop_outer=_buf_ptr(out_outer, C.c_uint8), loop_outer_cap=len(out_outer),
+        trim_edge_indices=_buf_ptr(out_tr_idx, C.c_int64), trim_edge_indices_cap=len(out_tr_idx),
+        trim_reversed=_buf_ptr(out_tr_rev, C.c_uint8), trim_reversed_cap=len(out_tr_rev),
+    )
+    meta2 = FaceAdmissionMetadata()
+    code = face_fn(C.byref(inp), C.byref(out), C.byref(meta2))
+    if code != 0:
+        _raise_exact_status(code)
+    if (meta2.pole_doubles != meta.pole_doubles or meta2.weight_count != meta.weight_count or
+            meta2.loop_count != meta.loop_count or meta2.trim_count != meta.trim_count or
+            out_offsets[0] != 0 or out_offsets[meta2.loop_count] != meta2.trim_count):
+        raise NativePreviewError("exact admission face pass-2 metadata mismatch")
+    poles, weights = [], []
+    for i in range(cu):
+        pbase = i * cv * 3
+        wbase = i * cv
+        poles.append([[poles_arr[pbase + j * 3], poles_arr[pbase + j * 3 + 1],
+                       poles_arr[pbase + j * 3 + 2]] for j in range(cv)])
+        weights.append(list(weights_arr[wbase:wbase + cv]))
+    loops = []
+    for li in range(meta2.loop_count):
+        start, stop = out_offsets[li], out_offsets[li + 1]
+        if start > stop or stop > meta2.trim_count:
+            raise NativePreviewError("exact admission face returned invalid loop offsets")
+        loops.append({"outer": bool(out_outer[li]),
+                      "trims": [[int(out_tr_idx[t]), bool(out_tr_rev[t])]
+                                for t in range(start, stop)]})
+    _exact_admission_calls += 1
+    return {"surface": {"degree_u": int(meta2.degree_u), "degree_v": int(meta2.degree_v),
+                        "poles": poles, "weights": weights,
+                        "knots_u": list(out_ku), "knots_v": list(out_kv)},
+            "reversed": bool(meta2.face_reversed), "loops": loops}

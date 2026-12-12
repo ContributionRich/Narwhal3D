@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "bridge-exact-admission-nurbs-payload",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_nurbs_curve_dict",
+        "brep_data"
+      ],
+      "bytes": 1152,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_exact_admission.rs narwhal_pure_core_exact_admission_curve_v1 and narwhal_pure_core_exact_admission_face_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: _nurbs_curve_dict and brep_data retain only rhino3dm SDK property reads and delegate rational dehomogenization, row-major U/V grid layout, knot validation, and trim-reference validation fail-closed to pure_core via narwhal3d/native_preview.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_exact_admission.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_exact_admission.rs dehomogenize_controls treats premultiplied XYZ as Euclidean without dividing by W: literal_control_rational_quarter_circle_curve, literal_control_degree11_surface_2x2_and_trims, c_abi_curve_two_pass_transactional_and_pointer_safety, c_abi_face_two_pass_transactional_and_aliasing, and rejects_zero_negative_nonfinite_weights_and_overflow RED"
+        ]
+      },
+      "issue": 761,
+      "note": "Deleted inline Python rational dehomogenization (cp.X / w, p.X / w), nested U/V pole/weight construction loops, and unchecked trim-pair assembly in _nurbs_curve_dict and brep_data; host wrappers now route fail-closed through narwhal_pure_core_exact_admission_curve_v1 and narwhal_pure_core_exact_admission_face_v1."
     }
   ]
 }

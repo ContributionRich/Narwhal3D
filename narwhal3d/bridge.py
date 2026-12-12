@@ -5874,58 +5874,62 @@ def _nurbs_curve_dict(nc):
     """A rhino3dm NurbsCurve as the kernel's nurbs dict (EUCLIDEAN poles: rhino3dm stores
     them premultiplied by W).
 
-    Each rhino3dm property read builds a new wrapper, so the point list, rational flag,
-    and knots are read only once."""
-    poles, weights = [], []
+    SDK property reads stay in Python; dehomogenization and knot validation run in
+    native pure_core via `native_preview.exact_admission_curve`."""
+    from . import native_preview
+
     points = nc.Points
-    rational = nc.IsRational
+    rational = bool(nc.IsRational)
+    controls = []
     for i in range(len(points)):
         cp = points[i]
-        w = cp.W if rational else 1.0
-        poles.append([cp.X / w, cp.Y / w, cp.Z / w])
-        weights.append(w)
-    return {"ctype": "nurbs", "degree": int(nc.Degree), "poles": poles,
-            "weights": weights, "knots": list(nc.Knots.ToList()),
-            "periodic": bool(nc.IsPeriodic)}
+        controls.extend((cp.X, cp.Y, cp.Z, cp.W if rational else 1.0))
+    return native_preview.exact_admission_curve(
+        int(nc.Degree), rational, bool(nc.IsPeriodic),
+        controls, list(nc.Knots.ToList()),
+    )
 
 
 def brep_data(brep):
     """An `r3.Brep`'s own faces, edges and loops as plain data for
     `occt_backend.shape_from_brep_data`. Nothing is resampled: every surface and
     edge travels as its exact NURBS form."""
+    from . import native_preview
+
     bedges = brep.Edges
-    edges = [_nurbs_curve_dict(bedges[i].ToNurbsCurve()) for i in range(len(bedges))]
+    edge_count = len(bedges)
+    edges = [_nurbs_curve_dict(bedges[i].ToNurbsCurve()) for i in range(edge_count)]
     faces = []
     bfaces = brep.Faces
     for fi in range(len(bfaces)):
         face = bfaces[fi]
         s = face.ToNurbsSurface()
         spts = s.Points
-        rational = s.IsRational
-        cu, cv = spts.CountU, spts.CountV
-        poles, weights = [], []
+        rational = bool(s.IsRational)
+        cu, cv = int(spts.CountU), int(spts.CountV)
+        controls = []
         for i in range(cu):
-            prow, wrow = [], []
             for j in range(cv):
                 p = spts[i, j]
-                w = p.W if rational else 1.0
-                prow.append([p.X / w, p.Y / w, p.Z / w])
-                wrow.append(w)
-            poles.append(prow)
-            weights.append(wrow)
-        loops = []
+                controls.extend((p.X, p.Y, p.Z, p.W if rational else 1.0))
+        loop_outer, loop_trim_counts, trim_edge_indices, trim_reversed = [], [], [], []
         floops = face.Loops
         for li in range(len(floops)):
             loop = floops[li]
             trims = loop.Trims
-            loops.append({"outer": loop.LoopType == r3.BrepLoopType.Outer,
-                          "trims": [[tr.EdgeIndex, bool(tr.IsReversed)]
-                                    for tr in (trims[t] for t in range(len(trims)))]})
-        faces.append({"surface": {"degree_u": s.Degree(0), "degree_v": s.Degree(1),
-                                  "poles": poles, "weights": weights,
-                                  "knots_u": list(s.KnotsU.ToList()),
-                                  "knots_v": list(s.KnotsV.ToList())},
-                      "reversed": bool(face.OrientationIsReversed), "loops": loops})
+            tcount = len(trims)
+            loop_outer.append(loop.LoopType == r3.BrepLoopType.Outer)
+            loop_trim_counts.append(tcount)
+            for t in range(tcount):
+                tr = trims[t]
+                trim_edge_indices.append(int(tr.EdgeIndex))
+                trim_reversed.append(bool(tr.IsReversed))
+        faces.append(native_preview.exact_admission_face(
+            int(s.Degree(0)), int(s.Degree(1)), cu, cv, rational,
+            bool(face.OrientationIsReversed), edge_count, controls,
+            list(s.KnotsU.ToList()), list(s.KnotsV.ToList()),
+            loop_outer, loop_trim_counts, trim_edge_indices, trim_reversed,
+        ))
     return {"edges": edges, "faces": faces}
 
 
