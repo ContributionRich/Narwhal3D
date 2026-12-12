@@ -3,6 +3,7 @@
 pub use narwhal_command_core as command_core;
 pub mod clipboard_envelope;
 pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
+pub mod binding_restore_delta;
 mod group_restore;
 mod history;
 mod load_jobs;

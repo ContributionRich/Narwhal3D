@@ -1,0 +1,324 @@
+//! Capture-owned binding restore deltas (#631, OURS policy).
+//!
+//! `prepare` validates a history payload's owned master capture exactly as
+//! `Registry::restore_masters` does, pins every captured binding's entry
+//! (`Capture::binding_restore_delta_view`), and serializes one immutable
+//! delta: removals are the caller-frozen active domain minus the captured
+//! domain, binds are every captured binding. `read` returns those bytes under
+//! caller-capacity semantics (insufficient capacity writes nothing); `release`
+//! drains the pins exactly once. Nothing here mutates a live binding: applying
+//! a delta is the caller's act, tested only against a private fixture map.
+//! `active_domain` is caller-supplied frozen input, never a native live
+//! enumeration claim. Live restore activation remains blocked on the Main
+//! gate30 S3 slice2 witness/restore contract; this is the offline producer.
+
+use crate::master_store::{self, PinnedBinding};
+use crate::{HISTORY_REGISTRY, history};
+use std::{
+    collections::{HashMap, HashSet},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Mutex, OnceLock},
+};
+
+pub const ABI_VERSION: u32 = 1;
+/// Serialized header record size (see the task-local header).
+pub const HEADER_SIZE: usize = 48;
+/// Serialized remove record size.
+pub const REMOVE_SIZE: usize = 32;
+/// Serialized bind record fixed prefix size; key/data/recipe/wrapper follow.
+pub const BIND_PREFIX_SIZE: usize = 104;
+pub const KIND_REMOVE: u32 = 1;
+pub const KIND_BIND: u32 = 2;
+pub const FLAG_HAS_RECIPE: u32 = 1;
+
+// OURS: admission bounds for this delta API only.
+const MAX_ACTIVE: u64 = 1_000_000;
+const MAX_DELTAS: usize = 4096;
+const MAX_DELTA_BYTES: u64 = 512 * 1024 * 1024;
+
+/// v1 prepare request. Begins with `abi_version`/`record_size`; the frozen
+/// active domain is `active_count` non-nil, duplicate-free 16-byte UUIDs at
+/// `active_domain`, and `active_byte_len` must equal `active_count * 16`
+/// (checked). Re-serialized layout is defined in the task-local C header.
+#[repr(C)]
+pub struct BindingRestoreDeltaPrepareV1 {
+    pub abi_version: u32,
+    pub record_size: u32,
+    pub history: u64,
+    pub payload: u64,
+    pub active_domain: *const u8,
+    pub active_count: u64,
+    pub active_byte_len: u64,
+}
+
+// SAFETY: the struct is plain data; the raw pointer is only copied here and
+// dereferenced under the caller's stated-length contract in `prepare`.
+unsafe impl Send for BindingRestoreDeltaPrepareV1 {}
+unsafe impl Sync for BindingRestoreDeltaPrepareV1 {}
+
+const PREPARE_SIZE: u32 = std::mem::size_of::<BindingRestoreDeltaPrepareV1>() as u32;
+
+/// One prepared delta: the entry pins plus their serialized records. Holds
+/// both until `release`, so pinned data survives dropping the source keys
+/// and the history ownership that produced it.
+struct Delta {
+    // Ownership pin only: reads serve `bytes`; dropping the Delta at release
+    // drains these entry pins exactly once.
+    #[allow(dead_code)]
+    pins: Vec<PinnedBinding>,
+    bytes: Vec<u8>,
+}
+
+struct DeltaStore {
+    next_token: u64,
+    deltas: HashMap<u64, Delta>,
+}
+
+static DELTAS: OnceLock<Mutex<DeltaStore>> = OnceLock::new();
+
+fn deltas() -> Result<std::sync::MutexGuard<'static, DeltaStore>, i32> {
+    DELTAS
+        .get_or_init(|| {
+            Mutex::new(DeltaStore {
+                next_token: 1,
+                deltas: HashMap::new(),
+            })
+        })
+        .lock()
+        .map_err(|_| master_store::POISONED)
+}
+
+fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+fn put_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+/// Serialize `removals` (in active-domain order) then `pins` (already sorted
+/// by UUID). All lengths are checked; a record overflows or exceeds
+/// MAX_DELTA_BYTES -> LIMIT.
+fn serialize(
+    token: u64,
+    history: u64,
+    payload: u64,
+    removals: &[master_store::ObjectId],
+    pins: &[PinnedBinding],
+) -> Result<Vec<u8>, i32> {
+    let total = |extra: u64| -> Result<u64, i32> {
+        (HEADER_SIZE as u64)
+            .checked_add((removals.len() * REMOVE_SIZE) as u64)
+            .and_then(|n| n.checked_add(extra))
+            .filter(|n| *n <= MAX_DELTA_BYTES)
+            .ok_or(master_store::LIMIT)
+    };
+    let mut bind_bytes: u64 = 0;
+    for pin in pins {
+        let payload_len = (pin.key.len() as u64)
+            .checked_add(pin.data.len() as u64)
+            .and_then(|n| n.checked_add(pin.recipe.as_ref().map_or(0, |r| r.len() as u64)))
+            .and_then(|n| n.checked_add(pin.wrapper.len() as u64))
+            .ok_or(master_store::LIMIT)?;
+        let record = (BIND_PREFIX_SIZE as u64)
+            .checked_add(payload_len)
+            .ok_or(master_store::LIMIT)?;
+        if record > u32::MAX as u64 {
+            return Err(master_store::LIMIT);
+        }
+        bind_bytes = bind_bytes.checked_add(record).ok_or(master_store::LIMIT)?;
+    }
+    let _ = total(bind_bytes)?;
+    let mut out: Vec<u8> = Vec::with_capacity(total(bind_bytes)? as usize);
+    put_u32(&mut out, ABI_VERSION);
+    put_u32(&mut out, HEADER_SIZE as u32);
+    put_u64(&mut out, token);
+    put_u64(&mut out, history);
+    put_u64(&mut out, payload);
+    put_u64(&mut out, removals.len() as u64);
+    put_u64(&mut out, pins.len() as u64);
+    debug_assert_eq!(out.len(), HEADER_SIZE);
+    for id in removals {
+        put_u32(&mut out, ABI_VERSION);
+        put_u32(&mut out, REMOVE_SIZE as u32);
+        put_u32(&mut out, KIND_REMOVE);
+        put_u32(&mut out, 0);
+        out.extend_from_slice(id);
+    }
+    for pin in pins {
+        let recipe_len = pin.recipe.as_ref().map_or(0, |r| r.len());
+        let record_size =
+            BIND_PREFIX_SIZE + pin.key.len() + pin.data.len() + recipe_len + pin.wrapper.len();
+        put_u32(&mut out, ABI_VERSION);
+        put_u32(&mut out, record_size as u32);
+        put_u32(&mut out, KIND_BIND);
+        put_u32(&mut out, u32::from(pin.recipe.is_some()) * FLAG_HAS_RECIPE);
+        out.extend_from_slice(&pin.object);
+        put_u64(&mut out, pin.generation);
+        put_u64(&mut out, pin.key.len() as u64);
+        put_u64(&mut out, pin.data.len() as u64);
+        put_u64(&mut out, recipe_len as u64);
+        put_u64(&mut out, pin.wrapper.len() as u64);
+        out.extend_from_slice(&pin.sha256);
+        out.extend_from_slice(pin.key.as_bytes());
+        out.extend_from_slice(&pin.data);
+        if let Some(recipe) = &pin.recipe {
+            out.extend_from_slice(recipe.as_bytes());
+        }
+        out.extend_from_slice(pin.wrapper.as_bytes());
+    }
+    Ok(out)
+}
+
+fn prepare(request: &BindingRestoreDeltaPrepareV1) -> Result<u64, i32> {
+    if request.abi_version != ABI_VERSION || request.record_size != PREPARE_SIZE {
+        return Err(master_store::INVALID);
+    }
+    let Some(byte_len) = request.active_count.checked_mul(16) else {
+        return Err(master_store::LIMIT);
+    };
+    if byte_len != request.active_byte_len {
+        return Err(master_store::INVALID);
+    }
+    if request.active_count > MAX_ACTIVE {
+        return Err(master_store::LIMIT);
+    }
+    if request.active_domain.is_null() && request.active_count != 0 {
+        return Err(master_store::INVALID);
+    }
+    let mut active: Vec<master_store::ObjectId> = Vec::new();
+    let mut seen: HashSet<master_store::ObjectId> = HashSet::new();
+    for i in 0..request.active_count as usize {
+        // SAFETY: caller contract; the count*16 length was checked above.
+        let raw = unsafe { std::slice::from_raw_parts(request.active_domain.add(i * 16), 16) };
+        let id: master_store::ObjectId = raw.try_into().map_err(|_| master_store::INVALID)?;
+        if id == [0; 16] || !seen.insert(id) {
+            return Err(master_store::INVALID);
+        }
+        active.push(id);
+    }
+    // Hold the history lock across the store pin, exactly as
+    // `narwhal_history_restore_masters_v1` does, so the owned capture cannot
+    // retire between validation and pinning.
+    let registry = HISTORY_REGISTRY.get_or_init(|| Mutex::new(history::Registry::default()));
+    let guard = registry.lock().map_err(|_| master_store::POISONED)?;
+    let capture = guard.prepare_binding_restore_delta(request.history, request.payload)?;
+    let pins = master_store::with_store(|s| s.binding_restore_delta_view(capture))?;
+    drop(guard);
+    let captured: HashSet<master_store::ObjectId> = pins.iter().map(|p| p.object).collect();
+    let removals: Vec<master_store::ObjectId> = active
+        .iter()
+        .copied()
+        .filter(|id| !captured.contains(id))
+        .collect();
+    let mut store = deltas()?;
+    if store.deltas.len() >= MAX_DELTAS {
+        return Err(master_store::LIMIT);
+    }
+    let mut token = store.next_token;
+    while token == 0 || store.deltas.contains_key(&token) {
+        token = token.checked_add(1).ok_or(master_store::LIMIT)?;
+    }
+    let bytes = serialize(token, request.history, request.payload, &removals, &pins)?;
+    store.next_token = token.checked_add(1).ok_or(master_store::LIMIT)?;
+    store.deltas.insert(token, Delta { pins, bytes });
+    Ok(token)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn narwhal_binding_restore_delta_abi() -> u32 {
+    ABI_VERSION
+}
+
+/// Prepare an immutable restore delta from the capture payload `history` owns.
+/// On success writes the token to `*token` (never 0); on any failure `*token`
+/// is untouched and no delta exists. Mutates no live binding.
+/// Statuses: 0 ok, 3 invalid (ABI/record size, length mismatch, nil or
+/// duplicate UUID), 5 limit (count overflow, bounds), 6 corrupt,
+/// 7 panic, 8 poisoned, 10 unknown history, 11 unknown payload,
+/// 12 payload owns no masters.
+///
+/// # Safety
+/// `request` addresses one `BindingRestoreDeltaPrepareV1`; when
+/// `active_count > 0`, `active_domain` addresses `active_count * 16` readable
+/// bytes for this call. `token` addresses one writable u64. No pointer is
+/// retained; the active domain is copied before returning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_binding_restore_delta_prepare_v1(
+    request: *const BindingRestoreDeltaPrepareV1,
+    token: *mut u64,
+) -> i32 {
+    if request.is_null() || token.is_null() {
+        return master_store::INVALID;
+    }
+    // SAFETY: caller contract; copies the plain-data request (the pointer
+    // field is copied, then dereferenced only inside `prepare`).
+    let request = unsafe { &*request };
+    match catch_unwind(AssertUnwindSafe(|| prepare(request))) {
+        Ok(Ok(value)) => {
+            // SAFETY: caller provided one exclusive u64.
+            unsafe { *token = value };
+            master_store::OK
+        }
+        Ok(Err(status)) => status,
+        Err(_) => master_store::PANIC,
+    }
+}
+
+/// Read the prepared delta's serialized records. Returns the required byte
+/// length, copying only when it fits: insufficient capacity (including a
+/// zero-capacity length query) leaves `output` byte-for-byte untouched.
+/// Unknown or released token -> a negated status (-1 absent).
+///
+/// # Safety
+/// `output` addresses `capacity` writable bytes (or is null with
+/// `capacity == 0` for a length query). The token must come from `prepare`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_binding_restore_delta_read_v1(
+    token: u64,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if output.is_null() && capacity != 0 {
+        return -(master_store::INVALID as i64);
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, i32> {
+        let store = deltas()?;
+        let delta = store.deltas.get(&token).ok_or(master_store::ABSENT)?;
+        Ok(delta.bytes.clone())
+    }));
+    match result {
+        Ok(Ok(bytes)) => {
+            if bytes.len() <= capacity {
+                // SAFETY: capacity checked; caller owns the output exclusively.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
+                }
+            }
+            bytes.len() as i64
+        }
+        Ok(Err(status)) => -(status as i64),
+        Err(_) => -(master_store::PANIC as i64),
+    }
+}
+
+/// Release `token` and drain its pinned entries exactly once; the token is
+/// dead afterwards. Unknown or already-released token -> 1 (absent).
+///
+/// # Safety
+/// `token` must come from `prepare` and be released at most once by the
+/// caller (concurrent releases are the caller's responsibility).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_binding_restore_delta_release_v1(token: u64) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| -> Result<(), i32> {
+        let mut store = deltas()?;
+        store
+            .deltas
+            .remove(&token)
+            .map(|_| ())
+            .ok_or(master_store::ABSENT)
+    })) {
+        Ok(Ok(())) => master_store::OK,
+        Ok(Err(status)) => status,
+        Err(_) => master_store::PANIC,
+    }
+}
