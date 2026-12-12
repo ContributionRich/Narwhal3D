@@ -262,7 +262,7 @@ const PREFLIGHTS: [(&str, &str); 4] = [
 // only these exact backend registrations/options preserves every existing command,
 // argument and suite-array entry in order, including reviewed PRs256-269/271.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "f695269ad93a6cc4ee42dbd61ff2df3cd7d6b7efcd37657779f3f300280966bb";
+    "1f383cb0626927e4b958900bb8ca99eca9c0ef7bd47e498887ae21557db6ac4a";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -333,7 +333,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
     "74094edfc3c1a8a8384b5825f3ef6d276bbd81200b929763bcea4aba51c1a5e0";
-const REVIEWED_ADDITIONS: [&str; 94] = [
+const REVIEWED_ADDITIONS: [&str; 96] = [
     r#"run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
 "#,
@@ -590,6 +590,36 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_grid_settings_native.py
 "#,
     r#"    spike/test_gumball_rotate_view.py
+"#,
+    // PR #817/#834: in a cargo-capable qualification run the planner-dependent
+    // host suites must execute the staged Rust planner, never pass by skipping.
+    r#"# The automation host suites execute the Rust launch planner staged by the
+# automation-core group; in a cargo-capable qualification run their
+# planner-dependent tests must execute, never pass by skipping.
+if command -v cargo >/dev/null 2>&1; then
+    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
+fi
+"#,
+    // PR #817/#834: stage the fresh automation-core build at the fixed artifact
+    // location the Python launcher resolves; a missing or unstaged planner is
+    // a qualification error, not a silent skip.
+    r#"    # Stage the fresh planner/server binary at the fixed artifact location the
+    # Python launcher resolves (scripts/setup_dev_native.sh does the same for
+    # release builds); the platform and pure groups consume it through
+    # narwhal_mcp.py. Qualification must not proceed on a missing/stale stage:
+    # planner-dependent host tests would otherwise skip and pass unseen.
+    if [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] && gate_live; then
+        [[ -x "$AUTOMATION_SERVER" ]] || {
+            echo "error: automation-core build produced no planner binary at $AUTOMATION_SERVER" >&2
+            exit 1
+        }
+        mkdir -p "$ROOT/artifacts/automation/linux-x86_64"
+        cp "$AUTOMATION_SERVER" "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation"
+        [[ -x "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation" ]] || {
+            echo "error: failed to stage launch planner at artifacts/automation/linux-x86_64/narwhal-automation" >&2
+            exit 1
+        }
+    fi
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
@@ -899,12 +929,30 @@ run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mu
     spike/test_native_runtime_provenance.py
 "#,
     ),
+    // PR #817/#834: the platform and pure groups execute the Rust launch
+    // planner through scripts/narwhal_mcp.py, so they declare an
+    // `--after automation-core` dependency (the group that builds and
+    // stages artifacts/automation/linux-x86_64/narwhal-automation).
+    (
+        "        gate_group platform --after packaging,automation-core\n",
+        "        gate_group platform --after packaging\n",
+    ),
+    (
+        "        gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses\n",
+        "        gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer $gate_uses\n",
+    ),
 ];
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();
     while let Some(line) = lines.next() {
         let mut command = line.trim().to_owned();
+        // Group dependency lines are part of the reviewed dispatch identity:
+        // a `--after`/`--uses` change must re-pin the hash like a suite change.
+        if command.starts_with("gate_group ") {
+            commands.push(command);
+            continue;
+        }
         if !command.starts_with("run \"") {
             continue;
         }
@@ -1016,6 +1064,11 @@ fn exact_preflights_precede_expensive_gate_without_omitting_actual_suites() {
                 preflight_contract(&source.replacen(label, "omitted", 1)).is_err(),
                 "dispatch omission survived: {label}"
             );
+        } else if command.starts_with("gate_group ") {
+            assert!(
+                preflight_contract(&source.replacen(command, "omitted", 1)).is_err(),
+                "gate dependency omission survived: {command}"
+            );
         } else {
             let (_, paths) = command.split_once(':').unwrap();
             for path in paths.split_whitespace() {
@@ -1029,6 +1082,65 @@ fn exact_preflights_precede_expensive_gate_without_omitting_actual_suites() {
         }
     }
     preflight_contract(&source).unwrap();
+}
+
+#[test]
+fn launch_planner_staging_precedes_declared_consumers() {
+    // PR #817/#834: the automation-core group builds and stages the Rust
+    // launch planner at the fixed artifact location; the platform and pure
+    // groups declare `--after automation-core` so the parallel gate cannot
+    // start their planner-dependent suites before the stage exists, and a
+    // cargo-capable run requires the planner instead of skipping on it.
+    let source = runner();
+    preflight_contract(&source).unwrap();
+    let at = |needle: &str| {
+        source
+            .find(needle)
+            .unwrap_or_else(|| panic!("run_tests.sh lacks {needle:?}"))
+    };
+    let export = at("    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1\n");
+    let first_run = at("\nrun \"");
+    let core_group = at("gate_group automation-core --after ui-core,observer");
+    let build = at("run \"Rust automation-core build\"");
+    let stage = at(
+        "cp \"$AUTOMATION_SERVER\" \"$ROOT/artifacts/automation/linux-x86_64/narwhal-automation\"",
+    );
+    let next_group = at("gate_group automation-driver-build");
+    let platform = at("gate_group platform --after packaging,automation-core");
+    let pure = at("--after native-products,ui-core,observer,automation-core $gate_uses");
+    assert!(
+        export < first_run,
+        "planner requirement must precede every suite"
+    );
+    assert!(
+        core_group < build && build < stage && stage < next_group,
+        "staging must run inside the automation-core group after its build"
+    );
+    assert!(
+        stage < platform && stage < pure,
+        "planner consumers must be declared after the staging group"
+    );
+    for (old, new) in [
+        (
+            "gate_group platform --after packaging,automation-core",
+            "gate_group platform --after packaging",
+        ),
+        (
+            "--after native-products,ui-core,observer,automation-core $gate_uses",
+            "--after native-products,ui-core,observer $gate_uses",
+        ),
+        ("    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1\n", ""),
+        (
+            "        cp \"$AUTOMATION_SERVER\" \"$ROOT/artifacts/automation/linux-x86_64/narwhal-automation\"\n",
+            "",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "mutation anchor: {old}");
+        assert!(
+            preflight_contract(&source.replacen(old, new, 1)).is_err(),
+            "planner staging/dependency mutation survived: {old}"
+        );
+    }
 }
 
 // Per-run scratch ownership. Unowned per-run `/var/tmp` targets once filled the disk

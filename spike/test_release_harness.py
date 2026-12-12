@@ -144,6 +144,7 @@ NEW_SOURCES = (
 
     'native/automation_core/Cargo.toml', 'native/automation_core/Cargo.lock',
     'native/automation_core/src/main.rs', 'native/automation_core/src/protocol.rs',
+    'native/automation_core/src/mcp_launch_resolution.rs',
     'native/geometry_core/src/surfacing.rs', 'native/geometry_core/cpp/sweep_adapter.inc',
     'narwhal3d/automation_tools.py',
     'narwhal3d/automation_host.py', 'narwhal3d/ai_settings_popup.py',

@@ -14,6 +14,7 @@ pub mod groups;
 pub mod host_service;
 pub mod http_transport;
 pub mod json;
+pub mod mcp_launch_resolution;
 pub mod modeling;
 pub mod modeling_quality;
 pub mod plan;

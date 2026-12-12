@@ -179,6 +179,13 @@ class LoopbackContractTests(unittest.TestCase):
         self.addCleanup(lambda: sys.modules.pop(self.cli_name, None))
 
     def test_windows_runtime_key_and_environment_isolation(self):
+        try:
+            self.cli._planner_binary()
+        except self.cli.LaunchError:
+            if os.environ.get("NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER") == "1":
+                self.fail("native launch planner unavailable in qualification run; "
+                          "stage it at artifacts/automation/<key>/ first")
+            self.skipTest("native launch planner unavailable; build native/automation_core first")
         with patch.object(self.cli.sys, "platform", "win32"), \
              patch.object(self.cli.platform, "machine", return_value="AMD64"):
             self.assertEqual(self.cli.runtime_key(), "windows-x86_64")
@@ -201,6 +208,12 @@ class LoopbackContractTests(unittest.TestCase):
                     "SYSTEMROOT": r"C:\Windows",
                     "OPENAI_API_KEY": "private-canary",
                     "PYTHONPATH": r"C:\evil",
+                    "PYTHONHOME": r"C:\evil",
+                    "LD_PRELOAD": r"C:\evil.dll",
+                    "BASH_ENV": r"C:\evil",
+                    "DISPLAY": ":evil",
+                    "HOME": r"C:\evil-home",
+                    "NARWHAL_AUTOMATION_SERVER": r"C:\evil.exe",
                     "NARWHAL_GEOMETRY_CORE": r"C:\evil.dll",
                 },
                 bridge_addr="127.0.0.1:41234",
@@ -209,12 +222,26 @@ class LoopbackContractTests(unittest.TestCase):
             )
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertNotIn("PYTHONPATH", env)
+            self.assertNotIn("PYTHONHOME", env)
+            self.assertNotIn("LD_PRELOAD", env)
+            self.assertNotIn("BASH_ENV", env)
+            self.assertNotIn("DISPLAY", env)
+            self.assertNotIn("HOME", env)
+            self.assertNotIn("NARWHAL_AUTOMATION_SERVER", env)
             self.assertNotIn("NARWHAL_GEOMETRY_CORE", env)
             self.assertNotIn("NARWHAL_AUTOMATION_FD", env)
+            self.assertEqual(env["SYSTEMROOT"], r"C:\Windows")
             self.assertEqual(env["NARWHAL_AUTOMATION_ADDR"], "127.0.0.1:41234")
             self.assertEqual(env["NARWHAL_AUTOMATION_LIFETIME_ADDR"], "127.0.0.1:41235")
             self.assertEqual(env["NARWHAL_AUTOMATION_TOKEN"], TOKEN)
             self.assertEqual(env["NARWHAL_AUTOMATION_SESSION"], SESSION)
+            # Fixed Windows PATH: bundled bin first, then System32, then the
+            # Windows root, joined by the host path separator.
+            sep = self.cli.os.pathsep
+            self.assertTrue(env["PATH"].startswith(
+                str(root / "runtime" / "windows-x86_64" / "bin") + sep))
+            self.assertIn("System32", env["PATH"])
+            self.assertTrue(env["PATH"].endswith(sep + r"C:\Windows"))
 
     def test_launcher_accept_single_peer_and_refuse_wrong_token(self):
         listener, addr = self.cli._bind_loopback_listener()

@@ -328,14 +328,32 @@ impl ServerHandler for Server {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
-    let code = run().await;
-    // No unbounded runtime wait on a blocking stdio fallback after pipe closure.
-    if let Err(code) = code {
-        eprintln!("narwhal automation: {code}");
-        std::process::exit(1);
+fn main() {
+    // Bounded launcher-policy mode: the Python host launcher asks the bundled
+    // binary for a fixed runtime/environment plan (one JSON packet on stdin,
+    // one JSON reply on stdout) before supervising the MCP server. This mode
+    // never connects the bridge and never reads the process environment.
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == narwhal_automation::mcp_launch_resolution::CLI_FLAG)
+    {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let code = narwhal_automation::mcp_launch_resolution::run_cli(stdin.lock(), stdout.lock());
+        std::process::exit(code);
     }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let code = run().await;
+        // No unbounded runtime wait on a blocking stdio fallback after pipe closure.
+        if let Err(code) = code {
+            eprintln!("narwhal automation: {code}");
+            std::process::exit(1);
+        }
+    });
 }
 
 async fn run() -> Result<(), &'static str> {
