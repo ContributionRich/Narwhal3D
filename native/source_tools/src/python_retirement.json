@@ -2952,6 +2952,32 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-coil-small-fallback",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_coil"
+      ],
+      "inline": true,
+      "bytes": 3761,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_coil.rs narwhal_pure_core_preview_compute_coil_v1 (reusing narwhal_pure_core_coil_preview)",
+      "status": "retired",
+      "reachable": "none: preview_coil delegates all Helix/Spiral preview stages, axis/frame/radius/turns computation, and display sampling directly to narwhal3d/native_preview.py::coil with no 241-point crossover or Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_coil.rs",
+          "spike/test_coil_preview.py",
+          "spike/test_native_coil_preview.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_coil.rs reverse flag forced false: independent_literal_controls_below_old_threshold RED (reverse index 6 axis 1 got 2 expected -2)",
+          "narwhal3d/preview.py preview_coil swallows NativePreviewError and returns []: spike/test_native_coil_preview.py missing-library check RED (6/7 passed)"
+        ]
+      },
+      "issue": 751,
+      "note": "Deleted NATIVE_COIL_PREVIEW_MIN_POINTS, _coil_axis, and the Python axis/frame/radius/turns/trigonometric fallback loop from narwhal3d/preview.py; preview_coil remains as a 4-line host wrapper delegating to narwhal3d/native_preview.py::coil."
     }
   ]
 }
