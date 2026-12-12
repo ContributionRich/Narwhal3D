@@ -217,17 +217,10 @@ def control_point_curve_polyline(control, max_degree=3,
 
 
 def preview_curve(args, cursor, plane, cmd=None):
-    """`Curve`/`InterpCrv`: the SMOOTH curve the picks define, not the chain.
-
-    The cursor is treated as the next control point, so the curve flexes as you
-    move -- which is what the reference CAD application shows. See `control_point_curve_polyline`.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
+    """`Curve`: display-only smooth curve packet from control picks via required Rust."""
+    from .native_preview import curve_packet
     degree = int(getattr(cmd, "opt", {}).get("Degree", "3"))
-    smooth = control_point_curve_polyline(pts + [cursor], max_degree=degree)
-    return [smooth] if smooth else []
+    return curve_packet(args, cursor, degree, CURVE_PREVIEW_PER_SPAN)
 
 
 def preview_interpcrv(args, cursor, plane):

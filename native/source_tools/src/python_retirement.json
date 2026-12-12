@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-curve-command-packet",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_curve"
+      ],
+      "bytes": 238,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_curve.rs narwhal_pure_core_preview_curve_packet_v1 (reusing bspline::control_point_curve_polyline)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_curve reads only the command Degree option and delegates pick-to-packet construction, cursor append, degree clamping, and B-spline sampling to narwhal_pure_core_preview_curve_packet_v1 via narwhal3d/native_preview.py::curve_packet with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_curve.rs",
+          "spike/test_preview_curve_native.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_curve.rs curve_preview_packet forces degree=1 (control polygon instead of cubic): cubic_literal_control_endpoints_and_midpoint, front_frame_world_cvs_are_not_reprojected, degree_clamping_and_polygon_and_multispan_modes, and c_abi_two_pass_size_query_and_transactional_guarantees RED"
+        ]
+      },
+      "issue": 733,
+      "note": "Inline retirement: deleted Python pick extraction, empty-pick short-circuit, cursor append, and single-row shape assembly inside preview_curve (-238 bytes in narwhal3d/preview.py); thin host wrapper remains only to read cmd.opt['Degree'] and call narwhal3d/native_preview.py::curve_packet."
     }
   ]
 }

@@ -164,3 +164,94 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class CurvePacketMetadata(C.Structure):
+    _fields_ = [("position_values", C.c_size_t), ("row_count", C.c_size_t),
+                ("row_offsets_len", C.c_size_t)]
+
+
+_curve_packet_cache = None
+
+
+def _curve_packet_binding():
+    global _curve_packet_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _curve_packet_cache is not None and _curve_packet_cache[0] == key:
+        return _curve_packet_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _curve_packet_cache is not None and _curve_packet_cache[0] == key:
+            return _curve_packet_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_curve_packet_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.c_int32, C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(CurvePacketMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required curve preview library missing or stale: {path}: {exc}") from exc
+        _curve_packet_cache = key, fn
+        return fn
+
+
+def curve_packet(args, cursor, max_degree=3, per_span=12):
+    """Required Rust Curve command-shape preview packet; Python owns ctypes marshalling only."""
+    global _native_calls
+    fn = _curve_packet_binding()
+    pts = []
+    for item in (args or ()):
+        if (isinstance(item, (tuple, list)) and len(item) == 3 and
+                all(isinstance(c, (int, float)) for c in item)):
+            if len(pts) >= 99999:
+                raise PreviewInputError("curve preview exceeds 99999 picks")
+            pts.append(_point(item))
+    cur = array.array("d", _point(cursor))
+    try:
+        deg = operator.index(max_degree)
+        span = operator.index(per_span)
+    except TypeError as exc:
+        raise PreviewInputError("curve degree/per_span must be integers") from exc
+    if span < 0 or span > 1024:
+        raise PreviewInputError("curve preview per_span must be in 0..1024")
+    deg_c = max(-2147483648, min(deg, 2147483647))
+    picks_buf = array.array("d", (v for p in pts for v in p))
+    picks_ptr = (C.c_double * len(picks_buf)).from_buffer(picks_buf) if picks_buf else None
+    cur_ptr = (C.c_double * 3).from_buffer(cur)
+    meta = CurvePacketMetadata()
+    code = fn(picks_ptr, len(pts), cur_ptr, deg_c, span, None, 0, None, 0, C.byref(meta))
+    if code == 0 and meta.row_count == 0 and meta.position_values == 0 and meta.row_offsets_len == 0:
+        _native_calls += 1
+        return []
+    if code == -2:
+        raise PreviewInputError("native curve preview refused nonfinite, malformed or excessive input")
+    if (code != -3 or meta.row_count == 0 or meta.row_offsets_len != meta.row_count + 1 or
+            not 0 < meta.position_values <= 3000000 or meta.position_values % 3):
+        raise NativePreviewError(f"native curve preview size protocol failure: {code}")
+    pos = array.array("d", bytes(meta.position_values * 8))
+    offs = (C.c_size_t * meta.row_offsets_len)()
+    req_pos, req_offs, req_rows = meta.position_values, meta.row_offsets_len, meta.row_count
+    code = fn(picks_ptr, len(pts), cur_ptr, deg_c, span,
+              (C.c_double * req_pos).from_buffer(pos), req_pos,
+              offs, req_offs, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native curve preview produced nonfinite output")
+    if (code != 0 or meta.position_values != req_pos or
+            meta.row_offsets_len != req_offs or meta.row_count != req_rows):
+        raise NativePreviewError(f"native curve preview output protocol failure: {code}")
+    rows = []
+    for i in range(req_rows):
+        s, e = offs[i] * 3, offs[i + 1] * 3
+        if s > e or e > req_pos:
+            raise NativePreviewError("native curve preview returned invalid row offsets")
+        rows.append(list(zip(pos[s:e:3], pos[s + 1:e:3], pos[s + 2:e:3])))
+    _native_calls += 1
+    return rows
