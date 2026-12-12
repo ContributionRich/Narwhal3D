@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "polyhedron-signed-volume-inline",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_polyhedron_signed_volume"
+      ],
+      "bytes": 245,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/preview_compute_polyhedron_winding.rs narwhal_pure_core_polyhedron_signed_volume_v1 via narwhal3d/native_preview.py",
+      "status": "retired",
+      "reachable": "none: bridge._polyhedron_signed_volume delegates strictly to native_preview.polyhedron_signed_volume (fail-closed NativePreviewError/PreviewInputError on missing/stale library or invalid input; no Python numeric fallback)",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/preview_compute_polyhedron_winding.rs",
+          "native/pure_core/tests/preview_compute_polyhedron_winding.rs",
+          "spike/test_bug104_subobject_move.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_polyhedron_winding.rs normalize Newell vector before dot product: literal_unit_tetrahedron_outward_inward_translated_and_scaled RED (expected 1/6, got 1/(6*sqrt(3)))"
+        ]
+      },
+      "issue": 753,
+      "note": "Inline retirement: deleted the Python 1-based face-loop gathering, occt._newell dot product, and signed sum body inside bridge._polyhedron_signed_volume; retained the thin host wrapper and move_subobject's tol*size*size guard, and kept shared occt._newell for its other callers.",
+      "inline": true
     }
   ]
 }

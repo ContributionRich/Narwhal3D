@@ -5,6 +5,7 @@ and nonfinite computed coordinates are explicitly refused. No Python math replay
 """
 import array
 import ctypes as C
+import math
 import operator
 import os
 from pathlib import Path
@@ -164,3 +165,106 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+_MAX_POLYHEDRON_VERTICES = 1_000_000
+_MAX_POLYHEDRON_LOOPS = 1_000_000
+_MAX_POLYHEDRON_INDICES = 4_000_000
+_polyhedron_winding_cache = None
+_polyhedron_winding_calls = 0
+
+
+def _polyhedron_winding_binding():
+    global _polyhedron_winding_cache
+    raw_env = os.environ.get("NARWHAL_PURE_CORE")
+    if raw_env == "":
+        raise NativePreviewError(
+            "NARWHAL_PURE_CORE is set to an empty string; refusing packaged fallback"
+        )
+    key = raw_env or "<packaged>"
+    if _polyhedron_winding_cache is not None and _polyhedron_winding_cache[0] == key:
+        return _polyhedron_winding_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _polyhedron_winding_cache is not None and _polyhedron_winding_cache[0] == key:
+            return _polyhedron_winding_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required polyhedron winding ABI version mismatch")
+            fn = lib.narwhal_pure_core_polyhedron_signed_volume_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_uint32), C.c_size_t,
+                C.POINTER(C.c_uint32), C.c_size_t,
+                C.POINTER(C.c_double),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(
+                f"required polyhedron winding library missing or stale: {path}: {exc}"
+            ) from exc
+        _polyhedron_winding_cache = (key, fn, lib)
+        return fn
+
+
+def _u32_buffer(values):
+    if not values:
+        return None
+    if values.itemsize == C.sizeof(C.c_uint32):
+        return (C.c_uint32 * len(values)).from_buffer(values)
+    return (C.c_uint32 * len(values))(*values)
+
+
+def polyhedron_signed_volume(verts, faces):
+    """Required Rust signed volume for exact all-planar polyhedron face loops."""
+    global _polyhedron_winding_calls
+    fn = _polyhedron_winding_binding()
+    flat_verts = array.array("d")
+    vertex_count = 0
+    for pt in verts:
+        vertex_count += 1
+        if vertex_count > _MAX_POLYHEDRON_VERTICES:
+            raise PreviewInputError("polyhedron vertex count exceeds native bound")
+        flat_verts.extend(_point(pt))
+    indices = array.array("I")
+    lengths = array.array("I")
+    for loops in faces:
+        for loop in loops:
+            if len(lengths) >= _MAX_POLYHEDRON_LOOPS:
+                raise PreviewInputError("polyhedron loop count exceeds native bound")
+            start = len(indices)
+            for raw_idx in loop:
+                if isinstance(raw_idx, bool):
+                    raise PreviewInputError("polyhedron vertex index must be an integer")
+                try:
+                    idx = operator.index(raw_idx)
+                except TypeError as exc:
+                    raise PreviewInputError("polyhedron vertex index must be an integer") from exc
+                if idx < 0 or idx > 0xFFFFFFFF:
+                    raise PreviewInputError("polyhedron 1-based vertex index out of range")
+                if len(indices) >= _MAX_POLYHEDRON_INDICES:
+                    raise PreviewInputError("polyhedron index count exceeds native bound")
+                indices.append(idx)
+            lengths.append(len(indices) - start)
+    v_buf = (C.c_double * len(flat_verts)).from_buffer(flat_verts) if flat_verts else None
+    i_buf = _u32_buffer(indices)
+    l_buf = _u32_buffer(lengths)
+    out = C.c_double(math.nan)
+    code = fn(v_buf, vertex_count, i_buf, len(indices), l_buf, len(lengths), C.byref(out))
+    if code == -2:
+        raise PreviewInputError(
+            "native polyhedron signed volume refused malformed, out-of-range, nonfinite, or excessive input"
+        )
+    if code != 0:
+        raise NativePreviewError(f"native polyhedron signed volume protocol status {code}")
+    volume = float(out.value)
+    if not math.isfinite(volume):
+        raise NativePreviewError("native polyhedron signed volume returned nonfinite value")
+    _polyhedron_winding_calls += 1
+    return volume
