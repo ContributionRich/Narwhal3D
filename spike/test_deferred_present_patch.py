@@ -122,7 +122,7 @@ expected_host_inputs = ["$ROOT_DIR/native/host_core/" + name for name in (
 expected_mapping = """logical_inputs = (
     ("blender_patches/apply_narwhal3d_branding.py", Path(sys.argv[6])),
     ("blender_patches/apply_app_drawn.py", Path(sys.argv[7])),
-    ("blender_patches/apply_cad_boundary_wires.py", Path(sys.argv[8])),
+    ("blender_patches/boundary_wire_patcher.rs", Path(sys.argv[8])),
     ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[9])),
     ("blender_patches/apply_statusbar_height.py", Path(sys.argv[10])),
     ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[11])),

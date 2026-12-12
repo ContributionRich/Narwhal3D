@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = (
-    'apply_narwhal3d_branding.py', 'apply_app_drawn.py', 'apply_cad_boundary_wires.py',
+    'apply_narwhal3d_branding.py', 'apply_app_drawn.py', 'boundary_wire_patcher.rs',
     'apply_deferred_first_present.py', 'apply_statusbar_height.py',
     'narwhal3d_app_icon.svg', 'narwhal3d_window_icons.json', 'apply_window_overlay.py',
     'apply_preclose.rs',
@@ -184,12 +184,14 @@ def run_checks(check):
             (patches / name).write_text(prelude + body)
         execute(codes['PatchDriver'], (source, patches))
         expected = [['branding', str(source), str(patches / NAMES[5])]] + [
-            [name, str(source / 'source/blender')] for name in (NAMES[1], NAMES[2], NAMES[3], NAMES[4], 'apply_window_overlay.py')]
+            [name, str(source / 'source/blender')] for name in (NAMES[1], NAMES[3], NAMES[4], 'apply_window_overlay.py')]
         check([json.loads(line) for line in calls.read_text().splitlines()] == expected,
-              'driver applies all six patches in order with correct checkout/source-blender roots')
+              'driver applies all five Python patches in order with correct checkout/source-blender roots (boundary wires run via the Rust patcher)')
         # Run the original missing-deferred-patch bug against the same assertion.
         calls.unlink()
-        broken = codes['PatchDriver'].replace(', "apply_deferred_first_present.py"', '')
+        broken = codes['PatchDriver'].replace(
+            'for name in ("apply_app_drawn.py", "apply_deferred_first_present.py"):',
+            'for name in ("apply_app_drawn.py",):')
         execute(broken, (source, patches))
         check([json.loads(line) for line in calls.read_text().splitlines()] != expected,
               'MUTATION RED: dropping deferred presentation fails the patch-call contract')

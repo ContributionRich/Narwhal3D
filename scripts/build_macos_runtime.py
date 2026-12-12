@@ -12,6 +12,7 @@ import importlib.util
 import json
 import platform
 import subprocess
+import tempfile
 from pathlib import Path
 
 BLENDER = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c"
@@ -20,7 +21,7 @@ MAC_LIBS = "a76ef917b4849ba2b1b1deb1a643e131a884a63b"
 BLENDER_REMOTE = "https://projects.blender.org/blender/blender.git"
 PATCHES = (
     "apply_narwhal3d_branding.py", "apply_app_drawn.py",
-    "apply_cad_boundary_wires.py", "apply_deferred_first_present.py",
+    "boundary_wire_patcher.rs", "apply_deferred_first_present.py",
     "apply_statusbar_height.py", "apply_window_overlay.py",
     "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json",
 )
@@ -51,8 +52,19 @@ def inputs(root: Path) -> dict[str, str]:
     return result
 
 
+def patch_boundary_wires(root: Path, source: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="narwhal-boundary-patcher-") as temporary:
+        tool = Path(temporary) / "boundary_wire_patcher"
+        run("rustc", "--edition", "2024", str(root / "blender_patches/boundary_wire_patcher.rs"),
+            "-o", str(tool))
+        run(str(tool), str(source / "source/blender"))
+
+
 def patch(root: Path, source: Path) -> None:
     for index, name in enumerate(PATCHES[:6]):
+        if name == "boundary_wire_patcher.rs":
+            patch_boundary_wires(root, source)
+            continue
         path = root / "blender_patches" / name
         spec = importlib.util.spec_from_file_location(f"mac_patch_{index}", path)
         assert spec and spec.loader

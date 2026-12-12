@@ -289,7 +289,7 @@ foreach ($OwnedPath in @($NarwhalSource, $BlenderSource, $OcctSource, $BuildDire
 }
 $RuntimeMarker = Join-Path $BuildDirectory "bin\.narwhal3d-native-runtime.json"
 $NativeInputNames = @(
-    "apply_narwhal3d_branding.py", "apply_app_drawn.py", "apply_cad_boundary_wires.py",
+    "apply_narwhal3d_branding.py", "apply_app_drawn.py", "boundary_wire_patcher.rs",
     "apply_deferred_first_present.py", "apply_statusbar_height.py",
     "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.py",
     "apply_preclose.rs"
@@ -317,6 +317,30 @@ function Invoke-PreclosePatch([switch]$Check) {
     $PrecloseArguments = @((Join-Path $BlenderSource 'source\blender'))
     if ($Check) { $PrecloseArguments += '--check' }
     Run-Native $PrecloseTool $PrecloseArguments 'apply or verify current native preclose source'
+}
+function Invoke-BoundaryWirePatch([switch]$Check) {
+    # Same CRLF discipline as the preclose patch: the Rust patcher matches
+    # canonical LF anchors; normalize only during application, never check.
+    if (-not $Check) {
+        foreach ($Relative in @('makesdna\DNA_mesh_types.h', 'makesrna\intern\rna_mesh.cc',
+                                 'draw\intern\mesh_extractors\extract_mesh_vbo_edge_fac.cc')) {
+            $SourceFile = Join-Path (Join-Path $BlenderSource 'source\blender') $Relative
+            $OriginalText = [IO.File]::ReadAllText($SourceFile)
+            $CanonicalText = $OriginalText.Replace("`r`n", "`n")
+            if ($OriginalText -ne $CanonicalText) {
+                [IO.File]::WriteAllText($SourceFile, $CanonicalText, (New-Object Text.UTF8Encoding($false)))
+            }
+        }
+    }
+    $RustupCommand = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $PinnedRustup = if ($RustupCommand) { $RustupCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe' }
+    if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw 'rustup.exe is required for the native CAD boundary-wire patch' }
+    $BoundaryTool = Join-Path $Workspace 'apply_narwhal_boundary_wires.exe'
+    Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
+        (Join-Path $PatchDirectory 'boundary_wire_patcher.rs'), '-o', $BoundaryTool) 'compile source-bound CAD boundary-wire patch tool'
+    $BoundaryArguments = @((Join-Path $BlenderSource 'source\blender'))
+    if ($Check) { $BoundaryArguments += '--check' }
+    Run-Native $BoundaryTool $BoundaryArguments 'apply or verify current native CAD boundary-wire source'
 }
 if ($RebuildRuntime) {
     # Fail before resetting either clone or touching the retained build tree.
@@ -493,7 +517,7 @@ def load(name, path):
 branding = load("narwhal_branding", patch_dir / "apply_narwhal3d_branding.py")
 changed = branding.apply(str(source), str(patch_dir / "narwhal3d_app_icon.svg"))
 print(f"branding changed {len(changed)} path(s)")
-for name in ("apply_app_drawn.py", "apply_cad_boundary_wires.py", "apply_deferred_first_present.py"):
+for name in ("apply_app_drawn.py", "apply_deferred_first_present.py"):
     module = load("narwhal_" + name.replace(".py", ""), patch_dir / name)
     module.SRC = str(source / "source" / "blender")
     module.main()
@@ -507,6 +531,7 @@ for name in ("apply_statusbar_height.py", "apply_window_overlay.py"):
 Remove-Item -LiteralPath $RuntimeMarker -Force -ErrorAction SilentlyContinue
 Run-Native $Python @('-B', $PatchDriver, $BlenderSource, $PatchDirectory) "apply Narwhal native patches"
 Invoke-PreclosePatch
+Invoke-BoundaryWirePatch
 
 if (-not $RebuildRuntime -and (Test-Path -LiteralPath $BuildDirectory)) {
     Log "Removing prior build output while retaining downloaded Blender libraries"
@@ -707,6 +732,7 @@ print(json.dumps({'native_ui_api': 'ok', 'ui_scale': scale, 'background': bpy.ap
                   'statusbar_logical_pixels': 37}))
 '@ | Set-Content -LiteralPath $RuntimeApiProbe -Encoding UTF8
 $NativeRuntimeDirectory = Join-Path $BuildDirectory 'bin'
+Invoke-BoundaryWirePatch -Check
 Invoke-PreclosePatch -Check
 $ProvenanceArguments = @('-B', $ProvenanceDriver, 'check', $BlenderSource, $PatchDirectory,
                         $NativeRuntimeDirectory, $BlenderRevision) + $NativeInputNames
