@@ -22,6 +22,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
             name,
             "narwhal.model"
                 | "narwhal.model_result"
+                | "narwhal.negative_space_design"
                 | "narwhal.inspect"
                 | "narwhal.measure"
                 | "narwhal.frame"
@@ -98,6 +99,10 @@ fn tool_list() -> Vec<Tool> {
                 "Poll the canonical pending/final result by request_id. Errors include rollback/unknown outcomes; never infer completion from timeout.",
             ),
             (
+                "narwhal.negative_space_design",
+                "Compile 1-8 explicit world-Z cylindrical cutters in an existing analytic solid into a reviewable exact Boolean Difference batch staged for local human approval. Poll narwhal.model_result with the original request_id; never replay mutations.",
+            ),
+            (
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
             ),
@@ -116,6 +121,7 @@ fn tool_list() -> Vec<Tool> {
                         .read_only(!matches!(
                             name,
                             "narwhal.model"
+                                | "narwhal.negative_space_design"
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
@@ -123,7 +129,10 @@ fn tool_list() -> Vec<Tool> {
                         .destructive(false)
                         .idempotent(!matches!(
                             name,
-                            "narwhal.model" | "narwhal.export" | "narwhal.capture_view"
+                            "narwhal.model"
+                                | "narwhal.negative_space_design"
+                                | "narwhal.export"
+                                | "narwhal.capture_view"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

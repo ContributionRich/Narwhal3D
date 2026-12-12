@@ -104,7 +104,10 @@ fn call(reply: &mut Reply, id: &str, name: &str, args: &Value) -> Result<(), &'s
         return Err("invalid_tool_call");
     }
     let arguments = args.as_object().ok_or("invalid_arguments")?;
-    let argument_limit = if name == "narwhal_model" {
+    let argument_limit = if matches!(
+        name,
+        "narwhal_model" | crate::negative_space_design::TOOL_NAME
+    ) {
         MAX_MODELING_TOOL_ARGUMENT_BYTES
     } else {
         MAX_TOOL_ARGUMENT_BYTES

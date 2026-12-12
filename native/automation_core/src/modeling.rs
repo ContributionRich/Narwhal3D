@@ -740,8 +740,55 @@ impl Batch {
             if matches!(step.action, Action::Cap { .. }) && fact["airtight"] != true {
                 return Err("modeling_cap_solid_unverified");
             }
+            if self.step_subtracts_cylinder(step) {
+                if let Some(face_types) = fact["face_types"].as_object()
+                    && face_types
+                        .get("CYLINDER")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        == 0
+                {
+                    return Err("absent_subtraction_not_reported_as_hole");
+                }
+                if let Some(source_vol) = output
+                    .get("source_volume")
+                    .and_then(Value::as_f64)
+                    .or_else(|| fact.get("source_volume").and_then(Value::as_f64))
+                {
+                    let result_vol = fact["volume"].as_f64().ok_or("modeling_receipt_invalid")?;
+                    let min_removal = tolerance.max(1e-7).max(source_vol * 1e-7);
+                    if !source_vol.is_finite()
+                        || !result_vol.is_finite()
+                        || source_vol - result_vol <= min_removal
+                    {
+                        return Err("absent_subtraction_not_reported_as_hole");
+                    }
+                }
+            }
         }
         Ok(())
+    }
+    pub(crate) fn step_subtracts_cylinder(&self, step: &Step) -> bool {
+        let Action::Boolean {
+            right,
+            kind: BooleanKind::Difference,
+            ..
+        } = &step.action
+        else {
+            return false;
+        };
+        let Some(right_step) = self.steps.iter().find(|s| s.id == *right) else {
+            return false;
+        };
+        match &right_step.action {
+            Action::Cylinder { .. } => true,
+            Action::Transform { source, .. } => self
+                .steps
+                .iter()
+                .find(|s| s.id == *source)
+                .is_some_and(|s| matches!(s.action, Action::Cylinder { .. })),
+            _ => false,
+        }
     }
     pub fn targets(&self) -> Vec<String> {
         let mut targets = std::collections::BTreeSet::new();
@@ -1100,6 +1147,32 @@ impl Gate {
                 {
                     return Err("modeling_curve_unverified");
                 }
+                if r.batch.step_subtracts_cylinder(step) {
+                    if let Some(face_types) = fact["face_types"].as_object()
+                        && face_types
+                            .get("CYLINDER")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0)
+                            == 0
+                    {
+                        return Err("absent_subtraction_not_reported_as_hole");
+                    }
+                    if let Some(source_vol) = output
+                        .get("source_volume")
+                        .and_then(Value::as_f64)
+                        .or_else(|| fact.get("source_volume").and_then(Value::as_f64))
+                    {
+                        let result_vol =
+                            fact["volume"].as_f64().ok_or("modeling_receipt_invalid")?;
+                        let min_removal = r.context.tolerance.max(1e-7).max(source_vol * 1e-7);
+                        if !source_vol.is_finite()
+                            || !result_vol.is_finite()
+                            || source_vol - result_vol <= min_removal
+                        {
+                            return Err("absent_subtraction_not_reported_as_hole");
+                        }
+                    }
+                }
             }
         }
         if !is_error {
@@ -1273,6 +1346,7 @@ pub fn mcp_schema(name: &str) -> Value {
             json!({"request_id":{"type":"string","maxLength":96}}),
             vec!["request_id"],
         ),
+        "narwhal.negative_space_design" => crate::negative_space_design::mcp_schema(),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
@@ -1297,6 +1371,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.inspect" {
         return crate::catalog::validate_read("narwhal.object_summary", args);
+    }
+    if name == crate::negative_space_design::MCP_TOOL_NAME {
+        return crate::negative_space_design::validate_mcp(args);
     }
     if !matches!(name, "narwhal.model" | "narwhal.model_result") {
         return Err("tool_not_allowed");

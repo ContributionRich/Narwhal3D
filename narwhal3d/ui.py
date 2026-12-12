@@ -6438,7 +6438,7 @@ def _ai_advance_review_batch(batch):
             _ai['state'].focus = False
             bpy.ops.narwhal.ai_visual_consent('INVOKE_DEFAULT')
             return False
-        if call['name'] == 'narwhal_model':
+        if call['name'] in ('narwhal_model', 'narwhal_negative_space_design'):
             from . import ai_modeling
             descriptor = workflow.modeling_exchange('stage_modeling', scope[0],
                 owner=batch['token'], call_id=call['id'], context=ai_modeling.context(app_state, scope[0]))
@@ -6581,7 +6581,7 @@ def _ai_poll_action_review(pending):
 
 
 def _ai_read_results(workflow, outcome, document_context):
-    if any(call['name'] in ('narwhal_model','narwhal_export','narwhal_capture_view','narwhal_create_sphere','narwhal_create_cylinder','narwhal_create_cone')
+    if any(call['name'] in ('narwhal_model','narwhal_negative_space_design','narwhal_export','narwhal_capture_view','narwhal_create_sphere','narwhal_create_cylinder','narwhal_create_cone')
            for call in outcome['response']['tool_calls']):
         return _ai_begin_review_batch(workflow, outcome, document_context)
     from .automation_tools import ApplicationReader

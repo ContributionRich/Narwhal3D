@@ -16,6 +16,7 @@ pub mod http_transport;
 pub mod json;
 pub mod modeling;
 pub mod modeling_quality;
+pub mod negative_space_design;
 pub mod plan;
 pub mod plan_review;
 pub mod plan_schema;
@@ -75,6 +76,30 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
         return Ok(json!({"status":"valid_modeling_mcp"}));
+    }
+    if let Input::CompileNegativeSpaceDesign { design, tolerance } = request {
+        let tol = tolerance.unwrap_or(0.0);
+        let batch = design.compile(tol)?;
+        let targets = batch.targets();
+        return Ok(json!({
+            "status": "negative_space_compiled",
+            "batch": batch,
+            "targets": targets,
+        }));
+    }
+    if let Input::VerifyNegativeSpaceReceipt {
+        batch,
+        source_volume,
+        output,
+        tolerance,
+    } = request
+    {
+        return negative_space_design::verify_subtraction_receipt(
+            &batch,
+            source_volume,
+            &output,
+            tolerance,
+        );
     }
     if let Input::ValidateCreateGroup {
         groups,
@@ -313,6 +338,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             batch,
             context,
         } => conversation.external_modeling(binding, request_id, batch, context),
+        Input::ExternalNegativeSpaceDesign {
+            binding,
+            request_id,
+            design,
+            context,
+        } => conversation.external_negative_space_design(binding, request_id, design, context),
         Input::ExternalModelingResult {
             binding,
             request_id,
@@ -905,8 +936,9 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // 19 agent_definitions() + 3 fixture tools serialized across 3 begin() calls (~104 KB).
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 110_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,
