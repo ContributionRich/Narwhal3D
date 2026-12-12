@@ -332,7 +332,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "8b8242381f56c0c9dd0da3fc1a3a03a7499c09c355d002c07226870bde2597c7";
+    "ef2c641f09dcedf903451e30923c90e325652910c924f9104d565535066a1ab3";
 const REVIEWED_ADDITIONS: [&str; 86] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -576,7 +576,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 24] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 25] = [
     (r#"    spike/test_preferences.py
     spike/test_grid_render.py
 "#, r#"    spike/test_preferences.py
@@ -702,6 +702,18 @@ done
     spike/test_native_interpolate.py
     spike/test_interpolate_owned_boundary.py
     spike/test_native_tween.py
+"#),
+    (r#"    spike/test_native_intersect.py
+    spike/test_pure_core_line_samples_gate.py
+    spike/test_pure_core_polyline_samples_gate.py
+    spike/test_pure_core_polycurve_samples_gate.py
+    spike/test_native_coil_preview.py
+"#, r#"    spike/test_native_intersect.py
+    spike/test_pure_core_nurbs_record_gate.py
+    spike/test_pure_core_line_samples_gate.py
+    spike/test_pure_core_polyline_samples_gate.py
+    spike/test_pure_core_polycurve_samples_gate.py
+    spike/test_native_coil_preview.py
 "#),
     (r#"    spike/test_native_intersect.py
     spike/test_pure_core_nurbs_record_gate.py

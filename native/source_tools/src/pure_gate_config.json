@@ -37,12 +37,8 @@
       "spike/test_catenary.py",
       "spike/test_catenary_owned.py",
       "spike/test_native_intersect.py",
-      "spike/test_pure_core_nurbs_record_gate.py",
-      "spike/test_pure_core_line_samples_gate.py",
       "spike/test_line_samples.py",
-      "spike/test_pure_core_polyline_samples_gate.py",
       "spike/test_polyline_samples.py",
-      "spike/test_pure_core_polycurve_samples_gate.py",
       "spike/test_polycurve_samples.py",
       "spike/test_offset_fit.py",
       "spike/test_planar_area.py",
@@ -144,7 +140,9 @@
       "planar_area_host_cases",
       "aci_colors_host_cases",
       "metadata_host_cases",
-      "printwidths_host_cases"
+      "printwidths_host_cases",
+      "line_samples_host_cases",
+      "nurbs_record_host_cases"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -416,7 +414,9 @@
       "native/pure_core/tests/curvex_record_witnesses.rs",
       "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv",
       "native/pure_core/tests/sample_witnesses.rs",
-      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv"
+      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
+      "native/pure_core/tests/line_samples_host_cases.rs",
+      "native/pure_core/tests/nurbs_record_host_cases.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {

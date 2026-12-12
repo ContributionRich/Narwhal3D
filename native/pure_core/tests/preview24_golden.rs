@@ -218,3 +218,96 @@ fn control_abi_layout_and_legacy_capacity_contract() {
         assert_eq!(out, [123.; 39]);
     }
 }
+
+#[test]
+fn all_818_primitives_and_160_control_curves_match_through_c_abi() {
+    let rows = if cfg!(all(
+        target_os = "windows",
+        target_env = "msvc",
+        target_arch = "x86_64"
+    )) {
+        include_str!("data/preview24_windows_msvc.tsv")
+    } else {
+        include_str!("data/preview24_linux.tsv")
+    };
+    let mut prim_count = 0usize;
+    let mut curve_count = 0usize;
+    for (line_no, line) in rows.lines().enumerate() {
+        let f: Vec<_> = line.split('\t').collect();
+        let op: u32 = f[0].parse().unwrap();
+        let n: i64 = f[1].parse().unwrap();
+        let flags: i64 = f[2].parse().unwrap();
+        let d = values(f[3]);
+        let lengths: Vec<usize> = if f[4].is_empty() {
+            vec![]
+        } else {
+            f[4].split(',').map(|v| v.parse().unwrap()).collect()
+        };
+        let expected = values(f[5]);
+        if op == 10 {
+            let point_count = d.len() / 3;
+            let deg = n.max(0).min(point_count as i64 - 1) as u32;
+            let span = flags.max(0) as u32;
+            let mut out = vec![-9.0; expected.len().max(1)];
+            let mut used = 0u64;
+            let status = unsafe {
+                bspline::narwhal_pure_core_control_point_curve_preview(
+                    d.as_ptr(),
+                    point_count,
+                    deg,
+                    span,
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut used,
+                )
+            };
+            assert_eq!(status, 0, "control ABI case {line_no}");
+            assert_eq!(used as usize, expected.len(), "control ABI len {line_no}");
+            for (j, (a, b)) in out[..expected.len()].iter().zip(&expected).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "control ABI case {line_no}[{j}]");
+            }
+            curve_count += 1;
+        } else {
+            let mut out = vec![-9.0; expected.len().max(1)];
+            let mut meta = Metadata {
+                values: 0,
+                rows: 0,
+                lengths: [0; 3],
+            };
+            let status = unsafe {
+                primitive::narwhal_pure_core_preview_sample_v1(
+                    op,
+                    d.as_ptr(),
+                    d.len(),
+                    n as usize,
+                    flags as u32,
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut meta,
+                )
+            };
+            assert_eq!(status, 0, "primitive ABI case {line_no}");
+            assert_eq!(meta.rows, lengths.len(), "primitive ABI rows {line_no}");
+            assert_eq!(
+                &meta.lengths[..lengths.len()],
+                lengths.as_slice(),
+                "primitive ABI lengths {line_no}"
+            );
+            assert_eq!(
+                meta.values,
+                expected.len(),
+                "primitive ABI values {line_no}"
+            );
+            for (j, (a, b)) in out[..expected.len()].iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "primitive ABI case {line_no}[{j}]"
+                );
+            }
+            prim_count += 1;
+        }
+    }
+    assert_eq!(prim_count, 818);
+    assert_eq!(curve_count, 160);
+}
