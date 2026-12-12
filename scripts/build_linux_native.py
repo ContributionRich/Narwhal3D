@@ -140,6 +140,8 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_library_panel_abi", "narwhal_ui_library_panel_call",
     "narwhal_ui_library_panel_create", "narwhal_ui_library_panel_destroy",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
+    "narwhal_ui_nav_abi", "narwhal_ui_nav_is_competitor", "narwhal_ui_nav_map",
+    "narwhal_ui_nav_mmb_message", "narwhal_ui_nav_rmb_step", "narwhal_ui_nav_tables",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
     "narwhal_ui_sidebar_layout_abi", "narwhal_ui_sidebar_layout_query",
@@ -149,6 +151,7 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
     "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
     "narwhal_ui_theme_abi", "narwhal_ui_theme_query",
+    "narwhal_ui_view_math", "narwhal_ui_view_scene_extent",
 )
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
@@ -177,6 +180,8 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
+    'src/navigation.rs', 'src/navigation_ffi.rs', 'src/navigation_tests.rs',
+    'src/view_math.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -396,6 +401,10 @@ lib.narwhal_ui_statusbar_abi.argtypes = []
 lib.narwhal_ui_statusbar_abi.restype = c.c_uint32
 if lib.narwhal_ui_statusbar_abi() != 1:
     raise RuntimeError("ui-core statusbar ABI mismatch")
+lib.narwhal_ui_nav_abi.argtypes = []
+lib.narwhal_ui_nav_abi.restype = c.c_uint32
+if lib.narwhal_ui_nav_abi() != 1:
+    raise RuntimeError("ui-core navigation ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

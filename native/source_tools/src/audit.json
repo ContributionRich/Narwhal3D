@@ -1764,7 +1764,14 @@
       "native/ui_core/src/statusbar_tests.rs",
       "native/ui_core/tests/data/statusbar370_golden.json",
       "native/ui_core/tests/data/statusbar370_provenance.json",
-      "spike/test_ui_statusbar.py"
+      "spike/test_ui_statusbar.py",
+      "narwhal3d/native_navigation.py",
+      "native/ui_core/src/navigation.rs",
+      "native/ui_core/src/navigation_ffi.rs",
+      "native/ui_core/src/navigation_tests.rs",
+      "native/ui_core/src/view_math.rs",
+      "spike/test_ui_navigate_views.py",
+      "spike/test_ui_navigate_views_gui.py"
     ]
   },
   "FORBIDDEN_EXACT": {

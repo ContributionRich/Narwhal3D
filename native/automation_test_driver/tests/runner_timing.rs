@@ -332,8 +332,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "21185c6611f1b4584afba443128c9839417cd2a30f8770e3ac5d46767e7aad46";
-const REVIEWED_ADDITIONS: [&str; 82] = [
+    "7cdf75d88306c873bed81d32e5b4caa2ec8669eea8a1ccb630a45e927a24b63d";
+const REVIEWED_ADDITIONS: [&str; 84] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -560,6 +560,12 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core statusbar" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_statusbar.py
+"#,
+    r#"    run "Rust UI-core navigation and view math" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_navigate_views.py
+"#,
+    r#"        run "Rust UI-core viewport RMB/MMB navigation live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+            "$PYTHON" -B spike/test_ui_navigate_views_gui.py --launch
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
