@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod resume_reconciliation;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -575,6 +576,23 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
         } => resume_capsule::ResumeCapsule::parse_json(&capsule_json)
             .and_then(|capsule| conversation.resume_from_capsule(binding, capsule, current)),
+        Input::ReconcileResumeCapsule {
+            binding,
+            capsule_json,
+            current,
+            observations,
+            prior_baselines,
+            read_budget,
+        } => resume_capsule::ResumeCapsule::parse_json(&capsule_json).and_then(|capsule| {
+            conversation.reconcile_resume_capsule(
+                binding,
+                capsule,
+                current,
+                observations,
+                prior_baselines,
+                read_budget,
+            )
+        }),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
