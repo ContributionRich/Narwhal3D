@@ -1,319 +1,890 @@
-//! #716 `EdgeSrf` V1 session: offline admission, ordering and plan tests.
+//! #716 `EdgeSrf` V1 session: envelope, ordering and exact-plan tests.
 //!
-//! Every expectation here is a DERIVED control from the documented V1 contract
-//! and the READ compatibility source (`EdgeSrfCmd`, `make_edge_srf`); no
-//! reference-application experiment is claimed.
+//! Every expectation here is a DERIVED control from the documented V1
+//! contract and the READ compatibility source (`EdgeSrfCmd`, `make_edge_srf`);
+//! no reference-application experiment is claimed.
 use narwhal_command_core::other_commands::edgesrf::v1::*;
 
-fn edge(id: u64, owner: &str) -> EdgeRecordV1 {
-    EdgeRecordV1 {
-        occurrence: EdgeOccurrenceV1(id),
-        curve: ExactCurveV1 {
-            owner: owner.into(),
-            part: ExactCurvePartV1::Whole,
-            fingerprint: format!("fp-{owner}"),
-        },
-        closed: false,
-        start: [0.0, 0.0, 0.0],
-        end: [1.0, 0.0, 0.0],
+const DOC: [u8; 16] = [17; 16];
+const REV: u64 = 7;
+
+fn corr(session: u64, request: u64) -> CorrelationV1 {
+    CorrelationV1 {
+        session_id: session,
+        request_id: request,
+        document_id: DOC,
+        document_revision: REV,
     }
 }
 
-fn begin(preselected: Vec<EdgeRecordV1>) -> Session {
-    Session::begin(InputV1 { preselected })
-        .expect("snapshot is admissible")
-        .0
+/// One exact curve boundary fact: byte-ID operand at revision 7 carrying an
+/// edge occurrence of itself, token `E<occurrence>`.
+fn fact(token: &[u8], object: u8, occurrence: u32) -> EdgeFactV1 {
+    EdgeFactV1 {
+        operand: OperandRefV1 {
+            object_id: [object; 16],
+            revision: REV,
+            component: None,
+        },
+        geometry_ref: ExactRefV1 {
+            token: token.to_vec(),
+            geometry_kind: GeometryKindV1::Curve,
+            authority: ExactAuthorityV1::ExactNurbsWithRecipe,
+            recipe_valid: true,
+        },
+        edge_occurrence: Some(ComponentRefV1 {
+            owner_id: [object; 16],
+            kind: ComponentKindV1::Edge,
+            occurrence,
+            revision: REV,
+        }),
+        is_curve: true,
+    }
 }
 
-fn confirm(session: &mut Session) -> PlanV1 {
-    match session.feed(EventV1::Confirm) {
-        Ok(StepV1::AwaitingService(plan)) => plan,
-        other => panic!("expected a pending request, got {other:?}"),
+fn surface(token: &[u8]) -> ExactRefV1 {
+    ExactRefV1 {
+        token: token.to_vec(),
+        geometry_kind: GeometryKindV1::Surface,
+        authority: ExactAuthorityV1::OcctMasterWithRecipe,
+        recipe_valid: true,
+    }
+}
+
+fn input(session: u64, boundaries: Vec<EdgeFactV1>) -> InputV1 {
+    InputV1 {
+        schema_version: 1,
+        correlation: corr(session, 1),
+        operands: boundaries.iter().map(|fact| fact.operand).collect(),
+        frame: None,
+        family: FamilyInputV1 {
+            operation: OperationV1::EdgeSrf,
+            boundaries,
+        },
+    }
+}
+
+fn begin(session: u64, boundaries: Vec<EdgeFactV1>) -> (Session, StepV1) {
+    Session::begin(input(session, boundaries)).expect("snapshot is admissible")
+}
+
+fn parsed(session: u64, request: u64, value: ParsedInputV1) -> EventV1 {
+    EventV1 {
+        schema_version: 1,
+        correlation: corr(session, request),
+        value: EventValueV1::Parsed(value),
+    }
+}
+
+fn reply(
+    session: u64,
+    request: u64,
+    service: ServiceCorrelationV1,
+    result: FamilyServiceResultV1,
+) -> EventV1 {
+    EventV1 {
+        schema_version: 1,
+        correlation: corr(session, request),
+        value: EventValueV1::ServiceReply(ServiceReplyV1 {
+            schema_version: 1,
+            correlation: service,
+            result,
+        }),
+    }
+}
+
+fn confirm(session: &mut Session, session_id: u64, request: u64) -> ServiceRequestV1 {
+    match session.feed(parsed(session_id, request, ParsedInputV1::ConfirmSelection)) {
+        Ok(StepV1 {
+            schema_version: 1,
+            outcome: StepOutcomeV1::AwaitService { request },
+            ..
+        }) => request,
+        other => panic!("expected AwaitService, got {other:?}"),
+    }
+}
+
+fn await_input_code(step: &StepV1) -> Option<ErrorCodeV1> {
+    match &step.outcome {
+        StepOutcomeV1::AwaitInput { diagnostic, .. } => diagnostic.as_ref().map(|error| error.code),
+        _ => None,
+    }
+}
+
+fn built(session: &mut Session, session_id: u64, request: u64) -> PlanV1 {
+    let pending = session
+        .pending_request()
+        .expect("a request is pending")
+        .correlation;
+    match session.feed(reply(
+        session_id,
+        request,
+        pending,
+        FamilyServiceResultV1::EdgeSurfaceBuilt {
+            surface: surface(b"S0"),
+        },
+    )) {
+        Ok(StepV1 {
+            schema_version: 1,
+            outcome: StepOutcomeV1::Ready { plan },
+            ..
+        }) => plan,
+        other => panic!("expected Ready, got {other:?}"),
     }
 }
 
 #[test]
-fn two_three_and_four_edges_are_admitted_in_pick_order() {
-    for count in 2..=4usize {
-        let mut session = begin(Vec::new());
-        for id in 1..=count as u64 {
+fn begin_with_schema_version_2_is_unsupported_and_creates_no_session() {
+    let mut bad = input(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    bad.schema_version = 2;
+    let error = Session::begin(bad).unwrap_err();
+    assert_eq!(error.code, ErrorCodeV1::UnsupportedVersion);
+    assert_eq!(error.schema_version, 1);
+}
+
+#[test]
+fn begin_requires_request_1_nonzero_session_and_non_nil_document() {
+    let mut bad_request = input(41, vec![]);
+    bad_request.correlation.request_id = 2;
+    assert_eq!(
+        Session::begin(bad_request).unwrap_err().code,
+        ErrorCodeV1::OutOfOrderRequest
+    );
+    let mut zero_session = input(41, vec![]);
+    zero_session.correlation.session_id = 0;
+    assert_eq!(
+        Session::begin(zero_session).unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut nil_doc = input(41, vec![]);
+    nil_doc.correlation.document_id = [0; 16];
+    assert_eq!(
+        Session::begin(nil_doc).unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+}
+
+#[test]
+fn four_exact_square_boundaries_survive_in_order_into_a_validated_plan() {
+    let facts: Vec<EdgeFactV1> = (0..4u32)
+        .map(|i| fact(format!("E{i}").as_bytes(), (i + 1) as u8, i))
+        .collect();
+    let (mut session, step) = begin(41, facts.clone());
+    assert_eq!(step.schema_version, 1);
+    assert_eq!(step.correlation, corr(41, 1));
+    assert_eq!(await_input_code(&step), None);
+    assert_eq!(session.next_request_id(), 2);
+
+    let request = confirm(&mut session, 41, 2);
+    assert_eq!(request.schema_version, 1);
+    assert_eq!(
+        request.correlation,
+        ServiceCorrelationV1 {
+            session_id: 41,
+            service_request_id: 1,
+            document_id: DOC,
+            base_revision: REV,
+            kind: FamilyServiceKindV1::BuildEdgeSurface,
+        }
+    );
+    let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &request.request;
+    assert_eq!(boundaries, &facts);
+    let tokens: Vec<&[u8]> = boundaries
+        .iter()
+        .map(|boundary| boundary.geometry_ref.token.as_slice())
+        .collect();
+    assert_eq!(tokens, [b"E0".as_slice(), b"E1", b"E2", b"E3"]);
+
+    let plan = built(&mut session, 41, 3);
+    assert_eq!(plan.schema_version, 1);
+    assert_eq!(plan.correlation, corr(41, 3));
+    assert_eq!(plan.consume_ids, Vec::<[u8; 16]>::new());
+    assert_eq!(
+        plan.history_intent,
+        HistoryIntentV1::ExistingSingleRecordOnApply
+    );
+    assert_eq!(
+        plan.expected_operands,
+        facts.iter().map(|fact| fact.operand).collect::<Vec<_>>()
+    );
+    match &plan.family {
+        FamilyPlanV1::EdgeSurface {
+            ordered_boundary_refs,
+            surface: built_surface,
+            producer: ProducerV1::ExactEdgePatch,
+        } => {
+            assert_eq!(ordered_boundary_refs, &facts);
+            assert_eq!(built_surface, &surface(b"S0"));
+        }
+    }
+    plan.validate().expect("emitted plan validates");
+    assert!(session.is_closed());
+
+    // A cloned plan restamped to version 2 must not validate.
+    let mut restamped = plan.clone();
+    restamped.schema_version = 2;
+    assert_eq!(
+        restamped.validate().unwrap_err().code,
+        ErrorCodeV1::UnsupportedVersion
+    );
+}
+
+#[test]
+fn two_and_three_boundaries_use_the_same_ordered_request_shape() {
+    for count in 2..=3usize {
+        let facts: Vec<EdgeFactV1> = (0..count as u32)
+            .map(|i| fact(format!("E{i}").as_bytes(), (i + 1) as u8, i))
+            .collect();
+        let (mut session, _) = begin(41, vec![]);
+        let step = session
+            .feed(parsed(
+                41,
+                2,
+                ParsedInputV1::BoundarySelection(facts.clone()),
+            ))
+            .unwrap();
+        assert_eq!(step.schema_version, 1);
+        assert_eq!(await_input_code(&step), None);
+        let request = confirm(&mut session, 41, 3);
+        let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &request.request;
+        assert_eq!(boundaries, &facts);
+        let plan = built(&mut session, 41, 4);
+        plan.validate().unwrap();
+    }
+}
+
+#[test]
+fn five_boundaries_never_reach_a_request() {
+    // At begin: no session, named InvalidBoundaryCount refusal.
+    let five: Vec<EdgeFactV1> = (0..5u32).map(|i| fact(b"E", (i + 1) as u8, i)).collect();
+    assert_eq!(
+        Session::begin(input(41, five)).unwrap_err().code,
+        ErrorCodeV1::InvalidBoundaryCount
+    );
+    // Live: a fifth pick is a retryable diagnostic; zero requests for five.
+    let four: Vec<EdgeFactV1> = (0..4u32).map(|i| fact(b"E", (i + 1) as u8, i)).collect();
+    let (mut session, _) = begin(41, four);
+    let step = session
+        .feed(parsed(
+            41,
+            2,
+            ParsedInputV1::BoundarySelection(vec![fact(b"E4", 5, 4)]),
+        ))
+        .unwrap();
+    assert_eq!(
+        await_input_code(&step),
+        Some(ErrorCodeV1::InvalidBoundaryCount)
+    );
+    assert_eq!(session.accepted_boundaries().len(), 4);
+    assert!(session.pending_request().is_none());
+    // The held four can still be confirmed as a four-boundary request.
+    let request = confirm(&mut session, 41, 3);
+    let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &request.request;
+    assert_eq!(boundaries.len(), 4);
+}
+
+#[test]
+fn mixed_surface_and_noncurve_records_are_named_refusals() {
+    let mut surface_fact = fact(b"E0", 1, 0);
+    surface_fact.is_curve = false;
+    surface_fact.geometry_ref.geometry_kind = GeometryKindV1::Surface;
+    assert_eq!(
+        Session::begin(input(41, vec![surface_fact.clone()]))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::NotCurveBoundary
+    );
+    // Live: a batch containing one bad fact is refused atomically.
+    let (mut session, _) = begin(41, vec![]);
+    let step = session
+        .feed(parsed(
+            41,
+            2,
+            ParsedInputV1::BoundarySelection(vec![fact(b"E0", 1, 0), surface_fact]),
+        ))
+        .unwrap();
+    assert_eq!(await_input_code(&step), Some(ErrorCodeV1::NotCurveBoundary));
+    assert!(session.accepted_boundaries().is_empty());
+    assert!(session.pending_request().is_none());
+    // Invalid recipe / empty token are likewise not assumed exact.
+    let mut no_recipe = fact(b"E1", 2, 1);
+    no_recipe.geometry_ref.recipe_valid = false;
+    let step = session
+        .feed(parsed(
+            41,
+            3,
+            ParsedInputV1::BoundarySelection(vec![no_recipe]),
+        ))
+        .unwrap();
+    assert_eq!(await_input_code(&step), Some(ErrorCodeV1::NotCurveBoundary));
+}
+
+#[test]
+fn stale_or_face_edge_occurrences_cannot_be_reused() {
+    let mut face = fact(b"E0", 1, 0);
+    face.edge_occurrence = Some(ComponentRefV1 {
+        kind: ComponentKindV1::Face,
+        ..face.edge_occurrence.unwrap()
+    });
+    assert_eq!(
+        Session::begin(input(41, vec![face])).unwrap_err().code,
+        ErrorCodeV1::NotCurveBoundary
+    );
+
+    let mut stale = fact(b"E0", 1, 0);
+    stale.edge_occurrence = Some(ComponentRefV1 {
+        revision: REV - 1,
+        ..stale.edge_occurrence.unwrap()
+    });
+    assert_eq!(
+        Session::begin(input(41, vec![stale])).unwrap_err().code,
+        ErrorCodeV1::StaleRevision
+    );
+
+    // Re-picking the same occurrence live is an atomic diagnostic.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0)]);
+    let step = session
+        .feed(parsed(
+            41,
+            2,
+            ParsedInputV1::BoundarySelection(vec![fact(b"E0", 1, 0)]),
+        ))
+        .unwrap();
+    assert_eq!(await_input_code(&step), Some(ErrorCodeV1::InvalidIdentity));
+    assert_eq!(session.accepted_boundaries().len(), 1);
+}
+
+#[test]
+fn bad_version_identity_or_revision_events_leave_state_and_watermark_intact() {
+    let (mut session, _) = begin(41, vec![]);
+    let good = vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)];
+
+    let mut version2 = parsed(41, 2, ParsedInputV1::BoundarySelection(good.clone()));
+    version2.schema_version = 2;
+    assert_eq!(
+        session.feed(version2).unwrap_err().code,
+        ErrorCodeV1::UnsupportedVersion
+    );
+
+    let mut wrong_session = parsed(42, 2, ParsedInputV1::BoundarySelection(good.clone()));
+    assert_eq!(
+        session.feed(wrong_session).unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    wrong_session = parsed(41, 2, ParsedInputV1::BoundarySelection(good.clone()));
+    wrong_session.correlation.document_id = [99; 16];
+    assert_eq!(
+        session.feed(wrong_session).unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut stale_revision = parsed(41, 2, ParsedInputV1::BoundarySelection(good.clone()));
+    stale_revision.correlation.document_revision = REV + 1;
+    assert_eq!(
+        session.feed(stale_revision).unwrap_err().code,
+        ErrorCodeV1::StaleRevision
+    );
+
+    // Nothing advanced: the corrected request-2 event still works.
+    assert_eq!(session.next_request_id(), 2);
+    assert!(session.accepted_boundaries().is_empty());
+    let step = session
+        .feed(parsed(41, 2, ParsedInputV1::BoundarySelection(good)))
+        .unwrap();
+    assert_eq!(await_input_code(&step), None);
+    assert_eq!(session.accepted_boundaries().len(), 2);
+    assert_eq!(session.next_request_id(), 3);
+}
+
+#[test]
+fn duplicate_and_out_of_order_requests_are_rejected_without_advancing() {
+    let (mut session, _) = begin(41, vec![]);
+    assert_eq!(
+        session
+            .feed(parsed(41, 3, ParsedInputV1::Cancel))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::OutOfOrderRequest
+    );
+    session
+        .feed(parsed(
+            41,
+            2,
+            ParsedInputV1::BoundarySelection(vec![fact(b"E0", 1, 0)]),
+        ))
+        .unwrap();
+    assert_eq!(
+        session
+            .feed(parsed(
+                41,
+                2,
+                ParsedInputV1::BoundarySelection(vec![fact(b"E1", 2, 1)]),
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::DuplicateRequest
+    );
+    assert_eq!(session.accepted_boundaries().len(), 1);
+    assert_eq!(session.next_request_id(), 3);
+}
+
+#[test]
+fn nonfinite_and_oversized_events_are_rejected_with_the_watermark_intact() {
+    let (mut session, _) = begin(41, vec![]);
+    assert_eq!(
+        session
+            .feed(parsed(41, 2, ParsedInputV1::Point([f64::NAN, 0.0, 0.0])))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::NonFinite
+    );
+    assert_eq!(
+        session
+            .feed(parsed(41, 2, ParsedInputV1::Scalar(f64::INFINITY)))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::NonFinite
+    );
+    assert_eq!(
+        session
+            .feed(parsed(
+                41,
+                2,
+                ParsedInputV1::Text("x".repeat(MAX_TEXT_BYTES_V1 + 1))
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::LimitExceeded
+    );
+    assert_eq!(session.next_request_id(), 2);
+    // A finite generic point is a non-terminal unsupported route, not a plan.
+    let step = session
+        .feed(parsed(41, 2, ParsedInputV1::Point([0.0, 0.0, 0.0])))
+        .unwrap();
+    match step.outcome {
+        StepOutcomeV1::Refused {
+            error,
+            terminal: false,
+        } => assert_eq!(error.code, ErrorCodeV1::UnsupportedRoute),
+        other => panic!("expected non-terminal Refused, got {other:?}"),
+    }
+    assert!(!session.is_closed());
+}
+
+#[test]
+fn confirm_with_one_boundary_is_a_retryable_diagnostic_then_succeeds() {
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0)]);
+    let step = session
+        .feed(parsed(41, 2, ParsedInputV1::ConfirmSelection))
+        .unwrap();
+    assert_eq!(
+        await_input_code(&step),
+        Some(ErrorCodeV1::InvalidBoundaryCount)
+    );
+    assert!(session.pending_request().is_none());
+    session
+        .feed(parsed(
+            41,
+            3,
+            ParsedInputV1::BoundarySelection(vec![fact(b"E1", 2, 1)]),
+        ))
+        .unwrap();
+    let request = confirm(&mut session, 41, 4);
+    let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &request.request;
+    assert_eq!(boundaries.len(), 2);
+}
+
+#[test]
+fn confirm_with_no_boundaries_and_cancel_close_the_session() {
+    let (mut session, _) = begin(41, vec![]);
+    let step = session.feed(parsed(41, 2, ParsedInputV1::Enter)).unwrap();
+    assert!(matches!(step.outcome, StepOutcomeV1::Cancelled));
+    // Closed sessions are checked first, even for a version-2 event.
+    let mut late = parsed(41, 3, ParsedInputV1::Cancel);
+    late.schema_version = 2;
+    assert_eq!(
+        session.feed(late).unwrap_err().code,
+        ErrorCodeV1::AlreadyComplete
+    );
+
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0)]);
+    let step = session.feed(parsed(41, 2, ParsedInputV1::Cancel)).unwrap();
+    assert!(matches!(step.outcome, StepOutcomeV1::Cancelled));
+}
+
+#[test]
+fn empty_boundary_selection_is_no_change() {
+    let (mut session, _) = begin(41, vec![]);
+    let step = session
+        .feed(parsed(41, 2, ParsedInputV1::BoundarySelection(vec![])))
+        .unwrap();
+    assert!(matches!(
+        step.outcome,
+        StepOutcomeV1::NoChange {
+            reason: FamilyNoChangeV1::NoBoundariesSelected
+        }
+    ));
+    assert!(!session.is_closed());
+}
+
+#[test]
+fn parsed_events_while_pending_are_refused_without_advancing() {
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    for value in [
+        ParsedInputV1::Cancel,
+        ParsedInputV1::ConfirmSelection,
+        ParsedInputV1::BoundarySelection(vec![fact(b"E2", 3, 2)]),
+    ] {
+        assert_eq!(
+            session.feed(parsed(41, 3, value)).unwrap_err().code,
+            ErrorCodeV1::UnsupportedRoute
+        );
+    }
+    assert_eq!(session.next_request_id(), 3);
+    assert_eq!(session.pending_request().unwrap().correlation, pending);
+    // The corrected reply at the same request ID still succeeds.
+    let plan = built(&mut session, 41, 3);
+    plan.validate().unwrap();
+}
+
+#[test]
+fn mismatched_replies_are_refused_before_use_and_leave_the_request_intact() {
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    let built_result = || FamilyServiceResultV1::EdgeSurfaceBuilt {
+        surface: surface(b"S0"),
+    };
+
+    // Wrong nested schema version.
+    let mut wrong_version = reply(41, 3, pending, built_result());
+    match &mut wrong_version.value {
+        EventValueV1::ServiceReply(inner) => inner.schema_version = 2,
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        session.feed(wrong_version).unwrap_err().code,
+        ErrorCodeV1::UnsupportedVersion
+    );
+    // Wrong service request ID, session, document and base revision.
+    let mutators: [fn(&mut ServiceCorrelationV1); 4] = [
+        |c| c.service_request_id = 99,
+        |c| c.session_id = 42,
+        |c| c.document_id = [99; 16],
+        |c| c.base_revision = REV + 1,
+    ];
+    for mutate in mutators {
+        let mut wrong = pending;
+        mutate(&mut wrong);
+        assert_eq!(
+            session
+                .feed(reply(41, 3, wrong, built_result()))
+                .unwrap_err()
+                .code,
+            ErrorCodeV1::ReplyMismatch
+        );
+    }
+    assert_eq!(session.next_request_id(), 3);
+    assert_eq!(session.pending_request().unwrap().correlation, pending);
+
+    // The corrected version-1 reply succeeds exactly once.
+    let plan = built(&mut session, 41, 3);
+    plan.validate().unwrap();
+    assert_eq!(
+        session
+            .feed(reply(41, 4, pending, built_result()))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::AlreadyComplete
+    );
+}
+
+#[test]
+fn an_unsolicited_reply_is_unexpected_service_without_advancement() {
+    let (mut session, _) = begin(41, vec![]);
+    let service = ServiceCorrelationV1 {
+        session_id: 41,
+        service_request_id: 1,
+        document_id: DOC,
+        base_revision: REV,
+        kind: FamilyServiceKindV1::BuildEdgeSurface,
+    };
+    assert_eq!(
+        session
+            .feed(reply(
+                41,
+                2,
+                service,
+                FamilyServiceResultV1::EdgeSurfaceBuilt {
+                    surface: surface(b"S0")
+                }
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::UnexpectedService
+    );
+    assert_eq!(session.next_request_id(), 2);
+    // The same request ID still carries a real parsed event.
+    let step = session.feed(parsed(41, 2, ParsedInputV1::Cancel)).unwrap();
+    assert!(matches!(step.outcome, StepOutcomeV1::Cancelled));
+}
+
+#[test]
+fn malformed_built_surface_replies_are_reply_mismatches_not_plans() {
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    for bad_surface in [
+        ExactRefV1 {
+            geometry_kind: GeometryKindV1::Curve,
+            ..surface(b"S0")
+        },
+        ExactRefV1 {
+            recipe_valid: false,
+            ..surface(b"S0")
+        },
+        ExactRefV1 {
+            token: Vec::new(),
+            ..surface(b"S0")
+        },
+        // A stale display-name-like token is just bytes: with a Curve kind
+        // it is rejected above; a Surface with no recipe is rejected here.
+        surface(b"Surface 01"),
+    ] {
+        if bad_surface.geometry_kind == GeometryKindV1::Surface
+            && bad_surface.recipe_valid
+            && !bad_surface.token.is_empty()
+        {
+            continue; // the last entry is a valid exact surface, used below
+        }
+        assert_eq!(
+            session
+                .feed(reply(
+                    41,
+                    3,
+                    pending,
+                    FamilyServiceResultV1::EdgeSurfaceBuilt {
+                        surface: bad_surface
+                    }
+                ))
+                .unwrap_err()
+                .code,
+            ErrorCodeV1::ReplyMismatch
+        );
+        assert_eq!(session.next_request_id(), 3);
+    }
+    let plan = built(&mut session, 41, 3);
+    assert_eq!(plan.correlation, corr(41, 3));
+}
+
+#[test]
+fn a_named_refusal_finishes_terminally_with_its_typed_error() {
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    let refusal = ErrorV1::new(
+        ErrorCodeV1::ExactBuildRefused,
+        Some(corr(41, 3)),
+        FamilyFieldV1::NamedRefusal,
+        "EdgeSrf: the curves do not meet end to end, so they bound no surface",
+        false,
+    );
+    // The wrong code for a refusal is a reply mismatch, pending intact.
+    let mut wrong_code = refusal.clone();
+    wrong_code.code = ErrorCodeV1::UnsupportedRoute;
+    assert_eq!(
+        session
+            .feed(reply(
+                41,
+                3,
+                pending,
+                FamilyServiceResultV1::NamedRefusal { error: wrong_code }
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::ReplyMismatch
+    );
+    let step = session
+        .feed(reply(
+            41,
+            3,
+            pending,
+            FamilyServiceResultV1::NamedRefusal { error: refusal },
+        ))
+        .unwrap();
+    match step.outcome {
+        StepOutcomeV1::Refused {
+            error,
+            terminal: true,
+        } => {
+            assert_eq!(error.code, ErrorCodeV1::ExactBuildRefused);
             assert_eq!(
-                session.feed(EventV1::Pick(edge(id, &format!("curve{id}")))),
-                Ok(StepV1::Collecting {
-                    accepted: id as usize
-                })
+                error.diagnostic,
+                "EdgeSrf: the curves do not meet end to end, so they bound no surface"
             );
         }
-        let plan = confirm(&mut session);
-        assert_eq!(plan.request().request(), 1);
-        assert_eq!(plan.boundary().len(), count);
-        assert_eq!(plan.request().boundary(), plan.boundary());
-        let occurrences: Vec<u64> = plan
-            .boundary()
-            .iter()
-            .map(|boundary| boundary.occurrence.0)
-            .collect();
-        assert_eq!(occurrences, (1..=count as u64).collect::<Vec<_>>());
-        for (index, boundary) in plan.boundary().iter().enumerate() {
-            let id = index as u64 + 1;
-            assert_eq!(boundary.curve.owner, format!("curve{id}"));
-            assert_eq!(boundary.curve.fingerprint, format!("fp-curve{id}"));
-        }
+        other => panic!("expected terminal Refused, got {other:?}"),
     }
+    assert!(session.is_closed());
 }
 
 #[test]
-fn the_preselection_seeds_the_collection_in_its_given_order() {
-    let (session, step) = Session::begin(InputV1 {
-        preselected: vec![edge(9, "c"), edge(4, "a"), edge(7, "b")],
-    })
-    .unwrap();
-    assert_eq!(step, StepV1::Collecting { accepted: 3 });
-    let mut session = session;
-    let plan = confirm(&mut session);
-    let occurrences: Vec<u64> = plan
-        .boundary()
-        .iter()
-        .map(|boundary| boundary.occurrence.0)
-        .collect();
-    assert_eq!(occurrences, [9, 4, 7]);
-    let owners: Vec<&str> = plan
-        .boundary()
-        .iter()
-        .map(|boundary| boundary.curve.owner.as_str())
-        .collect();
-    assert_eq!(owners, ["c", "a", "b"]);
-}
+fn independent_sessions_never_accept_each_others_replies() {
+    let facts = || vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)];
+    let (mut a, _) = begin(41, facts());
+    let (mut b, _) = begin(42, facts());
+    let pending_a = confirm(&mut a, 41, 2).correlation;
+    let pending_b = confirm(&mut b, 42, 2).correlation;
+    assert_eq!(pending_a.service_request_id, pending_b.service_request_id);
+    assert_ne!(pending_a.session_id, pending_b.session_id);
 
-#[test]
-fn exact_curve_parts_and_fingerprints_survive_into_the_request() {
-    let mut segment = edge(1, "poly");
-    segment.curve.part = ExactCurvePartV1::Segment { index: 2 };
-    let mut topology = edge(2, "brep");
-    topology.curve.part = ExactCurvePartV1::Edge { topology_id: 5 };
-    let mut session = begin(vec![segment.clone(), topology.clone()]);
-    let plan = confirm(&mut session);
-    assert_eq!(plan.boundary()[0].curve, segment.curve);
-    assert_eq!(plan.boundary()[1].curve, topology.curve);
-}
-
-#[test]
-fn a_created_reply_finishes_with_the_plan_and_surface() {
-    let mut session = begin(vec![edge(7, "a"), edge(3, "b")]);
-    let plan = confirm(&mut session);
-    let step = session.feed(EventV1::ServiceReply(ServiceReplyV1::Created {
-        request: plan.request().request(),
-        surface: SurfaceIdV1("Surface 01".into()),
-    }));
-    assert_eq!(
-        step,
-        Ok(StepV1::Created {
-            plan: plan.clone(),
-            surface: SurfaceIdV1("Surface 01".into()),
-        })
-    );
-    assert_eq!(session.feed(EventV1::Cancel), Err(ErrorV1::Finished));
-}
-
-#[test]
-fn a_refused_reply_finishes_with_the_plan_and_reason() {
-    let mut session = begin(vec![edge(1, "a"), edge(2, "b")]);
-    let plan = confirm(&mut session);
-    let step = session.feed(EventV1::ServiceReply(ServiceReplyV1::Refused {
-        request: plan.request().request(),
-        reason: "the curves do not close into a loop, so they bound no surface".into(),
-    }));
-    assert_eq!(
-        step,
-        Ok(StepV1::Refused {
-            plan,
-            reason: "the curves do not close into a loop, so they bound no surface".into(),
-        })
-    );
-}
-
-#[test]
-fn confirm_with_no_edges_cancels() {
-    let mut session = begin(Vec::new());
-    assert_eq!(
-        session.feed(EventV1::Confirm),
-        Ok(StepV1::Cancelled { accepted: 0 })
-    );
-    assert_eq!(session.feed(EventV1::Confirm), Err(ErrorV1::Finished));
-}
-
-#[test]
-fn one_edge_is_refused_but_can_still_be_completed() {
-    let mut session = begin(vec![edge(1, "a")]);
-    assert_eq!(
-        session.feed(EventV1::Confirm),
-        Err(ErrorV1::TooFewBoundaries { count: 1 })
+    // Session A's reply event presented to B fails B's identity check...
+    let event_for_b = reply(
+        41,
+        3,
+        pending_a,
+        FamilyServiceResultV1::EdgeSurfaceBuilt {
+            surface: surface(b"S0"),
+        },
     );
     assert_eq!(
-        session.feed(EventV1::Pick(edge(2, "b"))),
-        Ok(StepV1::Collecting { accepted: 2 })
+        b.feed(event_for_b).unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
     );
-    let plan = confirm(&mut session);
-    assert_eq!(plan.boundary().len(), 2);
-}
-
-#[test]
-fn a_fifth_edge_is_refused_without_changing_state() {
-    let mut session = begin((1..=4).map(|id| edge(id, "c")).collect());
+    // ...and presenting A's service correlation under B's envelope fails
+    // the exact pending-service match.
     assert_eq!(
-        session.feed(EventV1::Pick(edge(5, "c"))),
-        Err(ErrorV1::TooManyBoundaries { count: 5 })
+        b.feed(reply(
+            42,
+            3,
+            pending_a,
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: surface(b"S0")
+            }
+        ))
+        .unwrap_err()
+        .code,
+        ErrorCodeV1::ReplyMismatch
     );
-    let plan = confirm(&mut session);
-    assert_eq!(plan.boundary().len(), 4);
+    assert_eq!(b.pending_request().unwrap().correlation, pending_b);
+
+    // Each session still completes with its own reply, exactly once.
+    built(&mut b, 42, 3).validate().unwrap();
+    built(&mut a, 41, 3).validate().unwrap();
 }
 
 #[test]
-fn begin_refuses_more_than_four_preselected_edges() {
-    let result = Session::begin(InputV1 {
-        preselected: (1..=5).map(|id| edge(id, "c")).collect(),
-    });
-    assert_eq!(result.unwrap_err(), ErrorV1::TooManyBoundaries { count: 5 });
+fn plan_validate_rejects_structural_mutations() {
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    confirm(&mut session, 41, 2);
+    let plan = built(&mut session, 41, 3);
+
+    let mut consuming = plan.clone();
+    consuming.consume_ids = vec![[1; 16]];
+    assert_eq!(
+        consuming.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    let mut no_history = plan.clone();
+    no_history.history_intent = HistoryIntentV1::NoNewRecord;
+    assert_eq!(
+        no_history.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    let mut dropped_operand = plan.clone();
+    dropped_operand.expected_operands.pop();
+    assert_eq!(
+        dropped_operand.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    let mut five = plan.clone();
+    let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut five.family;
+    ordered_boundary_refs.extend((3..6u32).map(|i| fact(b"E", (i + 1) as u8, i)));
+    five.expected_operands = match &five.family {
+        FamilyPlanV1::EdgeSurface {
+            ordered_boundary_refs,
+            ..
+        } => ordered_boundary_refs
+            .iter()
+            .map(|fact| fact.operand)
+            .collect(),
+    };
+    assert_eq!(
+        five.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidBoundaryCount
+    );
 }
 
 #[test]
-fn begin_and_pick_refuse_duplicate_occurrences() {
-    let result = Session::begin(InputV1 {
-        preselected: vec![edge(4, "a"), edge(4, "b")],
+fn begin_validates_frame_and_top_level_operands() {
+    let mut nonfinite = input(41, vec![]);
+    nonfinite.frame = Some(CPlaneFrameV1 {
+        origin: [f64::NAN, 0.0, 0.0],
+        x_axis: [1.0, 0.0, 0.0],
+        y_axis: [0.0, 1.0, 0.0],
+        z_axis: [0.0, 0.0, 1.0],
     });
     assert_eq!(
-        result.unwrap_err(),
-        ErrorV1::DuplicateOccurrence(EdgeOccurrenceV1(4))
+        Session::begin(nonfinite).unwrap_err().code,
+        ErrorCodeV1::NonFinite
     );
-    let mut session = begin(vec![edge(4, "a")]);
+
+    let mut nil_operand = input(41, vec![]);
+    nil_operand.operands = vec![OperandRefV1 {
+        object_id: [0; 16],
+        revision: REV,
+        component: None,
+    }];
     assert_eq!(
-        session.feed(EventV1::Pick(edge(4, "b"))),
-        Err(ErrorV1::DuplicateOccurrence(EdgeOccurrenceV1(4)))
+        Session::begin(nil_operand).unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
     );
+
+    let mut framed = input(41, vec![]);
+    framed.frame = Some(CPlaneFrameV1 {
+        origin: [0.0, 0.0, 0.0],
+        x_axis: [1.0, 0.0, 0.0],
+        y_axis: [0.0, 1.0, 0.0],
+        z_axis: [0.0, 0.0, 1.0],
+    });
+    let (_, step) = Session::begin(framed).unwrap();
+    assert_eq!(step.schema_version, 1);
 }
 
 #[test]
-fn closed_edges_are_refused() {
-    let mut record = edge(1, "a");
-    record.closed = true;
+fn service_reply_and_request_envelopes_validate_their_versions() {
+    let mut bad_request = ServiceRequestV1 {
+        schema_version: 2,
+        correlation: ServiceCorrelationV1 {
+            session_id: 41,
+            service_request_id: 1,
+            document_id: DOC,
+            base_revision: REV,
+            kind: FamilyServiceKindV1::BuildEdgeSurface,
+        },
+        request: FamilyServiceRequestV1::BuildEdgeSurface {
+            boundaries: vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)],
+        },
+    };
     assert_eq!(
-        Session::begin(InputV1 {
-            preselected: vec![record.clone()],
-        })
-        .unwrap_err(),
-        ErrorV1::ClosedEdge(EdgeOccurrenceV1(1))
+        bad_request.validate().unwrap_err().code,
+        ErrorCodeV1::UnsupportedVersion
     );
-    let mut session = begin(Vec::new());
-    assert_eq!(
-        session.feed(EventV1::Pick(record)),
-        Err(ErrorV1::ClosedEdge(EdgeOccurrenceV1(1)))
-    );
-}
+    bad_request.schema_version = 1;
+    bad_request.validate().unwrap();
 
-#[test]
-fn malformed_edges_are_refused() {
+    let bad_reply = ServiceReplyV1 {
+        schema_version: 2,
+        correlation: bad_request.correlation,
+        result: FamilyServiceResultV1::EdgeSurfaceBuilt {
+            surface: surface(b"S0"),
+        },
+    };
     assert_eq!(
-        Session::begin(InputV1 {
-            preselected: vec![edge(1, "")],
-        })
-        .unwrap_err(),
-        ErrorV1::MalformedEdge
+        bad_reply.validate().unwrap_err().code,
+        ErrorCodeV1::UnsupportedVersion
     );
-    let mut record = edge(2, "a");
-    record.end = [f64::NAN, 0.0, 0.0];
-    let mut session = begin(Vec::new());
-    assert_eq!(
-        session.feed(EventV1::Pick(record)),
-        Err(ErrorV1::MalformedEdge)
-    );
-    assert_eq!(
-        session.feed(EventV1::Confirm),
-        Ok(StepV1::Cancelled { accepted: 0 })
-    );
-}
-
-#[test]
-fn replies_must_match_the_pending_request() {
-    let mut session = begin(vec![edge(1, "a"), edge(2, "b")]);
-    let plan = confirm(&mut session);
-    let wrong = plan.request().request() + 1;
-    assert_eq!(
-        session.feed(EventV1::ServiceReply(ServiceReplyV1::Refused {
-            request: wrong,
-            reason: "no".into(),
-        })),
-        Err(ErrorV1::StaleReply {
-            expected: Some(1),
-            got: 2,
-        })
-    );
-    // The pending request is unchanged and still accepts its own reply.
-    assert!(matches!(
-        session.feed(EventV1::ServiceReply(ServiceReplyV1::Refused {
-            request: plan.request().request(),
-            reason: "no".into(),
-        })),
-        Ok(StepV1::Refused { .. })
-    ));
-}
-
-#[test]
-fn a_reply_with_no_request_is_stale() {
-    let mut session = begin(Vec::new());
-    assert_eq!(
-        session.feed(EventV1::ServiceReply(ServiceReplyV1::Refused {
-            request: 9,
-            reason: "x".into(),
-        })),
-        Err(ErrorV1::StaleReply {
-            expected: None,
-            got: 9,
-        })
-    );
-}
-
-#[test]
-fn only_the_matching_reply_is_accepted_while_pending() {
-    let mut session = begin(vec![edge(1, "a"), edge(2, "b")]);
-    confirm(&mut session);
-    assert_eq!(session.feed(EventV1::Cancel), Err(ErrorV1::Busy));
-    assert_eq!(session.feed(EventV1::Confirm), Err(ErrorV1::Busy));
-    assert_eq!(
-        session.feed(EventV1::Pick(edge(3, "c"))),
-        Err(ErrorV1::Busy)
-    );
-}
-
-#[test]
-fn cancel_before_a_request_finishes_the_session() {
-    let mut session = begin(vec![edge(1, "a")]);
-    assert_eq!(
-        session.feed(EventV1::Cancel),
-        Ok(StepV1::Cancelled { accepted: 1 })
-    );
-    assert_eq!(
-        session.feed(EventV1::Pick(edge(2, "b"))),
-        Err(ErrorV1::Finished)
-    );
-}
-
-#[test]
-fn a_created_reply_without_a_surface_identity_is_refused() {
-    let mut session = begin(vec![edge(1, "a"), edge(2, "b")]);
-    let plan = confirm(&mut session);
-    assert_eq!(
-        session.feed(EventV1::ServiceReply(ServiceReplyV1::Created {
-            request: plan.request().request(),
-            surface: SurfaceIdV1(String::new()),
-        })),
-        Err(ErrorV1::MalformedReply)
-    );
-    // The request is still pending.
-    assert!(matches!(
-        session.feed(EventV1::ServiceReply(ServiceReplyV1::Refused {
-            request: plan.request().request(),
-            reason: "open".into(),
-        })),
-        Ok(StepV1::Refused { .. })
-    ));
 }
