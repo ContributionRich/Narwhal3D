@@ -22,6 +22,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
             name,
             "narwhal.model"
                 | "narwhal.model_result"
+                | "narwhal.model_cancel"
                 | "narwhal.inspect"
                 | "narwhal.measure"
                 | "narwhal.frame"
@@ -98,6 +99,10 @@ fn tool_list() -> Vec<Tool> {
                 "Poll the canonical pending/final result by request_id. Errors include rollback/unknown outcomes; never infer completion from timeout.",
             ),
             (
+                "narwhal.model_cancel",
+                "Cancel this MCP session's pending local modeling review by request_id before it is consumed. Returns cancelled when stopped before publication, or too_late/poll_result if already consumed or finished; never interrupts kernel execution or rolls back applied changes.",
+            ),
+            (
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
             ),
@@ -116,6 +121,7 @@ fn tool_list() -> Vec<Tool> {
                         .read_only(!matches!(
                             name,
                             "narwhal.model"
+                                | "narwhal.model_cancel"
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"

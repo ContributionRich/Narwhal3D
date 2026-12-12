@@ -121,6 +121,9 @@ pub fn validate_frame(args: &Map<String, Value>) -> Result<(), &'static str> {
 pub fn measurement_schema() -> Value {
     json!({"type":"object","properties":{"left":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"right":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"required":["left","right"],"additionalProperties":false})
 }
+pub fn modeling_cancel_schema() -> Value {
+    crate::modeling_cancel::mcp_schema()
+}
 pub fn validate_measurement(args: &Map<String, Value>) -> Result<(), &'static str> {
     if args.len() != 2
         || !["left", "right"]
