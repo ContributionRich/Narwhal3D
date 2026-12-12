@@ -1278,111 +1278,52 @@ def extrusion_display_cache_stats():
             "misses": _EXTRUSION_DISPLAY_CACHE_MISSES}
 
 
-def _unit3(v):
-    length = math.sqrt(sum(float(x) * float(x) for x in v))
-    if length <= 1e-15:
-        return None
-    return tuple(float(x) / length for x in v)
-
-
-def _dot3(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _sub3(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _extrusion_display_frame(extrusion):
-    """Canonical profile-plane frame for a proper rigid display transform.
-
-    The profile plane supplies the stable in-plane axes; the path supplies the third
-    axis and scale. Reflections and non-uniform scales never enter this cache because
-    the target is represented only by this orthonormal frame plus path length.
-    """
+def _native_preview():
     try:
-        # GetProfilePlane is not reliable as a transform frame for every native
-        # extrusion (transformed profile controls can leave that metadata
-        # behind). Derive the frame from the actual first profile controls instead.
-        profile = extrusion.Profile3d(0, 0).ToNurbsCurve()
-        if len(profile.Points) < 2:
-            return None
-        origin = (profile.Points[0].X, profile.Points[0].Y, profile.Points[0].Z)
-        z = _unit3((extrusion.PathTangent.X, extrusion.PathTangent.Y,
-                    extrusion.PathTangent.Z))
-        if z is None:
-            return None
-        x = None
-        for point_index in range(1, len(profile.Points)):
-            point = profile.Points[point_index]
-            candidate = _sub3((point.X, point.Y, point.Z), origin)
-            normal_part = _dot3(candidate, z)
-            candidate = (candidate[0] - normal_part * z[0],
-                         candidate[1] - normal_part * z[1],
-                         candidate[2] - normal_part * z[2])
-            x = _unit3(candidate)
-            if x is not None:
-                break
-        if x is None:
-            return None
-        # A proper right-handed frame; mirrors/non-uniform scales cannot match this
-        # orthonormal construction and therefore miss conservatively.
-        y = (z[1] * x[2] - z[2] * x[1],
-             z[2] * x[0] - z[0] * x[2],
-             z[0] * x[1] - z[1] * x[0])
-        height = math.dist((extrusion.PathStart.X, extrusion.PathStart.Y,
-                            extrusion.PathStart.Z),
-                           (extrusion.PathEnd.X, extrusion.PathEnd.Y,
-                            extrusion.PathEnd.Z))
-        if height <= 1e-15:
-            return None
-        return origin, x, y, z, height
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _canonical_profile(extrusion, frame):
-    """Value-only profile signature in the canonical profile-plane coordinates."""
-    origin, x, y, z, _height = frame
-    profiles = []
-    for index in range(int(extrusion.ProfileCount)):
-        curve = extrusion.Profile3d(index, 0).ToNurbsCurve()
-        controls = []
-        for point in curve.Points:
-            d = _sub3((point.X, point.Y, point.Z), origin)
-            controls.append((round(_dot3(d, x), 12), round(_dot3(d, y), 12),
-                             round(_dot3(d, z), 12), round(float(point.W), 12)))
-        profiles.append((int(curve.Degree), bool(curve.IsRational),
-                         tuple(round(float(k), 12) for k in curve.Knots.ToList()),
-                         tuple(controls), bool(curve.IsClosed)))
-    return tuple(profiles)
+        from . import native_preview
+    except ImportError:  # loaded standalone by actual-host probes
+        import native_preview
+    return native_preview
 
 
 def _extrusion_display_descriptor(extrusion):
     """Return ``(key, frame)`` or ``None`` when rigid reuse is not provable."""
-    frame = _extrusion_display_frame(extrusion)
-    if frame is None:
+    try:
+        profile_count = int(extrusion.ProfileCount)
+        if profile_count <= 0:
+            return None
+        path_start = (float(extrusion.PathStart.X), float(extrusion.PathStart.Y),
+                      float(extrusion.PathStart.Z))
+        path_end = (float(extrusion.PathEnd.X), float(extrusion.PathEnd.Y),
+                    float(extrusion.PathEnd.Z))
+        path_tangent = (float(extrusion.PathTangent.X), float(extrusion.PathTangent.Y),
+                        float(extrusion.PathTangent.Z))
+        cap_count = int(extrusion.CapCount)
+        ext_flags = (
+            (1 if extrusion.IsCappedAtBottom else 0)
+            | (2 if extrusion.IsCappedAtTop else 0)
+            | (4 if extrusion.IsSolid else 0)
+            | (8 if extrusion.IsMiteredAtStart else 0)
+            | (16 if extrusion.IsMiteredAtEnd else 0)
+        )
+        headers, knots, controls = [], [], []
+        for index in range(profile_count):
+            curve = extrusion.Profile3d(index, 0).ToNurbsCurve()
+            if curve is None:
+                return None
+            k_list = curve.Knots.ToList()
+            pts = curve.Points
+            p_flags = (1 if curve.IsRational else 0) | (2 if curve.IsClosed else 0)
+            headers.extend((int(curve.Degree), p_flags, len(k_list), len(pts)))
+            knots.extend(float(k) for k in k_list)
+            for point in pts:
+                controls.extend((float(point.X), float(point.Y),
+                                 float(point.Z), float(point.W)))
+    except Exception:  # noqa: BLE001
         return None
-    _origin, _x, _y, _z, height = frame
-    key = (_canonical_profile(extrusion, frame), round(height, 12),
-           int(extrusion.ProfileCount), int(extrusion.CapCount),
-           bool(extrusion.IsCappedAtBottom), bool(extrusion.IsCappedAtTop),
-           bool(extrusion.IsSolid), bool(extrusion.IsMiteredAtStart),
-           bool(extrusion.IsMiteredAtEnd))
-    return key, frame
-
-
-def _canonical_point(point, frame):
-    origin, x, y, z, _height = frame
-    d = _sub3(point, origin)
-    return (_dot3(d, x), _dot3(d, y), _dot3(d, z))
-
-
-def _world_point(point, frame):
-    origin, x, y, z, _height = frame
-    return (origin[0] + point[0] * x[0] + point[1] * y[0] + point[2] * z[0],
-            origin[1] + point[0] * x[1] + point[1] * y[1] + point[2] * z[1],
-            origin[2] + point[0] * x[2] + point[1] * y[2] + point[2] * z[2])
+    return _native_preview().extrusion_display_descriptor(
+        path_start, path_end, path_tangent, cap_count, ext_flags,
+        headers, knots, controls)
 
 
 def _cache_mesh_arrays(bm, frame):
@@ -1390,7 +1331,8 @@ def _cache_mesh_arrays(bm, frame):
 
     Vertex normals are not kept: the published mesh stores none (`bm.to_mesh` and the
     runtime both derive them from the faces), so a hit is rebuilt and re-derived."""
-    vertices = tuple(_canonical_point(tuple(p), frame) for p in bm.positions().tolist())
+    vertices = _native_preview().extrusion_relocate_points(
+        frame, bm.positions().tolist(), to_world=False)
     return vertices, tuple(bm._faces)
 
 
@@ -1402,7 +1344,9 @@ def _mesh_array_bytes(arrays):
 def _cached_extrusion_bmesh(arrays, frame):
     vertices, faces = arrays
     bm = _new_bmesh()
-    verts = [bm.verts.new(_world_point(point, frame)) for point in vertices]
+    world_vertices = _native_preview().extrusion_relocate_points(
+        frame, vertices, to_world=True)
+    verts = [bm.verts.new(point) for point in world_vertices]
     for indices in faces:
         try:
             bm.faces.new(tuple(verts[i] for i in indices))
