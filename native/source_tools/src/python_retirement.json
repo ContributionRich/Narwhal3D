@@ -764,11 +764,16 @@
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
-          "native/selection_core/tests/selection26_static.rs"
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_static.rs::test_08_clip_boxes_identity_literal_bounds",
+          "native/selection_core/tests/selection26_static.rs::test_08_world_boxes_identity_literal_bounds",
+          "native/selection_core/tests/selection26_static.rs::test_08_world_rect_compact_hit_indices_literal",
+          "native/selection_core/tests/selection26_random.rs::test_08_grouped_box_corpus_pins_count_schema_and_hash"
         ],
         "mutants": [
           "narwhal3d/ui.py _native_selection_rect_names invalid-index fault replaced by skipping: 'descending compact indices are a named native fault' RED",
-          "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED"
+          "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED",
+          "native/selection_core/src/lib.rs grouped_world_bounds omits second corner: test_08_world_boxes_identity_literal_bounds RED on full-region literal bounds [0.0, 0.0, 800.0, 600.0]"
         ]
       },
       "issue": 384
@@ -788,7 +793,8 @@
       "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export) (rect_contains/rect_overlaps were only in_rect's helpers)",
       "evidence": {
         "tests": [
-          "spike/test_native_selection.py"
+          "spike/test_native_selection.py",
+          "native/selection_core/tests/selection26_static.rs::test_08_world_rect_compact_hit_indices_literal"
         ],
         "mutants": [
           "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED"

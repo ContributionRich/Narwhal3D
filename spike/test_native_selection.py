@@ -397,38 +397,10 @@ try:
                             (0.0, 0.0, 0.0, 1.0)), dtype=np.float64)
     clip_offsets = np.array((0, 3, 4), dtype=np.uint64)
     clip_flags = np.array((0, 1), dtype=np.uint8)
-    clip_boxes = native_selection.screen_boxes_from_clip(
-        clip_values, clip_offsets, clip_flags, 800, 600)
-    check(clip_boxes is not None
-          and tuple(clip_boxes[1]) == (1, 1)
-          and tuple(clip_boxes[0][0]) == (0.0, 0.0, 800.0, 600.0)
-          and tuple(clip_boxes[0][1]) == (400.0, 300.0, 400.0, 300.0),
-          "clip-box adapter returns grouped rectangles without point tuples")
     world_values = np.array(((-1.0, -1.0, 0.0),
                              (1.0, 1.0, 0.0),
                              (0.0, 0.0, -10.0),
                              (0.0, 0.0, 0.0)), dtype=np.float64)
-    world_boxes = native_selection.screen_boxes_from_world(
-        world_values, identity, clip_offsets, clip_flags, 800, 600)
-    check(world_boxes is not None
-          and tuple(world_boxes[1]) == (1, 1)
-          and tuple(world_boxes[0][0]) == (0.0, 0.0, 800.0, 600.0)
-          and tuple(world_boxes[0][1]) == (400.0, 300.0, 400.0, 300.0),
-          "fused world-box adapter projects and reduces without a NumPy clip buffer")
-    mask_values = np.array(((-0.5, -0.5, 0.0), (0.5, 0.5, 0.0),
-                            (0.0, 0.0, 0.0), (1.0, 1.0, 0.0)), dtype=np.float64)
-    mask_offsets = np.array((0, 2, 4), dtype=np.uint64)
-    mask_flags = np.array((0, 1), dtype=np.uint8)
-    window_hits = native_selection.world_rect_hit_indices(
-        mask_values, identity, mask_offsets, mask_flags, 800, 600,
-        (300.0, 200.0, 500.0, 400.0))
-    crossing_hits = native_selection.world_rect_hit_indices(
-        mask_values, identity, mask_offsets, mask_flags, 800, 600,
-        (600.0, 450.0, 700.0, 500.0), crossing=True)
-    check(window_hits == (1,),
-          "compact adapter returns only fully contained window indices", repr(window_hits))
-    check(crossing_hits == (0,),
-          "compact adapter preserves inclusive crossing edges", repr(crossing_hits))
     aabb_matrix = np.array(((1.0, 0.0, 0.0, 0.0),
                             (0.0, 1.0, 0.0, 0.0),
                             (0.0, 0.0, 1.0, 0.0),

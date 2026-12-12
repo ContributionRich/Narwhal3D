@@ -1401,6 +1401,187 @@ fn world_rect_mask_crossing_exact_edge() {
     assert_eq!(hits, vec![1, 0], "hits {hits:?}");
 }
 
+#[test]
+fn test_08_clip_boxes_identity_literal_bounds() {
+    // Retired from spike/test_native_selection.py L394-406:
+    // grouped homogeneous clip samples on 800x600 with one negative-w sample in
+    // object 0 and a single point-flagged sample in object 1.
+    let clip_values: [f64; 16] = [
+        -1.0, -1.0, 0.0, 1.0, //
+        1.0, 1.0, 0.0, 1.0, //
+        0.0, 0.0, 0.0, -1.0, // behind eye, ignored
+        0.0, 0.0, 0.0, 1.0, // object 1 (point_flag = 1)
+    ];
+    let clip_offsets = [0u64, 3, 4];
+    let clip_flags = [0u8, 1];
+    let mut out_boxes = [f64::NAN; 8];
+    let mut out_valid = [0u8; 2];
+    let code = unsafe {
+        narwhal_selection_core::narwhal_screen_boxes_from_clip_f64(
+            clip_values.as_ptr(),
+            4,
+            clip_offsets.as_ptr(),
+            2,
+            clip_flags.as_ptr(),
+            800.0,
+            600.0,
+            out_boxes.as_mut_ptr(),
+            out_valid.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0, "code {code}");
+    assert_eq!(out_valid, [1u8, 1u8], "validity {out_valid:?}");
+    assert_eq!(
+        &out_boxes[0..4],
+        &[0.0, 0.0, 800.0, 600.0],
+        "object 0 literal full-region bounds"
+    );
+    assert_eq!(
+        &out_boxes[4..8],
+        &[400.0, 300.0, 400.0, 300.0],
+        "object 1 literal center-point bounds"
+    );
+}
+
+#[test]
+fn test_08_world_boxes_identity_literal_bounds() {
+    // Retired from spike/test_native_selection.py L407-417:
+    // fused world-space projection + grouped box reduction under IDENTITY onto 800x600.
+    // Independently calibrated against literal bounds first, then cross-checked for
+    // parity with the clip-space producer.
+    let world_values: [f64; 12] = [
+        -1.0, -1.0, 0.0, //
+        1.0, 1.0, 0.0, //
+        0.0, 0.0, -10.0, //
+        0.0, 0.0, 0.0, //
+    ];
+    let offsets = [0u64, 3, 4];
+    let flags = [0u8, 1];
+    let mut out_boxes = [f64::NAN; 8];
+    let mut out_valid = [0u8; 2];
+    let code = unsafe {
+        narwhal_selection_core::narwhal_screen_boxes_from_world_f64(
+            IDENTITY.as_ptr(),
+            world_values.as_ptr(),
+            4,
+            offsets.as_ptr(),
+            2,
+            flags.as_ptr(),
+            800.0,
+            600.0,
+            out_boxes.as_mut_ptr(),
+            out_valid.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0, "code {code}");
+    assert_eq!(out_valid, [1u8, 1u8], "validity {out_valid:?}");
+    assert_eq!(
+        &out_boxes[0..4],
+        &[0.0, 0.0, 800.0, 600.0],
+        "object 0 fused world literal full-region bounds"
+    );
+    assert_eq!(
+        &out_boxes[4..8],
+        &[400.0, 300.0, 400.0, 300.0],
+        "object 1 fused world literal center-point bounds"
+    );
+
+    // Parity check against the clip-box producer after independent literal calibration.
+    let clip_values: [f64; 16] = [
+        -1.0, -1.0, 0.0, 1.0, //
+        1.0, 1.0, 0.0, 1.0, //
+        0.0, 0.0, -10.0, 1.0, //
+        0.0, 0.0, 0.0, 1.0, //
+    ];
+    let (clip_code, clip_actual) = clip_boxes(&clip_values, &offsets, &flags, 800.0, 600.0);
+    assert_eq!(clip_code, 0, "clip_code {clip_code}");
+    assert_eq!(
+        clip_actual,
+        vec![
+            Some([out_boxes[0], out_boxes[1], out_boxes[2], out_boxes[3]]),
+            Some([out_boxes[4], out_boxes[5], out_boxes[6], out_boxes[7]]),
+        ],
+        "fused world reduction must match clip-box reduction"
+    );
+}
+
+#[test]
+fn test_08_world_rect_compact_hit_indices_literal() {
+    // Retired from spike/test_native_selection.py L418-431:
+    // compact window containment yields (1,) and inclusive crossing edge yields (0,).
+    let mask_values: [f64; 12] = [
+        -0.5, -0.5, 0.0, //
+        0.5, 0.5, 0.0, //
+        0.0, 0.0, 0.0, //
+        1.0, 1.0, 0.0, // ignored because point_flag == 1
+    ];
+    let mask_offsets = [0u64, 2, 4];
+    let mask_flags = [0u8, 1];
+
+    // Calibrate the grouped world bounds against independent literals first.
+    let (box_code, boxes) = world_boxes(
+        &IDENTITY,
+        &mask_values,
+        &mask_offsets,
+        &mask_flags,
+        800.0,
+        600.0,
+    );
+    assert_eq!(box_code, 0, "box_code {box_code}");
+    assert_eq!(
+        boxes,
+        vec![
+            Some([200.0, 150.0, 600.0, 450.0]),
+            Some([400.0, 300.0, 400.0, 300.0]),
+        ],
+        "literal grouped world bounds for mask fixture"
+    );
+
+    let (win_code, win_mask) = world_rect_mask(
+        &IDENTITY,
+        &mask_values,
+        &mask_offsets,
+        &mask_flags,
+        800.0,
+        600.0,
+        &[300.0, 200.0, 500.0, 400.0],
+        0,
+    );
+    assert_eq!(win_code, 0, "win_code {win_code}");
+    let window_hits: Vec<usize> = win_mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &hit)| (hit != 0).then_some(i))
+        .collect();
+    assert_eq!(
+        window_hits,
+        vec![1],
+        "window containment must return only index 1"
+    );
+
+    let (cross_code, cross_mask) = world_rect_mask(
+        &IDENTITY,
+        &mask_values,
+        &mask_offsets,
+        &mask_flags,
+        800.0,
+        600.0,
+        &[600.0, 450.0, 700.0, 500.0],
+        1,
+    );
+    assert_eq!(cross_code, 0, "cross_code {cross_code}");
+    let crossing_hits: Vec<usize> = cross_mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &hit)| (hit != 0).then_some(i))
+        .collect();
+    assert_eq!(
+        crossing_hits,
+        vec![0],
+        "inclusive crossing edge must return only index 0"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AABB rects (narwhal_screen_rects_from_aabbs_f64)
 // ---------------------------------------------------------------------------
