@@ -8,7 +8,7 @@
 //! `edge_factor_calc` branch. Actual mesh-command objects remain stock.
 //!
 //! Compile with `rustc --edition 2024`; no external crates required.
-//! Usage: `boundary_wire_patcher [SOURCE/source/blender] [--check]`.
+//! Usage: `boundary_wire_patcher [--source SOURCE | SOURCE/source/blender] [--check]`.
 //! Without a source argument the tree defaults to
 //! `tools/blender-src/source/blender`, matching the retired Python
 //! patcher's project-root default. Every anchor in every touched file is
@@ -97,13 +97,44 @@ struct FilePlan {
     states: Vec<(EditState, &'static str)>,
 }
 
+fn ensure_safe_source_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let root_meta = fs::symlink_metadata(root).map_err(|e| format!("PATCH FAILED: {}: {e}", root.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err(format!(
+            "PATCH FAILED: source root is not a real directory: {}",
+            root.display()
+        ));
+    }
+    let mut cur = root.to_path_buf();
+    let rel_path = Path::new(rel);
+    let components: Vec<_> = rel_path.components().collect();
+    for comp in &components[..components.len().saturating_sub(1)] {
+        cur.push(comp);
+        let meta = fs::symlink_metadata(&cur)
+            .map_err(|e| format!("PATCH FAILED: {rel}: ancestor {}: {e}", cur.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "PATCH FAILED: {rel}: symlinked ancestor: {}",
+                cur.display()
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(format!(
+                "PATCH FAILED: {rel}: ancestor is not a directory: {}",
+                cur.display()
+            ));
+        }
+    }
+    Ok(root.join(rel_path))
+}
+
 fn plan(root: &Path) -> Result<Vec<FilePlan>, String> {
     let mut files: Vec<FilePlan> = Vec::new();
     for &(rel, old, new) in EDITS {
         let index = match files.iter().position(|f| f.rel == rel) {
             Some(index) => index,
             None => {
-                let path = root.join(rel);
+                let path = ensure_safe_source_path(root, rel)?;
                 let meta =
                     fs::symlink_metadata(&path).map_err(|e| format!("PATCH FAILED: {rel}: {e}"))?;
                 if !meta.is_file() || meta.file_type().is_symlink() {
@@ -168,7 +199,22 @@ fn apply(root: &Path, check: bool) -> Result<Vec<String>, String> {
     } else {
         for file in &files {
             if file.planned != file.original {
-                fs::write(&file.path, &file.planned)
+                // Re-validate destination path immediately before writing so a
+                // post-plan symlink swap cannot redirect a patch write.
+                let safe = ensure_safe_source_path(root, file.rel)?;
+                if safe != file.path {
+                    return Err(format!("PATCH FAILED: {}: path changed during apply", file.rel));
+                }
+                let meta = fs::symlink_metadata(&safe)
+                    .map_err(|e| format!("PATCH FAILED: {}: {e}", file.rel))?;
+                if !meta.is_file() || meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "PATCH FAILED: {}: not a regular source file: {}",
+                        file.rel,
+                        safe.display()
+                    ));
+                }
+                fs::write(&safe, &file.planned)
                     .map_err(|e| format!("PATCH FAILED: {}: {e}", file.rel))?;
             }
         }
@@ -185,29 +231,69 @@ fn apply(root: &Path, check: bool) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-fn main() {
+fn parse_args<I>(args: I) -> Result<(PathBuf, bool), String>
+where
+    I: IntoIterator<Item = String>,
+{
     let mut root: Option<PathBuf> = None;
     let mut check = false;
-    for arg in env::args().skip(1) {
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
         if arg == "--check" && !check {
             check = true;
+        } else if arg == "--source" {
+            if root.is_some() {
+                return Err(
+                    "usage: boundary_wire_patcher [--source SOURCE | SOURCE/source/blender] [--check]"
+                        .into(),
+                );
+            }
+            let Some(value) = it.next() else {
+                return Err(
+                    "usage: boundary_wire_patcher [--source SOURCE | SOURCE/source/blender] [--check]"
+                        .into(),
+                );
+            };
+            root = Some(PathBuf::from(value));
+        } else if let Some(value) = arg.strip_prefix("--source=") {
+            if root.is_some() || value.is_empty() {
+                return Err(
+                    "usage: boundary_wire_patcher [--source SOURCE | SOURCE/source/blender] [--check]"
+                        .into(),
+                );
+            }
+            root = Some(PathBuf::from(value));
         } else if root.is_none() && !arg.starts_with('-') {
             root = Some(PathBuf::from(arg));
         } else {
-            eprintln!("usage: boundary_wire_patcher [SOURCE/source/blender] [--check]");
-            std::process::exit(2);
+            return Err(
+                "usage: boundary_wire_patcher [--source SOURCE | SOURCE/source/blender] [--check]"
+                    .into(),
+            );
         }
     }
-    let root = root.unwrap_or_else(|| PathBuf::from("tools/blender-src/source/blender"));
-    match apply(&root, check) {
-        Ok(lines) => {
-            for line in lines {
-                println!("{line}");
+    Ok((
+        root.unwrap_or_else(|| PathBuf::from("tools/blender-src/source/blender")),
+        check,
+    ))
+}
+
+fn main() {
+    match parse_args(env::args().skip(1)) {
+        Ok((root, check)) => match apply(&root, check) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
             }
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        Err(usage) => {
+            eprintln!("{usage}");
+            std::process::exit(2);
         }
     }
 }
@@ -483,5 +569,71 @@ bottom
         assert!(apply(&f.0, false).is_err());
         assert_eq!(before, f.bytes());
         assert_eq!(fs::read_to_string(&target).unwrap(), DNA_ORIGINAL);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parent_dir_refuses_before_any_write() {
+        let f = Fixture::new();
+        let outside = f.0.parent().unwrap().join("outside-makesdna");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("DNA_mesh_types.h"), DNA_ORIGINAL).unwrap();
+        // Replace the real makesdna dir with a symlink to an outside dir that
+        // contains a correctly-anchored regular leaf.
+        let inside = f.0.join("makesdna");
+        fs::remove_dir_all(&inside).unwrap();
+        std::os::unix::fs::symlink(&outside, &inside).unwrap();
+
+        let before_rna = f.read("makesrna/intern/rna_mesh.cc");
+        let before_extractor =
+            f.read("draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc");
+        let err = apply(&f.0, false).unwrap_err();
+        assert!(err.contains("symlinked ancestor"), "{err}");
+        // No file inside the source root was rewritten and the outside target
+        // was not patched either.
+        assert_eq!(before_rna, f.read("makesrna/intern/rna_mesh.cc"));
+        assert_eq!(
+            before_extractor,
+            f.read("draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc")
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("DNA_mesh_types.h")).unwrap(),
+            DNA_ORIGINAL
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_root_refuses() {
+        let f = Fixture::new();
+        let link = f.0.parent().unwrap().join("linked-root");
+        std::os::unix::fs::symlink(&f.0, &link).unwrap();
+        let err = apply(&link, false).unwrap_err();
+        assert!(err.contains("source root"), "{err}");
+        // Original tree untouched.
+        assert_eq!(f.read("makesdna/DNA_mesh_types.h"), DNA_ORIGINAL);
+    }
+
+    #[test]
+    fn cli_accepts_source_flag_forms() {
+        let parse = |args: &[&str]| {
+            parse_args(args.iter().map(|s| s.to_string())).map(|(p, c)| (p.display().to_string(), c))
+        };
+
+        assert_eq!(
+            parse(&["--source", "/tmp/src"]).unwrap(),
+            ("/tmp/src".to_string(), false)
+        );
+        assert_eq!(
+            parse(&["--source=/tmp/src", "--check"]).unwrap(),
+            ("/tmp/src".to_string(), true)
+        );
+        assert_eq!(
+            parse(&["/tmp/src", "--check"]).unwrap(),
+            ("/tmp/src".to_string(), true)
+        );
+        assert!(parse(&["--source"]).is_err());
+        assert!(parse(&["--source", "a", "b"]).is_err());
+        assert!(parse(&["--wat"]).is_err());
     }
 }
