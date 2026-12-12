@@ -1462,49 +1462,10 @@ def _quadratic_preview(p0, p1, p2):
 
 
 def preview_catenary(args, cursor, plane, cmd=None):
+    """Display-only catenary preview; required Rust owns sag solving and sampling."""
+    from .native_preview import catenary
     points = [tuple(value) for value in (args or []) if _is_point(value)]
-    if not points:
-        return []
-    if len(points) < 3:
-        return [points + [tuple(cursor)]]
-    start, end, axis_point = points[:3]
-    through = tuple(cursor)
-    middle = tuple((start[k] + end[k]) * 0.5 for k in range(3))
-    gravity = _unit3(_sub(axis_point, middle))
-    if gravity is None:
-        return [[start, end, axis_point]]
-    chord = _sub(end, start)
-    vertical = dot(chord, gravity)
-    horizontal_vector = _sub(chord, tuple(vertical * gravity[k] for k in range(3)))
-    length = _length(horizontal_vector)
-    horizontal = _unit3(horizontal_vector)
-    if horizontal is None or abs(vertical) > 1e-8:
-        return [[start, end, through]]
-    through_delta = _sub(through, middle)
-    sag = dot(through_delta, gravity)
-    if abs(dot(through_delta, horizontal)) > 1e-8 or sag <= 0.0:
-        return [[start, end, through]]
-    half = length * 0.5
-    def value(a):
-        z = half / a
-        return math.inf if z > 700 else a * (math.cosh(z) - 1.0)
-    low, high = half / 700.0, max(half, sag)
-    while value(high) > sag:
-        high *= 2.0
-    for _ in range(80):
-        mid = (low + high) * 0.5
-        if value(mid) > sag:
-            low = mid
-        else:
-            high = mid
-    a = (low + high) * 0.5
-    curve = []
-    for index in range(65):
-        x = -half + length * index / 64.0
-        displacement = a * (math.cosh(half/a) - math.cosh(x/a))
-        curve.append(tuple(middle[k] + x * horizontal[k] + displacement * gravity[k]
-                           for k in range(3)))
-    return [curve]
+    return catenary(points, cursor)
 
 
 def preview_hyperbola(args, cursor, plane, cmd=None):

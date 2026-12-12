@@ -164,3 +164,88 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class PacketMeta(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_CATENARY_MAX_ROWS = 1
+_CATENARY_MAX_VALUES = 65 * 3
+_catenary_cache = None
+_catenary_native_calls = 0
+
+
+def _catenary_binding():
+    global _catenary_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _catenary_cache is not None and _catenary_cache[0] == key:
+        return _catenary_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _catenary_cache is not None and _catenary_cache[0] == key:
+            return _catenary_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            ver = lib.narwhal_pure_core_abi_version
+            ver.argtypes, ver.restype = [], C.c_uint32
+            if ver() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_catenary_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(PacketMeta)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _catenary_cache = key, fn
+        return fn
+
+
+def catenary(points, cursor):
+    global _native_calls, _catenary_native_calls
+    fn = _catenary_binding()
+    pts = [_point(p) for p in points[:3]]
+    cur = _point(cursor)
+    pts_buf = (C.c_double * (len(pts) * 3))(*(c for p in pts for c in p)) if pts else None
+    cur_buf = (C.c_double * 3)(*cur)
+    meta1 = PacketMeta()
+    code = fn(pts_buf, len(pts), cur_buf, None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native catenary preview refused nonfinite or malformed input")
+    if code not in (0, -3):
+        raise NativePreviewError(f"native catenary preview status {code}")
+    if (meta1.rows > _CATENARY_MAX_ROWS or meta1.values > _CATENARY_MAX_VALUES or
+            (meta1.rows == 0) != (meta1.values == 0) or meta1.values % 3 != 0):
+        raise NativePreviewError("native catenary preview invalid size metadata")
+    if meta1.rows == 0:
+        if code != 0:
+            raise NativePreviewError(f"native catenary preview status {code}")
+        _native_calls += 1
+        _catenary_native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native catenary preview unexpected status {code}")
+    pos = array.array("d", bytes(meta1.values * 8))
+    off = (C.c_size_t * (meta1.rows + 1))()
+    meta2 = PacketMeta()
+    code = fn(pts_buf, len(pts), cur_buf, (C.c_double * meta1.values).from_buffer(pos),
+              meta1.values, off, meta1.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native catenary preview refused nonfinite or malformed input")
+    if code != 0 or meta2.values != meta1.values or meta2.rows != meta1.rows:
+        raise NativePreviewError(f"native catenary preview pass-2 failure ({code})")
+    if off[0] != 0 or off[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native catenary preview invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        a, b = off[i], off[i + 1]
+        if b < a:
+            raise NativePreviewError("native catenary preview non-monotonic row offsets")
+        rows.append(list(zip(pos[a * 3:b * 3:3], pos[a * 3 + 1:b * 3:3], pos[a * 3 + 2:b * 3:3])))
+    _native_calls += 1
+    _catenary_native_calls += 1
+    return rows
