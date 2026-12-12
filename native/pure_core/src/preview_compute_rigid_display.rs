@@ -8,8 +8,9 @@
 //! projective transforms are ordinary cache misses (`STATUS_NOT_RIGID`), not errors.
 
 use std::mem::size_of;
+use std::ptr;
 
-use crate::{checked_slice, checked_slice_mut, raw_span_is_valid};
+use crate::{checked_slice, raw_span_is_valid};
 
 /// Orthogonality tolerance matching the retired NumPy check (`max(|R * R^T - I|) <= 1e-9`).
 pub const ORTHOGONALITY_TOL: f64 = 1e-9;
@@ -319,11 +320,14 @@ pub unsafe extern "C" fn narwhal_pure_core_rigid_display_reuse_v1(
         Ok(Some(m)) => m,
         Ok(None) => {
             unsafe {
-                *meta = RigidDisplayMeta {
-                    admitted: 0,
-                    vertex_count: 0,
-                    coord_values: 0,
-                };
+                ptr::write(
+                    meta,
+                    RigidDisplayMeta {
+                        admitted: 0,
+                        vertex_count: 0,
+                        coord_values: 0,
+                    },
+                );
             }
             return STATUS_NOT_RIGID;
         }
@@ -338,7 +342,7 @@ pub unsafe extern "C" fn narwhal_pure_core_rigid_display_reuse_v1(
 
     if out_mat_cap < 16 || out_xyz_cap < in_xyz_len {
         unsafe {
-            *meta = out_meta;
+            ptr::write(meta, out_meta);
         }
         return ERR_CAPACITY;
     }
@@ -357,20 +361,17 @@ pub unsafe extern "C" fn narwhal_pure_core_rigid_display_reuse_v1(
         Vec::new()
     };
 
-    let Some(out_mat_slice) = (unsafe { checked_slice_mut(out_mat16, 16) }) else {
-        return ERR_LAYOUT;
-    };
-    out_mat_slice.copy_from_slice(&composed);
-
-    if in_xyz_len > 0 {
-        let Some(out_xyz_slice) = (unsafe { checked_slice_mut(out_xyz, in_xyz_len) }) else {
-            return ERR_LAYOUT;
-        };
-        out_xyz_slice.copy_from_slice(&transformed);
-    }
-
+    // SAFETY: `out_mat16` (`out_mat_cap >= 16`), `out_xyz` (`out_xyz_cap >= in_xyz_len`),
+    // and `meta` were validated via `byte_range` + `check_disjoint` to be non-null, aligned,
+    // non-wrapping writable allocations disjoint from all inputs and each other. Publishing via
+    // `ptr::copy_nonoverlapping` and `ptr::write` initializes caller-owned storage without
+    // forming `&mut [f64]` or `&mut RigidDisplayMeta` over uninitialized memory.
     unsafe {
-        *meta = out_meta;
+        ptr::copy_nonoverlapping(composed.as_ptr(), out_mat16, 16);
+        if in_xyz_len > 0 {
+            ptr::copy_nonoverlapping(transformed.as_ptr(), out_xyz, in_xyz_len);
+        }
+        ptr::write(meta, out_meta);
     }
     STATUS_OK
 }

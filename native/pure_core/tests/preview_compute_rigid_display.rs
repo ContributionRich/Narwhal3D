@@ -3,6 +3,7 @@
 //! Independent literal-control, tolerance, composition, and FFI transaction tests for
 //! `preview_compute_rigid_display` (master display reuse).
 
+use std::mem::MaybeUninit;
 use std::ptr;
 
 use narwhal_pure_core::preview_compute_rigid_display::{
@@ -570,4 +571,211 @@ fn ffi_rejects_null_aliasing_bad_lengths_nonfinite_and_overflow_without_writes()
     };
     assert_eq!(st, ERR_INPUT);
     assert_eq!(meta, initial_meta);
+}
+
+#[test]
+fn ffi_publishes_into_uninitialized_maybe_uninit_outputs_with_short_and_error_sentinel_controls() {
+    let verts = [3.0, 7.0, 2.0, 30.0, 20.0, 10.0];
+    let rz90 = [
+        0.0, -1.0, 0.0, 0.0, //
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let tx5 = [
+        1.0, 0.0, 0.0, 5.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let expected_composed = [
+        0.0, -1.0, 0.0, 5.0, //
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+
+    // 1. Short-capacity sentinel control with uninitialized `meta`: `meta` is initialized with
+    // required sizes while sentinel output buffers remain untouched.
+    let mut sentinel_mat = [123.5_f64; 16];
+    let mut sentinel_xyz = [-456.25_f64; 6];
+    let mut short_meta = MaybeUninit::<RigidDisplayMeta>::uninit();
+    let st_short = unsafe {
+        narwhal_pure_core_rigid_display_reuse_v1(
+            tx5.as_ptr(),
+            16,
+            rz90.as_ptr(),
+            16,
+            verts.as_ptr(),
+            verts.len(),
+            sentinel_mat.as_mut_ptr(),
+            16,
+            sentinel_xyz.as_mut_ptr(),
+            5,
+            short_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(st_short, ERR_CAPACITY);
+    assert_eq!(
+        unsafe { short_meta.assume_init() },
+        RigidDisplayMeta {
+            admitted: 1,
+            vertex_count: 2,
+            coord_values: 6,
+        }
+    );
+    assert_eq!(sentinel_mat, [123.5; 16]);
+    assert_eq!(sentinel_xyz, [-456.25; 6]);
+
+    // 2. Non-rigid cache-miss sentinel control with uninitialized `meta`.
+    let mut miss_meta = MaybeUninit::<RigidDisplayMeta>::uninit();
+    let st_miss = unsafe {
+        narwhal_pure_core_rigid_display_reuse_v1(
+            REFLECTION_X.as_ptr(),
+            16,
+            ptr::null(),
+            0,
+            verts.as_ptr(),
+            verts.len(),
+            sentinel_mat.as_mut_ptr(),
+            16,
+            sentinel_xyz.as_mut_ptr(),
+            6,
+            miss_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(st_miss, STATUS_NOT_RIGID);
+    assert_eq!(
+        unsafe { miss_meta.assume_init() },
+        RigidDisplayMeta {
+            admitted: 0,
+            vertex_count: 0,
+            coord_values: 0,
+        }
+    );
+    assert_eq!(sentinel_mat, [123.5; 16]);
+    assert_eq!(sentinel_xyz, [-456.25; 6]);
+
+    // 3. Successful publication directly into uninitialized MaybeUninit storage (with excess
+    // trailing capacity so unused tail slots stay uninitialized).
+    let mut uninit_mat = [MaybeUninit::<f64>::uninit(); 20];
+    let mut uninit_xyz = [MaybeUninit::<f64>::uninit(); 9];
+    let mut uninit_meta = MaybeUninit::<RigidDisplayMeta>::uninit();
+    let st_ok = unsafe {
+        narwhal_pure_core_rigid_display_reuse_v1(
+            tx5.as_ptr(),
+            16,
+            rz90.as_ptr(),
+            16,
+            verts.as_ptr(),
+            verts.len(),
+            uninit_mat.as_mut_ptr().cast::<f64>(),
+            uninit_mat.len(),
+            uninit_xyz.as_mut_ptr().cast::<f64>(),
+            uninit_xyz.len(),
+            uninit_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(st_ok, STATUS_OK);
+    assert_eq!(
+        unsafe { uninit_meta.assume_init() },
+        RigidDisplayMeta {
+            admitted: 1,
+            vertex_count: 2,
+            coord_values: 6,
+        }
+    );
+    let written_mat: Vec<f64> = uninit_mat[..16]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(written_mat, expected_composed);
+    let written_xyz: Vec<f64> = uninit_xyz[..6]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(written_xyz, vec![-2.0, 3.0, 2.0, -15.0, 30.0, 10.0]);
+
+    // 4. Empty-stage (zero vertices) publication into uninitialized `out_mat` + `meta`.
+    let mut empty_mat = [MaybeUninit::<f64>::uninit(); 16];
+    let mut empty_meta = MaybeUninit::<RigidDisplayMeta>::uninit();
+    let st_empty = unsafe {
+        narwhal_pure_core_rigid_display_reuse_v1(
+            RZ90_PLUS_T.as_ptr(),
+            16,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            empty_mat.as_mut_ptr().cast::<f64>(),
+            empty_mat.len(),
+            ptr::null_mut(),
+            0,
+            empty_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(st_empty, STATUS_OK);
+    assert_eq!(
+        unsafe { empty_meta.assume_init() },
+        RigidDisplayMeta {
+            admitted: 1,
+            vertex_count: 0,
+            coord_values: 0,
+        }
+    );
+    let empty_written_mat: Vec<f64> = empty_mat
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(empty_written_mat, RZ90_PLUS_T);
+
+    // 5. Error sentinel controls: overlapping outputs and misaligned output buffer write nothing.
+    let mut aliased_out = [77.0_f64; 16];
+    let sentinel_meta = RigidDisplayMeta {
+        admitted: 5,
+        vertex_count: 5,
+        coord_values: 5,
+    };
+    let mut err_meta = sentinel_meta;
+    let st_out_alias = unsafe {
+        narwhal_pure_core_rigid_display_reuse_v1(
+            IDENTITY.as_ptr(),
+            16,
+            ptr::null(),
+            0,
+            verts.as_ptr(),
+            verts.len(),
+            aliased_out.as_mut_ptr(),
+            16,
+            aliased_out.as_mut_ptr(),
+            6,
+            &mut err_meta,
+        )
+    };
+    assert_eq!(st_out_alias, ERR_LAYOUT);
+    assert_eq!(aliased_out, [77.0; 16]);
+    assert_eq!(err_meta, sentinel_meta);
+
+    #[repr(C, align(8))]
+    struct MisalignedBytes([u8; 16 * 8 + 8]);
+    let mut raw_bytes = MisalignedBytes([0xA5; 16 * 8 + 8]);
+    let misaligned_ptr = unsafe { raw_bytes.0.as_mut_ptr().add(1).cast::<f64>() };
+    let st_misaligned = unsafe {
+        narwhal_pure_core_rigid_display_reuse_v1(
+            IDENTITY.as_ptr(),
+            16,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            misaligned_ptr,
+            16,
+            ptr::null_mut(),
+            0,
+            &mut err_meta,
+        )
+    };
+    assert_eq!(st_misaligned, ERR_LAYOUT);
+    assert!(raw_bytes.0.iter().all(|&b| b == 0xA5));
+    assert_eq!(err_meta, sentinel_meta);
 }
