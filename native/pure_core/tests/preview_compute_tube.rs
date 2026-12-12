@@ -3,6 +3,8 @@
 //! Independent literal controls, signed-height, empty-stage, refusal, and
 //! transactional C ABI tests for `preview_compute_tube`.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_tube::{
     narwhal_pure_core_preview_tube_v1, tube_preview, TubePreviewMetadata, MAX_TUBE_OFFSETS,
     MAX_TUBE_SEGMENTS, MAX_TUBE_VALUES,
@@ -579,5 +581,308 @@ fn abi_size_query_transactional_capacity_and_pointer_safety() {
             0
         );
         assert_eq!(meta, TubePreviewMetadata::default());
+    }
+}
+
+#[test]
+fn abi_maybe_uninit_outputs_and_sentinel_controls() {
+    unsafe {
+        let d = pack(
+            [0.0, 0.0, 0.0],
+            WORLD_X,
+            WORLD_Y,
+            WORLD_Z,
+            [8.0, 7.0, -2.0],
+            3.0,
+            1.0,
+        );
+        let sentinel_meta = TubePreviewMetadata {
+            values: 99,
+            rows: 77,
+            offsets: 55,
+        };
+
+        // 1. Two-pass size query into uninitialized MaybeUninit<TubePreviewMetadata>.
+        let mut query_meta = MaybeUninit::<TubePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d.as_ptr(),
+                d.len(),
+                8,
+                3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                query_meta.as_mut_ptr(),
+            ),
+            -3
+        );
+        assert_eq!(
+            query_meta.assume_init(),
+            TubePreviewMetadata {
+                values: 156,
+                rows: 12,
+                offsets: 13,
+            }
+        );
+
+        // 2. Short-capacity (-3) leaves sentinel buffers untouched while publishing metadata.
+        let mut sentinel_pos = [MaybeUninit::new(123.0_f64); 156];
+        let mut sentinel_off = [MaybeUninit::new(888_usize); 13];
+        let mut short_meta = MaybeUninit::<TubePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d.as_ptr(),
+                d.len(),
+                8,
+                3,
+                sentinel_pos.as_mut_ptr().cast::<f64>(),
+                155,
+                sentinel_off.as_mut_ptr().cast::<usize>(),
+                13,
+                short_meta.as_mut_ptr(),
+            ),
+            -3
+        );
+        assert_eq!(
+            short_meta.assume_init(),
+            TubePreviewMetadata {
+                values: 156,
+                rows: 12,
+                offsets: 13,
+            }
+        );
+        for slot in &sentinel_pos {
+            assert_eq!(slot.assume_init(), 123.0);
+        }
+        for slot in &sentinel_off {
+            assert_eq!(slot.assume_init(), 888);
+        }
+
+        short_meta = MaybeUninit::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d.as_ptr(),
+                d.len(),
+                8,
+                3,
+                sentinel_pos.as_mut_ptr().cast::<f64>(),
+                156,
+                sentinel_off.as_mut_ptr().cast::<usize>(),
+                12,
+                short_meta.as_mut_ptr(),
+            ),
+            -3
+        );
+        assert_eq!(short_meta.assume_init().offsets, 13);
+        for slot in &sentinel_pos {
+            assert_eq!(slot.assume_init(), 123.0);
+        }
+        for slot in &sentinel_off {
+            assert_eq!(slot.assume_init(), 888);
+        }
+
+        // 3. Error (-2 / -1) sentinel controls leave positions, row_offsets, and metadata untouched.
+        let mut err_meta = MaybeUninit::new(sentinel_meta);
+        let mut bad = d;
+        bad[15] = f64::NAN;
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                bad.as_ptr(),
+                bad.len(),
+                8,
+                3,
+                sentinel_pos.as_mut_ptr().cast::<f64>(),
+                156,
+                sentinel_off.as_mut_ptr().cast::<usize>(),
+                13,
+                err_meta.as_mut_ptr(),
+            ),
+            -2
+        );
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d.as_ptr(),
+                d.len(),
+                8,
+                3,
+                sentinel_pos.as_mut_ptr().cast::<f64>(),
+                MAX_TUBE_VALUES + 1,
+                sentinel_off.as_mut_ptr().cast::<usize>(),
+                13,
+                err_meta.as_mut_ptr(),
+            ),
+            -2
+        );
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d.as_ptr(),
+                d.len(),
+                8,
+                3,
+                sentinel_pos.as_mut_ptr().cast::<f64>(),
+                156,
+                sentinel_pos.as_mut_ptr().cast::<usize>(),
+                13,
+                err_meta.as_mut_ptr(),
+            ),
+            -1
+        );
+        assert_eq!(err_meta.assume_init(), sentinel_meta);
+        for slot in &sentinel_pos {
+            assert_eq!(slot.assume_init(), 123.0);
+        }
+        for slot in &sentinel_off {
+            assert_eq!(slot.assume_init(), 888);
+        }
+
+        // 4. Successful (0) publication into genuinely uninitialized MaybeUninit storage,
+        //    with trailing sentinel slots verifying exact write bounds on positions.
+        let mut pos_uninit = [MaybeUninit::<f64>::uninit(); 160];
+        for slot in &mut pos_uninit[156..] {
+            *slot = MaybeUninit::new(-999.0);
+        }
+        let mut off_uninit = [MaybeUninit::<usize>::uninit(); 13];
+        let mut ok_meta = MaybeUninit::<TubePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d.as_ptr(),
+                d.len(),
+                8,
+                3,
+                pos_uninit.as_mut_ptr().cast::<f64>(),
+                160,
+                off_uninit.as_mut_ptr().cast::<usize>(),
+                13,
+                ok_meta.as_mut_ptr(),
+            ),
+            0
+        );
+        assert_eq!(
+            ok_meta.assume_init(),
+            TubePreviewMetadata {
+                values: 156,
+                rows: 12,
+                offsets: 13,
+            }
+        );
+
+        let expected_off = [0, 9, 18, 27, 36, 38, 40, 42, 44, 46, 48, 50, 52];
+        for (i, &expected) in expected_off.iter().enumerate() {
+            assert_eq!(off_uninit[i].assume_init(), expected);
+        }
+
+        // Independently verify connector literals and ring radii/elevations from uninit output.
+        let mut init_pos = [0.0_f64; 156];
+        for (dst, slot) in init_pos.iter_mut().zip(&pos_uninit[..156]) {
+            *dst = slot.assume_init();
+        }
+        assert_eq!(&init_pos[0..3], &[3.0, 0.0, 0.0]);
+        assert_eq!(&init_pos[9 * 3..9 * 3 + 3], &[1.0, 0.0, 0.0]);
+        assert_eq!(&init_pos[18 * 3..18 * 3 + 3], &[3.0, 0.0, -2.0]);
+        assert_eq!(&init_pos[27 * 3..27 * 3 + 3], &[1.0, 0.0, -2.0]);
+        assert_eq!(&init_pos[36 * 3..38 * 3], &[3.0, 0.0, 0.0, 3.0, 0.0, -2.0]);
+        assert_eq!(&init_pos[44 * 3..46 * 3], &[1.0, 0.0, 0.0, 1.0, 0.0, -2.0]);
+        for (row_idx, radius, z_val) in [
+            (0usize, 3.0_f64, 0.0_f64),
+            (1, 1.0, 0.0),
+            (2, 3.0, -2.0),
+            (3, 1.0, -2.0),
+        ] {
+            for pt_idx in expected_off[row_idx]..expected_off[row_idx + 1] {
+                let p = [
+                    init_pos[pt_idx * 3],
+                    init_pos[pt_idx * 3 + 1],
+                    init_pos[pt_idx * 3 + 2],
+                ];
+                assert_eq!(p[2], z_val);
+                let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                assert!((r - radius).abs() <= 1e-12);
+            }
+        }
+        for slot in &pos_uninit[156..] {
+            assert_eq!(slot.assume_init(), -999.0);
+        }
+
+        // Stage 2 oversized MaybeUninit buffers verify trailing sentinel slots on row_offsets too.
+        let d_stage2 = pack(
+            [0.0, 0.0, 0.0],
+            WORLD_X,
+            WORLD_Y,
+            WORLD_Z,
+            [1.0, 0.0, 0.0],
+            3.0,
+            0.0,
+        );
+        let mut pos_stage2 = [MaybeUninit::<f64>::uninit(); 60];
+        for slot in &mut pos_stage2[54..] {
+            *slot = MaybeUninit::new(-777.0);
+        }
+        let mut off_stage2 = [MaybeUninit::<usize>::uninit(); 13];
+        for slot in &mut off_stage2[3..] {
+            *slot = MaybeUninit::new(999);
+        }
+        let mut meta_stage2 = MaybeUninit::<TubePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d_stage2.as_ptr(),
+                d_stage2.len(),
+                8,
+                2,
+                pos_stage2.as_mut_ptr().cast::<f64>(),
+                60,
+                off_stage2.as_mut_ptr().cast::<usize>(),
+                13,
+                meta_stage2.as_mut_ptr(),
+            ),
+            0
+        );
+        assert_eq!(
+            meta_stage2.assume_init(),
+            TubePreviewMetadata {
+                values: 54,
+                rows: 2,
+                offsets: 3,
+            }
+        );
+        assert_eq!(off_stage2[0].assume_init(), 0);
+        assert_eq!(off_stage2[1].assume_init(), 9);
+        assert_eq!(off_stage2[2].assume_init(), 18);
+        for slot in &off_stage2[3..] {
+            assert_eq!(slot.assume_init(), 999);
+        }
+        assert_eq!(pos_stage2[0].assume_init(), 3.0);
+        assert_eq!(pos_stage2[27].assume_init(), 1.0);
+        for slot in &pos_stage2[54..] {
+            assert_eq!(slot.assume_init(), -777.0);
+        }
+
+        // 5. Ordinary empty stage succeeds into uninitialized MaybeUninit<TubePreviewMetadata>.
+        let d_empty = pack(
+            [0.0, 0.0, 0.0],
+            WORLD_X,
+            WORLD_Y,
+            WORLD_Z,
+            [0.0, 0.0, 0.0],
+            0.0,
+            0.0,
+        );
+        let mut empty_meta = MaybeUninit::<TubePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_tube_v1(
+                d_empty.as_ptr(),
+                d_empty.len(),
+                8,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                empty_meta.as_mut_ptr(),
+            ),
+            0
+        );
+        assert_eq!(empty_meta.assume_init(), TubePreviewMetadata::default());
     }
 }

@@ -199,19 +199,21 @@ pub fn tube_preview(data: &[f64], segments: usize, stage: u32) -> Result<Vec<Vec
     Ok(out)
 }
 
-fn range<T>(p: *const T, n: usize) -> Option<(usize, usize)> {
-    if p.is_null() || !(p as usize).is_multiple_of(std::mem::align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
-    let bytes = n.checked_mul(std::mem::size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
+    if len == 0 {
+        return Some((0, 0));
     }
-    Some((p as usize, (p as usize).checked_add(bytes)?))
+    let start = ptr as usize;
+    let bytes = len.checked_mul(std::mem::size_of::<T>())?;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
 }
 
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 /// Caller-buffer C ABI for the Tube display preview packet.
@@ -227,8 +229,11 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 /// - `0` success: writes `positions[..metadata.values]`, `row_offsets[..metadata.offsets]`, and `*metadata`.
 ///
 /// # Safety
-/// All non-empty caller spans must reference live readable/writable allocations. `metadata`
-/// must be writable for one `TubePreviewMetadata`. Spans must not overlap.
+/// When `data_len > 0`, `data` must reference `data_len` initialized `f64` values.
+/// All non-empty caller output spans (`positions`, `row_offsets`) must reference live
+/// writable allocations (uninitialized output buffers such as `MaybeUninit` are supported).
+/// `metadata` must be writable for one `TubePreviewMetadata` (may be uninitialized).
+/// Input and output spans must not overlap.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_tube_v1(
     data: *const f64,
@@ -241,42 +246,39 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_tube_v1(
     row_offsets_capacity: usize,
     metadata: *mut TubePreviewMetadata,
 ) -> i32 {
-    let Some(mr) = range(metadata, 1) else {
+    let Some(mr) = byte_range(metadata.cast_const(), 1) else {
         return -1;
     };
-    let Some(dr) = range(data, data_len) else {
+    let Some(dr) = byte_range(data, data_len) else {
         return -1;
     };
-    if overlaps(mr, dr) {
+    if ranges_overlap(mr, dr) {
         return -1;
     }
     if positions_capacity > MAX_TUBE_VALUES || row_offsets_capacity > MAX_TUBE_OFFSETS {
         return -2;
     }
-    let pos_range = if positions_capacity != 0 {
-        let Some(pr) = range(positions, positions_capacity) else {
-            return -1;
-        };
-        if overlaps(pr, mr) || overlaps(pr, dr) {
-            return -1;
-        }
-        Some(pr)
-    } else {
-        None
+    let Some(pr) = byte_range(positions.cast_const(), positions_capacity) else {
+        return -1;
     };
-    if row_offsets_capacity != 0 {
-        let Some(or) = range(row_offsets, row_offsets_capacity) else {
-            return -1;
-        };
-        if overlaps(or, mr) || overlaps(or, dr) || pos_range.is_some_and(|pr| overlaps(or, pr)) {
-            return -1;
-        }
+    let Some(or) = byte_range(row_offsets.cast_const(), row_offsets_capacity) else {
+        return -1;
+    };
+    if ranges_overlap(pr, mr)
+        || ranges_overlap(pr, dr)
+        || ranges_overlap(or, mr)
+        || ranges_overlap(or, dr)
+        || ranges_overlap(or, pr)
+    {
+        return -1;
     }
     if data_len != TUBE_INPUT_LEN {
         return -2;
     }
 
-    let input = unsafe { std::slice::from_raw_parts(data, data_len) };
+    let Some(input) = (unsafe { crate::checked_slice(data, data_len) }) else {
+        return -1;
+    };
     let rows = match tube_preview(input, segments, stage) {
         Ok(r) => r,
         Err(code) => return code,
@@ -304,31 +306,47 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_tube_v1(
     };
 
     if positions_capacity < meta.values || row_offsets_capacity < meta.offsets {
+        // SAFETY: `metadata` was validated as one aligned, writable, non-overlapping
+        // `TubePreviewMetadata` slot; `ptr::write` supports uninitialized storage.
         unsafe {
-            *metadata = meta;
+            std::ptr::write(metadata, meta);
         }
         return -3;
     }
 
     if meta.values != 0 {
-        let pos_out = unsafe { std::slice::from_raw_parts_mut(positions, meta.values) };
-        for (dst, coord) in pos_out.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *coord;
+        let mut idx: usize = 0;
+        for row in &rows {
+            for pt in row {
+                // SAFETY: `positions` was validated for `positions_capacity >= meta.values`
+                // writable, aligned, non-overlapping `f64` slots; writing via
+                // `copy_nonoverlapping` avoids forming `&mut [f64]` over uninitialized memory.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(pt.as_ptr(), positions.add(idx), 3);
+                }
+                idx += 3;
+            }
         }
     }
     if meta.offsets != 0 {
-        let off_out = unsafe { std::slice::from_raw_parts_mut(row_offsets, meta.offsets) };
         let mut cursor_pts: usize = 0;
-        if let Some(first) = off_out.first_mut() {
-            *first = 0;
+        // SAFETY: `row_offsets` was validated for `row_offsets_capacity >= meta.offsets`
+        // writable, aligned, non-overlapping `usize` slots; `ptr::write` avoids
+        // forming `&mut [usize]` over uninitialized memory.
+        unsafe {
+            std::ptr::write(row_offsets, 0);
         }
-        for (dst, row) in off_out.iter_mut().skip(1).zip(rows.iter()) {
+        for (i, row) in rows.iter().enumerate() {
             cursor_pts += row.len();
-            *dst = cursor_pts;
+            unsafe {
+                std::ptr::write(row_offsets.add(i + 1), cursor_pts);
+            }
         }
     }
+    // SAFETY: `metadata` was validated as one aligned, writable, non-overlapping
+    // `TubePreviewMetadata` slot; `ptr::write` supports uninitialized storage.
     unsafe {
-        *metadata = meta;
+        std::ptr::write(metadata, meta);
     }
     0
 }
