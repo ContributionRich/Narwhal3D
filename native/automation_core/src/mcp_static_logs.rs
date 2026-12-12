@@ -1,5 +1,7 @@
 /// Bounded line assembly; emit ONLY exact static status lines, once each.
-/// Mirrors the Python LogFilter in scripts/narwhal_mcp.py:230-253.
+/// Production consumer: the `narwhal-automation-launch-policy mcp-static-logs`
+/// binary (`src/bin/narwhal-automation-launch-policy.rs`), spawned once per
+/// launched server by `scripts/narwhal_mcp.py` on both Linux and Windows.
 /// Feeds chunks of bytes and outputs only the 4 SAFE_LOGS messages,
 /// each at most once, discarding lines > 256 bytes.
 
@@ -63,6 +65,13 @@ impl McpStaticLogs {
     /// Return the accumulated output since construction/last reset.
     pub fn get_output(&self) -> &str {
         &self.output
+    }
+
+    /// Drain and return output produced since the last drain. The streaming
+    /// launch-policy binary uses this after every chunk so retained output
+    /// stays bounded by the (at most four, once-only) emitted lines.
+    pub fn take_output(&mut self) -> String {
+        std::mem::take(&mut self.output)
     }
 
     /// Return the current pending buffer length (should never exceed 256).
