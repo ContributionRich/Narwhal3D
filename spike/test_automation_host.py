@@ -485,6 +485,9 @@ class CliTests(unittest.TestCase):
     def test_linux_stderr_delivered_through_launch_policy(self):
         self.supervise_case("log-delivery")
 
+    def test_linux_stderr_delivered_when_server_exits_immediately(self):
+        self.supervise_case("log-delivery-exit")
+
     def test_windows_uses_loopback_not_socketpair_and_cygwin_refuses(self):
         with patch.object(self.cli.sys, "platform", "cygwin"), patch.object(self.cli.socket, "socketpair") as pair:
             with self.assertRaises(self.cli.LaunchError):
@@ -613,8 +616,10 @@ class CliTests(unittest.TestCase):
                     children.pop()
                     raise OSError("secret must not be logged")
                 child.stderr = log
-                if mode == "log-delivery":
+                if mode in {"log-delivery", "log-delivery-exit"}:
                     os.write(log_write, b"narwhal automation: initialization_failed\n")
+                if mode == "log-delivery-exit":
+                    child.returncode = 0
                 if mode == "ready-eof":
                     writer.close()
                 elif mode == "ready-cancel":
@@ -671,6 +676,12 @@ class CliTests(unittest.TestCase):
             if mode == "log-delivery":
                 self.assertEqual(errors.getvalue(),
                                  "narwhal automation: initialization_failed\n")
+        elif mode == "log-delivery-exit":
+            # The server wrote its final allowed line and exited before the next
+            # selector read: the exit-path drain must still deliver it.
+            self.assertEqual(len(children), 2)
+            self.assertEqual(errors.getvalue(),
+                             "narwhal automation: initialization_failed\n")
         elif mode in {"ready-eof", "ready-cancel", "revoke"}:
             self.assertEqual(len(children), 2)
             self.assertTrue(children[1].terminated)

@@ -830,75 +830,85 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
             poll.register(server_end, selectors.EVENT_READ, "ready")
             poll.register(life_parent, selectors.EVENT_READ, "lifetime")
 
+            def flush_log_bytes(drain_deadline):
+                """Write queued stderr to the helper, applying bounded backpressure."""
+                while log_to_filter and time.monotonic() < drain_deadline:
+                    try:
+                        sent = os.write(log_filter_fd, log_to_filter[:4096])
+                        del log_to_filter[:sent]
+                    except BlockingIOError:
+                        time.sleep(0.01)
+                    except OSError:
+                        return False
+                return not log_to_filter
+
             def drain_log_filter():
                 """Flush queued stderr to the helper and forward its remaining output.
 
                 Called before returning on server exit / EOF / revocation so a
                 static status line the server wrote just before exiting is
                 delivered through the helper instead of being lost in its pipe.
+                Bounded policy: server stderr is read until EOF or a wall-clock
+                deadline (never buffered past MAX_PENDING: excess bytes are
+                pushed to the helper as they arrive), then helper output is
+                forwarded until EOF or its own bounded deadline.
                 """
                 nonlocal log_drained
                 if log_filter is None or log_drained:
                     return
                 log_drained = True
+                read_deadline = time.monotonic() + 1.0
                 if server_stderr_stream is not None:
                     try:
                         poll.unregister(server_stderr_stream)
                     except (KeyError, ValueError, OSError):
                         pass
-                    deadline = time.monotonic() + 1.0
-                    while time.monotonic() < deadline:
+                    stderr_fd = server_stderr_stream.fileno()
+                    while time.monotonic() < read_deadline:
                         try:
-                            chunk = os.read(server_stderr_stream.fileno(), 4096)
-                        except BlockingIOError:
+                            readable, _, _ = select.select(
+                                [stderr_fd], [], [],
+                                max(0.0, read_deadline - time.monotonic()))
+                        except (OSError, ValueError):
                             break
+                        if not readable:
+                            break
+                        try:
+                            chunk = os.read(stderr_fd, 4096)
+                        except BlockingIOError:
+                            continue
                         except OSError:
                             break
                         if not chunk:
                             break
                         log_to_filter.extend(chunk)
-                        if len(log_to_filter) > MAX_PENDING:
+                        if not flush_log_bytes(read_deadline):
                             break
-                    try:
-                        poll.unregister(server_stderr_stream)
-                    except (KeyError, ValueError, OSError):
-                        pass
-                for registered in (server_stderr_stream, log_filter.stdout, log_filter_fd):
+                for registered in (log_filter.stdout, log_filter_fd):
                     if registered is None or registered == -1:
                         continue
                     try:
                         poll.unregister(registered)
                     except (KeyError, ValueError, OSError):
                         pass
-                try:
-                    drain_deadline = time.monotonic() + 1.0
-                    while time.monotonic() < drain_deadline and log_to_filter:
-                        try:
-                            sent = os.write(log_filter_fd, log_to_filter[:4096])
-                            del log_to_filter[:sent]
-                        except BlockingIOError:
-                            time.sleep(0.01)
-                            if time.monotonic() >= drain_deadline:
-                                break
-                        except OSError:
-                            break
-                except (BlockingIOError, OSError):
-                    pass
+                flush_log_bytes(read_deadline)
                 if log_filter.stdin is not None:
                     try:
                         log_filter.stdin.close()
                     except (OSError, ValueError):
                         pass
-                drain_deadline = time.monotonic() + 1.0
-                while time.monotonic() < drain_deadline:
+                output_deadline = time.monotonic() + 1.0
+                while time.monotonic() < output_deadline:
                     readable, _, _ = select.select(
-                        [log_output_fd], [], [], max(0.0, drain_deadline - time.monotonic()))
+                        [log_output_fd], [], [], max(0.0, output_deadline - time.monotonic()))
                     if not readable:
                         break
                     try:
                         chunk = os.read(log_output_fd, 4096)
-                    except (BlockingIOError, OSError):
+                    except BlockingIOError:
                         continue
+                    except OSError:
+                        break
                     if not chunk:
                         break
                     errors.write(chunk.decode("ascii", errors="replace"))
