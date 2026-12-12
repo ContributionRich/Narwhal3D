@@ -8330,8 +8330,8 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
 
     * `axis_dir` is the Gumball axis (or in-plane Move-2D drag direction for
       `"extrude_plane"`) that was dragged, `distance` the signed drag along it, and
-      `mode` one of `"extrude_axis"`, `"extrude_plane"`, or `"extrude_scale"` (default
-      `"extrude_axis"`).
+      `mode` one of `"extrude_axis"`, `"extrude_plane"`, `"extrude_scale"`, or
+      `"extrude_open"` (default `"extrude_axis"`).
     * a CURVE: a closed planar curve with `solid` gives a capped solid, anything else a
       surface (`extrude_curve`, recipe `extrusion`);
     * a SURFACE (one face, no `part`): `make_extrude_srf` gives a solid, or the open sides
@@ -8357,8 +8357,10 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     if extend:
         raise ValueError("Gumball Extend Face is not implemented yet")
     effective_mode = "extrude_axis" if mode is None else mode
-    if effective_mode not in ("extrude_axis", "extrude_plane", "extrude_scale"):
+    if effective_mode not in ("extrude_axis", "extrude_plane", "extrude_scale", "extrude_open"):
         raise ValueError(f"unsupported Gumball extrude mode: {effective_mode}")
+    if effective_mode == "extrude_open":
+        solid = False
     ax = [float(c) for c in axis_dir]
     n = math.sqrt(sum(c * c for c in ax))
     if n <= 0.0:
@@ -8500,6 +8502,11 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     if both:
         raise ValueError("extruding a solid's face to both sides is not implemented "
                          "(the help allows Shift only for a curve or a surface)")
+    if not solid:
+        raise ValueError(
+            "Gumball: Ctrl-drag Open Extrude on a solid's face is not implemented yet "
+            "(open push/pull is not defined by the help)"
+        )
     source, shape = _subobject_source(geom)
     base = _kernel().recipe_of(geom) if source in ("master", "recipe") else None
     if source not in ("master", "recipe") or not base:
