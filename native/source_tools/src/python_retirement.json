@@ -2952,6 +2952,32 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "extrusion-display-canonical-frame",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_extrusion_display_descriptor",
+        "_cache_mesh_arrays",
+        "_cached_extrusion_bmesh"
+      ],
+      "bytes": 2211,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_extrusion_canonical.rs narwhal_pure_core_extrusion_descriptor_v1 and narwhal_pure_core_extrusion_relocate_points_v1",
+      "status": "retired",
+      "reachable": "none: _extrusion_display_descriptor, _cache_mesh_arrays, and _cached_extrusion_bmesh delegate fail-closed to pure_core via narwhal3d/native_preview.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_extrusion_canonical.rs",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_extrusion_canonical.rs omit weight cw from key_bytes: rational_quarter_circle_retains_degree_flags_weights_and_distinguishes_middle_weight RED"
+        ]
+      },
+      "issue": 756,
+      "inline": true,
+      "note": "Deleted _unit3, _dot3, _sub3, _extrusion_display_frame, _canonical_profile, _canonical_point, and _world_point numeric bodies from narwhal3d/bridge.py; _extrusion_display_descriptor retains only SDK reads and _cache_mesh_arrays/_cached_extrusion_bmesh retain only BMesh construction and cache bookkeeping, routing all canonical frame/signature and vertex relocation math fail-closed through native_preview.py."
     }
   ]
 }
