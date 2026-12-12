@@ -5,6 +5,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PATCH_DIR="$ROOT_DIR/blender_patches"
 BRANDING_PATCH="$PATCH_DIR/apply_narwhal3d_branding.py"
+# blender_patches/branding_patcher.rs: qualified Linux branching engine (#813)
+BRANDING_RUST_PATCH="$PATCH_DIR/branding_patcher.rs"
 APP_DRAWN_PATCH="$PATCH_DIR/apply_app_drawn.py"
 BOUNDARY_PATCH="$PATCH_DIR/apply_cad_boundary_wires.py"
 DEFERRED_PRESENT_PATCH="$PATCH_DIR/apply_deferred_first_present.py"
@@ -134,12 +136,12 @@ done
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "native build requires Linux" >&2; exit 2; }
 [[ "$(uname -m)" == "x86_64" ]] || { echo "native build requires x86_64" >&2; exit 2; }
-for patch_input in "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" "$NATIVE_PAINTER_PATCH" "${NATIVE_PAINTER_INPUTS[@]}"; do
+for patch_input in "$BRANDING_PATCH" "$BRANDING_RUST_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" "$NATIVE_PAINTER_PATCH" "${NATIVE_PAINTER_INPUTS[@]}"; do
   [[ -f "$patch_input" && ! -L "$patch_input" ]] || { echo "required native patch input is missing or symlinked: $patch_input" >&2; exit 2; }
 done
 
 if ((SELF_CHECK)); then
-  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" "$NATIVE_PAINTER_PATCH" "${NATIVE_PAINTER_INPUTS[@]}" <<'PY'
+  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" "$NATIVE_PAINTER_PATCH" "${NATIVE_PAINTER_INPUTS[@]}" "$BRANDING_RUST_PATCH" <<'PY'
 import ast
 import hashlib
 from pathlib import Path
@@ -205,6 +207,8 @@ ACTUAL_COMMIT="$(git --no-pager -C "$SOURCE_DIR" rev-parse HEAD)"
 PRECLOSE_TOOL_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$PRECLOSE_TOOL_DIR"' EXIT
 rustc --edition 2024 "$PRECLOSE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_preclose"
+cargo build --manifest-path "$PATCH_DIR/branding_patcher/Cargo.toml" -o "$PRECLOSE_TOOL_DIR/branding_patcher"
+export NARWHAL3D_BRANDING_PATCHER="$PRECLOSE_TOOL_DIR/branding_patcher"
 rustc +1.95.0 --edition 2024 "$HOST_CORE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_host_core"
 rustc +1.95.0 --edition 2024 "$NATIVE_STARTUP_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_startup"
 rustc +1.95.0 --edition 2024 "$NATIVE_PAINTER_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_painter"
@@ -238,7 +242,7 @@ def load(name: str, path: Path):
     return module
 
 branding = load("narwhal3d_branding", branding_path)
-changed = branding.apply(str(source), str(icon))
+changed = branding.apply(str(source), str(icon), qualified=True)
 print(f"branding patch applied ({len(changed)} changed paths)")
 for name, path in (("narwhal3d_app_drawn", app_drawn_path),
                    ("narwhal3d_boundary_wires", boundary_path),
@@ -394,7 +398,7 @@ python3 - \
   "$STATUSBAR_HEIGHT_PATCH" \
   "$ICON_SOURCE" \
   "$WINDOW_OVERLAY_PATCH" "$PRECLOSE_PATCH" \
-  "$ROOT_DIR" "$WINDOW_ICON_BUNDLE" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" "$NATIVE_PAINTER_PATCH" "${NATIVE_PAINTER_INPUTS[@]}" <<'PY'
+  "$ROOT_DIR" "$WINDOW_ICON_BUNDLE" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" "$NATIVE_PAINTER_PATCH" "${NATIVE_PAINTER_INPUTS[@]}" "$BRANDING_RUST_PATCH" <<'PY'
 from datetime import datetime, timezone
 import hashlib
 import json

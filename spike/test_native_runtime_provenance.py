@@ -32,6 +32,7 @@ INPUTS = (
     "blender_patches/apply_window_overlay.py",
     "blender_patches/narwhal3d_app_icon.svg",
     "blender_patches/narwhal3d_window_icons.json",
+    "blender_patches/branding_patcher.rs",
 )
 HOST_INPUTS = (
     "blender_patches/apply_host_core.rs",
@@ -142,7 +143,8 @@ class NativeProvenanceTests(unittest.TestCase):
         # Statusbar and overlay patch application is real. Legacy patches assert that the
         # driver supplies the right source path/icon, without needing Blender.
         write(self.root / INPUTS[3], """from pathlib import Path
-def apply(source, icon):
+def apply(source, icon, qualified=False):
+    assert qualified
     assert Path(source).name == 'source fixture'
     assert Path(icon).name == 'narwhal3d_app_icon.svg'
     return []

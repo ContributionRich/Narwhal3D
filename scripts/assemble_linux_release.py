@@ -144,6 +144,7 @@ PATCH_INPUTS = (
     "blender_patches/narwhal3d_window_icons.json",
     "blender_patches/apply_window_overlay.py",
     "blender_patches/apply_preclose.rs",
+    "blender_patches/branding_patcher.rs",
     "blender_patches/apply_host_core.rs",
     "blender_patches/apply_native_startup.rs",
     "blender_patches/apply_native_painter.rs",

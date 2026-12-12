@@ -257,6 +257,9 @@ mkdir -p "$PRECLOSE_TEST_DIR"
 run "Rust preclose patcher compilation" rustc +1.95.0 --edition=2021 --test \
     blender_patches/apply_preclose.rs -o "$PRECLOSE_TEST_DIR/patcher"
 run "Rust preclose patcher tests" "$PRECLOSE_TEST_DIR/patcher"
+run "Rust branding patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/branding_patcher.rs -o "$PRECLOSE_TEST_DIR/branding-patcher"
+run "Rust branding patcher tests" "$PRECLOSE_TEST_DIR/branding-patcher"
 HOST_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/host-core"
 mkdir -p "$HOST_CORE_TEST_DIR"
 run "Rust host-core format" cargo +1.95.0 fmt --manifest-path native/host_core/Cargo.toml --check

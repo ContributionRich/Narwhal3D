@@ -19,6 +19,28 @@ runtime too. Run the patch before the two behavioral patches:
 python3 blender_patches/apply_narwhal3d_branding.py
 ```
 
+## `branding_patcher.rs` — qualified Linux/Windows identity engine (#813)
+
+On Linux and Windows the dispatcher in `apply_narwhal3d_branding.py`
+(`apply(..., qualified=True)`, used by `main` and the Linux/Windows build
+drivers) calls this Rust tool directly; the Python `window_icons` and
+text/icon loop are unreachable on that branch. The tool validates the full
+icon bundle (schema, record set, strict Base64, every digest including the
+macOS record it does not write, and every format check) before any write,
+then writes only the X11 header, Windows ICO, freedesktop SVG and the shared
+identity replacements. The Python engine remains for non-target hosts
+(macOS `Info.plist`/ICNS included) behind `qualified=False`.
+
+```sh
+rustc --edition 2024 blender_patches/branding_patcher.rs -o /tmp/branding_patcher
+/tmp/branding_patcher /absolute/blender-source --icon-source blender_patches/narwhal3d_app_icon.svg --bundle blender_patches/narwhal3d_window_icons.json
+/tmp/branding_patcher /absolute/blender-source --icon-source blender_patches/narwhal3d_app_icon.svg --bundle blender_patches/narwhal3d_window_icons.json --check
+```
+
+Tests: `rustc --edition 2024 --test blender_patches/branding_patcher.rs` and
+`spike/test_branding_patcher.py` (production-dispatcher tripwires, producer
+digest mutation, non-target byte preservation).
+
 
 ## `app_drawn.patch` — keep app-drawn objects out of the dependency graph
 

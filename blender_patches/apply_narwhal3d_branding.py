@@ -15,7 +15,9 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(ROOT, "tools", "blender-src")
@@ -94,8 +96,62 @@ EDITS = (
 )
 
 
-def apply(source: str = SOURCE, icon_source: str = ICON_SOURCE) -> list[str]:
-    """Apply every branding edit under *source* and return changed relative paths."""
+def _branding_patcher_tool() -> str:
+    """The compiled Rust patcher: $NARWHAL3D_BRANDING_PATCHER or a fresh rustc build."""
+    tool = os.environ.get("NARWHAL3D_BRANDING_PATCHER")
+    if tool:
+        return tool
+    rustc = shutil.which("rustc")
+    if not rustc:
+        raise RuntimeError("rustc is required for the native branding patcher")
+    patcher_source = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "branding_patcher.rs")
+    tool_dir = tempfile.mkdtemp(prefix="narwhal3d-branding-patcher-")
+    tool = os.path.join(tool_dir,
+                        "branding_patcher.exe" if os.name == "nt" else "branding_patcher")
+    subprocess.run([rustc, "--edition", "2024", patcher_source, "-o", tool],
+                   check=True, capture_output=True, text=True)
+    return tool
+
+
+def _apply_rust(source: str, icon_source: str) -> list[str]:
+    """Qualified Linux/Windows branch: the Rust engine is the only route."""
+    bundle = os.path.join(os.path.dirname(os.path.abspath(icon_source)),
+                          WINDOW_ICON_BUNDLE)
+    result = subprocess.run(
+        [_branding_patcher_tool(), source, "--icon-source", icon_source,
+         "--bundle", bundle],
+        capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip()
+                           or "native branding patcher failed")
+    return [line[len("patched: "):] for line in result.stdout.splitlines()
+            if line.startswith("patched: ")]
+
+
+# Hosts whose branding branch is owned by the Rust patcher (#813). The
+# dispatcher below is the only crossing: on these platforms it returns from
+# _apply_rust and never reaches the Python window_icons/text/icon engine,
+# which stays reachable solely through the retained non-target branch.
+QUALIFIED_PLATFORMS = ("linux", "win32")
+
+
+def apply(source: str = SOURCE, icon_source: str = ICON_SOURCE,
+          qualified: bool = False) -> list[str]:
+    """Apply branding edits under *source* and return changed relative paths.
+
+    ``qualified=True`` (the Linux/Windows build drivers and ``main`` on a
+    qualified host) runs only the Rust engine in ``branding_patcher.rs``.
+    The default retains the full Python engine for non-target hosts (macOS)
+    and its existing direct callers/tests.
+    """
+    if qualified:
+        return _apply_rust(source, icon_source)
+    return _apply_python(source, icon_source)
+
+
+def _apply_python(source: str = SOURCE, icon_source: str = ICON_SOURCE) -> list[str]:
+    """Retained non-target engine (macOS plist/ICNS included); see apply()."""
     native_icons = window_icons(icon_source)
     # Refuse an incomplete checkout before applying any source edits.
     for relative in native_icons:
@@ -145,7 +201,8 @@ def apply(source: str = SOURCE, icon_source: str = ICON_SOURCE) -> list[str]:
 
 def main() -> None:
     try:
-        changed = apply()
+        changed = apply(SOURCE, ICON_SOURCE,
+                        qualified=sys.platform in QUALIFIED_PLATFORMS)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         sys.exit(f"NARWHAL 3D BRANDING PATCH FAILED: {exc}")
     if changed:
