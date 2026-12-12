@@ -17,12 +17,14 @@ ABI = 1
 COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
 COMMAND_CIRCLE = 13
+COMMAND_CYLINDER = 14
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT = 1, 2, 3, 4
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
 EFFECT_TRANSLATE_OBJECTS, EFFECT_CREATE_LINE, EFFECT_COPY_OBJECTS = 7, 8, 9
 EFFECT_TRANSFORM_OBJECTS, EFFECT_COPY_TRANSFORMED, EFFECT_CREATE_CIRCLE = 10, 11, 12
+EFFECT_CREATE_CYLINDER = 13
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
@@ -124,6 +126,8 @@ def _lib():
             lib.nc_session_effect_names.restype = ctypes.c_int32
             lib.nc_session_effect_points.argtypes = [_Session, ctypes.POINTER(_Points)]
             lib.nc_session_effect_points.restype = ctypes.c_int32
+            lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
+            lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -249,6 +253,13 @@ class Session:
                 raise CommandError(f"nc_session_effect_points failed ({status})")
             return [tuple(buffer[i]) for i in range(record.count)]
         raise CommandError("effect points exceeded their reported size")
+
+    def set_cylinder_sticky(self, radius, height):
+        """Pass the host's sticky `(radius, height)` defaults into a Cylinder session (#488)."""
+        status = _lib().nc_session_set_cylinder_sticky(self._handle, float(radius), float(height))
+        if status:
+            kind = Unsupported if status == UNSUPPORTED else CommandError
+            raise kind(f"nc_session_set_cylinder_sticky failed ({status})")
 
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""

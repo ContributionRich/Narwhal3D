@@ -115,6 +115,15 @@ class _IsolatedCommandsEnv:
             class _PolylineCurve(_Curve):
                 pass
 
+            class _LineCurve(_Curve):
+                pass
+
+            class _ArcCurve(_Curve):
+                pass
+
+            class _PolyCurve(_Curve):
+                pass
+
             class _NurbsCurve(_Curve):
                 pass
 
@@ -131,7 +140,10 @@ class _IsolatedCommandsEnv:
             r3_stub.Point = _Point
             r3_stub.PointCloud = _PointCloud
             r3_stub.Curve = _Curve
+            r3_stub.LineCurve = _LineCurve
+            r3_stub.ArcCurve = _ArcCurve
             r3_stub.PolylineCurve = _PolylineCurve
+            r3_stub.PolyCurve = _PolyCurve
             r3_stub.NurbsCurve = _NurbsCurve
             r3_stub.NurbsSurface = _NurbsSurface
             r3_stub.Brep = _Brep
@@ -219,6 +231,7 @@ class _IsolatedCommandsEnv:
                 ("narwhal3d.nearest", "narwhal3d/nearest.py"),
                 ("narwhal3d.options", "narwhal3d/options.py"),
                 ("narwhal3d.coords", "narwhal3d/coords.py"),
+                ("narwhal3d.native_document_session", "narwhal3d/native_document_session.py"),
                 ("narwhal3d.native_command", "narwhal3d/native_command.py"),
                 ("narwhal3d.gumball", "narwhal3d/gumball.py"),
                 ("narwhal3d.osnap", "narwhal3d/osnap.py"),
@@ -497,6 +510,175 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     {"CONE": 1, "PLANE": 1},
                     math.pi * 3.0 ** 2 * 6.0 / 3.0,
                     expected_bbox=(-3.0, -3.0, 0.0, 3.0, 3.0, 6.0),
+                )
+
+    def test_cylinder_native_policy_diameter_sticky_and_refusals(self):
+        """#488: default CylinderCmd delegates base/radius/Diameter/end/sticky policy to command_core."""
+        with _IsolatedCommandsEnv() as env:
+            # Radius 5, height 10 -> volume 250*pi.
+            _, ctx_r, msg_r, done_r = self._run(env, env.commands.CylinderCmd, ["0,0,0", "5", "10"])
+            self.assertTrue(done_r)
+            self.assertIn("Created Cylinder", msg_r)
+            self.assertEqual(len(ctx_r.undo_records), 1)
+            if not env.using_real_r3:
+                kind, ctr, r, h, _pl = env.recorded_calls[-1]
+                self.assertEqual((kind, ctr), ("cylinder", (0.0, 0.0, 0.0)))
+                self.assertAlmostEqual(r, 5.0, places=12)
+                self.assertAlmostEqual(h, 10.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_r.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    250.0 * math.pi,
+                    expected_bbox=(-5.0, -5.0, 0.0, 5.0, 5.0, 10.0),
+                )
+
+            # Diameter 10, height 10 -> identical r=5, h=10 (volume 250*pi, never 1000*pi).
+            _, ctx_d, msg_d, done_d = self._run(
+                env, env.commands.CylinderCmd, ["0,0,0", "Diameter", "10", "10"]
+            )
+            self.assertTrue(done_d)
+            self.assertIn("Created Cylinder", msg_d)
+            self.assertEqual(len(ctx_d.undo_records), 1)
+            if not env.using_real_r3:
+                kind, ctr, r, h, _pl = env.recorded_calls[-1]
+                self.assertEqual((kind, ctr), ("cylinder", (0.0, 0.0, 0.0)))
+                self.assertAlmostEqual(r, 5.0, places=12)
+                self.assertAlmostEqual(h, 10.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_d.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    250.0 * math.pi,
+                    expected_bbox=(-5.0, -5.0, 0.0, 5.0, 5.0, 10.0),
+                )
+
+            # Enter at Radius and End reuses sticky (5.0, 10.0) from the previous run.
+            _, ctx_s, msg_s, done_s = self._run(env, env.commands.CylinderCmd, ["0,0,0", "", ""])
+            self.assertTrue(done_s)
+            self.assertIn("Created Cylinder", msg_s)
+            if not env.using_real_r3:
+                _, _, r, h, _ = env.recorded_calls[-1]
+                self.assertAlmostEqual(r, 5.0, places=12)
+                self.assertAlmostEqual(h, 10.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_s.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    250.0 * math.pi,
+                )
+
+            # Zero radius or height refused with no document change.
+            for bad in (["0,0,0", "0", "10"], ["0,0,0", "5", "0"]):
+                _, ctx_b, msg_b, done_b = self._run(env, env.commands.CylinderCmd, bad)
+                self.assertTrue(done_b)
+                self.assertIn("positive", msg_b)
+                self.assertEqual(ctx_b.added, [])
+
+            # Direct execute() without compatibility mode is refused (default policy lives in Rust).
+            cmd_direct = env.commands.CylinderCmd()
+            with self.assertRaises(env.commands.native_command.CommandError):
+                cmd_direct.execute(_FakeCtx(plane=env.cplane.WORLD_TOP))
+
+            # Sticky sync: native run (r=5, h=10) synced _sticky_store(), so a subsequent
+            # compat-mode hand-off (Circumference) reuses sticky height 10.0 on Enter.
+            self.assertAlmostEqual(env.commands.CylinderCmd()._sticky_store()[1], 5.0, places=12)
+            self.assertAlmostEqual(env.commands.CylinderCmd()._sticky_store()[2], 10.0, places=12)
+            _, ctx_c, msg_c, done_c = self._run(
+                env,
+                env.commands.CylinderCmd,
+                ["Circumference", "0,0,0", repr(2.0 * math.pi * 3.0), ""],
+            )
+            self.assertTrue(done_c)
+            self.assertIn("Created Cylinder", msg_c)
+            if not env.using_real_r3:
+                _, _, r, h, _ = env.recorded_calls[-1]
+                self.assertAlmostEqual(r, 3.0, places=12)
+                self.assertAlmostEqual(h, 10.0, places=12)
+
+            # Axis constraint: None at Base and Radius, (base, plane.zaxis) at End of cylinder.
+            plane = env.cplane.WORLD_FRONT
+            ctx_ax = _FakeCtx(plane=plane)
+            cmd_ax = env.commands.CylinderCmd()
+            cmd_ax.begin(ctx_ax)
+            self.assertIsNone(cmd_ax.axis_constraint(plane))
+            cmd_ax.feed("1,2,0", ctx_ax)
+            self.assertIsNone(cmd_ax.axis_constraint(plane))
+            cmd_ax.feed("4", ctx_ax)
+            expected_base = plane.to_world(1.0, 2.0, 0.0)
+            self.assertEqual(
+                cmd_ax.axis_constraint(plane),
+                (expected_base, tuple(float(c) for c in plane.zaxis)),
+            )
+            # on_cancel() closes and clears the native session handle.
+            cmd_ax.on_cancel()
+            self.assertIsNone(cmd_ax._native)
+            self.assertIsNone(cmd_ax.axis_constraint(plane))
+
+            # Effect-execution exception still closes the native session handle.
+            class _FailingCtx(_FakeCtx):
+                def add_geometry(self, geom, base_name, layer_index=None):
+                    raise RuntimeError("injected add_geometry failure")
+
+            ctx_fail = _FailingCtx(plane=env.cplane.WORLD_TOP)
+            cmd_fail = env.commands.CylinderCmd()
+            cmd_fail.begin(ctx_fail)
+            cmd_fail.feed("0,0,0", ctx_fail)
+            cmd_fail.feed("2", ctx_fail)
+            with self.assertRaises(RuntimeError):
+                cmd_fail.feed("5", ctx_fail)
+            self.assertIsNone(cmd_fail._native)
+
+    def test_cylinder_sticky_single_source_of_truth_native_compat_native(self):
+        """#488 review: native -> compat (Circumference) -> native Enter must share ONE sticky store."""
+        with _IsolatedCommandsEnv() as env:
+            # 1. Native run: r=4, h=6.
+            _, _ctx1, msg1, done1 = self._run(
+                env, env.commands.CylinderCmd, ["0,0,0", "4", "6"]
+            )
+            self.assertTrue(done1)
+            self.assertIn("Created Cylinder", msg1)
+
+            # 2. Compat run: Circumference 18.85 (r = 18.85 / (2*pi) ~= 3.000), h=7.
+            expected_r = 18.85 / (2.0 * math.pi)
+            expected_h = 7.0
+            _, _ctx2, msg2, done2 = self._run(
+                env, env.commands.CylinderCmd, ["0,0,0", "Circumference", "18.85", "7"]
+            )
+            self.assertTrue(done2)
+            self.assertIn("Created Cylinder", msg2)
+            store = env.commands.CylinderCmd()._sticky_store()
+            self.assertAlmostEqual(store[1], expected_r, places=9)
+            self.assertAlmostEqual(store[2], expected_h, places=9)
+
+            # 3. Native run with Enter defaults: must show <3.000> and <7.000> and build r~=3, h=7.
+            ctx3 = _FakeCtx(plane=env.cplane.WORLD_TOP)
+            cmd3 = env.commands.CylinderCmd()
+            cmd3.begin(ctx3)
+            _, done3 = cmd3.feed("0,0,0", ctx3)
+            self.assertFalse(done3)
+            self.assertIn(f"<{expected_r:.3f}>", cmd3.prompt)
+            _, done3 = cmd3.feed("", ctx3)
+            self.assertFalse(done3)
+            self.assertIn(f"<{expected_h:.3f}>", cmd3.prompt)
+            msg3, done3 = cmd3.feed("", ctx3)
+            self.assertTrue(done3)
+            self.assertIn("Created Cylinder", msg3)
+            if not env.using_real_r3:
+                kind, ctr, r, h, _pl = env.recorded_calls[-1]
+                self.assertEqual((kind, ctr), ("cylinder", (0.0, 0.0, 0.0)))
+                self.assertAlmostEqual(r, expected_r, places=9)
+                self.assertAlmostEqual(h, expected_h, places=9)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx3.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * expected_r ** 2 * expected_h,
+                    expected_bbox=(-expected_r, -expected_r, 0.0, expected_r, expected_r, expected_h),
                 )
 
     def test_2point_and_3point_all_three_primitives(self):

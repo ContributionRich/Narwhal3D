@@ -367,7 +367,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreatePoint(p)
                 | engine::Payload::TranslateObjects(_, p)
                 | engine::Payload::CreateLine(p, _)
-                | engine::Payload::CreateCircle(p, ..) => *p,
+                | engine::Payload::CreateCircle(p, ..)
+                | engine::Payload::CreateCylinder(p, ..) => *p,
                 engine::Payload::CopyObjects(_, vectors) => vectors[0],
                 _ => [0.0; 3],
             };
@@ -627,7 +628,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreatePoint(p)
             | engine::Payload::TranslateObjects(_, p)
             | engine::Payload::CreateLine(p, _)
-            | engine::Payload::CreateCircle(p, ..) => *p,
+            | engine::Payload::CreateCircle(p, ..)
+            | engine::Payload::CreateCylinder(p, ..) => *p,
             engine::Payload::CopyObjects(_, vectors) => vectors[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
@@ -734,6 +736,27 @@ pub unsafe extern "C" fn nc_session_effect_points(
             unsafe { std::ptr::copy_nonoverlapping(points.as_ptr(), record.points, points.len()) };
         }
         OK
+    })
+}
+
+/// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host (#488).
+#[no_mangle]
+pub extern "C" fn nc_session_set_cylinder_sticky(
+    session: SessionHandle,
+    radius: f64,
+    height: f64,
+) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_cylinder_sticky(radius, height) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
     })
 }
 

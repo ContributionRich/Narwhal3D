@@ -4808,24 +4808,13 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
     )
     _base_prompt = "Base of cylinder:"
     _height_prompt = "End of cylinder:"
-    # the radius and the height both take a picked location as well as a
-    # typed number.
-    #   the command behavior: "Radius -- Draws the base circle by picking the
-    #     center point and a radius point."
-    #   the command behavior: "Pick a location or type a number to set the
-    #     height." (the base circle is the reference for the height)
-    # MEASURED (research_all_13 #035, research_preview_14 P03): "Base of cylinder",
-    # "Radius <r>", "End of cylinder <5.000>".
     steps = [("Base of cylinder:", POINT), ("Radius:", DISTANCE), ("End of cylinder:", DISTANCE)]
     _sticky_defaults = {1: 1.0, 2: 5.0}
-    # the radius-equivalent options. (the command behavior):
-    # `Diameter`, `Circumference`, `Area` are listed as top-level command-line
-    # options and all LINK to the shared page
-    # the command behavior, which states
-    # `Area` = "Enter the area of the circle." So Cylinder's Area is the BASE
-    # CIRCLE's area (r = sqrt(A/pi)), not the cylinder's total surface area.
-    # Declared as MODE options; the `SizeStepMixin` hooks set `size_mode` and
-    # `execute` interprets the typed value under that mode.
+    _native = None
+    _native_prompt = ""
+    _native_base = None
+    _typed = None
+    _compat_mode = False
     options = (
         opts.Option("Diameter", opts.MODE,
                     help="Enter the diameter of the base circle."),
@@ -4833,9 +4822,6 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                     help="Enter the circumference of the base circle."),
         opts.Option("Area", opts.MODE,
                     help="Enter the area of the base circle (r = sqrt(A / pi))."),
-        # Construction modes: 2Point, 3Point, Vertical, AroundCurve, and
-        # FitPoints are implemented via Rust `native_primitive_modes`;
-        # ProjectOsnap and Tangent remain explicit named refusals until built.
         opts.Option("Vertical", opts.MODE,
                     help="Creates a cylinder perpendicular to the construction plane."),
         opts.Option("AroundCurve", opts.MODE,
@@ -4853,6 +4839,91 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                           "control points, or mesh vertices.")),
     )
 
+    @staticmethod
+    def _rev(ctx, after=None):
+        model = getattr(ctx, "model", None)
+        if model is not None and hasattr(model, "object_registry_revision"):
+            return _registry_revision(ctx)
+        return 0 if after is None else after + 1
+
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_CYLINDER, self._rev(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            store = self._sticky_store()
+            self._native.set_cylinder_sticky(store[1], store[2])
+            self._native_prompt = self._native.first.prompt
+            self._native_base = None
+            self._typed = []
+        return self._native
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._session(ctx)
+        return None, False
+
+    def on_cancel(self):
+        if self._native is not None:
+            self._native.close()
+            self._native = None
+            self._native_base = None
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def axis_constraint(self, plane, resolve=None):
+        if self._native is not None:
+            if (self._native_prompt.startswith("End of cylinder")
+                    and self._native_base is not None and plane is not None):
+                return (self._native_base, tuple(float(c) for c in plane.zaxis))
+            return None
+        return super().axis_constraint(plane, resolve)
+
+    def _feed(self, text: str, ctx):
+        if self._compat_mode:
+            return super()._feed(text, ctx)
+        session = self._session(ctx)
+        rev = self._rev(ctx)
+        prev_prompt = self._native_prompt
+        try:
+            reply = session.feed(native_command.INPUT_TEXT, text, rev,
+                                 self._active_cplane(ctx), coords.MODEL_UNIT)
+        except native_command.Unsupported:
+            # Construction modes and Circumference/Area stay on the compatibility path (#488).
+            self.on_cancel()
+            self._compat_mode = True
+            for line in self._typed or ():
+                super()._feed(line, ctx)
+            return super()._feed(text, ctx)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            if (prev_prompt.startswith("Base of cylinder")
+                    and not reply.prompt.startswith("Base of cylinder")):
+                self._native_base = parse_point(text, self._active_cplane(ctx), None)
+            self._typed.append(text)
+            return reply.message, False
+        try:
+            if reply.transition != native_command.EFFECT:
+                return reply.message, True
+            if reply.effect_kind != native_command.EFFECT_CREATE_CYLINDER:
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+            center, x_axis, y_axis, dims = session.effect_points(reply)
+            geom = bridge.make_cylinder(center, dims[0], dims[1],
+                                        cplane.CPlane(center, x_axis, y_axis))
+            _, display_name = ctx.add_geometry(geom, "Cylinder")
+            done = session.resolve(reply, native_command.APPLIED,
+                                   self._rev(ctx, after=rev), display_name)
+            store = self._sticky_store()
+            store[1] = abs(dims[0])
+            store[2] = abs(dims[1])
+            return done.message, True
+        finally:
+            self.on_cancel()
+
     def execute(self, ctx: NarwhalContext):
         if getattr(self, "_mode", None) is not None:
             try:
@@ -4864,19 +4935,15 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             geom = bridge.make_cylinder(frame.center, frame.radius, height, frame.to_cplane())
             _, display_name = ctx.add_geometry(geom, "Cylinder")
             return f"Created {display_name}", True
-        center, typed, height = self.args
-        if typed <= 0 or height <= 0:
-            return "Radius and height must be positive", True
-        # the typed radius value means whatever `size_mode` says.
-        radius = self.radius_from(typed, self.size_mode)
-        # build in the ACTIVE CPlane -- base disc in the plane, height along
-        # its normal. The centre is already a world point; the CPlane
-        # supplies the orientation, which used to be hard-coded to world XY and
-        # the base to z=0 (the picked centre's z was discarded).
-        geom = bridge.make_cylinder(center, radius, height,
-                                    self._active_cplane(ctx))
-        _, display_name = ctx.add_geometry(geom, "Cylinder")
-        return f"Created {display_name}", True
+        if self._compat_mode:
+            center, typed, height = self.args
+            if typed <= 0 or height <= 0:
+                return "Radius and height must be positive", True
+            radius = self.radius_from(typed, self.size_mode)
+            geom = bridge.make_cylinder(center, radius, height, self._active_cplane(ctx))
+            _, display_name = ctx.add_geometry(geom, "Cylinder")
+            return f"Created {display_name}", True
+        raise native_command.CommandError("Cylinder default flow executes through its native session")
 
 
 class ConeCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
