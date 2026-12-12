@@ -139,6 +139,15 @@ check(_native_preview._native_calls == _calls_before + 1,
       "TruncatedCone: preview routed through native pure_core ctypes export")
 check(len(segs) == 5 and all(s[1] == (0.0, 0.0, 4.0) for s in segs[1:]),
       "TruncatedCone: at the top prompt, a cone wire to an apex at the cursor height")
+check(preview.last_preview_refusal() is None,
+      "TruncatedCone: successful preview leaves last_preview_refusal() cleared")
+from unittest.mock import patch as _patch  # noqa: E402
+with _patch.dict(os.environ, NARWHAL_PURE_CORE=os.path.join(ROOT, "no-pure-core-lib")):
+    refused_segs = preview.segments("truncatedcone", c.args, (0, 0, 4), TOP)
+check(refused_segs == [] and "truncatedcone" in (preview.last_preview_refusal() or ""),
+      "TruncatedCone: missing native library through segments() surfaces named refusal while returning []")
+check(preview.segments("truncatedcone", [], (0, 0, 4), TOP) == [] and preview.last_preview_refusal() is None,
+      "TruncatedCone: ordinary empty stage resets last_preview_refusal() to None")
 ctx, c = drive("ellipsoid", ["0,0,0"])
 check(preview.segments("ellipsoid", c.args, (3, 1, 0), TOP) == [[(0.0, 0.0, 0.0), (3, 1, 0)]],
       "Ellipsoid: a rubber line from the centre at the first axis (MEASURED)")

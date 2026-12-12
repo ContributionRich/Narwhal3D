@@ -151,6 +151,70 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_truncatedcone_through_segments_and_refusal_boundary(self):
+        # 1. Valid stage 2 and stage 3 calls through preview.segments leave refusal None.
+        calls_before = native._native_calls
+        rows2 = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
+        self.assertEqual(native._native_calls, calls_before + 1)
+        self.assertEqual(len(rows2), 5)
+        self.assertIsNone(preview.last_preview_refusal())
+
+        rows3 = preview.segments("truncatedcone", [(0, 0, 0), 3.0, -4.0], (1, 0, -4), cplane.WORLD_TOP)
+        self.assertEqual(len(rows3), 6)
+        self.assertEqual(rows3[2], [(3.0, 0.0, 0.0), (1.0, 0.0, -4.0)])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # 2. Ordinary empty stages return [] with last_preview_refusal() == None.
+        self.assertEqual(preview.segments("truncatedcone", [], (1, 0, 0), cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+        self.assertEqual(
+            preview.segments("truncatedcone", [(0, 0, 0)], (0, 0, 0), cplane.WORLD_TOP),
+            [],
+        )
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # 3. Missing required library through preview.segments returns [] (command-safe)
+        #    and surfaces a named refusal + warning log instead of masquerading as empty.
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
+            with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
+                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
+        self.assertEqual(got, [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("truncatedcone", refusal)
+        self.assertIn("missing or stale", refusal)
+        self.assertTrue(any("truncatedcone" in line for line in cm.output))
+
+        # 4. Stale ABI version through preview.segments surfaces a named refusal.
+        fake = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
+        with patch.object(native, "_tcone_cache", None), patch.object(native.C, "CDLL", return_value=fake):
+            with self.assertLogs("narwhal3d.preview", level="WARNING"):
+                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
+        self.assertEqual(got, [])
+        self.assertIn("ABI version mismatch", preview.last_preview_refusal() or "")
+
+        # 5. Malformed native reply (bad status / invalid metadata) through preview.segments.
+        with patch.object(native, "_tcone_binding", return_value=lambda *a: -1):
+            with self.assertLogs("narwhal3d.preview", level="WARNING"):
+                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
+        self.assertEqual(got, [])
+        self.assertIn("protocol status -1", preview.last_preview_refusal() or "")
+
+        def bad_meta(*args):
+            meta = C.cast(args[-1], C.POINTER(native.TruncatedConeMetadata)).contents
+            meta.rows = 99
+            return 0
+
+        with patch.object(native, "_tcone_binding", return_value=bad_meta):
+            with self.assertLogs("narwhal3d.preview", level="WARNING"):
+                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
+        self.assertEqual(got, [])
+        self.assertIn("invalid output metadata", preview.last_preview_refusal() or "")
+
+        # 6. Subsequent ordinary empty or valid call resets last_preview_refusal() to None.
+        self.assertEqual(preview.segments("truncatedcone", [], (1, 0, 0), cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+
 
 if __name__ == "__main__":
     unittest.main()

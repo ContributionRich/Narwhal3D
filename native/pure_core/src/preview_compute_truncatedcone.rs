@@ -195,19 +195,18 @@ pub fn compute(stage: u32, data: &[f64], segments: usize) -> Result<Vec<Vec<Poin
     Ok(rows)
 }
 
-fn range<T>(p: *const T, n: usize) -> Option<(usize, usize)> {
-    if p.is_null() || !(p as usize).is_multiple_of(std::mem::align_of::<T>()) {
-        return None;
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if len == 0 {
+        return Some((0, 0));
     }
-    let bytes = n.checked_mul(std::mem::size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
-    Some((p as usize, (p as usize).checked_add(bytes)?))
+    let bytes = len.checked_mul(std::mem::size_of::<T>())?;
+    let start = ptr as usize;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
 }
 
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+fn byte_ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 /// Bounded size-query/write C ABI export for staged `TruncatedCone` display wireframes.
@@ -225,9 +224,9 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 ///   sizes published in `*metadata`.
 ///
 /// # Safety
-/// All non-empty spans must reference live, aligned, non-overlapping readable/writable
-/// caller allocations for the duration of the call. `metadata` must be writable for one
-/// `TruncatedConePreviewMetaV1`.
+/// All non-empty spans must reference live, aligned, non-overlapping caller allocations
+/// for the duration of the call (`data` readable and initialized; `positions`,
+/// `row_offsets`, and `metadata` writable, including uninitialized `MaybeUninit` storage).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_truncatedcone_v1(
     stage: u32,
@@ -240,45 +239,31 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_truncatedcone_v1(
     offsets_capacity: usize,
     metadata: *mut TruncatedConePreviewMetaV1,
 ) -> i32 {
-    let Some(mr) = range(metadata, 1) else {
-        return -1;
-    };
-    let Some(dr) = range(data, data_len) else {
-        return -1;
-    };
-    if overlaps(mr, dr) {
+    if !crate::raw_span_is_valid(metadata.cast_const(), 1)
+        || !crate::raw_span_is_valid(data, data_len)
+        || !crate::raw_span_is_valid(positions.cast_const(), positions_capacity)
+        || !crate::raw_span_is_valid(row_offsets.cast_const(), offsets_capacity)
+    {
         return -1;
     }
 
-    let pr = if positions_capacity != 0 {
-        let Some(r) = range(positions, positions_capacity) else {
-            return -1;
-        };
-        if overlaps(r, mr) || overlaps(r, dr) {
-            return -1;
-        }
-        Some(r)
-    } else {
-        None
+    let (Some(mr), Some(dr), Some(pr), Some(or)) = (
+        byte_range(metadata.cast_const(), 1),
+        byte_range(data, data_len),
+        byte_range(positions.cast_const(), positions_capacity),
+        byte_range(row_offsets.cast_const(), offsets_capacity),
+    ) else {
+        return -1;
     };
-
-    let or = if offsets_capacity != 0 {
-        let Some(r) = range(row_offsets, offsets_capacity) else {
-            return -1;
-        };
-        if overlaps(r, mr) || overlaps(r, dr) {
-            return -1;
-        }
-        if let Some(pr) = pr {
-            if overlaps(r, pr) {
-                return -1;
-            }
-        }
-        Some(r)
-    } else {
-        None
-    };
-    let _ = or;
+    if byte_ranges_overlap(mr, dr)
+        || byte_ranges_overlap(pr, mr)
+        || byte_ranges_overlap(pr, dr)
+        || byte_ranges_overlap(or, mr)
+        || byte_ranges_overlap(or, dr)
+        || byte_ranges_overlap(or, pr)
+    {
+        return -1;
+    }
 
     if positions_capacity > MAX_POSITIONS_CAPACITY || offsets_capacity > MAX_OFFSETS_CAPACITY {
         return -2;
@@ -287,7 +272,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_truncatedcone_v1(
         return -2;
     }
 
-    let d = unsafe { std::slice::from_raw_parts(data, data_len) };
+    let Some(d) = (unsafe { crate::checked_slice(data, data_len) }) else {
+        return -1;
+    };
     let rows = match compute(stage, d, segments) {
         Ok(v) => v,
         Err(e) => return e,
@@ -311,31 +298,46 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_truncatedcone_v1(
     };
 
     if positions_capacity < meta.values || offsets_capacity < meta.offsets_len {
+        // SAFETY: `metadata` was validated for 1 writable aligned element and does not
+        // overlap any other buffer; `ptr::write` supports uninitialized caller storage.
         unsafe {
-            *metadata = meta;
+            metadata.write(meta);
         }
         return -3;
     }
 
     if meta.values != 0 {
-        let out_pos = unsafe { std::slice::from_raw_parts_mut(positions, meta.values) };
-        for (dst, value) in out_pos.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *value;
+        let mut idx = 0usize;
+        for row in &rows {
+            for pt in row {
+                for &val in pt {
+                    // SAFETY: `positions` was validated for `positions_capacity >= meta.values`
+                    // writable aligned elements and disjoint from all other buffers; `ptr::write`
+                    // initializes each slot without forming `&mut [f64]` over uninitialized memory.
+                    unsafe {
+                        positions.add(idx).write(val);
+                    }
+                    idx += 1;
+                }
+            }
         }
     }
     if meta.offsets_len != 0 {
-        let out_off = unsafe { std::slice::from_raw_parts_mut(row_offsets, meta.offsets_len) };
-        let mut cursor_pts = 0usize;
-        if let Some(first) = out_off.first_mut() {
-            *first = 0;
-        }
-        for (slot, row) in out_off.iter_mut().skip(1).zip(&rows) {
-            cursor_pts += row.len();
-            *slot = cursor_pts;
+        // SAFETY: `row_offsets` was validated for `offsets_capacity >= meta.offsets_len`
+        // (`rows.len() + 1`) writable aligned elements and disjoint from all other buffers.
+        unsafe {
+            row_offsets.write(0);
+            let mut cursor_pts = 0usize;
+            for (i, row) in rows.iter().enumerate() {
+                cursor_pts += row.len();
+                row_offsets.add(i + 1).write(cursor_pts);
+            }
         }
     }
+    // SAFETY: `metadata` was validated for 1 writable aligned element and disjoint from
+    // all other buffers; published only after all output slots are initialized.
     unsafe {
-        *metadata = meta;
+        metadata.write(meta);
     }
     0
 }

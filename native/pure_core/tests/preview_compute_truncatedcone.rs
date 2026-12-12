@@ -694,3 +694,147 @@ fn c_abi_pointer_alignment_and_aliasing_refusals() {
         assert!(off.iter().all(|&v| v == 55));
     }
 }
+
+#[test]
+fn c_abi_uninitialized_maybeuninit_outputs_and_sentinel_controls() {
+    use std::mem::MaybeUninit;
+
+    let data = pack(
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, -4.0],
+        WORLD_X,
+        WORLD_Y,
+        WORLD_Z,
+        3.0,
+        -4.0,
+    );
+    let expected_rows = tcone::compute(3, &data, 64).unwrap();
+    let want_meta = TruncatedConePreviewMetaV1 {
+        values: 414,
+        rows: 6,
+        offsets_len: 7,
+    };
+
+    unsafe {
+        // 1. Uninitialized MaybeUninit metadata on size query (-3).
+        let mut uninit_meta = MaybeUninit::<TruncatedConePreviewMetaV1>::uninit();
+        let status = tcone::narwhal_pure_core_preview_truncatedcone_v1(
+            3,
+            data.as_ptr(),
+            data.len(),
+            64,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            uninit_meta.as_mut_ptr(),
+        );
+        assert_eq!(status, -3);
+        assert_eq!(uninit_meta.assume_init(), want_meta);
+
+        // 2. Uninitialized MaybeUninit positions, row_offsets, and metadata on success (0).
+        let mut uninit_pos = [MaybeUninit::<f64>::uninit(); 512];
+        let mut uninit_off = [MaybeUninit::<usize>::uninit(); 16];
+        let mut uninit_meta2 = MaybeUninit::<TruncatedConePreviewMetaV1>::uninit();
+        let status = tcone::narwhal_pure_core_preview_truncatedcone_v1(
+            3,
+            data.as_ptr(),
+            data.len(),
+            64,
+            uninit_pos.as_mut_ptr().cast::<f64>(),
+            uninit_pos.len(),
+            uninit_off.as_mut_ptr().cast::<usize>(),
+            uninit_off.len(),
+            uninit_meta2.as_mut_ptr(),
+        );
+        assert_eq!(status, 0);
+        let got_meta = uninit_meta2.assume_init();
+        assert_eq!(got_meta, want_meta);
+
+        let pos_vals: Vec<f64> = uninit_pos[..got_meta.values]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        let off_vals: Vec<usize> = uninit_off[..got_meta.offsets_len]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(off_vals, vec![0, 65, 130, 132, 134, 136, 138]);
+        let mut decoded = Vec::new();
+        for i in 0..got_meta.rows {
+            let mut row = Vec::new();
+            for p_idx in off_vals[i]..off_vals[i + 1] {
+                row.push([
+                    pos_vals[p_idx * 3],
+                    pos_vals[p_idx * 3 + 1],
+                    pos_vals[p_idx * 3 + 2],
+                ]);
+            }
+            decoded.push(row);
+        }
+        assert_eq!(decoded, expected_rows);
+
+        // 3. Short-buffer (-3) and error (-2 / -1) sentinel preservation controls.
+        let mut pos_sentinel = vec![-987.25_f64; want_meta.values];
+        let mut off_sentinel = vec![123_456_usize; want_meta.offsets_len];
+        let meta_sentinel = TruncatedConePreviewMetaV1 {
+            values: 31,
+            rows: 32,
+            offsets_len: 33,
+        };
+        let mut meta = meta_sentinel;
+
+        // Short positions buffer: -3 publishes required meta and leaves buffers untouched.
+        let status = tcone::narwhal_pure_core_preview_truncatedcone_v1(
+            3,
+            data.as_ptr(),
+            data.len(),
+            64,
+            pos_sentinel.as_mut_ptr(),
+            want_meta.values - 1,
+            off_sentinel.as_mut_ptr(),
+            want_meta.offsets_len,
+            &mut meta,
+        );
+        assert_eq!(status, -3);
+        assert_eq!(meta, want_meta);
+        assert!(pos_sentinel.iter().all(|&v| v == -987.25));
+        assert!(off_sentinel.iter().all(|&v| v == 123_456));
+
+        // Domain error (-2): leaves outputs and metadata at sentinels.
+        meta = meta_sentinel;
+        let status = tcone::narwhal_pure_core_preview_truncatedcone_v1(
+            99,
+            data.as_ptr(),
+            data.len(),
+            64,
+            pos_sentinel.as_mut_ptr(),
+            pos_sentinel.len(),
+            off_sentinel.as_mut_ptr(),
+            off_sentinel.len(),
+            &mut meta,
+        );
+        assert_eq!(status, -2);
+        assert_eq!(meta, meta_sentinel);
+        assert!(pos_sentinel.iter().all(|&v| v == -987.25));
+        assert!(off_sentinel.iter().all(|&v| v == 123_456));
+
+        // Pointer/overlap error (-1): leaves outputs and metadata at sentinels.
+        meta = meta_sentinel;
+        let status = tcone::narwhal_pure_core_preview_truncatedcone_v1(
+            3,
+            data.as_ptr(),
+            data.len(),
+            64,
+            pos_sentinel.as_mut_ptr(),
+            pos_sentinel.len(),
+            pos_sentinel.as_mut_ptr().cast::<usize>(),
+            8,
+            &mut meta,
+        );
+        assert_eq!(status, -1);
+        assert_eq!(meta, meta_sentinel);
+        assert!(pos_sentinel.iter().all(|&v| v == -987.25));
+        assert!(off_sentinel.iter().all(|&v| v == 123_456));
+    }
+}
