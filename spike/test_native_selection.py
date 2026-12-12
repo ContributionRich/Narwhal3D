@@ -354,39 +354,10 @@ try:
         (query_lines, np.empty((3, 3), dtype=np.float32)),
         identity, 800, 600, (0.0, 0.0, 10.0, 10.0)) is None,
           "one malformed curve rejects the complete native batch")
-    nearest = native_selection.nearest_projected_curve(
-        (miss_lines, query_lines, query_lines), identity, 800, 600,
-        (400.0, 300.0), 10.0)
-    check(nearest is not None and nearest[0] == 2 and nearest[1] < 1e-9,
-          "native nearest-curve query preserves later-candidate exact ties", repr(nearest))
-    no_pick = native_selection.nearest_projected_curve(
-        (miss_lines,), identity, 800, 600, (400.0, 300.0), 1.0)
-    check(no_pick is not None and no_pick[0] == native_selection.PICK_NO_HIT
-          and math.isinf(no_pick[1]),
-          "native nearest-curve query distinguishes a successful no-hit", repr(no_pick))
     check(native_selection.nearest_projected_curve(
         (query_lines, np.empty((3, 3), dtype=np.float32)), identity, 800, 600,
         (400.0, 300.0), 10.0) is None,
           "one malformed curve rejects the complete native pick batch")
-    eye_matrix = np.array((
-        (1.0, 0.0, 0.0, 0.0),
-        (0.0, 1.0, 0.0, 0.0),
-        (0.0, 0.0, 1.0, 0.0),
-        (0.0, 0.0, 1.0, 0.0),
-    ), dtype=np.float64)
-    eye_crossing = np.array((((0.0, 0.0, 1.0), (0.0, 0.0, -1.0)),),
-                            dtype=np.float32)
-    clipped_pick = native_selection.nearest_projected_curve(
-        (eye_crossing,), eye_matrix, 800, 600, (400.0, 300.0), 1.0)
-    check(clipped_pick is not None and clipped_pick[0] == 0 and clipped_pick[1] < 1e-6,
-          "native nearest query clips a segment crossing the eye plane", repr(clipped_pick))
-    finite_and_nan = np.concatenate((query_lines, no_evidence), axis=0)
-    mixed_pick = native_selection.nearest_projected_curve(
-        (finite_and_nan,), identity, 800, 600, (400.0, 300.0), 1.0)
-    # Hand-derived: the finite segment runs through the view centre (400, 300).
-    check(mixed_pick is not None and mixed_pick[0] == 0 and abs(mixed_pick[1]) < 1e-9,
-          "one NaN segment does not hide another finite segment in its curve",
-          repr(mixed_pick))
     screen_pixels = np.array(((0.0, 0.0), (10.0, 0.0),
                               (0.0, 0.0), (10.0, 0.0)), dtype=np.float64)
     screen_visible = np.ones(4, dtype=np.uint8)
@@ -522,14 +493,6 @@ try:
         800, 600) is None,
           "malformed clip-box offsets are declined (None)")
 
-    screen_pick = native_selection.nearest_screen_polyline(
-        screen_pixels, screen_visible, screen_offsets, (5.0, 1.0), 9.0)
-    screen_boundary = native_selection.nearest_screen_polyline(
-        screen_pixels, screen_visible, screen_offsets, (5.0, 9.0), 9.0)
-    check(screen_pick == (0, 1.0)
-          and screen_boundary == (native_selection.PICK_NO_HIT, math.inf),
-          "screen-polyline adapter preserves strict earlier hover semantics",
-          repr((screen_pick, screen_boundary)))
     check(native_selection.nearest_screen_polyline(
         screen_pixels, screen_visible, np.array((0, 4, 2), dtype=np.uint64),
         (5.0, 1.0), 9.0) is None,

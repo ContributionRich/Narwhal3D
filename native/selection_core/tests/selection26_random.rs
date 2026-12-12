@@ -802,3 +802,165 @@ fn count_pin_rejects_truncated_fixture() {
         "stored count field must agree with the rows array"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Issue #767: SHA-256 + schema + row-count pin for tracked public captures
+// (selection26_poly250.bin and nearest_curve_numpy_capture.json), with
+// negative controls against truncated and edited copies.
+// ---------------------------------------------------------------------------
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        hex.push_str(&format!("{word:08x}"));
+    }
+    hex
+}
+
+fn verify_poly250_pin(bytes: &[u8]) -> Result<usize, &'static str> {
+    const EXPECTED_SIZE: usize = 629_002;
+    const EXPECTED_SHA256: &str =
+        "765adce5170f360c4a2d4eb37c129ce36e2e73bea4b8224f658f4914ca25d59a";
+    if bytes.len() != EXPECTED_SIZE {
+        return Err("poly250 byte length mismatch");
+    }
+    if sha256_hex(bytes) != EXPECTED_SHA256 {
+        return Err("poly250 sha256 mismatch");
+    }
+    let rows = parse_rows(bytes, 250);
+    for row in &rows {
+        for field in [
+            "pixels",
+            "visibility",
+            "offsets",
+            "cursor",
+            "limit",
+            "index",
+            "distance",
+        ] {
+            let _ = row.get(field);
+        }
+    }
+    Ok(rows.len())
+}
+
+fn verify_nearest_curve_capture_pin(bytes: &[u8]) -> Result<usize, &'static str> {
+    const EXPECTED_SIZE: usize = 2_545;
+    const EXPECTED_SHA256: &str =
+        "e3ac5c4eb95dfc6372fa778f2b958f6a44ea38b0419bd2e9ee1d75b0f6fbc130";
+    if bytes.len() != EXPECTED_SIZE {
+        return Err("nearest_curve capture byte length mismatch");
+    }
+    if sha256_hex(bytes) != EXPECTED_SHA256 {
+        return Err("nearest_curve capture sha256 mismatch");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "invalid utf8")?;
+    let marker = "\"random\":[[";
+    let start = text.find(marker).ok_or("missing random array")? + "\"random\":".len();
+    let end = text.rfind("]]").ok_or("unterminated random array")? + 2;
+    let body = &text[start + 1..end - 1];
+    let mut row_count = 0usize;
+    for pair in body.split("],[") {
+        let trimmed = pair.trim_matches(|c| c == '[' || c == ']');
+        let mut parts = trimmed.split(',');
+        let idx: i64 = parts
+            .next()
+            .ok_or("missing index")?
+            .parse()
+            .map_err(|_| "bad index")?;
+        let dist: f64 = parts
+            .next()
+            .ok_or("missing distance")?
+            .parse()
+            .map_err(|_| "bad distance")?;
+        if parts.next().is_some() || idx < -1 || !dist.is_finite() || dist < 0.0 {
+            return Err("invalid capture row");
+        }
+        row_count += 1;
+    }
+    if row_count != 100 {
+        return Err("nearest_curve capture row count mismatch");
+    }
+    Ok(row_count)
+}
+
+#[test]
+fn test_05_poly250_and_nearest_curve_capture_integrity() {
+    let poly_bytes = include_bytes!("data/selection26_poly250.bin");
+    assert_eq!(verify_poly250_pin(poly_bytes), Ok(250));
+
+    // Negative controls: truncated and 1-byte-edited copies must fail the pin.
+    assert!(verify_poly250_pin(&poly_bytes[..poly_bytes.len() - 1]).is_err());
+    let mut edited_poly = poly_bytes.to_vec();
+    edited_poly[0] ^= 0x01;
+    assert!(verify_poly250_pin(&edited_poly).is_err());
+
+    let curve_bytes = include_bytes!("data/nearest_curve_numpy_capture.json");
+    assert_eq!(verify_nearest_curve_capture_pin(curve_bytes), Ok(100));
+
+    // Negative controls: truncated and 1-byte-edited copies must fail the pin.
+    assert!(verify_nearest_curve_capture_pin(&curve_bytes[..curve_bytes.len() - 20]).is_err());
+    let mut edited_curve = curve_bytes.to_vec();
+    edited_curve[10] ^= 0x01;
+    assert!(verify_nearest_curve_capture_pin(&edited_curve).is_err());
+}

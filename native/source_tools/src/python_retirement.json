@@ -911,7 +911,13 @@
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
-          "native/selection_core/tests/selection26_static.rs"
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_later_tie_with_decoy_and_two_curve_pin",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_no_hit_output_fields",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_clips_eye_plane_crossing",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_finite_segment_among_nonfinite",
+          "native/selection_core/tests/selection26_static.rs::test_05_screen_polyline_first_wins_tie_and_no_hit_with_decoy",
+          "native/selection_core/tests/selection26_random.rs::test_05_poly250_and_nearest_curve_capture_integrity"
         ],
         "mutants": [
           "narwhal3d/ui.py pick_point_object invalid index returns None instead of SelectionCoreFault: malformed point-object index checks RED",
