@@ -6,14 +6,17 @@
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_FindPlane.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Shell.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <Bnd_Box.hxx>
+#include <Geom_Plane.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <ShapeFix_Face.hxx>
@@ -743,4 +746,128 @@ extern "C" std::int32_t narwhal_occt_adapter_split_face(
   } catch (...) {
     return kUnexpectedFailure;
   }
+}
+
+namespace {
+
+// Exact right circular cone when `wire` is a single full closed circle edge and `apex_pt`
+// lies on the circle's axis (perpendicular distance <= 1e-7, height > 1e-6).
+// Uses OCCT's native BRepPrimAPI_MakeCone so the lateral face is an exact Geom_ConicalSurface
+// with canonical apex topology that survives booleans when a tool strictly contains the apex.
+bool replay_try_right_circular_cone(const TopoDS_Wire& wire, const gp_Pnt& apex_pt,
+                                    const bool make_solid, TopoDS_Shape& out) {
+  if (!wire.Closed()) return false;
+  TopoDS_Edge only_edge;
+  std::size_t edge_count = 0;
+  for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(e.Current());
+    if (BRep_Tool::Degenerated(edge)) continue;
+    if (edge_count == 0) {
+      only_edge = edge;
+    } else if (!edge.IsSame(only_edge)) {
+      return false;
+    }
+    ++edge_count;
+  }
+  if (edge_count != 1) return false;
+  const BRepAdaptor_Curve curve(only_edge);
+  if (curve.GetType() != GeomAbs_Circle) return false;
+  const double span = std::abs(curve.LastParameter() - curve.FirstParameter());
+  if (std::abs(span - 2.0 * M_PI) > 1e-7) return false;
+  const gp_Circ circ = curve.Circle();
+  const double radius = circ.Radius();
+  if (!std::isfinite(radius) || radius <= 1e-9) return false;
+  const gp_Pnt center = circ.Location();
+  const gp_Vec to_apex(center, apex_pt);
+  const double dist = to_apex.Magnitude();
+  if (!std::isfinite(dist) || dist <= 1e-6) return false;
+  const gp_Dir axis_dir = circ.Axis().Direction();
+  const double axial = to_apex.Dot(gp_Vec(axis_dir));
+  const double height = std::abs(axial);
+  if (!std::isfinite(height) || height <= 1e-6) return false;
+  const gp_Vec perp = to_apex - gp_Vec(axis_dir) * axial;
+  if (perp.Magnitude() > 1e-7) return false;
+  const gp_Dir cone_dir = (axial >= 0.0) ? axis_dir : axis_dir.Reversed();
+  const gp_Ax2 ax(center, cone_dir);
+  BRepPrimAPI_MakeCone cone(ax, radius, 0.0, height);
+  cone.Build();
+  if (!cone.IsDone()) return false;
+  out = make_solid ? TopoDS_Shape(cone.Shape()) : TopoDS_Shape(cone.Cone().LateralFace());
+  return true;
+}
+
+}  // namespace
+
+// ExtrudeCrvToPoint: exact ruled extrusion of a profile wire to an apex vertex.
+// Uses BRepPrimAPI_MakeCone for right circular cones (exact analytic CONE with canonical
+// apex topology for booleans) and BRepOffsetAPI_ThruSections(isSolid, ruled=true) +
+// ShapeFix_Shape/ShapeFix_Solid for general profiles. Caps only the profile when closed,
+// planar, and solid == 1 (OURS: the apex is a vertex). Refuses when the apex lies in
+// a planar profile's plane (reason = 1).
+extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_point(
+    void* const context, const double* const apex, const std::uint32_t solid,
+    std::uint32_t* const reason) noexcept {
+  if (apex == nullptr || reason == nullptr || solid > 1) return kInvalidArgument;
+  *reason = 0;
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire wire = pop_wire(replay);
+    const gp_Pnt apex_pt(apex[0], apex[1], apex[2]);
+    {
+      BRepBuilderAPI_FindPlane finder(wire);
+      if (finder.Found()) {
+        const Handle(Geom_Plane) plane = finder.Plane();
+        if (!plane.IsNull() && plane->Pln().Distance(apex_pt) <= 1e-6) {
+          *reason = 1;
+          return kPolicyRefused;
+        }
+      }
+    }
+    bool make_solid = false;
+    if (wire.Closed() && solid == 1) {
+      try {
+        BRepBuilderAPI_MakeFace make(wire, true);
+        if (make.IsDone()) make_solid = true;
+      } catch (...) {
+        make_solid = false;
+      }
+    }
+    TopoDS_Shape out;
+    if (!replay_try_right_circular_cone(wire, apex_pt, make_solid, out)) {
+      BRepOffsetAPI_ThruSections maker(make_solid, /*ruled=*/true);
+      maker.AddWire(wire);
+      maker.AddVertex(BRepBuilderAPI_MakeVertex(apex_pt).Vertex());
+      maker.Build();
+      if (!maker.IsDone()) return kKernelFailure;
+      out = maker.Shape();
+      ShapeFix_Shape fixer(out);
+      fixer.Perform();
+      const TopoDS_Shape fixed = fixer.Shape();
+      if (!fixed.IsNull()) {
+        out = fixed;
+      }
+      if (make_solid && replay_count(out, TopAbs_SOLID) == 1) {
+        if (out.ShapeType() == TopAbs_SOLID) {
+          ShapeFix_Solid solid_fix(TopoDS::Solid(out));
+          solid_fix.Perform();
+          const TopoDS_Shape fixed_solid = solid_fix.Solid();
+          if (!fixed_solid.IsNull()) {
+            out = fixed_solid;
+          }
+        }
+        if (replay_volume(out) < 0.0) {
+          out = out.Reversed();
+        }
+      }
+    }
+    if (!replay_valid(out)) {
+      *reason = 2;
+      return kPolicyRefused;
+    }
+    if (make_solid && !replay_airtight(out)) {
+      *reason = 3;
+      return kPolicyRefused;
+    }
+    replay.stack.push_back(out);
+    return kOk;
+  });
 }

@@ -7794,6 +7794,76 @@ class ExtrudeCrvTaperedCmd(ExtrudeCmd):
         return float(self.opt.get("DraftAngle", 5.0))
 
 
+class ExtrudeCrvToPointCmd(Command):
+    """`ExtrudeCrvToPoint` -- exact ruled extrusion of a curve to an apex point.
+
+    Options: Output (Surface; SubD refused by name), Solid (OURS: caps only the
+    profile because the apex is a vertex), DeleteInput, ToBoundary (refused by name),
+    SplitAtTangents (refused by name).
+    """
+    name = "ExtrudeCrvToPoint"
+    description = "Extrude a curve straight to a picked apex point."
+    steps = [("Select curve to extrude:", OBJECTS), ("Point to extrude to:", POINT)]
+    preselect_names = 1
+    options = (
+        opts.Option("Output", opts.ENUM, choices=("Surface", "SubD"), default="Surface",
+                    help="Create a surface object, or a SubD object."),
+        opts.Option("Solid", opts.TOGGLE, default=True,
+                    help="Cap a closed planar profile into a closed polysurface."),
+        opts.Option("DeleteInput", opts.TOGGLE, default=False,
+                    help="Controls whether the original geometry is deleted."),
+        opts.Option("ToBoundary", opts.MODE,
+                    help="Extrude the object to a boundary surface."),
+        opts.Option("SplitAtTangents", opts.TOGGLE, default=False,
+                    help="Tangent points become joined edges, not kinks."),
+    )
+
+    def _feed(self, text, ctx):
+        tb = _parse_to_boundary_assignment(text)
+        if tb is True:
+            return f"{self.name}: ToBoundary is not implemented yet", False
+        if tb is False:
+            return f"{self.name}: ToBoundary=No", False
+        return super()._feed(text, ctx)
+
+    def on_mode(self, name, ctx):
+        if name == "ToBoundary":
+            return f"{self.name}: ToBoundary is not implemented yet", False
+        return super().on_mode(name, ctx)
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Output" and value == "SubD":
+            self.opt["Output"] = "Surface"
+            return f"{self.name}: Output=SubD is not implemented yet", False
+        if option.name == "SplitAtTangents" and value:
+            self.opt["SplitAtTangents"] = False
+            return f"{self.name}: SplitAtTangents is not implemented yet", False
+        return super().on_option_set(option, value, ctx)
+
+    def execute(self, ctx: NarwhalContext):
+        name = self.args[0] if self.args else None
+        geom = ctx.geom_by_name(name) if name else None
+        if not isinstance(geom, r3.Curve):
+            return f"No curve named {name!r}", True
+        apex = self.args[1]
+        solid = bool(self.opt.get("Solid", True))
+        try:
+            result = bridge.extrude_curve_to_point(geom, apex, solid=solid)
+        except ValueError as e:
+            return f"{self.name}: {e}", True
+        if self.opt.get("DeleteInput"):
+            note_change = getattr(ctx, "note_change", None)
+            if callable(note_change):
+                note_change(self.name)
+            ExtrudeCmd._delete_profiles(ctx, [name])
+        _, display = ctx.add_geometry(result, "Extrusion")
+        if solid and not geom.IsClosed:
+            return f"Created {display} (open profile: Solid has no effect, no cap)", True
+        if solid and not geom.IsPlanar():
+            return f"Created {display} (non-planar profile: Solid has no effect, no cap)", True
+        return f"Created {display}", True
+
+
 # ---------------------------------------------------------------------------
 # PlanarSrf, ExtrudeSrf, EdgeSrf -- exact surfaces from curves / a surface
 # ---------------------------------------------------------------------------
@@ -23590,7 +23660,7 @@ def _build_registry():
                 SetUserTextCmd, GetUserTextCmd, SetDocumentUserTextCmd, GetDocumentUserTextCmd,
                 GridCmd, SnapSizeCmd, UnitsCmd, PictureCmd, TracePictureCmd, BlendCrvCmd, RebuildCmd,
                 PlanarSrfCmd, EdgeSrfCmd, ExtrudeSrfCmd,
-                ExtrudeCrvTaperedCmd,
+                ExtrudeCrvTaperedCmd, ExtrudeCrvToPointCmd,
                 ShellCmd, OffsetSrfCmd, PipeCmd,
                 OsnapCmd, DisableOsnapCmd, ProjectOsnapCmd, SnapToLockedCmd]:
         inst = cls()

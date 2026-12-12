@@ -71,6 +71,12 @@ extern "C" {
         split_at_tangents: u32,
         reason: *mut u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_extrude_to_point(
+        context: *mut c_void,
+        apex: *const f64,
+        solid: u32,
+        reason: *mut u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_revolve(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_planar_face(context: *mut c_void, count: usize) -> i32;
     fn narwhal_occt_adapter_replay_infinite_plane(context: *mut c_void) -> i32;
@@ -494,6 +500,32 @@ pub(crate) fn eval_profile_kind(
                 replay.check(status, kind)?;
             }
         }
+        "extrude_to_point" => {
+            let profile = need("profile")?;
+            let apex = vec3(Some(need("apex")?), "apex")?;
+            let solid = u32::from(truthy(recipe.get("solid"), true));
+            push_curve(replay, profile)?;
+            let mut reason = 0u32;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_extrude_to_point(
+                    replay.context(),
+                    apex.as_ptr(),
+                    solid,
+                    &mut reason,
+                )
+            };
+            if status != 0 {
+                if let Some(msg) = match reason {
+                    1 => Some("extrude_to_point: apex lies in the profile curve's plane"),
+                    2 => Some("extrude_to_point: resulting shape is invalid or self-intersecting"),
+                    3 => Some("extrude_to_point: resulting solid is not airtight"),
+                    _ => None,
+                } {
+                    return Err(refuse(msg));
+                }
+                replay.check(status, kind)?;
+            }
+        }
         "revolve" => {
             let profile = need("profile")?;
             let origin = vec3(Some(need("origin")?), "origin")?;
@@ -851,5 +883,83 @@ mod tests {
         assert_eq!(call(&junk, &[]), crate::ERROR_MALFORMED_BREP);
         assert_eq!(call(&junk, &[&[]]), crate::ERROR_LIMIT_EXCEEDED);
         assert_eq!(call(&[], &[]), crate::ERROR_LIMIT_EXCEEDED);
+    }
+
+    #[test]
+    fn extrude_to_point_replays_cone_pyramid_cut_and_coplanar_refusal() {
+        use crate::recipe::{replay_recipe, ERROR_RECIPE_REFUSED};
+
+        let inspect = |bytes: &[u8]| {
+            let mut report = crate::NarwhalBrepInspectionV1::default();
+            assert_eq!(
+                unsafe {
+                    crate::narwhal_geometry_core_inspect_brep(
+                        bytes.as_ptr(),
+                        bytes.len(),
+                        &mut report,
+                    )
+                },
+                0
+            );
+            report
+        };
+
+        let cone_json = r#"{"kind":"extrude_to_point","profile":{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":1},"apex":[0,0,2],"solid":true}"#;
+        let cone_bytes =
+            replay_recipe(cone_json.as_bytes(), 0).expect("right circular cone replays");
+        let cone = inspect(&cone_bytes);
+        assert_eq!((cone.valid, cone.airtight), (1, 1), "{cone:?}");
+        assert_eq!(
+            (cone.face_count, cone.cone_faces, cone.plane_faces),
+            (2, 1, 1),
+            "{cone:?}"
+        );
+        let cone_expected = 2.0 * std::f64::consts::PI / 3.0;
+        assert!(
+            (cone.volume - cone_expected).abs() / cone_expected < 1e-9,
+            "cone volume {} != {cone_expected}",
+            cone.volume
+        );
+
+        let cut_box =
+            r#"{"kind":"box","dx":4,"dy":4,"dz":2,"xform":[1,0,0,-2, 0,1,0,-2, 0,0,1,1, 0,0,0,1]}"#;
+        let frustum_json =
+            format!(r#"{{"kind":"boolean","op":"DIFFERENCE","a":{cone_json},"b":{cut_box}}}"#);
+        let frustum_bytes = replay_recipe(frustum_json.as_bytes(), 0)
+            .expect("cone minus apex-enclosing box replays");
+        let frustum = inspect(&frustum_bytes);
+        assert_eq!((frustum.valid, frustum.airtight), (1, 1), "{frustum:?}");
+        assert_eq!(
+            (frustum.face_count, frustum.cone_faces, frustum.plane_faces),
+            (3, 1, 2),
+            "{frustum:?}"
+        );
+        let frustum_expected = 7.0 * std::f64::consts::PI / 12.0;
+        assert!(
+            (frustum.volume - frustum_expected).abs() / frustum_expected < 1e-9,
+            "frustum volume {} != {frustum_expected}",
+            frustum.volume
+        );
+
+        let pyramid_json = r#"{"kind":"extrude_to_point","profile":{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,2,0],[0,2,0],[0,0,0]]},"apex":[1,1,3],"solid":true}"#;
+        let pyramid_bytes =
+            replay_recipe(pyramid_json.as_bytes(), 0).expect("square pyramid replays");
+        let pyramid = inspect(&pyramid_bytes);
+        assert_eq!((pyramid.valid, pyramid.airtight), (1, 1), "{pyramid:?}");
+        assert_eq!(
+            (pyramid.face_count, pyramid.plane_faces),
+            (5, 5),
+            "{pyramid:?}"
+        );
+        assert!(
+            (pyramid.volume - 4.0).abs() / 4.0 < 1e-9,
+            "pyramid volume {} != 4.0",
+            pyramid.volume
+        );
+
+        let coplanar_json = r#"{"kind":"extrude_to_point","profile":{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,2,0],[0,2,0],[0,0,0]]},"apex":[1,1,0],"solid":true}"#;
+        let err = replay_recipe(coplanar_json.as_bytes(), 0).expect_err("coplanar apex refuses");
+        assert_eq!(err.code, ERROR_RECIPE_REFUSED, "{}", err.detail);
+        assert!(err.detail.contains("plane"), "{}", err.detail);
     }
 }

@@ -512,9 +512,120 @@ check(restored == 2 and lost == 0 and all(g_ is not None and abs(g_ - w) < 1e-9
                                          for g_, w in zip(got, want)),
       f"tapered and BothSides extrusions rebuild exactly ({restored}/{lost}; {got})")
 
+print(f"\n-- ExtrudeCrvToPoint (issue #355) --")
+SQ2 = r3.PolylineCurve([r3.Point3d(*p) for p in
+                        [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 0)]])
+C1 = bridge.make_circle((0, 0, 0), 1.0)
+
+g_pyr, m_pyr, msg_pyr, _ = run("extrudecrvtopoint", [("Prof", SQ2)], ["Prof", "1,1,3"])
+check(m_pyr is not None and ob.face_types(m_pyr) == {"PLANE": 5}
+      and ob.is_airtight(m_pyr) and rel(ob.volume(m_pyr), 4.0) < 1e-9,
+      f"Square 2x2 to (1,1,3) Solid=Yes: {{PLANE:5}}, airtight, vol=4 ({msg_pyr!r})")
+
+g_cone, m_cone, msg_cone, _ = run("extrudecrvtopoint", [("Prof", C1)], ["Prof", "0,0,2"])
+ft_cone = ob.face_types(m_cone) if m_cone is not None else {}
+check(m_cone is not None
+      and ft_cone in ({"CONE": 1, "PLANE": 1}, {"BSPLINE": 1, "PLANE": 1})
+      and ob.is_airtight(m_cone) and rel(ob.volume(m_cone), 2.0 * math.pi / 3.0) < 1e-9,
+      f"Circle r=1 to (0,0,2) Solid=Yes: single curved lateral + PLANE cap, airtight, vol=2pi/3 ({ft_cone}, {msg_cone!r})")
+
+g_open_sq, m_open_sq, msg_open_sq, _ = run("extrudecrvtopoint", [("Prof", SQ2)],
+                                           ["Prof", "Solid=No", "1,1,3"])
+check(m_open_sq is not None and ob.face_types(m_open_sq) == {"PLANE": 4}
+      and not ob.is_airtight(m_open_sq),
+      f"Square 2x2 Solid=No: 4 lateral planes, open ({msg_open_sq!r})")
+
+OPEN_ARC = r3.Arc(r3.Point3d(1, 0, 0), r3.Point3d(0, 1, 0), r3.Point3d(-1, 0, 0)).ToNurbsCurve()
+g_arc, m_arc, msg_arc, _ = run("extrudecrvtopoint", [("Prof", OPEN_ARC)], ["Prof", "0,0,2"])
+ft_arc = ob.face_types(m_arc) if m_arc is not None else {}
+check(m_arc is not None and not ob.is_airtight(m_arc)
+      and ft_arc in ({"CONE": 1}, {"BSPLINE": 1})
+      and "Solid has no effect" in (msg_arc or ""),
+      f"Open arc: single open curved surface, no cap, reports Solid has no effect ({ft_arc}, {msg_arc!r})")
+
+g_cop, m_cop, msg_cop, ctx_cop = run("extrudecrvtopoint", [("Prof", SQ2)], ["Prof", "1,1,0"])
+check(g_cop is None and m_cop is None and len(ctx_cop.added) == 0
+      and "plane" in (msg_cop or "").lower(),
+      f"Coplanar apex (1,1,0) refused by name with no document change ({msg_cop!r})")
+
+# Unsupported options refuse by name with no document change.
+for opt_line, opt_label in (("Output=SubD", "Output=SubD"),
+                            ("ToBoundary", "ToBoundary"),
+                            ("SplitAtTangents=Yes", "SplitAtTangents")):
+    g_u, _m_u, msg_u, ctx_u = run("extrudecrvtopoint", [("Prof", C1)], ["Prof", opt_line])
+    check(g_u is None and len(ctx_u.added) == 0
+          and "not implemented" in (msg_u or "").lower()
+          and opt_label.split("=")[0].lower() in (msg_u or "").lower(),
+          f"ExtrudeCrvToPoint {opt_label} refuses by name with no doc change ({msg_u!r})")
+
+# DeleteInput=Yes + single Undo/Redo boundary.
+_undo_mod = _load("narwhal3d.undo", "narwhal3d/undo.py")
+ctx_del = Ctx([("Prof", SQ2)])
+ctx_del.undo = _undo_mod.UndoStack()
+ctx_del.begin_undo = lambda lbl: ctx_del.undo.begin(lbl)
+ctx_del.end_undo = lambda: ctx_del.undo.end()
+
+
+def _del_note_change(lbl=None):
+    if ctx_del.undo.recording and not ctx_del.undo.captured:
+        ctx_del.undo.capture(ctx_del.model.snapshot())
+
+
+ctx_del.note_change = _del_note_change
+_orig_add = ctx_del.add_geometry
+
+
+def _del_add(geom, base_name, layer_index=None):
+    ctx_del.note_change(base_name)
+    return _orig_add(geom, base_name, layer_index)
+
+
+ctx_del.add_geometry = _del_add
+cmd_del = type(commands.COMMANDS["extrudecrvtopoint"])()
+cmd_del.begin(ctx_del)
+for _ln in ("Prof", "DeleteInput=Yes", "1,1,3"):
+    cmd_del.feed(_ln, ctx_del)
+check(ctx_del.geom_by_name("Prof") is None and len(ctx_del.added) == 1,
+      "DeleteInput=Yes removes source profile and adds extruded result")
+_undone = ctx_del.undo.undo(ctx_del.model.snapshot(), restore=ctx_del.model.restore)
+check(_undone is not None and ctx_del.geom_by_name("Prof") is not None
+      and ctx_del.geom_by_name("Extrusion_1") is None,
+      "One Undo restores source profile and removes extruded result")
+_redone = ctx_del.undo.redo(ctx_del.model.snapshot(), restore=ctx_del.model.restore)
+check(_redone is not None and ctx_del.geom_by_name("Prof") is None
+      and ctx_del.geom_by_name("Extrusion_1") is not None,
+      "Redo reapplies DeleteInput=Yes and extruded result")
+
+# Save/reload + analytic BooleanDifference with a box.
+if g_cone is not None:
+    p_dir = tempfile.mkdtemp(prefix="issue355_etp_")
+    p_path = os.path.join(p_dir, "etp.3dm")
+    f_etp = r3.File3dm()
+    f_etp.Objects.Add(g_cone, None)
+    f_etp.Write(p_path, 8)
+    kernel.forget_masters()
+    g_cone_back = r3.File3dm.Read(p_path).Objects[0].Geometry
+    restored_etp, lost_etp = bridge.rehydrate_document([g_cone_back])
+    m_cone_back = kernel.master_of(g_cone_back)
+    ft_cone_back = ob.face_types(m_cone_back) if m_cone_back is not None else {}
+    rec_back = kernel.recipe_of(g_cone_back) or {}
+    check(restored_etp == 1 and lost_etp == 0 and m_cone_back is not None
+          and rec_back.get("kind") == "extrude_to_point"
+          and ft_cone_back in ({"CONE": 1, "PLANE": 1}, {"BSPLINE": 1, "PLANE": 1})
+          and rel(ob.volume(m_cone_back), 2.0 * math.pi / 3.0) < 1e-9,
+          f"ExtrudeCrvToPoint save/reload preserves master, recipe, and exact volume ({ft_cone_back}, {restored_etp}/{lost_etp})")
+    cut_box = bridge.make_box((-2, -2, 1), (2, 2, 1), 2.0)
+    frustum = bridge.boolean_occt(g_cone_back, cut_box, "DIFFERENCE")
+    m_frust = kernel.master_of(frustum)
+    ft_frust = ob.face_types(m_frust) if m_frust is not None else {}
+    check(m_frust is not None and bridge.last_occt_decline() is None
+          and ft_frust in ({"CONE": 1, "PLANE": 2}, {"BSPLINE": 1, "PLANE": 2})
+          and rel(ob.volume(m_frust), 7.0 * math.pi / 12.0) < 1e-9,
+          f"Reloaded ExtrudeCrvToPoint cone minus box stays exact ({ft_frust})")
+
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
     for f_ in failures:
         print("FAIL:", f_)
     sys.exit(1)
-print("EXTRUDECRV OPTIONS + EXTRUDECRVTAPERED PASSED")
+print("EXTRUDECRV OPTIONS + EXTRUDECRVTAPERED + EXTRUDECRVTOPOINT PASSED")
