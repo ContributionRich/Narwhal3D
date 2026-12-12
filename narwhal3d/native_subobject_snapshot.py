@@ -33,7 +33,12 @@ def _find_library() -> Path | None:
             return p
         raise RuntimeError(f"NARWHAL_UI_CORE_LIBRARY path does not exist: {p}")
 
-    p = Path(__file__).resolve().parent / LIB_NAMES[1]  # linux default
+    platform_map = {"win32": 0, "linux": 1, "darwin": 2}
+    idx = platform_map.get(sys.platform)
+    if idx is None:
+        return None
+    lib_name = LIB_NAMES[idx]
+    p = Path(__file__).resolve().parent / lib_name
     if p.is_file():
         return p
 
@@ -45,27 +50,6 @@ def _find_library() -> Path | None:
                 return candidate
 
     return None
-
-
-_loaded = False
-
-
-def _ensure_loaded() -> None:
-    global _loaded
-    if _loaded:
-        return
-    lib_path = _find_library()
-    if lib_path is None:
-        _loaded = False
-        return
-    try:
-        lib = C.CDLL(str(lib_path))
-        _loaded = True
-    except Exception:
-        _loaded = False
-
-
-_ensure_loaded()
 
 
 # ---------------------------------------------------------------------------
@@ -173,11 +157,7 @@ def brep_preview_wireframe(
     part: Tuple[str, int, int],  # (name, kind, sub_id)
     vector: Tuple[float, float, float],
 ) -> list[list[tuple[float, float, float]]]:
-    """Attempt to delegate to the native adapter; fall back to Python impl."""
-    if _loaded:
-        # Library loaded but full FFI bridge not wired up yet – fall back
-        # to the pure Python implementation so the paint path stays stable.
-        pass
+    """Delegate to the pure Python implementation."""
     return _brep_preview_wireframe_py(parts, part, vector)
 
 
@@ -186,10 +166,7 @@ def subobject_highlight_keys(
     command_edge_keys: Sequence[Tuple[str, int, int]],
     frozen_drag_part: Optional[Tuple[str, int, int]],
 ) -> set[Tuple[str, int, int]]:
-    """Delegate to the native adapter when available, else pure Python."""
-    if _loaded:
-        # Library loaded but full bridge not wired – fall back to Python.
-        pass
+    """Delegate to the pure Python implementation."""
     return _subobject_highlight_keys_py(selected_keys, command_edge_keys, frozen_drag_part)
 
 
@@ -200,8 +177,5 @@ def subobject_snapshot(
     projector: Optional[Any] = None,
     revision: int = 7,
 ) -> dict:
-    """Delegate to the native adapter when available, else pure Python."""
-    if _loaded:
-        # Library loaded but full bridge not wired – fall back to Python.
-        pass
+    """Delegate to the pure Python implementation."""
     return _subobject_snapshot_py(parts, selected_keys, delta, projector, revision)
