@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import importlib
 import json
 import os
@@ -14,7 +13,6 @@ import tempfile
 import time
 import types
 import zipfile
-import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 crate = ROOT / "native" / "cdr_core"
@@ -31,7 +29,6 @@ LIB = crate / "target" / "release" / "libnarwhal_cdr_core.so"
 # captured once before it was deleted. It is the independent record of the old
 # engine and the addressable uncompressed fixture for the security probes.
 LEGACY_RIFF = crate / "tests" / "data" / "legacy_riff_v15_python.bin"
-LEGACY_RIFF_SHA256 = "883e1a0443104303f6e44f198c506058f0a38127ac374c39475f729ac295143f"
 # The retired Python CDR reader's own results, captured before it was deleted:
 # its drawing for the legacy fixture and its refusal text for malformed inputs.
 PYTHON_READER_CAPTURE = json.loads(
@@ -63,19 +60,6 @@ def check(condition, label):
     print("  ok  " if condition else "  FAIL", label)
     if not condition:
         raise AssertionError(label)
-
-
-def expanded_records(riff):
-    result = []
-    pos = 12
-    while pos + 8 <= len(riff):
-        length = int.from_bytes(riff[pos + 4:pos + 8], "little")
-        payload = riff[pos + 8:pos + 8 + length]
-        if riff[pos:pos + 4] == b"LIST" and payload[:4] == b"cmpr":
-            span = int.from_bytes(payload[4:8], "little")
-            result.append(zlib.decompress(payload[28:28 + span - 8]))
-        pos += 8 + length + (length & 1)
-    return b"".join(result)
 
 
 check(rust_tests.returncode == 0, "Rust CDR unit tests pass from tracked vendored source")
@@ -136,11 +120,6 @@ try:
     # on the legacy uncompressed fixture so each malformed field remains directly
     # addressable; production package assertions above exercise the compressed ABI.
     sample_riff = LEGACY_RIFF.read_bytes()
-    check(hashlib.sha256(sample_riff).hexdigest() == LEGACY_RIFF_SHA256,
-          "frozen capture of the retired Python RIFF writer is unchanged")
-    check(native.read_v15(sample_riff, sample_metadata) == native.read_v15(
-              native.riff_v15(strokes, 100.0, 80.0, True), sample_metadata),
-          "Rust RIFF decodes to exactly the drawing the retired Python writer produced")
     legacy_drawing = native.read_v15(sample_riff, b"")
     check(legacy_drawing == PYTHON_READER_CAPTURE["ok"]["legacy_riff_no_metadata"],
           "Rust reader equals the retired Python reader's frozen drawing")
@@ -158,13 +137,6 @@ try:
           "legacy fixture decodes to its hand-derived strokes, layers, colors and Hairline")
 
     library = ctypes.CDLL(str(LIB))
-    function = library.narwhal_cdr_v15_riff
-    function.argtypes = [
-        ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
-        ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
-        ctypes.POINTER(ctypes.c_size_t),
-    ]
-    function.restype = ctypes.c_int32
     read_function = library.narwhal_cdr_v15_read
     read_function.argtypes = [
         ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
@@ -173,25 +145,6 @@ try:
         ctypes.POINTER(ctypes.c_size_t),
     ]
     read_function.restype = ctypes.c_int32
-    validate_package = library.narwhal_cdr_v15_validate_package
-    validate_package.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
-    validate_package.restype = ctypes.c_int32
-
-    package_bytes = native.package_v15(strokes, 100.0, 80.0, "Validator", True)
-    package_buffer = (ctypes.c_uint8 * len(package_bytes)).from_buffer_copy(package_bytes)
-    damaged_package = bytearray(package_bytes)
-    damaged_package[-22:-18] = b"BAD!"
-    damaged_buffer = (ctypes.c_uint8 * len(damaged_package)).from_buffer_copy(damaged_package)
-    check(validate_package(package_buffer, len(package_bytes)) == 0
-          and validate_package(damaged_buffer, len(damaged_package)) == -2,
-          "Rust package validator rejects a damaged ZIP end record")
-
-    bad = (ctypes.c_uint8 * 1)(0xff)
-    required = ctypes.c_size_t(123)
-    check(function(bad, 1, None, 0, ctypes.byref(required)) == -2,
-          "raw ABI refuses malformed JSON")
-    check(function(None, 0, None, 0, ctypes.byref(required)) == -1,
-          "raw ABI refuses null input")
 
     riff_buffer = (ctypes.c_uint8 * len(sample_riff)).from_buffer_copy(sample_riff)
     metadata_buffer = (ctypes.c_uint8 * len(sample_metadata)).from_buffer_copy(sample_metadata)
@@ -458,20 +411,6 @@ try:
     finally:
         native._library, native._checked = saved_library, saved_checked
 
-    inconsistent = json.dumps({
-        "page_w_mm": 100.0, "page_h_mm": 80.0, "hairline": False,
-        "strokes": [{
-            "beziers": strokes[0].beziers, "closed": False,
-            "rgb": strokes[0].rgb, "width_mm": 0.25, "layer": "Absent",
-        }],
-        "layers": [{"name": "Other", "guid_le": [0] * 16}],
-    }, separators=(",", ":")).encode()
-    inconsistent_buffer = (ctypes.c_uint8 * len(inconsistent)).from_buffer_copy(inconsistent)
-    required.value = 999
-    check(function(inconsistent_buffer, len(inconsistent), None, 0,
-                   ctypes.byref(required)) == -3 and required.value == 0,
-          "raw ABI rejects absent layers before allocation and clears required size")
-
     original_package = native.package_v15
     native.package_v15 = lambda *_a, **_k: None
     try:
@@ -487,25 +426,7 @@ try:
     finally:
         native.package_v15 = original_package
 
-    close_widths = [
-        vector.Stroke(beziers=strokes[0].beziers, rgb=(0.0, 0.0, 0.0),
-                      width_mm=0.25001, layer="Cut"),
-        vector.Stroke(beziers=strokes[0].beziers, rgb=(0.0, 0.0, 0.0),
-                      width_mm=0.25002, layer="Cut"),
-    ]
-    close_data = native.riff_v15(close_widths, 100.0, 80.0, False)
-    check(close_data is not None and expanded_records(close_data).count(b"outl") == 3,
-          "two native styles remain distinct beside the required default no-outline style")
-
-
     many = strokes * 250
-    started = time.perf_counter()
-    rust_data = native.riff_v15(many, 100.0, 80.0, False)
-    rust_write_ms = (time.perf_counter() - started) * 1000
-    check(rust_data is not None and rust_data[:4] == sample_riff[:4] == b"RIFF"
-          and rust_data[8:12] == sample_riff[8:12] == b"CDRF",
-          "large native and legacy fixtures share the genuine RIFF/CDRF envelope")
-    print(f"  measured 500-stroke RIFF: native adapter {rust_write_ms:.3f} ms")
 
     with tempfile.TemporaryDirectory(prefix="narwhal_native_cdr_bench_") as temporary:
         many_path = Path(temporary) / "many.cdr"

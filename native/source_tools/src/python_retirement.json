@@ -41,7 +41,11 @@
         "tests": [
           "spike/test_native_cdr.py",
           "spike/test_cdr.py",
-          "native/cdr_core/tests/data/legacy_riff_v15_python.bin"
+          "native/cdr_core/tests/data/legacy_riff_v15_python.bin",
+          "native/cdr_core/src/lib.rs::test_19_legacy_riff_fixture_pin_and_native_parity",
+          "native/cdr_core/src/lib.rs::test_19_package_validator_abi_rejects_damaged_zip_end_record",
+          "native/cdr_core/src/lib.rs::test_19_writer_abi_rejects_malformed_json_null_and_missing_layer",
+          "native/cdr_core/src/lib.rs::test_19_distinct_outline_styles_and_large_riff_envelope"
         ],
         "mutants": [
           "native/cdr_core/src/lib.rs closing-node flag 0x08 -> 0x00: closed-path check RED",
