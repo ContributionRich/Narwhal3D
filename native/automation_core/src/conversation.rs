@@ -974,15 +974,7 @@ impl Conversation {
         }
         self.modeling.lookup(&request_id)
     }
-    /// Cancel this session's pending external modeling review by request id.
-    ///
-    /// The binding must be this conversation's current binding, so another
-    /// reader's session (a different conversation, binding, or generation)
-    /// can never cancel this ticket; the Gate additionally checks the
-    /// ticket owner's conversation+generation. Before consumption the Gate
-    /// terminally cancels the ticket; after consumption it answers
-    /// `too_late` and leaves publication/rollback to the existing publisher.
-    pub fn external_modeling_cancel(
+    pub fn cancel_external_modeling(
         &mut self,
         binding: Binding,
         request_id: String,
@@ -990,15 +982,11 @@ impl Conversation {
         if binding != self.binding || !binding.allow_reads {
             return Err("modeling_context_stale");
         }
-        if !crate::modeling_cancel::request_id_valid(&request_id) {
-            return Err("invalid_modeling_request_id");
-        }
-        let owner = Token {
-            conversation: self.id,
-            generation: self.generation,
-            request: 0,
-        };
-        self.modeling.cancel_pending(&owner, &request_id)
+        crate::modeling_cancel::validate_request_id(&request_id)?;
+        let outcome = self
+            .modeling
+            .cancel_pending(self.id, self.generation, &request_id)?;
+        Ok(outcome.to_json())
     }
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)

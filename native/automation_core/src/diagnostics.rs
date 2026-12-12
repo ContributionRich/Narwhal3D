@@ -150,7 +150,6 @@ fn operation(op: &str) -> bool {
             | "consume_modeling"
             | "modeling_publication"
             | "external_modeling"
-            | "cancel_external_modeling"
             | "decide_visual"
             | "external_visual"
             | "decide_external_visual"
@@ -175,11 +174,6 @@ fn safe_code(code: &str) -> &'static str {
         "no_published_results" => "no_published_results",
         "unresolved_modeling_reference" => "unresolved_modeling_reference",
         "modeling_context_stale" => "modeling_context_stale",
-        "modeling_cancelled" => "modeling_cancelled",
-        "modeling_ticket_cancelled" => "modeling_ticket_cancelled",
-        "modeling_cancel_too_late" => "modeling_cancel_too_late",
-        "unknown_modeling_ticket" => "unknown_modeling_ticket",
-        "stale_modeling_ticket" => "stale_modeling_ticket",
         "modeling_approval_required" => "modeling_approval_required",
         "modeling_preparation_failed" => "modeling_preparation_failed",
         "modeling_publication_failed" => "modeling_publication_failed",
@@ -305,8 +299,6 @@ impl Trace {
                     "modeling_review_required" => "modeling_review_required",
                     "modeling_consumed" => "modeling_consumed",
                     "modeling_rejected" => "modeling_rejected",
-                    "modeling_cancelled" => "modeling_cancelled",
-                    "too_late" => "too_late",
                     "visual_decision" => "visual_decision",
                     "compatible_short_reasoning" => "compatible_short_reasoning",
                     "resume_capsule" => "resume_capsule",

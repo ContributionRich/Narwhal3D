@@ -321,7 +321,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         Input::CancelExternalModeling {
             binding,
             request_id,
-        } => conversation.external_modeling_cancel(binding, request_id),
+        } => conversation.cancel_external_modeling(binding, request_id),
         Input::ModelingMode { mode } => conversation.modeling_mode(mode),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),

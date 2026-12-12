@@ -1,50 +1,112 @@
-//! OURS: typed MCP cancellation of a still-pending modeling review.
+//! OURS: Explicit typed cancellation for the calling MCP session's pending modeling review.
 //!
-//! Scope is deliberately narrow: this module owns only the
-//! `narwhal.model_cancel` argument shape and the truthful outcome objects for
-//! that call. Whether a ticket may still be cancelled is decided by
-//! `modeling::Gate::cancel_pending` from the record state; this module never
-//! touches document geometry, Undo, or publication. Cancelling is only
-//! possible before the ticket is consumed. After consumption the honest
-//! answer is `too_late` with a pointer to poll `narwhal.model_result` --
-//! never a claim of rollback or of interrupting a running kernel operation.
+//! Cancelling before `consume` prevents publication and spends the ticket with a
+//! canonical `modeling_cancelled` result. Cancelling after `consume` or after
+//! completion reports `too_late` with `action: "poll_result"` without claiming
+//! rollback or physical kernel interruption.
 
+use crate::provider::ToolResult;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// MCP tool name for cancelling a pending modeled batch by its request id.
-pub const TOOL: &str = "narwhal.model_cancel";
-/// MCP tool that reports the canonical outcome once a ticket is finished.
-pub const RESULT_TOOL: &str = "narwhal.model_result";
+pub const MCP_TOOL_NAME: &str = "narwhal.model_cancel";
+pub const MAX_REQUEST_ID_LEN: usize = 96;
 
-/// The only outcomes `narwhal.model_cancel` can honestly report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    /// The ticket was awaiting review (or approved but not yet consumed) and
-    /// is now terminally cancelled; it can never be consumed or published.
-    Cancelled,
-    /// A repeat cancel of an already-cancelled ticket. Idempotent: the same
-    /// terminal outcome, no new ticket, no refreshed deadline.
-    AlreadyCancelled,
-    /// The ticket was already consumed (or finished). Cancellation arrived
-    /// too late; the caller must poll `narwhal.model_result` for the
-    /// canonical outcome instead of treating this as a cancellation.
-    TooLate,
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelOutcome {
+    /// Pending review (Awaiting or Approved before consume) was transitioned to Finished/cancelled.
+    Cancelled {
+        request_id: String,
+        already_cancelled: bool,
+    },
+    /// Batch was already consumed for publication; host may be executing or publishing.
+    TooLateConsumed { request_id: String },
+    /// Batch already finished with a non-cancelled canonical outcome (published, rejected, failed, expired, stale).
+    TooLateFinished {
+        request_id: String,
+        applied: Option<bool>,
+        result_code: Option<String>,
+    },
 }
 
-/// A modeling request id is a bounded ASCII identifier, matching the shape
-/// `narwhal.model` accepts for `request_id` (at most 96 bytes of
-/// alphanumerics, underscore or hyphen).
-pub fn request_id_valid(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 96
-        && id
+impl CancelOutcome {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Cancelled {
+                request_id,
+                already_cancelled,
+            } => json!({
+                "status": "cancelled",
+                "code": "modeling_cancelled",
+                "request_id": request_id,
+                "cancelled": true,
+                "already_cancelled": already_cancelled,
+                "applied": false,
+                "poll_tool": "narwhal.model_result",
+                "physical_interruption": false,
+                "rollback_claimed": false,
+            }),
+            Self::TooLateConsumed { request_id } => json!({
+                "status": "too_late",
+                "code": "modeling_already_consumed",
+                "request_id": request_id,
+                "cancelled": false,
+                "applied": Value::Null,
+                "action": "poll_result",
+                "poll_tool": "narwhal.model_result",
+                "physical_interruption": false,
+                "rollback_claimed": false,
+                "guidance": "Modeling batch was already consumed for publication. Poll narwhal.model_result for the canonical host outcome; cancellation does not interrupt kernel execution or roll back applied changes.",
+            }),
+            Self::TooLateFinished {
+                request_id,
+                applied,
+                result_code,
+            } => json!({
+                "status": "too_late",
+                "code": "modeling_already_finished",
+                "request_id": request_id,
+                "cancelled": false,
+                "applied": applied,
+                "result_code": result_code,
+                "action": "poll_result",
+                "poll_tool": "narwhal.model_result",
+                "physical_interruption": false,
+                "rollback_claimed": false,
+                "guidance": "Modeling request already finished. Poll narwhal.model_result for the canonical host outcome.",
+            }),
+        }
+    }
+}
+
+pub fn validate_request_id(request_id: &str) -> Result<(), &'static str> {
+    if request_id.is_empty()
+        || request_id.len() > MAX_REQUEST_ID_LEN
+        || !request_id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return Err("invalid_modeling_request_id");
+    }
+    Ok(())
 }
 
-/// Strict MCP argument validation for `narwhal.model_cancel`: exactly one
-/// field, `request_id`, with the same shape as the original staged request.
-/// Unknown fields (including authority claims such as a mode) are refused.
+pub fn mcp_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "request_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_REQUEST_ID_LEN
+            }
+        },
+        "required": ["request_id"],
+        "additionalProperties": false
+    })
+}
+
 pub fn validate_mcp(args: &Map<String, Value>) -> Result<(), &'static str> {
     if args.len() != 1 {
         return Err("invalid_arguments");
@@ -53,123 +115,56 @@ pub fn validate_mcp(args: &Map<String, Value>) -> Result<(), &'static str> {
         .get("request_id")
         .and_then(Value::as_str)
         .ok_or("invalid_arguments")?;
-    if !request_id_valid(id) {
-        return Err("invalid_arguments");
-    }
-    Ok(())
+    validate_request_id(id).map_err(|_| "invalid_arguments")
 }
 
-/// MCP schema for `narwhal.model_cancel`.
-pub fn mcp_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "request_id": {"type": "string", "maxLength": 96}
-        },
-        "required": ["request_id"],
-        "additionalProperties": false,
-    })
-}
-
-/// Build the truthful outcome object for a cancel call.
-///
-/// - `Cancelled` / `AlreadyCancelled`: `status` is `modeling_cancelled`,
-///   `code` is `modeling_cancelled`, `applied` is `false`, and
-///   `already_cancelled` tells a first cancel from an idempotent repeat.
-/// - `TooLate`: `status` and `code` say `too_late` /
-///   `modeling_cancel_too_late`, `applied` is `null` (the outcome is owned
-///   by the in-flight or finished publication, not by this call), and
-///   `poll_tool` points at `narwhal.model_result`. It never claims the
-///   batch was cancelled, rolled back, or interrupted.
-pub fn outcome_value(kind: Outcome, request_id: &str) -> Value {
-    match kind {
-        Outcome::Cancelled | Outcome::AlreadyCancelled => json!({
-            "status": "modeling_cancelled",
-            "code": "modeling_cancelled",
-            "request_id": request_id,
-            "applied": false,
-            "cancelled": true,
-            "already_cancelled": kind == Outcome::AlreadyCancelled,
-            "guidance": "This pending review will not be published. Submit a new batch with a new request_id if still wanted; never replay this ticket.",
-        }),
-        Outcome::TooLate => json!({
-            "status": "too_late",
-            "code": "modeling_cancel_too_late",
-            "request_id": request_id,
-            "applied": Value::Null,
-            "cancelled": false,
-            "poll_tool": RESULT_TOOL,
-            "guidance": "Already consumed or finished; cancellation cannot roll back or interrupt it. Poll narwhal.model_result with the original request_id for the canonical outcome.",
-        }),
-    }
-}
-
-/// The canonical tool result recorded on a cancelled ticket, so that
-/// `narwhal.model_result` polling reports the cancellation (an error with
-/// `applied: false`) rather than a synthesized success.
-pub fn cancelled_result(call_id: &str) -> crate::provider::ToolResult {
-    crate::provider::ToolResult {
-        call_id: call_id.into(),
+pub fn cancelled_tool_result(request_id: &str) -> ToolResult {
+    ToolResult {
+        call_id: request_id.to_owned(),
         is_error: true,
         output: json!({
             "code": "modeling_cancelled",
             "applied": false,
             "cancelled": true,
-            "guidance": "Cancelled before consumption; nothing was published. Submit a new batch with a new request_id if still wanted; never replay this ticket.",
+            "guidance": "Pending modeling review was cancelled before publication. Start a new request_id to submit another batch.",
         }),
     }
+}
+
+pub fn is_cancelled_result(result: Option<&ToolResult>) -> bool {
+    result.is_some_and(|r| r.is_error && r.output["code"] == "modeling_cancelled")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn args(v: Value) -> Map<String, Value> {
-        v.as_object().unwrap().clone()
-    }
-
     #[test]
-    fn strict_single_field_request_id() {
-        assert!(validate_mcp(&args(json!({"request_id": "req-1"}))).is_ok());
-        assert!(validate_mcp(&args(json!({"request_id": "a".repeat(96)}))).is_ok());
-        for bad in [
+    fn request_id_and_mcp_validation_are_strict() {
+        assert_eq!(validate_request_id("req_01-aZ"), Ok(()));
+        assert_eq!(validate_request_id(""), Err("invalid_modeling_request_id"));
+        assert_eq!(validate_request_id(&"a".repeat(MAX_REQUEST_ID_LEN)), Ok(()));
+        assert_eq!(
+            validate_request_id(&"a".repeat(MAX_REQUEST_ID_LEN + 1)),
+            Err("invalid_modeling_request_id")
+        );
+        for bad in ["req/1", "req 1", "req.1", "../x", "req\0"] {
+            assert_eq!(validate_request_id(bad), Err("invalid_modeling_request_id"));
+        }
+
+        let ok_args: Map<String, Value> =
+            serde_json::from_value(json!({"request_id": "req-1"})).unwrap();
+        assert_eq!(validate_mcp(&ok_args), Ok(()));
+
+        for bad_json in [
             json!({}),
             json!({"request_id": ""}),
-            json!({"request_id": "a".repeat(97)}),
-            json!({"request_id": "has/slash"}),
-            json!({"request_id": "has.dot"}),
-            json!({"request_id": "has space"}),
-            json!({"request_id": 7}),
-            json!({"request_id": null}),
-            json!({"request_id": "req-1", "mode": "build"}),
+            json!({"request_id": 42}),
             json!({"request_id": "req-1", "force": true}),
+            json!({"request_id": "bad space"}),
         ] {
-            assert_eq!(
-                validate_mcp(&args(bad.clone())),
-                Err("invalid_arguments"),
-                "{bad}"
-            );
+            let map: Map<String, Value> = serde_json::from_value(bad_json).unwrap();
+            assert_eq!(validate_mcp(&map), Err("invalid_arguments"));
         }
-    }
-
-    #[test]
-    fn outcomes_never_claim_too_late_was_cancelled() {
-        let cancelled = outcome_value(Outcome::Cancelled, "req-1");
-        assert_eq!(cancelled["status"], "modeling_cancelled");
-        assert_eq!(cancelled["applied"], false);
-        assert_eq!(cancelled["already_cancelled"], false);
-        let repeat = outcome_value(Outcome::AlreadyCancelled, "req-1");
-        assert_eq!(repeat["status"], "modeling_cancelled");
-        assert_eq!(repeat["already_cancelled"], true);
-        let late = outcome_value(Outcome::TooLate, "req-1");
-        assert_eq!(late["status"], "too_late");
-        assert_eq!(late["code"], "modeling_cancel_too_late");
-        assert_eq!(late["cancelled"], false);
-        assert_eq!(late["poll_tool"], "narwhal.model_result");
-        assert!(late["applied"].is_null());
-        let result = cancelled_result("req-1");
-        assert!(result.is_error);
-        assert_eq!(result.output["code"], "modeling_cancelled");
-        assert_eq!(result.output["applied"], false);
     }
 }

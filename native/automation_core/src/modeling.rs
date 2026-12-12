@@ -802,9 +802,6 @@ enum State {
     Approved,
     Consumed,
     Finished,
-    /// Terminal pre-consume cancellation by the owning MCP session: the
-    /// ticket can never be decided, consumed, or published again.
-    Cancelled,
 }
 struct Record {
     ticket: Ticket,
@@ -878,9 +875,7 @@ impl Gate {
             .records
             .get_mut(call_id)
             .ok_or("unknown_modeling_ticket")?;
-        if matches!(r.state, State::Awaiting | State::Approved | State::Consumed)
-            && Instant::now() > r.deadline
-        {
+        if r.state != State::Finished && Instant::now() > r.deadline {
             let consumed = r.state == State::Consumed;
             r.state = State::Finished;
             r.result = Some(ToolResult {
@@ -903,11 +898,7 @@ impl Gate {
         self.mode = Mode::Review;
     }
     pub fn set_mode(&mut self, mode: Mode) -> Result<Value, &'static str> {
-        if self
-            .records
-            .values()
-            .any(|r| !matches!(r.state, State::Finished | State::Cancelled))
-        {
+        if self.records.values().any(|r| r.state != State::Finished) {
             return Err("modeling_pending");
         }
         self.mode = mode;
@@ -970,10 +961,10 @@ impl Gate {
         if &record.ticket != ticket {
             return Err("stale_modeling_ticket");
         }
-        if record.state == State::Cancelled {
-            return Err("modeling_ticket_cancelled");
-        }
         if record.state == State::Finished {
+            if crate::modeling_cancel::is_cancelled_result(record.result.as_ref()) {
+                return Err("modeling_ticket_cancelled");
+            }
             return Err("modeling_ticket_spent");
         }
         if Instant::now() > record.deadline
@@ -1012,62 +1003,6 @@ impl Gate {
         }
         Ok(json!({"status":if allow{"modeling_approved"}else{"modeling_rejected"}}))
     }
-    /// Cancel a still-pending review by request id for the owning session.
-    ///
-    /// Session ownership is the ticket owner's conversation+generation (the
-    /// per-request sequence is not part of a session identity); a different
-    /// session, a different generation, or an unknown request id is refused
-    /// without touching the ticket. Before consumption (Awaiting or
-    /// Approved) the ticket becomes terminally `Cancelled` with the
-    /// canonical cancelled result, so a later decide/consume with the old
-    /// ticket is refused as `modeling_ticket_cancelled` and nothing can be
-    /// published. Repeating a cancel is idempotent. After consumption this
-    /// is a truthful `too_late` outcome: state and result are left to the
-    /// publisher, and no rollback or kernel interruption is claimed.
-    pub fn cancel_pending(&mut self, owner: &Token, call_id: &str) -> Result<Value, &'static str> {
-        let record = self
-            .records
-            .get_mut(call_id)
-            .ok_or("unknown_modeling_ticket")?;
-        if record.ticket.owner.conversation != owner.conversation
-            || record.ticket.owner.generation != owner.generation
-        {
-            return Err("stale_modeling_ticket");
-        }
-        match record.state {
-            State::Cancelled => Ok(crate::modeling_cancel::outcome_value(
-                crate::modeling_cancel::Outcome::AlreadyCancelled,
-                call_id,
-            )),
-            State::Consumed | State::Finished => Ok(crate::modeling_cancel::outcome_value(
-                crate::modeling_cancel::Outcome::TooLate,
-                call_id,
-            )),
-            State::Awaiting | State::Approved => {
-                if Instant::now() > record.deadline {
-                    // The review window already lapsed; expire truthfully
-                    // instead of reporting a cancellation that cannot have
-                    // prevented anything.
-                    record.state = State::Finished;
-                    record.result = Some(ToolResult {
-                        call_id: call_id.into(),
-                        is_error: true,
-                        output: json!({"code":"modeling_expired","applied":false,"retry_safe":false}),
-                    });
-                    return Ok(crate::modeling_cancel::outcome_value(
-                        crate::modeling_cancel::Outcome::TooLate,
-                        call_id,
-                    ));
-                }
-                record.state = State::Cancelled;
-                record.result = Some(crate::modeling_cancel::cancelled_result(call_id));
-                Ok(crate::modeling_cancel::outcome_value(
-                    crate::modeling_cancel::Outcome::Cancelled,
-                    call_id,
-                ))
-            }
-        }
-    }
     pub fn consume(&mut self, ticket: &Ticket, current: &Context) -> Result<Value, &'static str> {
         let record = self.checked(ticket, current)?;
         if record.state != State::Approved {
@@ -1077,6 +1012,76 @@ impl Gate {
         Ok(
             json!({"status":"modeling_consumed","batch":record.batch,"context":record.context,"ticket":record.ticket,"require_planar":record.require_planar}),
         )
+    }
+    pub fn cancel_pending(
+        &mut self,
+        conversation: u64,
+        generation: u64,
+        call_id: &str,
+    ) -> Result<crate::modeling_cancel::CancelOutcome, &'static str> {
+        let record = self
+            .records
+            .get_mut(call_id)
+            .ok_or("unknown_modeling_ticket")?;
+        if record.ticket.owner.conversation != conversation
+            || record.ticket.owner.generation != generation
+        {
+            return Err("stale_modeling_ticket");
+        }
+        if record.state != State::Finished && Instant::now() > record.deadline {
+            if record.state == State::Consumed {
+                return Ok(crate::modeling_cancel::CancelOutcome::TooLateConsumed {
+                    request_id: call_id.to_owned(),
+                });
+            }
+            record.state = State::Finished;
+            record.result = Some(ToolResult {
+                call_id: call_id.into(),
+                is_error: true,
+                output: json!({"code":"modeling_expired","applied":false,"retry_safe":false}),
+            });
+            return Ok(crate::modeling_cancel::CancelOutcome::TooLateFinished {
+                request_id: call_id.to_owned(),
+                applied: Some(false),
+                result_code: Some("modeling_expired".into()),
+            });
+        }
+        match record.state {
+            State::Awaiting | State::Approved => {
+                record.state = State::Finished;
+                record.result = Some(crate::modeling_cancel::cancelled_tool_result(call_id));
+                Ok(crate::modeling_cancel::CancelOutcome::Cancelled {
+                    request_id: call_id.to_owned(),
+                    already_cancelled: false,
+                })
+            }
+            State::Consumed => Ok(crate::modeling_cancel::CancelOutcome::TooLateConsumed {
+                request_id: call_id.to_owned(),
+            }),
+            State::Finished => {
+                if crate::modeling_cancel::is_cancelled_result(record.result.as_ref()) {
+                    Ok(crate::modeling_cancel::CancelOutcome::Cancelled {
+                        request_id: call_id.to_owned(),
+                        already_cancelled: true,
+                    })
+                } else {
+                    let applied = record
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.output.get("applied").and_then(Value::as_bool));
+                    let result_code = record
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.output["code"].as_str())
+                        .map(str::to_owned);
+                    Ok(crate::modeling_cancel::CancelOutcome::TooLateFinished {
+                        request_id: call_id.to_owned(),
+                        applied,
+                        result_code,
+                    })
+                }
+            }
+        }
     }
     pub fn publication(
         &mut self,
@@ -1210,9 +1215,7 @@ impl Gate {
         Ok(())
     }
     pub(crate) fn has_in_flight(&self) -> bool {
-        self.records
-            .values()
-            .any(|r| !matches!(r.state, State::Finished | State::Cancelled))
+        self.records.values().any(|r| r.state != State::Finished)
     }
     pub(crate) fn capsule_snapshot(&self) -> ModelingCapsuleSnapshot {
         let mut records: Vec<_> = self.records.values().collect();
@@ -1225,7 +1228,7 @@ impl Gate {
         let mut latest_undo_serial: Option<u64> = None;
         let mut any_mutation = false;
         for record in records {
-            if !matches!(record.state, State::Finished | State::Cancelled) {
+            if record.state != State::Finished {
                 pending_review_call_ids.push(record.ticket.call_id.clone());
                 continue;
             }
@@ -1343,14 +1346,11 @@ pub fn mcp_schema(name: &str) -> Value {
             json!({"request_id":{"type":"string","maxLength":96}}),
             vec!["request_id"],
         ),
-        "narwhal.model_cancel" => crate::modeling_cancel::mcp_schema(),
+        "narwhal.model_cancel" => crate::catalog::modeling_cancel_schema(),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
-    if name == crate::modeling_cancel::TOOL {
-        return crate::modeling_cancel::validate_mcp(args);
-    }
     if matches!(name, "narwhal.capture_view" | "narwhal.capture_view_result") {
         return crate::visual::validate_mcp(args);
     }
@@ -1372,6 +1372,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     if name == "narwhal.inspect" {
         return crate::catalog::validate_read("narwhal.object_summary", args);
     }
+    if name == "narwhal.model_cancel" {
+        return crate::modeling_cancel::validate_mcp(args);
+    }
     if !matches!(name, "narwhal.model" | "narwhal.model_result") {
         return Err("tool_not_allowed");
     }
@@ -1379,7 +1382,12 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
         .get("request_id")
         .and_then(Value::as_str)
         .ok_or("invalid_arguments")?;
-    if !crate::modeling_cancel::request_id_valid(id) {
+    if id.is_empty()
+        || id.len() > 96
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
         return Err("invalid_arguments");
     }
     if name == "narwhal.model_result" {

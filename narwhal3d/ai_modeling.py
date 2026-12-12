@@ -78,22 +78,18 @@ class ModelingReader:
                 raise ReadError('object_not_found') from None
         if tool == 'narwhal.model_cancel':
             try:
-                result = workflow._exchange(dict(op='cancel_external_modeling', binding=binding, **arguments))
+                outcome = workflow._exchange(dict(op='cancel_external_modeling', binding=binding, **arguments))
             except ai_assistant.WorkflowUnavailable:
                 raise ReadError('object_not_found') from None
-            if result.get('status') == 'modeling_cancelled':
-                # Pending-owner cleanup only: drop this reader's still-unconsumed
-                # review slot so the approval dialog's identity check no-ops.
-                # A too_late/consumed outcome leaves all host state to the
-                # publisher, and another reader's pending slot is never touched.
+            if outcome.get('status') == 'cancelled':
                 from . import ui
                 pending = ui._ai.get('modeling_pending')
                 if (pending is not None and pending.get('external')
                         and pending.get('workflow') is workflow
                         and pending.get('job') is None
-                        and (pending.get('descriptor') or {}).get('ticket', {}).get('call_id') == arguments['request_id']):
+                        and pending.get('descriptor', {}).get('ticket', {}).get('call_id') == arguments['request_id']):
                     ui._ai.pop('modeling_pending', None)
-            return result
+            return outcome
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
             return dict(status='busy', applied=False)

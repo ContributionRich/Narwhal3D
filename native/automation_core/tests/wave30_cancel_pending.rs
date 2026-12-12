@@ -1,403 +1,611 @@
-//! Wave 30 -- MCP cancellation of a pending modeling review by request id.
-//!
-//! Acceptance under test (independent literal expectations, public API only):
-//! - cancelling an awaiting review, then approving/consuming with the old
-//!   ticket, is refused by name (`modeling_ticket_cancelled`); nothing is
-//!   published and the canonical result is the cancelled error, never a
-//!   success and never geometry;
-//! - a repeated cancel is the same idempotent outcome, not a new ticket;
-//! - a wrong session/generation/request cannot cancel another reader's
-//!   ticket, and the ticket survives those refusals untouched;
-//! - cancelling after consumption answers `too_late` with a
-//!   `narwhal.model_result` poll pointer, claims neither rollback nor a
-//!   cancellation, and a partial host publication failure recorded by the
-//!   existing publisher remains that failure;
-//! - `narwhal.model_cancel` MCP arguments are strict (one bounded
-//!   `request_id`, unknown fields refused).
+//! Wave 30 / Issue #642: explicit typed cancel for the calling MCP session's
+//! pending modeling review by request ID with truthful outcomes.
 
-use narwhal_automation::conversation::{Binding, Config, Conversation, Token};
-use narwhal_automation::modeling::{Batch, Context, Gate, Mode, Ticket};
-use narwhal_automation::modeling_cancel;
-use narwhal_automation::provider::Provider;
+use narwhal_automation::{
+    catalog,
+    conversation::{Binding, Config, Conversation, Token},
+    modeling::{self, Batch, Context, Ticket},
+    modeling_cancel::{self, CancelOutcome, MAX_REQUEST_ID_LEN, MCP_TOOL_NAME},
+    narwhal_workflow_json,
+    provider::Provider,
+};
 use serde_json::{Map, Value, json};
 
-const UUID: &str = "00000000-0000-0000-0000-000000000001";
+const FP_R1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const FP_R2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const OBJ_UUID: &str = "00000000-0000-0000-0000-000000000042";
 
-fn context() -> Context {
+fn binding(doc: &str, allow_reads: bool) -> Binding {
+    Binding {
+        config: Config {
+            provider_id: Provider::OpenaiCompatible,
+            model: "mcp-local-reviewed".into(),
+            endpoint: "http://localhost/v1".into(),
+            credential_env: "NARWHAL_TEST_KEY".into(),
+            allow_insecure_remote: false,
+            include_selection: false,
+        },
+        document_context: doc.into(),
+        allow_reads,
+    }
+}
+
+fn context(doc: &str, fingerprint: &str, undo_top_serial: u64) -> Context {
     Context {
-        document_session: "doc".into(),
-        fingerprint: "a".repeat(64),
-        units: "Millimeters".into(),
-        tolerance: 0.001,
+        document_session: doc.into(),
+        fingerprint: fingerprint.into(),
+        units: "mm".into(),
+        tolerance: 0.01,
         command_idle: true,
         undo_ready: true,
         layer_available: true,
-        undo_top_serial: 0,
+        undo_top_serial,
     }
 }
 
 fn box_batch() -> Batch {
-    serde_json::from_value(json!({"label": "part", "steps": [
-        {"id": "part", "name": "Part", "publish": true, "replace": null,
-         "action": {"op": "box", "origin": [10, 20, 0], "size": [4, 8, 12]}}]}))
-    .unwrap()
+    serde_json::from_value(json!({
+        "label": "Create 10x10x10 reference box",
+        "steps": [
+            {
+                "id": "s1",
+                "name": "Box1",
+                "publish": true,
+                "action": {
+                    "op": "box",
+                    "origin": [0.0, 0.0, 0.0],
+                    "size": [10.0, 10.0, 10.0]
+                }
+            }
+        ]
+    }))
+    .expect("valid box batch")
 }
 
-/// Host receipt for `box_batch()`: exact bounds/volume, undo serial 7.
-fn box_output() -> Value {
-    json!({"applied": true, "undo_serial": 7, "objects": [
-        {"step": "part", "object_id": UUID, "valid": true, "solid": true, "airtight": true,
-         "volume": 384.0, "bounds": [[10, 20, 0], [14, 28, 12]]}]})
+fn valid_box_receipt() -> Value {
+    json!({
+        "applied": true,
+        "undo_serial": 101,
+        "objects": [
+            {
+                "step": "s1",
+                "object_id": OBJ_UUID,
+                "valid": true,
+                "bounds": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]],
+                "solid": true,
+                "airtight": true,
+                "volume": 1000.0
+            }
+        ]
+    })
 }
 
-fn owner() -> Token {
-    Token {
-        conversation: 1,
-        generation: 1,
-        request: 1,
-    }
-}
-
-fn ticket(v: &Value) -> Ticket {
-    serde_json::from_value(v["ticket"].clone()).unwrap()
-}
-
-fn binding() -> Binding {
-    Binding {
-        config: Config {
-            provider_id: Provider::Openai,
-            model: "fixture".into(),
-            endpoint: "http://127.0.0.1/v1".into(),
-            credential_env: "NARWHAL_TEST_CREDENTIAL".into(),
-            allow_insecure_remote: false,
-            include_selection: false,
-        },
-        document_context: "doc".into(),
-        allow_reads: true,
-    }
+fn abi_exchange(handle: u64, request: &Value) -> Value {
+    let input = serde_json::to_vec(request).expect("serialize request");
+    let mut output = vec![0u8; 524_288];
+    let written = unsafe {
+        narwhal_workflow_json(
+            handle,
+            input.as_ptr(),
+            input.len(),
+            output.as_mut_ptr(),
+            output.len(),
+        )
+    };
+    assert!(written > 0, "narwhal_workflow_json failed with {written}");
+    serde_json::from_slice(&output[..written as usize]).expect("valid response json")
 }
 
 #[test]
-fn cancel_awaiting_review_blocks_approval_consume_and_publication() {
-    // Gate boundary.
-    let mut gate = Gate::default();
-    let staged = gate
-        .stage(owner(), "req-cancel".into(), box_batch(), context())
-        .unwrap();
-    assert_eq!(staged["status"], "modeling_review_required");
-    let t = ticket(&staged);
+fn cancel_awaiting_review_blocks_approve_consume_publish_and_is_idempotent() {
+    let b = binding("doc-cancel-1", true);
+    let ctx = context("doc-cancel-1", FP_R1, 10);
+    let mut conv = Conversation::new(1, b.clone()).expect("create conversation");
 
-    let out = gate.cancel_pending(&owner(), "req-cancel").unwrap();
-    assert_eq!(out["status"], "modeling_cancelled");
-    assert_eq!(out["code"], "modeling_cancelled");
-    assert_eq!(out["request_id"], "req-cancel");
-    assert_eq!(out["applied"], false);
-    assert_eq!(out["cancelled"], true);
-    assert_eq!(out["already_cancelled"], false);
-
-    // Approve/consume with the old ticket: named spent/cancelled refusal.
-    assert_eq!(
-        gate.decide(&t, &context(), true).unwrap_err(),
-        "modeling_ticket_cancelled"
-    );
-    assert_eq!(
-        gate.consume(&t, &context()).unwrap_err(),
-        "modeling_ticket_cancelled"
-    );
-    assert_eq!(
-        gate.publication(&t, box_output(), false).unwrap_err(),
-        "modeling_publication_spent"
-    );
-    // Polling reports the canonical cancelled error, never a success.
-    let result = gate.result(&t).unwrap();
-    assert!(result.is_error);
-    assert_eq!(result.output["code"], "modeling_cancelled");
-    assert_eq!(result.output["applied"], false);
-    assert_eq!(gate.lookup("req-cancel").unwrap()["status"], "finished");
-    assert_eq!(gate.evidence()["applied_batches"], 0);
-    assert_eq!(gate.evidence()["last_applied"], false);
-
-    // External MCP lifecycle boundary (Conversation).
-    let binding = binding();
-    let mut conv = Conversation::new(1, binding.clone()).unwrap();
     let staged = conv
-        .external_modeling(binding.clone(), "req-ext".into(), box_batch(), context())
-        .unwrap();
+        .external_modeling(b.clone(), "req-cancel-1".into(), box_batch(), ctx.clone())
+        .expect("stage pending review");
     assert_eq!(staged["status"], "modeling_review_required");
-    let t = ticket(&staged);
-    let out = conv
-        .external_modeling_cancel(binding.clone(), "req-ext".into())
-        .unwrap();
-    assert_eq!(out["status"], "modeling_cancelled");
-    assert_eq!(out["applied"], false);
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).expect("ticket");
+    assert_eq!(ticket.call_id, "req-cancel-1");
+
+    // Cancel before approve/consume.
+    let first = conv
+        .cancel_external_modeling(b.clone(), "req-cancel-1".into())
+        .expect("cancel pending review");
+    assert_eq!(first["status"], "cancelled");
+    assert_eq!(first["code"], "modeling_cancelled");
+    assert_eq!(first["request_id"], "req-cancel-1");
+    assert_eq!(first["cancelled"], true);
+    assert_eq!(first["already_cancelled"], false);
+    assert_eq!(first["applied"], false);
+    assert_eq!(first["poll_tool"], "narwhal.model_result");
+    assert_eq!(first["physical_interruption"], false);
+    assert_eq!(first["rollback_claimed"], false);
+
+    // Approve with old ticket MUST fail with named cancelled refusal; no geometry, no Undo.
     assert_eq!(
-        conv.decide_modeling(t.clone(), binding.clone(), context(), true)
-            .unwrap_err(),
-        "modeling_ticket_cancelled"
+        conv.decide_modeling(ticket.clone(), b.clone(), ctx.clone(), true),
+        Err("modeling_ticket_cancelled")
     );
+    // Reject with old ticket MUST also fail with named cancelled refusal.
     assert_eq!(
-        conv.consume_modeling(t, binding.clone(), context())
-            .unwrap_err(),
-        "modeling_ticket_cancelled"
+        conv.decide_modeling(ticket.clone(), b.clone(), ctx.clone(), false),
+        Err("modeling_ticket_cancelled")
     );
+    // Consume with old ticket MUST fail with named cancelled refusal.
+    assert_eq!(
+        conv.consume_modeling(ticket.clone(), b.clone(), ctx.clone()),
+        Err("modeling_ticket_cancelled")
+    );
+    // Publication with old ticket MUST fail as spent.
+    assert_eq!(
+        conv.modeling_publication(ticket.clone(), b.clone(), valid_box_receipt(), false),
+        Err("modeling_publication_spent")
+    );
+
+    // Repeated cancel is idempotent outcome, not a new ticket.
+    let second = conv
+        .cancel_external_modeling(b.clone(), "req-cancel-1".into())
+        .expect("repeated cancel is idempotent");
+    assert_eq!(second["status"], "cancelled");
+    assert_eq!(second["code"], "modeling_cancelled");
+    assert_eq!(second["request_id"], "req-cancel-1");
+    assert_eq!(second["cancelled"], true);
+    assert_eq!(second["already_cancelled"], true);
+    assert_eq!(second["applied"], false);
+
+    // Polling model_result returns the canonical cancelled error with applied:false.
     let polled = conv
-        .external_modeling_result(binding.clone(), "req-ext".into())
-        .unwrap();
+        .external_modeling_result(b.clone(), "req-cancel-1".into())
+        .expect("poll cancelled result");
     assert_eq!(polled["status"], "finished");
+    assert_eq!(polled["result"]["call_id"], "req-cancel-1");
     assert_eq!(polled["result"]["is_error"], true);
     assert_eq!(polled["result"]["output"]["code"], "modeling_cancelled");
     assert_eq!(polled["result"]["output"]["applied"], false);
-    assert_eq!(
-        conv.public_state()["cad_state"]["modeling"]["applied_batches"],
-        0
-    );
-}
+    assert_eq!(polled["result"]["output"]["cancelled"], true);
 
-#[test]
-fn repeated_cancel_is_idempotent_and_creates_no_new_ticket() {
-    let mut gate = Gate::default();
-    let staged = gate
-        .stage(owner(), "req-twice".into(), box_batch(), context())
-        .unwrap();
-    let t = ticket(&staged);
-    gate.cancel_pending(&owner(), "req-twice").unwrap();
-    let again = gate.cancel_pending(&owner(), "req-twice").unwrap();
-    assert_eq!(again["status"], "modeling_cancelled");
-    assert_eq!(again["code"], "modeling_cancelled");
-    assert_eq!(again["request_id"], "req-twice");
-    assert_eq!(again["already_cancelled"], true);
-    assert_eq!(again["applied"], false);
-    // Same ticket, same canonical result: no new serial was issued.
-    let result = gate.result(&t).unwrap();
-    assert_eq!(result.call_id, "req-twice");
-    assert_eq!(result.output["code"], "modeling_cancelled");
-    // The ticket remains spent for the original holder too.
+    // Replaying the cancelled request_id is refused; a fresh request_id is unblocked.
     assert_eq!(
-        gate.decide(&t, &context(), true).unwrap_err(),
-        "modeling_ticket_cancelled"
+        conv.external_modeling(b.clone(), "req-cancel-1".into(), box_batch(), ctx.clone()),
+        Err("modeling_call_replayed")
     );
-    // A cancelled ticket is terminal, so a fresh request id may stage.
-    let next = gate
-        .stage(owner(), "req-next".into(), box_batch(), context())
-        .unwrap();
+    let next = conv
+        .external_modeling(b.clone(), "req-fresh-2".into(), box_batch(), ctx)
+        .expect("session unblocked for fresh request_id");
     assert_eq!(next["status"], "modeling_review_required");
-    assert_ne!(ticket(&next).serial, t.serial);
-
-    // The cancelled request id itself can never be replayed.
-    let binding = binding();
-    let mut conv = Conversation::new(1, binding.clone()).unwrap();
-    conv.external_modeling(binding.clone(), "req-once".into(), box_batch(), context())
-        .unwrap();
-    conv.external_modeling_cancel(binding.clone(), "req-once".into())
-        .unwrap();
-    assert_eq!(
-        conv.external_modeling(binding.clone(), "req-once".into(), box_batch(), context())
-            .unwrap_err(),
-        "modeling_call_replayed"
-    );
-    let fresh = conv
-        .external_modeling(binding.clone(), "req-fresh".into(), box_batch(), context())
-        .unwrap();
-    assert_eq!(fresh["status"], "modeling_review_required");
+    let next_ticket: Ticket = serde_json::from_value(next["ticket"].clone()).expect("next ticket");
+    assert_eq!(next_ticket.serial, ticket.serial + 1);
 }
 
 #[test]
-fn wrong_session_generation_or_request_cannot_cancel() {
-    let mut gate = Gate::default();
-    let staged = gate
-        .stage(owner(), "req-owner".into(), box_batch(), context())
-        .unwrap();
-    let t = ticket(&staged);
-    // Another conversation, and the same conversation at a later
-    // generation, are both foreign to this ticket.
-    assert_eq!(
-        gate.cancel_pending(
-            &Token {
-                conversation: 2,
-                ..owner()
-            },
-            "req-owner"
-        )
-        .unwrap_err(),
-        "stale_modeling_ticket"
-    );
-    assert_eq!(
-        gate.cancel_pending(
-            &Token {
-                generation: 2,
-                ..owner()
-            },
-            "req-owner"
-        )
-        .unwrap_err(),
-        "stale_modeling_ticket"
-    );
-    assert_eq!(
-        gate.cancel_pending(&owner(), "req-other").unwrap_err(),
-        "unknown_modeling_ticket"
-    );
-    // None of the refusals touched the ticket: it still approves/consumes.
-    gate.decide(&t, &context(), true).unwrap();
-    gate.consume(&t, &context()).unwrap();
+fn cancel_after_approve_but_before_consume_still_prevents_publication() {
+    let b = binding("doc-pre-consume", true);
+    let ctx = context("doc-pre-consume", FP_R1, 1);
+    let mut conv = Conversation::new(2, b.clone()).expect("create conversation");
 
-    // External lifecycle: a second MCP session has its own (empty) gate, and
-    // a foreign binding is refused before the ticket is even looked up.
-    let binding = binding();
-    let mut conv = Conversation::new(1, binding.clone()).unwrap();
-    conv.external_modeling(binding.clone(), "req-mine".into(), box_batch(), context())
-        .unwrap();
-    let mut other_session = Conversation::new(2, binding.clone()).unwrap();
+    let staged = conv
+        .external_modeling(b.clone(), "req-approved".into(), box_batch(), ctx.clone())
+        .expect("stage");
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).expect("ticket");
+
     assert_eq!(
-        other_session
-            .external_modeling_cancel(binding.clone(), "req-mine".into())
-            .unwrap_err(),
-        "unknown_modeling_ticket"
+        conv.decide_modeling(ticket.clone(), b.clone(), ctx.clone(), true)
+            .expect("approve")["status"],
+        "modeling_approved"
     );
-    let mut foreign = binding.clone();
-    foreign.document_context = "other-doc".into();
+
+    // Cancel before consume MUST still prevent publication.
+    let cancelled = conv
+        .cancel_external_modeling(b.clone(), "req-approved".into())
+        .expect("cancel before consume");
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["already_cancelled"], false);
+    assert_eq!(cancelled["applied"], false);
+
     assert_eq!(
-        conv.external_modeling_cancel(foreign, "req-mine".into())
-            .unwrap_err(),
-        "modeling_context_stale"
+        conv.consume_modeling(ticket.clone(), b.clone(), ctx),
+        Err("modeling_ticket_cancelled")
     );
-    // Still pending and cancellable by its owner afterwards.
-    let out = conv
-        .external_modeling_cancel(binding.clone(), "req-mine".into())
-        .unwrap();
-    assert_eq!(out["status"], "modeling_cancelled");
+    assert_eq!(
+        conv.modeling_publication(ticket, b, valid_box_receipt(), false),
+        Err("modeling_publication_spent")
+    );
 }
 
 #[test]
-fn cancel_after_consume_is_too_late_and_publication_failure_stays_failure() {
-    let mut gate = Gate::default();
-    let staged = gate
-        .stage(owner(), "req-late".into(), box_batch(), context())
-        .unwrap();
-    let t = ticket(&staged);
-    gate.decide(&t, &context(), true).unwrap();
-    gate.consume(&t, &context()).unwrap();
+fn cancel_after_consume_reports_too_late_and_preserves_partial_failure_rollback() {
+    // Case A: consumed -> cancel reports too_late/poll_result -> publication succeeds truthfully.
+    let b = binding("doc-consumed", true);
+    let ctx = context("doc-consumed", FP_R1, 5);
+    let mut conv = Conversation::new(3, b.clone()).expect("create conversation");
 
-    let out = gate.cancel_pending(&owner(), "req-late").unwrap();
-    assert_eq!(out["status"], "too_late");
-    assert_eq!(out["code"], "modeling_cancel_too_late");
-    assert_eq!(out["request_id"], "req-late");
-    assert_eq!(out["cancelled"], false);
-    assert_eq!(out["poll_tool"], "narwhal.model_result");
-    assert!(out["applied"].is_null());
+    let staged = conv
+        .external_modeling(b.clone(), "req-consumed".into(), box_batch(), ctx.clone())
+        .expect("stage");
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).expect("ticket");
+    conv.decide_modeling(ticket.clone(), b.clone(), ctx.clone(), true)
+        .expect("approve");
+    conv.consume_modeling(ticket.clone(), b.clone(), ctx.clone())
+        .expect("consume");
 
-    // The existing publisher answers a partial-publication failure as an
-    // error receipt; that failure is canonical, not a cancellation.
-    gate.publication(
-        &t,
-        json!({"code": "modeling_preparation_failed", "applied": false, "rollback_confirmed": true}),
+    let late = conv
+        .cancel_external_modeling(b.clone(), "req-consumed".into())
+        .expect("too_late outcome");
+    assert_eq!(late["status"], "too_late");
+    assert_eq!(late["code"], "modeling_already_consumed");
+    assert_eq!(late["cancelled"], false);
+    assert_eq!(late["applied"], Value::Null);
+    assert_eq!(late["action"], "poll_result");
+    assert_eq!(late["poll_tool"], "narwhal.model_result");
+    assert_eq!(late["physical_interruption"], false);
+    assert_eq!(late["rollback_claimed"], false);
+
+    // Publisher can still record the real host publication outcome.
+    assert_eq!(
+        conv.modeling_publication(ticket, b.clone(), valid_box_receipt(), false)
+            .expect("record publication")["status"],
+        "modeling_recorded"
+    );
+    let after_pub = conv
+        .cancel_external_modeling(b.clone(), "req-consumed".into())
+        .expect("too_late finished outcome");
+    assert_eq!(after_pub["status"], "too_late");
+    assert_eq!(after_pub["code"], "modeling_already_finished");
+    assert_eq!(after_pub["cancelled"], false);
+    assert_eq!(after_pub["applied"], true);
+    assert_eq!(after_pub["action"], "poll_result");
+    assert_eq!(after_pub["rollback_claimed"], false);
+
+    // Case B: partial host publication failure remains a failure rolled back by publisher,
+    // never described as cancelled successfully.
+    let staged_fail = conv
+        .external_modeling(
+            b.clone(),
+            "req-partial-fail".into(),
+            box_batch(),
+            ctx.clone(),
+        )
+        .expect("stage partial fail");
+    let fail_ticket: Ticket =
+        serde_json::from_value(staged_fail["ticket"].clone()).expect("fail ticket");
+    conv.decide_modeling(fail_ticket.clone(), b.clone(), ctx.clone(), true)
+        .expect("approve fail");
+    conv.consume_modeling(fail_ticket.clone(), b.clone(), ctx)
+        .expect("consume fail");
+
+    let late_fail = conv
+        .cancel_external_modeling(b.clone(), "req-partial-fail".into())
+        .expect("too_late before partial failure receipt");
+    assert_eq!(late_fail["status"], "too_late");
+    assert_eq!(late_fail["cancelled"], false);
+    assert_eq!(late_fail["rollback_claimed"], false);
+
+    let partial_failure_output = json!({
+        "code": "modeling_partial_publication_failed",
+        "applied": false,
+        "rolled_back": true,
+        "failed_step": "s1"
+    });
+    conv.modeling_publication(fail_ticket, b.clone(), partial_failure_output.clone(), true)
+        .expect("record partial failure");
+
+    let cancel_after_failure = conv
+        .cancel_external_modeling(b.clone(), "req-partial-fail".into())
+        .expect("too_late after failure");
+    assert_eq!(cancel_after_failure["status"], "too_late");
+    assert_eq!(cancel_after_failure["code"], "modeling_already_finished");
+    assert_eq!(cancel_after_failure["cancelled"], false);
+    assert_eq!(cancel_after_failure["applied"], false);
+    assert_eq!(
+        cancel_after_failure["result_code"],
+        "modeling_partial_publication_failed"
+    );
+    assert_eq!(cancel_after_failure["action"], "poll_result");
+    assert_eq!(cancel_after_failure["rollback_claimed"], false);
+
+    let polled = conv
+        .external_modeling_result(b.clone(), "req-partial-fail".into())
+        .expect("poll partial failure");
+    assert_eq!(polled["status"], "finished");
+    assert_eq!(polled["result"]["is_error"], true);
+    assert_eq!(polled["result"]["output"], partial_failure_output);
+
+    // Case C: finished error receipt with unknown applied status (applied: null)
+    // must preserve applied: null rather than fabricating applied: false.
+    let ctx_c = context("doc-consumed", FP_R1, 5);
+    let staged_unknown = conv
+        .external_modeling(
+            b.clone(),
+            "req-unknown-applied".into(),
+            box_batch(),
+            ctx_c.clone(),
+        )
+        .expect("stage unknown applied");
+    let unknown_ticket: Ticket =
+        serde_json::from_value(staged_unknown["ticket"].clone()).expect("unknown ticket");
+    conv.decide_modeling(unknown_ticket.clone(), b.clone(), ctx_c.clone(), true)
+        .expect("approve unknown");
+    conv.consume_modeling(unknown_ticket.clone(), b.clone(), ctx_c)
+        .expect("consume unknown");
+    conv.modeling_publication(
+        unknown_ticket,
+        b.clone(),
+        json!({"code": "modeling_rollback_unconfirmed", "applied": Value::Null}),
         true,
     )
-    .unwrap();
-    let result = gate.result(&t).unwrap();
-    assert!(result.is_error);
-    assert_eq!(result.output["code"], "modeling_preparation_failed");
-    assert_eq!(result.output["applied"], false);
-    assert_eq!(result.output["rollback_confirmed"], true);
+    .expect("record unknown applied failure");
+    let cancel_unknown = conv
+        .cancel_external_modeling(b, "req-unknown-applied".into())
+        .expect("too_late unknown applied");
+    assert_eq!(cancel_unknown["status"], "too_late");
+    assert_eq!(cancel_unknown["code"], "modeling_already_finished");
+    assert_eq!(cancel_unknown["applied"], Value::Null);
+    assert_eq!(
+        cancel_unknown["result_code"],
+        "modeling_rollback_unconfirmed"
+    );
+    assert_eq!(cancel_unknown["cancelled"], false);
+    assert_eq!(cancel_unknown["rollback_claimed"], false);
+}
 
-    // A late cancel after finishing still refuses to relabel the outcome.
-    let late = gate.cancel_pending(&owner(), "req-late").unwrap();
+#[test]
+fn session_isolation_and_wrong_owner_or_binding_refuse() {
+    let b1 = binding("doc-shared", true);
+    let b2 = binding("doc-shared", true);
+    let ctx = context("doc-shared", FP_R1, 7);
+
+    let mut s1 = Conversation::new(10, b1.clone()).expect("session 1");
+    let mut s2 = Conversation::new(20, b2.clone()).expect("session 2");
+
+    s1.external_modeling(b1.clone(), "r1".into(), box_batch(), ctx.clone())
+        .expect("s1 stage r1");
+    let s2_staged = s2
+        .external_modeling(b2.clone(), "r2".into(), box_batch(), ctx.clone())
+        .expect("s2 stage r2");
+    let t2: Ticket = serde_json::from_value(s2_staged["ticket"].clone()).expect("t2");
+
+    // Cross-session cancellation refuses and leaves other session untouched.
+    assert_eq!(
+        s1.cancel_external_modeling(b1.clone(), "r2".into()),
+        Err("unknown_modeling_ticket")
+    );
+    assert_eq!(
+        s2.cancel_external_modeling(b2.clone(), "r1".into()),
+        Err("unknown_modeling_ticket")
+    );
+
+    // Wrong binding / read consent refuses and leaves pending review intact.
+    assert_eq!(
+        s1.cancel_external_modeling(binding("doc-other", true), "r1".into()),
+        Err("modeling_context_stale")
+    );
+    assert_eq!(
+        s1.cancel_external_modeling(binding("doc-shared", false), "r1".into()),
+        Err("modeling_context_stale")
+    );
+
+    // Direct Gate owner-token enforcement refuses wrong conversation or generation.
+    let mut gate = modeling::Gate::default();
+    gate.stage(
+        Token {
+            conversation: 10,
+            generation: 1,
+            request: 1,
+        },
+        "r-owner".into(),
+        box_batch(),
+        ctx.clone(),
+    )
+    .expect("stage direct gate");
+    assert_eq!(
+        gate.cancel_pending(20, 1, "r-owner"),
+        Err("stale_modeling_ticket")
+    );
+    assert_eq!(
+        gate.cancel_pending(10, 2, "r-owner"),
+        Err("stale_modeling_ticket")
+    );
+    assert_eq!(
+        gate.cancel_pending(10, 1, "r-owner"),
+        Ok(CancelOutcome::Cancelled {
+            request_id: "r-owner".into(),
+            already_cancelled: false,
+        })
+    );
+
+    // Cancelling r1 in S1 does not affect r2 in S2; S2 can still approve, consume, publish.
+    assert_eq!(
+        s1.cancel_external_modeling(b1, "r1".into())
+            .expect("cancel s1 r1")["status"],
+        "cancelled"
+    );
+    s2.decide_modeling(t2.clone(), b2.clone(), ctx.clone(), true)
+        .expect("s2 approve r2");
+    s2.consume_modeling(t2.clone(), b2.clone(), ctx)
+        .expect("s2 consume r2");
+    s2.modeling_publication(t2, b2, valid_box_receipt(), false)
+        .expect("s2 publish r2");
+}
+
+#[test]
+fn stale_document_and_replaced_session_never_fabricate_cancellation() {
+    let b = binding("doc-stale", true);
+    let ctx_r1 = context("doc-stale", FP_R1, 2);
+    let ctx_r2 = context("doc-stale", FP_R2, 3);
+    let mut conv = Conversation::new(30, b.clone()).expect("create conversation");
+
+    let staged = conv
+        .external_modeling(b.clone(), "req-stale".into(), box_batch(), ctx_r1)
+        .expect("stage at R1");
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).expect("ticket");
+
+    // Approving at R2 refuses stale and finishes the record as modeling_context_stale.
+    assert_eq!(
+        conv.decide_modeling(ticket, b.clone(), ctx_r2, true),
+        Err("modeling_context_stale")
+    );
+    let late = conv
+        .cancel_external_modeling(b.clone(), "req-stale".into())
+        .expect("cancel after stale refusal");
     assert_eq!(late["status"], "too_late");
+    assert_eq!(late["code"], "modeling_already_finished");
+    assert_eq!(late["result_code"], "modeling_context_stale");
+    assert_eq!(late["cancelled"], false);
+    assert_eq!(late["applied"], false);
+
+    // Whole-conversation cancel/reset increments generation and clears records.
+    let staged2 = conv
+        .external_modeling(
+            b.clone(),
+            "req-before-reset".into(),
+            box_batch(),
+            context("doc-stale", FP_R2, 3),
+        )
+        .expect("stage before reset");
+    let old_ticket: Ticket = serde_json::from_value(staged2["ticket"].clone()).expect("old ticket");
+    let _ = conv.cancel();
+
     assert_eq!(
-        gate.result(&t).unwrap().output["code"],
-        "modeling_preparation_failed"
+        conv.cancel_external_modeling(b.clone(), "req-before-reset".into()),
+        Err("unknown_modeling_ticket")
     );
     assert_eq!(
-        gate.publication(&t, box_output(), false).unwrap_err(),
-        "modeling_publication_spent"
-    );
-}
-
-#[test]
-fn cancel_after_successful_publication_leaves_result_unchanged() {
-    let mut gate = Gate::default();
-    let staged = gate
-        .stage(owner(), "req-done".into(), box_batch(), context())
-        .unwrap();
-    let t = ticket(&staged);
-    gate.decide(&t, &context(), true).unwrap();
-    gate.consume(&t, &context()).unwrap();
-    gate.publication(&t, box_output(), false).unwrap();
-    let before = gate.result(&t).unwrap();
-    assert!(!before.is_error);
-    assert_eq!(before.output["applied"], true);
-
-    let out = gate.cancel_pending(&owner(), "req-done").unwrap();
-    assert_eq!(out["status"], "too_late");
-    assert_eq!(out["poll_tool"], "narwhal.model_result");
-    let after = gate.result(&t).unwrap();
-    assert_eq!(after.output, before.output);
-    assert_eq!(after.is_error, before.is_error);
-}
-
-#[test]
-fn cancel_approved_but_unconsumed_build_ticket_prevents_consume() {
-    let mut gate = Gate::default();
-    gate.set_mode(Mode::Build).unwrap();
-    let staged = gate
-        .stage(owner(), "req-build".into(), box_batch(), context())
-        .unwrap();
-    assert_eq!(staged["status"], "modeling_approved");
-    let t = ticket(&staged);
-    let out = gate.cancel_pending(&owner(), "req-build").unwrap();
-    assert_eq!(out["status"], "modeling_cancelled");
-    assert_eq!(out["applied"], false);
-    assert_eq!(
-        gate.consume(&t, &context()).unwrap_err(),
-        "modeling_ticket_cancelled"
-    );
-    assert_eq!(
-        gate.result(&t).unwrap().output["code"],
-        "modeling_cancelled"
+        conv.decide_modeling(old_ticket, b, context("doc-stale", FP_R2, 3), true),
+        Err("stale_modeling_ticket")
     );
 }
 
 #[test]
-fn model_cancel_mcp_schema_and_arguments_are_strict() {
-    let schema = narwhal_automation::modeling::mcp_schema("narwhal.model_cancel");
-    assert_eq!(schema, modeling_cancel::mcp_schema());
-    assert_eq!(schema["type"], "object");
-    assert_eq!(schema["required"], json!(["request_id"]));
+fn schema_validation_metadata_refusal_and_c_abi_dispatch_work_end_to_end() {
+    // Schema matches between catalog and modeling MCP dispatch.
+    let schema = modeling::mcp_schema(MCP_TOOL_NAME);
+    assert_eq!(schema, catalog::modeling_cancel_schema());
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(schema["properties"]["request_id"]["type"], "string");
-    assert_eq!(schema["properties"]["request_id"]["maxLength"], 96);
+    assert_eq!(schema["required"], json!(["request_id"]));
+    assert_eq!(schema["properties"]["request_id"]["minLength"], 1);
+    assert_eq!(
+        schema["properties"]["request_id"]["maxLength"],
+        MAX_REQUEST_ID_LEN
+    );
 
-    let valid: Map<String, Value> = serde_json::from_value(json!({"request_id": "req-1"})).unwrap();
-    assert!(modeling_cancel::validate_mcp(&valid).is_ok());
-    assert!(narwhal_automation::modeling::validate_mcp("narwhal.model_cancel", &valid).is_ok());
+    // Metadata-only reader refuses modeling cancel by name.
+    let valid_map: Map<String, Value> =
+        serde_json::from_value(json!({"request_id": "req-abi-1"})).expect("map");
+    assert_eq!(
+        catalog::validate_read(MCP_TOOL_NAME, &valid_map),
+        Err("tool_not_allowed")
+    );
+    assert_eq!(modeling::validate_mcp(MCP_TOOL_NAME, &valid_map), Ok(()));
 
+    // Strict invalid/unknown fields and size limits fail validation.
+    let overlong = "x".repeat(MAX_REQUEST_ID_LEN + 1);
     for bad in [
         json!({}),
         json!({"request_id": ""}),
-        json!({"request_id": "a".repeat(97)}),
-        json!({"request_id": "has/slash"}),
-        json!({"request_id": "has.dot"}),
-        json!({"request_id": "has space"}),
-        json!({"request_id": 7}),
-        json!({"request_id": null}),
-        json!({"request_id": "req-1", "mode": "build"}),
+        json!({"request_id": overlong}),
+        json!({"request_id": "bad/id"}),
         json!({"request_id": "req-1", "force": true}),
-        // A cancel must name the original request; a batch is not a cancel.
-        json!({"request_id": "req-1", "batch": {}}),
+        json!({"request_id": "req-1", "rollback": true}),
     ] {
-        let args = bad.as_object().unwrap();
+        let map: Map<String, Value> = serde_json::from_value(bad).expect("bad map");
         assert_eq!(
-            modeling_cancel::validate_mcp(args),
-            Err("invalid_arguments"),
-            "{bad}"
-        );
-        assert_eq!(
-            narwhal_automation::modeling::validate_mcp("narwhal.model_cancel", args),
-            Err("invalid_arguments"),
-            "{bad}"
+            modeling::validate_mcp(MCP_TOOL_NAME, &map),
+            Err("invalid_arguments")
         );
     }
-    assert_eq!(
-        narwhal_automation::modeling::validate_mcp("narwhal.model_cancelx", &valid),
-        Err("tool_not_allowed")
+
+    // End-to-end through narwhal_workflow_json C ABI boundary.
+    let b = binding("doc-abi", true);
+    let ctx = context("doc-abi", FP_R1, 11);
+
+    let v_ok = abi_exchange(
+        0,
+        &json!({
+            "op": "validate_modeling_mcp",
+            "name": MCP_TOOL_NAME,
+            "arguments": {"request_id": "req-abi-1"}
+        }),
     );
+    assert_eq!(v_ok["status"], "valid_modeling_mcp");
+
+    let v_bad = abi_exchange(
+        0,
+        &json!({
+            "op": "validate_modeling_mcp",
+            "name": MCP_TOOL_NAME,
+            "arguments": {"request_id": "req-abi-1", "extra": 1}
+        }),
+    );
+    assert_eq!(v_bad["status"], "failed");
+    assert_eq!(v_bad["code"], "invalid_arguments");
+
+    let created = abi_exchange(0, &json!({"op": "create", "binding": b}));
+    assert_eq!(created["status"], "created");
+    let handle = created["handle"].as_u64().expect("session handle");
+
+    let staged = abi_exchange(
+        handle,
+        &json!({
+            "op": "external_modeling",
+            "binding": b,
+            "request_id": "req-abi-1",
+            "batch": box_batch(),
+            "context": ctx
+        }),
+    );
+    assert_eq!(staged["status"], "modeling_review_required");
+    let ticket = staged["ticket"].clone();
+
+    let cancelled = abi_exchange(
+        handle,
+        &json!({
+            "op": "cancel_external_modeling",
+            "binding": b,
+            "request_id": "req-abi-1"
+        }),
+    );
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["code"], "modeling_cancelled");
+    assert_eq!(cancelled["cancelled"], true);
+    assert_eq!(cancelled["already_cancelled"], false);
+    assert_eq!(cancelled["applied"], false);
+
+    // Attempt approve through ABI -> refused with modeling_ticket_cancelled.
+    let approve = abi_exchange(
+        handle,
+        &json!({
+            "op": "decide_modeling",
+            "ticket": ticket,
+            "binding": b,
+            "current": ctx,
+            "allow": true
+        }),
+    );
+    assert_eq!(approve["status"], "failed");
+    assert_eq!(approve["code"], "modeling_ticket_cancelled");
+
+    // Cleanup session.
+    let closed = abi_exchange(handle, &json!({"op": "close"}));
+    assert_eq!(closed["status"], "closed");
+}
+
+#[test]
+fn invalid_request_id_refuses_in_conversation_without_side_effects() {
+    let b = binding("doc-bad-id", true);
+    let mut conv = Conversation::new(40, b.clone()).expect("create conversation");
+    assert_eq!(
+        conv.cancel_external_modeling(b.clone(), "".into()),
+        Err("invalid_modeling_request_id")
+    );
+    assert_eq!(
+        conv.cancel_external_modeling(b.clone(), "bad/id".into()),
+        Err("invalid_modeling_request_id")
+    );
+    assert_eq!(
+        conv.cancel_external_modeling(b, "x".repeat(MAX_REQUEST_ID_LEN + 1)),
+        Err("invalid_modeling_request_id")
+    );
+    assert_eq!(modeling_cancel::validate_request_id("ok_id-99"), Ok(()));
 }
