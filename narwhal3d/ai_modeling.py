@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -66,6 +66,10 @@ class ModelingReader:
                 raise ReadError('read_failed') from None
         if tool == 'narwhal.inspect':
             return inspect_object(self._app, arguments['object_id'])
+        if tool == 'narwhal.pinned_read':
+            result = execute_pinned_read(self._app, self._workflow, self._document_session, arguments)
+            self._scope_check()
+            return result
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
         workflow = self._workflow
@@ -286,6 +290,63 @@ def inspect_object(app, object_id, *, surface_net=True):
                 attributes=dict(layer_id=str(layer.Id), color=list(obj.Attributes.ObjectColor),
                                 color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible)),
                 **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
+
+
+def execute_pinned_read(app, workflow, document_session, arguments):
+    """Thin SDK chunk getter around Rust-owned pinned read policy.
+
+    Captures persisted-document equality before and after each bounded SDK chunk.
+    Rust owns pin IDs, cursor progression, coverage, and terminal stale refusal.
+    """
+    from .automation_tools import read_object_summary_row
+    ai_assistant.WorkflowSession._main_thread()
+    binding = workflow._binding(document_session)
+    action = arguments.get('action')
+    try:
+        if action == 'close':
+            return workflow._exchange(dict(op='close_pinned_read', binding=binding, pin_id=arguments['pin_id']))
+        ctx_before = context(app, document_session)
+        if action == 'open':
+            plan = workflow._exchange(dict(
+                op='open_pinned_read', binding=binding, object_ids=arguments['object_ids'],
+                read_kinds=arguments['read_kinds'], page_limit=arguments['page_limit'], context=ctx_before))
+        elif action == 'read':
+            plan = workflow._exchange(dict(
+                op='begin_pinned_read_page', binding=binding, pin_id=arguments['pin_id'],
+                cursor=arguments['cursor'], context=ctx_before))
+        else:
+            return dict(status='refused', code='invalid_pinned_read_arguments',
+                        available=False, geometry_changed=False, undo_performed=False)
+        rows = []
+        read_kinds = plan['read_kinds']
+        for oid in plan['requested_ids']:
+            row = {'object_id': oid, 'available': True}
+            if 'object_summary' in read_kinds:
+                try:
+                    summary = read_object_summary_row(app, oid)
+                except Exception:
+                    summary = None
+                if summary is None:
+                    row['available'] = False
+                else:
+                    row['object_summary'] = summary
+            if 'inspect' in read_kinds and row['available']:
+                try:
+                    inspected = inspect_object(app, oid)
+                except Exception:
+                    inspected = None
+                if not inspected or not inspected.get('valid', inspected.get('available', False)):
+                    row['available'] = False
+                else:
+                    row['inspect'] = inspected
+            rows.append(row)
+        ctx_after = context(app, document_session)
+        return workflow._exchange(dict(
+            op='commit_pinned_read_chunk', binding=binding, pin_id=plan['pin_id'],
+            rows=rows, context=ctx_after))
+    except ai_assistant.WorkflowUnavailable as exc:
+        return dict(status='refused', code=str(exc), available=False,
+                    geometry_changed=False, undo_performed=False)
 
 
 def _inspection_curve(app, object_id):

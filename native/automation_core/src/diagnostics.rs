@@ -28,7 +28,8 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "resume_document_fingerprint_required"
         | "resume_committed_object_missing"
         | "resume_current_read_required"
-        | "stale_document_revision" => ("stale_context", "refresh_scope"),
+        | "stale_document_revision"
+        | "stale_pin" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -40,7 +41,8 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "output_token_limit"
         | "normalized_output_limit"
         | "response_size_limit"
-        | "tool_call_limit" => ("policy_limit", "reduce_scope"),
+        | "tool_call_limit"
+        | "pin_limit" => ("policy_limit", "reduce_scope"),
         // Distinct from tool_call_limit: too many calls in ONE reply (split the
         // batch across replies) vs. one call's arguments too large (shrink them).
         "tool_argument_limit" => ("policy_limit", "reduce_arguments"),
@@ -161,6 +163,10 @@ fn operation(op: &str) -> bool {
             | "compatible_short_reasoning"
             | "export_resume_capsule"
             | "resume_from_capsule"
+            | "open_pinned_read"
+            | "begin_pinned_read_page"
+            | "commit_pinned_read_chunk"
+            | "close_pinned_read"
     )
 }
 fn safe_code(code: &str) -> &'static str {

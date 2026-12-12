@@ -980,6 +980,16 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='viewport_capture_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'pinned_read':
+            from .ai_modeling import execute_pinned_read
+            app = getattr(reader, '_app', None)
+            if app is None:
+                return dict(call_id=call_id, output=dict(code='pinned_read_unavailable', available=False), is_error=True)
+            try:
+                output = execute_pinned_read(app, self, document_context, plan['arguments'])
+            except Exception:
+                output = dict(code='pinned_read_unavailable', available=False)
+            return dict(call_id=call_id, output=output, is_error=output.get('status') not in ('ok', 'closed'))
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:
