@@ -4,8 +4,9 @@
 //!
 //! Computes:
 //! - Drag-mode routing from `(handle_kind, shift, ctrl)` including Ctrl-drag
-//!   on Move-2D plane handles (`EXTRUDE_PLANE`) and scale handles
-//!   (`EXTRUDE_SCALE`), while keeping Rotate+Ctrl (`EXTRUDE`) explicitly
+//!   on Move-2D plane handles (`EXTRUDE_PLANE`), scale handles
+//!   (`EXTRUDE_SCALE`), and the Extrude dot (`EXTRUDE_OPEN`), while keeping
+//!   Rotate+Ctrl (`EXTRUDE`) and Extrude-dot+Shift (`EXTRUDE_BOTH`) explicitly
 //!   unimplemented.
 //! - Exact extrusion vector and boolean op (`UNION` vs `DIFFERENCE`) for
 //!   planar face push/pull across `EXTRUDE_AXIS`, `EXTRUDE_PLANE`, and
@@ -197,6 +198,7 @@ pub fn route_drag_mode(handle_kind: u32, shift: bool, ctrl: bool) -> Option<(u32
             | MODE_EXTRUDE_AXIS
             | MODE_EXTRUDE_PLANE
             | MODE_EXTRUDE_SCALE
+            | MODE_EXTRUDE_OPEN
     );
     Some((mode, implemented))
 }
@@ -514,7 +516,7 @@ mod tests {
         );
         assert_eq!(
             route_drag_mode(HANDLE_EXTRUDE_HANDLE, false, true),
-            Some((MODE_EXTRUDE_OPEN, false))
+            Some((MODE_EXTRUDE_OPEN, true))
         );
 
         // Ctrl takes precedence over Shift on plane/scale/extrude_handle
@@ -528,7 +530,7 @@ mod tests {
         );
         assert_eq!(
             route_drag_mode(HANDLE_EXTRUDE_HANDLE, true, true),
-            Some((MODE_EXTRUDE_OPEN, false))
+            Some((MODE_EXTRUDE_OPEN, true))
         );
 
         // Unknown handle
@@ -602,6 +604,10 @@ mod tests {
     fn face_extrude_rejects_invalid_inputs() {
         assert_eq!(
             plan_face_extrude(MODE_MOVE, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 1.0),
+            Err(ERR_INVALID)
+        );
+        assert_eq!(
+            plan_face_extrude(MODE_EXTRUDE_OPEN, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 1.0),
             Err(ERR_INVALID)
         );
         assert_eq!(

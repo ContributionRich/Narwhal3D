@@ -774,7 +774,7 @@ EXTRUDE_PLANE = "extrude_plane"
 #: face's outward normal and extrudes it inward/outward via exact push/pull.
 EXTRUDE_SCALE = "extrude_scale"
 #: All implemented Gumball extrude drag modes.
-EXTRUDE_MODES = frozenset({EXTRUDE_AXIS, EXTRUDE_PLANE, EXTRUDE_SCALE})
+EXTRUDE_MODES = frozenset({EXTRUDE_AXIS, EXTRUDE_PLANE, EXTRUDE_SCALE, EXTRUDE_OPEN})
 
 
 def mode_is_implemented(mode):
@@ -784,8 +784,6 @@ def mode_is_implemented(mode):
 
 def mode_not_implemented_message(mode, kind=None):
     """Explain an unavailable Narwhal Gumball mode without substituting behavior."""
-    if mode == EXTRUDE_OPEN:
-        return "Gumball: Ctrl-drag Open Extrude from the dot is not implemented yet"
     if mode == EXTRUDE_BOTH:
         return "Gumball: Shift-drag Both Sides from the dot is not implemented yet"
     if mode == EXTRUDE:
@@ -1663,7 +1661,7 @@ TOOLTIPS = {
     ORIGIN: ("Drag to move freely",
              "Tap Alt while dragging to copy"),
     EXTRUDE_HANDLE: ("Drag to extrude along the axis",
-                     "Ctrl Open Extrude - not implemented yet",
+                     "Ctrl to extrude open along the axis",
                      "Shift Both Sides - not implemented yet"),
     MENU: ("Click to open the Gumball menu",),
 }

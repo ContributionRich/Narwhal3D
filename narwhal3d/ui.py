@@ -22928,6 +22928,12 @@ def _gumball_begin(area, space, region, mouse_x, mouse_y, shift=False, ctrl=Fals
             app_state.log("Gumball extrude: select a curve, a surface, an open polysurface, or a solid's face")
             redraw_cmdbar()
             return True
+        if mode == gumball.EXTRUDE_OPEN and ext_targets[0] == "part":
+            app_state.log(
+                "Gumball: Ctrl-drag Open Extrude on a solid's face is not implemented yet"
+            )
+            redraw_cmdbar()
+            return True
     # a solid's face/edge/vertex can be MOVED; anything else says why not
     brep_part = None
     if mode not in gumball.EXTRUDE_MODES and gumball_targets_brep_part():
@@ -24190,6 +24196,9 @@ def _extrude_compute(st, force=False):
     drag_dir = st.get("extrude_dir") or st["axis_dir"]
     cands, ghost, why = [], [], None
     if abs(d) > 1e-9:
+        is_open = st.get("mode") == gumball.EXTRUDE_OPEN
+        solid = not is_open
+        extrude_mode = gumball.EXTRUDE_AXIS if is_open else st.get("mode")
         kind, what = st["extrude"]
         jobs = ([(what[0], ("face", what[1]))] if kind == "part"
                 else [(n, None) for n in what])
@@ -24202,7 +24211,7 @@ def _extrude_compute(st, force=False):
                 try:
                     regions = commands.extrude_profile_curves(
                         [fobj.Geometry for _name, fobj in rows], d,
-                        direction=drag_dir)
+                        direction=drag_dir, solid=solid)
                 except Exception as e:  # noqa: BLE001
                     print(f"[narwhal3d] Gumball profile extrusion preview failed: {e!r}")
                     why = f"selected profiles: {e}"
@@ -24222,7 +24231,8 @@ def _extrude_compute(st, force=False):
                 continue
             try:
                 new = bridge.gumball_extrude(
-                    fobj.Geometry, drag_dir, d, part=part, mode=st.get("mode")
+                    fobj.Geometry, drag_dir, d, part=part, solid=solid,
+                    mode=extrude_mode,
                 )
             except Exception as e:  # noqa: BLE001
                 print(f"[narwhal3d] Gumball extrusion preview failed for {name}: {e!r}")
