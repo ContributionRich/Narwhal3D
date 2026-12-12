@@ -3088,3 +3088,292 @@ fn subobject_pick_part_priority_occlusion_and_toggle_abi() {
     assert_eq!((rc, out_count), (0, 2));
     assert_eq!(&out[..2], &[1, 4]);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #767: retired projected-curve and screen-polyline distance fixtures
+// (formerly in spike/test_native_selection.py L357-366, L371-389, L525-532)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_05_nearest_projected_curve_later_tie_with_decoy_and_two_curve_pin() {
+    // Hand-derived: [-1, 0, 0] -> [1, 0, 0] under IDENTITY projects to (0, 300) -> (800, 300),
+    // crossing screen centre (400, 300) with exact distance 0.0.
+    let two_identical: [f32; 12] = [
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 0: distance 0.0
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 1: distance 0.0 (last-wins tie)
+    ];
+    let offsets_two = [0u64, 1, 2];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &two_identical,
+        2,
+        &offsets_two,
+        2,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        10.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 1, 0.0),
+        "two identical projected curves must select literal last index 1"
+    );
+
+    // Retired fixture (miss_lines, query_lines, query_lines): farther decoy at index 0
+    // ([-1,-1,0] -> [-0.9,-0.9,0], distance > 450 px) must not win; last-wins tie selects index 2.
+    let with_far_decoy: [f32; 18] = [
+        -1.0, -1.0, 0.0, -0.9, -0.9, 0.0, // curve 0: farther decoy
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 1: distance 0.0
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 2: distance 0.0 (last-wins tie)
+    ];
+    let offsets_three = [0u64, 1, 2, 3];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &with_far_decoy,
+        3,
+        &offsets_three,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        10.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 2, 0.0),
+        "later-candidate tie with out-of-range decoy must select index 2"
+    );
+
+    // Farther decoy within the 10 px limit (y_ndc = 0.01 -> y_px = 303.0, distance = 3.0)
+    // must still lose to the distance-0 tied curves at indices 1 and 2.
+    let with_in_limit_decoy: [f32; 18] = [
+        -1.0, 0.01, 0.0, 1.0, 0.01, 0.0, // curve 0: distance 3.0 (decoy within limit)
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 1: distance 0.0
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 2: distance 0.0 (last-wins tie)
+    ];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &with_in_limit_decoy,
+        3,
+        &offsets_three,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        10.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 2, 0.0),
+        "in-limit farther decoy must not beat closer tied curves"
+    );
+}
+
+#[test]
+fn test_05_nearest_projected_curve_no_hit_output_fields() {
+    // Retired fixture: (miss_lines,) with limit 1.0 -> explicit no-hit outputs
+    // overwriting pre-populated sentinel values.
+    let miss_lines: [f32; 6] = [-1.0, -1.0, 0.0, -0.9, -0.9, 0.0];
+    let offsets = [0u64, 1];
+    let mut out_index = 42u64;
+    let mut out_distance = 0.25f64;
+    let code = unsafe {
+        narwhal_selection_core::narwhal_nearest_projected_curve_f32(
+            IDENTITY.as_ptr(),
+            miss_lines.as_ptr(),
+            1,
+            offsets.as_ptr(),
+            1,
+            800.0,
+            600.0,
+            [400.0, 300.0].as_ptr(),
+            1.0,
+            &mut out_index,
+            &mut out_distance,
+        )
+    };
+    assert_eq!(code, 0, "no-hit must return status 0");
+    assert_eq!(out_index, U64_MAX, "no-hit must write u64::MAX index");
+    assert!(
+        out_distance.is_infinite() && out_distance.is_sign_positive(),
+        "no-hit must write +inf distance, got {out_distance}"
+    );
+}
+
+#[test]
+fn test_05_nearest_projected_curve_clips_eye_plane_crossing() {
+    // Retired fixture: segment (0,0,1) -> (0,0,-1) crosses the eye plane w = z = 0.
+    // Clipped to w > 0 it stays at NDC (0,0) -> screen (400,300), distance 0.0.
+    // A farther decoy at curve 1 (x=0.5, y=0.5, z=1 -> screen (600, 450)) must not win.
+    let eye_matrix: [f64; 16] = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+    ];
+    let segments: [f32; 12] = [
+        0.0, 0.0, 1.0, 0.0, 0.0, -1.0, // curve 0: crosses eye plane at screen centre
+        0.5, 0.5, 1.0, 0.6, 0.5, 1.0, // curve 1: farther decoy
+    ];
+    let offsets = [0u64, 1, 2];
+    let (code, index, distance) = nearest_batch(
+        &eye_matrix,
+        &segments,
+        2,
+        &offsets,
+        2,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        1.0,
+    );
+    assert_eq!(code, 1, "clipped eye-crossing segment must hit");
+    assert_eq!(index, 0, "clipped eye-crossing curve 0 must beat decoy");
+    assert!(
+        distance == 0.0 && distance < 1e-6,
+        "hand-derived distance at (400,300) is 0.0, got {distance}"
+    );
+}
+
+#[test]
+fn test_05_nearest_projected_curve_finite_segment_among_nonfinite() {
+    // Hand-derived: finite segment [-1,0,0] -> [1,0,0] crosses screen centre (400,300),
+    // giving source index 0 and distance 0.0 even when paired with nonfinite segments
+    // in the same curve, an all-nonfinite candidate at index 1, and a farther finite decoy
+    // at index 2 (y_ndc = 0.002 -> y_px = 300.6, distance = 0.6 <= 1.0) that must not win.
+    let segments_finite_first: [f32; 24] = [
+        -1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 0: finite through (400, 300)
+        f32::NAN,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 1: NaN endpoint
+        f32::NAN,
+        0.0,
+        0.0,
+        f32::INFINITY,
+        0.0,
+        0.0, // curve 1: nonfinite candidate
+        -1.0,
+        0.002,
+        0.0,
+        1.0,
+        0.002,
+        0.0, // curve 2: farther finite decoy (distance 0.6)
+    ];
+    let offsets = [0u64, 2, 3, 4];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &segments_finite_first,
+        4,
+        &offsets,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        1.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 0, 0.0),
+        "finite segment must not be hidden by NaN sibling or beaten by decoy"
+    );
+
+    // Same contract when the nonfinite segment precedes the finite segment in curve 0.
+    let segments_nan_first: [f32; 24] = [
+        f32::NAN,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 0: NaN endpoint
+        -1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 1: finite through (400, 300)
+        f32::NAN,
+        0.0,
+        0.0,
+        f32::INFINITY,
+        0.0,
+        0.0, // curve 1: nonfinite candidate
+        -1.0,
+        0.002,
+        0.0,
+        1.0,
+        0.002,
+        0.0, // curve 2: farther finite decoy (distance 0.6)
+    ];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &segments_nan_first,
+        4,
+        &offsets,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        1.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 0, 0.0),
+        "leading NaN segment must not hide trailing finite segment"
+    );
+}
+
+#[test]
+fn test_05_screen_polyline_first_wins_tie_and_no_hit_with_decoy() {
+    // Retired fixture from spike/test_native_selection.py L525-532:
+    // Curves 0 and 1 are identical horizontal segments (0,0)-(10,0); curve 2 is a farther
+    // decoy (0,5)-(10,5) at distance 4.0 from (5,1) that must not win.
+    let pixels = [
+        0.0, 0.0, 10.0, 0.0, // curve 0: distance 1.0 to (5,1)
+        0.0, 0.0, 10.0, 0.0, // curve 1: distance 1.0 to (5,1) (first-wins tie -> 0)
+        0.0, 5.0, 10.0, 5.0, // curve 2: farther decoy (distance 4.0 < 9.0)
+    ];
+    let visible = [1u8, 1, 1, 1, 1, 1];
+    let offsets = [0u64, 2, 4, 6];
+    let (code, index, distance) = screen_polyline(&pixels, &visible, &offsets, [5.0, 1.0], 9.0);
+    assert_eq!(
+        (code, index, distance),
+        (1, 0, 1.0),
+        "screen_pick must pin literal (1, 0, 1.0) with first-wins tie and farther decoy"
+    );
+
+    // Exact boundary at distance == limit (9.0 < 9.0 is false) must return explicit no-hit
+    // outputs overwriting pre-populated sentinels.
+    let boundary_pixels = [0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0];
+    let boundary_visible = [1u8, 1, 1, 1];
+    let boundary_offsets = [0u64, 2, 4];
+    let mut out_index = 42u64;
+    let mut out_distance = 0.25f64;
+    let code = unsafe {
+        narwhal_selection_core::narwhal_nearest_screen_polyline_f64(
+            boundary_pixels.as_ptr(),
+            boundary_visible.as_ptr(),
+            4,
+            boundary_offsets.as_ptr(),
+            2,
+            [5.0, 9.0].as_ptr(),
+            9.0,
+            &mut out_index,
+            &mut out_distance,
+        )
+    };
+    assert_eq!(code, 0, "strict boundary no-hit must return status 0");
+    assert_eq!(out_index, U64_MAX, "no-hit must write u64::MAX index");
+    assert!(
+        out_distance.is_infinite() && out_distance.is_sign_positive(),
+        "no-hit must write +inf distance, got {out_distance}"
+    );
+}
