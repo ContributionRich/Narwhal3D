@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Host tests of release orchestration; do not claim target GUI acceptance."""
+import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import patch
 
@@ -64,44 +69,226 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mac.verify_macho(Path("fixture"))
 
+    @classmethod
+    def _native_portable(cls):
+        """Return the compiled portable executable, building it once if needed."""
+        root = Path(__file__).resolve().parents[1]
+        exe_name = "narwhal-portable-payload.exe" if os.name == "nt" else "narwhal-portable-payload"
+        candidates = []
+        override = os.environ.get("NARWHAL_PORTABLE_EXE") or os.environ.get("NARWHAL3D_PORTABLE_EXE")
+        if override:
+            candidates.append(Path(override))
+        candidates.append(root / "packaging/windows/portable/target/debug" / exe_name)
+        candidates.append(root / "packaging/windows/portable/target/release" / exe_name)
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            raise unittest.SkipTest(
+                "portable native helper not built and cargo unavailable "
+                "(scripts/setup_dev_native.sh)")
+        manifest = root / "packaging/windows/portable/Cargo.toml"
+        result = subprocess.run([cargo, "build", "--locked", "--manifest-path", str(manifest)],
+                                cwd=root, text=True, capture_output=True, timeout=300)
+        if result.returncode != 0:
+            raise AssertionError(f"portable native helper build failed: {result.stderr.strip()[-1000:]}")
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        raise unittest.SkipTest("portable native helper was not produced by cargo build")
+
+    def _run_native(self, portable, *args, env_extra=None):
+        root = Path(__file__).resolve().parents[1]
+        env = os.environ.copy()
+        env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+        env.update(env_extra or {})
+        return subprocess.run([str(portable), *[str(arg) for arg in args]],
+                              cwd=root, env=env, text=True, capture_output=True, timeout=120)
+
+    def _write_script(self, path, body):
+        path.write_text("#!" + sys.executable + "\n" + body, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+        return path
+
+    def _recording_packer(self, directory, log, source="a" * 40, extract_fails=False):
+        body = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"LOG = Path({str(log)!r})\n"
+            "def record(event):\n"
+            "    with LOG.open('a', encoding='utf-8') as handle:\n"
+            "        handle.write(event + '\\n')\n"
+            "if sys.argv[1] == '--extract-for-verification':\n"
+            "    record('extract')\n"
+            f"    if {extract_fails!r}:\n"
+            "        print('recording packer extraction refused', file=sys.stderr); sys.exit(3)\n"
+            "    destination = Path(sys.argv[3]); destination.mkdir(parents=True, exist_ok=True)\n"
+            "    (destination / 'extracted.txt').write_text('extracted', encoding='utf-8')\n"
+            f"    print(json.dumps({{'version': '0.4.8', 'source_revision': {source!r}}}))\n"
+            "elif sys.argv[1] == '--pack':\n"
+            "    record('pack')\n"
+            "    Path(sys.argv[4]).write_bytes(Path(sys.argv[2]).read_bytes())\n"
+            "else:\n"
+            "    record('unknown'); sys.exit(3)\n"
+        )
+        return self._write_script(Path(directory) / "recording_packer.py", body)
+
+    def _recording_verifier(self, directory, log):
+        body = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"LOG = Path({str(log)!r})\n"
+            "with LOG.open('a', encoding='utf-8') as handle:\n"
+            "    handle.write('verify ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+        )
+        return self._write_script(Path(directory) / "recording_verifier.py", body)
+
+    def _recording_fixture(self, directory, *, extract_fails=False):
+        root = Path(directory)
+        log = root / "events.log"
+        log.write_text("", encoding="utf-8")
+        packer = self._recording_packer(root, log, extract_fails=extract_fails)
+        verifier = self._recording_verifier(root, log)
+        env = {"NARWHAL3D_VERIFY_WINDOWS_RELEASE": str(verifier)}
+        return log, packer, env
+
     def test_windows_stub_requires_current_version_and_every_icon(self):
         icon = Path(__file__).resolve().parents[1] / "packaging/windows/narwhal3d.ico"
+        portable = self._native_portable()
         with tempfile.TemporaryDirectory() as directory:
             stub = Path(directory) / "stub.exe"
             manifest = b"level='asInvoker' >true</longPathAware>"
+
+            def validate(version):
+                return self._run_native(portable, "release-orchestrate", "validate-stub",
+                                        stub, version, icon)
+
             stub.write_bytes(b"MZ" + "0.4.8".encode("utf-16le") + manifest + icon.read_bytes())
-            windows.validate_stub(stub, "0.4.8", icon)
-            with self.assertRaises(ValueError):
-                windows.validate_stub(stub, "0.4.9", icon)
+            result = validate("0.4.8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = validate("0.4.9")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("lacks the expected native version resource", result.stderr)
             stub.write_bytes(b"MZ" + "0.4.8".encode("utf-16le") + manifest)
-            with self.assertRaises(ValueError):
-                windows.validate_stub(stub, "0.4.8", icon)
+            result = validate("0.4.8")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("stale or missing native icon resources", result.stderr)
             stub.write_bytes(b"MZ" + "0.4.8".encode("utf-16le") + icon.read_bytes())
-            with self.assertRaises(ValueError):
-                windows.validate_stub(stub, "0.4.8", icon)
+            result = validate("0.4.8")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("non-elevated long-path application manifest", result.stderr)
 
     def test_exe_verification_checks_extracted_identity_and_package(self):
+        if os.name == "nt":
+            self.skipTest("recording packer scripts are POSIX; Windows uses a native packer executable")
+        icon = Path(__file__).resolve().parents[1] / "packaging/windows/narwhal3d.ico"
+        portable = self._native_portable()
         with tempfile.TemporaryDirectory() as directory:
             exe = Path(directory) / "Narwhal_3D-0.4.8-Windows-x86_64.exe"
-            packet = types.SimpleNamespace(stdout=json.dumps({"version": "0.4.8", "source_revision": "a" * 40}))
-            with patch.object(windows.subprocess, "run", return_value=packet) as extract, \
-                 patch.object(windows.verifier, "verify_directory") as verify:
-                windows.verify_executable(exe, Path("/packer"), "0.4.8", "a" * 40)
-                self.assertIn("--extract-for-verification", extract.call_args.args[0])
-                verify.assert_called_once()
-                with self.assertRaises(ValueError):
-                    windows.verify_executable(exe, Path("/packer"), "0.4.8", "b" * 40)
-                self.assertEqual(verify.call_count, 1)
+            manifest = b"level='asInvoker' >true</longPathAware>"
+            exe.write_bytes(b"MZ" + "0.4.8".encode("utf-16le") + manifest + icon.read_bytes())
+            log, packer, env = self._recording_fixture(directory)
+            result = self._run_native(portable, "release-orchestrate", "--verify-existing",
+                                      exe, packer, "0.4.8", "a" * 40, icon, env_extra=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Extracted portable EXE passed the Windows package gates.", result.stdout)
+            events = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(events[0], "extract")
+            self.assertTrue(events[1].startswith("verify "), events)
+            self.assertIn("--expected-version 0.4.8", events[1])
+            self.assertIn("--expected-source-revision " + "a" * 40, events[1])
+            result = self._run_native(portable, "release-orchestrate", "--verify-existing",
+                                      exe, packer, "0.4.8", "b" * 40, icon, env_extra=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("portable EXE identity differs from the requested release", result.stderr)
+            events = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(events.count("extract"), 2)
+            self.assertEqual(sum(event.startswith("verify ") for event in events), 1)
 
-    def test_windows_stub_requires_current_version_and_every_icon(self):
-        """This test was adapted from test_release_packages.py::test_windows_stub_requires_current_version_and_every_icon.
-        The Windows stub validation has been ported to Rust; see portable_exe_orchestration.rs::validate_stub."""
-        pass
+    def test_windows_assemble_extracts_before_publishing_receipt(self):
+        if os.name == "nt":
+            self.skipTest("recording packer scripts are POSIX; Windows uses a native packer executable")
+        icon = Path(__file__).resolve().parents[1] / "packaging/windows/narwhal3d.ico"
+        portable = self._native_portable()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "package"
+            package.mkdir()
+            stub = root / "stub.exe"
+            manifest = b"level='asInvoker' >true</longPathAware>"
+            stub.write_bytes(b"MZ" + "0.4.8".encode("utf-16le") + manifest + icon.read_bytes())
+            output = root / "Narwhal_3D-0.4.8-Windows-x86_64.exe"
+            log, packer, env = self._recording_fixture(directory)
+            result = self._run_native(portable, "release-orchestrate", "assemble",
+                                      package, stub, packer, output, "0.4.8", "a" * 40, icon,
+                                      env_extra=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Assembled and verified", result.stdout)
+            events = log.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(events[0].startswith("verify "), events)
+            self.assertEqual(events[1], "pack")
+            self.assertEqual(events[2], "extract")
+            self.assertTrue(events[3].startswith("verify "), events)
+            digest = hashlib.sha256(output.read_bytes()).hexdigest()
+            receipt_path = Path(str(output) + ".build.json")
+            self.assertEqual(json.loads(receipt_path.read_text(encoding="utf-8")), {
+                "schema": 1,
+                "version": "0.4.8",
+                "source_revision": "a" * 40,
+                "sha256": digest,
+                "size": output.stat().st_size,
+                "stub_sha256": hashlib.sha256(stub.read_bytes()).hexdigest(),
+                "packer_sha256": hashlib.sha256(packer.read_bytes()).hexdigest(),
+                "extracted_package_verified": True,
+                "native_gui_qualified": False,
+            })
+            self.assertEqual(Path(str(output) + ".sha256").read_text(encoding="utf-8"),
+                             f"{digest}  {output.name}\n")
 
-    def test_exe_verification_checks_extracted_identity_and_package(self):
-        """This test was adapted from test_release_packages.py::test_exe_verification_checks_extracted_identity_and_package.
-        The Windows EXE verification has been ported to Rust; see portable_exe_orchestration.rs::verify_executable."""
-        pass
+    def test_windows_assemble_failure_publishes_no_receipt(self):
+        if os.name == "nt":
+            self.skipTest("recording packer scripts are POSIX; Windows uses a native packer executable")
+        icon = Path(__file__).resolve().parents[1] / "packaging/windows/narwhal3d.ico"
+        portable = self._native_portable()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "package"
+            package.mkdir()
+            stub = root / "stub.exe"
+            manifest = b"level='asInvoker' >true</longPathAware>"
+            stub.write_bytes(b"MZ" + "0.4.8".encode("utf-16le") + manifest + icon.read_bytes())
+            output = root / "Narwhal_3D-0.4.8-Windows-x86_64.exe"
+            log, packer, env = self._recording_fixture(directory, extract_fails=True)
+            result = self._run_native(portable, "release-orchestrate", "assemble",
+                                      package, stub, packer, output, "0.4.8", "a" * 40, icon,
+                                      env_extra=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--extract-for-verification", result.stderr)
+            events = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(events[1], "pack")
+            self.assertEqual(events[2], "extract")
+            self.assertEqual(sum(event.startswith("verify ") for event in events), 1)
+            self.assertFalse(Path(str(output) + ".sha256").exists())
+            self.assertFalse(Path(str(output) + ".build.json").exists())
+
+    def test_windows_assemble_refuses_existing_output_before_verifier_or_pack(self):
+        if os.name == "nt":
+            self.skipTest("recording packer scripts are POSIX; Windows uses a native packer executable")
+        icon = Path(__file__).resolve().parents[1] / "packaging/windows/narwhal3d.ico"
+        portable = self._native_portable()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "Narwhal_3D-0.4.8-Windows-x86_64.exe"
+            output.write_bytes(b"stale")
+            log, packer, env = self._recording_fixture(directory)
+            result = self._run_native(portable, "release-orchestrate", "assemble",
+                                      root / "package", root / "stub.exe", packer, output,
+                                      "0.4.8", "a" * 40, icon, env_extra=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("refusing to overwrite", result.stderr)
+            self.assertEqual(log.read_text(encoding="utf-8"), "")
+            self.assertFalse(Path(str(output) + ".build.json").exists())
 
     def test_linux_picture_tracer_must_actually_trace(self):
         # 0.4.11 shipped without the TracePicture helper; presence alone is not enough.

@@ -598,6 +598,7 @@
       "packaging/windows/portable/src/pack.rs",
       "packaging/windows/portable/src/payload.rs",
       "packaging/windows/portable/src/payload_tests.rs",
+      "packaging/windows/portable/src/portable_exe_orchestration.rs",
       "packaging/windows/portable/src/shortcut.rs",
       "packaging/windows/portable/src/startup.rs",
       "packaging/windows/portable/src/update.rs",

@@ -72,9 +72,13 @@ updater cannot migrate itself to an EXE-only release.
   `-ResumePackaging` requires verified reusable inputs; `-RebuildRuntime` retains
   compiler objects. The builder's default clean path is not routine maintenance.
 - Bootstrap source: `packaging/windows/portable/`. Build a Windows stub and a host
-  packer from the same source. `scripts/assemble_windows_exe.py` admits an already
-  verified flat Windows package, assembles the EXE and verifies its actual extracted
-  payload with the existing Windows gates. A tiny fixture is never a release asset.
+  packer from the same source. The portable executable's `release-orchestrate`
+  subcommand (`packaging/windows/portable/src/portable_exe_orchestration.rs`,
+  dispatched from `main.rs`) admits an already verified flat Windows package,
+  assembles the EXE and verifies its actual extracted payload with the existing
+  Windows gates; it locates `scripts/verify_windows_release.py` in the source
+  tree or through `NARWHAL3D_VERIFY_WINDOWS_RELEASE`. A tiny fixture is never a
+  release asset.
 - The existing VM has4 virtual CPUs; use4 compiler workers when measured RAM permits.
   Keep logs local to the guest and readable while writing. Losing an RDP monitor
   does not mean compilation stopped; inspect before retrying. Never restart by
