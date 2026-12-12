@@ -129,7 +129,6 @@
   },
   "SCRIPT_FILES": {
     "$tuple": [
-      "scripts/assemble_windows_exe.py",
       "scripts/assemble_macos_release.py",
       "scripts/accept_macos_release.py",
       "scripts/accept_linux_release_geometry.py",
