@@ -157,29 +157,24 @@ def run():
           "full circle cubics stay within PAGE_TOL_MM with exact endpoints and tangents",
           f"n={len(circ_cubics)}, worst={worst:.6e}, ep={endpoints_ok}, tan={tangents_ok}")
 
-    # 5. Page sizes and refusals
-    check(np2.page_size("Letter", True, 210.0, 297.0) == (279.4, 215.9), "Letter Landscape")
-    check(np2.page_size("A4", False, 210.0, 297.0) == (210.0, 297.0), "A4 Portrait")
-    check(np2.page_size("Custom", True, 300.0, 123.5) == (300.0, 123.5), "Custom size exact")
+    # 5. Host layout adapter call (native call counter) + Python ValueError translation
+    top = _View((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 200.0, 150.0)
+    calls_before = np2._native_calls
+    pw, ph, _, punit, segs, _ = np2.layout_page(
+        top, _Setup(size="Letter", orientation="Landscape", scale=1.0),
+        "Inches", [1], [2], [0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0],
+    )
+    check(np2._native_calls == calls_before + 1 and (pw, ph) == (279.4, 215.9)
+          and punit == "Inches" and segs == [1],
+          "layout_page routes through native adapter and returns expected page metadata",
+          f"calls={np2._native_calls - calls_before}, pw={pw}, ph={ph}, punit={punit}, segs={segs}")
+
     bad_size = False
     try:
         np2.page_size("Foolscap", True, 210.0, 297.0)
-    except ValueError:
-        bad_size = True
-    check(bad_size, "unknown paper size raises ValueError")
-
-    # 6. Page layout: mm and inch paper + perspective refusal
-    top = _View((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 200.0, 150.0)
-    line_pts = [0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0]
-    pw, ph, scale, punit, segs, bez = np2.layout_page(
-        top, _Setup(size="Letter", orientation="Landscape", scale=1.0),
-        "Inches", [1], [2], line_pts,
-    )
-    dx = bez[0][3][0] - bez[0][0][0]
-    check((pw, ph) == (279.4, 215.9) and abs(scale - 25.4) < 1e-12
-          and punit == "Inches" and segs == [1] and abs(dx - 50.8) < 1e-12,
-          "inch paper 1:1 layout scales 2 in to 50.8 mm on Letter Landscape",
-          f"pw={pw}, ph={ph}, scale={scale}, punit={punit}, dx={dx}")
+    except ValueError as exc:
+        bad_size = "unknown paper size" in str(exc)
+    check(bad_size, "unknown paper size translates to ValueError")
 
     persp = _View((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), 200.0, 150.0, perspective=True)
     persp_refused = False
@@ -187,22 +182,7 @@ def run():
         np2.layout_page(persp, _Setup(), "Millimeters", [], [], [])
     except ValueError as exc:
         persp_refused = "PERSPECTIVE" in str(exc)
-    check(persp_refused, "perspective view is refused by name")
-
-    # 7. Object resolution (visibility, widths, colors)
-    printable, widths, rgbs = np2.resolve_objects(
-        "PrintColor", 0.13,
-        [1, 1, 1, 0, 1, 1],
-        [1, 1, 1, 0, 0, 0, 0, 2, 0],
-        [0.50, 0.0, 0.0, 0.0, 0.0, -1.0],
-        [10, 20, 30, 255, 0, 0, 1, 2, 3, 4, 5, 6,
-         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-         0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0],
-    )
-    check(printable == [True, False, False] and abs(widths[0] - 0.50) < 1e-12
-          and rgbs[0] == (1.0, 0.0, 0.0),
-          "resolve_objects filters hidden/No-Print objects and resolves width + PrintColor",
-          f"p={printable}, w={widths}, rgb={rgbs}")
+    check(persp_refused, "perspective view translates to ValueError by name")
 
     # 8. Retired Python helpers are deleted from narwhal3d/print2d.py
     tree = ast.parse(open(os.path.join(ROOT, "narwhal3d", "print2d.py"), encoding="utf-8").read())

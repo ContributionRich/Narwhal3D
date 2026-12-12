@@ -1898,10 +1898,15 @@
           "spike/test_native_print2d.py",
           "spike/test_print_cmd.py",
           "spike/test_print_export_units.py",
-          "native/pure_core/src/print2d.rs"
+          "native/pure_core/src/print2d.rs",
+          "native/pure_core/src/print2d.rs::test_15_fixture_pin_rejects_truncated_and_edited_copies",
+          "native/pure_core/src/print2d.rs::test_15_page_sizes_and_unknown_paper_refusal",
+          "native/pure_core/src/print2d.rs::test_15_inch_layout_and_perspective_refusal",
+          "native/pure_core/src/print2d.rs::test_15_resolve_objects_visibility_width_and_print_color"
         ],
         "mutants": [
           "native/pure_core/src/print2d.rs skip subdivision loop in approx_fit_rational_span: full_circle_cubics_within_page_tol_with_exact_endpoints_and_tangents and spike/test_native_print2d.py RED",
+          "native/pure_core/src/print2d.rs unit_mm Inches 25.4 -> 1.0: test_15_inch_layout_and_perspective_refusal and page_scale_and_units_for_mm_and_inch_paper RED (scale=1, dx=2 vs literal 25.4 / 50.8 mm)",
           "retired symbol reintroduced in print2d.py: spike/test_native_print2d.py and ledger check RED"
         ]
       },
