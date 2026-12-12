@@ -3,22 +3,24 @@
 
 - ``LIBRARY_NAME`` is the whole platform filename, not an index into a
   platform-selected string (which yielded one-character filenames).
-  Unconfigured discovery considers that exact filename only: a
-  wrong-platform or versioned (``<name>.1``) file in the artifacts
-  directory is not a candidate, while the exact name is.
+  Discovery considers that exact filename only: a wrong-platform or
+  versioned (``<name>.1``) file in the artifacts directory is not a
+  candidate, while the exact name is. The fixture lives entirely in a
+  private temporary tree injected through ``_find_library(search_dirs=...)``
+  so no real staged artifact is written or deleted, and a canary (plus the
+  real artifacts tree) is asserted byte-identical afterwards.
 - A configured-but-missing/empty library is refused, and a stale library
   (garbage bytes, or a loadable library without the snapshot ABI symbol) is
   refused by ``load_library`` instead of silently falling back.
 - The public native entry points are explicitly unavailable: they raise
   instead of returning a successful-looking packet computed in Python.
-- The ``*_py`` twins compute real results: the tapered neighbour edge is
-  ``z=[2,1,0]`` (not the full-translation mutant ``[2,2,2]``) and a
-  nonempty snapshot input yields a nonempty packet.
+- No Python computation twin is grown in the host module for this
+  honestly unavailable Rust foundation; the existing UI implementation in
+  ``narwhal3d/ui.py`` remains authoritative.
 """
 from __future__ import annotations
 
 import os
-import platform
 import sys
 import tempfile
 from pathlib import Path
@@ -77,55 +79,51 @@ def test_empty_configured_library_refused():
             os.environ["NARWHAL_UI_CORE_LIBRARY"] = saved
 
 
-def _artifacts_platform_dir() -> Path:
-    system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
-    raw = platform.machine().lower()
-    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(raw, raw)
-    return ROOT / "artifacts" / "ui-core" / f"{system}-{machine}"
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    if not root.is_dir():
+        return {}
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
 
 
 def test_discovery_uses_exact_platform_filename_only():
-    packaged = ROOT / "narwhal3d" / "native" / host.LIBRARY_NAME
-    if packaged.is_file():
-        return  # Packaged build present: artifacts assertions would be shadowed.
+    real_artifacts = host._artifacts_dir()
+    real_before = _tree_bytes(real_artifacts)
     saved = os.environ.pop("NARWHAL_UI_CORE_LIBRARY", None)
-    artifacts_dir = _artifacts_platform_dir()
-    created_dirs = []
-    directory = artifacts_dir
-    while not directory.exists():
-        created_dirs.append(directory)
-        directory = directory.parent
-    exact = artifacts_dir / host.LIBRARY_NAME
-    wrong_platform = next(
-        name for name in host.LIBRARY_NAMES if name != host.LIBRARY_NAME)
-    stray = [
-        artifacts_dir / wrong_platform,
-        artifacts_dir / (host.LIBRARY_NAME + ".1"),
-        artifacts_dir / ("stale-" + host.LIBRARY_NAME),
-    ]
     try:
-        artifacts_dir.mkdir(parents=True, exist_ok=True)
-        for path in stray:
-            path.write_bytes(b"not the platform snapshot library")
-        assert host._find_library() is None, (
-            "wrong-platform/versioned files must not be discovered")
-        exact.write_bytes(b"not a shared library")
-        assert host._find_library() == exact
-        # The discovered garbage file is then refused as stale, not loaded.
-        _raises(host.StaleLibraryError, host.load_library)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packaged_dir = root / "packaged-native"
+            artifacts_dir = root / "artifacts" / "ui-core" / "test-platform"
+            artifacts_dir.mkdir(parents=True)
+            canary = artifacts_dir / "existing-stage-canary.bin"
+            canary.write_bytes(b"pre-existing staged artifact")
+            exact = artifacts_dir / host.LIBRARY_NAME
+            wrong_platform = next(
+                name for name in host.LIBRARY_NAMES if name != host.LIBRARY_NAME)
+            stray = [
+                artifacts_dir / wrong_platform,
+                artifacts_dir / (host.LIBRARY_NAME + ".1"),
+                artifacts_dir / ("stale-" + host.LIBRARY_NAME),
+            ]
+            for path in stray:
+                path.write_bytes(b"not the platform snapshot library")
+            search_dirs = [packaged_dir, artifacts_dir]
+            assert host._find_library(search_dirs) is None, (
+                "wrong-platform/versioned files must not be discovered")
+            exact.write_bytes(b"not a shared library")
+            assert host._find_library(search_dirs) == exact
+            # The discovered garbage file is refused as stale, not loaded.
+            _raises(host.StaleLibraryError, host.load_library, exact)
+            assert canary.read_bytes() == b"pre-existing staged artifact"
     finally:
-        for path in [exact, *stray]:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-        for directory in created_dirs:
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
         if saved is not None:
             os.environ["NARWHAL_UI_CORE_LIBRARY"] = saved
+    assert _tree_bytes(real_artifacts) == real_before, (
+        "discovery test must not write to real staged artifacts")
 
 
 def test_stale_library_refused():
@@ -160,52 +158,6 @@ def test_public_native_entry_points_unavailable():
             host.subobject_snapshot, parts, [part], (0.0, 0.0, 2.0))
 
 
-def test_python_twin_taper_and_nonempty_packet():
-    parts = {
-        "vertices": [],
-        "edges": [
-            (10, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]),
-            (11, [(2.0, 0.0, 0.0), (3.0, 0.0, 0.0), (4.0, 0.0, 0.0)]),
-            (12, [(5.0, 0.0, 0.0), (6.0, 0.0, 0.0)]),
-        ],
-        "faces": [(30, [[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]])],
-    }
-    # `vertices` as list-of-pairs shape is also accepted by the twin.
-    parts["vertices"] = [(7, (9.0, 9.0, 9.0))]
-
-    lines = host._brep_preview_wireframe_py(
-        parts, ("Part", subobject.EDGE, 10), (0.0, 0.0, 2.0))
-    assert [p[2] for p in lines[1]] == [2.0, 1.0, 0.0]  # tapered neighbour
-
-    keys = host._subobject_highlight_keys_py(
-        [("Part", subobject.VERTEX, 7)],
-        [("Part", subobject.EDGE, 10)],
-        {"brep_part": ("Part", subobject.FACE, 30)},
-    )
-    assert keys == {
-        ("Part", subobject.VERTEX, 7),
-        ("Part", subobject.EDGE, 10),
-        ("Part", subobject.FACE, 30),
-    }
-
-    selected = [
-        ("Part", subobject.EDGE, 10),
-        ("Part", subobject.FACE, 30),
-        ("Part", subobject.VERTEX, 7),
-    ]
-    packet = host._subobject_snapshot_py(
-        {"Part": parts}, selected, (0.0, 0.0, 2.0), None, 7)
-    assert packet["revision"] == 7
-    assert packet["preview_polylines"], "nonempty input must not packet-empty"
-    assert packet["preview_segments"]
-    assert packet["face_triangles"]
-    assert packet["edge_segments"]
-    assert packet["vertex_dots"] == [(9.0, 9.0)]
-
-    empty = host._subobject_snapshot_py({}, [], (0.0, 0.0, 0.0), None, 7)
-    assert empty["preview_polylines"] == [] and empty["vertex_dots"] == []
-
-
 def main() -> int:
     test_library_name_is_whole_filename()
     test_missing_configured_library_refused()
@@ -213,7 +165,6 @@ def main() -> int:
     test_discovery_uses_exact_platform_filename_only()
     test_stale_library_refused()
     test_public_native_entry_points_unavailable()
-    test_python_twin_taper_and_nonempty_packet()
     print("PASS: native subobject snapshot is library-only/unavailable, "
           "stale libraries refused")
     return 0
