@@ -151,6 +151,32 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_extrudesrf_ctypes_route_and_protocol_bounds(self):
+        corners = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)]
+        edges = [(0, [corners[0], corners[1]]), (1, [corners[1], corners[2]]),
+                 (2, [corners[2], corners[3]]), (3, [corners[3], corners[0]])]
+        fake_geom = types.SimpleNamespace(
+            Vertices=[types.SimpleNamespace(Location=types.SimpleNamespace(X=0.0, Y=0.0, Z=0.0))])
+        fake_bridge = types.SimpleNamespace(
+            subobject_parts=lambda _g: {"edges": edges, "vertices": list(enumerate(corners))})
+        cmd = types.SimpleNamespace(opt={"BothSides": True})
+        before = native._native_calls
+        with patch.dict(sys.modules, {"narwhal3d.bridge": fake_bridge}):
+            rows = preview.preview_extrudesrf(["srf"], (9, 8, -3), cplane.WORLD_TOP, lambda _n: fake_geom, cmd=cmd)
+        self.assertEqual(native._native_calls, before + 1)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(rows[0], [(0.0, 0.0, 3.0), (2.0, 0.0, 3.0)])
+        self.assertEqual(rows[4], [(0.0, 0.0, -3.0), (2.0, 0.0, -3.0)])
+        self.assertEqual(rows[8], [(0.0, 0.0, 3.0), (0.0, 0.0, -3.0)])
+        for bad_rows, bad_values in ((native._EXTRUDESRF_MAX_ROWS + 1, 6), (1, native._EXTRUDESRF_MAX_VALUES + 3)):
+            def oversize(*args, _r=bad_rows, _v=bad_values):
+                m = C.cast(args[-1], C.POINTER(native.ExtrudeSrfMetadata)).contents
+                m.rows, m.values = _r, _v
+                return -3
+            with patch.object(native, "_extrudesrf_binding", return_value=oversize):
+                with self.assertRaises(native.NativePreviewError):
+                    native.extrudesrf([[(0, 0, 0), (1, 0, 0)]], [(0, 0, 0)], (0, 0, 1), (0, 0, 0), (0, 0, 2))
+
 
 if __name__ == "__main__":
     unittest.main()
