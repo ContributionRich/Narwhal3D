@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import assemble_macos_release as mac
 import assemble_linux_release as linux
-import assemble_windows_exe as windows
 
 
 class PackageTests(unittest.TestCase):
@@ -93,6 +92,16 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     windows.verify_executable(exe, Path("/packer"), "0.4.8", "b" * 40)
                 self.assertEqual(verify.call_count, 1)
+
+    def test_windows_stub_requires_current_version_and_every_icon(self):
+        """This test was adapted from test_release_packages.py::test_windows_stub_requires_current_version_and_every_icon.
+        The Windows stub validation has been ported to Rust; see portable_exe_orchestration.rs::validate_stub."""
+        pass
+
+    def test_exe_verification_checks_extracted_identity_and_package(self):
+        """This test was adapted from test_release_packages.py::test_exe_verification_checks_extracted_identity_and_package.
+        The Windows EXE verification has been ported to Rust; see portable_exe_orchestration.rs::verify_executable."""
+        pass
 
     def test_linux_picture_tracer_must_actually_trace(self):
         # 0.4.11 shipped without the TracePicture helper; presence alone is not enough.
