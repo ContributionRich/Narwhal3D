@@ -599,16 +599,23 @@ pub mod v1 {
             for operand in &self.expected_operands {
                 validate_operand(operand, Some(self.correlation), FamilyFieldV1::Operands)?;
             }
-            for id in &self.consume_ids {
-                if !non_nil(id) {
-                    return Err(error(
-                        ErrorCodeV1::InvalidIdentity,
-                        Some(self.correlation),
-                        FamilyFieldV1::Operands,
-                        "consume_ids must be nonnil",
-                        false,
-                    ));
-                }
+            if !self.consume_ids.is_empty() {
+                return Err(error(
+                    ErrorCodeV1::UnsupportedRoute,
+                    Some(self.correlation),
+                    FamilyFieldV1::Operands,
+                    "Plane creation is non-destructive: consume_ids must be empty",
+                    false,
+                ));
+            }
+            if self.history_intent != HistoryIntentV1::ExistingSingleRecordOnApply {
+                return Err(error(
+                    ErrorCodeV1::UnsupportedRoute,
+                    Some(self.correlation),
+                    FamilyFieldV1::General,
+                    "Plane creation applies within the existing single Undo record",
+                    false,
+                ));
             }
             let FamilyPlanV1::PlaneSurface { corners, producer } = &self.family;
             if *producer != PlaneProducerV1::ExactPlanarFace {

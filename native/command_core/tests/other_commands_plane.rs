@@ -1057,6 +1057,22 @@ fn plan_validation_pins_version_producer_and_area() {
         ErrorCodeV1::ZeroArea
     );
 
+    // Creation deletes nothing, whatever the IDs: a nonempty deletion
+    // list is outside this family's contract even when the IDs are nonnil.
+    let mut consuming = plan.clone();
+    consuming.consume_ids = vec![[42; 16]];
+    let err = consuming.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::UnsupportedRoute);
+    assert_eq!(err.field, FamilyFieldV1::Operands);
+
+    // The plan applies inside the host's existing Undo record; it never
+    // claims that a creation needs no history.
+    let mut no_history = plan.clone();
+    no_history.history_intent = HistoryIntentV1::NoNewRecord;
+    let err = no_history.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::UnsupportedRoute);
+    assert_eq!(err.field, FamilyFieldV1::General);
+
     let mut no_session = plan;
     no_session.correlation.session_id = 0;
     assert_eq!(
