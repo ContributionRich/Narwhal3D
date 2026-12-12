@@ -204,6 +204,20 @@ class BundleTests(unittest.TestCase):
                     b.validate_zip(path, stage)
             b.make_zip(path, stage)
 
+    def test_rust_zip_actions_fail_closed_without_taking_over_production_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            stage.mkdir()
+            path = Path(tmp) / "bundle.zip"
+            for action in ("validate_zip", "make_zip"):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, "pending T10"):
+                    b._ui_offline_rpc(action, stage=str(stage), zip=str(path))
+                self.assertFalse(path.exists(), f"{action} must not create an archive")
+            # The retained Python caller still owns real ZIP controls.
+            self.fixture(stage)
+            b.make_zip(path, stage)
+            b.validate_zip(path, stage)
+
     def test_paths_and_symlinks_fail_closed(self):
         for name in ("../escape", "/absolute", "a/../../escape", "a\\b", "C:/escape", "a//b",
                      "More_" + "Data/private.png", "source/vendor/font.woff2", "bug_" + "reports/BUG_REPORTS.md",

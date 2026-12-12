@@ -2327,6 +2327,8 @@
       "native/picture_pdf/examples/qualify_package.rs",
       "native/source_tools/examples/qualify_pdf_bundle.rs",
       "native/source_tools/src/pdf_bundle.rs",
+      "native/source_tools/src/ui_offline_package.rs",
+      "native/source_tools/tests/ui_offline_package.rs",
       "native/source_tools/tests/launcher_cache.rs",
       "native/source_tools/tests/release_pdf_closure.rs",
       "native/source_tools/tests/windows_preclose_release.rs",
