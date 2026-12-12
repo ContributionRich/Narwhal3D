@@ -485,6 +485,208 @@ fn malformed_rpc_and_unavailable_compiler_refuse() {
     );
 }
 #[test]
+#[cfg(unix)]
+fn compiled_rpc_ui_export_refuses_recording_child_drift_then_accepts_restored_input() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let exe = env!("CARGO_BIN_EXE_narwhal-source-tools");
+    fn rpc(exe: &str, request: &Value) -> Value {
+        let mut child = Command::new(exe)
+            .arg("rpc")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn chmod_x(path: &Path) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Compiled-RPC checks for the narrow transport ops the Python caller uses.
+    let reply = rpc(exe, &json!({"op": "ui_clean_env", "home": "/isolated"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["value"]["HOME"], "/isolated");
+    assert_eq!(reply["value"]["NARWHAL3D_THEME"], "light");
+    assert_eq!(reply["value"]["PYTHONDONTWRITEBYTECODE"], "1");
+    assert!(reply["value"].get("API_KEY").is_none(), "{reply}");
+    assert!(reply["value"].get("OPENAI_API_KEY").is_none(), "{reply}");
+    assert!(reply["value"].get("PYTHONPATH").is_none(), "{reply}");
+
+    let scratch = Scratch::new();
+    let written = scratch.0.join("nested/out.json");
+    let reply = rpc(
+        exe,
+        &json!({"op": "ui_write_json", "path": written.to_str().unwrap(), "value": {"b": 2, "a": 1}}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(fs::read_to_string(&written).unwrap(), "{\n  \"a\": 1,\n  \"b\": 2\n}\n");
+
+    // Recording-child fixture: a probe python that re-reads the real files on
+    // every call, and a fake Blender export child. Offline contract evidence
+    // only; it never claims a real host export.
+    let root = scratch.0.join("root");
+    let source_rel = "narwhal3d/ui_drift.py";
+    scratch.put("root/narwhal3d/ui_drift.py", b"# original\n");
+    scratch.put("root/scripts/build_ui_bundle.py", b"# probe target placeholder\n");
+    let preview_rels = [
+        "scripts/ui_bundle/index.html",
+        "docs/UI_DESIGNER_BUNDLE.md",
+        "scripts/ui_bundle/app.js",
+        "scripts/ui_bundle/style.css",
+        "scripts/ui_bundle/welcome.js",
+        "scripts/ui_bundle/welcome.css",
+        "scripts/ui_bundle/dialogs.js",
+        "scripts/ui_bundle/dialogs.css",
+        "scripts/ui_bundle/fonts/Inter.woff2",
+        "scripts/ui_bundle/fonts/OFL-1.1.txt",
+        "scripts/ui_bundle/fonts/Ubuntu-Light.ttf",
+        "scripts/ui_bundle/fonts/UFL.txt",
+        "scripts/ui_bundle/fonts/README.md",
+        "scripts/ui_bundle/references/workspace-light.png",
+    ];
+    for rel in preview_rels {
+        scratch.put(&format!("root/{rel}"), format!("fixture {rel}").as_bytes());
+    }
+    let preview_list = preview_rels
+        .iter()
+        .map(|rel| format!("\"{rel}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let probe = r#"#!/usr/bin/env python3
+import base64
+import json
+import pathlib
+
+root = pathlib.Path.cwd()
+
+
+def read(rel):
+    return (root / rel).read_bytes()
+
+
+def packet(items):
+    return {k: base64.b64encode(v).decode("ascii") for k, v in items.items()}
+
+
+sources = {"narwhal3d/ui_drift.py": read("narwhal3d/ui_drift.py")}
+created = root / "narwhal3d/created_during_export.py"
+if created.is_file():
+    sources["narwhal3d/created_during_export.py"] = created.read_bytes()
+assets = {
+    "narwhal3d/icons/v4-panel-ai-assistant.png": b"PNG fixture",
+    "narwhal3d/icons/generated-panel-library.png": b"icon panel",
+    "artwork/icons/3dface.png": b"artwork fixture",
+    "artwork/icons/generated-panel-library.png": b"artwork panel",
+}
+preview = {rel: read(rel) for rel in [__PREVIEW__]}
+symbols = {"narwhal3d/ui_drift.py": [{"name": "f", "line": 1, "end_line": 1, "kind": "FunctionDef"}]}
+print(json.dumps({"sources": packet(sources), "assets": packet(assets),
+                  "preview": packet(preview), "symbols": symbols}))
+"#
+    .replace("__PREVIEW__", &preview_list);
+    scratch.put("fake-python", probe.as_bytes());
+    let fake_python = scratch.0.join("fake-python");
+    chmod_x(&fake_python);
+
+    let blender = root.join("tools/blender-patched/blender");
+    fs::create_dir_all(blender.parent().unwrap()).unwrap();
+    fs::write(
+        &blender,
+        b"#!/bin/sh\nfor out; do :; done\nmkdir -p \"$out\"\n\
+          printf '%s' '{\"categories\":[],\"menus\":[],\"inspector_tabs\":[{\"name\":\"AI settings\"}]}' > \"$out/ui_data.json\"\n\
+          if [ -f ./CREATE_DURING_EXPORT ]; then printf '# new source from Main\\n' > narwhal3d/created_during_export.py; fi\n\
+          if [ -f ./MUTATE_DURING_EXPORT ]; then printf '# mutated during export\\n' > narwhal3d/ui_drift.py; fi\n\
+          echo 'UI DATA EXPORTED: recording-child fixture'\n",
+    )
+    .unwrap();
+    chmod_x(&blender);
+
+    let prepare = |stage: &Path| {
+        rpc(
+            exe,
+            &json!({
+                "op": "ui_export_prepare",
+                "root": root.to_str().unwrap(),
+                "stage": stage.to_str().unwrap(),
+                "python": fake_python.to_str().unwrap(),
+            }),
+        )
+    };
+
+    // Producer mutation: the recording export child creates a new source on
+    // disk during export. Only the second snapshot comparison catches this
+    // (the input-hash recheck covers pre-existing inputs), so removing that
+    // comparison must turn this case RED.
+    let created_stage = scratch.0.join("created-stage");
+    fs::create_dir_all(&created_stage).unwrap();
+    scratch.put("root/CREATE_DURING_EXPORT", b"create\n");
+    let refused = prepare(&created_stage);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("changed during export"),
+        "{refused}"
+    );
+    assert!(
+        !created_stage.join("MANIFEST.json").exists(),
+        "drift must not publish a partial receipt"
+    );
+    fs::remove_file(root.join("narwhal3d/created_during_export.py")).unwrap();
+    fs::remove_file(root.join("CREATE_DURING_EXPORT")).unwrap();
+
+    // Modified input: the recording export child changes a captured input on
+    // disk during export. Publication must be refused with no manifest.
+    let drift_stage = scratch.0.join("drift-stage");
+    fs::create_dir_all(&drift_stage).unwrap();
+    scratch.put("root/MUTATE_DURING_EXPORT", b"mutate\n");
+    let refused = prepare(&drift_stage);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("changed during export"),
+        "{refused}"
+    );
+    assert!(
+        !drift_stage.join("MANIFEST.json").exists(),
+        "drift must not publish a partial receipt"
+    );
+
+    // Restored input: the same production prepare path publishes a manifest.
+    fs::write(root.join(source_rel), b"# original\n").unwrap();
+    fs::remove_file(root.join("MUTATE_DURING_EXPORT")).unwrap();
+    let ok_stage = scratch.0.join("ok-stage");
+    fs::create_dir_all(&ok_stage).unwrap();
+    let accepted = prepare(&ok_stage);
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(
+        accepted["value"]["export_marker"],
+        "UI DATA EXPORTED: recording-child fixture"
+    );
+    assert!(ok_stage.join("MANIFEST.json").exists());
+    assert!(ok_stage.join("data/coverage.json").exists());
+    assert_eq!(
+        fs::read(ok_stage.join("assets/artwork/icons/3dface.png")).unwrap(),
+        b"artwork fixture"
+    );
+    assert_eq!(
+        fs::read(ok_stage.join("assets/artwork/icons/generated-panel-library.png")).unwrap(),
+        b"artwork panel"
+    );
+    assert_eq!(
+        fs::read(ok_stage.join("assets/icons/generated-panel-library.png")).unwrap(),
+        b"icon panel"
+    );
+}
+
+#[test]
 fn duplicate_keys_cannot_hide_behind_row_count_failure() {
     let mut c = config();
     let p = "spike/fixtures/numparse_golden.json";
