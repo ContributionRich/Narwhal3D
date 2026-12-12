@@ -11,7 +11,8 @@
 //! deduplicates consecutive join points strictly closer than `tol`, and strips
 //! trailing closure duplicates strictly closer than `tol` to the first point.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 /// Maximum number of trims admitted in a single display loop packet.
 pub const MAX_TRIMS: usize = 1 << 20;
@@ -189,14 +190,11 @@ pub fn stitch_trim_loop_flat(
     Ok(pts)
 }
 
-fn raw_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
     Some((start, end))
@@ -222,8 +220,9 @@ fn spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 /// # Safety
 ///
 /// For every non-empty span, the caller must provide a valid, aligned, live allocation
-/// readable (for inputs) or exclusively writable (for outputs) for the duration of the call.
-/// `out_point_count` must always point to one writable `usize`.
+/// readable (for inputs) or exclusively writable (for outputs; uninitialized storage such as
+/// `MaybeUninit` is supported) for the duration of the call.
+/// `out_point_count` must always point to one writable `usize` (may be uninitialized on entry).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
     points: *const f64,
@@ -236,7 +235,7 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
     out_point_capacity: usize,
     out_point_count: *mut usize,
 ) -> i32 {
-    let Some(count_span) = raw_range(out_point_count.cast_const(), 1) else {
+    let Some(count_span) = byte_range(out_point_count.cast_const(), 1) else {
         return ERR_NULL;
     };
 
@@ -251,7 +250,7 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
         let Some(float_len) = total_points.checked_mul(3) else {
             return ERR_INPUT;
         };
-        let Some(span) = raw_range(points, float_len) else {
+        let Some(span) = byte_range(points, float_len) else {
             return ERR_NULL;
         };
         Some(span)
@@ -260,7 +259,7 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
     };
 
     let counts_span = if trim_count > 0 {
-        let Some(span) = raw_range(trim_counts, trim_count) else {
+        let Some(span) = byte_range(trim_counts, trim_count) else {
             return ERR_NULL;
         };
         Some(span)
@@ -269,7 +268,7 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
     };
 
     let reversed_span = if trim_count > 0 {
-        let Some(span) = raw_range(trim_reversed, trim_count) else {
+        let Some(span) = byte_range(trim_reversed, trim_count) else {
             return ERR_NULL;
         };
         Some(span)
@@ -281,7 +280,7 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
         let Some(out_float_len) = out_point_capacity.checked_mul(3) else {
             return ERR_INPUT;
         };
-        let Some(span) = raw_range(out_points.cast_const(), out_float_len) else {
+        let Some(span) = byte_range(out_points.cast_const(), out_float_len) else {
             return ERR_NULL;
         };
         Some(span)
@@ -318,9 +317,6 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
     let Some(reversed_slice) = (unsafe { crate::checked_slice(trim_reversed, trim_count) }) else {
         return ERR_NULL;
     };
-    let Some(out_count_slice) = (unsafe { crate::checked_slice_mut(out_point_count, 1) }) else {
-        return ERR_NULL;
-    };
 
     let stitched = match stitch_trim_loop_flat(points_slice, counts_slice, reversed_slice, tol) {
         Ok(pts) => pts,
@@ -329,8 +325,11 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
 
     let needed = stitched.len();
     if needed > out_point_capacity {
-        if let Some(slot) = out_count_slice.first_mut() {
-            *slot = needed;
+        // SAFETY: `out_point_count` passed `raw_span_is_valid(_, 1)` and is disjoint from all
+        // input spans and `out_points`. `ptr::write` initializes the caller slot without
+        // forming `&mut usize` over potentially uninitialized memory.
+        unsafe {
+            ptr::write(out_point_count, needed);
         }
         return ERR_SIZE;
     }
@@ -339,17 +338,19 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_loop_stitch_v1(
         let Some(out_float_len) = needed.checked_mul(3) else {
             return ERR_INPUT;
         };
-        let Some(out_slice) = (unsafe { crate::checked_slice_mut(out_points, out_float_len) })
-        else {
-            return ERR_NULL;
-        };
-        for (dst, &[x, y, z]) in out_slice.chunks_exact_mut(3).zip(stitched.iter()) {
-            dst.copy_from_slice(&[x, y, z]);
+        // SAFETY: `0 < needed <= out_point_capacity`, so `out_points` passed
+        // `raw_span_is_valid(_, out_point_capacity * 3)` and is disjoint from all input spans
+        // and `out_point_count`. Using `ptr::copy_nonoverlapping` avoids forming `&mut [f64]`
+        // over potentially uninitialized caller storage.
+        unsafe {
+            ptr::copy_nonoverlapping(stitched.as_ptr().cast::<f64>(), out_points, out_float_len);
         }
     }
 
-    if let Some(slot) = out_count_slice.first_mut() {
-        *slot = needed;
+    // SAFETY: `out_point_count` passed `raw_span_is_valid(_, 1)` and is disjoint from all
+    // input spans and `out_points`.
+    unsafe {
+        ptr::write(out_point_count, needed);
     }
     0
 }

@@ -3,6 +3,7 @@
 //! Independent literal, tolerance, curved-arc, refusal, and transactional C ABI
 //! tests for `preview_compute_trim_loop_display`.
 
+use std::mem::MaybeUninit;
 use std::ptr;
 
 use narwhal_pure_core::earclip;
@@ -563,4 +564,195 @@ fn c_abi_pointer_aliasing_and_bound_refusals_write_nothing() {
     assert_eq!(status, ERR_INPUT);
     assert_eq!(out_sentinel, [-99.0_f64; 6]);
     assert_eq!(count_sentinel, 12345);
+}
+
+#[test]
+fn c_abi_maybe_uninit_outputs_and_sentinel_controls() {
+    let flat = [
+        0.0, 0.0, 0.0, 2.0, 0.0, 0.0, // A forward
+        2.0, 2.0, 0.0, 2.0, 0.0, 0.0, // B reversed
+        2.0, 2.0, 0.0, 0.0, 0.0, 0.0, // C forward
+    ];
+    let counts = [2usize, 2, 2];
+    let rev = [0u8, 1, 0];
+
+    // Pass 1 size query into uninitialized `MaybeUninit<usize>` count slot.
+    let mut query_count = MaybeUninit::<usize>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            flat.as_ptr(),
+            6,
+            counts.as_ptr(),
+            rev.as_ptr(),
+            3,
+            1e-7,
+            ptr::null_mut(),
+            0,
+            query_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, ERR_SIZE);
+    assert_eq!(unsafe { query_count.assume_init() }, 3);
+
+    // Short capacity (`ERR_SIZE`): initializes `MaybeUninit<usize>` count with required
+    // count (3) while leaving the sentinel `out_points` buffer completely untouched.
+    let mut short_out = [-77.0_f64; 9];
+    let mut short_count = MaybeUninit::<usize>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            flat.as_ptr(),
+            6,
+            counts.as_ptr(),
+            rev.as_ptr(),
+            3,
+            1e-7,
+            short_out.as_mut_ptr(),
+            2,
+            short_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, ERR_SIZE);
+    assert_eq!(unsafe { short_count.assume_init() }, 3);
+    assert_eq!(short_out, [-77.0_f64; 9]);
+
+    // Pass 2 (`OK`): genuinely uninitialized `[MaybeUninit<f64>; 12]` output buffer
+    // (capacity 4 points, 3 points needed) and `MaybeUninit<usize>` count slot.
+    let mut uninit_out = [MaybeUninit::<f64>::uninit(); 12];
+    let mut uninit_count = MaybeUninit::<usize>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            flat.as_ptr(),
+            6,
+            counts.as_ptr(),
+            rev.as_ptr(),
+            3,
+            1e-7,
+            uninit_out.as_mut_ptr().cast::<f64>(),
+            4,
+            uninit_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, 0);
+    let written_points = unsafe { uninit_count.assume_init() };
+    assert_eq!(written_points, 3);
+    let initialized: Vec<f64> = uninit_out[..written_points * 3]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(
+        initialized,
+        vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 2.0, 0.0]
+    );
+
+    // Empty loop (`OK`): initializes `MaybeUninit<usize>` count to 0 without touching
+    // uninitialized `out_points` storage.
+    let mut empty_out = [MaybeUninit::<f64>::uninit(); 3];
+    let mut empty_count = MaybeUninit::<usize>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            0,
+            1e-7,
+            empty_out.as_mut_ptr().cast::<f64>(),
+            1,
+            empty_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(unsafe { empty_count.assume_init() }, 0);
+
+    // Sentinel controls for `ERR_INPUT` and `ERR_NULL` (including output overlap & misalignment).
+    let mut sentinel_out = [-55.0_f64; 9];
+    let mut sentinel_count = 54321usize;
+
+    // Negative tolerance -> ERR_INPUT, no writes.
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            flat.as_ptr(),
+            6,
+            counts.as_ptr(),
+            rev.as_ptr(),
+            3,
+            -1e-7,
+            sentinel_out.as_mut_ptr(),
+            3,
+            &mut sentinel_count,
+        )
+    };
+    assert_eq!(status, ERR_INPUT);
+    assert_eq!(sentinel_out, [-55.0_f64; 9]);
+    assert_eq!(sentinel_count, 54321);
+
+    // Overlapping `out_points` and `out_point_count` -> ERR_NULL, no writes.
+    let mut shared_buf = [-11.0_f64; 9];
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            flat.as_ptr(),
+            6,
+            counts.as_ptr(),
+            rev.as_ptr(),
+            3,
+            1e-7,
+            shared_buf.as_mut_ptr(),
+            3,
+            shared_buf.as_mut_ptr().cast::<usize>(),
+        )
+    };
+    assert_eq!(status, ERR_NULL);
+    assert_eq!(shared_buf, [-11.0_f64; 9]);
+
+    // Misaligned `out_points` -> ERR_NULL, no writes.
+    let mut aligned_backing = [0u64; 10];
+    let misaligned_out = unsafe {
+        aligned_backing
+            .as_mut_ptr()
+            .cast::<u8>()
+            .add(1)
+            .cast::<f64>()
+    };
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            flat.as_ptr(),
+            6,
+            counts.as_ptr(),
+            rev.as_ptr(),
+            3,
+            1e-7,
+            misaligned_out,
+            3,
+            &mut sentinel_count,
+        )
+    };
+    assert_eq!(status, ERR_NULL);
+    assert_eq!(sentinel_count, 54321);
+    assert!(aligned_backing.iter().all(|&w| w == 0));
+
+    // Misaligned `out_point_count` -> ERR_NULL, no writes.
+    let mut aligned_count_backing = [0usize; 2];
+    let misaligned_count = unsafe {
+        aligned_count_backing
+            .as_mut_ptr()
+            .cast::<u8>()
+            .add(1)
+            .cast::<usize>()
+    };
+    let status = unsafe {
+        narwhal_pure_core_trim_loop_stitch_v1(
+            flat.as_ptr(),
+            6,
+            counts.as_ptr(),
+            rev.as_ptr(),
+            3,
+            1e-7,
+            sentinel_out.as_mut_ptr(),
+            3,
+            misaligned_count,
+        )
+    };
+    assert_eq!(status, ERR_NULL);
+    assert_eq!(sentinel_out, [-55.0_f64; 9]);
+    assert_eq!(aligned_count_backing, [0usize; 2]);
 }
