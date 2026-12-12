@@ -129,6 +129,10 @@ def probe_pure_core_surface_grid(path, python=sys.executable, *, env=None):
     return _probe("PURE_CORE_SURFACE_GRID_PROBE", path, python, env=env)
 
 
+def probe_pure_core_surface_samples(path, python=sys.executable, *, env=None):
+    return _probe("PURE_CORE_SURFACE_SAMPLES_PROBE", path, python, env=env)
+
+
 def probe_pure_core_surface_display(path, python=sys.executable, *, env=None):
     return _probe("PURE_CORE_SURFACE_DISPLAY_PROBE", path, python, env=env)
 
@@ -207,6 +211,10 @@ def step_surface_offset(library):
 
 def step_surface_grid(library):
     return _call("step", library=str(library), step="surface_grid")
+
+
+def step_surface_samples(library):
+    return _call("step", library=str(library), step="surface_samples")
 
 
 def step_surface_display(library):

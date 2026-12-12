@@ -703,6 +703,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_surface_samples"
                 ) {
                     return Err(code);
                 }
@@ -1132,6 +1133,9 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_surface_samples" {
+            return Ok(json!({"kind":"surface_samples","arguments":call.arguments}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -1924,6 +1928,19 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    SurfaceSamplePlan {
+        arguments: serde_json::Map<String, Value>,
+        domain_u: [f64; 2],
+        domain_v: [f64; 2],
+    },
+    SurfaceSamplesAssemble {
+        object_id: String,
+        domain_u: [f64; 2],
+        domain_v: [f64; 2],
+        normalized_uvs: Vec<[f64; 2]>,
+        raw_samples: Vec<f64>,
+        units: String,
     },
     Activity {
         status: String,
@@ -3038,7 +3055,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

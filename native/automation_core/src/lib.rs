@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod surface_inspection;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -158,6 +159,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::SurfaceSamplePlan {
+        arguments,
+        domain_u,
+        domain_v,
+    } = request
+    {
+        return surface_inspection::plan_raw_uvs(&arguments, domain_u, domain_v);
+    }
+    if let Input::SurfaceSamplesAssemble {
+        object_id,
+        domain_u,
+        domain_v,
+        normalized_uvs,
+        raw_samples,
+        units,
+    } = request
+    {
+        return surface_inspection::assemble_samples(
+            &object_id,
+            domain_u,
+            domain_v,
+            &normalized_uvs,
+            &raw_samples,
+            &units,
+        );
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -906,7 +933,9 @@ mod v4_tests {
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                // Adding narwhal_surface_samples (Issue #637) to agent_definitions adds ~420 B
+                // per begin call (~1.68 KB across 4 begin calls in this profile, 99.8 KB -> 101.5 KB).
+                io.calls <= 20 && io.output_bytes < 104_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

@@ -1060,6 +1060,72 @@ def surface_grid(surface, us, vs):
     return got
 
 
+# Single untrimmed surface parameter samples (narwhal_pure_core_surface_samples_v1,
+# native/pure_core/src/surface_offset.rs): exact point, raw dP/du, raw dP/dv, and
+# oriented unit normal at up to 32 raw (u, v) pairs. Required native export; never
+# falls back to Python evaluation or finite differences.
+_SURFACE_SAMPLES_MAX_PAIRS = 32
+_surface_samples_v1_fn = None
+
+
+class SurfaceSamplesRefused(ValueError):
+    """A surface whose exact derivative samples Rust refuses; the message names why."""
+
+
+def _surface_samples_v1_binding():
+    global _surface_samples_v1_fn
+    fn = _surface_samples_v1_fn
+    if fn is not None:
+        return fn
+    with _lock:
+        if _surface_samples_v1_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_samples_v1
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required surface samples export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, _D, ctypes.c_size_t, _D,
+                           ctypes.c_size_t]
+            fn.restype = ctypes.c_int32
+            _surface_samples_v1_fn = fn
+        return _surface_samples_v1_fn
+
+
+def surface_samples_v1(surface, raw_uvs):
+    """Evaluate exact [P.xyz, dPdu.xyz, dPdv.xyz, N.xyz] at up to 32 raw (u, v) pairs
+    via `narwhal_pure_core_surface_samples_v1`. Raises SurfaceSamplesRefused or
+    NativeNearestError by name; no Python fallback."""
+    fn = _surface_samples_v1_binding()
+    face = isinstance(surface, r3.BrepFace)
+    source = surface.UnderlyingSurface() if face else surface
+    if not isinstance(source, (r3.Surface, r3.Extrusion)):
+        raise SurfaceSamplesRefused("requires_single_untrimmed_surface")
+    if face and not _face_is_its_surface(surface, source):
+        raise SurfaceSamplesRefused(SURFACE_DISPLAY_TRANSPOSED)
+    flat_uvs = [float(x) for x in raw_uvs]
+    if not flat_uvs or len(flat_uvs) % 2 != 0:
+        raise SurfaceSamplesRefused("invalid_surface_sample_pairs")
+    pair_count = len(flat_uvs) // 2
+    if pair_count > _SURFACE_SAMPLES_MAX_PAIRS:
+        raise SurfaceSamplesRefused("surface_sample_limit_exceeded")
+    record = base64.b64decode(source.Encode()["data"])
+    out = array.array("d", bytes(8 * 12 * pair_count))
+    code = fn(record, len(record), (ctypes.c_double * len(flat_uvs))(*flat_uvs),
+              pair_count, (ctypes.c_double * len(out)).from_buffer(out), len(out))
+    if code == _SURFACE_GRID_NOT_RECOGNISED:
+        raise SurfaceSamplesRefused("surface_samples_declined")
+    if code == -2:
+        raise SurfaceSamplesRefused("surface_samples_out_of_domain_or_nonfinite")
+    if code == -3:
+        raise SurfaceSamplesRefused("surface_samples_size_refused")
+    if code != 0:
+        raise NativeNearestError(f"surface samples export failed with status {code}")
+    return list(out)
+
+
 # Surface display parameters (narwhal_pure_core_surface_display_params,
 # native/pure_core/src/surface_display.rs): `bridge._surface_axis_params`, the display grid
 # lines of a NurbsSurface, PlaneSurface, RevSurface or Extrusion along one direction, read from

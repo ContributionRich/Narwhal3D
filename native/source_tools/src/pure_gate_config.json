@@ -145,7 +145,8 @@
       "display_record_frozen",
       "curvex_arc_frozen",
       "arclength_record_frozen",
-      "planar_area_host_cases"
+      "planar_area_host_cases",
+      "surface_samples_v1"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -414,7 +415,8 @@
       "native/pure_core/tests/curvex_record_witnesses.rs",
       "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv",
       "native/pure_core/tests/sample_witnesses.rs",
-      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv"
+      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
+      "native/pure_core/tests/surface_samples_v1.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -830,5 +832,15 @@
     "null_out_status": -1,
     "refusals_write": false,
     "results_sha256": "6ebb1c8fba48c260fbfcbfc35e931b628c414064f2503ad8ee5dce91f58c553b"
+  },
+  "PURE_CORE_SURFACE_SAMPLES_EXPORT": "narwhal_pure_core_surface_samples_v1",
+  "PURE_CORE_SURFACE_SAMPLES_IDENTITY": {
+    "export": "narwhal_pure_core_surface_samples_v1",
+    "unrecognised_record_status": 1,
+    "nan_parameter_status": -2,
+    "short_buffer_status": -3,
+    "null_record_status": -1,
+    "refusals_write": false,
+    "samples_sha256": "c686c65ed5e4fff6f7c55fd1c23f2d7f117d96690580a40b4547a05c0af0efda"
   }
 }
