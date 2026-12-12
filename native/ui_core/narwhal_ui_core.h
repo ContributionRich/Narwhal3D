@@ -442,6 +442,60 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Sweep Marker Draw & Hit ABI 1 (#828): revisioned projected orientation marker
+ * geometry and closed-circle click hit classification.
+ * Request=40 bytes, GuideInput=48 bytes, Reply=32 bytes, DrawItem=120 bytes,
+ * HitRequest=64 bytes, HitReply=16 bytes on 64-bit targets.
+ * GuideInput flags: bit 0=anchor_valid, bit 1=tip_valid; other bits and reserved must be 0.
+ * HitRequest modifiers: bit 0=shift, bit 1=ctrl; other bits and reserved must be 0.
+ * HitReply kind: 0=None, 1=One(index), 2=Overlap, 3=ModifierRefusal.
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE (unknown handle / stale revision / context mismatch),
+ * 3 ERR_BOUND, 4 ERR_POISON, 5 ERR_SHORT (writes required counts to *out_reply with
+ * revision=0, leaves output arrays untouched, does not mutate handle). */
+typedef struct NarwhalSweepMarkerRequest {
+    double scale;
+    uint64_t pane_id, command_id, guides_revision, view_revision;
+} NarwhalSweepMarkerRequest;
+typedef struct NarwhalSweepMarkerGuideInput {
+    double anchor_x, anchor_y, tip_x, tip_y;
+    uint32_t label_off, label_len, flags, reserved;
+} NarwhalSweepMarkerGuideInput;
+typedef struct NarwhalSweepMarkerReply {
+    uint64_t revision, marker_count, line_vertex_count, labels_byte_len;
+} NarwhalSweepMarkerReply;
+typedef struct NarwhalSweepMarkerDrawItem {
+    uint64_t index;
+    double x, y, dx, dy;
+    double rect[4];
+    double text_x, text_y, text_size, hit_radius;
+    uint32_t label_off, label_len, flags, reserved;
+} NarwhalSweepMarkerDrawItem;
+typedef struct NarwhalSweepMarkerHitRequest {
+    uint64_t snapshot_revision, pane_id, command_id, guides_revision, view_revision;
+    double pointer_x, pointer_y;
+    uint32_t modifiers, reserved;
+} NarwhalSweepMarkerHitRequest;
+typedef struct NarwhalSweepMarkerHitReply {
+    uint32_t kind, reserved;
+    uint64_t index;
+} NarwhalSweepMarkerHitReply;
+uint32_t narwhal_ui_sweep_marker_abi(void);
+uint32_t narwhal_ui_sweep_marker_create(uint64_t *out_handle);
+uint32_t narwhal_ui_sweep_marker_destroy(uint64_t handle);
+uint32_t narwhal_ui_sweep_marker_snapshot(
+    uint64_t handle,
+    const NarwhalSweepMarkerRequest *request, size_t request_bytes,
+    const NarwhalSweepMarkerGuideInput *guides, size_t guide_count,
+    const uint8_t *labels_utf8, size_t labels_len,
+    NarwhalSweepMarkerReply *out_reply, size_t reply_bytes,
+    NarwhalSweepMarkerDrawItem *out_markers, size_t marker_capacity,
+    double *out_lines, size_t line_vertex_capacity,
+    uint8_t *out_labels_utf8, size_t out_labels_capacity);
+uint32_t narwhal_ui_sweep_marker_hit(
+    uint64_t handle,
+    const NarwhalSweepMarkerHitRequest *request, size_t request_bytes,
+    NarwhalSweepMarkerHitReply *out_reply, size_t reply_bytes);
+
 #ifdef __cplusplus
 }
 #endif

@@ -21529,25 +21529,46 @@ def sync_locked_selectability():
 _sweep_guide_cache = {}
 
 
-def _sweep_direction_markers(region, rv3d, cmd):
-    """Project cached endpoint/tangent guide data; never evaluate a CAD curve here."""
+def _clear_sweep_guide_cache(pane=None):
+    if pane is None:
+        entries = list(_sweep_guide_cache.values())
+        _sweep_guide_cache.clear()
+    else:
+        entry = _sweep_guide_cache.pop(pane, None)
+        entries = [entry] if entry is not None else []
+    for entry in entries:
+        if len(entry) >= 2 and entry[1] is not None:
+            try:
+                entry[1].close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _project_sweep_guides(region, rv3d, guides):
     from bpy_extras.view3d_utils import location_3d_to_region_2d
     from mathutils import Vector
-    import math
+
+    return [
+        (None if (a := location_3d_to_region_2d(region, rv3d, Vector(anchor))) is None else (a.x, a.y),
+         None if (b := location_3d_to_region_2d(region, rv3d, Vector(tip))) is None else (b.x, b.y),
+         label)
+        for anchor, tip, label in guides
+    ]
+
+
+def _sweep_guide_key(cmd, guides, rv3d, region, scale):
+    return (id(cmd), guides, tuple(v for row in rv3d.perspective_matrix for v in row),
+            region.width, region.height, scale)
+
+
+def _sweep_direction_markers(region, rv3d, cmd):
+    """Project cached endpoint/tangent guide data; never evaluate a CAD curve here."""
+    from . import native_sweep_markers as _nsm
 
     getter = getattr(cmd, 'orientation_guides', None)
     guides = getter() if callable(getter) else ()
-    markers = []
-    for index, (anchor, tip, label) in enumerate(guides):
-        a = location_3d_to_region_2d(region, rv3d, Vector(anchor))
-        b = location_3d_to_region_2d(region, rv3d, Vector(tip))
-        if a is None:
-            continue
-        dx, dy = (b.x-a.x, b.y-a.y) if b is not None else (0., 0.)
-        length = math.hypot(dx, dy)
-        dx, dy = (dx/length, dy/length) if length > 1e-6 else (0., 0.)
-        markers.append((index, a.x, a.y, dx, dy, label))
-    return markers
+    projected = _project_sweep_guides(region, rv3d, guides)
+    return _nsm.direction_markers(projected, _ui_scale())
 
 
 def _draw_sweep_orientation_guides(area, region, rv3d):
@@ -21557,42 +21578,55 @@ def _draw_sweep_orientation_guides(area, region, rv3d):
     getter = getattr(cmd, 'orientation_guides', None)
     guides = getter() if callable(getter) else ()
     if not guides:
-        _sweep_guide_cache.clear()
+        _clear_sweep_guide_cache()
         return 0
     scale = _ui_scale()
-    key = (id(cmd), guides, tuple(v for row in rv3d.perspective_matrix for v in row),
-           region.width, region.height, scale)
+    key = _sweep_guide_key(cmd, guides, rv3d, region, scale)
     pane = _pane_key(area)
     shader = _paint_shader()
     if shader is None:
         return 0
     cached = _sweep_guide_cache.get(pane)
     if cached is None or cached[0] != key:
-        markers = _sweep_direction_markers(region, rv3d, cmd)
-        lines = []
-        for _, x, y, dx, dy, _label in markers:
-            if dx or dy:
-                tx, ty = x+24*scale*dx, y+24*scale*dy
-                lines.extend(((x,y),(tx,ty),(tx,ty),(tx-7*scale*dx-4*scale*dy,ty-7*scale*dy+4*scale*dx),
-                              (tx,ty),(tx-7*scale*dx+4*scale*dy,ty-7*scale*dy-4*scale*dx)))
+        from . import native_sweep_markers as _nsm
+
+        projected = _project_sweep_guides(region, rv3d, guides)
+        created_session = None
+        if cached is not None and getattr(cached[1], '_handle', 0):
+            session = cached[1]
+        else:
+            created_session = _nsm.SweepMarkerSession()
+            session = created_session
+        try:
+            snap = session.snapshot(projected, scale, _nsm.stable_id(pane), id(cmd),
+                                    _nsm.stable_id(guides), _nsm.stable_id(key))
+        except Exception:
+            if created_session is not None:
+                created_session.close()
+            raise
         if len(_sweep_guide_cache) > 8:
-            _sweep_guide_cache.clear()
-        cached = (key, markers, lines)
+            for stale_pane in [k for k in _sweep_guide_cache if k != pane]:
+                _clear_sweep_guide_cache(stale_pane)
+        if not snap.revision:
+            _clear_sweep_guide_cache(pane)
+            if created_session is not None:
+                created_session.close()
+            return 0
+        cached = (key, session, snap)
         _sweep_guide_cache[pane] = cached
-    _, markers, lines = cached
-    batch = _paint_batch_for_shader()(shader, 'LINES', {'pos': lines}) if lines else None
+    _, _session, snap = cached
+    batch = _paint_batch_for_shader()(shader, 'LINES', {'pos': snap.lines}) if snap.lines else None
     blend, width = gpu.state.blend_get(), gpu.state.line_width_get()
     gpu.state.blend_set('ALPHA'); gpu.state.line_width_set(2.)
     try:
         if batch is not None:
             shader.bind(); shader.uniform_float('color', PREVIEW_COLOR); batch.draw(shader)
-        for _, x, y, _dx, _dy, label in markers:
-            radius = 6*scale
-            _draw_rect(shader, x-radius, y-radius, x+radius, y+radius, PREVIEW_COLOR)
-            _draw_text(x+9*scale, y+9*scale, label, size=13*scale, color=PREVIEW_COLOR)
+        for m in snap.markers:
+            _draw_rect(shader, *m.rect, PREVIEW_COLOR)
+            _draw_text(m.text_x, m.text_y, m.label, size=m.text_size, color=PREVIEW_COLOR)
     finally:
         gpu.state.line_width_set(width); gpu.state.blend_set(blend)
-    return len(markers)
+    return len(snap.markers)
 
 
 def _sweep_orientation_click(area, space, region, rx, ry, shift=False, ctrl=False):
@@ -21603,12 +21637,53 @@ def _sweep_orientation_click(area, space, region, rx, ry, shift=False, ctrl=Fals
         cmd.invalidate_mouse_selection('direction alignment requires an unmodified marker click')
         app_state.log('Sweep1: direction alignment requires an unmodified marker click')
     else:
-        markers = _sweep_direction_markers(region, space.region_3d, cmd)
-        hits = [i for i,x,y,_dx,_dy,_label in markers if (x-rx)**2+(y-ry)**2 <= (12*_ui_scale())**2]
-        if len(hits) == 1:
-            app_state.log(cmd.reverse_section(hits[0], app_state.ctx))
-        elif len(hits) > 1:
+        from . import native_sweep_markers as _nsm
+
+        pane = _pane_key(area)
+        getter = getattr(cmd, 'orientation_guides', None)
+        guides = getter() if callable(getter) else ()
+        if not guides:
+            _clear_sweep_guide_cache()
+            app_state.log('Sweep1: orientation marker snapshot unavailable (no guides); redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        scale = _ui_scale()
+        rv3d = space.region_3d
+        key = _sweep_guide_key(cmd, guides, rv3d, region, scale)
+        cached = _sweep_guide_cache.get(pane)
+        if cached is None:
+            app_state.log('Sweep1: orientation marker snapshot not drawn for this viewport; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        drawn_key, session, snap = cached
+        if not getattr(session, '_handle', 0) or not snap.revision:
+            _clear_sweep_guide_cache(pane)
+            app_state.log('Sweep1: orientation marker snapshot unavailable; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        try:
+            kind, hit_index = session.hit(
+                snap.revision, _nsm.stable_id(pane), id(cmd),
+                _nsm.stable_id(guides), _nsm.stable_id(key),
+                rx, ry, shift=shift, ctrl=ctrl,
+            )
+        except _nsm.StaleSweepMarkerSnapshotError:
+            _clear_sweep_guide_cache(pane)
+            app_state.log('Sweep1: orientation marker snapshot is stale after view or guide change; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        if drawn_key != key:
+            _clear_sweep_guide_cache(pane)
+            app_state.log('Sweep1: orientation marker snapshot is stale after view or guide change; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        if kind == _nsm.HIT_ONE:
+            app_state.log(cmd.reverse_section(hit_index, app_state.ctx))
+        elif kind == _nsm.HIT_OVERLAP:
             app_state.log('Sweep1: direction markers overlap; change view to choose one explicitly')
+        elif kind == _nsm.HIT_MODIFIER_REFUSAL:
+            cmd.invalidate_mouse_selection('direction alignment requires an unmodified marker click')
+            app_state.log('Sweep1: direction alignment requires an unmodified marker click')
     redraw_cmdbar(); _tag_redraw_viewports()
     return True
 
