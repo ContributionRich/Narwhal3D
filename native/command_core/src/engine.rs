@@ -18,9 +18,10 @@
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::protocol::{
-    Arg, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step, StepKind,
-    Value,
+    Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step,
+    StepKind, Value,
 };
+use crate::rectangle::{self, RectangleState};
 use crate::text;
 use std::sync::{Arc, OnceLock};
 
@@ -41,6 +42,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Rectangle = 14,
 }
 
 impl CommandId {
@@ -59,6 +61,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            14 => Some(Self::Rectangle),
             _ => None,
         }
     }
@@ -78,6 +81,7 @@ impl CommandId {
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static RECTANGLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -356,6 +360,39 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
+            // `rectangle::RectangleState`; the descriptor supplies the canonical option list
+            // and initial steps.
+            Self::Rectangle => RECTANGLE
+                .get_or_init(|| {
+                    let mode = |name: &str| OptionSpec {
+                        name: name.into(),
+                        kind: OptionKind::Mode,
+                        default: None,
+                    };
+                    Arc::new(Descriptor {
+                        name: "Rectangle".into(),
+                        steps: vec![
+                            (rectangle::FIRST_PROMPT.into(), StepKind::Point),
+                            (rectangle::OTHER_PROMPT.into(), StepKind::Distance),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            mode("3Point"),
+                            mode("EdgeMidpoint"),
+                            mode("Vertical"),
+                            mode("Center"),
+                            mode("AroundCurve"),
+                            mode("Rounded"),
+                        ],
+                        preselect_names: 0,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -458,6 +495,10 @@ pub enum EffectKind {
     /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
+    /// One exact rectangle (#320): `nc_session_effect_points` gives the four ordered world
+    /// corners `{c0, c1, c2, c3}` and, when Rounded is active, a fifth entry `[radius, 0, 0]`;
+    /// the reply/claim `point` is `c0`.
+    CreateRectangle = 13,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -478,6 +519,8 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Four ordered world corners and optional Rounded corner radius.
+    CreateRectangle([[f64; 3]; 4], Option<f64>),
     Execute(Vec<Arg>),
 }
 
@@ -507,6 +550,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
+            Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -584,6 +628,10 @@ pub struct Session {
     /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
     /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
     frame: [[f64; 3]; 2],
+    /// The full active CPlane at the latest input (used by `Rectangle`).
+    cplane: CPlane,
+    /// State machine for `CommandId::Rectangle` (#320).
+    rectangle: Option<RectangleState>,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -625,6 +673,8 @@ impl Session {
             second: None,
             awaiting_second: false,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
+            rectangle: (command == Some(CommandId::Rectangle)).then(RectangleState::new),
         };
         session.after(0, step)
     }
@@ -643,6 +693,18 @@ impl Session {
 
     pub fn finished(&self) -> bool {
         self.state == State::Finished
+    }
+
+    /// Read-only snapshot of an active/awaiting Rectangle session's mode, step,
+    /// ortho/distance flags, and accepted points/scalar for host preview & UI (#320).
+    pub fn rectangle_state(&self) -> Result<rectangle::RectSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        let Some(rect) = &self.rectangle else {
+            return Err(Error::Unsupported);
+        };
+        Ok(rect.snapshot())
     }
 
     fn name(&self) -> &str {
@@ -752,6 +814,24 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Rectangle) => match self
+                        .rectangle
+                        .as_ref()
+                        .expect("Rectangle session owns RectangleState")
+                        .build_payload(&self.cplane)
+                    {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) if c == CommandId::Mirror => {
@@ -823,6 +903,9 @@ impl Session {
     /// MEASURED `LineCmd._sync_middle_prompt`: with BothSides on, the first prompt of
     /// the plain line is "Middle of line".
     fn first_prompt(&self) -> Option<&'static str> {
+        if let Some(rect) = &self.rectangle {
+            return rect.current_prompt();
+        }
         let both = matches!(
             self.protocol.option_value("BothSides"),
             Some(Value::Bool(true))
@@ -1141,8 +1224,13 @@ impl Session {
             revision,
             normal: ctx.cplane.z,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
             ..self.clone()
         };
+        if let Some(rect) = next.rectangle.as_mut() {
+            let step = rect.feed(&next.protocol, input, ctx);
+            return Ok(next.after(request, step));
+        }
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
                 // MEASURED `CircleCmd._feed`: a bare "diameter"/"radius" sets the size mode
@@ -1332,6 +1420,13 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y]) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::CreateRectangle(corners, radius) => {
+                let mut pts = corners.to_vec();
+                if let Some(r) = radius {
+                    pts.push([r, 0.0, 0.0]);
+                }
+                pts
+            }
             _ => Vec::new(),
         })
     }
@@ -1361,7 +1456,10 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreateRectangle
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }
@@ -1455,6 +1553,9 @@ impl Session {
                 let message = if let Payload::CreateCircle(_, radius, _) = pending.payload {
                     // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
                     format!("Created {text} (r={})", text::format_g(radius))
+                } else if let Payload::CreateRectangle(_, Some(radius)) = pending.payload {
+                    // MEASURED `RectangleCmd.execute`: f"Created {name} (corners R{radius:g})".
+                    format!("Created {text} (corners R{})", text::format_g(radius))
                 } else if creates {
                     format!("Created {text}")
                 } else {

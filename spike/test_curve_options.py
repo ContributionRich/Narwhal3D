@@ -61,8 +61,9 @@ class FakeCtx:
     def add_geometry(self, geom, base_name, layer_index=None):
         self.n += 1
         nm = f"{base_name}_{self.n}"
-        self.model.add_object(geom, nm, 0)
-        return nm, nm
+        oid, _ = self.model.add_object(geom, nm, 0)
+        self.model.register_blender_object(oid, nm)
+        return oid, nm
 
     def active_cplane(self):
         return self.plane

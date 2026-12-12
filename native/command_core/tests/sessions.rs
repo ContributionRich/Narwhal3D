@@ -2505,3 +2505,389 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+// ---------------------------------------------------------------- Rectangle (#320)
+
+fn rectangle(revision: u64) -> SessionHandle {
+    let config = SessionConfig {
+        version: ABI_VERSION,
+        size: size_of::<SessionConfig>() as u32,
+        command: 14, // CommandId::Rectangle
+        reserved: 0,
+        document_revision: revision,
+        context: ptr::null(),
+    };
+    let mut b = Buffers::new(256);
+    let mut r = b.record();
+    let created = unsafe { nc_session_create(&config, &mut r) };
+    assert_eq!(created.status, OK);
+    assert_eq!(seen(&r, &b).transition, 1);
+    created.session
+}
+
+fn rect_prompt(base: &str) -> String {
+    format!("{base} ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve  Rounded ):")
+}
+
+fn approx3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol && (a[2] - b[2]).abs() <= tol
+}
+
+#[test]
+fn rectangle_default_corners_and_non_world_cplane_and_elevation() {
+    // Default corners on World Top with elevation (#151): first corner z=3 sets plane.
+    let s = rectangle(10);
+    let r1 = feed(s, &text(1, 10, "w0,0,3")).unwrap();
+    assert_eq!(r1.transition, 1);
+    assert_eq!(r1.prompt, rect_prompt("Other corner or length"));
+    let r2 = feed(s, &text(2, 10, "w4,2,0")).unwrap();
+    assert_eq!((r2.transition, r2.effect_kind), (2, 13));
+    let pts = effect_points(s, 2, r2.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(approx3(pts[0], [0.0, 0.0, 3.0], 1e-12));
+    assert!(approx3(pts[1], [4.0, 0.0, 3.0], 1e-12));
+    assert!(approx3(pts[2], [4.0, 2.0, 3.0], 1e-12));
+    assert!(approx3(pts[3], [0.0, 2.0, 3.0], 1e-12));
+    let done = resolve(
+        s,
+        &outcome(2, r2.effect, 11, OUTCOME_APPLIED, "Rectangle 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Rectangle 1")
+    );
+    nc_session_destroy(s);
+
+    // Non-world active CPlane (Front: x=(1,0,0), y=(0,0,1), z=(0,-1,0)):
+    // typed local (1,2) and (5,7) must lie in world y=0, x in [1,5], z in [2,7].
+    let unit = b"Millimeters";
+    let front = ContextRecord {
+        version: ABI_VERSION,
+        size: size_of::<ContextRecord>() as u32,
+        origin: [0.0, 0.0, 0.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 0.0, 1.0],
+        zaxis: [0.0, -1.0, 0.0],
+        model_unit: unit.as_ptr(),
+        model_unit_len: unit.len(),
+        selection: ptr::null(),
+        selection_len: 0,
+    };
+    let s = rectangle(0);
+    let mut i1 = text(1, 0, "1,2");
+    i1.context = &front;
+    feed(s, &i1).unwrap();
+    let mut i2 = text(2, 0, "5,7");
+    i2.context = &front;
+    let eff = feed(s, &i2).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 2, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(approx3(pts[0], [1.0, 0.0, 2.0], 1e-12));
+    assert!(approx3(pts[1], [5.0, 0.0, 2.0], 1e-12));
+    assert!(approx3(pts[2], [5.0, 0.0, 7.0], 1e-12));
+    assert!(approx3(pts[3], [1.0, 0.0, 7.0], 1e-12));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rectangle_typed_length_width_and_enter_square_and_numeric_precedence() {
+    // At "Other corner or length:", typing "3" is length 3 (NOT 3Point!).
+    // Pressing Enter at "Width. Press Enter to use length:" makes a 3x3 square.
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "1,2,0")).unwrap();
+    let r2 = feed(s, &text(2, 0, "3")).unwrap();
+    assert_eq!(r2.transition, 1);
+    assert_eq!(r2.prompt, rect_prompt("Width. Press Enter to use length"));
+    let eff = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 3, eff.effect).unwrap();
+    assert!(approx3(pts[0], [1.0, 2.0, 0.0], 1e-12));
+    assert!(approx3(pts[2], [4.0, 5.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // Zero length / zero width re-prompt without ending the command.
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let bad_len = feed(s, &text(2, 0, "0")).unwrap();
+    assert_eq!(bad_len.transition, 1);
+    assert_eq!(bad_len.message, "Rectangle: the length must not be zero");
+    assert_eq!(bad_len.prompt, rect_prompt("Other corner or length"));
+    feed(s, &text(3, 0, "10")).unwrap();
+    let bad_w = feed(s, &text(4, 0, "0")).unwrap();
+    assert_eq!(bad_w.transition, 1);
+    assert_eq!(bad_w.message, "Rectangle: the width must not be zero");
+    assert_eq!(
+        bad_w.prompt,
+        rect_prompt("Width. Press Enter to use length")
+    );
+    let eff = feed(s, &text(5, 0, "6")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 5, eff.effect).unwrap();
+    assert!(approx3(pts[2], [10.0, 6.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rectangle_center_3point_vertical_and_rounded_variants() {
+    // Center mode at elevation z=2 (#151): centre (5,3,2), corner (10,6,0) -> [0..10]x[0..6] at z=2.
+    let s = rectangle(0);
+    let r = feed(s, &text(1, 0, "Center")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Center"));
+    assert_eq!(
+        r.message,
+        "Rectangle: Center mode -- pick the centre, then a corner."
+    );
+    let r = feed(s, &text(2, 0, "w5,3,2")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Corner"));
+    let eff = feed(s, &text(3, 0, "w10,6,0")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 3, eff.effect).unwrap();
+    assert!(approx3(pts[0], [0.0, 0.0, 2.0], 1e-12));
+    assert!(approx3(pts[2], [10.0, 6.0, 2.0], 1e-12));
+    nc_session_destroy(s);
+
+    // 3Point mode: rotated 3-4-5 edge from (0,0,0) to (3,4,0), side at (-4,3,0) -> width 5.
+    let s = rectangle(0);
+    let r = feed(s, &text(1, 0, "3P")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Corner 1"));
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "3,4,0")).unwrap();
+    let eff = feed(s, &text(4, 0, "-4,3,0")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[1], [3.0, 4.0, 0.0], 1e-12));
+    assert!(approx3(pts[2], [-1.0, 7.0, 0.0], 1e-12));
+    assert!(approx3(pts[3], [-4.0, 3.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // Vertical mode: edge (0,0,0)->(4,0,0), Enter uses width=4, pick below z=-1 -> z=-4.
+    let s = rectangle(0);
+    let r = feed(s, &text(1, 0, "Vertical")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Start of edge"));
+    assert_eq!(r.message, "");
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "4,0,0")).unwrap();
+    let r = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Choose rectangle"));
+    let eff = feed(s, &text(5, 0, "2,0,-1")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 5, eff.effect).unwrap();
+    assert!(approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[1], [4.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[2], [4.0, 0.0, -4.0], 1e-12));
+    assert!(approx3(pts[3], [0.0, 0.0, -4.0], 1e-12));
+    nc_session_destroy(s);
+
+    // Rounded + pass-through point on R2 arc at (2 - sqrt(2), 2 - sqrt(2), 0):
+    // must solve back to radius = 2.0 and format "Created Rectangle 1 (corners R2)".
+    let s = rectangle(5);
+    feed(s, &text(1, 5, "Rounded")).unwrap();
+    feed(s, &text(2, 5, "0,0,0")).unwrap();
+    let r = feed(s, &text(3, 5, "10,6,0")).unwrap();
+    assert_eq!(
+        r.prompt,
+        rect_prompt("Radius or point for rounded corner to pass through")
+    );
+    let pt = 2.0 - 2.0_f64.sqrt();
+    let eff = feed(s, &point(4, 5, [pt, pt, 0.0])).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 5);
+    assert!((pts[4][0] - 2.0).abs() < 1e-12, "got r={}", pts[4][0]);
+    let done = resolve(
+        s,
+        &outcome(4, eff.effect, 6, OUTCOME_APPLIED, "Rectangle 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Rectangle 1 (corners R2)")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rectangle_refusals_invalid_retry_and_enter_escape_cancel() {
+    // Unsupported options refuse explicitly by name without changing state.
+    let s = rectangle(0);
+    for opt in ["EdgeMidpoint", "AroundCurve"] {
+        let r = feed(s, &text(if opt == "EdgeMidpoint" { 1 } else { 2 }, 0, opt)).unwrap();
+        assert_eq!(r.transition, 1);
+        assert_eq!(
+            r.message,
+            format!("Rectangle: the {opt} option is not implemented yet")
+        );
+        assert_eq!(r.prompt, rect_prompt("First corner of rectangle"));
+    }
+    // Invalid input retries at the same step.
+    let typo = feed(s, &text(3, 0, "not_a_point")).unwrap();
+    assert_eq!(typo.transition, 1);
+    assert_eq!(typo.prompt, rect_prompt("First corner of rectangle"));
+    // Vertical after first point refuses and stays at Other corner.
+    feed(s, &text(4, 0, "0,0,0")).unwrap();
+    let late_v = feed(s, &text(5, 0, "Vertical")).unwrap();
+    assert_eq!(late_v.transition, 1);
+    assert_eq!(
+        late_v.message,
+        "Rectangle: Vertical is chosen before the first point"
+    );
+    assert_eq!(late_v.prompt, rect_prompt("Other corner or length"));
+    // Escape cancels with no effect.
+    let esc = feed(s, &input(6, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.effect, esc.message.as_str()),
+        (4, 0, "Rectangle cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Zero-area default & Center & oversized Rounded radius refuse with no effect.
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let flat = feed(s, &text(2, 0, "10,0,0")).unwrap();
+    assert_eq!(flat.transition, 4);
+    assert!(flat.message.contains("no area"));
+    nc_session_destroy(s);
+
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "Rounded")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "10,6,0")).unwrap();
+    let big = feed(s, &text(4, 0, "4")).unwrap();
+    assert_eq!(big.transition, 4);
+    assert!(big.message.contains("larger than half the shorter side"));
+    nc_session_destroy(s);
+
+    // Enter at first corner cancels cleanly.
+    let s = rectangle(0);
+    let done = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (done.transition, done.effect, done.message.as_str()),
+        (4, 0, "Rectangle cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+fn rect_state(s: SessionHandle) -> Result<RectangleStateRecord, i32> {
+    let mut rec = RectangleStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<RectangleStateRecord>() as u32,
+        mode: 0,
+        step: 0,
+        flags: 0,
+        point_count: 0,
+        scalar: 0.0,
+        points: [[0.0; 3]; 4],
+    };
+    match unsafe { nc_session_rectangle_state(s, &mut rec) } {
+        OK => Ok(rec),
+        status => Err(status),
+    }
+}
+
+#[test]
+fn rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection() {
+    use narwhal_command_core::rectangle::{
+        RectMode, RectStep, RECT_FLAG_HAS_TYPED_LENGTH, RECT_FLAG_HAS_VERT_HEIGHT,
+        RECT_FLAG_PERMITS_ORTHO, RECT_FLAG_ROUNDED, RECT_FLAG_STEP_DISTANCE,
+    };
+
+    // 1. State query tracks accepted points, mode, step, flags, and scalar without re-parsing.
+    let s = rectangle(0);
+    let st = rect_state(s).unwrap();
+    assert_eq!(
+        (st.mode, st.step, st.point_count),
+        (RectMode::Default as u32, RectStep::FirstCorner as u32, 0)
+    );
+    assert_ne!(st.flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    assert_eq!(st.flags & RECT_FLAG_STEP_DISTANCE, 0);
+
+    feed(s, &text(1, 0, "1,2,3")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.step, RectStep::OtherOrLength as u32);
+    assert_eq!(st.point_count, 1);
+    assert!(approx3(st.points[0], [1.0, 2.0, 3.0], 1e-12));
+    assert_eq!(st.flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    assert_ne!(st.flags & RECT_FLAG_STEP_DISTANCE, 0);
+
+    feed(s, &text(2, 0, "10")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.step, RectStep::Width as u32);
+    assert_ne!(st.flags & RECT_FLAG_HAS_TYPED_LENGTH, 0);
+    assert!((st.scalar - 10.0).abs() < 1e-12);
+
+    feed(s, &text(3, 0, "Rounded")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_ne!(st.flags & RECT_FLAG_ROUNDED, 0);
+
+    // Non-Rectangle session returns UNSUPPORTED; closed session returns CLOSED; null -> MALFORMED.
+    let (pt_s, _) = create(0);
+    assert_eq!(rect_state(pt_s).err(), Some(UNSUPPORTED));
+    nc_session_destroy(pt_s);
+    assert_eq!(
+        unsafe { nc_session_rectangle_state(s, ptr::null_mut()) },
+        MALFORMED
+    );
+    feed(s, &input(4, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(rect_state(s).err(), Some(CLOSED));
+    nc_session_destroy(s);
+
+    // 2. Rounded with radius == 0 emits a plain 4-point sharp rectangle (no degenerate arcs).
+    let s = rectangle(10);
+    feed(s, &text(1, 10, "Rounded")).unwrap();
+    feed(s, &text(2, 10, "0,0,0")).unwrap();
+    feed(s, &text(3, 10, "10,6,0")).unwrap();
+    let eff = feed(s, &text(4, 10, "0")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4, "r=0 emits plain 4-corner rectangle");
+    let done = resolve(
+        s,
+        &outcome(4, eff.effect, 11, OUTCOME_APPLIED, "Rectangle 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Rectangle 1")
+    );
+    nc_session_destroy(s);
+
+    // 3. Elevated 3Point matches bridge.py::make_rectangle_3point (projects onto active CPlane w=0).
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "3Point")).unwrap();
+    feed(s, &text(2, 0, "w0,0,5")).unwrap();
+    feed(s, &text(3, 0, "w3,4,5")).unwrap();
+    let eff = feed(s, &text(4, 0, "w-4,3,5")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[1], [3.0, 4.0, 0.0], 1e-12));
+    assert!(approx3(pts[2], [-1.0, 7.0, 0.0], 1e-12));
+    assert!(approx3(pts[3], [-4.0, 3.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // 4. Vertical with elevated edge end b=(4,0,3) projects b into active CPlane through a=(0,0,0)
+    // so the edge stays horizontal and the vertical height equals the typed height (5.0).
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "Vertical")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "w4,0,3")).unwrap();
+    feed(s, &text(4, 0, "5")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.mode, RectMode::Vertical as u32);
+    assert_ne!(st.flags & RECT_FLAG_HAS_VERT_HEIGHT, 0);
+    assert!((st.scalar - 5.0).abs() < 1e-12);
+    let eff = feed(s, &text(5, 0, "w2,0,1")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 5, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[1], [4.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[2], [4.0, 0.0, 5.0], 1e-12));
+    assert!(approx3(pts[3], [0.0, 0.0, 5.0], 1e-12));
+    nc_session_destroy(s);
+}

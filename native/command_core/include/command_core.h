@@ -47,6 +47,7 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_RECTANGLE 14u /* #320: corners, length/width, Center, 3Point, Vertical, Rounded in active CPlane; EdgeMidpoint/AroundCurve refused by name */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,8 +77,47 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* One exact rectangle (#320): nc_session_effect_points gives the four ordered world corners
+ * {c0, c1, c2, c3} and, when Rounded is active, a fifth entry {radius, 0, 0}; point[] = c0.
+ * APPLIED as CREATE_POINT; when Rounded is active the message adds " (corners R<%g>)". */
+#define NC_EFFECT_CREATE_RECTANGLE 13u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
+
+/* Active Rectangle session state (#320): read-only snapshot for host preview,
+ * command-bar step kind, ortho permission and axis constraint. */
+#define NC_RECT_MODE_DEFAULT 0u
+#define NC_RECT_MODE_CENTER 1u
+#define NC_RECT_MODE_3POINT 2u
+#define NC_RECT_MODE_VERTICAL 3u
+
+#define NC_RECT_STEP_FIRST_CORNER 0u
+#define NC_RECT_STEP_OTHER_OR_LENGTH 1u
+#define NC_RECT_STEP_WIDTH 2u
+#define NC_RECT_STEP_CENTER 3u
+#define NC_RECT_STEP_CENTER_CORNER 4u
+#define NC_RECT_STEP_3POINT_CORNER1 5u
+#define NC_RECT_STEP_3POINT_CORNER2 6u
+#define NC_RECT_STEP_3POINT_OPPOSITE 7u
+#define NC_RECT_STEP_VERT_START 8u
+#define NC_RECT_STEP_VERT_END 9u
+#define NC_RECT_STEP_VERT_HEIGHT 10u
+#define NC_RECT_STEP_VERT_SIDE 11u
+#define NC_RECT_STEP_ROUNDED_RADIUS 12u
+
+#define NC_RECT_FLAG_ROUNDED 1u
+#define NC_RECT_FLAG_STEP_DISTANCE 2u
+#define NC_RECT_FLAG_PERMITS_ORTHO 4u
+#define NC_RECT_FLAG_HAS_TYPED_LENGTH 8u
+#define NC_RECT_FLAG_HAS_VERT_HEIGHT 16u
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t mode, step;
+    uint32_t flags, point_count;
+    double scalar;       /* typed length or vertical height, else 0.0 */
+    double points[4][3]; /* accepted world points in order (0..point_count) */
+} NcRectangleState;
 
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
@@ -208,6 +248,8 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+/* Read-only snapshot of an active/awaiting Rectangle session (#320). */
+int32_t nc_session_rectangle_state(NcSession session, NcRectangleState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
