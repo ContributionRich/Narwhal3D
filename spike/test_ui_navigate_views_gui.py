@@ -83,7 +83,11 @@ def vec_delta(a, b):
 
 
 def run():
-    yield 0.4
+    deadline = time.monotonic() + 45
+    while not (os.environ.get("NARWHAL3D_UI_READY") == "1"
+               and not ui._viewports_in_progress and ui._viewport_count() == 4):
+        check(time.monotonic() < deadline, "four-pane layout ready within 45s")
+        yield 0.2
     areas = list(ui._view3d_areas())
     persp_area = next((a for a in areas if ui._view3d_space(a).region_3d.is_perspective), None)
     ortho_area = next((a for a in areas if not ui._view3d_space(a).region_3d.is_perspective), None)
