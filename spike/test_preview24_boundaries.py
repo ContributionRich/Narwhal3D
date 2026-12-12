@@ -151,6 +151,57 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_extrudecrv_native_route_and_protocol_guards(self):
+        rect = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)]
+        before = native._extrudecrv_calls
+        rows = native.extrudecrv([rect], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (8.0, 9.0, -2.0), both_sides=True)
+        self.assertEqual(native._extrudecrv_calls, before + 1)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows[3], [(0.0, 0.0, 2.0), (0.0, 0.0, -2.0)])
+        self.assertEqual(native.extrudecrv([], (0, 0, 0), (0, 0, 1), (0, 0, 2)), [])
+
+        # Production preview_extrudecrv route (untapered) via ctypes with stubbed curve sampling.
+        fake_bridge = types.SimpleNamespace(
+            sample_curve_xyz=lambda _g, _n: list(rect),
+            profile_normal=lambda _g: (0.0, 0.0, 1.0),
+        )
+        cmd = types.SimpleNamespace(opt={"BothSides": True})
+        with patch.dict(sys.modules, {"narwhal3d.bridge": fake_bridge}), \
+             patch.object(sys.modules["narwhal3d"], "bridge", fake_bridge, create=True):
+            got = preview.preview_extrudecrv(["c1"], (8.0, 9.0, -2.0), cplane.WORLD_TOP,
+                                           lambda n: object() if n == "c1" else None, cmd=cmd)
+        self.assertEqual(got, rows)
+        self.assertEqual(native._extrudecrv_calls, before + 3)
+
+        # Protocol guards: excessive meta.rows / meta.values, pass-2 mismatch, non-monotonic offsets.
+        def bad_meta(rows_val, values_val, status=-3):
+            def _fn(*args):
+                m = C.cast(args[-1], C.POINTER(native.ExtrudeCrvMetadata)).contents
+                m.rows, m.values = rows_val, values_val
+                return status
+            return _fn
+        for bad in (bad_meta(native.MAX_EXTRUDECRV_ROWS + 1, 6),
+                    bad_meta(1, native.MAX_EXTRUDECRV_VALUES + 3),
+                    bad_meta(0, 3, status=0)):
+            with patch.object(native, "_extrudecrv_binding", return_value=bad):
+                with self.assertRaises(native.NativePreviewError):
+                    native.extrudecrv([rect], (0, 0, 0), (0, 0, 1), (0, 0, 2))
+
+        calls = [0]
+        def bad_pass2(*args):
+            calls[0] += 1
+            m = C.cast(args[-1], C.POINTER(native.ExtrudeCrvMetadata)).contents
+            if calls[0] == 1:
+                m.rows, m.values = 2, 12
+                return -3
+            m.rows, m.values = 2, 12
+            offs = C.cast(args[-3], C.POINTER(C.c_size_t))
+            offs[0], offs[1], offs[2] = 0, 3, 2  # non-monotonic
+            return 0
+        with patch.object(native, "_extrudecrv_binding", return_value=bad_pass2):
+            with self.assertRaises(native.NativePreviewError):
+                native.extrudecrv([rect], (0, 0, 0), (0, 0, 1), (0, 0, 2))
+
 
 if __name__ == "__main__":
     unittest.main()
