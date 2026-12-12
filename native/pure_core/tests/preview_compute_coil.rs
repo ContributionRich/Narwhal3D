@@ -3,6 +3,8 @@
 //! Independent literal controls, option/stage coverage, and transactional C ABI
 //! tests for `preview_compute_coil`.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::coil::narwhal_pure_core_coil_preview;
 use narwhal_pure_core::preview_compute_coil::{
     compute_coil_preview, narwhal_pure_core_preview_compute_coil_v1, CoilPreviewMetadata,
@@ -478,4 +480,166 @@ fn abi_transactional_pointers_alignment_overlap_and_refusals() {
             assert_eq!(off, [99; 8]);
         }
     }
+}
+
+#[test]
+fn abi_uninitialized_maybeuninit_outputs_and_sentinel_controls() {
+    let req = base_request();
+    let expected = invoke_two_pass(&req);
+    assert_eq!(expected.len(), 2);
+
+    // Pass 1 into completely uninitialized MaybeUninit<CoilPreviewMetadata>.
+    let mut meta1_uninit = MaybeUninit::<CoilPreviewMetadata>::uninit();
+    let rc1 = unsafe {
+        narwhal_pure_core_preview_compute_coil_v1(
+            &req,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            meta1_uninit.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc1, ERR_SIZE);
+    let meta1 = unsafe { meta1_uninit.assume_init() };
+    assert_eq!(
+        meta1,
+        CoilPreviewMetadata {
+            values: 81,
+            rows: 2
+        }
+    );
+
+    // Pass 2 into completely uninitialized MaybeUninit<f64> / MaybeUninit<usize> / MaybeUninit<Metadata>
+    // with trailing sentinel guards outside the written span.
+    const TAIL_F64_SENTINEL: f64 = -98765.4321;
+    const TAIL_USIZE_SENTINEL: usize = 0x5A5A_5A5A;
+    let mut pos_uninit = vec![MaybeUninit::<f64>::uninit(); meta1.values + 2];
+    pos_uninit[meta1.values] = MaybeUninit::new(TAIL_F64_SENTINEL);
+    pos_uninit[meta1.values + 1] = MaybeUninit::new(TAIL_F64_SENTINEL);
+    let mut off_uninit = vec![MaybeUninit::<usize>::uninit(); meta1.rows + 3];
+    off_uninit[meta1.rows + 1] = MaybeUninit::new(TAIL_USIZE_SENTINEL);
+    off_uninit[meta1.rows + 2] = MaybeUninit::new(TAIL_USIZE_SENTINEL);
+    let mut meta2_uninit = MaybeUninit::<CoilPreviewMetadata>::uninit();
+
+    let rc2 = unsafe {
+        narwhal_pure_core_preview_compute_coil_v1(
+            &req,
+            pos_uninit.as_mut_ptr().cast::<f64>(),
+            pos_uninit.len(),
+            off_uninit.as_mut_ptr().cast::<usize>(),
+            off_uninit.len(),
+            meta2_uninit.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc2, 0);
+    let meta2 = unsafe { meta2_uninit.assume_init() };
+    assert_eq!(meta2, meta1);
+    assert_eq!(
+        unsafe { pos_uninit[meta1.values].assume_init() }.to_bits(),
+        TAIL_F64_SENTINEL.to_bits()
+    );
+    assert_eq!(
+        unsafe { pos_uninit[meta1.values + 1].assume_init() }.to_bits(),
+        TAIL_F64_SENTINEL.to_bits()
+    );
+    assert_eq!(
+        unsafe { off_uninit[meta1.rows + 1].assume_init() },
+        TAIL_USIZE_SENTINEL
+    );
+    assert_eq!(
+        unsafe { off_uninit[meta1.rows + 2].assume_init() },
+        TAIL_USIZE_SENTINEL
+    );
+
+    let offsets: Vec<usize> = off_uninit[..meta2.rows + 1]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(offsets, vec![0, 2, 27]);
+    let positions: Vec<f64> = pos_uninit[..meta2.values]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    let actual: Vec<Vec<[f64; 3]>> = offsets
+        .windows(2)
+        .map(|w| {
+            positions[w[0] * 3..w[1] * 3]
+                .chunks_exact(3)
+                .map(|c| [c[0], c[1], c[2]])
+                .collect()
+        })
+        .collect();
+    assert_eq!(actual, expected);
+
+    // Zero-row stage into MaybeUninit metadata + sentinel buffers -> zero writes to buffers.
+    let mut empty_req = base_request();
+    empty_req.axis_kind = AXIS_KIND_LIVE_CURSOR;
+    empty_req.cursor = empty_req.start;
+    let mut empty_meta = MaybeUninit::<CoilPreviewMetadata>::uninit();
+    let mut guard_pos = [TAIL_F64_SENTINEL; 4];
+    let mut guard_off = [TAIL_USIZE_SENTINEL; 2];
+    let rc_empty = unsafe {
+        narwhal_pure_core_preview_compute_coil_v1(
+            &empty_req,
+            guard_pos.as_mut_ptr(),
+            guard_pos.len(),
+            guard_off.as_mut_ptr(),
+            guard_off.len(),
+            empty_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc_empty, 0);
+    assert_eq!(
+        unsafe { empty_meta.assume_init() },
+        CoilPreviewMetadata { values: 0, rows: 0 }
+    );
+    assert_eq!(guard_pos, [TAIL_F64_SENTINEL; 4]);
+    assert_eq!(guard_off, [TAIL_USIZE_SENTINEL; 2]);
+
+    // Short-buffer sentinel controls with uninitialized metadata -> ERR_SIZE, buffers untouched.
+    let mut short_meta = MaybeUninit::<CoilPreviewMetadata>::uninit();
+    let mut short_pos = vec![TAIL_F64_SENTINEL; meta1.values];
+    let mut short_off = vec![TAIL_USIZE_SENTINEL; meta1.rows + 1];
+    let rc_short_pos = unsafe {
+        narwhal_pure_core_preview_compute_coil_v1(
+            &req,
+            short_pos.as_mut_ptr(),
+            meta1.values - 1,
+            short_off.as_mut_ptr(),
+            short_off.len(),
+            short_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc_short_pos, ERR_SIZE);
+    assert_eq!(unsafe { short_meta.assume_init() }, meta1);
+    assert!(short_pos
+        .iter()
+        .all(|v| v.to_bits() == TAIL_F64_SENTINEL.to_bits()));
+    assert!(short_off.iter().all(|v| *v == TAIL_USIZE_SENTINEL));
+
+    // Error sentinel controls (ERR_INPUT and ERR_POINTER) -> zero writes to metadata or buffers.
+    let sentinel_meta = CoilPreviewMetadata {
+        values: 0xDEAD,
+        rows: 0xBEEF,
+    };
+    let mut err_meta = sentinel_meta;
+    let mut bad_req = base_request();
+    bad_req.turns_opt = f64::NAN;
+    let rc_input = unsafe {
+        narwhal_pure_core_preview_compute_coil_v1(
+            &bad_req,
+            short_pos.as_mut_ptr(),
+            short_pos.len(),
+            short_off.as_mut_ptr(),
+            short_off.len(),
+            &mut err_meta,
+        )
+    };
+    assert_eq!(rc_input, ERR_INPUT);
+    assert_eq!(err_meta, sentinel_meta);
+    assert!(short_pos
+        .iter()
+        .all(|v| v.to_bits() == TAIL_F64_SENTINEL.to_bits()));
+    assert!(short_off.iter().all(|v| *v == TAIL_USIZE_SENTINEL));
 }

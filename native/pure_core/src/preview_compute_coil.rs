@@ -9,7 +9,8 @@
 //! authoritative curves, faces, or manufacturing recipes.
 
 use std::f64::consts::TAU;
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 pub const ERR_POINTER: i32 = -1;
 pub const ERR_INPUT: i32 = -2;
@@ -349,14 +350,11 @@ pub fn compute_coil_preview(req: &CoilPreviewRequest) -> Result<Vec<Vec<Point>>,
     Ok(vec![vec![start, end], coil_points])
 }
 
-fn range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     Some((ptr as usize, (ptr as usize).checked_add(bytes)?))
 }
 
@@ -396,17 +394,17 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_compute_coil_v1(
     row_offsets_capacity: usize,
     metadata: *mut CoilPreviewMetadata,
 ) -> i32 {
-    let Some(mr) = range(metadata.cast_const(), 1) else {
+    let Some(mr) = byte_range(metadata.cast_const(), 1) else {
         return ERR_POINTER;
     };
-    let Some(rr) = range(request, 1) else {
+    let Some(rr) = byte_range(request, 1) else {
         return ERR_POINTER;
     };
     if overlaps(mr, rr) {
         return ERR_POINTER;
     }
     let pr = if positions_capacity != 0 {
-        let Some(r) = range(positions.cast_const(), positions_capacity) else {
+        let Some(r) = byte_range(positions.cast_const(), positions_capacity) else {
             return ERR_POINTER;
         };
         if overlaps(r, mr) || overlaps(r, rr) {
@@ -417,7 +415,7 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_compute_coil_v1(
         None
     };
     if row_offsets_capacity != 0 {
-        let Some(or) = range(row_offsets.cast_const(), row_offsets_capacity) else {
+        let Some(or) = byte_range(row_offsets.cast_const(), row_offsets_capacity) else {
             return ERR_POINTER;
         };
         if overlaps(or, mr) || overlaps(or, rr) {
@@ -430,8 +428,8 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_compute_coil_v1(
         }
     }
 
-    // SAFETY: `range(request, 1)` validated non-null, alignment, and non-overlap.
-    let req = unsafe { *request };
+    // SAFETY: `byte_range(request, 1)` validated non-null, alignment, and non-overlap.
+    let req = unsafe { request.read() };
     let rows = match compute_coil_preview(&req) {
         Ok(v) => v,
         Err(code) => return code,
@@ -449,30 +447,40 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_compute_coil_v1(
         rows: row_count,
     };
     if positions_capacity < total_values || row_offsets_capacity < offsets_needed {
-        // SAFETY: `range(metadata, 1)` validated writable non-overlapping pointer.
-        unsafe { *metadata = meta };
+        // SAFETY: `byte_range(metadata, 1)` validated writable non-overlapping pointer;
+        // `ptr::write` initializes potentially uninitialized caller storage.
+        unsafe { ptr::write(metadata, meta) };
         return ERR_SIZE;
     }
 
     if row_count != 0 {
-        // SAFETY: capacities and non-overlapping ranges were validated above.
-        let pos_slice = unsafe { std::slice::from_raw_parts_mut(positions, total_values) };
-        for (dst, val) in pos_slice.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *val;
+        let mut pos_cursor = 0usize;
+        for pt in rows.iter().flatten() {
+            // SAFETY: `pos_cursor + 3 <= total_values <= positions_capacity`;
+            // `positions` passed `raw_span_is_valid` and pairwise disjointness
+            // checks. `copy_nonoverlapping` avoids forming `&mut [f64]` over
+            // potentially uninitialized caller storage.
+            unsafe {
+                ptr::copy_nonoverlapping(pt.as_ptr(), positions.add(pos_cursor), 3);
+            }
+            pos_cursor += 3;
         }
-        let off_slice = unsafe { std::slice::from_raw_parts_mut(row_offsets, offsets_needed) };
-        let mut cursor = 0usize;
-        let mut off_iter = off_slice.iter_mut();
-        if let Some(first) = off_iter.next() {
-            *first = 0;
-        }
-        for (row, dst) in rows.iter().zip(off_iter) {
-            cursor += row.len();
-            *dst = cursor;
+        // SAFETY: `offsets_needed == row_count + 1 <= row_offsets_capacity`;
+        // `row_offsets` passed `raw_span_is_valid` and pairwise disjointness
+        // checks. `ptr::write` avoids forming `&mut [usize]` over potentially
+        // uninitialized caller storage.
+        unsafe {
+            ptr::write(row_offsets, 0);
+            let mut off_cursor = 0usize;
+            for (idx, row) in rows.iter().enumerate() {
+                off_cursor += row.len();
+                ptr::write(row_offsets.add(idx + 1), off_cursor);
+            }
         }
     }
 
-    // SAFETY: `range(metadata, 1)` validated writable non-overlapping pointer.
-    unsafe { *metadata = meta };
+    // SAFETY: `byte_range(metadata, 1)` validated writable non-overlapping pointer;
+    // `ptr::write` initializes potentially uninitialized caller storage.
+    unsafe { ptr::write(metadata, meta) };
     0
 }
