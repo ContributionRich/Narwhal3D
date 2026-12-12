@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -76,6 +76,20 @@ class ModelingReader:
                 return workflow._exchange(dict(op='external_modeling_result', binding=binding, **arguments))
             except ai_assistant.WorkflowUnavailable:
                 raise ReadError('object_not_found') from None
+        if tool == 'narwhal.model_cancel':
+            try:
+                outcome = workflow._exchange(dict(op='cancel_external_modeling', binding=binding, **arguments))
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('object_not_found') from None
+            if outcome.get('status') == 'cancelled':
+                from . import ui
+                pending = ui._ai.get('modeling_pending')
+                if (pending is not None and pending.get('external')
+                        and pending.get('workflow') is workflow
+                        and pending.get('job') is None
+                        and pending.get('descriptor', {}).get('ticket', {}).get('call_id') == arguments['request_id']):
+                    ui._ai.pop('modeling_pending', None)
+            return outcome
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
             return dict(status='busy', applied=False)
