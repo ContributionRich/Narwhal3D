@@ -164,3 +164,101 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+_TRIM_LOOP_MAX_TRIMS = 1 << 20
+_TRIM_LOOP_MAX_POINTS = 1 << 20
+_trim_loop_cache = None
+_trim_loop_calls = 0
+
+
+def _trim_loop_binding():
+    global _trim_loop_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _trim_loop_cache is not None and _trim_loop_cache[0] == key:
+        return _trim_loop_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _trim_loop_cache is not None and _trim_loop_cache[0] == key:
+            return _trim_loop_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_trim_loop_stitch_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.POINTER(C.c_uint8), C.c_size_t,
+                C.c_double,
+                C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_size_t),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _trim_loop_cache = key, fn
+        return fn
+
+
+def stitch_trim_loop_3d(edges, tol=1e-7):
+    """Display-only oriented edge-sample stitching for trimmed planar face loops."""
+    global _trim_loop_calls
+    fn = _trim_loop_binding()
+    tol_f = _scalar(tol)
+    flat = array.array("d")
+    counts = []
+    rev_flags = bytearray()
+    total_points = 0
+    for edge_entry in edges:
+        if len(counts) >= _TRIM_LOOP_MAX_TRIMS:
+            raise PreviewInputError("trim loop exceeds maximum trim count")
+        try:
+            pts_seq, is_reversed = edge_entry
+        except (TypeError, ValueError) as exc:
+            raise PreviewInputError("trim edge entry must be (points, is_reversed)") from exc
+        edge_count = 0
+        for p in pts_seq:
+            if total_points >= _TRIM_LOOP_MAX_POINTS:
+                raise PreviewInputError("trim loop exceeds maximum point count")
+            flat.extend(_point(p))
+            edge_count += 1
+            total_points += 1
+        counts.append(edge_count)
+        rev_flags.append(1 if bool(is_reversed) else 0)
+
+    trim_count = len(counts)
+    pts_ptr = (C.c_double * len(flat)).from_buffer(flat) if total_points else None
+    counts_ptr = (C.c_size_t * trim_count)(*counts) if trim_count else None
+    rev_ptr = (C.c_uint8 * trim_count).from_buffer(rev_flags) if trim_count else None
+
+    out_count = C.c_size_t(0)
+    code = fn(pts_ptr, total_points, counts_ptr, rev_ptr, trim_count, tol_f,
+              None, 0, C.byref(out_count))
+    if code == -2:
+        raise PreviewInputError("native trim loop refused nonfinite, malformed or excessive input")
+    if code == 0:
+        if out_count.value != 0:
+            raise NativePreviewError("native trim loop returned non-zero count for zero capacity")
+        _trim_loop_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native trim loop protocol status {code}")
+
+    needed = out_count.value
+    if needed == 0 or needed > total_points or needed > _TRIM_LOOP_MAX_POINTS:
+        raise NativePreviewError("native trim loop returned invalid output count")
+
+    output = array.array("d", bytes(needed * 3 * 8))
+    written = C.c_size_t(0)
+    code = fn(pts_ptr, total_points, counts_ptr, rev_ptr, trim_count, tol_f,
+              (C.c_double * (needed * 3)).from_buffer(output), needed, C.byref(written))
+    if code == -2:
+        raise PreviewInputError("native trim loop refused nonfinite, malformed or excessive input")
+    if code != 0 or written.value != needed:
+        raise NativePreviewError(f"native trim loop protocol status {code}")
+    _trim_loop_calls += 1
+    return list(zip(output[0::3], output[1::3], output[2::3]))

@@ -948,6 +948,8 @@
       "native/pure_core/tests/fixtures/earclip24_safety.json",
       "native/pure_core/tests/preview24_api.h",
       "native/pure_core/tests/preview24_golden.rs",
+      "native/pure_core/tests/preview_compute_trim_loop_display.rs",
+      "native/pure_core/src/preview_compute_trim_loop_display.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/tests/nurbs_golden.rs",
       "native/pure_core/tests/arclength_golden.rs",

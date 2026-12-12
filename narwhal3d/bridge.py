@@ -1178,15 +1178,16 @@ def _weld_shading(bm, sharp_deg: float = 40.0):
 def _loop_points_3d(brep, loop, tolerance: float = CURVE_CHORD_TOL, tol: float = 1e-7):
     """Ordered 3-D boundary points of a brep face loop, from its edge curves.
 
-    There is no parameter-space trim curve in rhino3dm, but each trim's
-    `EdgeIndex` points at a real 3-D edge. We walk the loop's trims in order,
-    sample each edge (respecting
-    `IsReversed`), and concatenate, dropping duplicate join points and the
-    closing duplicate. A linear edge needs one segment; a curved edge is sampled
-    ADAPTIVELY from its length and `tolerance`, so a cap's circular boundary is
-    as smooth as the circle curve that made it.
+    Samples each non-singular 3-D edge at the host boundary, then delegates
+    oriented concatenation, strict-tolerance join deduplication, and closure
+    stripping to `native_preview.stitch_trim_loop_3d`.
     """
-    pts = []
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+
+    edges = []
     for ti in range(len(loop.Trims)):
         trim = loop.Trims[ti]
         ei = trim.EdgeIndex
@@ -1199,18 +1200,13 @@ def _loop_points_3d(brep, loop, tolerance: float = CURVE_CHORD_TOL, tol: float =
             linear = False
         steps = 1 if linear else _edge_display_segments(edge, tolerance)
         d = edge.Domain
-        samples = [edge.PointAt(d.T0 + (d.T1 - d.T0) * k / steps)
-                   for k in range(steps + 1)]
-        if getattr(trim, "IsReversed", False):
-            samples.reverse()
-        for p in samples:
-            xyz = (p.X, p.Y, p.Z)
-            if pts and _dist3(pts[-1], xyz) < tol:
-                continue
-            pts.append(xyz)
-    while len(pts) > 1 and _dist3(pts[0], pts[-1]) < tol:
-        pts.pop()
-    return pts
+        samples = [
+            (p.X, p.Y, p.Z)
+            for k in range(steps + 1)
+            for p in (edge.PointAt(d.T0 + (d.T1 - d.T0) * k / steps),)
+        ]
+        edges.append((samples, bool(getattr(trim, "IsReversed", False))))
+    return native_preview.stitch_trim_loop_3d(edges, tol=tol)
 
 
 def _add_trimmed_planar_face(bm, brep, face) -> bool:
