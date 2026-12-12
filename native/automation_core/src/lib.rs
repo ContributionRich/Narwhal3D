@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
+pub mod candidate_diff;
 pub mod catalog;
 pub mod conversation;
 pub mod curve_inspection;
@@ -158,6 +159,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::CompareCandidates { base, candidate } = request {
+        return candidate_diff::compare(&base, &candidate);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -906,7 +910,7 @@ mod v4_tests {
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

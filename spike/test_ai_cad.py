@@ -44,9 +44,9 @@ class CadTests(unittest.TestCase):
     def test_catalog_discloses_real_execution_blocker(self):
         with workflow.workflow() as (_state, session):
             catalog = session.operation_catalog()
-            self.assertEqual(len(catalog["tools"]), 22)
+            self.assertEqual(len(catalog["tools"]), 23)
             self.assertTrue(any(tool["name"] == "narwhal_groups" for tool in catalog["tools"]))
-            self.assertEqual([tool['name'] for tool in catalog['tools'][-10:]], ['narwhal_plan','narwhal_verify','narwhal_model','narwhal_inspect','narwhal_measure','narwhal_capture_view','narwhal_export','narwhal_frame','narwhal_curve_samples','narwhal_compare_curves'])
+            self.assertEqual([tool['name'] for tool in catalog['tools'][-11:]], ['narwhal_plan','narwhal_verify','narwhal_model','narwhal_inspect','narwhal_measure','narwhal_capture_view','narwhal_export','narwhal_frame','narwhal_curve_samples','narwhal_compare_curves','narwhal_compare_candidates'])
             batch = catalog['operations']['batch_executor']
             self.assertTrue(batch['execution_available'])
             self.assertTrue(batch['mcp_requires_explicit_opt_in_and_local_batch_review'])
@@ -199,6 +199,82 @@ class CadTests(unittest.TestCase):
             self.assertTrue(actual.IsRational)
             self.assertTrue(actual.IsClosed)
             self.assertEqual(len(actual.Points), 9)
+
+    def test_candidate_diff_in_app_and_mcp_routes(self):
+        modeling_mod = importlib.import_module("narwhal3d.ai_modeling")
+        tools_mod = importlib.import_module("narwhal3d.automation_tools")
+        base_extrude = {
+            "label": "extrude rev",
+            "steps": [
+                {"id": "c", "name": "Profile", "publish": False, "replace": None,
+                 "action": {"op": "circle", "center": [0.0, 0.0, 0.0], "radius": 2.0}},
+                {"id": "e", "name": "Boss", "publish": True, "replace": None,
+                 "action": {"op": "extrude", "source": "c", "distance": 5.0, "direction": [0.0, 0.0, 1.0], "solid": True}},
+            ],
+        }
+        cand_extrude = copy.deepcopy(base_extrude)
+        cand_extrude["steps"][1]["action"]["distance"] = 7.0
+        args = {"base": base_extrude, "candidate": cand_extrude}
+
+        host_calls = []
+        class GuardFile:
+            def __getattr__(self, name):
+                host_calls.append(f"file.{name}")
+                raise AssertionError(f"unexpected file access: {name}")
+        class GuardModel:
+            file = GuardFile()
+            def __getattr__(self, name):
+                host_calls.append(f"model.{name}")
+                raise AssertionError(f"unexpected model access: {name}")
+        class GuardHost:
+            model = GuardModel()
+            def __getattr__(self, name):
+                host_calls.append(name)
+                raise AssertionError(f"unexpected host call: {name}")
+
+        # 1. In-app accepted-call route (WorkflowSession.read_tool_result)
+        with workflow.workflow() as (_state, session):
+            outcome = request_call(session, "narwhal_compare_candidates", args)
+            self.assertEqual(outcome["status"], "tool_calls")
+            in_app = session.read_tool_result(outcome["token"], "call", GuardHost(), "document-A")
+            self.assertFalse(in_app["is_error"])
+            diff_in_app = in_app["output"]
+            self.assertEqual(diff_in_app["paths"], ["steps.e.action.distance"])
+            self.assertEqual(diff_in_app["geometry_parameter_changes"], ["steps.e.action.distance"])
+            self.assertEqual(diff_in_app["output_name_changes"], [])
+            self.assertEqual(diff_in_app["changes"][0]["old"], 5.0)
+            self.assertEqual(diff_in_app["changes"][0]["new"], 7.0)
+            self.assertFalse(diff_in_app["executed"])
+            self.assertFalse(diff_in_app["staged"])
+            self.assertFalse(diff_in_app["approved"])
+            self.assertFalse(diff_in_app["geometric_equivalence_claimed"])
+            self.assertEqual(host_calls, [])
+
+        # 2. Opted-in MCP route (ModelingReader.validate / ModelingReader.read)
+        scope_checks = []
+        mcp_reader = modeling_mod.ModelingReader(
+            GuardHost(), "test-version", "document-A", lambda: scope_checks.append(1),
+            library_path=workflow.LIBRARY,
+        )
+        self.addCleanup(mcp_reader.close)
+        mcp_reader.validate("narwhal.compare_candidates", args)
+        diff_mcp = mcp_reader.read("narwhal.compare_candidates", args)
+        self.assertEqual(diff_mcp, diff_in_app)
+        self.assertEqual(host_calls, [])
+        self.assertGreaterEqual(len(scope_checks), 2)
+
+        # Metadata-only reader refuses narwhal.compare_candidates
+        meta_reader = tools_mod.ApplicationReader(GuardHost(), "test-version")
+        with self.assertRaisesRegex(tools_mod.ReadError, "tool_not_allowed"):
+            meta_reader.read("narwhal.compare_candidates", args)
+
+        # Invalid forward reference refuses before any diff is returned
+        bad_cand = copy.deepcopy(base_extrude)
+        bad_cand["steps"].reverse()
+        with self.assertRaises(tools_mod.ReadError):
+            mcp_reader.read("narwhal.compare_candidates", {"base": base_extrude, "candidate": bad_cand})
+        self.assertEqual(host_calls, [])
+
 
 
 if __name__ == "__main__":
