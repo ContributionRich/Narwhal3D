@@ -2952,6 +2952,29 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "ui-hover-highlight-snapshot-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_hover_pick"
+      ],
+      "bytes": 1249,
+      "native_adapter": "narwhal3d/native_hover_highlight.py",
+      "native_replacement": "native/ui_core/src/ui_hover_highlight_snapshot.rs narwhal_ui_hover_highlight_snapshot (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_hover_pick delegates choice/base precedence, extrusion-ghost merge, point-square bounds, per-pair line validity, complete-triangle validity, and face/line alpha assembly fail-closed to narwhal_ui_core via narwhal3d/native_hover_highlight.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_hover_highlight_snapshot.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_hover_highlight_snapshot.rs per-adjacent-pair validity guard (if a.valid && b.valid) removed: polyline_with_invalid_middle_point_emits_only_valid_neighbor_pair_without_bridging RED"
+        ]
+      },
+      "issue": 826,
+      "inline": true,
+      "note": "Deleted inline Python point-square arithmetic, zip(pos, pos[1:]) line segment assembly, None-not-in-c triangle assembly, 0.35 face-alpha assembly, and choice/ext_ghost precedence in draw_hover_pick; host function now calls native_hover_highlight.compute_hover_snapshot fail-closed while keeping _hover_world_lines, _project_2d, guide.draw, and Blender GPU batch painting as thin host I/O."
     }
   ]
 }

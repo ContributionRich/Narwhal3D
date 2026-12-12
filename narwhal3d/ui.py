@@ -18451,39 +18451,39 @@ def _hover_world_lines(target):
 
 
 def draw_hover_pick(region, rv3d, shader, batch_for_shader):
+    from . import native_hover_highlight
     choice = selection_menu.highlighted()
-    lines, tris = ((choice.lines, choice.triangles) if choice is not None
-                   else _hover_world_lines(hover_pick()))
-    if choice is not None:
-        for point in choice.points:
-            pos = _project_2d(region, rv3d, point)
-            if pos is not None:
-                _draw_rect(shader, pos[0] - 4, pos[1] - 4, pos[0] + 4, pos[1] + 4,
-                           HOVER_PICK_COLOR)
+    choice_input = (
+        (choice.points, choice.lines, choice.triangles)
+        if choice is not None else None
+    )
+    base_lines, base_tris = (
+        ((), ()) if choice is not None else _hover_world_lines(hover_pick())
+    )
     # Cached extrusion guides displace/project on the GPU, not once per point here.
     guide = _gumball_drag.get("ext_preview") if _gumball_drag is not None else None
     if guide:
         _paint_host_segment(lambda: guide.draw(region, rv3d, HOVER_PICK_COLOR))
         shader.bind()
-    elif _gumball_drag is not None and _gumball_drag.get("ext_ghost"):
-        lines = list(lines) + list(_gumball_drag["ext_ghost"])
-    segs = []
-    for pl in lines:
-        pos = [_project_2d(region, rv3d, w) for w in pl]
-        for a, b in zip(pos, pos[1:]):
-            if a is not None and b is not None:
-                segs.extend(((a[0], a[1]), (b[0], b[1])))
-    flat = []
-    for t in tris:
-        c = [_project_2d(region, rv3d, p) for p in t]
-        if None not in c:
-            flat.extend((q[0], q[1]) for q in c)
-    if flat:
-        shader.uniform_float("color", HOVER_PICK_COLOR[:3] + (0.35,))
-        batch_for_shader(shader, "TRIS", {"pos": flat}).draw(shader)
-    if segs:
-        shader.uniform_float("color", HOVER_PICK_COLOR)
-        batch_for_shader(shader, "LINES", {"pos": segs}).draw(shader)
+    ext_ghost = (
+        _gumball_drag.get("ext_ghost") if _gumball_drag is not None else None
+    ) or ()
+    snap = native_hover_highlight.compute_hover_snapshot(
+        choice=choice_input,
+        base=((), base_lines, base_tris),
+        ext_ghost=ext_ghost,
+        guide_present=bool(guide),
+        project_point=lambda w: _project_2d(region, rv3d, w),
+        style_color=HOVER_PICK_COLOR,
+    )
+    for x0, y0, x1, y1 in snap.point_squares:
+        _draw_rect(shader, x0, y0, x1, y1, snap.point_color)
+    if snap.tri_vertices:
+        shader.uniform_float("color", snap.face_color)
+        batch_for_shader(shader, "TRIS", {"pos": snap.tri_vertices}).draw(shader)
+    if snap.line_vertices:
+        shader.uniform_float("color", snap.line_color)
+        batch_for_shader(shader, "LINES", {"pos": snap.line_vertices}).draw(shader)
 
 
 #: Culling index for `pick_brep_part`. Each solid's face triangles, edges and vertices are kept as
