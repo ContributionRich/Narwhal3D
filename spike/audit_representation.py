@@ -921,6 +921,44 @@ try:
     ) < 1e-6 and abs(_db5.Max.X - 8.0) < 1e-9
     COHERENCE.append(("a NON-UNIFORM scale: the exact shape matches the document", ok5,
                       f"exact {_bb5}, document x to {_db5.Max.X:g}"))
+
+    # (f) Flipping an open master-bearing surface must flip master AND proxy together.
+    from OCP.BRepAdaptor import BRepAdaptor_Surface as _SurfAd5
+    from OCP.gp import gp_Pnt as _GpPnt5, gp_Vec as _GpVec5
+    from OCP.TopAbs import TopAbs_REVERSED as _REV5
+
+    def _master_center_normal(shape):
+        face = _ob5.unique_faces(shape)[0]
+        sa = _SurfAd5(face)
+        u = 0.5 * (sa.FirstUParameter() + sa.LastUParameter())
+        v = 0.5 * (sa.FirstVParameter() + sa.LastVParameter())
+        p, du, dv = _GpPnt5(), _GpVec5(), _GpVec5()
+        sa.D1(u, v, p, du, dv)
+        n = du.Crossed(dv)
+        if face.Orientation() == _REV5:
+            n.Reverse()
+        mag = n.Magnitude()
+        return (n.X() / mag, n.Y() / mag, n.Z() / mag)
+
+    def _proxy_center_normal(brep):
+        face = brep.Faces[0]
+        u = 0.5 * (face.Domain(0).T0 + face.Domain(0).T1)
+        v = 0.5 * (face.Domain(1).T0 + face.Domain(1).T1)
+        n = face.NormalAt(u, v)
+        s = -1.0 if face.OrientationIsReversed else 1.0
+        mag = math.hypot(n.X, n.Y, n.Z)
+        return (s * n.X / mag, s * n.Y / mag, s * n.Z / mag)
+
+    _arc5 = r3.Arc(r3.Point3d(0.0, 0.0, 0.0), 4.0, math.pi / 2).ToNurbsCurve()
+    _open5 = bridge.extrude_curve(_arc5, 4.0, direction=(0.0, 0.0, 1.0), solid=False)
+    _n_before = _master_center_normal(kernel.master_of(_open5))
+    _flipped5 = bridge.reverse_geometry(_open5)
+    _n_after = _master_center_normal(kernel.master_of(_flipped5))
+    _dot_flip = sum(a * b for a, b in zip(_n_before, _n_after))
+    _dot_proxy = sum(a * b for a, b in zip(_n_after, _proxy_center_normal(_flipped5)))
+    COHERENCE.append(("a flipped open surface: master flips and proxy agrees",
+                      _dot_flip < -0.999999 and _dot_proxy > 0.999999,
+                      f"master dot {_dot_flip:.6f}, proxy dot {_dot_proxy:.6f}"))
 except Exception as e:  # noqa: BLE001
     COHERENCE.append(("gate 5 could not run", False, repr(e)[:70]))
 
@@ -1012,6 +1050,27 @@ try:
             ROUNDTRIP.append(("airtight after reload", _ob6.is_airtight(_m6b), ""))
             ROUNDTRIP.append(("and honest again", kernel.honesty_problem(_g6) is None,
                               f"describe: {kernel.describe(_g6)[:46]}"))
+
+    # Flipped open surface save/reload round-trip via native `reverse` recipe
+    _arc6 = r3.Arc(r3.Point3d(0.0, 0.0, 0.0), 4.0, math.pi / 2).ToNurbsCurve()
+    _open6 = bridge.extrude_curve(_arc6, 4.0, direction=(0.0, 0.0, 1.0), solid=False)
+    _n6_orig = _master_center_normal(kernel.master_of(_open6))
+    _flip6 = bridge.reverse_geometry(_open6)
+    _flip_path = os.path.join(ROOT, "artifacts", "audit_flip_roundtrip.3dm")
+    os.makedirs(os.path.dirname(_flip_path), exist_ok=True)
+    _ff6 = r3.File3dm()
+    _ff6.Objects.AddBrep(_flip6)
+    _ff6.Write(_flip_path, 8)
+    _fback6 = r3.File3dm.Read(_flip_path)
+    _fgeoms6 = [o.Geometry for o in _fback6.Objects]
+    kernel.forget_masters()
+    _frestored, _flost = bridge.rehydrate_document(_fgeoms6)
+    _fm6 = kernel.master_of(_fgeoms6[0]) if _fgeoms6 else None
+    _fdot6 = (sum(a * b for a, b in zip(_n6_orig, _master_center_normal(_fm6)))
+              if _fm6 is not None else 0.0)
+    ROUNDTRIP.append(("a flipped open surface survives save/reload (reverse recipe)",
+                      _frestored == 1 and _flost == 0 and _fdot6 < -0.999999,
+                      f"restored={_frestored} lost={_flost} dot={_fdot6:.6f}"))
 
     # Pipe Cap=Round and Thick (Flat/Round/None) save/reload round trips
     _pipe_cases = [

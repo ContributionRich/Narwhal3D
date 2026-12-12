@@ -16187,20 +16187,26 @@ class AngleCmd(Command):
 def _flip_refusal(geom):
     """If `geom` cannot be flipped/reversed honestly, the reason why; None if it can.
 
-    (rule 0 + the explicit-refusal policy): the one refusal this codebase can be to need.
-    A solid with an analytic MASTER must not have its display proxy flipped alone --
-    the master is the geometry that is booleaned and exported, and
-    rhino3dm's `Brep.Flip` / `Curve.Reverse` touch ONLY the proxy. Flipping the
-    proxy would leave the master unflipped, which is exactly the stale-master failure
-    `bridge.transform_geometry` exists to stop (audit gate 5). OCCT (the master's
-    home) has no reverse/flip, so the honest answer is to REFUSE BY NAME rather than
-    silently flip the proxy alone and ship a solid whose display and geometry disagree.
+    Closed solids are refused by name: an outward-normal solid flipped inward is not a
+    manufacturable solid. Master-bearing open surfaces, open polysurfaces, and curves are
+    supported through `bridge.reverse_geometry`, which reverses the OCCT master, rebuilds
+    or reverses the proxy, and wraps the recipe in a native `reverse` node. If OCCT is
+    unavailable or the master is not an exact OCCT shape, refuse by name rather than
+    flipping the proxy alone (audit gate 5).
     """
     from . import kernel
 
-    if kernel.master_of(geom) is not None:
-        return ("has an analytic master; Flip/Reverse of it is not implemented yet -- "
-                "flipping the display proxy alone would leave the master unflipped")
+    if isinstance(geom, r3.Brep) and geom.IsSolid:
+        return "is a closed solid -- closed solids cannot be flipped inward"
+    master = kernel.master_of(geom)
+    if master is not None:
+        if not isinstance(geom, (r3.Curve, r3.Brep)):
+            return "is neither a curve nor a polysurface/solid -- Flip/Reverse does not apply"
+        occt = bridge._occt()
+        if occt is None or not kernel._is_occt_shape(master):
+            return ("has an analytic master; Flip/Reverse of it is not implemented yet -- "
+                    "flipping the display proxy alone would leave the master unflipped")
+        return None
     if isinstance(geom, r3.Curve):
         return None
     if isinstance(geom, r3.Brep):
@@ -16209,38 +16215,38 @@ def _flip_refusal(geom):
 
 
 def _perform_flip(geom):
-    """Flip/reverse `geom` in place (the caller has already refused it if it must not
-    be done). Returns the past-tense word for the report. Both `Curve.Reverse` and
-    `Brep.Flip` mutate in place and persist in the File3dm, so no
-    re-insertion is needed."""
-    if isinstance(geom, r3.Curve):
-        geom.Reverse()
-        return "reversed"
-    geom.Flip()
-    return "flipped"
+    """Flip/reverse `geom` via `bridge.reverse_geometry` (master, proxy, and recipe
+    together). Returns ``(new_geom, past_tense_word)``."""
+    word = "reversed" if isinstance(geom, r3.Curve) else "flipped"
+    return bridge.reverse_geometry(geom), word
+
+
+def _file_object_by_name(ctx: NarwhalContext, name: str):
+    """Find the File3dmObject for `name` (case-insensitive), or None."""
+    model = getattr(ctx, "model", None)
+    file_ = getattr(model, "file", None) if model is not None else None
+    if file_ is not None:
+        low = name.lower()
+        for fobj in file_.Objects:
+            if (fobj.Attributes.Name or "").lower() == low:
+                return fobj
+    return None
 
 
 class FlipCmd(Command):
-    """`Flip` / `Dir` -- the command behavior, the command behavior. reverse direction.
+    """`Flip` / `Dir` -- reverse direction of curves and normal direction of open surfaces.
 
     (the command behavior): "Select objects. The command line reports the number
-    of objects flipped." Supported input: Curve, surface, polysurface, mesh, SubD. Note:
-    "Closed polysurfaces and SubDs cannot have their normal direction facing toward the
-    interior of the object." (the command behavior): "Arrows show the directions on
-    curves or normal directions on surfaces... Click the mouse button on an object to
-    flip (reverse) the direction for that object." -- `Dir`'s click-to-flip action is
-    this same flip; its arrows/inspect display is the UI's job, not this command's.
+    of objects flipped." Supported input: open curves, open surfaces, open polysurfaces.
+    Note: "Closed polysurfaces and SubDs cannot have their normal direction facing toward
+    the interior of the object." Closed solids are therefore refused by name.
 
-    The mutation is `Curve.Reverse` (curves) or `Brep.Flip` (surfaces/solids), both
-    present in rhino3dm and both mutating in place. THE MASTER RULE:
-    a solid with an analytic master must flip the master too, or refuse by name -- and
-    it cannot, because OCCT has no reverse/flip. So a master-bearing solid is REFUSED
-    by name (the explicit-refusal policy: never let a proxy flip silently leave its master behind). This is
-    the exact failure `bridge.transform_geometry` exists to prevent (audit gate 5).
+    Master-bearing open surfaces/polysurfaces and curves are reversed on the exact OCCT
+    master, the proxy, and the persisted recipe together via `bridge.reverse_geometry`.
     """
 
     name = "Flip"
-    description = "Reverse the direction of curves, or the normal direction of surfaces and solids."
+    description = "Reverse the direction of curves, or the normal direction of open surfaces."
     steps = [("Select objects:", OBJECTS_MULTI)]
     # the reference CAD application selects first, then runs the command; the selection satisfies the step
     # and the command runs on the naming Enter (like `What`). A typed name still
@@ -16265,16 +16271,30 @@ class FlipCmd(Command):
         # BEFORE any mutation (a run that flips nothing leaves no undo step).
         plan = []
         for name in names:
-            geom = ctx.geom_by_name(name)
-            plan.append((name, geom,
+            fobj = _file_object_by_name(ctx, name)
+            geom = fobj.Geometry if fobj is not None else ctx.geom_by_name(name)
+            plan.append((name, fobj, geom,
                          None if geom is None else _flip_refusal(geom)))
+        from . import kernel
+
         flipped = 0
         lines = []
-        for name, geom, refusal in plan:
+        for name, fobj, geom, refusal in plan:
             if geom is not None and refusal is None:
-                if flipped == 0:
-                    ctx.note_change(self.name)   # capture "before" before the 1st change
-                lines.append(f"{name}: {_perform_flip(geom)}")
+                has_master = kernel.master_of(geom) is not None
+                if not has_master and flipped == 0:
+                    ctx.note_change(self.name)   # capture "before" before in-place proxy flip
+                try:
+                    new_geom, word = _perform_flip(geom)
+                except bridge.ReverseGeometryError as exc:
+                    lines.append(f"{name}: {exc}")
+                    continue
+                if has_master and flipped == 0:
+                    ctx.note_change(self.name)   # capture "before" before replacing geometry
+                if new_geom is not None and new_geom is not geom and fobj is not None:
+                    ctx.model.replace_geometry(fobj.Attributes.Id, new_geom)
+                bridge.note_display_changed(name)
+                lines.append(f"{name}: {word}")
                 flipped += 1
             elif geom is None:
                 lines.append(f"{name}: no object by that name")
@@ -16331,7 +16351,7 @@ class MatchCrvDirCmd(Command):
     records_undo = True
 
     def execute(self, ctx: NarwhalContext):
-        from . import native_curve_direction
+        from . import kernel, native_curve_direction
 
         if len(self.args) < 2:
             return "MatchCrvDir: select the curve to match, then the curves to change", True
@@ -16354,6 +16374,10 @@ class MatchCrvDirCmd(Command):
                 refused.append(f"{name}: no object by that name")
             elif not isinstance(geom, r3.Curve):
                 refused.append(f"{name}: is not a curve -- MatchCrvDir applies to curves")
+            elif kernel.master_of(geom) is not None:
+                refused.append(
+                    f"{name}: has an analytic master; Flip/Reverse of it is not implemented yet -- "
+                    "flipping the display proxy alone would leave the master unflipped")
             elif _flip_refusal(geom) is not None:
                 refused.append(f"{name}: {_flip_refusal(geom)}")
             else:

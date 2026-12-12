@@ -15,6 +15,8 @@
 #include <Geom_Plane.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_GTrsf.hxx>
@@ -305,6 +307,246 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_transform(
     replay.stack.back() = out;
     return kOk;
   });
+}
+
+namespace {
+
+TopoDS_Shape replay_reverse_edge(const TopoDS_Edge& edge) {
+  if (BRep_Tool::Degenerated(edge)) {
+    return TopoDS::Edge(edge.Reversed());
+  }
+  double first = 0.0;
+  double last = 0.0;
+  const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+  if (curve.IsNull()) {
+    throw std::runtime_error("edge has no 3D curve");
+  }
+  if (edge.Orientation() == TopAbs_REVERSED) {
+    BRepBuilderAPI_MakeEdge make(curve, first, last);
+    if (!make.IsDone()) {
+      throw std::runtime_error("could not rebuild reversed edge");
+    }
+    return make.Edge();
+  }
+  const Handle(Geom_Curve) reversed = curve->Reversed();
+  const double rev_first = curve->ReversedParameter(last);
+  const double rev_last = curve->ReversedParameter(first);
+  BRepBuilderAPI_MakeEdge make(reversed, rev_first, rev_last);
+  if (!make.IsDone()) {
+    throw std::runtime_error("could not build reversed edge");
+  }
+  return make.Edge();
+}
+
+TopoDS_Shape replay_reverse_wire(const TopoDS_Wire& wire) {
+  std::vector<TopoDS_Edge> edges;
+  for (BRepTools_WireExplorer explorer(wire); explorer.More(); explorer.Next()) {
+    edges.push_back(explorer.Current());
+  }
+  if (edges.empty()) {
+    throw std::runtime_error("wire has no edges");
+  }
+  BRepBuilderAPI_MakeWire make;
+  for (auto it = edges.rbegin(); it != edges.rend(); ++it) {
+    make.Add(TopoDS::Edge(replay_reverse_edge(*it)));
+    if (!make.IsDone()) {
+      throw std::runtime_error("could not build reversed wire");
+    }
+  }
+  return make.Wire();
+}
+
+constexpr std::uint32_t kReverseRefusalNone = 0;
+constexpr std::uint32_t kReverseRefusalNullShape = 1;
+constexpr std::uint32_t kReverseRefusalClosedSolid = 2;
+constexpr std::uint32_t kReverseRefusalClosedShell = 3;
+constexpr std::uint32_t kReverseRefusalEmptyCompound = 4;
+constexpr std::uint32_t kReverseRefusalUnsupportedTopology = 5;
+
+}  // namespace
+
+// Reverse an open surface/polysurface (TopoDS_Shape::Reversed) or curve (Geom_Curve::Reversed).
+// Closed solids, closed shells, and unsupported topologies are refused with kPolicyRefused
+// and a named reason code in `*reason`.
+extern "C" std::int32_t narwhal_occt_adapter_replay_reverse(
+    void* const context, std::uint32_t* const reason) noexcept {
+  if (reason != nullptr) {
+    *reason = kReverseRefusalNone;
+  }
+  const auto refuse_with = [reason](const std::uint32_t code) {
+    if (reason != nullptr) {
+      *reason = code;
+    }
+    return kPolicyRefused;
+  };
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty()) {
+      return kInvalidArgument;
+    }
+    const TopoDS_Shape shape = replay.stack.back();
+    if (shape.IsNull()) {
+      return refuse_with(kReverseRefusalNullShape);
+    }
+    const TopAbs_ShapeEnum kind = shape.ShapeType();
+    if (kind == TopAbs_SOLID || kind == TopAbs_COMPSOLID ||
+        replay_count(shape, TopAbs_SOLID) > 0) {
+      return refuse_with(kReverseRefusalClosedSolid);
+    }
+    TopoDS_Shape out;
+    if (kind == TopAbs_EDGE) {
+      out = replay_reverse_edge(TopoDS::Edge(shape));
+    } else if (kind == TopAbs_WIRE) {
+      out = replay_reverse_wire(TopoDS::Wire(shape));
+    } else if (kind == TopAbs_FACE || kind == TopAbs_SHELL) {
+      if (kind == TopAbs_SHELL && TopoDS::Shell(shape).Closed()) {
+        return refuse_with(kReverseRefusalClosedShell);
+      }
+      out = shape.Reversed();
+    } else if (kind == TopAbs_COMPOUND) {
+      const std::size_t faces = replay_count(shape, TopAbs_FACE);
+      const std::size_t edges = replay_count(shape, TopAbs_EDGE);
+      if (faces > 0) {
+        for (TopExp_Explorer exp(shape, TopAbs_SHELL); exp.More(); exp.Next()) {
+          if (TopoDS::Shell(exp.Current()).Closed()) {
+            return refuse_with(kReverseRefusalClosedShell);
+          }
+        }
+        out = shape.Reversed();
+      } else if (edges > 0) {
+        BRep_Builder builder;
+        TopoDS_Compound comp;
+        builder.MakeCompound(comp);
+        for (TopoDS_Iterator it(shape); it.More(); it.Next()) {
+          const TopoDS_Shape child = it.Value();
+          if (child.ShapeType() == TopAbs_EDGE) {
+            builder.Add(comp, replay_reverse_edge(TopoDS::Edge(child)));
+          } else if (child.ShapeType() == TopAbs_WIRE) {
+            builder.Add(comp, replay_reverse_wire(TopoDS::Wire(child)));
+          } else {
+            return refuse_with(kReverseRefusalUnsupportedTopology);
+          }
+        }
+        out = comp;
+      } else {
+        return refuse_with(kReverseRefusalEmptyCompound);
+      }
+    } else {
+      return refuse_with(kReverseRefusalUnsupportedTopology);
+    }
+    if (out.IsNull()) {
+      return kKernelFailure;
+    }
+    replay.stack.back() = out;
+    return kOk;
+  });
+}
+
+// Test inspection: unit normal at the midpoint of the first face's UV parameter range
+// (taking face orientation into account) and orientation sign (+1 forward, -1 reversed).
+extern "C" std::int32_t narwhal_occt_adapter_inspect_face_mid_normal(
+    const std::uint8_t* const input, const std::size_t length, double* const normal_xyz,
+    std::int32_t* const orientation) noexcept {
+  if (input == nullptr || length == 0 || normal_xyz == nullptr || orientation == nullptr) {
+    return kInvalidArgument;
+  }
+  try {
+    const TopoDS_Shape shape = deserialize_shape(input, length);
+    TopExp_Explorer exp(shape, TopAbs_FACE);
+    if (!exp.More()) {
+      return kInvalidArgument;
+    }
+    const TopoDS_Face face = TopoDS::Face(exp.Current());
+    double u0 = 0.0;
+    double u1 = 0.0;
+    double v0 = 0.0;
+    double v1 = 0.0;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    gp_Pnt point;
+    gp_Vec normal;
+    BRepGProp_Face(face).Normal(0.5 * (u0 + u1), 0.5 * (v0 + v1), point, normal);
+    if (normal.Magnitude() <= 1.0e-12) {
+      return kKernelFailure;
+    }
+    normal.Normalize();
+    normal_xyz[0] = normal.X();
+    normal_xyz[1] = normal.Y();
+    normal_xyz[2] = normal.Z();
+    *orientation = face.Orientation() == TopAbs_REVERSED ? -1 : 1;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// Test inspection: oriented start and end points of the first edge ({sx, sy, sz, ex, ey, ez}).
+extern "C" std::int32_t narwhal_occt_adapter_inspect_edge_endpoints(
+    const std::uint8_t* const input, const std::size_t length, double* const endpoints_xyz) noexcept {
+  if (input == nullptr || length == 0 || endpoints_xyz == nullptr) {
+    return kInvalidArgument;
+  }
+  try {
+    const TopoDS_Shape shape = deserialize_shape(input, length);
+    TopExp_Explorer exp(shape, TopAbs_EDGE);
+    if (!exp.More()) {
+      return kInvalidArgument;
+    }
+    const TopoDS_Edge edge = TopoDS::Edge(exp.Current());
+    const BRepAdaptor_Curve adaptor(edge);
+    gp_Pnt p_start = adaptor.Value(adaptor.FirstParameter());
+    gp_Pnt p_end = adaptor.Value(adaptor.LastParameter());
+    if (edge.Orientation() == TopAbs_REVERSED) {
+      const gp_Pnt tmp = p_start;
+      p_start = p_end;
+      p_end = tmp;
+    }
+    endpoints_xyz[0] = p_start.X();
+    endpoints_xyz[1] = p_start.Y();
+    endpoints_xyz[2] = p_start.Z();
+    endpoints_xyz[3] = p_end.X();
+    endpoints_xyz[4] = p_end.Y();
+    endpoints_xyz[5] = p_end.Z();
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// Test fixtures for reverse contract tests: kind 0 = open edge, kind 1 = closed shell.
+extern "C" std::int32_t narwhal_occt_adapter_make_reverse_fixture(
+    const std::uint32_t kind, std::uint8_t* const output, const std::size_t capacity,
+    std::size_t* const required) noexcept {
+  if (required == nullptr || (capacity != 0 && output == nullptr)) {
+    return kInvalidArgument;
+  }
+  *required = 0;
+  try {
+    TopoDS_Shape shape;
+    if (kind == 0U) {
+      BRepBuilderAPI_MakeEdge make(gp_Pnt(1.0, 2.0, 3.0), gp_Pnt(7.0, -4.0, 5.0));
+      if (!make.IsDone()) {
+        return kKernelFailure;
+      }
+      shape = make.Edge();
+    } else if (kind == 1U) {
+      const TopoDS_Shape box = BRepPrimAPI_MakeBox(2.0, 2.0, 2.0).Shape();
+      TopExp_Explorer exp(box, TopAbs_SHELL);
+      if (!exp.More()) {
+        return kKernelFailure;
+      }
+      shape = TopoDS::Shell(exp.Current());
+    } else {
+      return kInvalidArgument;
+    }
+    return copy_serialized(serialize_shape(shape), output, capacity, required);
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
 }
 
 // Serialize the single remaining shape (cached, so a second call only copies).

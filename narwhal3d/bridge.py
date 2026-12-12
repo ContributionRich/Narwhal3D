@@ -7467,6 +7467,84 @@ def transform_geometry(geom, xform):
     return geom
 
 
+class ReverseGeometryError(ValueError):
+    """Geometry that cannot be reversed/flipped honestly (closed solid, missing kernel, etc.)."""
+
+
+def reverse_geometry(geom):
+    """Reverse/flip `geom` AND its OCCT master and recipe together. Use this, never bare
+    `Brep.Flip` / `Curve.Reverse` on master-bearing geometry.
+
+    * Closed solids are refused by name (an inward-normal solid is not manufacturable).
+    * Plain open surfaces and curves (no OCCT master) reverse in place and return `geom`
+      (wrapping any recorded recipe in a `reverse` node).
+    * Master-bearing open surfaces/polysurfaces reverse the exact OCCT master natively
+      (`occt_backend.reverse`), rebuild the proxy from the reversed master, wrap the recipe
+      in `{"kind": "reverse", "a": recipe}`, and register the reversed master under a FRESH
+      key (so a copy never aliases the original's master). Returns a NEW `r3.Brep`.
+    * Master-bearing curves reverse the exact OCCT master natively (`Geom_Curve::Reversed`),
+      duplicate and reverse the proxy curve, wrap the recipe in `reverse`, and register the
+      reversed master under a fresh key. Returns a NEW `r3.Curve`.
+    """
+    k = _kernel()
+    master = k.master_of(geom)
+    recipe = k.recipe_of(geom)
+
+    if isinstance(geom, r3.Brep) and geom.IsSolid:
+        raise ReverseGeometryError(
+            "is a closed solid -- closed solids cannot be flipped inward")
+
+    if master is None:
+        if isinstance(geom, r3.Curve):
+            geom.Reverse()
+            return geom
+        if isinstance(geom, r3.Brep):
+            geom.Flip()
+            if recipe:
+                k.record_recipe(geom, {"kind": "reverse", "a": recipe})
+            return geom
+        raise ReverseGeometryError(
+            "is neither a curve nor a polysurface/solid -- Flip/Reverse does not apply")
+
+    if not isinstance(geom, (r3.Curve, r3.Brep)):
+        raise ReverseGeometryError(
+            "is neither a curve nor a polysurface/solid -- Flip/Reverse does not apply")
+
+    occt = _occt()
+    if occt is None or not k._is_occt_shape(master):
+        raise ReverseGeometryError(
+            "has an analytic master; Flip/Reverse of it is not implemented yet -- "
+            "flipping the display proxy alone would leave the master unflipped")
+
+    try:
+        reversed_master = occt.reverse(master)
+    except k.KernelError as exc:
+        raise ReverseGeometryError(str(exc)) from exc
+
+    updated_recipe = {"kind": "reverse", "a": recipe} if recipe else None
+
+    if isinstance(geom, r3.Brep):
+        new_geom = _proxy_from_occt(reversed_master)
+        if updated_recipe is not None and not k.record_recipe(new_geom, updated_recipe):
+            raise ReverseGeometryError("could not persist the exact reverse recipe")
+        k.register_master(new_geom, reversed_master)
+        getter = getattr(geom, "GetUserStrings", None)
+        if callable(getter):
+            for key, value in getter() or ():
+                if key not in _REPRESENTATION_KEYS:
+                    new_geom.SetUserString(key, value)
+        return new_geom
+
+    # Master-bearing curve: duplicate proxy so the original is never partially mutated,
+    # reverse the proxy curve, record the reverse recipe, and bind a fresh master key.
+    new_curve = geom.Duplicate()
+    new_curve.Reverse()
+    if updated_recipe is not None and not k.record_recipe(new_curve, updated_recipe):
+        raise ReverseGeometryError("could not persist the exact reverse recipe")
+    k.register_master(new_curve, reversed_master)
+    return new_curve
+
+
 # ---------------------------------------------------------------------------
 # ProjectToCPlane -- exact affine document geometry
 # ---------------------------------------------------------------------------

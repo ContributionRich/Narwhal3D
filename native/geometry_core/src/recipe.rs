@@ -45,6 +45,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "planar_face",
     "polyhedron",
     "prism",
+    "reverse",
     "revolve",
     "shell",
     "sphere",
@@ -61,6 +62,12 @@ pub const NATIVE_KINDS: &[&str] = &[
 
 const ADAPTER_OK: i32 = 0;
 const ADAPTER_BUFFER_TOO_SMALL: i32 = 1;
+
+const REVERSE_REFUSAL_NULL_SHAPE: u32 = 1;
+const REVERSE_REFUSAL_CLOSED_SOLID: u32 = 2;
+const REVERSE_REFUSAL_CLOSED_SHELL: u32 = 3;
+const REVERSE_REFUSAL_EMPTY_COMPOUND: u32 = 4;
+const REVERSE_REFUSAL_UNSUPPORTED_TOPOLOGY: u32 = 5;
 
 extern "C" {
     fn narwhal_occt_adapter_replay_new() -> *mut c_void;
@@ -84,6 +91,7 @@ extern "C" {
         recognise: u32,
         tolerance: f64,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_reverse(context: *mut c_void, reason: *mut u32) -> i32;
     fn narwhal_occt_adapter_replay_finish(
         context: *mut c_void,
         output: *mut u8,
@@ -323,6 +331,7 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("split_at_tangents", Flag),
         ],
     ),
+    ("reverse", &[req("a", Dict)]),
     (
         "revolve",
         &[
@@ -563,6 +572,7 @@ fn required_keys(kind: &str) -> &'static str {
         "boolean" => "('op', 'a', 'b')",
         "extrude_to_boundary" => "('source', 'boundary', 'dir')",
         "native_master" => "('data',)",
+        "reverse" => "('a',)",
         "split_isocurve_piece" => "('a', 'u_params', 'v_params', 'signature')",
         _ => "its parameters",
     }
@@ -803,6 +813,34 @@ pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), R
                     detail: format!(
                         "native replay of the {kind:?} recipe failed: the exact boolean failed or produced no solid -- the inputs may not overlap"
                     ),
+                });
+            }
+            replay.check(status, kind)?
+        }
+        "reverse" => {
+            eval(replay, child(recipe, kind, "a")?, depth + 1)?;
+            let mut reason: u32 = 0;
+            let status = unsafe { narwhal_occt_adapter_replay_reverse(replay.0, &mut reason) };
+            if adapter_error(status) == crate::ERROR_POLICY_REFUSED {
+                let message = match reason {
+                    REVERSE_REFUSAL_NULL_SHAPE => "has no exact shape to reverse",
+                    REVERSE_REFUSAL_CLOSED_SOLID => {
+                        "is a closed solid -- closed solids cannot be flipped inward"
+                    }
+                    REVERSE_REFUSAL_CLOSED_SHELL => {
+                        "is a closed shell -- closed solids cannot be flipped inward"
+                    }
+                    REVERSE_REFUSAL_EMPTY_COMPOUND => {
+                        "has an empty analytic master; Flip/Reverse does not apply"
+                    }
+                    REVERSE_REFUSAL_UNSUPPORTED_TOPOLOGY => {
+                        "has an unsupported topology; Flip/Reverse does not apply"
+                    }
+                    _ => "cannot be reversed",
+                };
+                return Err(Refusal {
+                    code: crate::ERROR_POLICY_REFUSED,
+                    detail: format!("the {kind:?} recipe: {message}"),
                 });
             }
             replay.check(status, kind)?
@@ -1448,5 +1486,185 @@ mod tests {
                 err.detail
             );
         }
+    }
+
+    #[test]
+    fn reverse_schema_and_replay_contracts() {
+        extern "C" {
+            fn narwhal_occt_adapter_inspect_face_mid_normal(
+                input: *const u8,
+                length: usize,
+                normal_xyz: *mut f64,
+                orientation: *mut i32,
+            ) -> i32;
+            fn narwhal_occt_adapter_inspect_edge_endpoints(
+                input: *const u8,
+                length: usize,
+                endpoints_xyz: *mut f64,
+            ) -> i32;
+            fn narwhal_occt_adapter_make_reverse_fixture(
+                kind: u32,
+                output: *mut u8,
+                capacity: usize,
+                required: *mut usize,
+            ) -> i32;
+        }
+        let face_mid_normal = |bytes: &[u8]| -> ([f64; 3], i32) {
+            let mut normal = [0.0f64; 3];
+            let mut orientation = 0i32;
+            let status = unsafe {
+                narwhal_occt_adapter_inspect_face_mid_normal(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    normal.as_mut_ptr(),
+                    &mut orientation,
+                )
+            };
+            assert_eq!(status, ADAPTER_OK, "inspect_face_mid_normal failed");
+            (normal, orientation)
+        };
+        let edge_endpoints = |bytes: &[u8]| -> ([f64; 3], [f64; 3]) {
+            let mut pts = [0.0f64; 6];
+            let status = unsafe {
+                narwhal_occt_adapter_inspect_edge_endpoints(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    pts.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, ADAPTER_OK, "inspect_edge_endpoints failed");
+            ([pts[0], pts[1], pts[2]], [pts[3], pts[4], pts[5]])
+        };
+        let reverse_fixture = |kind: u32| -> Vec<u8> {
+            let mut required = 0usize;
+            let status = unsafe {
+                narwhal_occt_adapter_make_reverse_fixture(kind, ptr::null_mut(), 0, &mut required)
+            };
+            assert!(
+                status == ADAPTER_OK || status == ADAPTER_BUFFER_TOO_SMALL,
+                "make_reverse_fixture({kind}) size pass failed ({status})"
+            );
+            let mut out = vec![0u8; required];
+            let status = unsafe {
+                narwhal_occt_adapter_make_reverse_fixture(
+                    kind,
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &mut required,
+                )
+            };
+            assert_eq!(status, ADAPTER_OK, "make_reverse_fixture({kind}) failed");
+            assert_eq!(required, out.len());
+            out
+        };
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let dist = |a: [f64; 3], b: [f64; 3]| {
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        };
+
+        let open_arc = r#"{"kind":"extrusion","profile":{"ctype":"arc","center":[0,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":4.0,"start":0.0,"end":1.5707963267948966},"dir":[0,0,4],"solid":false}"#;
+        let ok: Value =
+            serde_json::from_str(&format!(r#"{{"kind":"reverse","a":{open_arc}}}"#)).unwrap();
+        check_recipe_keys("reverse", ok.as_object().unwrap()).expect("reverse schema accepts 'a'");
+
+        let bad_key: Value = serde_json::from_str(&format!(
+            r#"{{"kind":"reverse","a":{open_arc},"extra":true}}"#
+        ))
+        .unwrap();
+        let err = check_recipe_keys("reverse", bad_key.as_object().unwrap())
+            .expect_err("unknown key on reverse must be refused");
+        assert!(err.detail.contains("extra"), "{}", err.detail);
+
+        let missing = refusal(r#"{"kind":"reverse"}"#);
+        assert!(missing.detail.contains("'a'"), "{}", missing.detail);
+
+        // Open face: single reverse must flip both face orientation and mid-UV unit normal;
+        // double reverse must restore the original orientation and normal.
+        let orig_face = replay_recipe(open_arc.as_bytes(), 0).expect("open surface replays");
+        let once_face = replay_recipe(
+            format!(r#"{{"kind":"reverse","a":{open_arc}}}"#).as_bytes(),
+            0,
+        )
+        .expect("open surface reverse replays");
+        let twice_face = replay_recipe(
+            format!(r#"{{"kind":"reverse","a":{{"kind":"reverse","a":{open_arc}}}}}"#).as_bytes(),
+            0,
+        )
+        .expect("double reverse replays");
+        let (orig_n, orig_ori) = face_mid_normal(&orig_face);
+        let (once_n, once_ori) = face_mid_normal(&once_face);
+        let (twice_n, twice_ori) = face_mid_normal(&twice_face);
+        assert_eq!(
+            once_ori, -orig_ori,
+            "reversed face must have opposite orientation"
+        );
+        assert!(
+            dot(orig_n, once_n) < -0.999,
+            "reversed face mid-UV normal must oppose operand: orig={orig_n:?}, once={once_n:?}"
+        );
+        assert_eq!(
+            twice_ori, orig_ori,
+            "double-reversed face must restore orientation"
+        );
+        assert!(
+            dot(orig_n, twice_n) > 0.999,
+            "double-reversed face mid-UV normal must match operand: orig={orig_n:?}, twice={twice_n:?}"
+        );
+
+        // Open edge: single reverse must swap start and end points; double reverse restores them.
+        let orig_edge = reverse_fixture(0);
+        let edge_b64 = base64::engine::general_purpose::STANDARD.encode(&orig_edge);
+        let edge_master = format!(r#"{{"kind":"native_master","data":"{edge_b64}"}}"#);
+        let once_edge = replay_recipe(
+            format!(r#"{{"kind":"reverse","a":{edge_master}}}"#).as_bytes(),
+            0,
+        )
+        .expect("open edge reverse replays");
+        let twice_edge = replay_recipe(
+            format!(r#"{{"kind":"reverse","a":{{"kind":"reverse","a":{edge_master}}}}}"#)
+                .as_bytes(),
+            0,
+        )
+        .expect("double edge reverse replays");
+        let (orig_s, orig_e) = edge_endpoints(&orig_edge);
+        let (once_s, once_e) = edge_endpoints(&once_edge);
+        let (twice_s, twice_e) = edge_endpoints(&twice_edge);
+        assert!(
+            dist(orig_s, orig_e) > 1.0,
+            "test edge must have distinct endpoints"
+        );
+        assert!(
+            dist(once_s, orig_e) < 1e-9 && dist(once_e, orig_s) < 1e-9,
+            "reversed edge must swap endpoints: orig=({orig_s:?},{orig_e:?}), once=({once_s:?},{once_e:?})"
+        );
+        assert!(
+            dist(twice_s, orig_s) < 1e-9 && dist(twice_e, orig_e) < 1e-9,
+            "double-reversed edge must restore endpoints: orig=({orig_s:?},{orig_e:?}), twice=({twice_s:?},{twice_e:?})"
+        );
+
+        // Closed solid and closed shell must be refused by named policy reasons.
+        let solid_err = replay_recipe(format!(r#"{{"kind":"reverse","a":{BOX}}}"#).as_bytes(), 0)
+            .expect_err("closed solid reverse must be refused");
+        assert_eq!(solid_err.code, crate::ERROR_POLICY_REFUSED);
+        assert!(
+            solid_err.detail.contains("closed solid"),
+            "{}",
+            solid_err.detail
+        );
+
+        let shell_bytes = reverse_fixture(1);
+        let shell_b64 = base64::engine::general_purpose::STANDARD.encode(&shell_bytes);
+        let shell_err = replay_recipe(
+            format!(r#"{{"kind":"reverse","a":{{"kind":"native_master","data":"{shell_b64}"}}}}"#)
+                .as_bytes(),
+            0,
+        )
+        .expect_err("closed shell reverse must be refused");
+        assert_eq!(shell_err.code, crate::ERROR_POLICY_REFUSED);
+        assert!(
+            shell_err.detail.contains("closed shell"),
+            "{}",
+            shell_err.detail
+        );
     }
 }
