@@ -437,7 +437,7 @@ class RegistrationTests(unittest.TestCase):
                         self.assertIn('spike/test_ui_core_' + name + '.py', output)
                     self.assertIn('scripts/check_ui_core.py --target-dir', output)
                     self.assertIn('scripts/check_ui_core.py --library', output)
-                    self.assertEqual(output.count('--launch'), 4)
+                    self.assertEqual(output.count('--launch'), 5)
                     self.assertIn('spike/test_right_dock_rmb_gui.py --launch', output)
                     self.assertIn('spike/test_ui_core_popup_failure_gui.py --launch', output)
                     self.assertNotIn('--legacy', output)
