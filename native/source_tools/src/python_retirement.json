@@ -2952,6 +2952,29 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "ui-snap-marker-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_snap_marker"
+      ],
+      "bytes": 462,
+      "native_adapter": "narwhal3d/native_snap_marker.py",
+      "native_replacement": "native/ui_core/src/ui_snap_marker.rs snap_marker, narwhal_ui_snap_marker_build (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_snap_marker delegates fail-closed to narwhal_ui_core via narwhal3d/native_snap_marker.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_snap_marker.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_snap_marker.rs final closing-edge append deleted (c3->c0): literal_control_100_50_h4_ordered_eight_endpoints_and_baseline RED with 6 endpoints instead of 8"
+        ]
+      },
+      "issue": 822,
+      "inline": true,
+      "note": "Deleted inline Python 4-corner/8-endpoint outline loop, pane-isolation check, and label-baseline (x + h + 4, y + h - 2) computation inside draw_snap_marker; draw_snap_marker now calls narwhal_ui_snap_marker_build fail-closed through narwhal3d/native_snap_marker.py and keeps only host bpy/bpy_extras/gpu/BLF reads and drawing. Linux/Blender PIXI GUI verification remains to be run on a Blender host."
     }
   ]
 }

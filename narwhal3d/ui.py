@@ -16425,8 +16425,7 @@ def draw_snap_marker():
     # Unlike the PREVIEW (one world shape, shown in every pane), the snap marker
     # belongs only to the viewport the cursor is in -- that is where the reference CAD application shows
     # it, and showing four markers for one cursor would be noise.
-    if _snap_pane is not None and _pane_key(area) != _snap_pane:
-        return
+    pane = _pane_key(area)
     space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
     rv3d = getattr(space, "region_3d", None) if space is not None else None
     if rv3d is None:
@@ -16440,35 +16439,46 @@ def draw_snap_marker():
         pos = v3u.location_3d_to_region_2d(region, rv3d, Vector(snap.point))
     except Exception:  # noqa: BLE001
         return
-    if pos is None:
+
+    from . import native_snap_marker
+    projected_xy = (float(pos[0]), float(pos[1])) if pos is not None else None
+    snapshot = native_snap_marker.build_snap_marker(
+        pane=pane,
+        snap_pane=_snap_pane,
+        projected_xy=projected_xy,
+        half_size=float(SNAP_MARKER_PX),
+        label=snap.mode,
+        outline_color=SNAP_MARKER_COLOR,
+        label_color=SNAP_LABEL_COLOR,
+        label_font_size=SNAP_LABEL_FONT_SIZE,
+    )
+    if snapshot is None:
         return
 
     shader = _paint_shader()
     if shader is None:
         return
-    x, y = float(pos[0]), float(pos[1])
-    h = float(SNAP_MARKER_PX)
     prev_blend = gpu.state.blend_get()
     gpu.state.blend_set("ALPHA")
     try:
         shader.bind()
-        shader.uniform_float("color", SNAP_MARKER_COLOR)
-        # an open box, as the reference CAD application draws it -- four edges, so the snapped geometry
-        # stays visible through the middle
-        corners = ((x - h, y - h), (x + h, y - h), (x + h, y + h), (x - h, y + h))
-        coords = []
-        for i in range(4):
-            coords.append(corners[i])
-            coords.append(corners[(i + 1) % 4])
+        shader.uniform_float("color", snapshot.outline_color)
         if _RECORDER is not None:
             from array import array
-            _RECORDER.lines(array('f', [c for p in coords for c in p]), SNAP_MARKER_COLOR)
+            _RECORDER.lines(array('f', snapshot.flat_xy), snapshot.outline_color)
         else:
             from gpu_extras.batch import batch_for_shader
 
-            batch_for_shader(shader, "LINES", {"pos": coords}).draw(shader)
-        _draw_text(x + h + 4, y + h - 2, snap.mode, SNAP_LABEL_FONT_SIZE,
-                   SNAP_LABEL_COLOR)
+            batch_for_shader(shader, "LINES", {"pos": snapshot.endpoints}).draw(shader)
+        if snapshot.label:
+            _draw_text(
+                snapshot.label_baseline[0],
+                snapshot.label_baseline[1],
+                snapshot.label,
+                snapshot.label_font_size,
+                snapshot.label_color,
+                snapshot.label_font_id,
+            )
     except Exception as e:  # noqa: BLE001
         if _RECORDER is not None:
             raise       # a failed recording is an error, never a partial list

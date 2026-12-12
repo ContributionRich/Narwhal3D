@@ -442,6 +442,48 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Snap Marker ABI 1 (#822): pane-local physical-pixel cursor snap marker outline
+ * (4 open-box segments / 8 ordered endpoints, zero filled triangles) and label
+ * placement (x + h + 4, y + h - 2). Input=152 bytes, Output=248 bytes on 64-bit.
+ * flags: bit 0=has_snap_pane, bit 1=has_projected_xy; other bits and reserved must be 0.
+ * Writable outputs must not overlap each other or any input buffer.
+ * Status: 0 OK (visible=0 for pane mismatch or projection miss, not an error),
+ * 1 ERR_ARG (zero writes), 3 ERR_SHORT (writes *out_label_needed only; output and
+ * out_label untouched), 4 ERR_OVERFLOW (zero writes). */
+typedef struct NarwhalSnapMarkerInput {
+    int64_t pane_x, pane_y;
+    int64_t snap_pane_x, snap_pane_y;
+    double projected_x, projected_y;
+    double half_size;
+    double outline_color[4];
+    double label_color[4];
+    double label_font_size;
+    uint64_t revision;
+    uint32_t label_font_id;
+    uint32_t flags;
+    uint32_t reserved[2];
+} NarwhalSnapMarkerInput;
+typedef struct NarwhalSnapMarkerOutput {
+    uint64_t revision;
+    uint32_t visible;
+    uint32_t endpoint_count;
+    uint32_t has_label;
+    uint32_t label_font_id;
+    double endpoints[16];
+    double label_baseline[2];
+    double outline_color[4];
+    double label_color[4];
+    double label_font_size;
+    uint64_t label_len;
+} NarwhalSnapMarkerOutput;
+uint32_t narwhal_ui_snap_marker_abi(void);
+uint32_t narwhal_ui_snap_marker_build(
+    const NarwhalSnapMarkerInput *input, size_t input_bytes,
+    const uint8_t *label_utf8, size_t label_len,
+    NarwhalSnapMarkerOutput *output, size_t output_bytes,
+    uint8_t *out_label, size_t out_label_capacity,
+    size_t *out_label_needed);
+
 #ifdef __cplusplus
 }
 #endif
