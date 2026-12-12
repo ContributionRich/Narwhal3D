@@ -754,39 +754,14 @@ def preview_arraypolar(args, cursor, plane):
 
 
 def preview_sphere(args, cursor, plane):
-    """`Sphere`: the equator circle (in the CPlane) sized by the radius.
-
-    `args` is [center, radius]; the radius is a DISTANCE (a float), so it is read
-    from `args`, not `points_only`. While the radius is being picked the circle
-    follows the cursor and the radius line is shown; once picked the settled
-    circle is drawn. A sphere is plane-independent, so the CPlane only decides
-    WHICH great circle we draw -- the natural one is the one in the active plane.
-    """
+    """Display-only Sphere wireframe; host pick filtering, required native packet."""
     pts = points_only(args)
     if not pts:
         return []
-    center = pts[0]
-    if len(args) >= 2 and not _is_point(args[1]):
-        radius = args[1]
-    else:
-        radius = _length(_sub(cursor, center))
-    circle = circle_polyline(plane, center, radius)
-    if not circle:
-        return []
-    # MEASURED (research_preview_14 P05): at the radius prompt a live WIRE sphere -- the
-    # equator through the cursor, latitudes at +-45 degrees (one inner circle at 0.71 r seen
-    # from Top) and four meridian great circles 45 degrees apart (four diameters in Top).
-    x, y, n = tuple(plane.xaxis), tuple(plane.yaxis), tuple(plane.zaxis)
-    out = [circle]
-    s = math.sqrt(0.5)
-    for sign in (1.0, -1.0):
-        c = tuple(center[i] + sign * radius * s * n[i] for i in range(3))
-        out.append(_ring(c, x, y, radius * s))
-    for k in range(4):
-        a = math.pi * k / 4
-        u = tuple(math.cos(a) * x[i] + math.sin(a) * y[i] for i in range(3))
-        out.append(_ring(center, u, n, radius))
-    return out
+    from .native_preview import sphere
+    has_radius = len(args) >= 2 and not _is_point(args[1])
+    return sphere(pts[0], cursor, plane, has_radius,
+                  args[1] if has_radius else 0.0, CIRCLE_SEGMENTS)
 
 
 def preview_cylinder(args, cursor, plane):

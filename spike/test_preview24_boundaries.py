@@ -151,6 +151,23 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_sphere_native_route(self):
+        before = native._native_calls
+        explicit = preview.segments("sphere", [(1, 2, 3), 2.0], (0, 0, 0), cplane.WORLD_TOP)
+        self.assertEqual(native._native_calls, before + 1)
+        self.assertEqual(len(explicit), 7)
+        self.assertTrue(all(len(row) == 65 for row in explicit))
+        self.assertEqual(explicit[0][0], (3.0, 2.0, 3.0))
+        live = preview.segments("sphere", [(1, 2, 3)], (1, 2, 5), cplane.WORLD_TOP)
+        self.assertEqual(live, explicit)
+        self.assertEqual(preview.segments("sphere", [], (1, 2, 5), cplane.WORLD_TOP), [])
+        self.assertEqual(preview.segments("sphere", [(1, 2, 3)], (1, 2, 3), cplane.WORLD_TOP), [])
+        with self.assertRaises(native.PreviewInputError):
+            preview.preview_sphere([(1, 2, 3), float("nan")], (0, 0, 0), cplane.WORLD_TOP)
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
+            with self.assertRaises(native.NativePreviewError):
+                native._sphere_binding()
+
 
 if __name__ == "__main__":
     unittest.main()
