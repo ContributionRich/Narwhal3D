@@ -148,6 +148,7 @@ pub struct Conversation {
     retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
+    receipt_timeline: crate::receipt_timeline::Timeline,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -193,6 +194,7 @@ impl Conversation {
             retained_unresolved_work: Vec::new(),
 
             verified_outputs: std::collections::BTreeMap::new(),
+            receipt_timeline: crate::receipt_timeline::Timeline::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -225,6 +227,7 @@ impl Conversation {
         self.exports.clear();
         self.external_exports.clear();
         self.external_visuals.clear();
+        self.receipt_timeline.clear();
         self.provider_recovery_enabled = false;
         self.compatible_short_reasoning = false;
         self.provider_retries_spent = 0;
@@ -286,8 +289,34 @@ impl Conversation {
             self.retained_receipts.drain(..drop_count);
         }
     }
+    fn sync_receipt_timeline(&mut self) {
+        for event in self.modeling.drain_timeline_events() {
+            self.receipt_timeline.record_modeling(event);
+        }
+        for event in self.exports.drain_timeline_events() {
+            self.receipt_timeline.record_export(event);
+        }
+        for event in self.external_exports.drain_timeline_events() {
+            self.receipt_timeline.record_export(event);
+        }
+    }
+    pub fn receipt_timeline(&self) -> Value {
+        let live_authority = self.modeling.has_in_flight()
+            || self.exports.has_in_flight()
+            || self.external_exports.has_in_flight();
+        let unconfirmed_count = self.modeling.consumed_count();
+        self.receipt_timeline
+            .snapshot(live_authority, unconfirmed_count)
+    }
     fn abandon_turn(&mut self) {
         // Preserve confirmed publication provenance before clearing exchange-scoped gates.
+        self.sync_receipt_timeline();
+        let mut cancelled_ids = self.modeling.in_flight_call_ids();
+        cancelled_ids.extend(self.exports.in_flight_call_ids());
+        cancelled_ids.extend(self.external_exports.in_flight_call_ids());
+        if !cancelled_ids.is_empty() || self.pending.is_some() || self.calls.is_some() {
+            self.receipt_timeline.record_cancelled(cancelled_ids);
+        }
         self.archive_gate_provenance();
         self.plan_draft = crate::plan_review::Store::default();
         self.review_book.invalidate_all();
@@ -821,6 +850,7 @@ impl Conversation {
             context,
         )?;
         self.used_call_ids.insert(request_id);
+        self.sync_receipt_timeline();
         Ok(result)
     }
     fn external_export_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
@@ -851,6 +881,7 @@ impl Conversation {
             .external_exports
             .stage(owner, request_id.clone(), request, context)?;
         self.used_call_ids.insert(request_id);
+        self.sync_receipt_timeline();
         Ok(result)
     }
     pub fn begin_external_export(
@@ -860,7 +891,9 @@ impl Conversation {
         current: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports.begin(&owner, &request_id, &current)
+        let out = self.external_exports.begin(&owner, &request_id, &current);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn finish_external_export(
         &mut self,
@@ -871,8 +904,11 @@ impl Conversation {
         file_bytes: u64,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports
-            .finish(&owner, &request_id, outcome, file_bytes, &current)
+        let out = self
+            .external_exports
+            .finish(&owner, &request_id, outcome, file_bytes, &current);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn abort_external_export(
         &mut self,
@@ -880,7 +916,9 @@ impl Conversation {
         request_id: String,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports.abort(&owner, &request_id)
+        let out = self.external_exports.abort(&owner, &request_id);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn external_export_result(
         &mut self,
@@ -972,7 +1010,9 @@ impl Conversation {
         if binding != self.binding {
             return Err("modeling_context_stale");
         }
-        self.modeling.lookup(&request_id)
+        let out = self.modeling.lookup(&request_id);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)
@@ -1007,7 +1047,10 @@ impl Conversation {
         let batch = serde_json::from_value(resolved["arguments"].clone())
             .map_err(|_| "invalid_modeling_batch")?;
         match self.modeling.stage(owner, call_id.clone(), batch, context) {
-            Ok(descriptor) => Ok(descriptor),
+            Ok(descriptor) => {
+                self.sync_receipt_timeline();
+                Ok(descriptor)
+            }
             Err(code) if matches!(code, "modeling_call_replayed" | "modeling_history_budget") => {
                 Err(code)
             }
@@ -1017,6 +1060,8 @@ impl Conversation {
                     is_error: true,
                     output: json!({"code":code,"applied":false,"guidance":"Inspect current context and correct the typed batch; do not replay this call."}),
                 };
+                self.receipt_timeline
+                    .record_modeling_refusal(&call_id, code);
                 self.modeling_failures.insert(call_id, result.clone());
                 Ok(json!({"status":"modeling_rejected","result":result}))
             }
@@ -1030,7 +1075,9 @@ impl Conversation {
         allow: bool,
     ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &ticket.owner)?;
-        self.modeling.decide(&ticket, &current, allow)
+        let out = self.modeling.decide(&ticket, &current, allow);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn consume_modeling(
         &mut self,
@@ -1039,7 +1086,9 @@ impl Conversation {
         current: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &ticket.owner)?;
-        self.modeling.consume(&ticket, &current)
+        let out = self.modeling.consume(&ticket, &current);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn modeling_publication(
         &mut self,
@@ -1049,7 +1098,9 @@ impl Conversation {
         is_error: bool,
     ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &ticket.owner)?;
-        self.modeling.publication(&ticket, output, is_error)
+        let out = self.modeling.publication(&ticket, output, is_error);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn modeling_result(&self, ticket: crate::modeling::Ticket) -> Result<Value, &'static str> {
         self.modeling_binding(&self.binding, &ticket.owner)?;
@@ -1153,6 +1204,9 @@ impl Conversation {
         if call.name == "narwhal_create_box" {
             return Ok(json!({"kind":"box_proposal","arguments":call.arguments}));
         }
+        if call.name == "narwhal_receipt_timeline" {
+            return Ok(json!({"kind":"result","output":self.receipt_timeline()}));
+        }
         let tool = catalog::canonical(&call.name).ok_or("unsupported_tool")?;
         if tool == "narwhal.operations" {
             return Ok(json!({"kind":"result","output":crate::actions::agent_operations()}));
@@ -1227,7 +1281,9 @@ impl Conversation {
         if call["kind"] != "local_export" {
             return Err("not_an_export_call");
         }
-        Ok(json!({"result":self.exports.finish(&token,&call_id,outcome,file_bytes)?}))
+        let result = self.exports.finish(&token, &call_id, outcome, file_bytes)?;
+        self.sync_receipt_timeline();
+        Ok(json!({"result":result}))
     }
     pub fn stage_box(
         &mut self,
@@ -1893,6 +1949,8 @@ impl Conversation {
         self.retained_committed_objects = capsule.committed_objects.clone();
         self.retained_receipts = capsule.receipts.clone();
         self.retained_unresolved_work = capsule.unresolved_work.clone();
+        self.receipt_timeline
+            .seed_resumed_receipts(&capsule.receipts);
         self.history.push(summary_message);
 
         Ok(json!({
@@ -1915,6 +1973,7 @@ impl Conversation {
 pub enum Input {
     State,
     Diagnostics,
+    ReceiptTimeline {},
     ProviderLimitRecovery {
         enabled: bool,
     },
@@ -3038,7 +3097,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()
