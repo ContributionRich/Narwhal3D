@@ -178,6 +178,12 @@ mkdir -p "$ROOT/tmp"
 export NARWHAL3D_DATA_DIR="$RUN_SCRATCH/owner-isolation/data"
 export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
 export NARWHAL_RUN_TESTS_ISOLATED=1
+# The automation host suites execute the Rust launch planner staged by the
+# automation-core group; in a cargo-capable qualification run their
+# planner-dependent tests must execute, never pass by skipping.
+if command -v cargo >/dev/null 2>&1; then
+    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
+fi
 mkdir -p "$NARWHAL3D_DATA_DIR" "$NARWHAL3D_LOG_DIR"
 [[ -n "${GATE_MODE:-}" ]] || printf 'Run scratch: %s\n' "$RUN_SCRATCH"
 # GUI drivers derive the shared GUI lock from ${NARWHAL_LOCK_DIR:-${TMPDIR:-/tmp}}. Pin
@@ -502,6 +508,23 @@ if command -v cargo >/dev/null 2>&1; then
     run "Rust automation-core build" timeout --kill-after=5s 180s cargo +1.95.0 build \
         --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
         --locked --offline --jobs "${CARGO_BUILD_JOBS:-2}"
+    # Stage the fresh planner/server binary at the fixed artifact location the
+    # Python launcher resolves (scripts/setup_dev_native.sh does the same for
+    # release builds); the platform and pure groups consume it through
+    # narwhal_mcp.py. Qualification must not proceed on a missing/stale stage:
+    # planner-dependent host tests would otherwise skip and pass unseen.
+    if [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] && gate_live; then
+        [[ -x "$AUTOMATION_SERVER" ]] || {
+            echo "error: automation-core build produced no planner binary at $AUTOMATION_SERVER" >&2
+            exit 1
+        }
+        mkdir -p "$ROOT/artifacts/automation/linux-x86_64"
+        cp "$AUTOMATION_SERVER" "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation"
+        [[ -x "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation" ]] || {
+            echo "error: failed to stage launch planner at artifacts/automation/linux-x86_64/narwhal-automation" >&2
+            exit 1
+        }
+    fi
     if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -674,7 +697,10 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core surface movability (every open surface, every part)" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_surface_movability.py
-        gate_group platform --after packaging
+        # Platform suites execute the Rust launch planner through
+        # scripts/narwhal_mcp.py, so automation-core must build and stage
+        # artifacts/automation/linux-x86_64/narwhal-automation first.
+        gate_group platform --after packaging,automation-core
         run "Rust platform-core format" cargo +1.95.0 fmt --manifest-path native/platform_core/Cargo.toml --check
         run "Rust platform-core Clippy" cargo +1.95.0 clippy \
             --manifest-path native/platform_core/Cargo.toml --all-targets -- -D warnings
@@ -1034,7 +1060,7 @@ for suite in "${PURE_SUITES[@]}"; do
     if ((gate_index % 40 == 0)); then
         gate_uses=""
         ((gate_index > 0)) || gate_uses="--uses repo-tmp"
-        gate_group "pure-$((gate_index / 40 + 1))" --after native-products,ui-core,observer $gate_uses
+        gate_group "pure-$((gate_index / 40 + 1))" --after native-products,ui-core,observer,automation-core $gate_uses
     fi
     gate_index=$((gate_index + 1))
     run "$suite" "$PYTHON" "$suite"

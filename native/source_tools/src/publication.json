@@ -1327,6 +1327,7 @@
       "native/automation_core/src/lib.rs",
       "native/automation_core/src/http_transport.rs",
       "native/automation_core/src/json.rs",
+      "native/automation_core/src/mcp_launch_resolution.rs",
       "native/automation_core/src/provider.rs",
       "native/automation_core/src/resume_capsule.rs",
       "native/automation_core/src/conversation.rs",

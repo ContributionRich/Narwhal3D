@@ -274,6 +274,7 @@
       "native/automation_core/src/http_transport.rs",
       "native/automation_core/src/json.rs",
       "native/automation_core/src/lib.rs",
+      "native/automation_core/src/mcp_launch_resolution.rs",
       "native/automation_core/src/main.rs",
       "native/automation_core/src/modeling.rs",
       "native/automation_core/src/modeling_quality.rs",
