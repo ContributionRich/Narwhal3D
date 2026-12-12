@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.surface_samples"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -80,6 +81,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.compare_curves",
                 "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
+            ),
+            (
+                "narwhal.surface_samples",
+                "Read bounded exact surface points, raw partial derivatives dP/du and dP/dv, separately normalized unit U/V tangents, and oriented unit normals at up to 32 normalized (u,v) pairs on a single untrimmed exact surface. No geometry change.",
             ),
             (
                 "narwhal.frame",

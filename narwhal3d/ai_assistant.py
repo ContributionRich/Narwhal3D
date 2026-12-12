@@ -965,6 +965,13 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='curve_inspection_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'surface_samples':
+            from .ai_modeling import sample_surface
+            try:
+                output = sample_surface(reader._app, self, document_context, **plan['arguments'])
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='surface_samples_unavailable', available=False), is_error=True)
         if plan['kind'] == 'frame_objects':
             from .ai_modeling import frame_objects
             try:

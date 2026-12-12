@@ -324,6 +324,7 @@ fn malformed_inspection_arguments_are_canonical_and_recoverable() {
         "narwhal_frame",
         "narwhal_curve_samples",
         "narwhal_compare_curves",
+        "narwhal_surface_samples",
     ] {
         let b = binding();
         let mut c = Conversation::new(1, b.clone()).unwrap();

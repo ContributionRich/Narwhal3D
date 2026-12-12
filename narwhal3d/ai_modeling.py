@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.surface_samples', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -53,6 +53,13 @@ class ModelingReader:
             try:
                 result = (sample_curve(self._app,**arguments) if tool == 'narwhal.curve_samples' else
                           compare_curves_approx(self._app,self._workflow,**arguments))
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.surface_samples':
+            try:
+                result = sample_surface(self._app, self._workflow, self._document_session, **arguments)
                 self._scope_check()
                 return result
             except Exception:
@@ -342,6 +349,57 @@ def compare_curves_approx(app, workflow, left, right, sample_count):
     summary=workflow._exchange(dict(op='curve_comparison_summary',forward=distances[0],reverse=distances[1]))
     return dict(summary,available=True,left=left,right=right,units=app.model.unit_system(),
         control_point_counts=[len(c.ToNurbsCurve().Points) for c in curves],geometry_changed=False)
+
+
+def _single_untrimmed_surface_snapshot(app, object_id):
+    """SDK-only lookup and single-untrimmed gate; returns (surface, domain_u, domain_v)."""
+    import rhino3dm as r3
+    ai_assistant.WorkflowSession._main_thread()
+    obj = app.model.file.Objects.FindId(object_id)
+    if obj is None:
+        raise ValueError('object_not_found')
+    geom = obj.Geometry
+    if geom is None or not geom.IsValid:
+        raise ValueError('invalid_geometry')
+    if isinstance(geom, r3.Brep):
+        if len(geom.Faces) != 1 or not geom.IsSurface:
+            raise ValueError('requires_single_untrimmed_surface')
+        surface = geom.Faces[0]
+        source = surface.UnderlyingSurface()
+    elif isinstance(geom, (r3.Surface, r3.Extrusion)):
+        surface = geom
+        source = geom
+    else:
+        raise ValueError('requires_single_untrimmed_surface')
+    du, dv = source.Domain(0), source.Domain(1)
+    return surface, [float(du.T0), float(du.T1)], [float(dv.T0), float(dv.T1)]
+
+
+def sample_surface(app, workflow, document_session, object_id, uv_pairs):
+    """Host glue for `narwhal_surface_samples`: SDK lookup + native pure_core evaluation.
+    Rust owns argument validation, domain mapping, unit tangents, and result assembly."""
+    from . import native_nearest
+    ai_assistant.WorkflowSession._main_thread()
+    before_ctx = context(app, document_session) if document_session is not None else None
+    surface, domain_u, domain_v = _single_untrimmed_surface_snapshot(app, object_id)
+    plan = workflow._exchange(dict(
+        op='surface_sample_plan',
+        arguments=dict(object_id=object_id, uv_pairs=uv_pairs),
+        domain_u=domain_u,
+        domain_v=domain_v,
+    ))
+    raw_samples = native_nearest.surface_samples_v1(surface, plan['raw_uvs'])
+    if before_ctx is not None and context(app, document_session) != before_ctx:
+        raise ValueError('surface_sample_context_stale')
+    return workflow._exchange(dict(
+        op='surface_samples_assemble',
+        object_id=object_id,
+        domain_u=domain_u,
+        domain_v=domain_v,
+        normalized_uvs=plan['normalized_uvs'],
+        raw_samples=raw_samples,
+        units=app.model.unit_system(),
+    ))
 
 
 def export_with_local_destination(app, workflow, token, call_id, document_session, scope_check, *, external=False):

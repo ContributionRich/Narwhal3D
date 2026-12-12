@@ -108,9 +108,9 @@
     "$tuple": [
       "rhino3dm_patches/README.md",
       "rhino3dm_patches/document_snapshot.patch",
-        "rhino3dm_patches/test_snapshot_abi.cpp",
-        "rhino3dm_patches/test_snapshot_bounds.cpp",
-        "rhino3dm_patches/test_snapshot_recovery.rs",
+      "rhino3dm_patches/test_snapshot_abi.cpp",
+      "rhino3dm_patches/test_snapshot_bounds.cpp",
+      "rhino3dm_patches/test_snapshot_recovery.rs",
       "rhino3dm_patches/build_rhino3dm.sh",
       "rhino3dm_patches/compare_loaded.sh",
       "rhino3dm_patches/mutate.sh",
@@ -2330,7 +2330,20 @@
       "native/source_tools/tests/launcher_cache.rs",
       "native/source_tools/tests/release_pdf_closure.rs",
       "native/source_tools/tests/windows_preclose_release.rs",
-      "native/source_tools/tests/windows_transport.rs"
+      "native/source_tools/tests/windows_transport.rs",
+      "native/pure_core/tests/surface_samples_v1.rs",
+      "native/automation_core/src/surface_inspection.rs",
+      "native/automation_core/tests/wave30_surface_samples.rs",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/036789d6df7f302dd181b4d5f56da5e2243d84a06d31026d99ff499aef7597cc",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/0824ac13593abba491bda814d20dd27f9183167f7a7ccabf12e59405a854acaf",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/7d772f68dfc7d2fe3fd8abab70c63794981451c5201dfa03a03d52ef0410bc59",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/9543aca8e8dc3f8c377f3329b9e43f07798a2f6afd07c6c238976f2c78be0513",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/a310084ca60a1870e260007bbcdcf52fc22669bf17525ca30cdeddbcd10f9bcd",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/aa8cd81eb2ee5675d96698b26ad07f1cb4d193829dea41ce8393bc3ca8b48e96",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/ac6f844c89adc7ca75d7cc8af9f0c3aeef9ce9bef2a0cc5f8d5e63fff6abd113",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/e72a2013f91f60b8fc4a1577d7fcf5c38fe254eefc5e808a9f8ffd03070b4bbb",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/ed21d3a8d5d8c9088ce7eb682fbcd2838f085cd46506de1cdf32fc9d4a6510f1",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/f73742416ec34474b31b9628129c01d904245afa8835d1db78205546796e64be"
     ]
   },
   "RUNTIME_FILES": {
