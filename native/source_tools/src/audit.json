@@ -1788,7 +1788,12 @@
       "native/ui_core/src/grid_settings_tests.rs",
       "spike/test_grid_settings_native.py",
       "native/pure_core/src/options_coerce.rs",
-      "native/pure_core/tests/options_coerce_prompt.rs"
+      "native/pure_core/tests/options_coerce_prompt.rs",
+      "narwhal3d/native_orbit_pivot.py",
+      "native/ui_core/src/orbit_pivot.rs",
+      "native/ui_core/src/orbit_pivot_ffi.rs",
+      "native/ui_core/src/orbit_pivot_tests.rs",
+      "spike/test_gumball_rotate_view.py"
     ]
   },
   "FORBIDDEN_EXACT": {

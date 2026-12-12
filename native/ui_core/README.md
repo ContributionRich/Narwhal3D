@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 99 editor/popup/transcript/content/route/modal/glyph/grid-render/sidebar-layout/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass/library-panel/ai-panel exports.
+The source/package contract requires all 102 editor/popup/transcript/content/route/modal/glyph/grid-render/sidebar-layout/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass/library-panel/ai-panel exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -257,7 +257,7 @@ fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_a
 floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
 `narwhal_ui_sidebar_layout_query` (sidebar-layout ABI1, A4), while Library panel policy adds `narwhal_ui_library_panel_abi`,
 `narwhal_ui_library_panel_create`, `narwhal_ui_library_panel_destroy`,
-`narwhal_ui_library_panel_call` (library-panel ABI1): **99 total exports** besides the 17 painter draw-list exports, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
+`narwhal_ui_library_panel_call` (library-panel ABI1): **102 total exports** besides the 17 painter draw-list exports, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

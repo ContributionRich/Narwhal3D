@@ -51,6 +51,10 @@ pub mod object_properties;
 mod object_properties_ffi;
 #[cfg(test)]
 mod object_properties_tests;
+pub mod orbit_pivot;
+mod orbit_pivot_ffi;
+#[cfg(test)]
+mod orbit_pivot_tests;
 mod popup;
 mod popup_ffi;
 #[cfg(test)]

@@ -56,7 +56,8 @@ class PreferencesTests(unittest.TestCase):
         expected = {
             "theme": "light", "show_unavailable": True, "toolbar": "Standard",
             "inspector": "Layers", "grid_snap": False, "ortho": False,
-            "gumball": True, "gumball_alignment": "CPlane", "viewport_tabs": True,
+            "gumball": True, "gumball_alignment": "CPlane",
+            "gumball_rotate_view_around": False, "viewport_tabs": True,
             "interface_scale": 0,
             "osnap_modes": ["End", "Point", "Mid", "Cen", "Quad"],
             "osnap_disabled": False, "osnap_project": False,

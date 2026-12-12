@@ -2360,7 +2360,12 @@
       "native/ui_core/src/grid_settings.rs",
       "native/ui_core/src/grid_settings_ffi.rs",
       "native/ui_core/src/grid_settings_tests.rs",
-      "spike/test_grid_settings_native.py"
+      "spike/test_grid_settings_native.py",
+      "native/ui_core/src/orbit_pivot.rs",
+      "native/ui_core/src/orbit_pivot_ffi.rs",
+      "native/ui_core/src/orbit_pivot_tests.rs",
+      "narwhal3d/native_orbit_pivot.py",
+      "spike/test_gumball_rotate_view.py"
     ]
   },
   "RUNTIME_FILES": {
