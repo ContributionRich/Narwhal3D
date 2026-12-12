@@ -9,6 +9,7 @@ use narwhal_pure_core::preview_compute_mesh_record::{
     MeshRecordMetadata, FLAG_COUNT_ONLY, FLAG_NORMALIZE, MAX_VERTICES, MODE_BULK_TRIANGLES,
     MODE_RAW_POLYGONS, STATUS_CAPACITY, STATUS_INVALID_INPUT, STATUS_OK, STATUS_POINTER_ERROR,
 };
+use std::mem::MaybeUninit;
 use std::ptr;
 
 #[test]
@@ -469,5 +470,274 @@ fn c_abi_transactional_capacity_error_and_pointer_guards() {
             )
         },
         STATUS_POINTER_ERROR
+    );
+
+    // 9. Input-vs-output and metadata-vs-input/output aliasing controls leave buffers untouched.
+    let mut aliased_raw = [0u32, 1, 2, 2, 1, 0];
+    let mut alias_offsets = [0x1111_2222u32; 3];
+    let mut alias_meta = sentinel_meta;
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_preview_mesh_record_v1(
+                MODE_RAW_POLYGONS,
+                FLAG_NORMALIZE,
+                3,
+                sizes.as_ptr(),
+                sizes.len(),
+                aliased_raw.as_ptr(),
+                aliased_raw.len(),
+                alias_offsets.as_mut_ptr(),
+                alias_offsets.len(),
+                aliased_raw.as_mut_ptr(),
+                aliased_raw.len(),
+                &mut alias_meta,
+            )
+        },
+        STATUS_POINTER_ERROR
+    );
+    assert_eq!(aliased_raw, [0, 1, 2, 2, 1, 0]);
+    assert_eq!(alias_offsets, [0x1111_2222u32; 3]);
+    assert_eq!(alias_meta, sentinel_meta);
+
+    let mut aliased_sizes = [3u32, 3];
+    let mut alias_indices = [0x3333_4444u32; 6];
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_preview_mesh_record_v1(
+                MODE_RAW_POLYGONS,
+                FLAG_NORMALIZE,
+                3,
+                aliased_sizes.as_ptr(),
+                aliased_sizes.len(),
+                raw.as_ptr(),
+                raw.len(),
+                aliased_sizes.as_mut_ptr(),
+                aliased_sizes.len(),
+                alias_indices.as_mut_ptr(),
+                alias_indices.len(),
+                &mut alias_meta,
+            )
+        },
+        STATUS_POINTER_ERROR
+    );
+    assert_eq!(aliased_sizes, [3, 3]);
+    assert_eq!(alias_indices, [0x3333_4444u32; 6]);
+    assert_eq!(alias_meta, sentinel_meta);
+
+    // Metadata overlapping output buffer -> STATUS_POINTER_ERROR, metadata untouched.
+    let mut overlap_storage = [0x5555_6666u32; 16];
+    let overlap_meta_ptr = overlap_storage.as_mut_ptr().cast::<MeshRecordMetadata>();
+    unsafe { overlap_meta_ptr.write(sentinel_meta) };
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_preview_mesh_record_v1(
+                MODE_BULK_TRIANGLES,
+                FLAG_NORMALIZE,
+                3,
+                ptr::null(),
+                2,
+                raw.as_ptr(),
+                raw.len(),
+                overlap_storage.as_mut_ptr(),
+                3,
+                alias_indices.as_mut_ptr(),
+                6,
+                overlap_meta_ptr,
+            )
+        },
+        STATUS_POINTER_ERROR
+    );
+    assert_eq!(unsafe { overlap_meta_ptr.read() }, sentinel_meta);
+}
+
+#[test]
+fn c_abi_supports_uninitialized_maybe_uninit_outputs() {
+    // 1. Raw polygons: two-pass capacity query + OK write into MaybeUninit storage.
+    let sizes = [3u32, 4];
+    let raw = [0u32, 1, 2, 1, 2, 3, 4];
+    let mut meta_q = MaybeUninit::<MeshRecordMetadata>::uninit();
+    let status_q = unsafe {
+        narwhal_pure_core_preview_mesh_record_v1(
+            MODE_RAW_POLYGONS,
+            FLAG_NORMALIZE,
+            5,
+            sizes.as_ptr(),
+            sizes.len(),
+            raw.as_ptr(),
+            raw.len(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            0,
+            meta_q.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_q, STATUS_CAPACITY);
+    let meta_q = unsafe { meta_q.assume_init() };
+    assert_eq!(
+        meta_q,
+        MeshRecordMetadata {
+            recorded_polygons: 2,
+            offsets_len: 3,
+            indices_len: 7,
+            unique_valid_faces: 2,
+        }
+    );
+
+    // Short MaybeUninit capacity query returns -3 and publishes metadata.
+    let mut short_offsets = [MaybeUninit::<u32>::uninit(); 2];
+    let mut full_indices = [MaybeUninit::<u32>::uninit(); 7];
+    let mut meta_short = MaybeUninit::<MeshRecordMetadata>::uninit();
+    let status_short = unsafe {
+        narwhal_pure_core_preview_mesh_record_v1(
+            MODE_RAW_POLYGONS,
+            FLAG_NORMALIZE,
+            5,
+            sizes.as_ptr(),
+            sizes.len(),
+            raw.as_ptr(),
+            raw.len(),
+            short_offsets.as_mut_ptr().cast::<u32>(),
+            short_offsets.len(),
+            full_indices.as_mut_ptr().cast::<u32>(),
+            full_indices.len(),
+            meta_short.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_short, STATUS_CAPACITY);
+    assert_eq!(unsafe { meta_short.assume_init() }, meta_q);
+
+    // Full MaybeUninit write succeeds and initializes every output element.
+    let mut out_offsets = [MaybeUninit::<u32>::uninit(); 3];
+    let mut out_indices = [MaybeUninit::<u32>::uninit(); 7];
+    let mut meta_ok = MaybeUninit::<MeshRecordMetadata>::uninit();
+    let status_ok = unsafe {
+        narwhal_pure_core_preview_mesh_record_v1(
+            MODE_RAW_POLYGONS,
+            FLAG_NORMALIZE,
+            5,
+            sizes.as_ptr(),
+            sizes.len(),
+            raw.as_ptr(),
+            raw.len(),
+            out_offsets.as_mut_ptr().cast::<u32>(),
+            out_offsets.len(),
+            out_indices.as_mut_ptr().cast::<u32>(),
+            out_indices.len(),
+            meta_ok.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_ok, STATUS_OK);
+    let init_offsets: Vec<u32> = out_offsets
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    let init_indices: Vec<u32> = out_indices
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(init_offsets, vec![0, 3, 7]);
+    assert_eq!(init_indices, raw.to_vec());
+    assert_eq!(unsafe { meta_ok.assume_init() }, meta_q);
+
+    // 2. Bulk triangles into MaybeUninit outputs + FLAG_COUNT_ONLY into MaybeUninit metadata.
+    let bulk_raw = [0u32, 1, 2, 2, 1, 0];
+    let mut bulk_offsets = [MaybeUninit::<u32>::uninit(); 3];
+    let mut bulk_indices = [MaybeUninit::<u32>::uninit(); 6];
+    let mut bulk_meta = MaybeUninit::<MeshRecordMetadata>::uninit();
+    let status_bulk = unsafe {
+        narwhal_pure_core_preview_mesh_record_v1(
+            MODE_BULK_TRIANGLES,
+            FLAG_NORMALIZE,
+            3,
+            ptr::null(),
+            2,
+            bulk_raw.as_ptr(),
+            bulk_raw.len(),
+            bulk_offsets.as_mut_ptr().cast::<u32>(),
+            bulk_offsets.len(),
+            bulk_indices.as_mut_ptr().cast::<u32>(),
+            bulk_indices.len(),
+            bulk_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_bulk, STATUS_OK);
+    let init_bulk_offsets: Vec<u32> = bulk_offsets
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    let init_bulk_indices: Vec<u32> = bulk_indices
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(init_bulk_offsets, vec![0, 3, 6]);
+    assert_eq!(init_bulk_indices, bulk_raw.to_vec());
+    assert_eq!(
+        unsafe { bulk_meta.assume_init() },
+        MeshRecordMetadata {
+            recorded_polygons: 2,
+            offsets_len: 3,
+            indices_len: 6,
+            unique_valid_faces: 1,
+        }
+    );
+
+    let mut count_meta = MaybeUninit::<MeshRecordMetadata>::uninit();
+    let status_count = unsafe {
+        narwhal_pure_core_preview_mesh_record_v1(
+            MODE_BULK_TRIANGLES,
+            FLAG_COUNT_ONLY,
+            3,
+            ptr::null(),
+            2,
+            bulk_raw.as_ptr(),
+            bulk_raw.len(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            0,
+            count_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_count, STATUS_OK);
+    assert_eq!(
+        unsafe { count_meta.assume_init() },
+        MeshRecordMetadata {
+            recorded_polygons: 2,
+            offsets_len: 3,
+            indices_len: 6,
+            unique_valid_faces: 1,
+        }
+    );
+
+    // 3. Empty stage with MaybeUninit<u32> single offset and null indices.
+    let mut empty_offset = [MaybeUninit::<u32>::uninit(); 1];
+    let mut empty_meta = MaybeUninit::<MeshRecordMetadata>::uninit();
+    let status_empty = unsafe {
+        narwhal_pure_core_preview_mesh_record_v1(
+            MODE_RAW_POLYGONS,
+            FLAG_NORMALIZE,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            empty_offset.as_mut_ptr().cast::<u32>(),
+            1,
+            ptr::null_mut(),
+            0,
+            empty_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_empty, STATUS_OK);
+    assert_eq!(unsafe { empty_offset[0].assume_init() }, 0);
+    assert_eq!(
+        unsafe { empty_meta.assume_init() },
+        MeshRecordMetadata {
+            recorded_polygons: 0,
+            offsets_len: 1,
+            indices_len: 0,
+            unique_valid_faces: 0,
+        }
     );
 }

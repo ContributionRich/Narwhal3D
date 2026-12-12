@@ -7,7 +7,8 @@
 //! vertex-set identity ignoring winding).
 
 use std::collections::HashSet;
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 /// Bounds matching `host_core::scene::check_part` so derived counts stay inside
 /// the runtime's 32-bit mesh index limits.
@@ -217,27 +218,21 @@ fn validate_and_count_bulk(
     })
 }
 
-fn write_raw_offsets(face_sizes: &[u32], out_offsets: &mut [u32]) {
+fn emit_raw_offsets(face_sizes: &[u32], mut write_at: impl FnMut(usize, u32)) {
     let mut running: u32 = 0;
-    let mut iter = out_offsets.iter_mut();
-    if let Some(first) = iter.next() {
-        *first = 0;
-    }
-    for (slot, &size) in iter.zip(face_sizes.iter()) {
+    write_at(0, 0);
+    for (idx, &size) in face_sizes.iter().enumerate() {
         running = running.wrapping_add(size);
-        *slot = running;
+        write_at(idx + 1, running);
     }
 }
 
-fn write_bulk_offsets(triangle_count: usize, out_offsets: &mut [u32]) {
+fn emit_bulk_offsets(triangle_count: usize, mut write_at: impl FnMut(usize, u32)) {
     let mut running: u32 = 0;
-    let mut iter = out_offsets.iter_mut();
-    if let Some(first) = iter.next() {
-        *first = 0;
-    }
-    for slot in iter.take(triangle_count) {
+    write_at(0, 0);
+    for idx in 0..triangle_count {
         running = running.wrapping_add(3);
-        *slot = running;
+        write_at(idx + 1, running);
     }
 }
 
@@ -248,8 +243,8 @@ pub fn normalize_raw_polygons(
     raw_indices: &[u32],
 ) -> Result<MeshRecordNormalized, i32> {
     let meta = validate_and_count_raw(vertex_count, face_sizes, raw_indices)?;
-    let mut offsets = vec![0u32; meta.offsets_len];
-    write_raw_offsets(face_sizes, &mut offsets);
+    let mut offsets = Vec::with_capacity(meta.offsets_len);
+    emit_raw_offsets(face_sizes, |_, val| offsets.push(val));
     Ok(MeshRecordNormalized {
         offsets,
         indices: raw_indices.to_vec(),
@@ -264,8 +259,8 @@ pub fn normalize_bulk_triangles(
     raw_indices: &[u32],
 ) -> Result<MeshRecordNormalized, i32> {
     let meta = validate_and_count_bulk(vertex_count, triangle_count, raw_indices)?;
-    let mut offsets = vec![0u32; meta.offsets_len];
-    write_bulk_offsets(triangle_count, &mut offsets);
+    let mut offsets = Vec::with_capacity(meta.offsets_len);
+    emit_bulk_offsets(triangle_count, |_, val| offsets.push(val));
     Ok(MeshRecordNormalized {
         offsets,
         indices: raw_indices.to_vec(),
@@ -293,23 +288,21 @@ pub fn count_unique_valid_bulk_triangles(
     validate_and_count_bulk(vertex_count, triangle_count, raw_indices)
 }
 
-fn span_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if len == 0 || !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
+    let start = ptr as usize;
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
+}
+
+fn ranges_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
+    match (a, b) {
+        (Some((a0, a1)), Some((b0, b1))) => a0 < b1 && b0 < a1,
+        _ => false,
     }
-    Some((ptr as usize, (ptr as usize).checked_add(bytes)?))
-}
-
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
-}
-
-fn overlaps_opt(a: (usize, usize), b: Option<(usize, usize)>) -> bool {
-    b.is_some_and(|range| overlaps(a, range))
 }
 
 /// Bounded two-pass C ABI for display mesh polygon flattening and face
@@ -329,7 +322,8 @@ fn overlaps_opt(a: (usize, usize), b: Option<(usize, usize)>) -> bool {
 ///
 /// # Safety
 /// Every non-empty input span must point to live, readable initialized values;
-/// every non-empty output span must point to live, exclusively writable memory;
+/// every non-empty output span must point to live, exclusively writable memory
+/// (uninitialized output buffers such as `MaybeUninit` are supported);
 /// `metadata` must point to live, exclusively writable memory for one
 /// `MeshRecordMetadata`.
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -348,9 +342,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_mesh_record_v1(
     indices_capacity: usize,
     metadata: *mut MeshRecordMetadata,
 ) -> i32 {
-    let Some(meta_range) = span_range(metadata, 1) else {
+    if !crate::raw_span_is_valid(metadata.cast_const(), 1) {
         return STATUS_POINTER_ERROR;
-    };
+    }
     if mode != MODE_RAW_POLYGONS && mode != MODE_BULK_TRIANGLES {
         return STATUS_INVALID_INPUT;
     }
@@ -360,27 +354,12 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_mesh_record_v1(
     if mode == MODE_BULK_TRIANGLES && !face_sizes.is_null() {
         return STATUS_POINTER_ERROR;
     }
-    let face_sizes_range = if mode == MODE_RAW_POLYGONS && face_count > 0 {
-        let Some(r) = span_range(face_sizes, face_count) else {
-            return STATUS_POINTER_ERROR;
-        };
-        Some(r)
-    } else {
-        None
-    };
-    let raw_indices_range = if raw_index_count > 0 {
-        let Some(r) = span_range(raw_indices, raw_index_count) else {
-            return STATUS_POINTER_ERROR;
-        };
-        Some(r)
-    } else {
-        None
-    };
-    if overlaps_opt(meta_range, face_sizes_range) || overlaps_opt(meta_range, raw_indices_range) {
+    if (mode == MODE_RAW_POLYGONS && !crate::raw_span_is_valid(face_sizes, face_count))
+        || !crate::raw_span_is_valid(raw_indices, raw_index_count)
+    {
         return STATUS_POINTER_ERROR;
     }
-
-    let (out_offsets_range, out_indices_range) = if flags == FLAG_COUNT_ONLY {
+    if flags == FLAG_COUNT_ONLY {
         if !out_offsets.is_null()
             || offsets_capacity != 0
             || !out_indices.is_null()
@@ -388,44 +367,44 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_mesh_record_v1(
         {
             return STATUS_POINTER_ERROR;
         }
-        (None, None)
+    } else if !crate::raw_span_is_valid(out_offsets.cast_const(), offsets_capacity)
+        || !crate::raw_span_is_valid(out_indices.cast_const(), indices_capacity)
+    {
+        return STATUS_POINTER_ERROR;
+    }
+
+    let meta_range = byte_range(metadata.cast_const(), 1);
+    let face_sizes_range = if mode == MODE_RAW_POLYGONS {
+        byte_range(face_sizes, face_count)
     } else {
-        let oor = if offsets_capacity > 0 {
-            let Some(r) = span_range(out_offsets.cast_const(), offsets_capacity) else {
-                return STATUS_POINTER_ERROR;
-            };
-            Some(r)
-        } else {
-            None
-        };
-        let oir = if indices_capacity > 0 {
-            let Some(r) = span_range(out_indices.cast_const(), indices_capacity) else {
-                return STATUS_POINTER_ERROR;
-            };
-            Some(r)
-        } else {
-            None
-        };
-        if let Some(r) = oor {
-            if overlaps(r, meta_range)
-                || overlaps_opt(r, face_sizes_range)
-                || overlaps_opt(r, raw_indices_range)
-                || overlaps_opt(r, oir)
-            {
-                return STATUS_POINTER_ERROR;
-            }
-        }
-        if let Some(r) = oir {
-            if overlaps(r, meta_range)
-                || overlaps_opt(r, face_sizes_range)
-                || overlaps_opt(r, raw_indices_range)
-            {
-                return STATUS_POINTER_ERROR;
-            }
-        }
-        (oor, oir)
+        None
     };
-    let _ = (out_offsets_range, out_indices_range);
+    let raw_indices_range = byte_range(raw_indices, raw_index_count);
+    let out_offsets_range = if flags == FLAG_NORMALIZE {
+        byte_range(out_offsets.cast_const(), offsets_capacity)
+    } else {
+        None
+    };
+    let out_indices_range = if flags == FLAG_NORMALIZE {
+        byte_range(out_indices.cast_const(), indices_capacity)
+    } else {
+        None
+    };
+
+    let in_ranges = [face_sizes_range, raw_indices_range];
+    let out_ranges = [meta_range, out_offsets_range, out_indices_range];
+    for (i, &out_a) in out_ranges.iter().enumerate() {
+        for &out_b in &out_ranges[i + 1..] {
+            if ranges_overlap(out_a, out_b) {
+                return STATUS_POINTER_ERROR;
+            }
+        }
+        for &in_r in &in_ranges {
+            if ranges_overlap(out_a, in_r) {
+                return STATUS_POINTER_ERROR;
+            }
+        }
+    }
 
     if vertex_count > MAX_VERTICES
         || face_count > MAX_CORNERS
@@ -458,30 +437,36 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_mesh_record_v1(
     };
 
     if flags == FLAG_COUNT_ONLY {
-        unsafe { *metadata = meta };
+        // SAFETY: `metadata` was validated for non-null, alignment, and
+        // disjointness from all inputs; `ptr::write` supports uninitialized storage.
+        unsafe { metadata.write(meta) };
         return STATUS_OK;
     }
 
     if offsets_capacity < meta.offsets_len || indices_capacity < meta.indices_len {
-        unsafe { *metadata = meta };
+        // SAFETY: `metadata` was validated for non-null, alignment, and
+        // disjointness from all inputs and outputs; `ptr::write` supports
+        // uninitialized storage.
+        unsafe { metadata.write(meta) };
         return STATUS_CAPACITY;
     }
 
-    let Some(dst_offsets) = (unsafe { crate::checked_slice_mut(out_offsets, meta.offsets_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_indices) = (unsafe { crate::checked_slice_mut(out_indices, meta.indices_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-
-    if let Some(sizes) = sizes_slice {
-        write_raw_offsets(sizes, dst_offsets);
-    } else {
-        write_bulk_offsets(face_count, dst_offsets);
+    // SAFETY: `out_offsets` (`offsets_capacity >= meta.offsets_len >= 1`),
+    // `out_indices` (`indices_capacity >= meta.indices_len`), and `metadata` were
+    // validated for non-null (when non-empty), alignment, non-wrapping length,
+    // and pairwise disjointness from all inputs and other outputs. Writing via
+    // `ptr::write` and `ptr::copy_nonoverlapping` avoids forming `&mut [u32]`
+    // over potentially uninitialized (`MaybeUninit`) caller storage.
+    unsafe {
+        if let Some(sizes) = sizes_slice {
+            emit_raw_offsets(sizes, |i, val| out_offsets.add(i).write(val));
+        } else {
+            emit_bulk_offsets(face_count, |i, val| out_offsets.add(i).write(val));
+        }
+        if meta.indices_len > 0 {
+            ptr::copy_nonoverlapping(raw_slice.as_ptr(), out_indices, meta.indices_len);
+        }
+        metadata.write(meta);
     }
-    dst_indices.copy_from_slice(raw_slice);
-    unsafe { *metadata = meta };
     STATUS_OK
 }
