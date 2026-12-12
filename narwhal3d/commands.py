@@ -17042,7 +17042,7 @@ class SetUserTextCmd(Command):
     name = "SetUserText"
     description = "Attach a key/value user string to one selected object."
     # MEASURED (research_preview_14 R7 SetUserText): "Text key ( AttachTo=Attributes ):",
-    # then "Text ( AttachTo=Attributes ):"; silent on success. Only Attributes is built.
+    # then "Text ( AttachTo=Attributes ):"; silent on success. Attributes and Object are built.
     steps = [("Select an object:", OBJECTS),
              ("Text key:", TEXT),
              ("Text:", TEXT)]
@@ -17050,9 +17050,13 @@ class SetUserTextCmd(Command):
     options = (
         opts.Option("AttachTo", opts.ENUM, choices=("Attributes", "Object"),
                     default="Attributes",
-                    help="Attributes: the object's attribute user text."),
+                    help="Attributes: the object's attribute user text (kept through edits and copies). "
+                         "Object: the geometry's own user text (lost when the geometry is "
+                         "replaced by an edit)."),
     )
-    _OBJECT_USER_TEXT_QUALIFIED = False
+    # Qualified on Linux (2026-12-10): every actual-SDK probe passes -- see
+    # spike/test_set_user_text_object.py. Windows qualification remains.
+    _OBJECT_USER_TEXT_QUALIFIED = True
 
     @classmethod
     def _object_attach_qualified(cls):
@@ -17090,10 +17094,10 @@ class SetUserTextCmd(Command):
         if geom is None:
             return True
         from . import kernel
-        if kernel.representation_of(geom) == kernel.ANALYTIC_MASTER:
-            return True
-        if kernel.master_of(geom) is not None or kernel.master_key_of(geom) is not None:
-            return True
+        # MEASURED (rhino3dm 8.35): an analytic solid's proxy brep keeps its geometry user
+        # text through .3dm and .narwhal save and reload, and writing it leaves the master,
+        # recipe and face types untouched, so an exact master is NOT "proxy only". Only a
+        # triangulated display copy (or no geometry at all) is.
         getter = getattr(geom, "GetUserString", None)
         if callable(getter):
             try:
