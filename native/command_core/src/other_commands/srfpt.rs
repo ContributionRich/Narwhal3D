@@ -907,9 +907,21 @@ pub mod v1 {
                         // Fourth-prompt Enter exception: dispatch the exact
                         // three-corner Triangle validation, never cancel.
                         self.issue_service_request(correlation, CornerSurfaceKindV1::Triangle)
-                    } else {
-                        // Earlier empty input follows source cancellation.
+                    } else if self.corners.len() < 3 {
+                        // Fewer than three corners: cancel the session;
+                        // do not fabricate a Created/Ready outcome.
                         Ok(self.close_cancelled(correlation))
+                    } else {
+                        // This branch is reachable only if corners.len() > 3,
+                        // which should be impossible given the prompt logic, but
+                        // treat it as a no-change refusal to be safe.
+                        Err(make_error(
+                            ErrorCodeV1::UnexpectedService,
+                            Some(correlation),
+                            FamilyFieldV1::Input,
+                            "expected Enter at corner prompt with 0..3 corners to cancel or at 3 corners to create triangle",
+                            false,
+                        ))
                     }
                 }
                 ParsedInputV1::Point(point)
