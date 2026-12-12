@@ -8,9 +8,19 @@ eval, shell, file access or alternative agent/planner lives in this adapter.
 from . import ai_assistant
 
 
+_CURVE_DETAIL_PAGE_CODES = frozenset((
+    'object_not_found', 'curve_required', 'curve_nurbs_unavailable',
+    'invalid_curve_detail_page_arguments', 'revision_token_required',
+    'stale_revision_token', 'start_out_of_range', 'page_byte_budget_exceeded',
+    'invalid_object_id', 'invalid_curve_degree', 'invalid_control_point_count',
+    'invalid_knot_count', 'invalid_control_point', 'invalid_control_point_weight',
+    'invalid_knot_value', 'non_monotonic_knots', 'invalid_document_fingerprint',
+))
+
+
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.curve_detail_page', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -49,6 +59,21 @@ class ModelingReader:
                 raise ReadError('object_not_found') from None
         if tool == 'narwhal.export':
             return self._stage_export(arguments)
+        if tool == 'narwhal.curve_detail_page':
+            try:
+                result = curve_detail_page(self._app, self._workflow, **arguments)
+            except (ValueError, ai_assistant.WorkflowUnavailable) as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else ''
+                if code == 'object_not_found':
+                    raise ReadError('object_not_found') from None
+                if code in _CURVE_DETAIL_PAGE_CODES:
+                    self._scope_check()
+                    return dict(available=False, code=code, geometry_changed=False)
+                raise ReadError('read_failed') from None
+            except Exception:
+                raise ReadError('read_failed') from None
+            self._scope_check()
+            return result
         if tool in ('narwhal.curve_samples','narwhal.compare_curves'):
             try:
                 result = (sample_curve(self._app,**arguments) if tool == 'narwhal.curve_samples' else
@@ -297,6 +322,32 @@ def _inspection_curve(app, object_id):
     if not isinstance(obj.Geometry,r3.Curve) or not obj.Geometry.IsValid:
         raise ValueError('curve_required')
     return obj.Geometry
+
+
+def curve_detail_page(app, workflow, object_id, page_kind, start, limit, revision_token=None):
+    """SDK curve getter glue; Rust owns pagination, byte budget and revision pinning."""
+    import hashlib
+    curve = _inspection_curve(app, object_id)
+    nurbs = curve.ToNurbsCurve()
+    if nurbs is None:
+        raise ValueError('curve_nurbs_unavailable')
+    image = app.model.file.Encode()
+    fingerprint = hashlib.sha256(image.encode('ascii')).hexdigest()
+    payload = dict(
+        op='curve_detail_page',
+        object_id=object_id,
+        degree=int(nurbs.Degree),
+        closed=bool(nurbs.IsClosed),
+        control_points=[[p.X, p.Y, p.Z, p.W] for p in nurbs.Points],
+        knots=list(nurbs.Knots),
+        page_kind=page_kind,
+        start=start,
+        limit=limit,
+        document_fingerprint=fingerprint,
+    )
+    if revision_token is not None:
+        payload['revision_token'] = revision_token
+    return workflow._exchange(payload)
 
 
 def sample_curve(app, object_id, sample_count, from_fraction, to_fraction):

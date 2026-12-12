@@ -4,6 +4,7 @@ pub mod approval_lifecycle;
 pub mod box_action;
 pub mod catalog;
 pub mod conversation;
+pub mod curve_detail_page;
 pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
@@ -158,6 +159,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::CurveDetailPage {
+        object_id,
+        degree,
+        closed,
+        control_points,
+        knots,
+        page_kind,
+        start,
+        limit,
+        revision_token,
+        document_fingerprint,
+    } = request
+    {
+        return curve_detail_page::build_page(curve_detail_page::CurveDetailInput {
+            object_id,
+            degree,
+            closed,
+            control_points,
+            knots,
+            page_kind,
+            start,
+            limit,
+            revision_token,
+            document_fingerprint,
+        });
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -906,7 +933,8 @@ mod v4_tests {
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                // 19-tool agent catalog across 4 `begin` calls (~101.7 KiB total).
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

@@ -703,6 +703,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_curve_detail_page"
                 ) {
                     return Err(code);
                 }
@@ -1132,6 +1133,9 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_curve_detail_page" {
+            return Ok(json!({"kind":"curve_detail_page","arguments":call.arguments}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -1924,6 +1928,20 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    CurveDetailPage {
+        object_id: String,
+        degree: u32,
+        closed: bool,
+        control_points: Vec<[f64; 4]>,
+        knots: Vec<f64>,
+        page_kind: crate::curve_detail_page::PageKind,
+        start: usize,
+        limit: usize,
+        #[serde(default)]
+        revision_token: Option<String>,
+        #[serde(default)]
+        document_fingerprint: Option<String>,
     },
     Activity {
         status: String,
@@ -3038,7 +3056,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()
