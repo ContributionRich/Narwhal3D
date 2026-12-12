@@ -151,6 +151,21 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_srfpt_ctypes_route_and_fail_closed(self):
+        a, b, c, d, e = (1.0, 2.0, 3.0), (5.0, 2.0, 3.0), (5.0, 7.0, 3.0), (1.0, 7.0, 4.0), (9.0, -4.0, 11.0)
+        before = native._native_calls
+        self.assertEqual(preview.segments("srfpt", [], d, cplane.WORLD_TOP), [])
+        self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [[a, d]])
+        self.assertEqual(preview.segments("srfpt", [a, b], d, cplane.WORLD_TOP), [[a, b, d, a]])
+        self.assertEqual(preview.segments("srfpt", [a, b, c], d, cplane.WORLD_TOP), [[a, b, c, d, a]])
+        self.assertEqual(preview.segments("srfpt", [a, b, c, e], d, cplane.WORLD_TOP), [[a, b, c, d, a]])
+        self.assertEqual(native._native_calls, before + 5)
+        with self.assertRaises(native.PreviewInputError):
+            preview.preview_srfpt([a, b, c], (1.0, float("nan"), 4.0), cplane.WORLD_TOP)
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-srfpt-library")):
+            with self.assertRaises(native.NativePreviewError):
+                native._srfpt_binding()
+
 
 if __name__ == "__main__":
     unittest.main()

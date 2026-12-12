@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-srfpt-boundary-inline",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_srfpt"
+      ],
+      "bytes": 389,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_srfpt.rs narwhal_pure_core_preview_srfpt_v1 (ABI 1)",
+      "status": "retired",
+      "reachable": "none: preview_srfpt delegates fail-closed to pure_core via narwhal3d/native_preview.py::srfpt with no Python boundary-construction fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_srfpt.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_srfpt.rs close three-pick loop to second corner B instead of A: literal_controls_zero_one_two_three_and_four_picks RED (closing endpoint [5.0, 2.0, 3.0] != [1.0, 2.0, 3.0]) and c_abi_two_pass_size_query_and_write_for_all_stages RED"
+        ]
+      },
+      "issue": 735,
+      "inline": true,
+      "note": "Deleted inline Python SrfPt 0/1/2/3-pick boundary closure body (`pts[:3]`, rubber-line and closed loop assembly) in preview_srfpt; host wrapper now calls narwhal_pure_core_preview_srfpt_v1 fail-closed via native_preview.srfpt."
     }
   ]
 }
