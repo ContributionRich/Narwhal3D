@@ -115,6 +115,21 @@ pub fn safe_name(name: &str) -> Result<PathBuf, String> {
 pub fn read_input(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
     safe_name(rel)?;
     let p = root.join(rel);
+
+    // Walk from root up to the filesystem root, checking that no ancestor is a symlink.
+    // Establishes a validated no-symlink root before joining/reading.
+    let mut current = root.as_path();
+    loop {
+        if current.is_symlink() {
+            return Err(format!("symlink input refused: {rel}"));
+        }
+        if current.parent().is_none() {
+            break;
+        }
+        current = current.parent().unwrap();
+    }
+
+    // Walk from p up to root, checking each component for symlinks in the admitted ancestry.
     let mut current = p.as_path();
     loop {
         if current.is_symlink() {
@@ -125,6 +140,7 @@ pub fn read_input(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
         }
         current = current.parent().unwrap();
     }
+
     if !p.is_file() {
         return Err(format!("required input missing: {rel}"));
     }
