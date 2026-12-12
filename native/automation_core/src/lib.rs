@@ -3,6 +3,7 @@ pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod catalog;
+pub mod mcp_static_logs;
 pub mod conversation;
 pub mod curve_inspection;
 pub mod diagnostics;

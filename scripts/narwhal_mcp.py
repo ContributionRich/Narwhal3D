@@ -44,14 +44,6 @@ CONSENT = (
     "Local work remains open; close the app yourself when finished. Its private "
     "temporary configuration is retained while the app may still be running."
 )
-SAFE_LOGS = frozenset({
-    "narwhal automation: document_changed_relaunch_session",
-    "narwhal automation: read_session_closed_relaunch_session",
-    "narwhal automation: initialization_timeout",
-    "narwhal automation: initialization_failed",
-})
-
-
 class LaunchError(Exception):
     """Only launcher-authored static messages; never include exception contents."""
 
@@ -149,6 +141,98 @@ def resolve_runtime(root: Path = ROOT, env: Mapping[str, str] | None = None) -> 
     return Runtime(root, app, server, bootstrap, key, product_version(root, env))
 
 
+def _launch_policy_candidates(runtime: Runtime) -> tuple[Path, ...]:
+    """Fixed locations for the native launch-policy helper, staged beside the server.
+
+    No PATH or environment override: incoming bytes and inherited environment
+    never choose an executable (mirrors resolve_runtime). Source checkouts
+    also find the cargo-built helper under native/automation_core/target.
+    """
+    name = ("narwhal-automation-launch-policy.exe" if runtime.key.startswith("windows-")
+            else "narwhal-automation-launch-policy")
+    root = Path(runtime.root)
+    candidates = [root / "runtime" / runtime.key / "bin" / name,
+                  root / "artifacts/automation" / runtime.key / name,
+                  root / "native/automation_core/target/release" / name,
+                  root / "native/automation_core/target/debug" / name]
+    triples = {"linux-x86_64": "x86_64-unknown-linux-gnu",
+               "linux-arm64": "aarch64-unknown-linux-gnu",
+               "macos-x86_64": "x86_64-apple-darwin",
+               "macos-arm64": "aarch64-apple-darwin",
+               "windows-x86_64": "x86_64-pc-windows-msvc",
+               "windows-arm64": "aarch64-pc-windows-msvc"}
+    triple = triples.get(runtime.key)
+    if triple is not None:
+        candidates += [root / "native/automation_core/target" / triple / "release" / name,
+                       root / "native/automation_core/target" / triple / "debug" / name]
+    return tuple(candidates)
+
+
+def _launch_policy_path(runtime: Runtime) -> Path:
+    for candidate in _launch_policy_candidates(runtime):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    raise LaunchError("required native launch-policy helper missing; ask Main to package the automation runtime")
+
+
+def _open_launch_policy(runtime: Runtime) -> subprocess.Popen[bytes]:
+    """Spawn ONE persistent native `mcp-static-logs` filter for a launched server.
+
+    The helper owns the static-log redaction policy (McpStaticLogs); this
+    launcher only forwards bytes to/from it. A missing/unstartable helper
+    refuses by name instead of silently falling back to Python filtering.
+    """
+    path = _launch_policy_path(runtime)
+    kwargs: dict = {}
+    if runtime.key.startswith("windows-"):
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        return subprocess.Popen(
+            [str(path), "mcp-static-logs"], cwd=runtime.root,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            close_fds=True, **kwargs)
+    except OSError:
+        raise LaunchError("native launch-policy helper failed to start; ask Main to package the automation runtime") from None
+
+
+def _forward_stderr_to_log_filter(source: BinaryIO, log_filter: subprocess.Popen[bytes]) -> None:
+    """Windows pump: copy server stderr bytes into the native helper's stdin.
+
+    Byte forwarding only -- no log policy lives in Python.
+    """
+    stdin = log_filter.stdin
+    assert stdin is not None
+    try:
+        while True:
+            chunk = source.read(4096)
+            if not chunk:
+                return
+            stdin.write(chunk)
+            stdin.flush()
+    except (OSError, ValueError):
+        return
+    finally:
+        try:
+            stdin.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _forward_filtered_logs(source: BinaryIO, errors: TextIO) -> None:
+    """Windows pump: copy helper stdout (already-filtered static lines) to errors."""
+    try:
+        while True:
+            chunk = source.read(4096)
+            if not chunk:
+                return
+            errors.write(chunk.decode("ascii", errors="replace"))
+            errors.flush()
+    except (OSError, ValueError, AttributeError):
+        return
+
+
 def application_environment(runtime: Runtime, private_dir: Path, fd: int | None, nonce: str,
                             environ: Mapping[str, str], *,
                             bridge_addr: str | None = None,
@@ -225,32 +309,6 @@ def application_environment(runtime: Runtime, private_dir: Path, fd: int | None,
         if libraries.is_dir():
             env["LD_LIBRARY_PATH"] = str(libraries)
     return env
-
-
-class LogFilter:
-    """Bounded line assembly; emit ONLY exact static status lines, once each."""
-    def __init__(self, output: TextIO):
-        self.output = output
-        self.pending = bytearray()
-        self.dropping = False
-        self.seen: set[str] = set()
-
-    def feed(self, chunk: bytes):
-        for byte in chunk:
-            if byte == 10:
-                if not self.dropping:
-                    text = self.pending.decode("ascii", errors="replace")
-                    if text in SAFE_LOGS and text not in self.seen:
-                        self.seen.add(text)
-                        print(text, file=self.output, flush=True)
-                self.pending.clear()
-                self.dropping = False
-            elif not self.dropping:
-                if len(self.pending) < 256:
-                    self.pending.append(byte)
-                else:
-                    self.pending.clear()
-                    self.dropping = True
 
 
 def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
@@ -413,7 +471,9 @@ def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: Bi
     bridge_listener = life_listener = server_listener = None
     app_conn = life_conn = server_conn = None
     server = None
+    log_filter = None
     stderr_thread = None
+    log_output_thread = None
     old_sigint = None
     cancelled = False
     stop_event = threading.Event()
@@ -489,17 +549,6 @@ def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: Bi
                 pipe.close()
             except OSError:
                 pass
-
-    def drain_stderr(pipe: BinaryIO):
-        filt = LogFilter(errors)
-        try:
-            while True:
-                chunk = pipe.read(4096)
-                if not chunk:
-                    return
-                filt.feed(chunk)
-        except OSError:
-            return
 
     try:
         old_sigint = signal.signal(signal.SIGINT, cancel)
@@ -578,8 +627,15 @@ def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: Bi
         )
         children.append(server)
         assert server.stdin is not None and server.stderr is not None
-        stderr_thread = threading.Thread(target=drain_stderr, args=(server.stderr,), daemon=True)
+        log_filter = _open_launch_policy(runtime)
+        children.append(log_filter)
+        assert log_filter.stdin is not None and log_filter.stdout is not None
+        stderr_thread = threading.Thread(
+            target=_forward_stderr_to_log_filter, args=(server.stderr, log_filter), daemon=True)
         stderr_thread.start()
+        log_output_thread = threading.Thread(
+            target=_forward_filtered_logs, args=(log_filter.stdout, errors), daemon=True)
+        log_output_thread.start()
         server_conn = _accept_authenticated_peer(
             server_listener, server_token, time.monotonic() + 5.0, app,
             check_abort=lambda: abort_code() is not None,
@@ -683,11 +739,20 @@ def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: Bi
         finally:
             if stderr_thread is not None:
                 stderr_thread.join(timeout=1.0)
+            if log_output_thread is not None:
+                log_output_thread.join(timeout=1.0)
             if server is not None and server.stderr is not None:
                 try:
                     server.stderr.close()
                 except OSError:
                     pass
+            if log_filter is not None:
+                for stream in (log_filter.stdin, log_filter.stdout):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
             if old_sigint is not None:
                 signal.signal(signal.SIGINT, old_sigint)
 
@@ -750,18 +815,114 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
         server = None
         server_input_fd = -1
         deadline = time.monotonic() + startup_timeout
-        filters = {}
+        # Native log-filter state: the helper owns redaction policy; Python
+        # only queues bounded bytes for its stdin and forwards its stdout.
+        log_filter = None
+        log_to_filter = bytearray()
+        log_filter_fd = -1
+        log_output_fd = -1
+        log_writing = False
+        log_paused = False
+        log_drained = False
+        server_stderr_stream = None
         with selectors.SelectSelector() as poll:
             poll.register(input_fd, selectors.EVENT_READ, "input")
             poll.register(server_end, selectors.EVENT_READ, "ready")
             poll.register(life_parent, selectors.EVENT_READ, "lifetime")
+
+            def flush_log_bytes(drain_deadline):
+                """Write queued stderr to the helper, applying bounded backpressure."""
+                while log_to_filter and time.monotonic() < drain_deadline:
+                    try:
+                        sent = os.write(log_filter_fd, log_to_filter[:4096])
+                        del log_to_filter[:sent]
+                    except BlockingIOError:
+                        time.sleep(0.01)
+                    except OSError:
+                        return False
+                return not log_to_filter
+
+            def drain_log_filter():
+                """Flush queued stderr to the helper and forward its remaining output.
+
+                Called before returning on server exit / EOF / revocation so a
+                static status line the server wrote just before exiting is
+                delivered through the helper instead of being lost in its pipe.
+                Bounded policy: server stderr is read until EOF or a wall-clock
+                deadline (never buffered past MAX_PENDING: excess bytes are
+                pushed to the helper as they arrive), then helper output is
+                forwarded until EOF or its own bounded deadline.
+                """
+                nonlocal log_drained
+                if log_filter is None or log_drained:
+                    return
+                log_drained = True
+                read_deadline = time.monotonic() + 1.0
+                if server_stderr_stream is not None:
+                    try:
+                        poll.unregister(server_stderr_stream)
+                    except (KeyError, ValueError, OSError):
+                        pass
+                    stderr_fd = server_stderr_stream.fileno()
+                    while time.monotonic() < read_deadline:
+                        try:
+                            readable, _, _ = select.select(
+                                [stderr_fd], [], [],
+                                max(0.0, read_deadline - time.monotonic()))
+                        except (OSError, ValueError):
+                            break
+                        if not readable:
+                            break
+                        try:
+                            chunk = os.read(stderr_fd, 4096)
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        log_to_filter.extend(chunk)
+                        if not flush_log_bytes(read_deadline):
+                            break
+                for registered in (log_filter.stdout, log_filter_fd):
+                    if registered is None or registered == -1:
+                        continue
+                    try:
+                        poll.unregister(registered)
+                    except (KeyError, ValueError, OSError):
+                        pass
+                flush_log_bytes(read_deadline)
+                if log_filter.stdin is not None:
+                    try:
+                        log_filter.stdin.close()
+                    except (OSError, ValueError):
+                        pass
+                output_deadline = time.monotonic() + 1.0
+                while time.monotonic() < output_deadline:
+                    readable, _, _ = select.select(
+                        [log_output_fd], [], [], max(0.0, output_deadline - time.monotonic()))
+                    if not readable:
+                        break
+                    try:
+                        chunk = os.read(log_output_fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    errors.write(chunk.decode("ascii", errors="replace"))
+                    errors.flush()
+
             writing = False
             while True:
                 if cancelled:
+                    drain_log_filter()
                     return 130
                 if app.poll() is not None:
                     raise LaunchError("private application exited; read session closed")
                 if server is not None and server.poll() is not None:
+                    drain_log_filter()
                     return server.returncode
                 if server is None and time.monotonic() >= deadline:
                     raise LaunchError("application readiness timed out; check Main's bootstrap hook and UI readiness")
@@ -772,6 +933,7 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                         except BlockingIOError:
                             continue
                         if not data:
+                            drain_log_filter()
                             return 0  # EOF also works during boot and a pending read.
                         pending.extend(data)
                         if len(pending) > MAX_PENDING:
@@ -800,22 +962,56 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                             streams.extend((server.stdin, server.stderr))
                             os.set_blocking(server.stdin.fileno(), False)
                             os.set_blocking(server.stderr.fileno(), False)
-                            filters[server.stderr.fileno()] = LogFilter(errors)
+                            server_stderr_stream = server.stderr
+                            log_filter = _open_launch_policy(runtime)
+                            children.append(log_filter)
+                            streams.extend((log_filter.stdin, log_filter.stdout))
+                            assert log_filter.stdin is not None and log_filter.stdout is not None
+                            log_filter_fd = log_filter.stdin.fileno()
+                            log_output_fd = log_filter.stdout.fileno()
+                            os.set_blocking(log_filter_fd, False)
+                            os.set_blocking(log_output_fd, False)
                             poll.register(server.stderr, selectors.EVENT_READ, "log")
+                            poll.register(log_filter.stdout, selectors.EVENT_READ, "log-output")
                             server_end.close()
                             server_end = None
                     elif key.data == "lifetime":
                         if life_parent.recv(1):
                             raise LaunchError("invalid host lifetime signal")
+                        drain_log_filter()
                         print("narwhal automation: read_session_closed_relaunch_session",
                               file=errors, flush=True)
                         return 0
                     elif key.data == "log":
-                        chunk = os.read(key.fd, 4096)
+                        # Registered server stderr -> queue for the native helper.
+                        try:
+                            chunk = os.read(key.fd, 4096)
+                        except BlockingIOError:
+                            continue
                         if not chunk:
                             poll.unregister(key.fileobj)
                         else:
-                            filters[key.fd].feed(chunk)
+                            log_to_filter.extend(chunk)
+                            if len(log_to_filter) > MAX_PENDING and not log_paused:
+                                poll.unregister(key.fileobj)
+                                log_paused = True
+                    elif key.data == "log-output":
+                        # Helper stdout is already filtered; forward verbatim.
+                        try:
+                            chunk = os.read(key.fd, 4096)
+                        except BlockingIOError:
+                            continue
+                        if not chunk:
+                            poll.unregister(key.fileobj)
+                        else:
+                            errors.write(chunk.decode("ascii", errors="replace"))
+                            errors.flush()
+                    elif key.data == "log-write":
+                        try:
+                            sent = os.write(key.fd, log_to_filter[:4096])
+                            del log_to_filter[:sent]
+                        except BlockingIOError:
+                            pass
                     elif key.data == "write":
                         try:
                             sent = os.write(key.fd, pending[:4096])
@@ -829,6 +1025,16 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                     elif not pending and writing:
                         poll.unregister(server_input_fd)
                         writing = False
+                if log_filter is not None:
+                    if log_to_filter and not log_writing:
+                        poll.register(log_filter_fd, selectors.EVENT_WRITE, "log-write")
+                        log_writing = True
+                    elif not log_to_filter and log_writing:
+                        poll.unregister(log_filter_fd)
+                        log_writing = False
+                        if log_paused and server_stderr_stream is not None:
+                            poll.register(server_stderr_stream, selectors.EVENT_READ, "log")
+                            log_paused = False
     finally:
         if life_app is not None:
             life_app.close()

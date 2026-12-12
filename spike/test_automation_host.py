@@ -18,12 +18,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest.mock import Mock, patch
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+REAL_POPEN = subprocess.Popen  # saved before tests patch subprocess.Popen
 NONCE = "ab" * 16
 VERSION = "0.4.6-preview.1"
 
@@ -448,14 +450,43 @@ class CliTests(unittest.TestCase):
         self.assertEqual(opened, [manifest])
 
     def test_filtered_logs_never_echo_payloads(self):
-        output = io.StringIO()
-        log = self.cli.LogFilter(output)
-        safe = "narwhal automation: initialization_failed"
-        log.feed(b"API_KEY=private\n" + b"x" * 10000 + b"\n")
-        log.feed((safe + " with private payload\n" + safe[:10]).encode())
-        log.feed((safe[10:] + "\n" + safe + "\n").encode())
-        self.assertEqual(output.getvalue(), safe + "\n")
-        self.assertLessEqual(len(log.pending), 256)
+        # Real compiled native helper subprocess, found through the same
+        # production candidate search the launcher uses (repo-root runtime).
+        # Skipped only when the helper has not been built; the cargo lane pins
+        # the same boundary in native/automation_core/tests/mcp_static_logs_cli.rs
+        # and the McpStaticLogs unit tests (including the 256-byte pending bound).
+        safe = b"narwhal automation: initialization_failed"
+        try:
+            key = self.cli.runtime_key()
+        except self.cli.LaunchError:
+            self.skipTest("unsupported platform")
+        repo_runtime = self.cli.Runtime(ROOT, ROOT / "app", ROOT / "server",
+                                        ROOT / "bootstrap", key, VERSION)
+        try:
+            helper = self.cli._launch_policy_path(repo_runtime)
+        except self.cli.LaunchError:
+            self.skipTest("compiled launch-policy helper not built")
+        # Issue fixture: private line, 10000-byte line, safe-line-plus-suffix,
+        # then the safe line split after byte ten and repeated.
+        payload = (b"API_KEY=private\n" + b"x" * 10000 + b"\n"
+                   + safe + b" with private payload\n"
+                   + safe[:10] + safe[10:] + b"\n"
+                   + safe + b"\n")
+        result = subprocess.run([str(helper), "mcp-static-logs"], input=payload,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, safe + b"\n")
+        self.assertEqual(result.stderr, b"")
+
+    def test_missing_launch_policy_refuses_by_name(self):
+        with self.assertRaisesRegex(self.cli.LaunchError, "launch-policy helper missing"):
+            self.cli._launch_policy_path(self.runtime)
+
+    def test_linux_stderr_delivered_through_launch_policy(self):
+        self.supervise_case("log-delivery")
+
+    def test_linux_stderr_delivered_when_server_exits_immediately(self):
+        self.supervise_case("log-delivery-exit")
 
     def test_windows_uses_loopback_not_socketpair_and_cygwin_refuses(self):
         with patch.object(self.cli.sys, "platform", "cygwin"), patch.object(self.cli.socket, "socketpair") as pair:
@@ -510,15 +541,38 @@ class CliTests(unittest.TestCase):
         source = stack.enter_context(os.fdopen(read_fd, "rb", buffering=0))
         writer = stack.enter_context(os.fdopen(write_fd, "wb", buffering=0))
         output = stack.enter_context(tempfile.TemporaryFile())
+        errors = io.StringIO()
+        # On-disk test double for the native launch-policy helper, staged at the
+        # production runtime location. It is a pure passthrough (no log policy):
+        # it proves the launcher wires server stderr -> helper -> errors, while
+        # test_filtered_logs_never_echo_payloads pins filtering against the real
+        # compiled helper and Rust tests pin McpStaticLogs itself.
+        helper_path = self.root / "runtime/linux-x86_64/bin/narwhal-automation-launch-policy"
+        helper_path.parent.mkdir(parents=True, exist_ok=True)
+        helper_path.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if len(sys.argv) != 2 or sys.argv[1] != 'mcp-static-logs':\n"
+            "    raise SystemExit(2)\n"
+            "while True:\n"
+            "    line = sys.stdin.buffer.readline()\n"
+            "    if not line:\n"
+            "        break\n"
+            "    sys.stdout.buffer.write(line)\n"
+            "    sys.stdout.buffer.flush()\n")
+        helper_path.chmod(0o755)
         children = []
         received = bytearray()
         request = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
+        log_delivery_deadline = time.monotonic() + 5.0
         if mode == "eof":
             writer.close()
         else:
             writer.write(request)
 
         def popen(args, **kwargs):
+            if len(args) >= 2 and args[1] == "mcp-static-logs":
+                return REAL_POPEN(args, **kwargs)
             child = Child()
             child.args, child.kwargs = args, kwargs
             children.append(child)
@@ -562,6 +616,10 @@ class CliTests(unittest.TestCase):
                     children.pop()
                     raise OSError("secret must not be logged")
                 child.stderr = log
+                if mode in {"log-delivery", "log-delivery-exit"}:
+                    os.write(log_write, b"narwhal automation: initialization_failed\n")
+                if mode == "log-delivery-exit":
+                    child.returncode = 0
                 if mode == "ready-eof":
                     writer.close()
                 elif mode == "ready-cancel":
@@ -584,6 +642,10 @@ class CliTests(unittest.TestCase):
                             pass
                         if received == request and mode == "success":
                             child.returncode = 0
+                        if received == request and mode == "log-delivery":
+                            delivered = "narwhal automation: initialization_failed" in errors.getvalue()
+                            if delivered or time.monotonic() > log_delivery_deadline:
+                                child.returncode = 0
                     return child.returncode
                 child.poll = server_poll
             return child
@@ -591,12 +653,12 @@ class CliTests(unittest.TestCase):
         with patch.object(self.cli.subprocess, "Popen", side_effect=popen):
             if mode in {"bad-ready", "disconnect", "timeout", "app-death", "overflow"}:
                 with self.assertRaises(self.cli.LaunchError):
-                    self.cli.supervise(self.runtime, config, source, output, io.StringIO(), 0.05)
+                    self.cli.supervise(self.runtime, config, source, output, errors, 0.05)
             elif mode == "spawn-fail":
                 with self.assertRaises(OSError):
-                    self.cli.supervise(self.runtime, config, source, output, io.StringIO(), 0.05)
+                    self.cli.supervise(self.runtime, config, source, output, errors, 0.05)
             else:
-                result = self.cli.supervise(self.runtime, config, source, output, io.StringIO(), 0.2)
+                result = self.cli.supervise(self.runtime, config, source, output, errors, 0.2)
                 self.assertEqual(result, 130 if mode in {"cancel", "ready-cancel"} else 0)
         config.__exit__()
         self.assertFalse(children[0].terminated)
@@ -606,11 +668,20 @@ class CliTests(unittest.TestCase):
             self.assertEqual((config.path / "data/narwhal3d/recent.json").read_text(), "[]")
         self.assertTrue(all(child.poll() is not None for child in children[1:]))
         self.assertTrue(os.get_blocking(source.fileno()))
-        if mode == "success":
+        if mode in {"success", "log-delivery"}:
             self.assertEqual(len(children), 2)
             self.assertEqual(received, request)
             output.seek(0)
             self.assertEqual(output.read(), b'{"jsonrpc":"2.0","id":1,"result":{}}\n')
+            if mode == "log-delivery":
+                self.assertEqual(errors.getvalue(),
+                                 "narwhal automation: initialization_failed\n")
+        elif mode == "log-delivery-exit":
+            # The server wrote its final allowed line and exited before the next
+            # selector read: the exit-path drain must still deliver it.
+            self.assertEqual(len(children), 2)
+            self.assertEqual(errors.getvalue(),
+                             "narwhal automation: initialization_failed\n")
         elif mode in {"ready-eof", "ready-cancel", "revoke"}:
             self.assertEqual(len(children), 2)
             self.assertTrue(children[1].terminated)
@@ -692,8 +763,9 @@ def mutation_checks():
         (CliTests, "test_resolver_never_reads_existing_user_data",
          ('env = os.environ if env is None else env',
           'env = os.environ if env is None else env\n    Path(env["NARWHAL3D_DATA_DIR"]).joinpath("recent.json").read_text()')),
-        (CliTests, "test_filtered_logs_never_echo_payloads",
-         ("text in SAFE_LOGS and text not in self.seen", "text not in self.seen")),
+        (CliTests, "test_missing_launch_policy_refuses_by_name",
+         ('raise LaunchError("required native launch-policy helper missing; ask Main to package the automation runtime")',
+          'return Path("narwhal-automation-launch-policy")')),
         (CliTests, "test_environment_no_secrets_or_injection",
          ('"LC_ALL", "LC_CTYPE", "TZ"', '"LC_ALL", "LC_CTYPE", "TZ", "OPENAI_API_KEY"')),
     )
