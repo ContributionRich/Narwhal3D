@@ -656,32 +656,11 @@ def _cardinals(ring):
 
 
 def preview_torus(args, cursor, plane):
-    """`Torus` -- MEASURED (research_preview_14 P06): at "Radius" a live circle of the
-    cursor's distance; at "Second radius" the whole torus wire, the ring fixed at the
-    picked radius and the tube following the cursor. The tube radius is measured from
-    the ring exactly as `TorusCmd._parse_distance` does, so the preview is the result."""
+    """Display-only Torus; required native packet owns major/minor inference and rings."""
     if not args or not _is_point(args[0]):
         return []
-    center, major, ring = _size_and_ring(args, cursor, plane)
-    if len(args) == 1 or not ring:
-        return [ring] if ring else []
-    z = plane.zaxis
-    v = _sub(cursor, center)
-    h = sum(v[k] * z[k] for k in range(3))
-    rho = math.sqrt(max(0.0, sum(c * c for c in v) - h * h))
-    minor = float(args[2]) if len(args) >= 3 else math.hypot(rho - major, h)
-    if not minor > 0:
-        return [ring]
-    out = [ring, circle_polyline(plane, center, major + minor)]
-    if major - minor > 0:
-        out.append(circle_polyline(plane, center, major - minor))
-    out += [circle_polyline(plane, _along(center, z, s * minor), major) for s in (1, -1)]
-    for a in range(4):
-        ang = a * math.pi / 2.0
-        radial = tuple(math.cos(ang) * plane.xaxis[k] + math.sin(ang) * plane.yaxis[k]
-                       for k in range(3))
-        out.append(_ring(_along(center, radial, major), radial, z, minor))
-    return [p for p in out if p]
+    from .native_preview import torus
+    return torus(args, cursor, plane, CIRCLE_SEGMENTS)
 
 
 def preview_tube(args, cursor, plane):
