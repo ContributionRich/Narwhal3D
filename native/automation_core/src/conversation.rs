@@ -1948,6 +1948,13 @@ pub enum Input {
     BuildContextPack {
         request: crate::context_pack::ContextPackRequest,
     },
+    /// Selection validation delegated to the native validator
+    /// (`ContextPackSelection::validate` + strict deserialization). Python
+    /// holds no duplicate selection policy; it sends the raw arguments and
+    /// consumes the native normalized selection.
+    ValidateContextPackSelection {
+        arguments: Value,
+    },
     Activity {
         status: String,
         modeling: bool,

@@ -160,6 +160,19 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
     }
+    if let Input::ValidateContextPackSelection { arguments } = request {
+        // Sole owner of selection policy: strict ContextPackSelection
+        // deserialization (unknown/forged fact fields rejected) plus
+        // validate() (UUIDs, duplicates, limits, minimum budget). Returns
+        // the normalized selection so Python need not mirror any rule.
+        let selection: context_pack::ContextPackSelection =
+            serde_json::from_value(arguments).map_err(|_| "invalid_context_pack_arguments")?;
+        selection.validate().map_err(|code| match code {
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            _ => "invalid_context_pack_arguments",
+        })?;
+        return Ok(json!({"status":"context_pack_selection_validated","selection":selection}));
+    }
     if let Input::BuildContextPack { request } = request {
         // Host-only op: both Python consumers (MCP ModelingReader and the
         // in-app WorkflowSession.read_tool_result) call this with reads they

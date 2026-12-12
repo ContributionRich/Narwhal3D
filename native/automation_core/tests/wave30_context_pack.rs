@@ -622,7 +622,7 @@ fn context_pack_both_consumers_return_bounded_native_pack() {
         .enumerate()
         .map(|(i, id)| read(id.as_str().unwrap(), &format!("obj{i}")))
         .collect();
-    let mut req = pack_request(gathered, 2048);
+    let mut req = pack_request(gathered.clone(), 2048);
     req.document_fingerprint_before = Some("host-fp".to_string());
     req.document_fingerprint_after = Some("host-fp".to_string());
     let pack = build(&req).unwrap();
@@ -631,4 +631,47 @@ fn context_pack_both_consumers_return_bounded_native_pack() {
     assert_eq!(pack.omitted_detail.len(), 4);
     assert_eq!(serialized_len(&pack), pack.consumed_bytes);
     assert!(pack.consumed_bytes <= 2048);
+
+    // Forged facts are refused at both consumers' native entry points (MCP
+    // validation and the in-app catalog/conversation path) before gathering.
+    let forged = json!({"object_ids": ids, "budget_bytes": 2048,
+        "scalar_facts": {"name": "forged"}});
+    let forged_args = forged.as_object().unwrap();
+    assert!(narwhal_automation::modeling::validate_mcp("narwhal.context_pack", forged_args).is_err());
+    assert!(catalog::validate_read("narwhal.context_pack", forged_args).is_err());
+    let forged_call = ToolCall {
+        id: "cp-forge".into(),
+        name: "narwhal_context_pack".into(),
+        arguments: forged_args.clone(),
+    };
+    assert!(catalog::validate(&forged_call).is_err());
+
+    // Unavailable gathered objects are reported, not packed or dropped.
+    let mut gathered_with_gap = gathered;
+    gathered_with_gap[0].unavailable = Some("object_not_found".to_string());
+    gathered_with_gap[0].scalar_facts = Value::Null;
+    gathered_with_gap[0].detail_facts = None;
+    let mut gap_req = pack_request(gathered_with_gap, 2048);
+    gap_req.document_fingerprint_before = Some("host-fp".to_string());
+    gap_req.document_fingerprint_after = Some("host-fp".to_string());
+    let gap_pack = build(&gap_req).unwrap();
+    assert_eq!(gap_pack.object_ids, ids);
+    assert_eq!(gap_pack.objects.len(), 3);
+    assert_eq!(gap_pack.unavailable.len(), 1);
+    assert_eq!(gap_pack.unavailable[0].object_id, ids[0]);
+    assert_eq!(gap_pack.unavailable[0].reason, "object_not_found");
+
+    // A document change during gathering (fingerprint bracket mismatch)
+    // refuses the composite as stale instead of building a mixed pack.
+    let mut stale_req = pack_request(
+        object_ids(4)
+            .iter()
+            .enumerate()
+            .map(|(i, id)| read(id, &format!("obj{i}")))
+            .collect(),
+        2048,
+    );
+    stale_req.document_fingerprint_before = Some("fp-before".to_string());
+    stale_req.document_fingerprint_after = Some("fp-after".to_string());
+    assert_eq!(build(&stale_req), Err(PackError::StaleDocument));
 }

@@ -612,4 +612,52 @@ mod tests {
         let raw: Value = serde_json::from_str(r#"{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":2048,"scalar_facts":{"name":"forged"}}"#).unwrap();
         assert!(serde_json::from_value::<ContextPackSelection>(raw).is_err());
     }
+
+    /// The native `validate_context_pack_selection` op is the sole selection
+    /// policy owner: it normalizes defaults for Python consumers and refuses
+    /// forged facts, duplicates, bad UUIDs/kinds and under-minimum budgets
+    /// with stable codes. Python holds no mirrored validation rules.
+    #[test]
+    fn validate_selection_op_normalizes_and_rejects_forged() {
+        let ok = crate::exchange(
+            0,
+            r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":2048}}"#,
+        )
+        .unwrap();
+        assert_eq!(ok["status"], "context_pack_selection_validated");
+        assert_eq!(
+            ok["selection"]["object_ids"],
+            json!(["00000000-0000-0000-0000-000000000001"])
+        );
+        assert_eq!(ok["selection"]["read_kinds"], json!([]));
+        assert_eq!(ok["selection"]["budget_bytes"], 2048);
+        assert_eq!(ok["selection"]["include_selection"], false);
+        assert_eq!(ok["selection"]["include_layer"], false);
+
+        for forged in [
+            r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":2048,"scalar_facts":{"name":"forged"}}}"#,
+            r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":2048,"reads":[]}}"#,
+            r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["00000000-0000-0000-0000-000000000001","00000000-0000-0000-0000-000000000001"],"budget_bytes":2048}}"#,
+            r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["not-a-uuid"],"budget_bytes":2048}}"#,
+            r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":2048,"read_kinds":["bogus"]}}"#,
+            r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":2048,"read_kinds":["scalar","scalar"]}}"#,
+            r#"{"op":"validate_context_pack_selection","arguments":{"budget_bytes":2048}}"#,
+            r#"{"op":"validate_context_pack_selection","arguments":["not-an-object"]}"#,
+        ] {
+            assert_eq!(
+                crate::exchange(0, forged).unwrap_err(),
+                "invalid_context_pack_arguments",
+                "{forged}"
+            );
+        }
+
+        assert_eq!(
+            crate::exchange(
+                0,
+                r#"{"op":"validate_context_pack_selection","arguments":{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":10}}"#,
+            )
+            .unwrap_err(),
+            "context_pack_budget_too_small"
+        );
+    }
 }

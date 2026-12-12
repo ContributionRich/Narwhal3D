@@ -112,6 +112,30 @@ class ModelingHost(unittest.TestCase):
         self.assertEqual(len(encoded), detail_pack['consumed_bytes'])
         self.assertLessEqual(len(encoded), 20000)
 
+        # An unavailable selected object is reported explicitly (never
+        # dropped or packed), with the exact budget still holding. The
+        # selection itself is validated by the native validator before any
+        # gathering: forged/duplicate/under-budget selections refuse there.
+        missing = '11111111-1111-1111-1111-111111111111'
+        gap_pack = reader.read('narwhal.context_pack', dict(
+            object_ids=ids[:1] + [missing], read_kinds=['scalar'], budget_bytes=2048))
+        self.assertEqual(gap_pack['object_ids'], ids[:1] + [missing])
+        self.assertEqual(len(gap_pack['objects']), 1)
+        self.assertEqual(len(gap_pack['unavailable']), 1)
+        self.assertEqual(gap_pack['unavailable'][0]['object_id'], missing)
+        self.assertIsInstance(gap_pack['unavailable'][0]['reason'], str)
+        self.assertTrue(gap_pack['unavailable'][0]['reason'])
+        encoded = json.dumps(gap_pack, ensure_ascii=True, allow_nan=False,
+                             separators=(",", ":")).encode('ascii')
+        self.assertEqual(len(encoded), gap_pack['consumed_bytes'])
+        self.assertLessEqual(len(encoded), 2048)
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', dict(
+                object_ids=[ids[0], ids[0]], budget_bytes=2048))
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', dict(
+                object_ids=ids[:1], budget_bytes=10))
+
     def stage(self, steps, continuation=False):
         self.call += 1
         prepared = self.w.prepare(DOC, user_text=None if continuation else getattr(self, 'prompt', 'Build the fixture'), continuation=continuation)

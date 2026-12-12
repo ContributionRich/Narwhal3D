@@ -215,9 +215,6 @@ class ContextPackRefused(Exception):
         self.code = code
 
 
-_CONTEXT_PACK_KINDS = frozenset(('scalar', 'curve_detail', 'selection', 'layer'))
-
-
 def _context_pack_fingerprint(app):
     """Local encoded-document digest bracketing a read set; never returned.
 
@@ -238,38 +235,33 @@ def _context_pack_fingerprint(app):
         return None
 
 
-def validate_context_pack_selection(arguments):
-    """Strict selection validation mirroring Rust ContextPackSelection."""
-    import re
+def validate_context_pack_selection(workflow, arguments):
+    """Validate a selection through the native validator; return its normalized form.
+
+    Selection policy (allowed fields, UUID shape, duplicates, read-kind
+    enum, object/budget limits) lives solely in Rust
+    ``ContextPackSelection`` -- Python mirrors none of it. The native
+    ``validate_context_pack_selection`` op applies strict deserialization
+    plus ``validate()`` and returns the normalized selection with defaults
+    filled. Raises :class:`ContextPackRefused` with the stable native code
+    for invalid/forged selections and under-minimum budgets, and
+    ``ReadError('invalid_arguments')`` for a non-object transport shape.
+    """
     from .automation_tools import ReadError
     if type(arguments) is not dict:
         raise ReadError('invalid_arguments')
-    allowed = {'object_ids', 'read_kinds', 'budget_bytes',
-               'include_selection', 'include_layer'}
-    if not set(arguments) <= allowed or not {'object_ids', 'budget_bytes'} <= set(arguments):
-        raise ReadError('invalid_arguments')
-    object_ids = arguments['object_ids']
-    budget = arguments['budget_bytes']
-    read_kinds = arguments.get('read_kinds', [])
-    include_selection = arguments.get('include_selection', False)
-    include_layer = arguments.get('include_layer', False)
-    uuid = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
-    if (type(object_ids) is not list or not object_ids or len(object_ids) > 64
-            or any(type(oid) is not str or not uuid.fullmatch(oid) for oid in object_ids)
-            or len(set(object_ids)) != len(object_ids)):
-        raise ReadError('invalid_arguments')
-    if type(budget) is not int or budget < 64:
-        raise ReadError('invalid_arguments')
-    if (type(read_kinds) is not list or len(read_kinds) > 8
-            or any(type(kind) is not str or kind not in _CONTEXT_PACK_KINDS
-                   for kind in read_kinds)
-            or len(set(read_kinds)) != len(read_kinds)):
-        raise ReadError('invalid_arguments')
-    if type(include_selection) is not bool or type(include_layer) is not bool:
-        raise ReadError('invalid_arguments')
-    return dict(object_ids=list(object_ids), read_kinds=list(read_kinds),
-                budget_bytes=budget, include_selection=include_selection,
-                include_layer=include_layer)
+    try:
+        result = workflow._exchange(
+            {'op': 'validate_context_pack_selection', 'arguments': arguments})
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = str(exc)
+        if code in ('invalid_context_pack_arguments', 'context_pack_budget_too_small'):
+            raise ContextPackRefused(code) from None
+        raise
+    selection = result.get('selection') if isinstance(result, dict) else None
+    if not isinstance(selection, dict):
+        raise ContextPackRefused('context_pack_unavailable')
+    return selection
 
 
 def gather_context_pack_reads(reader, app, selection):
@@ -322,12 +314,13 @@ def gather_context_pack_reads(reader, app, selection):
 def build_context_pack_with_workflow(workflow, reader, app, arguments, *, scope_check=None):
     """Shared bounded-pack delivery for the MCP and in-app consumers.
 
-    Validates the selection, brackets trusted gathering with the local
-    encoded-document fingerprint, then returns the Rust builder's exact
-    pack. Raises ContextPackRefused for native budget/stale/invalid codes.
+    Validates the selection via the native validator (no Python selection
+    policy), brackets trusted gathering with the local encoded-document
+    fingerprint, then returns the Rust builder's exact pack. Raises
+    ContextPackRefused for native validation/budget/stale codes.
     """
     from .automation_tools import ReadError
-    selection = validate_context_pack_selection(arguments)
+    selection = validate_context_pack_selection(workflow, arguments)
     before = _context_pack_fingerprint(app)
     reads, selection_facts, layer_facts = gather_context_pack_reads(reader, app, selection)
     if scope_check is not None:
