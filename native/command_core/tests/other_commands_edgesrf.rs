@@ -352,6 +352,22 @@ fn stale_or_face_edge_occurrences_cannot_be_reused() {
         .unwrap();
     assert_eq!(await_input_code(&step), Some(ErrorCodeV1::InvalidIdentity));
     assert_eq!(session.accepted_boundaries().len(), 1);
+
+    // Both component spellings present must name the same picked edge.
+    let mut conflicting = fact(b"E0", 1, 0);
+    conflicting.operand.component = Some(ComponentRefV1 {
+        owner_id: [1; 16],
+        kind: ComponentKindV1::Edge,
+        occurrence: 99,
+        revision: REV,
+    });
+    assert_eq!(
+        Session::begin(input(41, vec![conflicting])).unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut agreeing = fact(b"E0", 1, 0);
+    agreeing.operand.component = agreeing.edge_occurrence;
+    Session::begin(input(41, vec![agreeing])).expect("agreeing component spellings admit");
 }
 
 #[test]
@@ -662,7 +678,7 @@ fn confirm_with_no_boundaries_and_cancel_close_the_session() {
 }
 
 #[test]
-fn empty_boundary_selection_is_no_change() {
+fn empty_boundary_selection_is_no_change_and_closes_the_session() {
     let (mut session, _) = begin(41, vec![]);
     let step = session
         .feed(parsed(41, 2, ParsedInputV1::BoundarySelection(vec![])))
@@ -673,7 +689,19 @@ fn empty_boundary_selection_is_no_change() {
             reason: FamilyNoChangeV1::NoBoundariesSelected
         }
     ));
-    assert!(!session.is_closed());
+    // The V1 contract closes on NoChange: no re-emission, no revival.
+    assert!(session.is_closed());
+    assert_eq!(
+        session
+            .feed(parsed(
+                41,
+                3,
+                ParsedInputV1::BoundarySelection(vec![fact(b"E0", 1, 0)])
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::AlreadyComplete
+    );
 }
 
 #[test]
@@ -1071,5 +1099,60 @@ fn service_reply_and_request_envelopes_validate_their_versions() {
     assert_eq!(
         bad_reply.validate().unwrap_err().code,
         ErrorCodeV1::UnsupportedVersion
+    );
+
+    // Zeroed service-correlation identity is rejected by both envelopes.
+    let mut zero_id = bad_request.clone();
+    zero_id.schema_version = 1;
+    zero_id.correlation.service_request_id = 0;
+    assert_eq!(
+        zero_id.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut zero_session_reply = bad_reply.clone();
+    zero_session_reply.schema_version = 1;
+    zero_session_reply.correlation.session_id = 0;
+    assert_eq!(
+        zero_session_reply.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+}
+
+#[test]
+fn step_validate_rejects_mutated_envelopes() {
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0)]);
+    let step = session
+        .feed(parsed(41, 2, ParsedInputV1::ConfirmSelection))
+        .unwrap();
+    step.validate().expect("emitted step validates");
+
+    // Oversized diagnostic text in an AwaitInput step no longer validates.
+    let mut oversized = step.clone();
+    if let StepOutcomeV1::AwaitInput { diagnostic, .. } = &mut oversized.outcome {
+        if let Some(diagnostic) = diagnostic {
+            diagnostic.diagnostic = "x".repeat(MAX_TEXT_BYTES_V1 + 1);
+        }
+    }
+    assert_eq!(
+        oversized.validate().unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
+    );
+
+    // A zero session on the step correlation itself is invalid identity.
+    let mut zeroed = step.clone();
+    zeroed.correlation.session_id = 0;
+    assert_eq!(
+        zeroed.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // More actions than the record budget no longer validates.
+    let mut bloated = step.clone();
+    if let StepOutcomeV1::AwaitInput { actions, .. } = &mut bloated.outcome {
+        actions.resize(MAX_TOTAL_RECORDS_V1 + 1, ActionV1::ClearSelection);
+    }
+    assert_eq!(
+        bloated.validate().unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
     );
 }

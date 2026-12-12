@@ -43,11 +43,13 @@
 //!   and surface fact before a plan can be treated as complete.
 //!
 //! OURS (not documented by the reference): the typed records, the
-//! request/reply correlation, the resource limits (at most 65,536 records,
-//! 16,384 bytes per text field, 33,554,432 aggregate text/token bytes), the
-//! "no state change on refusal" rule, and confirming a preselection instead
-//! of running it at once (Python's `OBJECTS_MULTI` step executes immediately
-//! when a preselection filled it).
+//! request/reply correlation, the authority/geometry-kind compatibility
+//! table (a planar authority denotes a planar surface, a NURBS authority a
+//! curve/surface/polysurface, an OCCT master any exact kind), the resource
+//! limits (at most 65,536 records, 16,384 bytes per text field, 33,554,432
+//! aggregate text/token bytes), the "no state change on refusal" rule, and
+//! confirming a preselection instead of running it at once (Python's
+//! `OBJECTS_MULTI` step executes immediately when a preselection filled it).
 
 pub mod v1 {
     use std::fmt;
@@ -473,32 +475,20 @@ pub mod v1 {
                     true,
                 ));
             }
+            validate_correlation_identity(&self.correlation)?;
             match &self.outcome {
                 StepOutcomeV1::Ready { plan } => plan.validate(),
                 StepOutcomeV1::AwaitService { request } => request.validate(),
-                StepOutcomeV1::AwaitInput { diagnostic, .. } => match diagnostic {
-                    Some(diagnostic) if diagnostic.schema_version != SCHEMA_VERSION_V1 => {
-                        Err(make_error(
-                            ErrorCodeV1::UnsupportedVersion,
-                            Some(self.correlation),
-                            FamilyFieldV1::SchemaVersion,
-                            "EdgeSrf: diagnostic schema_version is not supported (expected 1)",
-                            true,
-                        ))
+                StepOutcomeV1::AwaitInput {
+                    diagnostic, actions, ..
+                } => {
+                    check_record_total(Some(actions.len()), Some(self.correlation))?;
+                    match diagnostic {
+                        Some(diagnostic) => validate_error_envelope(diagnostic),
+                        None => Ok(()),
                     }
-                    _ => Ok(()),
-                },
-                StepOutcomeV1::Refused { error, .. }
-                    if error.schema_version != SCHEMA_VERSION_V1 =>
-                {
-                    Err(make_error(
-                        ErrorCodeV1::UnsupportedVersion,
-                        Some(self.correlation),
-                        FamilyFieldV1::SchemaVersion,
-                        "EdgeSrf: refusal schema_version is not supported (expected 1)",
-                        true,
-                    ))
                 }
+                StepOutcomeV1::Refused { error, .. } => validate_error_envelope(error),
                 _ => Ok(()),
             }
         }
@@ -519,16 +509,7 @@ pub mod v1 {
                     true,
                 ));
             }
-            let correlation = &self.correlation;
-            if correlation.session_id == 0 || is_nil(&correlation.document_id) {
-                return Err(make_error(
-                    ErrorCodeV1::InvalidIdentity,
-                    None,
-                    FamilyFieldV1::ServiceCorrelation,
-                    "EdgeSrf: service correlation needs a nonzero session and a non-nil document",
-                    false,
-                ));
-            }
+            validate_service_correlation_identity(&self.correlation)?;
             let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &self.request;
             check_record_total(record_count_facts(boundaries), None)?;
             check_payload_total(payload_of_facts(boundaries), None)?;
@@ -552,6 +533,7 @@ pub mod v1 {
                     true,
                 ));
             }
+            validate_service_correlation_identity(&self.correlation)?;
             match &self.result {
                 FamilyServiceResultV1::EdgeSurfaceBuilt { surface } => {
                     check_payload_total(Some(surface.token.len()), None)?;
@@ -717,6 +699,46 @@ pub mod v1 {
                 "EdgeSrf: request_id must be nonzero",
                 true,
             ));
+        }
+        Ok(())
+    }
+
+    /// Service IDs are issued locally starting at 1, so zero, a zero
+    /// session, or a nil document can never be a real correlation.
+    fn validate_service_correlation_identity(
+        correlation: &ServiceCorrelationV1,
+    ) -> Result<(), ErrorV1> {
+        if correlation.session_id == 0
+            || correlation.service_request_id == 0
+            || is_nil(&correlation.document_id)
+        {
+            return Err(make_error(
+                ErrorCodeV1::InvalidIdentity,
+                None,
+                FamilyFieldV1::ServiceCorrelation,
+                "EdgeSrf: service correlation needs a nonzero session, a nonzero \
+                 service request ID and a non-nil document",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Version, diagnostic-size and correlation-identity checks for a
+    /// nested `ErrorV1` carried by a step.
+    fn validate_error_envelope(error: &ErrorV1) -> Result<(), ErrorV1> {
+        if error.schema_version != SCHEMA_VERSION_V1 {
+            return Err(make_error(
+                ErrorCodeV1::UnsupportedVersion,
+                error.correlation,
+                FamilyFieldV1::SchemaVersion,
+                "EdgeSrf: nested error schema_version is not supported (expected 1)",
+                true,
+            ));
+        }
+        check_text_len(error.diagnostic.len(), error.correlation, FamilyFieldV1::Text)?;
+        if let Some(correlation) = &error.correlation {
+            validate_correlation_identity(correlation)?;
         }
         Ok(())
     }
@@ -939,6 +961,21 @@ pub mod v1 {
         if let Some(component) = &fact.edge_occurrence {
             validate_edge_occurrence(component, &fact.operand, correlation)?;
         }
+        // When both component spellings are present they must name the
+        // same picked edge; contradictory picks have no single identity.
+        if let (Some(operand_component), Some(edge_occurrence)) =
+            (&fact.operand.component, &fact.edge_occurrence)
+        {
+            if operand_component != edge_occurrence {
+                return Err(make_error(
+                    ErrorCodeV1::InvalidIdentity,
+                    correlation,
+                    FamilyFieldV1::EdgeOccurrence,
+                    "EdgeSrf: operand component and edge occurrence name different edges",
+                    true,
+                ));
+            }
+        }
         if !fact.is_curve {
             return Err(make_error(
                 ErrorCodeV1::NotCurveBoundary,
@@ -1160,7 +1197,8 @@ pub mod v1 {
     /// Transitions:
     ///
     /// - live + `BoundarySelection` of valid new edge facts appends them in
-    ///   order and stays live at the select prompt;
+    ///   order and stays live at the select prompt, while an empty
+    ///   selection finishes `NoChange` and closes the session;
     /// - live + `ConfirmSelection`/`Enter` with 2, 3 or 4 boundaries emits
     ///   the one `BuildEdgeSurface` service request (`AwaitService`);
     /// - confirm with no boundaries cancels (`cancel_on_empty_set`), with
@@ -1566,6 +1604,9 @@ pub mod v1 {
         ) -> Result<StepV1, ErrorV1> {
             if facts.is_empty() {
                 self.accept(correlation)?;
+                // The V1 contract closes the session on NoChange, like
+                // Ready, terminal Refused and Cancelled.
+                self.closed = true;
                 return Ok(step(
                     correlation,
                     StepOutcomeV1::NoChange {
