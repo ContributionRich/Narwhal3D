@@ -1770,4 +1770,341 @@ mod tests {
         assert!((unsafe { out_rgb[0].assume_init() } - 1.0).abs() < 1e-12);
         assert!((unsafe { out_rgb[1].assume_init() }).abs() < 1e-12);
     }
+
+    // -----------------------------------------------------------------------
+    // Issue #776 (`test_14_*`): Retired spike/test_native_print2d.py curve
+    // fixtures with independent Bernstein evaluation and fixture calibration.
+    // -----------------------------------------------------------------------
+
+    struct Test14CurveFixture {
+        id: &'static str,
+        degree: usize,
+        raw_xyzw: Vec<f64>,
+        min_cubics: usize,
+        expected_literal: Option<Cubic3>,
+    }
+
+    const TEST_14_PINNED_CASE_COUNT: usize = 3;
+    const TEST_14_PINNED_FIXTURE_HASH: u64 = 0x0542_80b3_dea1_26f4;
+
+    /// Independent cubic Bernstein evaluator in test code (does NOT call `cubic3_at`).
+    fn test_14_bernstein_cubic3(c: &Cubic3, t: f64) -> Vec3 {
+        let s = 1.0 - t;
+        let b0 = s * s * s;
+        let b1 = 3.0 * s * s * t;
+        let b2 = 3.0 * s * t * t;
+        let b3 = t * t * t;
+        [
+            b0 * c[0][0] + b1 * c[1][0] + b2 * c[2][0] + b3 * c[3][0],
+            b0 * c[0][1] + b1 * c[1][1] + b2 * c[2][1] + b3 * c[3][1],
+            b0 * c[0][2] + b1 * c[1][2] + b2 * c[2][2] + b3 * c[3][2],
+        ]
+    }
+
+    fn test_14_pinned_fixtures() -> Vec<Test14CurveFixture> {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let r = 20.0_f64;
+        let rw = r * w;
+        vec![
+            Test14CurveFixture {
+                id: "cubic_unchanged",
+                degree: 3,
+                raw_xyzw: vec![
+                    1.25, -2.5, 0.75, 1.0, //
+                    3.5, 4.0, -1.0, 1.0, //
+                    7.0, -1.5, 2.25, 1.0, //
+                    10.0, 3.0, 0.5, 1.0,
+                ],
+                min_cubics: 1,
+                expected_literal: Some([
+                    [1.25, -2.5, 0.75],
+                    [3.5, 4.0, -1.0],
+                    [7.0, -1.5, 2.25],
+                    [10.0, 3.0, 0.5],
+                ]),
+            },
+            Test14CurveFixture {
+                id: "quadratic_elevated",
+                degree: 2,
+                raw_xyzw: vec![
+                    0.0, 0.0, 0.0, 1.0, //
+                    3.0, 9.0, 6.0, 1.0, //
+                    12.0, 0.0, 3.0, 1.0,
+                ],
+                min_cubics: 1,
+                expected_literal: Some([
+                    [0.0, 0.0, 0.0],
+                    [2.0, 6.0, 4.0],
+                    [6.0, 6.0, 5.0],
+                    [12.0, 0.0, 3.0],
+                ]),
+            },
+            Test14CurveFixture {
+                id: "rational_circle_r20",
+                degree: 2,
+                raw_xyzw: vec![
+                    r, 0.0, 0.0, 1.0, //
+                    rw, rw, 0.0, w, //
+                    0.0, r, 0.0, 1.0, //
+                    -rw, rw, 0.0, w, //
+                    -r, 0.0, 0.0, 1.0, //
+                    -rw, -rw, 0.0, w, //
+                    0.0, -r, 0.0, 1.0, //
+                    rw, -rw, 0.0, w, //
+                    r, 0.0, 0.0, 1.0,
+                ],
+                min_cubics: 8,
+                expected_literal: None,
+            },
+        ]
+    }
+
+    fn test_14_fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h
+    }
+
+    fn test_14_hash_fixtures(cases: &[Test14CurveFixture]) -> u64 {
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h = FNV_OFFSET;
+        h = test_14_fnv1a_bytes(h, &(cases.len() as u64).to_le_bytes());
+        for case in cases {
+            let id_bytes = case.id.as_bytes();
+            h = test_14_fnv1a_bytes(h, &(id_bytes.len() as u64).to_le_bytes());
+            h = test_14_fnv1a_bytes(h, id_bytes);
+            h = test_14_fnv1a_bytes(h, &(case.degree as u64).to_le_bytes());
+            h = test_14_fnv1a_bytes(h, &(case.raw_xyzw.len() as u64).to_le_bytes());
+            for &x in &case.raw_xyzw {
+                h = test_14_fnv1a_bytes(h, &x.to_bits().to_le_bytes());
+            }
+            h = test_14_fnv1a_bytes(h, &(case.min_cubics as u64).to_le_bytes());
+            match case.expected_literal {
+                None => {
+                    h = test_14_fnv1a_bytes(h, &0_u64.to_le_bytes());
+                }
+                Some(cubic) => {
+                    h = test_14_fnv1a_bytes(h, &1_u64.to_le_bytes());
+                    for pt in &cubic {
+                        for &coord in pt {
+                            h = test_14_fnv1a_bytes(h, &coord.to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        h
+    }
+
+    fn test_14_verify_fixture_calibration(cases: &[Test14CurveFixture]) -> Result<(), String> {
+        if cases.len() != TEST_14_PINNED_CASE_COUNT {
+            return Err(format!(
+                "fixture count mismatch: got {}, pinned {}",
+                cases.len(),
+                TEST_14_PINNED_CASE_COUNT
+            ));
+        }
+        for case in cases {
+            if case.id.is_empty() || case.degree == 0 || case.min_cubics == 0 {
+                return Err(format!("invalid schema metadata on case `{}`", case.id));
+            }
+            if !case.raw_xyzw.len().is_multiple_of(4) || case.raw_xyzw.len() < 4 * (case.degree + 1)
+            {
+                return Err(format!(
+                    "invalid raw_xyzw length {} for degree {} on case `{}`",
+                    case.raw_xyzw.len(),
+                    case.degree,
+                    case.id
+                ));
+            }
+            let n_pts = case.raw_xyzw.len() / 4;
+            if !(n_pts - 1).is_multiple_of(case.degree) {
+                return Err(format!(
+                    "point count {n_pts} does not partition into degree-{} spans on case `{}`",
+                    case.degree, case.id
+                ));
+            }
+            if case.raw_xyzw.iter().any(|v| !v.is_finite()) {
+                return Err(format!("non-finite input coordinate on case `{}`", case.id));
+            }
+        }
+        let actual_hash = test_14_hash_fixtures(cases);
+        if actual_hash != TEST_14_PINNED_FIXTURE_HASH {
+            return Err(format!(
+                "fixture hash mismatch: got 0x{actual_hash:016x}, pinned 0x{TEST_14_PINNED_FIXTURE_HASH:016x}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_14_fixture_calibration_rejects_truncated_or_edited_copy() {
+        let fixtures = test_14_pinned_fixtures();
+        assert_eq!(test_14_verify_fixture_calibration(&fixtures), Ok(()));
+
+        // Truncated copy (drop last fixture row) must fail calibration.
+        let truncated = &fixtures[..fixtures.len() - 1];
+        let trunc_err = test_14_verify_fixture_calibration(truncated)
+            .expect_err("truncated fixture table must fail calibration");
+        assert!(trunc_err.contains("count mismatch"), "got: {trunc_err}");
+
+        // Edited copy (perturb one input coordinate) must fail calibration.
+        let mut edited_input = test_14_pinned_fixtures();
+        edited_input[1].raw_xyzw[4] += 1e-9;
+        let edit_err = test_14_verify_fixture_calibration(&edited_input)
+            .expect_err("edited input fixture must fail calibration");
+        assert!(edit_err.contains("hash mismatch"), "got: {edit_err}");
+
+        // Edited copy (perturb one pinned literal expected control point) must fail calibration.
+        let mut edited_expected = test_14_pinned_fixtures();
+        if let Some(ref mut cubic) = edited_expected[1].expected_literal {
+            cubic[1][0] += 1e-9;
+        }
+        let exp_err = test_14_verify_fixture_calibration(&edited_expected)
+            .expect_err("edited expected literal must fail calibration");
+        assert!(exp_err.contains("hash mismatch"), "got: {exp_err}");
+    }
+
+    #[test]
+    fn test_14_cubic_unchanged_and_quadratic_elevation_literals() {
+        let fixtures = test_14_pinned_fixtures();
+        test_14_verify_fixture_calibration(&fixtures).expect("pinned fixture calibration");
+
+        // Row 0: non-rational cubic NURBS converts to identical Bezier control points.
+        let cubic_case = &fixtures[0];
+        let expected_cubic = cubic_case
+            .expected_literal
+            .expect("cubic case pins literal controls");
+        let mut cubics = Vec::new();
+        piecewise_bezier_to_cubics(
+            cubic_case.degree,
+            &cubic_case.raw_xyzw,
+            PAGE_TOL_MM,
+            &mut cubics,
+        )
+        .unwrap();
+        assert_eq!(cubics.len(), cubic_case.min_cubics);
+        assert_eq!(cubics[0], expected_cubic);
+
+        // Row 1: non-rational quadratic Bezier is degree-elevated to exact literal controls
+        // [(0,0,0), (2,6,4), (6,6,5), (12,0,3)].
+        let quad_case = &fixtures[1];
+        let expected_quad = quad_case
+            .expected_literal
+            .expect("quadratic case pins literal controls");
+        let mut q_cubics = Vec::new();
+        piecewise_bezier_to_cubics(
+            quad_case.degree,
+            &quad_case.raw_xyzw,
+            PAGE_TOL_MM,
+            &mut q_cubics,
+        )
+        .unwrap();
+        assert_eq!(q_cubics.len(), quad_case.min_cubics);
+        let c = q_cubics[0];
+        let mut max_err = 0.0_f64;
+        for i in 0..4 {
+            for j in 0..3 {
+                let err = (c[i][j] - expected_quad[i][j]).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+        assert!(
+            max_err < 1e-14,
+            "quadratic elevation literal mismatch: max_err={max_err:.3e}, got={c:?}, want={expected_quad:?}"
+        );
+
+        // Independent Bernstein evaluation (not `cubic3_at`) matches the exact quadratic curve.
+        for k in 0..=10 {
+            let t = f64::from(k) / 10.0;
+            let s = 1.0 - t;
+            let exact_q = [
+                s * s * 0.0 + 2.0 * s * t * 3.0 + t * t * 12.0,
+                s * s * 0.0 + 2.0 * s * t * 9.0 + t * t * 0.0,
+                s * s * 0.0 + 2.0 * s * t * 6.0 + t * t * 3.0,
+            ];
+            let eval_c = test_14_bernstein_cubic3(&c, t);
+            let d = ((eval_c[0] - exact_q[0]).powi(2)
+                + (eval_c[1] - exact_q[1]).powi(2)
+                + (eval_c[2] - exact_q[2]).powi(2))
+            .sqrt();
+            assert!(
+                d < 1e-13,
+                "independent Bernstein evaluation mismatch at t={t}: d={d:.3e}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_14_rational_circle_radius20_independent_bernstein() {
+        let fixtures = test_14_pinned_fixtures();
+        test_14_verify_fixture_calibration(&fixtures).expect("pinned fixture calibration");
+
+        let circle_case = &fixtures[2];
+        let r = 20.0_f64;
+        let mut cubics = Vec::new();
+        piecewise_bezier_to_cubics(
+            circle_case.degree,
+            &circle_case.raw_xyzw,
+            PAGE_TOL_MM,
+            &mut cubics,
+        )
+        .unwrap();
+
+        assert!(
+            cubics.len() >= circle_case.min_cubics,
+            "expected >= {} cubics for r=20 circle, got {}",
+            circle_case.min_cubics,
+            cubics.len()
+        );
+
+        let mut worst_radial_err = 0.0_f64;
+        for (idx, c) in cubics.iter().enumerate() {
+            // Exact-radius endpoints on z=0 plane.
+            let r0 = c[0][0].hypot(c[0][1]);
+            let r3 = c[3][0].hypot(c[3][1]);
+            assert!(
+                (r0 - r).abs() <= 1e-12 && c[0][2].abs() <= 1e-12,
+                "piece {idx} start endpoint off circle: r0={r0}, z={}",
+                c[0][2]
+            );
+            assert!(
+                (r3 - r).abs() <= 1e-12 && c[3][2].abs() <= 1e-12,
+                "piece {idx} end endpoint off circle: r3={r3}, z={}",
+                c[3][2]
+            );
+
+            // Orthogonal tangent control vectors at both endpoints.
+            let t0 = [c[1][0] - c[0][0], c[1][1] - c[0][1]];
+            let t1 = [c[3][0] - c[2][0], c[3][1] - c[2][1]];
+            let dot0 = (c[0][0] * t0[0] + c[0][1] * t0[1]).abs();
+            let dot1 = (c[3][0] * t1[0] + c[3][1] * t1[1]).abs();
+            assert!(
+                dot0 <= 1e-11,
+                "piece {idx} start tangent not orthogonal: dot={dot0:.3e}"
+            );
+            assert!(
+                dot1 <= 1e-11,
+                "piece {idx} end tangent not orthogonal: dot={dot1:.3e}"
+            );
+
+            // 101 independent Bernstein samples per piece (k = 0..=100), NOT calling `cubic3_at`.
+            for k in 0..=100 {
+                let p = test_14_bernstein_cubic3(c, f64::from(k) / 100.0);
+                let err = (p[0].hypot(p[1]) - r).abs();
+                if err > worst_radial_err {
+                    worst_radial_err = err;
+                }
+            }
+        }
+        assert!(
+            worst_radial_err <= PAGE_TOL_MM,
+            "worst radial error {worst_radial_err:.6e} exceeded PAGE_TOL_MM ({PAGE_TOL_MM})"
+        );
+    }
 }
