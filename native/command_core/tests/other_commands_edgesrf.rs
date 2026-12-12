@@ -355,6 +355,156 @@ fn stale_or_face_edge_occurrences_cannot_be_reused() {
 }
 
 #[test]
+fn exact_authority_and_component_owner_must_match_the_typed_facts() {
+    // A planar authority cannot stand in for an edge curve.
+    let mut planar_curve = fact(b"E0", 1, 0);
+    planar_curve.geometry_ref.authority = ExactAuthorityV1::ExactPlanarWithRecipe;
+    assert_eq!(
+        Session::begin(input(41, vec![planar_curve]))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::NotCurveBoundary
+    );
+
+    // A component must belong to the operand object it was resolved from.
+    let mut foreign_edge = fact(b"E0", 1, 0);
+    foreign_edge.edge_occurrence = Some(ComponentRefV1 {
+        owner_id: [9; 16],
+        ..foreign_edge.edge_occurrence.unwrap()
+    });
+    assert_eq!(
+        Session::begin(input(41, vec![foreign_edge]))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut foreign_operand = fact(b"E0", 1, 0);
+    foreign_operand.edge_occurrence = None;
+    foreign_operand.operand.component = Some(ComponentRefV1 {
+        owner_id: [9; 16],
+        kind: ComponentKindV1::Edge,
+        occurrence: 0,
+        revision: REV,
+    });
+    assert_eq!(
+        Session::begin(input(41, vec![foreign_operand]))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // Planar authority is valid for a planar surface result, not a polysurface.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    let mut planar_polysurface = surface(b"S0");
+    planar_polysurface.geometry_kind = GeometryKindV1::Polysurface;
+    planar_polysurface.authority = ExactAuthorityV1::ExactPlanarWithRecipe;
+    assert_eq!(
+        session
+            .feed(reply(
+                41,
+                3,
+                pending,
+                FamilyServiceResultV1::EdgeSurfaceBuilt {
+                    surface: planar_polysurface
+                }
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::ReplyMismatch
+    );
+    let mut planar_surface = surface(b"S1");
+    planar_surface.authority = ExactAuthorityV1::ExactPlanarWithRecipe;
+    let step = session
+        .feed(reply(
+            41,
+            3,
+            pending,
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: planar_surface,
+            },
+        ))
+        .unwrap();
+    match step.outcome {
+        StepOutcomeV1::Ready { plan } => plan.validate().unwrap(),
+        other => panic!("expected Ready, got {other:?}"),
+    }
+}
+
+#[test]
+fn resource_limits_admit_the_exact_bound_and_reject_one_more() {
+    // Text: exactly MAX_TEXT_BYTES_V1 is admitted (as a non-terminal route).
+    let (mut session, _) = begin(41, vec![]);
+    let step = session
+        .feed(parsed(
+            41,
+            2,
+            ParsedInputV1::Text("x".repeat(MAX_TEXT_BYTES_V1)),
+        ))
+        .unwrap();
+    assert!(matches!(
+        step.outcome,
+        StepOutcomeV1::Refused {
+            terminal: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        session
+            .feed(parsed(
+                41,
+                3,
+                ParsedInputV1::Text("x".repeat(MAX_TEXT_BYTES_V1 + 1))
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::LimitExceeded
+    );
+    assert_eq!(session.next_request_id(), 3);
+
+    // Records: exactly MAX_TOTAL_RECORDS_V1 operands are admitted.
+    let operand = OperandRefV1 {
+        object_id: [1; 16],
+        revision: REV,
+        component: None,
+    };
+    let (mut session, _) = begin(41, vec![]);
+    session
+        .feed(parsed(
+            41,
+            2,
+            ParsedInputV1::Select(vec![operand; MAX_TOTAL_RECORDS_V1]),
+        ))
+        .unwrap();
+    assert_eq!(
+        session
+            .feed(parsed(
+                41,
+                3,
+                ParsedInputV1::Select(vec![operand; MAX_TOTAL_RECORDS_V1 + 1])
+            ))
+            .unwrap_err()
+            .code,
+        ErrorCodeV1::LimitExceeded
+    );
+    assert_eq!(session.next_request_id(), 3);
+
+    // Payload: exactly MAX_PAYLOAD_BYTES_V1 across boundary tokens is admitted.
+    let half = MAX_PAYLOAD_BYTES_V1 / 2;
+    let exact = vec![fact(&vec![0u8; half], 1, 0), fact(&vec![0u8; half], 2, 1)];
+    let (_, step) = Session::begin(input(41, exact)).unwrap();
+    assert_eq!(step.schema_version, 1);
+    let over = vec![
+        fact(&vec![0u8; half], 1, 0),
+        fact(&vec![0u8; half + 1], 2, 1),
+    ];
+    assert_eq!(
+        Session::begin(input(41, over)).unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
+    );
+}
+
+#[test]
 fn bad_version_identity_or_revision_events_leave_state_and_watermark_intact() {
     let (mut session, _) = begin(41, vec![]);
     let good = vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)];
@@ -815,6 +965,41 @@ fn plan_validate_rejects_structural_mutations() {
     assert_eq!(
         five.validate().unwrap_err().code,
         ErrorCodeV1::InvalidBoundaryCount
+    );
+
+    let mut duplicate = plan.clone();
+    let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut duplicate.family;
+    ordered_boundary_refs[1] = ordered_boundary_refs[0].clone();
+    duplicate.expected_operands = ordered_boundary_refs
+        .iter()
+        .map(|fact| fact.operand)
+        .collect();
+    assert_eq!(
+        duplicate.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    let mut bad_boundary_authority = plan.clone();
+    let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut bad_boundary_authority.family;
+    ordered_boundary_refs[0].geometry_ref.authority = ExactAuthorityV1::ExactPlanarWithRecipe;
+    assert_eq!(
+        bad_boundary_authority.validate().unwrap_err().code,
+        ErrorCodeV1::NotCurveBoundary
+    );
+
+    let mut bad_surface_authority = plan.clone();
+    let FamilyPlanV1::EdgeSurface { surface, .. } = &mut bad_surface_authority.family;
+    surface.geometry_kind = GeometryKindV1::Polysurface;
+    surface.authority = ExactAuthorityV1::ExactPlanarWithRecipe;
+    assert_eq!(
+        bad_surface_authority.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
     );
 }
 

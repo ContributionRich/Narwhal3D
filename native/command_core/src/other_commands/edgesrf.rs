@@ -32,10 +32,11 @@
 //!   revision, kind). Another session's, a duplicate, unsolicited,
 //!   out-of-order, wrong-kind or stale-revision reply is refused before its
 //!   payload is used, and leaves the pending request intact.
-//! - Boundary facts must be exact curves (`is_curve`, `Curve` geometry, a
-//!   valid recipe, a non-empty bounded token) whose edge occurrence, when
-//!   present, is an `Edge` component at the operand's revision; the created
-//!   surface must be an exact `Surface`/`Polysurface` with a valid recipe.
+//! - Boundary facts must be exact curves (`is_curve`, `Curve` geometry, an
+//!   authority that can produce that kind, a valid recipe, a non-empty bounded
+//!   token) whose component references, when present, are `Edge` components
+//!   owned by the operand at its revision; the created surface must be an exact
+//!   `Surface`/`Polysurface` with a compatible authority and a valid recipe.
 //!   A stale object name or arbitrary string can never stand in for these.
 //! - `PlanV1::validate` re-checks the version, correlation, bounds, expected
 //!   operands, the `consume_ids == []` EdgeSrf invariant and every boundary
@@ -408,6 +409,8 @@ pub mod v1 {
                     .and_then(|n| n.checked_add(surface.token.len())),
                 correlation,
             )?;
+            // An EdgeSurface plan emits exactly one output instance.
+            check_planned_outputs(1, correlation)?;
             if !(MIN_BOUNDARIES_V1..=MAX_BOUNDARIES_V1).contains(&ordered_boundary_refs.len()) {
                 return Err(boundary_count_error(
                     correlation,
@@ -752,6 +755,22 @@ pub mod v1 {
         }
     }
 
+    fn check_planned_outputs(
+        count: usize,
+        correlation: Option<CorrelationV1>,
+    ) -> Result<(), ErrorV1> {
+        if count > MAX_PLANNED_OUTPUTS_V1 {
+            return Err(make_error(
+                ErrorCodeV1::LimitExceeded,
+                correlation,
+                FamilyFieldV1::Boundaries,
+                format!("EdgeSrf: planned output count exceeds the {MAX_PLANNED_OUTPUTS_V1} limit"),
+                true,
+            ));
+        }
+        Ok(())
+    }
+
     fn check_text_len(
         len: usize,
         correlation: Option<CorrelationV1>,
@@ -820,8 +839,36 @@ pub mod v1 {
                     true,
                 ));
             }
+            if component.owner_id != operand.object_id {
+                return Err(make_error(
+                    ErrorCodeV1::InvalidIdentity,
+                    correlation,
+                    FamilyFieldV1::Component,
+                    "EdgeSrf: component owner_id must match the operand object_id",
+                    true,
+                ));
+            }
         }
         Ok(())
+    }
+
+    /// Whether an exact authority can legitimately have produced a geometry
+    /// kind. The authority is a typed service fact, never inferred from the
+    /// opaque token: a planar authority denotes a planar surface, a NURBS
+    /// authority denotes curve/surface/polysurface geometry, and an OCCT
+    /// master authority can carry any exact kind.
+    fn authority_supports_geometry(
+        authority: ExactAuthorityV1,
+        geometry_kind: GeometryKindV1,
+    ) -> bool {
+        match authority {
+            ExactAuthorityV1::OcctMasterWithRecipe => true,
+            ExactAuthorityV1::ExactNurbsWithRecipe => matches!(
+                geometry_kind,
+                GeometryKindV1::Curve | GeometryKindV1::Surface | GeometryKindV1::Polysurface
+            ),
+            ExactAuthorityV1::ExactPlanarWithRecipe => geometry_kind == GeometryKindV1::Surface,
+        }
     }
 
     /// The occurrence a fact is picked by: its edge occurrence when present,
@@ -845,6 +892,15 @@ pub mod v1 {
                 correlation,
                 FamilyFieldV1::EdgeOccurrence,
                 "EdgeSrf: edge occurrence owner_id must be non-nil",
+                true,
+            ));
+        }
+        if component.owner_id != operand.object_id {
+            return Err(make_error(
+                ErrorCodeV1::InvalidIdentity,
+                correlation,
+                FamilyFieldV1::EdgeOccurrence,
+                "EdgeSrf: edge occurrence owner_id must match the operand object_id",
                 true,
             ));
         }
@@ -877,8 +933,11 @@ pub mod v1 {
         correlation: Option<CorrelationV1>,
     ) -> Result<(), ErrorV1> {
         validate_generic_operand(&fact.operand, correlation)?;
-        if let Some(component) = effective_component(fact) {
-            validate_edge_occurrence(&component, &fact.operand, correlation)?;
+        if let Some(component) = &fact.operand.component {
+            validate_edge_occurrence(component, &fact.operand, correlation)?;
+        }
+        if let Some(component) = &fact.edge_occurrence {
+            validate_edge_occurrence(component, &fact.operand, correlation)?;
         }
         if !fact.is_curve {
             return Err(make_error(
@@ -896,6 +955,15 @@ pub mod v1 {
                 correlation,
                 FamilyFieldV1::GeometryRef,
                 "EdgeSrf: only curves can be edges (boundary geometry is not a curve)",
+                true,
+            ));
+        }
+        if !authority_supports_geometry(geometry.authority, geometry.geometry_kind) {
+            return Err(make_error(
+                ErrorCodeV1::NotCurveBoundary,
+                correlation,
+                FamilyFieldV1::GeometryRef,
+                "EdgeSrf: exact authority cannot stand in for an edge curve",
                 true,
             ));
         }
@@ -964,6 +1032,15 @@ pub mod v1 {
                 correlation,
                 FamilyFieldV1::Surface,
                 "EdgeSrf: built exact geometry is not a surface",
+                true,
+            ));
+        }
+        if !authority_supports_geometry(surface.authority, surface.geometry_kind) {
+            return Err(make_error(
+                invalid_code,
+                correlation,
+                FamilyFieldV1::Surface,
+                "EdgeSrf: exact authority cannot stand in for a surface",
                 true,
             ));
         }
@@ -1549,9 +1626,18 @@ pub mod v1 {
                     Some(boundary_count_error(Some(correlation), self.accepted.len())),
                 ));
             }
-            self.accept(correlation)?;
             let service_request_id = self.next_service_id;
-            self.next_service_id = self.next_service_id.checked_add(1).unwrap_or(u64::MAX);
+            let next_service_id = service_request_id.checked_add(1).ok_or_else(|| {
+                make_error(
+                    ErrorCodeV1::LimitExceeded,
+                    Some(correlation),
+                    FamilyFieldV1::ServiceCorrelation,
+                    "EdgeSrf: service request sequence exhausted",
+                    false,
+                )
+            })?;
+            self.accept(correlation)?;
+            self.next_service_id = next_service_id;
             let request = ServiceRequestV1 {
                 schema_version: SCHEMA_VERSION_V1,
                 correlation: ServiceCorrelationV1 {
@@ -1618,13 +1704,11 @@ pub mod v1 {
                     }
                 }
             }
-            self.accept(correlation)?;
-            self.pending = None;
-            self.closed = true;
-            match reply.result {
+            // Build and validate the outcome before advancing any state: a
+            // rejected plan leaves the pending request and watermark intact.
+            let outcome = match reply.result {
                 FamilyServiceResultV1::EdgeSurfaceBuilt { surface } => {
-                    let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } =
-                        pending.request.clone();
+                    let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = pending.request;
                     let plan = PlanV1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
@@ -1637,19 +1721,18 @@ pub mod v1 {
                             producer: ProducerV1::ExactEdgePatch,
                         },
                     };
-                    // Construction above is validated; a failure here would
-                    // be an internal invariant break, never a silent plan.
-                    debug_assert!(plan.validate().is_ok());
-                    Ok(step(correlation, StepOutcomeV1::Ready { plan }))
+                    plan.validate()?;
+                    StepOutcomeV1::Ready { plan }
                 }
-                FamilyServiceResultV1::NamedRefusal { error } => Ok(step(
-                    correlation,
-                    StepOutcomeV1::Refused {
-                        error,
-                        terminal: true,
-                    },
-                )),
-            }
+                FamilyServiceResultV1::NamedRefusal { error } => StepOutcomeV1::Refused {
+                    error,
+                    terminal: true,
+                },
+            };
+            self.accept(correlation)?;
+            self.pending = None;
+            self.closed = true;
+            Ok(step(correlation, outcome))
         }
     }
 }
