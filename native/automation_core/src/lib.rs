@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod retry_guidance;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -54,6 +55,10 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     } = request
     {
         return diagnostics::activity(&status, modeling, visual, elapsed_ms);
+    }
+    if let Input::ClassifyRetryGuidance { input } = request {
+        let advice = retry_guidance::classify(&input)?;
+        return Ok(json!({"status": "retry_guidance", "advice": advice}));
     }
     if let Input::CheckModelingReceipt {
         batch,

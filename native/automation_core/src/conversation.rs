@@ -888,7 +888,10 @@ impl Conversation {
         request_id: String,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports.lookup(&owner, &request_id)
+        let mut lookup = self.external_exports.lookup(&owner, &request_id)?;
+        let advice = crate::retry_guidance::for_export_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
     }
     fn external_visual_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
         if binding != &self.binding || !binding.allow_reads {
@@ -972,7 +975,10 @@ impl Conversation {
         if binding != self.binding {
             return Err("modeling_context_stale");
         }
-        self.modeling.lookup(&request_id)
+        let mut lookup = self.modeling.lookup(&request_id)?;
+        let advice = crate::retry_guidance::for_modeling_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
     }
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)
@@ -1053,7 +1059,9 @@ impl Conversation {
     }
     pub fn modeling_result(&self, ticket: crate::modeling::Ticket) -> Result<Value, &'static str> {
         self.modeling_binding(&self.binding, &ticket.owner)?;
-        Ok(json!({"status":"modeling_result","result":self.modeling.result(&ticket)?}))
+        let result = self.modeling.result(&ticket)?;
+        let advice = crate::retry_guidance::for_tool_result("narwhal_model", &result);
+        Ok(json!({"status":"modeling_result","result":result,"recovery_advice":advice}))
     }
     pub fn decide_visual(
         &mut self,
@@ -1094,7 +1102,10 @@ impl Conversation {
             .find(|c| c.id == call_id)
             .ok_or("unknown_call")?;
         if let Some(result) = self.modeling_failures.get(call_id) {
-            return Ok(json!({"kind":"result","output":result.output,"is_error":true}));
+            let advice = crate::retry_guidance::for_tool_result(&call.name, result);
+            return Ok(
+                json!({"kind":"result","output":result.output,"is_error":true,"recovery_advice":advice}),
+            );
         }
         if call.name == "narwhal_verify" {
             let input: crate::verification::ToolRequest =
@@ -1673,11 +1684,30 @@ impl Conversation {
             self.review_book.observe_read(token.request, call, result);
             self.review_book.mark_result_recorded(&token, &call.id);
         }
+        let recovery_advice: Vec<_> = reply
+            .tool_calls
+            .iter()
+            .zip(&results)
+            .filter(|(call, result)| {
+                result.is_error
+                    || matches!(
+                        call.name.as_str(),
+                        "narwhal_model" | "narwhal_export" | "narwhal_capture_view"
+                    )
+            })
+            .map(|(call, result)| crate::retry_guidance::for_tool_result(&call.name, result))
+            .collect();
         self.history.extend(messages);
         self.visual_permits.clear();
         self.verified_outputs.clear();
         self.calls = None;
-        Ok(json!({"status":"tool_results_recorded","count":results.len()}))
+        if recovery_advice.is_empty() {
+            Ok(json!({"status":"tool_results_recorded","count":results.len()}))
+        } else {
+            Ok(
+                json!({"status":"tool_results_recorded","count":results.len(),"recovery_advice":recovery_advice}),
+            )
+        }
     }
 
     /// Export a bounded, authority-free resume capsule capturing user intent,
@@ -1930,6 +1960,9 @@ pub enum Input {
         modeling: bool,
         visual: bool,
         elapsed_ms: u64,
+    },
+    ClassifyRetryGuidance {
+        input: crate::retry_guidance::AdviceInput,
     },
     CheckModelingReceipt {
         batch: crate::modeling::Batch,

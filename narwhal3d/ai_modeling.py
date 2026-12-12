@@ -29,6 +29,19 @@ class ModelingReader:
         except ai_assistant.WorkflowUnavailable:
             raise ReadError('invalid_arguments') from None
 
+    def _retry_advice(self, *, domain, publication, request_id=None, status=None, code=None, is_error=False):
+        return self._workflow._exchange(dict(
+            op='classify_retry_guidance',
+            input=dict(
+                domain=domain,
+                request_id=request_id,
+                publication=publication,
+                status=status,
+                code=code,
+                is_error=is_error,
+            ),
+        ))['advice']
+
     def read(self, tool, arguments):
         from .automation_tools import ReadError
         self._scope_check()
@@ -78,13 +91,20 @@ class ModelingReader:
                 raise ReadError('object_not_found') from None
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
-            return dict(status='busy', applied=False)
+            advice = self._retry_advice(domain='modeling', publication='not_staged',
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy', applied=False, recovery_advice=advice)
         try:
             descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
                 context=context(self._app, doc), **arguments))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'modeling_replayed_or_unavailable'
+            advice = self._retry_advice(domain='modeling', publication='not_staged',
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused', applied=False, code='modeling_replayed_or_unavailable',
-                        guidance='Poll model_result using the original request_id; do not retry applied mutations.')
+                        guidance='Poll model_result using the original request_id; do not retry applied mutations.',
+                        recovery_advice=advice)
         pending = dict(external=True, descriptor=descriptor, workflow=workflow,
                        document_session=doc, scope_check=self._scope_check)
         ui._ai['modeling_pending'] = pending
@@ -96,14 +116,21 @@ class ModelingReader:
         from . import ui
         if self._export_timer is not None or any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')):
-            return dict(status='busy',exported=False)
+            advice = self._retry_advice(domain='export', publication='not_staged',
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy',exported=False,recovery_advice=advice)
         binding=self._workflow._binding(self._document_session)
         try:
             descriptor=self._workflow._exchange(dict(op='external_export',binding=binding,
                 request_id=arguments['request_id'],request=arguments['export'],context=context(self._app,self._document_session)))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'export_replayed_or_unavailable'
+            advice = self._retry_advice(domain='export', publication='not_staged',
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused',exported=False,code='export_replayed_or_unavailable',
-                        guidance='Poll export_result with the original request_id; never retry an export after timeout.')
+                        guidance='Poll export_result with the original request_id; never retry an export after timeout.',
+                        recovery_advice=advice)
         pending=dict(reader=self,request_id=arguments['request_id'])
         ui._ai['external_export_pending']=pending
         def run_export():
@@ -138,15 +165,22 @@ class ModelingReader:
         if any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')) or (
                 state is not None and state.status=='sending'):
-            return dict(status='busy',shared=False)
+            advice = self._retry_advice(domain='visual', publication='not_staged',
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy',shared=False,recovery_advice=advice)
         binding=self._workflow._binding(self._document_session)
         ctx=context(self._app,self._document_session)
         try:
             descriptor=self._workflow._exchange(dict(op='external_visual',binding=binding,
                 request_id=arguments['request_id'],context=ctx))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'visual_replayed_or_unavailable'
+            advice = self._retry_advice(domain='visual', publication='not_staged',
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused',shared=False,code='visual_replayed_or_unavailable',
-                        guidance='Poll capture_view_result with the original request_id; never replay image requests.')
+                        guidance='Poll capture_view_result with the original request_id; never replay image requests.',
+                        recovery_advice=advice)
         pending=dict(external=True,reader=self,workflow=self._workflow,
             document_session=self._document_session,scope_check=self._scope_check,
             request_id=arguments['request_id'],context=ctx)
