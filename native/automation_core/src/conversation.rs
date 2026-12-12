@@ -696,6 +696,7 @@ impl Conversation {
                 if !matches!(
                     call.name.as_str(),
                     "narwhal_model"
+                        | "narwhal_negative_space_design"
                         | "narwhal_inspect"
                         | "narwhal_measure"
                         | "narwhal_capture_view"
@@ -778,6 +779,23 @@ impl Conversation {
             self.calls = Some((token.clone(), reply.clone()));
         }
         Ok(reply)
+    }
+    pub fn external_negative_space_design(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        design: crate::negative_space_design::NegativeSpaceDesign,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding
+            || context.document_session != binding.document_context
+            || !binding.allow_reads
+        {
+            return Err("modeling_context_stale");
+        }
+        context.validate()?;
+        let batch = design.compile(context.tolerance)?;
+        self.external_modeling(binding, request_id, batch, context)
     }
     pub fn external_modeling(
         &mut self,
@@ -1001,11 +1019,28 @@ impl Conversation {
         if let Some(result) = self.modeling_failures.get(&call_id) {
             return Ok(json!({"status":"modeling_rejected","result":result}));
         }
-        if resolved["kind"] != "modeling_batch" {
+        let batch = if resolved["kind"] == "modeling_batch" {
+            serde_json::from_value(resolved["arguments"].clone())
+                .map_err(|_| "invalid_modeling_batch")?
+        } else if resolved["kind"] == "negative_space_design" {
+            let design: crate::negative_space_design::NegativeSpaceDesign =
+                serde_json::from_value(resolved["arguments"].clone())
+                    .map_err(|_| "invalid_negative_space_design")?;
+            match design.compile(context.tolerance) {
+                Ok(batch) => batch,
+                Err(code) => {
+                    let result = ToolResult {
+                        call_id: call_id.clone(),
+                        is_error: true,
+                        output: json!({"code":code,"applied":false,"guidance":"Inspect current context and correct the negative-space design arguments; do not replay this call."}),
+                    };
+                    self.modeling_failures.insert(call_id, result.clone());
+                    return Ok(json!({"status":"modeling_rejected","result":result}));
+                }
+            }
+        } else {
             return Err("not_a_modeling_call");
-        }
-        let batch = serde_json::from_value(resolved["arguments"].clone())
-            .map_err(|_| "invalid_modeling_batch")?;
+        };
         match self.modeling.stage(owner, call_id.clone(), batch, context) {
             Ok(descriptor) => Ok(descriptor),
             Err(code) if matches!(code, "modeling_call_replayed" | "modeling_history_budget") => {
@@ -1126,6 +1161,9 @@ impl Conversation {
         }
         if call.name == "narwhal_model" {
             return Ok(json!({"kind":"modeling_batch","arguments":call.arguments}));
+        }
+        if call.name == crate::negative_space_design::TOOL_NAME {
+            return Ok(json!({"kind":"negative_space_design","arguments":call.arguments}));
         }
         if call.name == "narwhal_curve_samples" {
             return Ok(json!({"kind":"curve_samples","arguments":call.arguments}));
@@ -1604,7 +1642,9 @@ impl Conversation {
                 if result.output != expected.output || result.is_error != expected.is_error {
                     return Err("modeling_result_mismatch");
                 }
-            } else if call.name == "narwhal_model" {
+            } else if call.name == "narwhal_model"
+                || call.name == crate::negative_space_design::TOOL_NAME
+            {
                 self.modeling.check_result(&token, result)?;
             } else if call.name == "narwhal_export" {
                 self.exports.verify(&token, result)?;
@@ -1940,6 +1980,23 @@ pub enum Input {
     ValidateModelingMcp {
         name: String,
         arguments: serde_json::Map<String, Value>,
+    },
+    CompileNegativeSpaceDesign {
+        design: crate::negative_space_design::NegativeSpaceDesign,
+        #[serde(default)]
+        tolerance: Option<f64>,
+    },
+    VerifyNegativeSpaceReceipt {
+        batch: crate::modeling::Batch,
+        source_volume: f64,
+        output: Value,
+        tolerance: f64,
+    },
+    ExternalNegativeSpaceDesign {
+        binding: Binding,
+        request_id: String,
+        design: crate::negative_space_design::NegativeSpaceDesign,
+        context: crate::modeling::Context,
     },
     ExternalModeling {
         binding: Binding,
@@ -3038,7 +3095,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

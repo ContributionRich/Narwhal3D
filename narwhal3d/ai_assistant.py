@@ -990,7 +990,7 @@ class WorkflowSession:
                 output = {'available': False, 'code': 'exact_measurement_unavailable'}
             return {'call_id': call_id, 'output': output,
                     'is_error': not output.get('valid', output.get('available', False))}
-        if plan['kind'] == 'modeling_batch':
+        if plan['kind'] in ('modeling_batch', 'negative_space_design'):
             raise WorkflowUnavailable('modeling_requires_review')
         if plan["kind"] == "proposal_only":
             raise WorkflowUnavailable("proposal_requires_review")

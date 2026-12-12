@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.negative_space_design', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -79,8 +79,10 @@ class ModelingReader:
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
             return dict(status='busy', applied=False)
+        stage_op = ('external_negative_space_design'
+                    if tool == 'narwhal.negative_space_design' else 'external_modeling')
         try:
-            descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
+            descriptor = workflow._exchange(dict(op=stage_op, binding=binding,
                 context=context(self._app, doc), **arguments))
         except ai_assistant.WorkflowUnavailable:
             return dict(status='refused', applied=False, code='modeling_replayed_or_unavailable',
@@ -1036,6 +1038,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 attribute_changes[step['id']] = changes
             geom = _construct(action, resolve, expected['tolerance'])
             facts[step['id']] = inspect_geometry(geom, expected['tolerance'])
+            if action['op'] == 'boolean' and action['kind'] == 'difference':
+                left_id = action['left']
+                left_fact = facts.get(left_id) or inspect_geometry(resolve(left_id), expected['tolerance'])
+                facts[step['id']]['source_volume'] = left_fact['volume']
             if step['action']['op'] in ('circle', 'curve', 'nurbs') and step['action'].get('closed', True):
                 if not facts[step['id']].get('closed'):
                     raise ValueError('closed_curve_required')
@@ -1162,7 +1168,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                         'replacement_unavailable', 'replacement_changed', 'target_layer_unavailable', 'object_name_collision',
                         'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
             'solid_validation_failed', 'exact_geometry_required',
-            'join_connected_group_required', 'cap_planar_closure_refused') else 'exact_operation_or_publication_failed'
+            'join_connected_group_required', 'cap_planar_closure_refused',
+            'absent_subtraction_not_reported_as_hole') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
