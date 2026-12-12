@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.loft_input_report"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -80,6 +81,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.compare_curves",
                 "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
+            ),
+            (
+                "narwhal.loft_input_report",
+                "Read-only loft preparation report for 2..16 explicit curve UUIDs in owner-specified order with endpoints, closure, degree, and bounded sample orientation evidence. Never auto-reverses, reorders, moves seams, or runs a loft.",
             ),
             (
                 "narwhal.frame",
