@@ -46,16 +46,16 @@ ANCHOR_GAP = 3.0
 
 
 
+from . import native_popup_paint as _native_popup_paint
+
+
 def _intersection(a, b):
-    rect = (max(a[0], b[0]), max(a[1], b[1]),
-            min(a[2], b[2]), min(a[3], b[3]))
-    return rect if rect[0] < rect[2] and rect[1] < rect[3] else None
+    return _native_popup_paint.rect_intersect(a, b)
 
 
 def region_rect(rect, origin):
     """Translate only at paint time; the model never depends on a region."""
-    x, y = origin
-    return rect[0] - x, rect[1] - y, rect[2] - x, rect[3] - y
+    return _native_popup_paint.region_rect(rect, origin)
 
 
 def _make_model(window_size, scale=1.0, measure=None):
@@ -226,83 +226,55 @@ def draw(context, window_level=False):
     shader = ui._uniform_color_shader()
     if shader is None:
         return
-    origin = (region.x, region.y)
     bounds = (region.x, region.y, region.x + region.width, region.y + region.height)
     color = lambda name: design.rgb01(getattr(design, name))
     s = model.scale
     font = ui._DEFAULT_FONT_ID
-
-    def text(x, y, label, clip, ink, size=FONT_SIZE):
-        clip = _intersection(clip, bounds)
-        if clip is None:
-            return
-        blf.enable(font, blf.CLIPPING)
-        try:
-            blf.clipping(font, *region_rect(clip, origin))
-            ui._draw_text(x - origin[0], y - origin[1], str(label), size * s, ink)
-        finally:
-            blf.disable(font, blf.CLIPPING)
-
-    def rect(box, ink):
-        box = _intersection(box, bounds)
-        if box:
-            shader.bind()
-            ui._draw_rect(shader, *region_rect(box, origin), ink)
+    theme = {
+        'chip_radius': design.CHIP_RADIUS,
+        'menu_bg': color('MENU_BG'),
+        'border_strong': color('BORDER_STRONG'),
+        'border': color('BORDER'),
+        'accent': color('ACCENT'),
+        'text': color('TEXT'),
+        'text_muted': color('TEXT_MUTED'),
+        'text_disabled': color('TEXT_DISABLED'),
+        'bar_text_strong': color('BAR_TEXT_STRONG'),
+        'danger_normal': (208 / 255, 77 / 255, 93 / 255, 1.0),
+        'danger_selected': (1.0, 0.85, 0.87, 1.0),
+    }
+    rev = model._state.layout_revision
+    win_id = _window.as_pointer() if (_window is not None and hasattr(_window, 'as_pointer')) else 0
+    items = _native_popup_paint.popup_paint_snapshot(
+        model.panels,
+        lambda sc: ui._text_width(sc, FONT_SIZE * s),
+        bounds,
+        s,
+        theme,
+        rev,
+        rev,
+        win_id,
+    )
 
     previous = gpu.state.blend_get()
     gpu.state.blend_set('ALPHA')
     try:
-        for panel in model.panels:
-            if not _intersection(panel.rect, bounds):
-                continue
-            shader.bind()
-            ui._draw_round_rect(shader, *region_rect(panel.rect, origin),
-                                design.CHIP_RADIUS * s, color('MENU_BG'),
-                                border=color('BORDER_STRONG'), border_width=s)
-            x0, y0, x1, y1 = panel.rect
-            if panel.title:
-                text(x0 + 10*s, y1 - (PADDING + 14)*s, panel.title,
-                     panel.rect, color('TEXT_MUTED'), 11)
-            for index, row in enumerate(panel.rows):
-                box = panel.row_rects[index]
-                visible = _intersection(box, panel.body)
-                if not visible:
-                    continue
-                if row.get('separator'):
-                    cy = (box[1] + box[3]) / 2
-                    line = _intersection((x0 + 4*s, cy, x1 - 4*s, cy + s), panel.body)
-                    if line:
-                        rect(line, color('BORDER'))
-                    continue
-                selected = panel.selected == index
-                if selected:
-                    rect(visible, color('ACCENT'))
-                available = row.get('enabled', True) and (row.get('children') or row.get('action') is not None)
-                ink = color('TEXT_DISABLED' if not available else
-                            'BAR_TEXT_STRONG' if selected else 'TEXT')
-                if available and row.get('danger'):
-                    ink = (1.0, 0.85, 0.87, 1.0) if selected else (208/255, 77/255, 93/255, 1.0)
-                baseline = box[1] + 6*s
-                right = x1 - 14*s
-                if row.get('children'):
-                    text(right - 2*s, baseline, '›', visible, ink)
-                    right -= 16*s
-                shortcut = str(row.get('shortcut', ''))
-                if shortcut:
-                    tw = ui._text_width(shortcut, FONT_SIZE*s)
-                    sx = max(x0 + 28*s, right - tw)
-                    text(sx, baseline, shortcut, visible, ink)
-                    right = sx - 18*s
-                label_clip = _intersection(visible, (x0 + 28*s, box[1], right, box[3]))
-                if label_clip:
-                    text(x0 + 28*s, baseline, row.get('label', ''), label_clip, ink)
-                if row.get('checked'):
-                    text(x0 + 9*s, baseline, '✓', visible, ink)
-            for box, symbol, active in ((panel.up, '▴', panel.offset > 0),
-                                         (panel.down, '▾', panel.offset < panel.max_scroll)):
-                if box:
-                    text((x0 + x1)/2 - 4*s, box[1] + 2*s, symbol, box,
-                         color('TEXT' if active else 'TEXT_DISABLED'))
+        for kind, rect_box, (ox, oy), font_size, radius, ink, border_ink, label in items:
+            if kind == _native_popup_paint.ITEM_KIND_PANEL_BG:
+                shader.bind()
+                ui._draw_round_rect(shader, *rect_box, radius, ink,
+                                    border=border_ink, border_width=font_size)
+            elif kind in (_native_popup_paint.ITEM_KIND_SEPARATOR,
+                          _native_popup_paint.ITEM_KIND_SELECTED_ROW):
+                shader.bind()
+                ui._draw_rect(shader, *rect_box, ink)
+            else:
+                blf.enable(font, blf.CLIPPING)
+                try:
+                    blf.clipping(font, *rect_box)
+                    ui._draw_text(ox, oy, label, font_size, ink)
+                finally:
+                    blf.disable(font, blf.CLIPPING)
     finally:
         gpu.state.blend_set(previous)
 

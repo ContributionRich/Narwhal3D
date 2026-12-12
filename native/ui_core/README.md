@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 58 editor/popup/transcript/content/route/modal/glyph/grid-render/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports.
+The source/package contract requires all 63 editor/popup/popup-paint/transcript/content/route/modal/glyph/grid-render/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -252,9 +252,13 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_keymap_policy_tables_v1` (keymap-policy ABI1, `#366`), and viewport curve-pass
 fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_abi`,
 `narwhal_ui_curve_pass_create`, `narwhal_ui_curve_pass_destroy`, `narwhal_ui_curve_pass_call`
-(curve-pass ABI1, `#387`), and CPlane grid parameter/coverage/fade/ink math adds
+(curve-pass ABI1, `#387`), CPlane grid parameter/coverage/fade/ink math adds
 `narwhal_ui_grid_render_abi`, `narwhal_ui_grid_render_parameters` (grid-render ABI1,
-`#477`): **58 total exports** besides the 17 painter draw-list exports.
+`#477`), and popup paint snapshots + workspace region bounds add
+`narwhal_ui_popup_paint_abi`, `narwhal_ui_popup_paint_snapshot`,
+`narwhal_ui_popup_rect_intersect`, `narwhal_ui_popup_region_rect`,
+`narwhal_ui_workspace_bounds` (popup-paint ABI1, `#829`): **63 total exports**
+besides the 17 painter draw-list exports.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing
