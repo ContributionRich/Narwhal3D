@@ -312,7 +312,6 @@ def reconcile_resume(app, workflow, document_session, capsule_json, *, read_budg
         try:
             info = inspect_object(app, oid, surface_net=False)
         except Exception:
-            observations.append(dict(object_id=oid, available=False))
             continue
         if not info.get('available', True) or info.get('code') == 'object_not_found':
             observations.append(dict(object_id=oid, available=False))
