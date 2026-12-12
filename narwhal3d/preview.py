@@ -1223,24 +1223,9 @@ def preview_angle(args, cursor, plane):
 
 
 def preview_picture(args, cursor, plane):
-    """`Picture`: the defining rectangle, from the first corner to the cursor.
-
-    MEASURED (commands/picture.htm): "Select image file. Pick first corner.
-    Pick other corner or type length. The defining rectangle retains the same
-    aspect (length to width) ratio as the image." The first step is TEXT (the
-    file name), so `points_only` skips it and the first point IS the corner.
-
-    Deliberately NOT aliased to `preview_rectangle` even though the shape code
-    is the same: the committed picture does NOT have the picked rectangle's
-    aspect -- `picture.fit_size` grows it until it reaches the corner, so the
-    rectangle as picked is the honest preview of what the corner MEANS, and
-    `Rectangle`'s docstring says something different about its own corners.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
-    opposite = pts[1] if len(pts) >= 2 else cursor
-    return [rectangle_polyline(plane, pts[0], opposite)]
+    """`Picture`: display-only defining rectangle via required Rust packet ABI."""
+    from .native_preview import picture_defining_corners
+    return picture_defining_corners(points_only(args), cursor, plane)
 
 
 def preview_revolve(args, cursor, plane, resolve=None, cmd=None):

@@ -164,3 +164,118 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class PacketMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_picture_cache = None
+_MAX_PICTURE_POINTS = 1024
+_MAX_PICTURE_ROWS = 1
+_MAX_PICTURE_VALUES = 15
+
+
+def _picture_binding():
+    global _picture_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _picture_cache is not None and _picture_cache[0] == key:
+        return _picture_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _picture_cache is not None and _picture_cache[0] == key:
+            return _picture_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_picture_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(PacketMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _picture_cache = key, fn
+        return fn
+
+
+def picture_defining_corners(points, cursor, plane):
+    global _native_calls
+    fn = _picture_binding()
+    try:
+        frame_vals = _point(plane.origin) + _point(plane.xaxis) + _point(plane.yaxis) + _point(plane.zaxis)
+    except AttributeError as exc:
+        raise PreviewInputError("preview plane must expose origin, xaxis, yaxis, zaxis") from exc
+    cursor_vals = _point(cursor)
+    pts_list = list(points)
+    if len(pts_list) > _MAX_PICTURE_POINTS:
+        raise PreviewInputError("preview picture point count exceeds bound")
+    flat_pts = []
+    for pt in pts_list:
+        flat_pts.extend(_point(pt))
+    frame_arr = array.array("d", frame_vals)
+    cursor_arr = array.array("d", cursor_vals)
+    pts_arr = array.array("d", flat_pts)
+    frame_ptr = (C.c_double * len(frame_arr)).from_buffer(frame_arr)
+    cursor_ptr = (C.c_double * len(cursor_arr)).from_buffer(cursor_arr)
+    pts_ptr = (C.c_double * len(pts_arr)).from_buffer(pts_arr) if pts_arr else None
+    meta1 = PacketMetadata()
+    code = fn(frame_ptr, len(frame_arr), pts_ptr, len(pts_list),
+              cursor_ptr, len(cursor_arr), None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native preview refused nonfinite, malformed or excessive input/output")
+    if code == 0:
+        if meta1.rows != 0 or meta1.values != 0:
+            raise NativePreviewError("native picture preview returned non-empty metadata on zero-capacity query")
+        _native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native picture preview protocol status {code}")
+    if (meta1.rows > _MAX_PICTURE_ROWS or meta1.values > _MAX_PICTURE_VALUES or
+            meta1.values % 3 != 0 or (meta1.rows == 0 and meta1.values != 0)):
+        raise NativePreviewError("native picture preview returned invalid size-query metadata")
+    if meta1.rows == 0:
+        _native_calls += 1
+        return []
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None:
+        raise NativePreviewError("native picture preview failed to allocate positions buffer")
+    offsets = (C.c_size_t * (meta1.rows + 1))()
+    pos_ptr = (C.c_double * meta1.values).from_buffer(positions) if meta1.values else None
+    meta2 = PacketMetadata()
+    code = fn(frame_ptr, len(frame_arr), pts_ptr, len(pts_list),
+              cursor_ptr, len(cursor_arr), pos_ptr, meta1.values,
+              offsets, meta1.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native picture preview protocol status {code}")
+    if (meta2.values != meta1.values or meta2.rows != meta1.rows or
+            (meta2.rows == 0 and meta2.values != 0)):
+        raise NativePreviewError("native picture preview returned mismatched pass-2 metadata")
+    if offsets[0] != 0 or offsets[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native picture preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        if offsets[i + 1] < offsets[i]:
+            raise NativePreviewError("native picture preview returned non-monotonic row offsets")
+        start = offsets[i] * 3
+        stop = offsets[i + 1] * 3
+        rows.append(list(zip(
+            positions[start:stop:3],
+            positions[start + 1:stop:3],
+            positions[start + 2:stop:3],
+        )))
+    _native_calls += 1
+    return rows
