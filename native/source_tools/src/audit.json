@@ -114,6 +114,8 @@
       "native/command_core/src/other_commands/mod.rs",
       "native/command_core/src/other_commands/edgesrf.rs",
       "native/command_core/tests/other_commands_edgesrf.rs",
+      "native/command_core/src/other_commands/srfpt.rs",
+      "native/command_core/tests/other_commands_srfpt.rs",
       "blender_patches/apply_preclose.rs",
       "blender_patches/apply_statusbar_height.rs",
       "blender_patches/apply_window_overlay.rs",
