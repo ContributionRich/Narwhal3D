@@ -957,6 +957,16 @@ class WorkflowSession:
                 'measurement': measurement,
             })
             return {'call_id': call_id, 'output': output, 'is_error': False}
+        if plan['kind'] == 'curve_detail_page':
+            from .ai_modeling import _CURVE_DETAIL_PAGE_CODES, curve_detail_page
+            try:
+                return dict(call_id=call_id,output=curve_detail_page(reader._app,self,**plan['arguments']),is_error=False)
+            except (ValueError, WorkflowUnavailable) as exc:
+                raw_code = exc.args[0] if exc.args and type(exc.args[0]) is str else ''
+                code = raw_code if raw_code in _CURVE_DETAIL_PAGE_CODES else 'curve_detail_page_unavailable'
+                return dict(call_id=call_id,output=dict(code=code,available=False,geometry_changed=False),is_error=True)
+            except Exception:
+                return dict(call_id=call_id,output=dict(code='curve_detail_page_unavailable',available=False,geometry_changed=False),is_error=True)
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:

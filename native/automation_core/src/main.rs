@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.curve_detail_page"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -80,6 +81,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.compare_curves",
                 "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
+            ),
+            (
+                "narwhal.curve_detail_page",
+                "Read a bounded page of homogeneous control points or openNURBS knots (omitting two superfluous end knots) for an existing curve, including curves above the 64-point single-shot inspection cap. Subsequent pages require the matching per-object revision_token. Read-only; zero Undo entries.",
             ),
             (
                 "narwhal.frame",

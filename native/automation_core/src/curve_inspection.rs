@@ -30,6 +30,21 @@ pub fn compare_schema() -> Value {
     json!({"type":"object","properties":{"left":uuid_schema(),"right":uuid_schema(),"sample_count":count_schema()},"required":["left","right","sample_count"],"additionalProperties":false})
 }
 
+pub fn detail_page_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "object_id": uuid_schema(),
+            "page_kind": {"type": "string", "enum": ["control_points", "knots"]},
+            "start": {"type": "integer", "minimum": 0, "maximum": crate::curve_detail_page::MAX_START},
+            "limit": {"type": "integer", "minimum": 1, "maximum": crate::curve_detail_page::MAX_PAGE_LIMIT},
+            "revision_token": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "required": ["object_id", "page_kind", "start", "limit"],
+        "additionalProperties": false
+    })
+}
+
 fn uuid_arg(args: &Map<String, Value>, key: &str) -> bool {
     args.get(key)
         .and_then(Value::as_str)
@@ -73,6 +88,53 @@ pub fn validate_compare(args: &Map<String, Value>) -> Result<(), &'static str> {
         || count_arg(args, "sample_count").is_none()
     {
         return Err("invalid_compare_arguments");
+    }
+    Ok(())
+}
+
+pub fn validate_detail_page(args: &Map<String, Value>) -> Result<(), &'static str> {
+    if args.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "object_id" | "page_kind" | "start" | "limit" | "revision_token"
+        )
+    }) {
+        return Err("invalid_curve_detail_page_arguments");
+    }
+    if !uuid_arg(args, "object_id") {
+        return Err("invalid_curve_detail_page_arguments");
+    }
+    let valid_kind = args
+        .get("page_kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| matches!(k, "control_points" | "knots"));
+    if !valid_kind {
+        return Err("invalid_curve_detail_page_arguments");
+    }
+    let Some(start) = args
+        .get("start")
+        .and_then(Value::as_u64)
+        .filter(|&n| n <= crate::curve_detail_page::MAX_START as u64)
+    else {
+        return Err("invalid_curve_detail_page_arguments");
+    };
+    let valid_limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .is_some_and(|n| (1..=crate::curve_detail_page::MAX_PAGE_LIMIT as u64).contains(&n));
+    if !valid_limit {
+        return Err("invalid_curve_detail_page_arguments");
+    }
+    match args.get("revision_token") {
+        Some(value)
+            if !value
+                .as_str()
+                .is_some_and(crate::curve_detail_page::valid_revision_token) =>
+        {
+            return Err("invalid_curve_detail_page_arguments");
+        }
+        None if start > 0 => return Err("revision_token_required"),
+        _ => {}
     }
     Ok(())
 }
@@ -240,5 +302,62 @@ mod tests {
         assert!(summarize_distances(&[-0.1; 8], &[0.0; 8]).is_err());
         assert!(summarize_distances(&[0.0; 8], &[-1.0; 8]).is_err());
         assert!(summarize_distances(&[1e13; 8], &[0.0; 8]).is_err());
+    }
+
+    #[test]
+    fn detail_page_schema_and_validation_are_strict() {
+        let schema = detail_page_schema();
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            schema["properties"]["page_kind"]["enum"],
+            json!(["control_points", "knots"])
+        );
+        assert_eq!(schema["properties"]["limit"]["minimum"], 1);
+        assert_eq!(schema["properties"]["limit"]["maximum"], 32);
+
+        let first = map(json!({
+            "object_id": UUID,
+            "page_kind": "control_points",
+            "start": 0,
+            "limit": 32
+        }));
+        assert_eq!(validate_detail_page(&first), Ok(()));
+
+        let next = map(json!({
+            "object_id": UUID,
+            "page_kind": "knots",
+            "start": 32,
+            "limit": 32,
+            "revision_token": "cdp1:0123456789abcdef0123456789abcdef"
+        }));
+        assert_eq!(validate_detail_page(&next), Ok(()));
+
+        let missing_token = map(json!({
+            "object_id": UUID,
+            "page_kind": "control_points",
+            "start": 32,
+            "limit": 32
+        }));
+        assert_eq!(
+            validate_detail_page(&missing_token),
+            Err("revision_token_required")
+        );
+
+        for bad in [
+            json!({"object_id": UUID, "page_kind": "weights", "start": 0, "limit": 32}),
+            json!({"object_id": UUID, "page_kind": "control_points", "start": 0, "limit": 0}),
+            json!({"object_id": UUID, "page_kind": "control_points", "start": 0, "limit": 33}),
+            json!({"object_id": UUID, "page_kind": "control_points", "start": -1, "limit": 32}),
+            json!({"object_id": UUID, "page_kind": "control_points", "start": false, "limit": 32}),
+            json!({"object_id": UUID, "page_kind": "control_points", "start": 0, "limit": 32, "revision_token": ""}),
+            json!({"object_id": UUID, "page_kind": "control_points", "start": 0, "limit": 32, "revision_token": "bad token"}),
+            json!({"object_id": UUID, "page_kind": "control_points", "start": 0, "limit": 32, "extra": true}),
+        ] {
+            assert_eq!(
+                validate_detail_page(&map(bad.clone())),
+                Err("invalid_curve_detail_page_arguments"),
+                "{bad}"
+            );
+        }
     }
 }
