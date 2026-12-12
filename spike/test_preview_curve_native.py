@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
-from narwhal3d import native_bspline as native, preview, cplane
+from narwhal3d import native_bspline as native, native_preview, preview, cplane
 from narwhal3d.native_preview import NativePreviewError, PreviewInputError
 
 
@@ -44,11 +44,18 @@ class ControlPreview(unittest.TestCase):
     def test_public_curve_routes_native(self):
         pts = [(0, 0, 0), (4, 6, 0), (9, -2, 1)]
         cursor = (12, 3, 0)
-        before = native._native_calls
+        before = native_preview._native_calls
         got = preview.preview_curve(pts, cursor, cplane.WORLD_TOP,
                                     cmd=types.SimpleNamespace(opt={"Degree": "3"}))
-        self.assertEqual(native._native_calls, before + 1)
+        self.assertEqual(native_preview._native_calls, before + 1)
         self.assertEqual(got, [native.control_point_curve_polyline(pts + [cursor], 3, 12)])
+        # Empty picks yield no packet; Front CPlane does not re-project world CVs.
+        self.assertEqual(preview.preview_curve([], cursor, cplane.WORLD_TOP), [])
+        front = preview.segments("curve", [(0, 0, 0), (0, 2, 0), (2, 2, 0)], (2, 0, 0),
+                                 cplane.WORLD_FRONT, cmd=types.SimpleNamespace(opt={"Degree": "3"}))
+        self.assertEqual(len(front), 1)
+        self.assertEqual(len(front[0]), 13)
+        self.assertEqual(front[0][6], (1.0, 1.5, 0.0))
 
     def test_missing_native_explicit_no_replay(self):
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "absent-preview24.so")):
