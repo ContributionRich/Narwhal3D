@@ -655,7 +655,11 @@
         "tests": [
           "spike/test_native_obj.py",
           "native/pure_core/tests/obj_golden.rs",
-          "native/pure_core/tests/obj_host_cases.rs"
+          "native/pure_core/tests/obj_golden.rs::test_22_obj_original22_fixture_pin_schema_and_tamper_detection",
+          "native/pure_core/tests/obj_host_cases.rs",
+          "native/pure_core/tests/obj_host_cases.rs::test_22_writer_small_latin1_and_empty_bytes",
+          "native/pure_core/tests/obj_host_cases.rs::test_22_writer_refuses_invalid_faces_and_nonfinite_vertices",
+          "native/pure_core/tests/obj_host_cases.rs::test_22_reader_independent_negative_indices_four_face_forms_and_coordinates"
         ],
         "mutants": []
       },
