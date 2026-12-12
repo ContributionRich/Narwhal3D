@@ -14,12 +14,10 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'spike'))
@@ -244,104 +242,35 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _ui_offline_rpc(action, **arguments):
+    # Rust owns UI stage integrity, offline closure and ZIP policy; Python only
+    # transports paths/values. Lazy import keeps module import side-effect free
+    # (source_tools builds/launches the Rust CLI on first use).
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from source_tools import _rpc, AuditError
+    try:
+        return _rpc("ui_offline_package", action=action, **arguments)
+    except AuditError as error:
+        raise ValueError(str(error)) from error
+
+
 def icon_names(value):
-    found = set()
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "icon" and item:
-                found.add(item)
-            found.update(icon_names(item))
-    elif isinstance(value, list):
-        for item in value:
-            found.update(icon_names(item))
-    return found
+    return set(_ui_offline_rpc("icon_names", value=value)["icons"])
 
 
 def validate_stage(stage, expected_inputs):
-    manifest = json.loads((stage / "MANIFEST.json").read_text())
-    entries = manifest["files"]
-    actual = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
-    if any(p.is_symlink() for p in stage.rglob("*")):
-        raise ValueError("symlink in stage")
-    if actual != set(entries) | {"MANIFEST.json"}:
-        raise ValueError("manifest coverage mismatch")
-    if manifest["inputs"] != expected_inputs:
-        raise ValueError("source/asset input coverage mismatch")
-    total = 0
-    for name, record in entries.items():
-        safe_name(name)
-        data = (stage / name).read_bytes()
-        total += len(data)
-        if len(data) > MAX_FILE or record != {"sha256": digest(data), "bytes": len(data)}:
-            raise ValueError(f"hash/size mismatch: {name}")
-    if total > MAX_TOTAL:
-        raise ValueError("bundle size limit exceeded")
-    for origin, record in expected_inputs.items():
-        safe_name(origin)
-        dest = record["bundle_path"]
-        if dest not in entries or entries[dest]["sha256"] != record["sha256"]:
-            raise ValueError(f"required source/asset omitted or altered: {origin}")
-    data = json.loads((stage / "data/ui_data.json").read_text())
-    for icon in icon_names(data):
-        safe_name(icon)
-        if "assets/icons/" + icon not in entries:
-            raise ValueError(f"required UI icon missing: {icon}")
-    coverage = json.loads((stage / "data/coverage.json").read_text())
-    for paths in coverage["surfaces"].values():
-        for path in paths:
-            if path not in entries:
-                raise ValueError(f"UI surface source omitted: {path}")
-    # All browser resources are relative and present; no network runtime or fetch.
-    browser_files = {"index.html", "playground/style.css", "playground/app.js"}
-    browser_files.update(name for name in entries
-                         if name.startswith("playground/") and Path(name).suffix in {".css", ".js"})
-    for rel in sorted(browser_files):
-        text = (stage / rel).read_text()
-        if re.search(r"\b(?:fetch|XMLHttpRequest|WebSocket|sendBeacon)\s*\(", text):
-            raise ValueError(f"network API in playground: {rel}")
-        refs = re.findall(r'(?:src|href)=["\']([^"\']+)', text)
-        refs += re.findall(r'url\(["\']?([^\)"\']+)', text)
-        for ref in refs:
-            if ref.startswith(("#", "data:")):
-                continue
-            safe_name(ref)
-            # CSS URLs are stylesheet-relative. DOM src/href assigned by JS,
-            # like HTML attributes, resolve against index.html's document URL.
-            parent = PurePosixPath(rel).parent if rel.endswith('.css') else PurePosixPath('.')
-            target = str(parent / ref)
-            if target not in entries:
-                raise ValueError(f"missing/offline-unsafe browser resource: {target}")
-    return len(entries)
+    return _ui_offline_rpc("validate_stage", stage=str(stage),
+                           expected_inputs=expected_inputs)["files"]
 
 
 def validate_zip(path, stage):
-    expected = {p.relative_to(stage).as_posix(): p for p in stage.rglob("*") if p.is_file()}
-    with zipfile.ZipFile(path) as archive:
-        names = archive.namelist()
-        if len(names) != len(set(names)):
-            raise ValueError("duplicate ZIP member")
-        wanted = {NAME + "/" + n for n in expected}
-        if set(names) != wanted:
-            raise ValueError("ZIP coverage mismatch")
-        if sum(i.file_size for i in archive.infolist()) > MAX_TOTAL:
-            raise ValueError("ZIP uncompressed size limit")
-        for info in archive.infolist():
-            safe_name(info.filename)
-            if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                raise ValueError("ZIP symlink refused")
-            rel = info.filename.removeprefix(NAME + "/")
-            if archive.read(info) != expected[rel].read_bytes():
-                raise ValueError(f"ZIP content mismatch: {rel}")
-        if archive.testzip() is not None:
-            raise ValueError("ZIP CRC failure")
+    _ui_offline_rpc("validate_zip", zip=str(path), stage=str(stage))
 
 
 def make_zip(path, stage):
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for p in sorted(stage.rglob("*")):
-            if p.is_file():
-                archive.write(p, NAME + "/" + p.relative_to(stage).as_posix())
-    validate_zip(path, stage)
+    _ui_offline_rpc("make_zip", zip=str(path), stage=str(stage))
 
 
 def prepare(stage, root=ROOT):

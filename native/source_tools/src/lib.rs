@@ -9,6 +9,7 @@ pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
 mod strict_json;
+pub mod ui_offline_package;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use serde_json::{json, Value};
@@ -1487,6 +1488,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             request["name"].as_str().ok_or("probe name missing")?
         )?),
         "pdf_bundle" => pdf_bundle::dispatch(request)?,
+        "ui_offline_package" => ui_offline_package::dispatch(request)?,
         "pure_gate_metadata" => wire(&pure_gate::metadata()),
         "pure_gate" => pure_gate::dispatch(request, &c)?,
         "pure_abi_probe" => pure_abi::probe(
