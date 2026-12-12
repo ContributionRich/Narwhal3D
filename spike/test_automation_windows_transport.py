@@ -46,6 +46,7 @@ TOOLS = {
     "narwhal.workspace",
     "narwhal.components",
     "narwhal.operations",
+    "narwhal.capabilities",
 }
 
 

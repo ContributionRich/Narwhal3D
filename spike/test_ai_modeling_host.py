@@ -62,6 +62,30 @@ class ModelingHost(unittest.TestCase):
             reader.validate('narwhal.objects',{'offset':0,'limit':32,'shell':'forbidden'})
         self.assertEqual(reader.read('narwhal.objects',{'offset':0,'limit':32})['total_count'],0)
 
+    def test_mcp_capabilities_reflect_observed_host_hooks(self):
+        # Real ModelingReader consumer: the manifest must admit each gated
+        # tool only from a hook this host actually observed (in this
+        # background fixture: none), with the named blocker otherwise.
+        reader=ai_modeling.ModelingReader(self.app,'test',DOC,lambda:None)
+        self.addCleanup(reader.close)
+        hooks=reader._host_hooks()
+        manifest=reader.read('narwhal.capabilities',{})
+        self.assertEqual(manifest['reader_scope'],'modeling')
+        self.assertTrue(manifest['local_review_required_for_modeling'])
+        entries={e['name']:e for e in manifest['entries']}
+        self.assertEqual(manifest['modeling_available'],hooks['modeling_review'])
+        for name,field,blocker in (
+                ('narwhal_model','modeling_review','host_modeling_review_hook_unavailable'),
+                ('narwhal_export','export_destination','host_export_destination_hook_unavailable'),
+                ('narwhal_capture_view','viewport_capture','host_viewport_capture_hook_unavailable'),
+                ('narwhal_frame','frame_view','host_frame_view_hook_unavailable')):
+            self.assertEqual(entries[name]['executable'],hooks[field],name)
+            self.assertEqual(entries[name]['host_admitted'],hooks[field],name)
+            if not hooks[field]:
+                self.assertIn(blocker,entries[name]['blockers'],name)
+        self.assertTrue(entries['narwhal_model']['requires_local_review'])
+        self.assertTrue(entries['narwhal_capabilities']['executable'])
+
     def stage(self, steps, continuation=False):
         self.call += 1
         prepared = self.w.prepare(DOC, user_text=None if continuation else getattr(self, 'prompt', 'Build the fixture'), continuation=continuation)

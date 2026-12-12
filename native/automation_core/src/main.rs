@@ -17,6 +17,9 @@ const MAX_FRAME: usize = 65_536;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str> {
+    if name == "narwhal.capabilities" {
+        return narwhal_automation::capability_manifest::validate_args(args);
+    }
     if modeling_enabled()
         && matches!(
             name,
@@ -55,6 +58,23 @@ fn tool_list() -> Vec<Tool> {
             )
         })
         .collect();
+    tools.push(
+        Tool::new(
+            "narwhal.capabilities",
+            "Read the truthful versioned capability manifest for this session: catalog availability versus actual host admission, executable modeling variants generated from the live schema, schema digest, resource limits, named blockers and whether local review is required. Read-only in every reader scope; grants no authority.",
+            narwhal_automation::capability_manifest::schema()
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        ),
+    );
     if modeling_enabled() {
         for (name, description) in [
             (
@@ -408,7 +428,8 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 10);
+        assert_eq!(tool_list().len(), 11);
+        assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(
             validate_arguments(
                 "narwhal.groups",

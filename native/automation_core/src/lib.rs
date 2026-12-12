@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
+pub mod capability_manifest;
 pub mod catalog;
 pub mod conversation;
 pub mod curve_inspection;
@@ -155,6 +156,28 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         return Ok(
             json!({"status":"catalog","tools":catalog::definitions(),"operations":actions::operations()}),
         );
+    }
+    if let Input::CapabilityManifest {
+        scope,
+        expected_version,
+        hooks,
+        local_review_required,
+    } = request
+    {
+        let manifest_request = capability_manifest::ManifestRequest {
+            scope,
+            // Omitted hooks mean the caller did not observe the actual host:
+            // unavailable (named blockers), never present. A host may supply
+            // hooks only from its own current-session observation.
+            hooks: hooks.unwrap_or_else(capability_manifest::HostHooks::metadata_only),
+            local_review_required: local_review_required
+                .unwrap_or(scope == capability_manifest::ReaderScope::Modeling),
+            expected_version,
+        };
+        return Ok(json!({
+            "status": "capability_manifest",
+            "manifest": capability_manifest::manifest(&manifest_request)?,
+        }));
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
@@ -905,8 +928,9 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // Budget includes one added read tool (narwhal_capabilities) advertised per begin.
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 110_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,
