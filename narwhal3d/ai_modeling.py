@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.draft'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -35,6 +35,17 @@ class ModelingReader:
         if tool not in self.modeling_tools:
             return self._reader.read(tool, arguments)
         self.validate(tool, arguments)
+        if tool == 'narwhal.draft':
+            try:
+                return self._workflow._exchange(dict(
+                    op='candidate_draft',
+                    binding=self._workflow._binding(self._document_session),
+                    request_id=arguments['request_id'],
+                    request=arguments['draft'],
+                ))
+            except ai_assistant.WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'draft_unavailable'
+                return dict(status='refused', applied=False, code=code)
         if tool == 'narwhal.capture_view_result':
             try:
                 return self._workflow._exchange(dict(op='external_visual_result',binding=self._workflow._binding(self._document_session),**arguments))

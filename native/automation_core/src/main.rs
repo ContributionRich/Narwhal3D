@@ -31,6 +31,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
                 | "narwhal.capture_view_result"
+                | "narwhal.draft"
         )
     {
         return narwhal_automation::modeling::validate_mcp(name, args);
@@ -101,6 +102,10 @@ fn tool_list() -> Vec<Tool> {
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
             ),
+            (
+                "narwhal.draft",
+                "Create, fork, compare-and-swap update, inspect, list, or discard session-owned immutable-revision modeling batch drafts (up to 8 drafts, 48 KiB each). Never stages, approves, or mutates document geometry; submit the retrieved Batch explicitly to narwhal.model.",
+            ),
         ] {
             tools.push(
                 Tool::new(
@@ -119,11 +124,15 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
+                                | "narwhal.draft"
                         ))
                         .destructive(false)
                         .idempotent(!matches!(
                             name,
-                            "narwhal.model" | "narwhal.export" | "narwhal.capture_view"
+                            "narwhal.model"
+                                | "narwhal.export"
+                                | "narwhal.capture_view"
+                                | "narwhal.draft"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

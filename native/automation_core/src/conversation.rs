@@ -148,6 +148,9 @@ pub struct Conversation {
     retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
+    candidate_workspace: crate::candidate_workspace::Store,
+    draft_results: std::collections::BTreeMap<String, ToolResult>,
+    external_draft_results: std::collections::BTreeMap<String, Value>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -193,6 +196,9 @@ impl Conversation {
             retained_unresolved_work: Vec::new(),
 
             verified_outputs: std::collections::BTreeMap::new(),
+            candidate_workspace: crate::candidate_workspace::Store::default(),
+            draft_results: std::collections::BTreeMap::new(),
+            external_draft_results: std::collections::BTreeMap::new(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -210,6 +216,9 @@ impl Conversation {
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.candidate_workspace.clear();
+        self.draft_results.clear();
+        self.external_draft_results.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -703,6 +712,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_draft"
                 ) {
                     return Err(code);
                 }
@@ -974,6 +984,37 @@ impl Conversation {
         }
         self.modeling.lookup(&request_id)
     }
+    pub fn candidate_draft(
+        &mut self,
+        binding: Binding,
+        request_id: Option<String>,
+        request: crate::candidate_workspace::DraftRequest,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            return Err("modeling_context_stale");
+        }
+        if let Some(ref rid) = request_id {
+            if rid.is_empty()
+                || rid.len() > 96
+                || !rid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err("invalid_arguments");
+            }
+            if let Some(cached) = self.external_draft_results.get(rid) {
+                return Ok(cached.clone());
+            }
+            if self.external_draft_results.len() >= 256 {
+                return Err("draft_history_budget");
+            }
+        }
+        let result = self.candidate_workspace.apply(request, 0.0)?;
+        if let Some(rid) = request_id {
+            self.external_draft_results.insert(rid, result.clone());
+        }
+        Ok(result)
+    }
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)
     }
@@ -1132,6 +1173,31 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_draft" {
+            if let Some(cached) = self.draft_results.get(call_id) {
+                return Ok(
+                    json!({"kind":"result","output":cached.output,"is_error":cached.is_error}),
+                );
+            }
+            let request: crate::candidate_workspace::DraftRequest =
+                serde_json::from_value(Value::Object(call.arguments.clone()))
+                    .map_err(|_| "invalid_draft_request")?;
+            let tool_result = match self.candidate_workspace.apply(request, 0.0) {
+                Ok(output) => ToolResult {
+                    call_id: call_id.to_owned(),
+                    is_error: false,
+                    output: crate::candidate_workspace::bound_provider_result(output),
+                },
+                Err(code) => ToolResult {
+                    call_id: call_id.to_owned(),
+                    is_error: true,
+                    output: json!({"code": code, "applied": false}),
+                },
+            };
+            let response = json!({"kind":"result","output":tool_result.output,"is_error":tool_result.is_error});
+            self.draft_results.insert(call_id.to_owned(), tool_result);
+            return Ok(response);
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -2271,6 +2337,12 @@ pub enum Input {
         binding: Binding,
         results: Vec<ToolResult>,
     },
+    CandidateDraft {
+        binding: Binding,
+        #[serde(default)]
+        request_id: Option<String>,
+        request: crate::candidate_workspace::DraftRequest,
+    },
     Cancel,
     Close,
 }
@@ -3038,7 +3110,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()
