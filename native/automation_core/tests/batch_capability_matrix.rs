@@ -541,6 +541,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_curve_samples",
         "narwhal_compare_curves",
     ];
+    let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
     let legacy_compat_tools: [&str; 4] = [
         "narwhal_propose_circle",
         "narwhal_create_box",
@@ -568,6 +569,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
     let full_names: Vec<String> = full_defs.iter().map(|t| t.name.clone()).collect();
     let expected_full: Vec<&str> = expected_agent_tools
         .iter()
+        .chain(draft_only_tools.iter())
         .chain(legacy_compat_tools.iter())
         .copied()
         .collect();
