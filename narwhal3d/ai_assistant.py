@@ -758,6 +758,8 @@ class WorkflowSession:
         if result.get("status") == "failed" and "token" not in result:
             error = WorkflowUnavailable(result.get("code", "workflow_backend_failed"))
             error.diagnostic = result.get("diagnostic", {"category": "local_rejection", "automatic_retry": False})
+            if result.get("violation") is not None:
+                error.violation = result["violation"]
             raise error
         return result
 
@@ -864,12 +866,18 @@ class WorkflowSession:
     def modeling_exchange(self, op, document_context, **fields):
         """Trusted main-thread batch authority/receipt adapter, not a model tool."""
         self._main_thread()
+        scope_ops = ('set_modeling_scope', 'revoke_modeling_scope', 'modeling_scope_state')
         if op not in ('modeling_mode', 'stage_modeling', 'decide_modeling',
-                      'consume_modeling', 'modeling_publication', 'modeling_result'):
+                      'consume_modeling', 'modeling_publication', 'modeling_result') + scope_ops:
             raise WorkflowUnavailable('unsupported_modeling_exchange')
-        if op not in ('modeling_mode', 'modeling_result'):
+        if op not in ('modeling_mode', 'modeling_result', 'modeling_scope_state'):
             fields['binding'] = self._binding(document_context)
-        return self._exchange(dict(op=op, **fields))
+        try:
+            return self._exchange(dict(op=op, **fields))
+        except WorkflowUnavailable as exc:
+            if op in scope_ops and str(exc) == 'invalid_request':
+                raise WorkflowUnavailable('scoped_authority_unavailable') from exc
+            raise
 
     def stage_primitive_prototype(self, owner, document_context, arguments, context):
         """Development-only gate; not registered in any live tool catalog."""

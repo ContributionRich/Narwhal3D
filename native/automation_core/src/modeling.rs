@@ -254,7 +254,45 @@ fn valid_group_name(name: &str) -> bool {
         && name.len() <= 96
         && !name.chars().any(char::is_control)
 }
+impl Step {
+    pub fn is_published_geometry_output(&self) -> bool {
+        self.publish
+            && !matches!(
+                self.action,
+                Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+            )
+    }
+}
 impl Action {
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            Self::Undo { .. } => "undo",
+            Self::Point { .. } => "point",
+            Self::Circle { .. } => "circle",
+            Self::Curve { .. } => "curve",
+            Self::Nurbs { .. } => "nurbs",
+            Self::NurbsSurface { .. } => "nurbs_surface",
+            Self::Box { .. } => "box",
+            Self::Sphere { .. } => "sphere",
+            Self::Cylinder { .. } => "cylinder",
+            Self::Cone { .. } => "cone",
+            Self::Transform { .. } => "transform",
+            Self::Revolve { .. } => "revolve",
+            Self::Pipe { .. } => "pipe",
+            Self::Extrude { .. } => "extrude",
+            Self::Boolean { .. } => "boolean",
+            Self::Loft { .. } => "loft",
+            Self::Join { .. } => "join",
+            Self::Cap { .. } => "cap",
+            Self::Bevel { .. } => "bevel",
+            Self::Thickness { .. } => "thickness",
+            Self::Outline { .. } => "outline",
+            Self::Attributes { .. } => "attributes",
+            Self::CreateLayer { .. } => "create_layer",
+            Self::CreateGroup { .. } => "create_group",
+        }
+    }
+
     fn attributes_verified(&self, fact: &Value) -> bool {
         let Self::Attributes {
             name,
@@ -811,6 +849,7 @@ struct Record {
     state: State,
     result: Option<ToolResult>,
     require_planar: bool,
+    scope_revision: Option<u64>,
 }
 #[derive(Default)]
 pub struct Gate {
@@ -820,6 +859,8 @@ pub struct Gate {
     last_undo_serial: Option<u64>,
     serial: u64,
     records: BTreeMap<String, Record>,
+    scope: crate::scoped_authority::ScopeState,
+    last_scope_violation: Option<crate::scoped_authority::ScopeViolation>,
 }
 impl Gate {
     pub fn request_intent(&mut self, text: &str) {
@@ -896,6 +937,31 @@ impl Gate {
         self.undo_requested = false;
         self.last_undo_serial = None;
         self.mode = Mode::Review;
+        self.scope.clear();
+        self.last_scope_violation = None;
+    }
+    pub fn set_scope(
+        &mut self,
+        spec: crate::scoped_authority::ScopeGrantSpec,
+    ) -> Result<Value, &'static str> {
+        self.last_scope_violation = None;
+        self.scope.set(spec)
+    }
+    pub fn revoke_scope(&mut self) -> Value {
+        self.last_scope_violation = None;
+        self.scope.revoke()
+    }
+    pub fn scope_state(&self) -> Value {
+        self.scope.state_json()
+    }
+    pub fn last_scope_violation(&self) -> Option<&crate::scoped_authority::ScopeViolation> {
+        self.last_scope_violation.as_ref()
+    }
+    pub fn take_scope_violation(&mut self) -> Option<crate::scoped_authority::ScopeViolation> {
+        self.last_scope_violation.take()
+    }
+    pub fn clear_scope_violation(&mut self) {
+        self.last_scope_violation = None;
     }
     pub fn set_mode(&mut self, mode: Mode) -> Result<Value, &'static str> {
         if self.records.values().any(|r| r.state != State::Finished) {
@@ -911,8 +977,17 @@ impl Gate {
         batch: Batch,
         context: Context,
     ) -> Result<Value, &'static str> {
+        self.last_scope_violation = None;
         context.validate()?;
         batch.validate(context.tolerance)?;
+        let scope_revision = match self.scope.check_stage(&batch, &context, self.mode) {
+            Ok(rev) => rev,
+            Err(violation) => {
+                let code = violation.code;
+                self.last_scope_violation = Some(*violation);
+                return Err(code);
+            }
+        };
         if matches!(batch.steps[0].action, Action::Undo { .. })
             && (!self.undo_requested
                 || self.last_undo_serial != Some(context.undo_top_serial)
@@ -938,7 +1013,7 @@ impl Gate {
             State::Awaiting
         };
         let result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
-            "ticket":ticket,"batch":batch,"context":context,"mode":self.mode,"require_planar":self.require_planar});
+            "ticket":ticket,"batch":batch,"context":context,"mode":self.mode,"require_planar":self.require_planar,"scope_revision":scope_revision});
         self.records.insert(
             call_id,
             Record {
@@ -949,11 +1024,13 @@ impl Gate {
                 state,
                 result: None,
                 require_planar: self.require_planar,
+                scope_revision,
             },
         );
         Ok(result)
     }
     fn checked(&mut self, ticket: &Ticket, current: &Context) -> Result<&mut Record, &'static str> {
+        self.last_scope_violation = None;
         let record = self
             .records
             .get_mut(&ticket.call_id)
@@ -975,6 +1052,21 @@ impl Gate {
                 output: json!({"code":"modeling_context_stale","applied":false}),
             });
             return Err("modeling_context_stale");
+        }
+        if matches!(record.state, State::Awaiting | State::Approved)
+            && let Err(violation) =
+                self.scope
+                    .check_bound(record.scope_revision, &record.batch, current, self.mode)
+        {
+            let code = violation.code;
+            record.state = State::Finished;
+            record.result = Some(ToolResult {
+                call_id: ticket.call_id.clone(),
+                is_error: true,
+                output: violation.to_tool_output(),
+            });
+            self.last_scope_violation = Some(*violation);
+            return Err(code);
         }
         Ok(record)
     }
@@ -1042,15 +1134,7 @@ impl Gate {
                 .batch
                 .steps
                 .iter()
-                .filter(|s| {
-                    s.publish
-                        && !matches!(
-                            s.action,
-                            Action::Undo { .. }
-                                | Action::CreateLayer { .. }
-                                | Action::CreateGroup { .. }
-                        )
-                })
+                .filter(|s| s.is_published_geometry_output())
                 .collect();
             if objects.len() != published.len() || output["applied"] != true {
                 return Err("modeling_receipt_invalid");
