@@ -9,6 +9,7 @@ pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
 mod strict_json;
+pub mod ui_export_orchestrator;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use serde_json::{json, Value};
@@ -1487,6 +1488,16 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             request["name"].as_str().ok_or("probe name missing")?
         )?),
         "pdf_bundle" => pdf_bundle::dispatch(request)?,
+        "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,
+        "ui_clean_env" => json!(ui_export_orchestrator::clean_env(Path::new(
+            request["home"].as_str().ok_or("home argument missing")?
+        ))),
+        "ui_write_json" => {
+            let path = request["path"].as_str().ok_or("write_json path missing")?;
+            let value = request.get("value").cloned().unwrap_or(Value::Null);
+            ui_export_orchestrator::write_json(Path::new(path), &value)?;
+            Value::Null
+        }
         "pure_gate_metadata" => wire(&pure_gate::metadata()),
         "pure_gate" => pure_gate::dispatch(request, &c)?,
         "pure_abi_probe" => pure_abi::probe(
