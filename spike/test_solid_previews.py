@@ -129,8 +129,11 @@ check(extent(segs)[5] == 2.0 and extent(segs)[3] == 7.0,
       f"Torus: a cursor 2 above the ring gives a tube of radius 2 ({extent(segs)})")
 # Tube / TruncatedCone heights are SIGNED along the CPlane normal.
 ctx, c = drive("tube", ["0,0,0", "3", "1"])
-check(extent(preview.segments("tube", c.args, (0, 0, -4), TOP))[2] == -4.0,
-      "Tube: a cursor below the CPlane draws the tube downward")
+from narwhal3d import native_preview as _np  # noqa: E402
+_before = _np._native_calls
+_tube_segs = preview.segments("tube", c.args, (0, 0, -4), TOP)
+check(extent(_tube_segs)[2] == -4.0 and len(_tube_segs) == 12 and _np._native_calls == _before + 1,
+      "Tube: a cursor below the CPlane draws the 12-row tube downward via native ctypes")
 ctx, c = drive("truncatedcone", ["0,0,0", "3"])
 segs = preview.segments("truncatedcone", c.args, (0, 0, 4), TOP)
 check(len(segs) == 5 and all(s[1] == (0.0, 0.0, 4.0) for s in segs[1:]),

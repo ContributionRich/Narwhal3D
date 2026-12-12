@@ -164,3 +164,88 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class TubeMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("offsets", C.c_size_t)]
+
+
+_tube_cache = None
+
+
+def _tube_binding():
+    global _tube_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _tube_cache is not None and _tube_cache[0] == key:
+        return _tube_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _tube_cache is not None and _tube_cache[0] == key:
+            return _tube_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_tube_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.c_size_t, C.c_uint32,
+                           C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t,
+                           C.POINTER(TubeMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required tube preview library missing or stale: {path}: {exc}") from exc
+        _tube_cache = key, fn
+        return fn
+
+
+def tube(args, cursor, plane, segments):
+    global _native_calls
+    if not args:
+        return []
+    fn = _tube_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    stage = min(3, len(args))
+    r1 = _scalar(args[1]) if stage >= 2 else 0.0
+    r2 = _scalar(args[2]) if stage >= 3 else 0.0
+    data = (_point(args[0]) + _point(plane.xaxis) + _point(plane.yaxis) +
+            _point(plane.zaxis) + _point(cursor) + (r1, r2))
+    values = array.array("d", data)
+    pos_cap = 3 * (4 * (n + 1) + 16)
+    off_cap = 13
+    output = array.array("d", bytes(pos_cap * 8))
+    offsets = (C.c_size_t * off_cap)()
+    meta = TubeMetadata()
+    code = fn((C.c_double * 17).from_buffer(values), 17, n, stage,
+              (C.c_double * pos_cap).from_buffer(output), pos_cap,
+              offsets, off_cap, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native tube preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native tube preview protocol status {code}")
+    expected_offsets = 0 if meta.rows == 0 else meta.rows + 1
+    if (meta.rows > 12 or meta.values > pos_cap or meta.offsets != expected_offsets or
+            meta.offsets > off_cap):
+        raise NativePreviewError("native tube preview returned invalid output metadata")
+    if meta.rows > 0:
+        if offsets[0] != 0 or offsets[meta.rows] * 3 != meta.values:
+            raise NativePreviewError("native tube preview returned invalid row offsets")
+        for i in range(meta.rows):
+            if offsets[i] > offsets[i + 1]:
+                raise NativePreviewError("native tube preview returned non-monotonic row offsets")
+    rows = []
+    for i in range(meta.rows):
+        start, stop = offsets[i] * 3, offsets[i + 1] * 3
+        rows.append(list(zip(output[start:stop:3], output[start + 1:stop:3], output[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
