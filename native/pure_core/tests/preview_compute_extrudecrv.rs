@@ -575,3 +575,226 @@ fn c_abi_transactional_capacity_pointer_alignment_and_aliasing() {
         assert_eq!(out_offsets, [0, 5, 10, 15, 17, 19, 21, 23, 25]);
     }
 }
+
+#[test]
+fn c_abi_maybe_uninit_outputs_and_sentinel_controls() {
+    use std::mem::MaybeUninit;
+
+    let rect: [[f64; 3]; 5] = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let (coords, offsets) = flatten_profiles(&[&rect]);
+    let params = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 8.0, 9.0, -2.0];
+    let expected_rows =
+        compute_extrudecrv_packet(&coords, &offsets, &params, FLAG_BOTH_SIDES).unwrap();
+    let expected_coords: Vec<f64> = expected_rows.iter().flatten().flatten().copied().collect();
+    assert_eq!(expected_coords.len(), 75);
+
+    unsafe {
+        // 1. Two-pass query (-3) into MaybeUninit<ExtrudeCrvMetadata> with null/zero buffers.
+        let mut uninit_meta = MaybeUninit::<ExtrudeCrvMetadata>::uninit();
+        let rc_query = narwhal_pure_core_preview_extrudecrv_v1(
+            coords.as_ptr(),
+            coords.len(),
+            offsets.as_ptr(),
+            offsets.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            uninit_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc_query, -3);
+        let queried_meta = uninit_meta.assume_init();
+        assert_eq!(
+            queried_meta,
+            ExtrudeCrvMetadata {
+                values: 75,
+                rows: 8,
+            }
+        );
+
+        // 2. Undersized MaybeUninit output buffers return -3 and initialize metadata.
+        let mut short_coords = [MaybeUninit::<f64>::uninit(); 74];
+        let mut short_offsets = [MaybeUninit::<usize>::uninit(); 9];
+        let mut short_meta = MaybeUninit::<ExtrudeCrvMetadata>::uninit();
+        let rc_short = narwhal_pure_core_preview_extrudecrv_v1(
+            coords.as_ptr(),
+            coords.len(),
+            offsets.as_ptr(),
+            offsets.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            short_coords.as_mut_ptr().cast::<f64>(),
+            short_coords.len(),
+            short_offsets.as_mut_ptr().cast::<usize>(),
+            short_offsets.len(),
+            short_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc_short, -3);
+        assert_eq!(short_meta.assume_init(), queried_meta);
+
+        // 3. Full write (0) into oversized uninitialized MaybeUninit<f64>, MaybeUninit<usize>,
+        //    and MaybeUninit<ExtrudeCrvMetadata>.
+        let mut uninit_coords = [MaybeUninit::<f64>::uninit(); 80];
+        let mut uninit_offsets = [MaybeUninit::<usize>::uninit(); 12];
+        let mut uninit_meta_ok = MaybeUninit::<ExtrudeCrvMetadata>::uninit();
+        let rc_ok = narwhal_pure_core_preview_extrudecrv_v1(
+            coords.as_ptr(),
+            coords.len(),
+            offsets.as_ptr(),
+            offsets.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            uninit_coords.as_mut_ptr().cast::<f64>(),
+            uninit_coords.len(),
+            uninit_offsets.as_mut_ptr().cast::<usize>(),
+            uninit_offsets.len(),
+            uninit_meta_ok.as_mut_ptr(),
+        );
+        assert_eq!(rc_ok, 0);
+        let ok_meta = uninit_meta_ok.assume_init();
+        assert_eq!(ok_meta, queried_meta);
+
+        let actual_coords: Vec<f64> = uninit_coords[..ok_meta.values]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(actual_coords, expected_coords);
+
+        let actual_offsets: Vec<usize> = uninit_offsets[..=ok_meta.rows]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(actual_offsets, vec![0, 5, 10, 15, 17, 19, 21, 23, 25]);
+
+        // 4. Empty stage (rows == 0, values == 0) with MaybeUninit<ExtrudeCrvMetadata> and
+        //    non-empty uninitialized buffers succeeds without requiring element writes.
+        let mut empty_meta = MaybeUninit::<ExtrudeCrvMetadata>::uninit();
+        let mut empty_coords = [MaybeUninit::<f64>::uninit(); 6];
+        let mut empty_offsets = [MaybeUninit::<usize>::uninit(); 2];
+        let rc_empty = narwhal_pure_core_preview_extrudecrv_v1(
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            params.as_ptr(),
+            params.len(),
+            0,
+            empty_coords.as_mut_ptr().cast::<f64>(),
+            empty_coords.len(),
+            empty_offsets.as_mut_ptr().cast::<usize>(),
+            empty_offsets.len(),
+            empty_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc_empty, 0);
+        assert_eq!(
+            empty_meta.assume_init(),
+            ExtrudeCrvMetadata { values: 0, rows: 0 }
+        );
+
+        // 5. Sentinel controls: error/short paths (-1, -2, -3) and oversized tail on 0
+        //    leave untouched sentinel slots completely unmodified.
+        const COORD_SENTINEL: f64 = -98765.4321;
+        const OFFSET_SENTINEL: usize = 0x5A5A_5A5A;
+        let meta_sentinel = ExtrudeCrvMetadata {
+            values: 111,
+            rows: 222,
+        };
+        let mut s_coords = [COORD_SENTINEL; 80];
+        let mut s_offsets = [OFFSET_SENTINEL; 12];
+        let mut s_meta = meta_sentinel;
+
+        // Overlap between out_coords and out_row_offsets -> -1, nothing written.
+        let aliased_offsets = s_coords.as_mut_ptr().cast::<usize>();
+        let rc_overlap = narwhal_pure_core_preview_extrudecrv_v1(
+            coords.as_ptr(),
+            coords.len(),
+            offsets.as_ptr(),
+            offsets.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            s_coords.as_mut_ptr(),
+            80,
+            aliased_offsets,
+            12,
+            &mut s_meta,
+        );
+        assert_eq!(rc_overlap, -1);
+        assert_eq!(s_meta, meta_sentinel);
+        assert!(s_coords.iter().all(|&v| v == COORD_SENTINEL));
+
+        // Unknown flag -> -2, nothing written.
+        let rc_flag = narwhal_pure_core_preview_extrudecrv_v1(
+            coords.as_ptr(),
+            coords.len(),
+            offsets.as_ptr(),
+            offsets.len(),
+            params.as_ptr(),
+            params.len(),
+            0x80,
+            s_coords.as_mut_ptr(),
+            80,
+            s_offsets.as_mut_ptr(),
+            12,
+            &mut s_meta,
+        );
+        assert_eq!(rc_flag, -2);
+        assert_eq!(s_meta, meta_sentinel);
+        assert!(s_coords.iter().all(|&v| v == COORD_SENTINEL));
+        assert!(s_offsets.iter().all(|&v| v == OFFSET_SENTINEL));
+
+        // Short out_row_offsets_cap -> -3, metadata updated, buffers untouched.
+        let rc_short_off = narwhal_pure_core_preview_extrudecrv_v1(
+            coords.as_ptr(),
+            coords.len(),
+            offsets.as_ptr(),
+            offsets.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            s_coords.as_mut_ptr(),
+            80,
+            s_offsets.as_mut_ptr(),
+            8,
+            &mut s_meta,
+        );
+        assert_eq!(rc_short_off, -3);
+        assert_eq!(s_meta, queried_meta);
+        assert!(s_coords.iter().all(|&v| v == COORD_SENTINEL));
+        assert!(s_offsets.iter().all(|&v| v == OFFSET_SENTINEL));
+
+        // Successful write into oversized sentinel buffers leaves tail untouched.
+        s_meta = meta_sentinel;
+        let rc_tail = narwhal_pure_core_preview_extrudecrv_v1(
+            coords.as_ptr(),
+            coords.len(),
+            offsets.as_ptr(),
+            offsets.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            s_coords.as_mut_ptr(),
+            80,
+            s_offsets.as_mut_ptr(),
+            12,
+            &mut s_meta,
+        );
+        assert_eq!(rc_tail, 0);
+        assert_eq!(s_meta, queried_meta);
+        assert_eq!(&s_coords[..75], expected_coords.as_slice());
+        assert!(s_coords[75..].iter().all(|&v| v == COORD_SENTINEL));
+        assert_eq!(&s_offsets[..9], &[0, 5, 10, 15, 17, 19, 21, 23, 25]);
+        assert!(s_offsets[9..].iter().all(|&v| v == OFFSET_SENTINEL));
+    }
+}

@@ -3,9 +3,10 @@
 //! Display-only untapered multi-profile preview packet for `ExtrudeCrv`.
 //! Never authoritative document/manufacturing geometry, faces, or recipes.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
-use crate::{checked_slice, checked_slice_mut};
+use crate::{checked_slice, raw_span_is_valid};
 
 /// Emit both +height and -height profiles with connectors spanning bottom -> top.
 pub const FLAG_BOTH_SIDES: u32 = 1 << 0;
@@ -209,23 +210,17 @@ pub fn compute_extrudecrv_packet(
     Ok(out)
 }
 
-fn opt_range<T>(ptr: *const T, len: usize) -> Option<Option<(usize, usize)>> {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
     if len == 0 {
-        return Some(None);
-    }
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
         return None;
     }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
-    Some(Some((start, end)))
+    Some((start, end))
 }
 
-fn overlaps(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
+fn ranges_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => a.0 < b.1 && b.0 < a.1,
         _ => false,
@@ -246,7 +241,8 @@ fn overlaps(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
 ///
 /// # Safety
 /// All non-empty spans must reference live readable/writable allocations for the
-/// duration of the call, and `metadata` must point to one writable `ExtrudeCrvMetadata`.
+/// duration of the call (output buffers may be uninitialized), and `metadata` must
+/// point to one writable `ExtrudeCrvMetadata` (which may be uninitialized).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_extrudecrv_v1(
     profile_coords: *const f64,
@@ -262,37 +258,35 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_extrudecrv_v1(
     out_row_offsets_cap: usize,
     metadata: *mut ExtrudeCrvMetadata,
 ) -> i32 {
-    let Some(mr) = opt_range(metadata.cast_const(), 1) else {
+    if !raw_span_is_valid(metadata.cast_const(), 1)
+        || !raw_span_is_valid(profile_coords, profile_coord_len)
+        || !raw_span_is_valid(profile_offsets, profile_offsets_len)
+        || !raw_span_is_valid(params, params_len)
+        || !raw_span_is_valid(out_coords.cast_const(), out_coords_cap)
+        || !raw_span_is_valid(out_row_offsets.cast_const(), out_row_offsets_cap)
+    {
         return -1;
-    };
-    let Some(pcr) = opt_range(profile_coords, profile_coord_len) else {
-        return -1;
-    };
-    let Some(por) = opt_range(profile_offsets, profile_offsets_len) else {
-        return -1;
-    };
-    let Some(pr) = opt_range(params, params_len) else {
-        return -1;
-    };
-    let Some(ocr) = opt_range(out_coords.cast_const(), out_coords_cap) else {
-        return -1;
-    };
-    let Some(oror) = opt_range(out_row_offsets.cast_const(), out_row_offsets_cap) else {
-        return -1;
-    };
+    }
 
-    if overlaps(mr, pcr)
-        || overlaps(mr, por)
-        || overlaps(mr, pr)
-        || overlaps(mr, ocr)
-        || overlaps(mr, oror)
-        || overlaps(ocr, pcr)
-        || overlaps(ocr, por)
-        || overlaps(ocr, pr)
-        || overlaps(ocr, oror)
-        || overlaps(oror, pcr)
-        || overlaps(oror, por)
-        || overlaps(oror, pr)
+    let mr = byte_range(metadata.cast_const(), 1);
+    let pcr = byte_range(profile_coords, profile_coord_len);
+    let por = byte_range(profile_offsets, profile_offsets_len);
+    let pr = byte_range(params, params_len);
+    let ocr = byte_range(out_coords.cast_const(), out_coords_cap);
+    let oror = byte_range(out_row_offsets.cast_const(), out_row_offsets_cap);
+
+    if ranges_overlap(mr, pcr)
+        || ranges_overlap(mr, por)
+        || ranges_overlap(mr, pr)
+        || ranges_overlap(mr, ocr)
+        || ranges_overlap(mr, oror)
+        || ranges_overlap(ocr, pcr)
+        || ranges_overlap(ocr, por)
+        || ranges_overlap(ocr, pr)
+        || ranges_overlap(ocr, oror)
+        || ranges_overlap(oror, pcr)
+        || ranges_overlap(oror, por)
+        || ranges_overlap(oror, pr)
     {
         return -1;
     }
@@ -333,39 +327,37 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_extrudecrv_v1(
 
     if out_coords_cap < meta.values || out_row_offsets_cap < required_offsets {
         unsafe {
-            *metadata = meta;
+            ptr::write(metadata, meta);
         }
         return -3;
     }
 
     if meta.rows > 0 {
-        let Some(out_c) = (unsafe { checked_slice_mut(out_coords, meta.values) }) else {
+        if !raw_span_is_valid(out_coords.cast_const(), meta.values)
+            || !raw_span_is_valid(out_row_offsets.cast_const(), required_offsets)
+        {
             return -1;
-        };
-        let Some(out_o) = (unsafe { checked_slice_mut(out_row_offsets, required_offsets) }) else {
-            return -1;
-        };
-        if let Some(first) = out_o.first_mut() {
-            *first = 0;
         }
+        let mut coord_idx: usize = 0;
         let mut pt_offset: usize = 0;
-        let mut coord_iter = out_c.iter_mut();
-        for (row, dst_offset) in rows.iter().zip(out_o.iter_mut().skip(1)) {
-            for pt in row {
-                for &v in pt {
-                    let Some(slot) = coord_iter.next() else {
-                        return -2;
-                    };
-                    *slot = v;
+        unsafe {
+            ptr::write(out_row_offsets, 0);
+            for (row_idx, row) in rows.iter().enumerate() {
+                for pt in row {
+                    for &v in pt {
+                        ptr::write(out_coords.add(coord_idx), v);
+                        coord_idx += 1;
+                    }
                 }
+                pt_offset += row.len();
+                ptr::write(out_row_offsets.add(row_idx + 1), pt_offset);
             }
-            pt_offset += row.len();
-            *dst_offset = pt_offset;
         }
+        debug_assert_eq!(coord_idx, meta.values);
     }
 
     unsafe {
-        *metadata = meta;
+        ptr::write(metadata, meta);
     }
     0
 }
