@@ -685,28 +685,11 @@ def preview_torus(args, cursor, plane):
 
 
 def preview_tube(args, cursor, plane):
-    """`Tube` -- MEASURED (research_preview_14 P07): the outer circle follows the cursor,
-    then the outer stays and a live inner circle follows it, then at "End of tube" the
-    height follows the cursor along the CPlane normal. The full wire at the end step
-    (both walls at the top, four edges) is OURS, matching `preview_cylinder`."""
+    """Display-only tube preview; preserve host pick validation and native math."""
     if not args or not _is_point(args[0]):
         return []
-    center, r1, outer = _size_and_ring(args, cursor, plane)
-    if len(args) == 1 or not outer:
-        return [outer] if outer else []
-    r2 = float(args[2]) if len(args) >= 3 else _length(_sub(cursor, center))
-    inner = circle_polyline(plane, center, r2)
-    rings = [p for p in (outer, inner) if p]
-    if len(args) == 2:
-        return rings
-    h = _signed_height(cursor, center, plane)
-    if abs(h) <= 1e-12:
-        return rings
-    top = _along(center, plane.zaxis, h)
-    tops = [p for p in (circle_polyline(plane, top, r1), circle_polyline(plane, top, r2)) if p]
-    edges = [[a, b] for ring, lid in zip(rings, tops)
-             for a, b in zip(_cardinals(ring), _cardinals(lid))]
-    return rings + tops + edges
+    from .native_preview import tube
+    return tube(args, cursor, plane, CIRCLE_SEGMENTS)
 
 
 def preview_truncatedcone(args, cursor, plane):
