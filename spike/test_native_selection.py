@@ -467,10 +467,6 @@ try:
         np.array(((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), dtype=np.float64),
         np.array(((0.25, 0.5, 0.0),), dtype=np.float64),
     )
-    projected_near = native_selection.nearest_projected_polylines(
-        near_polylines, identity, 800, 600, (400.0, 300.0))
-    check(projected_near == ((0.0, 0.0, 0.0), None),
-          "projected Near adapter reconstructs each coarse world point in source order")
     immutable_near = tuple(tuple(tuple(float(value) for value in point)
                                  for point in points) for points in near_polylines)
     native_selection.nearest_projected_polylines(
@@ -503,20 +499,6 @@ try:
     check(first_nested == ((0.0, 0.0, 0.0),)
           and changed_nested == ((0.75, 0.0, 0.0),),
           "tuple polylines containing mutable points are never cached")
-    snap_distances = native_selection.projected_snap_distances(
-        np.array(((0.0, 0.0, 0.0), (1.0, 1.0, 0.0)), dtype=np.float64),
-        identity, 800, 600, (400.0, 300.0), 1.0)
-    check(snap_distances is not None
-          and tuple(snap_distances[0]) == (0,)
-          and tuple(snap_distances[1]) == (0.0,),
-          "snap-distance adapter returns only ordered inclusive-radius survivors")
-    empty_snap_distances = native_selection.projected_snap_distances(
-        np.empty((0, 3), dtype=np.float64), identity, 800, 600,
-        (400.0, 300.0), 1.0)
-    check(empty_snap_distances is not None
-          and empty_snap_distances[0].dtype == np.uint64
-          and empty_snap_distances[1].dtype == np.float64,
-          "empty snap-distance output preserves compact index/distance dtypes")
     check(native_selection.screen_boxes_from_clip(
         clip_values, np.array((0, 4, 3), dtype=np.uint64), clip_flags,
         800, 600) is None,

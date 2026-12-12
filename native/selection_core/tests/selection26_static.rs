@@ -3088,3 +3088,170 @@ fn subobject_pick_part_priority_occlusion_and_toggle_abi() {
     assert_eq!((rc, out_count), (0, 2));
     assert_eq!(&out[..2], &[1, 4]);
 }
+
+// ===========================================================================
+// Issue #768: retired projected Near and snap-distance numeric fixtures
+// ===========================================================================
+#[test]
+fn test_06_projected_near_source_order_and_supplied_records() {
+    // Source-order Near reconstruction ((0, 0, 0), None) for the two-polyline
+    // fixture retired from spike/test_native_selection.py L470-473.
+    let near_polylines = [
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 0: 2 points across origin
+        0.25, 0.5, 0.0, // curve 1: 1 point (no segment)
+    ];
+    let offsets = [0u64, 2, 3];
+    let mut segments = [0u64; 2];
+    let mut parameters = [0.0f64; 2];
+    let mut distances = [0.0f64; 2];
+    let mut valid = [255u8; 2];
+    let code = unsafe {
+        narwhal_selection_core::narwhal_nearest_projected_polylines_f64(
+            IDENTITY.as_ptr(),
+            near_polylines.as_ptr(),
+            3,
+            offsets.as_ptr(),
+            2,
+            800.0,
+            600.0,
+            [400.0, 300.0].as_ptr(),
+            segments.as_mut_ptr(),
+            parameters.as_mut_ptr(),
+            distances.as_mut_ptr(),
+            valid.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0, "code {code}");
+    assert_eq!(valid, [1, 0], "valid {valid:?}");
+    assert_eq!(segments[0], 0, "curve 0 segment {}", segments[0]);
+    // Reconstruct the coarse world point a + (b - a) * t for curve 0 before raw parameter checks.
+    let a0 = &near_polylines[0..3];
+    let b0 = &near_polylines[3..6];
+    let t0 = parameters[0];
+    let world0 = [
+        a0[0] + (b0[0] - a0[0]) * t0,
+        a0[1] + (b0[1] - a0[1]) * t0,
+        a0[2] + (b0[2] - a0[2]) * t0,
+    ];
+    assert_eq!(
+        world0,
+        [0.0, 0.0, 0.0],
+        "curve 0 world reconstruction {world0:?}"
+    );
+    assert_eq!(parameters[0], 0.5, "curve 0 parameter {}", parameters[0]);
+    assert_eq!(distances[0], 0.0, "curve 0 distance {}", distances[0]);
+    // Curve 1 has a single point (no segment) and must report clean None sentinels.
+    assert_eq!(segments[1], U64_MAX, "curve 1 segment {}", segments[1]);
+    assert!(
+        parameters[1].is_nan(),
+        "curve 1 parameter {}",
+        parameters[1]
+    );
+    assert!(
+        distances[1].is_infinite() && distances[1].is_sign_positive(),
+        "curve 1 distance {}",
+        distances[1]
+    );
+
+    // Explicit supplied record for changed first coordinate 0.5 (not Python cache emulation).
+    let changed_05 = [0.5, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let (code_05, rows_05) = projected_near(
+        &IDENTITY,
+        &changed_05,
+        &[0u64, 2],
+        1,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+    );
+    assert_eq!(code_05, 0, "code_05 {code_05}");
+    assert_eq!(rows_05, vec![Some((0, 0.0, 200.0))], "rows_05 {rows_05:?}");
+    let t_05 = rows_05[0].unwrap().1;
+    let world_05 = [
+        changed_05[0] + (changed_05[3] - changed_05[0]) * t_05,
+        changed_05[1] + (changed_05[4] - changed_05[1]) * t_05,
+        changed_05[2] + (changed_05[5] - changed_05[2]) * t_05,
+    ];
+    assert_eq!(world_05, [0.5, 0.0, 0.0], "world_05 {world_05:?}");
+
+    // Explicit supplied record for nested-list coordinate 0.75 (not Python cache emulation).
+    let changed_075 = [0.75, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let (code_075, rows_075) = projected_near(
+        &IDENTITY,
+        &changed_075,
+        &[0u64, 2],
+        1,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+    );
+    assert_eq!(code_075, 0, "code_075 {code_075}");
+    assert_eq!(
+        rows_075,
+        vec![Some((0, 0.0, 300.0))],
+        "rows_075 {rows_075:?}"
+    );
+    let t_075 = rows_075[0].unwrap().1;
+    let world_075 = [
+        changed_075[0] + (changed_075[3] - changed_075[0]) * t_075,
+        changed_075[1] + (changed_075[4] - changed_075[1]) * t_075,
+        changed_075[2] + (changed_075[5] - changed_075[2]) * t_075,
+    ];
+    assert_eq!(world_075, [0.75, 0.0, 0.0], "world_075 {world_075:?}");
+}
+
+#[test]
+fn test_06_projected_snap_distances_survivors_and_empty() {
+    // Literal two-point survivor fixture retired from spike/test_native_selection.py L506-512.
+    let points = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+    let mut indices = [7u64; 2];
+    let mut distances = [-1.0f64; 2];
+    let mut survivor_count = U64_MAX;
+    let code = unsafe {
+        narwhal_selection_core::narwhal_projected_snap_distances_f64(
+            IDENTITY.as_ptr(),
+            points.as_ptr(),
+            2,
+            800.0,
+            600.0,
+            [400.0, 300.0].as_ptr(),
+            1.0,
+            indices.as_mut_ptr(),
+            distances.as_mut_ptr(),
+            &mut survivor_count,
+        )
+    };
+    assert_eq!(code, 0, "code {code}");
+    assert_eq!(survivor_count, 1, "survivor_count {survivor_count}");
+    assert_eq!(indices[0], 0, "survivor index {}", indices[0]);
+    assert_eq!(distances[0], 0.0, "survivor distance {}", distances[0]);
+    assert_eq!(indices[1], U64_MAX, "tail index sentinel {}", indices[1]);
+    assert!(
+        distances[1].is_infinite() && distances[1].is_sign_positive(),
+        "tail distance sentinel {}",
+        distances[1]
+    );
+
+    // Literal empty input fixture retired from spike/test_native_selection.py L513-519.
+    let mut empty_count = U64_MAX;
+    let empty_code = unsafe {
+        narwhal_selection_core::narwhal_projected_snap_distances_f64(
+            IDENTITY.as_ptr(),
+            std::ptr::null(),
+            0,
+            800.0,
+            600.0,
+            [400.0, 300.0].as_ptr(),
+            1.0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut empty_count,
+        )
+    };
+    assert_eq!(empty_code, 0, "empty_code {empty_code}");
+    assert_eq!(empty_count, 0, "empty_count {empty_count}");
+    assert_eq!(
+        snap_distances(&IDENTITY, &[], 800.0, 600.0, [400.0, 300.0], 1.0),
+        (0, vec![], vec![])
+    );
+}
