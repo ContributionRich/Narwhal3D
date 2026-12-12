@@ -238,3 +238,32 @@ fn probe_orchestrates_host_child_and_admits_packet() {
         "{error}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn probe_refuses_oversized_host_child_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture("probe-oversized");
+    let script = f.dir.join("fake-python-oversized");
+    // One byte past the 8 MiB per-stream bound (the source-tools
+    // process-output bound, as in pure_gate). The host child must be
+    // refused by name, never buffered without limit and parsed.
+    fs::write(
+        &script,
+        "#!/usr/bin/env python3\nimport sys\nsys.stdout.write('x' * (8 * 1024 * 1024 + 1))\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = dispatch(&json!({
+        "op": "geometry_artifact_receipt", "action": "probe",
+        "library": f.binary.to_str().unwrap(),
+        "probe_root": f.root.to_str().unwrap(),
+        "python": script.to_str().unwrap(),
+    }))
+    .unwrap_err();
+    assert!(
+        error.contains("exact Join/Cap geometry admission failed"),
+        "{error}"
+    );
+    assert!(error.contains("output limit exceeded"), "{error}");
+}

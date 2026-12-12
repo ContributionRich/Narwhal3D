@@ -13,7 +13,8 @@
 //! interpreter with a minimal host-glue child: it loads the candidate library,
 //! reports its ABI/capabilities/exports, and, when a source root is given,
 //! runs those two named producers. Rust owns the child orchestration, its
-//! 60-second timeout, packet parsing and every admission decision; the child
+//! 60-second timeout and 8 MiB-per-stream output bound, packet parsing and
+//! every admission decision; the child
 //! contains no policy and no geometry computation. A synthetic packet fed to
 //! `admit_probe` proves offline contract behavior only, never runtime
 //! acceptance; production callers use `probe`.
@@ -25,6 +26,7 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -111,6 +113,11 @@ pub const REQUIRED_SOURCE: [&str; 35] = [
 const HOST_PROBE: &str = "import ctypes,json,os,sys,types,runpy\nfrom pathlib import Path\npath,root,exports,required=sys.argv[1:]\nlib=ctypes.CDLL(path)\nfor name in json.loads(exports): getattr(lib,name)\nlib.narwhal_geometry_core_abi_version.restype=ctypes.c_uint32\nlib.narwhal_geometry_core_capabilities.restype=ctypes.c_uint64\nabi=int(lib.narwhal_geometry_core_abi_version()); caps=int(lib.narwhal_geometry_core_capabilities())\nassert abi==4 and caps & int(required)==int(required),(abi,caps)\nresult=dict(abi=abi,capabilities=caps,exports=json.loads(exports))\nif root:\n    os.environ[\"NARWHAL_GEOMETRY_CORE\"]=path\n    package=types.ModuleType(\"narwhal3d\"); package.__path__=[str(Path(root)/\"narwhal3d\")]\n    sys.modules[\"narwhal3d\"]=package\n    namespace=runpy.run_path(str(Path(root)/\"launch/check_native.py\"),run_name=\"geometry_join_admission\")\n    result[\"join_semantics\"]=namespace[\"check_geometry_consumers\"]()\n    result[\"cap_semantics\"]=namespace[\"check_cap_consumers\"]()\nprint(json.dumps(result,sort_keys=True))\n";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bound on each host-child stream (stdout and stderr), matching the
+/// source-tools process-output bound in `pure_gate`: the admission packet
+/// is a few KiB, so anything larger is refused by name and the child is
+/// killed instead of being buffered without limit.
+const MAX_PROBE_OUTPUT: usize = 8 * 1024 * 1024;
 
 pub fn join_semantics() -> Value {
     json!({"suite": "exact Join startup", "exact_faces": 3,
@@ -298,37 +305,57 @@ fn absolutize(path: &str) -> String {
 fn run_with_timeout(mut command: Command) -> Result<Output, String> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let mut stdout_pipe = child.stdout.take().expect("stdout piped");
-    let stdout_thread = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let mut stderr_pipe = child.stderr.take().expect("stderr piped");
-    let stderr_thread = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
+    let (send, receive) = mpsc::channel::<(u8, Vec<u8>)>();
+    for (kind, pipe) in [
+        (
+            0u8,
+            Box::new(child.stdout.take().expect("stdout piped")) as Box<dyn Read + Send>,
+        ),
+        (
+            1u8,
+            Box::new(child.stderr.take().expect("stderr piped")) as Box<dyn Read + Send>,
+        ),
+    ] {
+        let send = send.clone();
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.take(MAX_PROBE_OUTPUT as u64 + 1).read_to_end(&mut buf);
+            let _ = send.send((kind, buf));
+        });
+    }
+    drop(send);
     let start = Instant::now();
-    let status = loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => break status,
-            None if start.elapsed() >= PROBE_TIMEOUT => {
+    let mut status = None;
+    let mut streams: [Option<Vec<u8>>; 2] = [None, None];
+    loop {
+        while let Ok((kind, buf)) = receive.try_recv() {
+            if buf.len() > MAX_PROBE_OUTPUT {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "timed out after {} seconds",
-                    PROBE_TIMEOUT.as_secs()
-                ));
+                return Err("geometry host probe output limit exceeded".into());
             }
-            None => thread::sleep(Duration::from_millis(10)),
+            streams[kind as usize] = Some(buf);
         }
-    };
+        if status.is_none() {
+            status = child.try_wait().map_err(|e| e.to_string())?;
+        }
+        if status.is_some() && streams.iter().all(Option::is_some) {
+            break;
+        }
+        if start.elapsed() >= PROBE_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "timed out after {} seconds",
+                PROBE_TIMEOUT.as_secs()
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     Ok(Output {
-        status,
-        stdout: stdout_thread.join().unwrap_or_default(),
-        stderr: stderr_thread.join().unwrap_or_default(),
+        status: status.unwrap(),
+        stdout: streams[0].take().unwrap_or_default(),
+        stderr: streams[1].take().unwrap_or_default(),
     })
 }
 
