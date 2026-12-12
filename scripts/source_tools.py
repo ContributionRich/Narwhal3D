@@ -156,3 +156,12 @@ def require_root_commit(root, ref):
 
 def commit_root(paths, message, timestamp):
     return _rpc('commit_root', paths=list(paths), message=message, timestamp=timestamp)
+
+
+def ui_asset_admission(kind, **arguments):
+    """Route a ui_asset_admission request through the Rust CLI.
+
+    kind is one of: safe_name, read_input, asset_inventory, asset_destination.
+    AuditError propagates as ValueError to callers that convert it.
+    """
+    return _rpc('ui_asset_admission', kind=kind, **arguments)

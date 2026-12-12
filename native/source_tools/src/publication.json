@@ -700,7 +700,8 @@
       "spike/test_document_compatibility.py",
       "spike/fixtures/document_schema1_historical.json",
       "spike/test_dxf_approx.py",
-      "spike/test_planar_area.py"
+      "spike/test_planar_area.py",
+      "native/source_tools/tests/ui_asset_admission.rs"
     ]
   },
   "NATIVE_FILES": {
@@ -2330,7 +2331,8 @@
       "native/source_tools/tests/launcher_cache.rs",
       "native/source_tools/tests/release_pdf_closure.rs",
       "native/source_tools/tests/windows_preclose_release.rs",
-      "native/source_tools/tests/windows_transport.rs"
+      "native/source_tools/tests/windows_transport.rs",
+      "native/source_tools/src/ui_asset_admission.rs"
     ]
   },
   "RUNTIME_FILES": {
