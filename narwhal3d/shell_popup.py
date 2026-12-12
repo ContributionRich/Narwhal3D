@@ -226,6 +226,8 @@ def draw(context, window_level=False):
     shader = ui._uniform_color_shader()
     if shader is None:
         return
+    if region.width <= 0 or region.height <= 0:
+        return
     bounds = (region.x, region.y, region.x + region.width, region.y + region.height)
     color = lambda name: design.rgb01(getattr(design, name))
     s = model.scale

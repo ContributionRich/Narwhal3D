@@ -340,7 +340,12 @@ def popup_paint_snapshot(
         if panel.down is not None:
             p_flags |= PANEL_FLAG_HAS_DOWN
             down_rect = _require_rect4(panel.down, 'panel.down')
-        sel = -1 if panel.selected is None else int(panel.selected)
+        if panel.selected is None:
+            sel = -1
+        else:
+            if type(panel.selected) is not int or panel.selected < 0 or panel.selected >= len(rows):
+                raise ValueError('panel.selected must be None or an int in 0..len(rows)-1')
+            sel = panel.selected
         panel_list.append(_PaintPanel(
             row_start=row_start,
             row_count=len(rows),
