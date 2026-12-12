@@ -294,20 +294,11 @@ class DisplayMeshSpec:
 
     def polygons(self):
         """``(offsets, indices)`` of the recorded polygons."""
-        import numpy as np
-
-        if self._arrays is not None:
-            tri = self._arrays[1]
-            return (np.arange(0, 3 * len(tri) + 1, 3, dtype=np.uint32),
-                    np.ascontiguousarray(tri.reshape(-1)))
-        sizes = np.fromiter((len(f) for f in self._faces), dtype=np.uint64,
-                            count=len(self._faces))
-        offsets = np.zeros(len(self._faces) + 1, dtype=np.uint64)
-        np.cumsum(sizes, out=offsets[1:])
-        from itertools import chain
-        indices = np.fromiter(chain.from_iterable(self._faces), dtype=np.uint32,
-                              count=int(offsets[-1]))
-        return offsets.astype(np.uint32), indices
+        return _native_preview().mesh_record_polygons(
+            self.vertex_count(),
+            None if self._arrays is not None else self._faces,
+            bulk_triangles=None if self._arrays is None else self._arrays[1],
+        )
 
     def vertex_count(self):
         return len(self._arrays[0]) if self._arrays is not None else len(self._points)
@@ -317,13 +308,11 @@ class DisplayMeshSpec:
 
     def face_count(self):
         """How many faces the recorded polygons make (`faces.new` refusals excluded)."""
-        faces = self._faces if self._arrays is None else map(tuple, self._arrays[1].tolist())
-        seen = set()
-        for face in faces:
-            key = frozenset(face)
-            if len(face) >= 3 and len(key) == len(face) and key not in seen:
-                seen.add(key)
-        return len(seen)
+        return _native_preview().mesh_record_face_count(
+            self.vertex_count(),
+            None if self._arrays is not None else self._faces,
+            bulk_triangles=None if self._arrays is None else self._arrays[1],
+        )
 
 
 class DisplayMeshGroup:
@@ -879,6 +868,14 @@ def _native_nearest():
     except ImportError:  # support direct-file loading outside the package
         import native_nearest
     return native_nearest
+
+
+def _native_preview():
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+    return native_preview
 
 
 def _intersect():
@@ -2144,7 +2141,10 @@ def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=
     import numpy as np
 
     function, Part, Request, Result = _native_scene()
-    parts, keep = _spec_parts(spec, Part)
+    try:
+        parts, keep = _spec_parts(spec, Part)
+    except _native_preview().PreviewInputError:
+        return 1, Result()
     request = Request()
     request.version, request.size = 1, c.sizeof(Request)
     request.scene = scene.encode() if scene is not None else None

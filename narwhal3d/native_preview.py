@@ -164,3 +164,155 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+_MESH_RECORD_MAX_VERTICES = 0x1000_0000
+_MESH_RECORD_MAX_CORNERS = 0x2000_0000
+
+
+class MeshRecordMetadata(C.Structure):
+    _fields_ = [("recorded_polygons", C.c_size_t), ("offsets_len", C.c_size_t),
+                ("indices_len", C.c_size_t), ("unique_valid_faces", C.c_size_t)]
+
+
+_mesh_record_cache = None
+
+
+def _mesh_record_binding():
+    global _mesh_record_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _mesh_record_cache is not None and _mesh_record_cache[0] == key:
+        return _mesh_record_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _mesh_record_cache is not None and _mesh_record_cache[0] == key:
+            return _mesh_record_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_mesh_record_v1
+            fn.argtypes = [C.c_uint32, C.c_uint32, C.c_uint64,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(MeshRecordMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _mesh_record_cache = key, fn
+        return fn
+
+
+def _pack_mesh_record(vertex_count, faces, bulk_triangles):
+    if isinstance(vertex_count, bool):
+        raise PreviewInputError("mesh record vertex_count must be an integer")
+    try:
+        vc = operator.index(vertex_count)
+    except TypeError as exc:
+        raise PreviewInputError("mesh record vertex_count must be an integer") from exc
+    if not 0 <= vc <= _MESH_RECORD_MAX_VERTICES:
+        raise PreviewInputError("mesh record vertex_count out of range")
+    if bulk_triangles is not None:
+        if faces is not None:
+            raise PreviewInputError("mesh record accepts either faces or bulk_triangles")
+        import numpy as np
+
+        tri = np.ascontiguousarray(bulk_triangles)
+        if tri.ndim != 2 or tri.shape[1] != 3:
+            raise PreviewInputError("bulk triangles must have shape (M, 3)")
+        if tri.dtype != np.uint32:
+            if not np.issubdtype(tri.dtype, np.integer) or tri.dtype == np.bool_:
+                raise PreviewInputError("bulk triangle indices must be unsigned 32-bit integers")
+            if tri.size and (int(tri.min()) < 0 or int(tri.max()) > 0xFFFF_FFFF):
+                raise PreviewInputError("bulk triangle index out of uint32 range")
+            tri = np.ascontiguousarray(tri, dtype=np.uint32)
+        face_count = int(tri.shape[0])
+        raw_count = int(tri.size)
+        raw_ptr = tri.ctypes.data_as(C.POINTER(C.c_uint32)) if raw_count else None
+        return vc, 1, None, face_count, raw_ptr, raw_count, tri
+    if faces is None:
+        raise PreviewInputError("mesh record requires faces or bulk_triangles")
+    sizes = array.array("I")
+    raw = array.array("I")
+    try:
+        for face in faces:
+            sizes.append(len(face))
+            raw.extend(face)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("mesh record polygon indices must be uint32 integers") from exc
+    face_count = len(sizes)
+    raw_count = len(raw)
+    sizes_ptr = (C.c_uint32 * face_count).from_buffer(sizes) if face_count else None
+    raw_ptr = (C.c_uint32 * raw_count).from_buffer(raw) if raw_count else None
+    return vc, 0, sizes_ptr, face_count, raw_ptr, raw_count, (sizes, raw)
+
+
+def mesh_record_polygons(vertex_count, faces=None, *, bulk_triangles=None):
+    """Flatten display mesh polygons via native pure_core; returns `(offsets, indices)`."""
+    global _native_calls
+    import numpy as np
+
+    fn = _mesh_record_binding()
+    vc, mode, sizes_ptr, face_count, raw_ptr, raw_count, _keep = _pack_mesh_record(
+        vertex_count, faces, bulk_triangles)
+    meta = MeshRecordMetadata()
+    code = fn(mode, 0, vc, sizes_ptr, face_count, raw_ptr, raw_count,
+              None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native mesh record refused invalid vertex index, overflow or inconsistent length")
+    if code != -3:
+        raise NativePreviewError(f"native mesh record size-query protocol status {code}")
+    if (meta.recorded_polygons != face_count or
+            meta.offsets_len != face_count + 1 or
+            meta.indices_len != raw_count or
+            meta.offsets_len > _MESH_RECORD_MAX_CORNERS + 1 or
+            meta.indices_len > _MESH_RECORD_MAX_CORNERS or
+            meta.unique_valid_faces > meta.recorded_polygons):
+        raise NativePreviewError("native mesh record returned invalid output metadata")
+    offsets = np.empty(meta.offsets_len, dtype=np.uint32)
+    indices = np.empty(meta.indices_len, dtype=np.uint32)
+    out_off_ptr = offsets.ctypes.data_as(C.POINTER(C.c_uint32))
+    out_idx_ptr = indices.ctypes.data_as(C.POINTER(C.c_uint32)) if meta.indices_len else None
+    meta2 = MeshRecordMetadata()
+    code = fn(mode, 0, vc, sizes_ptr, face_count, raw_ptr, raw_count,
+              out_off_ptr, meta.offsets_len, out_idx_ptr, meta.indices_len, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native mesh record refused invalid vertex index, overflow or inconsistent length")
+    if code != 0:
+        raise NativePreviewError(f"native mesh record write protocol status {code}")
+    if (meta2.recorded_polygons != meta.recorded_polygons or
+            meta2.offsets_len != meta.offsets_len or
+            meta2.indices_len != meta.indices_len or
+            meta2.unique_valid_faces != meta.unique_valid_faces):
+        raise NativePreviewError("native mesh record returned inconsistent pass-2 metadata")
+    _native_calls += 1
+    return offsets, indices
+
+
+def mesh_record_face_count(vertex_count, faces=None, *, bulk_triangles=None):
+    """Count unique valid display mesh faces via native pure_core."""
+    global _native_calls
+    fn = _mesh_record_binding()
+    vc, mode, sizes_ptr, face_count, raw_ptr, raw_count, _keep = _pack_mesh_record(
+        vertex_count, faces, bulk_triangles)
+    meta = MeshRecordMetadata()
+    code = fn(mode, 1, vc, sizes_ptr, face_count, raw_ptr, raw_count,
+              None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native mesh record refused invalid vertex index, overflow or inconsistent length")
+    if code != 0:
+        raise NativePreviewError(f"native mesh record count protocol status {code}")
+    if (meta.recorded_polygons != face_count or
+            meta.offsets_len != face_count + 1 or
+            meta.indices_len != raw_count or
+            meta.unique_valid_faces > meta.recorded_polygons):
+        raise NativePreviewError("native mesh record returned invalid count metadata")
+    _native_calls += 1
+    return int(meta.unique_valid_faces)
