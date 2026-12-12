@@ -3,6 +3,7 @@
 //! Independent literal controls, refusal, boundary, and C ABI transactional tests
 //! for exact admission rational NURBS face/edge payload arithmetic.
 
+use std::mem::MaybeUninit;
 use std::ptr;
 
 use narwhal_pure_core::preview_compute_exact_admission::{
@@ -692,4 +693,185 @@ fn c_abi_face_two_pass_transactional_and_aliasing() {
         AdmissionError::NonFiniteOutput.status_code(),
         STATUS_NONFINITE_OUTPUT
     );
+}
+
+#[test]
+fn c_abi_curve_uninitialized_maybeuninit_outputs() {
+    let q = 0.5_f64.sqrt();
+    let controls = [1.0, 0.0, 0.0, 1.0, q, q, 0.0, q, 0.0, 1.0, 0.0, 1.0];
+    let knots = [0.0, 0.0, 1.0, 1.0];
+
+    let inp = CurveAdmissionInput {
+        degree: 2,
+        rational: 1,
+        periodic: 0,
+        _reserved: [0; 2],
+        controls: controls.as_ptr(),
+        controls_len: controls.len(),
+        knots: knots.as_ptr(),
+        knots_len: knots.len(),
+    };
+
+    // Short uninitialized output buffers + uninitialized metadata -> STATUS_CAPACITY.
+    let mut short_poles = [MaybeUninit::<f64>::uninit(); 8];
+    let mut uninit_weights = [MaybeUninit::<f64>::uninit(); 3];
+    let mut uninit_knots = [MaybeUninit::<f64>::uninit(); 4];
+    let mut meta_short = MaybeUninit::<CurveAdmissionMetadata>::uninit();
+    let short_out = CurveAdmissionOutput {
+        poles: short_poles.as_mut_ptr().cast::<f64>(),
+        poles_cap: short_poles.len(),
+        weights: uninit_weights.as_mut_ptr().cast::<f64>(),
+        weights_cap: uninit_weights.len(),
+        knots: uninit_knots.as_mut_ptr().cast::<f64>(),
+        knots_cap: uninit_knots.len(),
+    };
+    let status = unsafe {
+        narwhal_pure_core_exact_admission_curve_v1(&inp, &short_out, meta_short.as_mut_ptr())
+    };
+    assert_eq!(status, STATUS_CAPACITY);
+    let meta_short = unsafe { meta_short.assume_init() };
+    assert_eq!(meta_short.pole_doubles, 9);
+    assert_eq!(meta_short.weight_count, 3);
+    assert_eq!(meta_short.knot_count, 4);
+    assert_eq!(meta_short.degree, 2);
+    assert_eq!(meta_short.rational, 1);
+    assert_eq!(meta_short.periodic, 0);
+
+    // Full uninitialized output buffers + uninitialized metadata -> STATUS_OK.
+    let mut uninit_poles = [MaybeUninit::<f64>::uninit(); 9];
+    let mut meta_ok = MaybeUninit::<CurveAdmissionMetadata>::uninit();
+    let full_out = CurveAdmissionOutput {
+        poles: uninit_poles.as_mut_ptr().cast::<f64>(),
+        poles_cap: uninit_poles.len(),
+        weights: uninit_weights.as_mut_ptr().cast::<f64>(),
+        weights_cap: uninit_weights.len(),
+        knots: uninit_knots.as_mut_ptr().cast::<f64>(),
+        knots_cap: uninit_knots.len(),
+    };
+    let status = unsafe {
+        narwhal_pure_core_exact_admission_curve_v1(&inp, &full_out, meta_ok.as_mut_ptr())
+    };
+    assert_eq!(status, STATUS_OK);
+    let meta_ok = unsafe { meta_ok.assume_init() };
+    assert_eq!(meta_ok, meta_short);
+
+    let poles: [f64; 9] = uninit_poles.map(|v| unsafe { v.assume_init() });
+    let weights_out: [f64; 3] = uninit_weights.map(|v| unsafe { v.assume_init() });
+    let knots_out: [f64; 4] = uninit_knots.map(|v| unsafe { v.assume_init() });
+    assert_eq!(&poles[0..3], &[1.0, 0.0, 0.0]);
+    assert!((poles[3] - 1.0).abs() <= 1e-12);
+    assert!((poles[4] - 1.0).abs() <= 1e-12);
+    assert!((poles[5] - 0.0).abs() <= 1e-12);
+    assert_eq!(&poles[6..9], &[0.0, 1.0, 0.0]);
+    assert_eq!(weights_out, [1.0, q, 1.0]);
+    assert_eq!(knots_out, knots);
+}
+
+#[test]
+fn c_abi_face_uninitialized_maybeuninit_outputs() {
+    let controls = [
+        0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 0.0, 2.0, 3.0, 0.0, 0.0, 3.0, 4.0, 4.0, 4.0, 4.0,
+    ];
+    let knots_u = [0.0, 1.0];
+    let knots_v = [0.0, 1.0];
+    let loop_outer = [1u8];
+    let loop_trim_counts = [2usize];
+    let trim_edge_indices = [2i64, 0i64];
+    let trim_reversed = [1u8, 0u8];
+
+    let inp = FaceAdmissionInput {
+        degree_u: 1,
+        degree_v: 1,
+        rational: 1,
+        face_reversed: 1,
+        _reserved: [0; 2],
+        count_u: 2,
+        count_v: 2,
+        edge_count: 3,
+        controls: controls.as_ptr(),
+        controls_len: controls.len(),
+        knots_u: knots_u.as_ptr(),
+        knots_u_len: knots_u.len(),
+        knots_v: knots_v.as_ptr(),
+        knots_v_len: knots_v.len(),
+        loop_outer: loop_outer.as_ptr(),
+        loop_trim_counts: loop_trim_counts.as_ptr(),
+        loop_count: loop_outer.len(),
+        trim_edge_indices: trim_edge_indices.as_ptr(),
+        trim_reversed: trim_reversed.as_ptr(),
+        trim_count: trim_edge_indices.len(),
+    };
+
+    // Short uninitialized output buffers + uninitialized metadata -> STATUS_CAPACITY.
+    let mut short_poles = [MaybeUninit::<f64>::uninit(); 11];
+    let mut out_weights = [MaybeUninit::<f64>::uninit(); 4];
+    let mut out_ku = [MaybeUninit::<f64>::uninit(); 2];
+    let mut out_kv = [MaybeUninit::<f64>::uninit(); 2];
+    let mut out_offsets = [MaybeUninit::<usize>::uninit(); 2];
+    let mut out_outer = [MaybeUninit::<u8>::uninit(); 1];
+    let mut out_tr_idx = [MaybeUninit::<i64>::uninit(); 2];
+    let mut out_tr_rev = [MaybeUninit::<u8>::uninit(); 2];
+    let mut meta_short = MaybeUninit::<FaceAdmissionMetadata>::uninit();
+
+    let short_out = FaceAdmissionOutput {
+        poles: short_poles.as_mut_ptr().cast::<f64>(),
+        poles_cap: short_poles.len(),
+        weights: out_weights.as_mut_ptr().cast::<f64>(),
+        weights_cap: out_weights.len(),
+        knots_u: out_ku.as_mut_ptr().cast::<f64>(),
+        knots_u_cap: out_ku.len(),
+        knots_v: out_kv.as_mut_ptr().cast::<f64>(),
+        knots_v_cap: out_kv.len(),
+        loop_offsets: out_offsets.as_mut_ptr().cast::<usize>(),
+        loop_offsets_cap: out_offsets.len(),
+        loop_outer: out_outer.as_mut_ptr().cast::<u8>(),
+        loop_outer_cap: out_outer.len(),
+        trim_edge_indices: out_tr_idx.as_mut_ptr().cast::<i64>(),
+        trim_edge_indices_cap: out_tr_idx.len(),
+        trim_reversed: out_tr_rev.as_mut_ptr().cast::<u8>(),
+        trim_reversed_cap: out_tr_rev.len(),
+    };
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_exact_admission_face_v1(&inp, &short_out, meta_short.as_mut_ptr())
+        },
+        STATUS_CAPACITY
+    );
+    let meta_short = unsafe { meta_short.assume_init() };
+    assert_eq!(meta_short.pole_doubles, 12);
+    assert_eq!(meta_short.weight_count, 4);
+    assert_eq!(meta_short.knots_u_count, 2);
+    assert_eq!(meta_short.knots_v_count, 2);
+    assert_eq!(meta_short.loop_count, 1);
+    assert_eq!(meta_short.trim_count, 2);
+
+    // Full uninitialized output buffers + uninitialized metadata -> STATUS_OK.
+    let mut out_poles = [MaybeUninit::<f64>::uninit(); 12];
+    let mut meta_ok = MaybeUninit::<FaceAdmissionMetadata>::uninit();
+    let full_out = FaceAdmissionOutput {
+        poles: out_poles.as_mut_ptr().cast::<f64>(),
+        poles_cap: out_poles.len(),
+        ..short_out
+    };
+    assert_eq!(
+        unsafe { narwhal_pure_core_exact_admission_face_v1(&inp, &full_out, meta_ok.as_mut_ptr()) },
+        STATUS_OK
+    );
+    let meta_ok = unsafe { meta_ok.assume_init() };
+    assert_eq!(meta_ok, meta_short);
+
+    assert_eq!(
+        out_poles.map(|v| unsafe { v.assume_init() }),
+        [0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    );
+    assert_eq!(
+        out_weights.map(|v| unsafe { v.assume_init() }),
+        [1.0, 2.0, 3.0, 4.0]
+    );
+    assert_eq!(out_ku.map(|v| unsafe { v.assume_init() }), [0.0, 1.0]);
+    assert_eq!(out_kv.map(|v| unsafe { v.assume_init() }), [0.0, 1.0]);
+    assert_eq!(out_offsets.map(|v| unsafe { v.assume_init() }), [0, 2]);
+    assert_eq!(out_outer.map(|v| unsafe { v.assume_init() }), [1]);
+    assert_eq!(out_tr_idx.map(|v| unsafe { v.assume_init() }), [2, 0]);
+    assert_eq!(out_tr_rev.map(|v| unsafe { v.assume_init() }), [1, 0]);
 }

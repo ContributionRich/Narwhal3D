@@ -8,8 +8,8 @@
 //! validation. Never resamples, never tessellates, and never modifies knots,
 //! degrees, periodic flags, or trim orientations.
 
-use std::mem::{align_of, size_of};
-use std::slice;
+use std::mem::size_of;
+use std::{ptr, slice};
 
 use crate::nearest::MAX_ORDER;
 use crate::nurbs_record::MAX_SURFACE_CVS as RECORD_MAX_SURFACE_CVS;
@@ -433,16 +433,13 @@ pub fn prepare_face_payload(
 }
 
 fn non_empty_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
+        return None;
+    }
     if len == 0 {
         return Some((0, 0));
     }
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
-        return None;
-    }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
     Some((start, end))
@@ -482,8 +479,9 @@ unsafe fn slice_from_checked<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
 
 unsafe fn copy_into_checked<T: Copy>(dst: *mut T, src: &[T]) {
     if !src.is_empty() {
-        let out = unsafe { slice::from_raw_parts_mut(dst, src.len()) };
-        out.copy_from_slice(src);
+        // Use raw copy_nonoverlapping instead of forming `&mut [T]` so
+        // callers may pass uninitialized (`MaybeUninit`) output storage.
+        unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
     }
 }
 
@@ -575,7 +573,7 @@ pub unsafe extern "C" fn narwhal_pure_core_exact_admission_curve_v1(
         || out.weights_cap < meta.weight_count
         || out.knots_cap < meta.knot_count
     {
-        unsafe { *metadata = meta };
+        unsafe { ptr::write(metadata, meta) };
         return STATUS_CAPACITY;
     }
 
@@ -583,7 +581,7 @@ pub unsafe extern "C" fn narwhal_pure_core_exact_admission_curve_v1(
         copy_into_checked(out.poles, &payload.poles);
         copy_into_checked(out.weights, &payload.weights);
         copy_into_checked(out.knots, &payload.knots);
-        *metadata = meta;
+        ptr::write(metadata, meta);
     }
     STATUS_OK
 }
@@ -761,7 +759,7 @@ pub unsafe extern "C" fn narwhal_pure_core_exact_admission_face_v1(
         || out.trim_edge_indices_cap < meta.trim_count
         || out.trim_reversed_cap < meta.trim_count
     {
-        unsafe { *metadata = meta };
+        unsafe { ptr::write(metadata, meta) };
         return STATUS_CAPACITY;
     }
 
@@ -774,7 +772,7 @@ pub unsafe extern "C" fn narwhal_pure_core_exact_admission_face_v1(
         copy_into_checked(out.loop_outer, &payload.loop_outer);
         copy_into_checked(out.trim_edge_indices, &payload.trim_edge_indices);
         copy_into_checked(out.trim_reversed, &payload.trim_reversed);
-        *metadata = meta;
+        ptr::write(metadata, meta);
     }
     STATUS_OK
 }
