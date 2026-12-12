@@ -65,7 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 195);
+    assert_eq!(want.len(), 196);
     assert_eq!(got, want);
 }
 

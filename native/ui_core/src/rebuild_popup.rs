@@ -29,9 +29,13 @@ pub const MAX_FIELD_CHARS: i64 = 12;
 pub const FOCUS_ORDER: [&str; 8] = [
     "close", "point", "degree", "delete", "create", "tangent", "cancel", "ok",
 ];
-pub const SURFACE_FOCUS_ORDER: [&str; 9] = ["close", "point_u", "degree_u", "point_v", "degree_v", "delete", "create", "cancel", "ok"];
+pub const SURFACE_FOCUS_ORDER: [&str; 9] = [
+    "close", "point_u", "degree_u", "point_v", "degree_v", "delete", "create", "cancel", "ok",
+];
 pub const SURFACE_FIELDS: [&str; 4] = ["point_u", "degree_u", "point_v", "degree_v"];
-pub const SURFACE_BODY_TARGETS: [&str; 6] = ["point_u", "degree_u", "point_v", "degree_v", "delete", "create"];
+pub const SURFACE_BODY_TARGETS: [&str; 6] = [
+    "point_u", "degree_u", "point_v", "degree_v", "delete", "create",
+];
 
 pub const BODY_TARGETS: [&str; 5] = ["point", "degree", "delete", "create", "tangent"];
 pub const HOVERABLE: [&str; 8] = [
@@ -114,10 +118,18 @@ impl Draft {
         Some(Self {
             surface: if obj.get("surface").and_then(Value::as_bool).unwrap_or(false) {
                 Some(SurfaceDraft {
-                    u: (obj.get("point_count_u")?.as_i64()?, obj.get("degree_u")?.as_i64()?),
-                    v: (obj.get("point_count_v")?.as_i64()?, obj.get("degree_v")?.as_i64()?),
+                    u: (
+                        obj.get("point_count_u")?.as_i64()?,
+                        obj.get("degree_u")?.as_i64()?,
+                    ),
+                    v: (
+                        obj.get("point_count_v")?.as_i64()?,
+                        obj.get("degree_v")?.as_i64()?,
+                    ),
                 })
-            } else { None },
+            } else {
+                None
+            },
             point_count: obj.get("point_count").and_then(Value::as_i64)?,
             degree: obj.get("degree").and_then(Value::as_i64)?,
             delete_input: obj.get("delete_input").and_then(Value::as_bool)?,
@@ -358,9 +370,20 @@ pub fn compute_layout<F>(
 where
     F: FnMut(&str, f64) -> Result<f64, RebuildPopupError>,
 {
-    compute_layout_for_kind(region_w, region_h, scale, feedback_text, scroll, current, false, measure)
+    compute_layout_for_kind(
+        region_w,
+        region_h,
+        scale,
+        feedback_text,
+        scroll,
+        current,
+        false,
+        measure,
+    )
 }
 
+// The surface selector extends the existing curve layout adapter without changing its API.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_layout_for_kind<F>(
     region_w: f64,
     region_h: f64,
@@ -396,31 +419,36 @@ where
 
     let rows: &[&[&str; 2]] = if surface {
         &[&["point_u", "degree_u"], &["point_v", "degree_v"]]
-    } else { &[&["point", "degree"]] };
+    } else {
+        &[&["point", "degree"]]
+    };
     for row in rows {
-    for (rid, &cx) in row.iter().zip(col_x.iter()) {
-        let title_h = lh(FS_LABEL);
-        let box_top = y + title_h + 6.0 * s;
-        items.insert(format!("{rid}_title"), (cx, y, col, title_h));
-        items.insert(format!("{rid}_box"), (cx, box_top, col, FIELD_H * s));
-        items.insert(
-            (*rid).to_string(),
-            (cx, y, col, title_h + 6.0 * s + FIELD_H * s),
-        );
-        items.insert(
-            format!("{rid}_current"),
-            (
-                cx,
-                box_top + FIELD_H * s + CURRENT_GAP * s,
-                col,
-                lh(FS_HINT),
-            ),
-        );
+        for (rid, &cx) in row.iter().zip(col_x.iter()) {
+            let title_h = lh(FS_LABEL);
+            let box_top = y + title_h + 6.0 * s;
+            items.insert(format!("{rid}_title"), (cx, y, col, title_h));
+            items.insert(format!("{rid}_box"), (cx, box_top, col, FIELD_H * s));
+            items.insert(
+                (*rid).to_string(),
+                (cx, y, col, title_h + 6.0 * s + FIELD_H * s),
+            );
+            items.insert(
+                format!("{rid}_current"),
+                (
+                    cx,
+                    box_top + FIELD_H * s + CURRENT_GAP * s,
+                    col,
+                    lh(FS_HINT),
+                ),
+            );
+        }
+        y += lh(FS_LABEL) + 6.0 * s + FIELD_H * s + CURRENT_GAP * s + lh(FS_HINT) + 17.0 * s;
     }
-    y += lh(FS_LABEL) + 6.0 * s + FIELD_H * s + CURRENT_GAP * s + lh(FS_HINT) + 17.0 * s;
-
-    }
-    let checks: &[&str] = if surface { &["delete", "create"] } else { &["delete", "create", "tangent"] };
+    let checks: &[&str] = if surface {
+        &["delete", "create"]
+    } else {
+        &["delete", "create", "tangent"]
+    };
     for rid in checks {
         items.insert(rid.to_string(), (x_in, y, inner, OPTION_H * s));
         y += OPTION_H * s + OPTION_GAP * s;
@@ -844,7 +872,9 @@ impl PopupSnapshot {
             "point": self.point.to_json(),
             "degree": self.degree.to_json(),
         });
-        for (rid, field) in &self.surface_fields { snapshot[rid] = field.to_json(); }
+        for (rid, field) in &self.surface_fields {
+            snapshot[rid] = field.to_json();
+        }
         snapshot
     }
 }
@@ -858,7 +888,10 @@ fn u32_to_string(cps: &[u32]) -> String {
 }
 
 fn is_field(rid: &str) -> bool {
-    matches!(rid, "point" | "degree" | "point_u" | "degree_u" | "point_v" | "degree_v")
+    matches!(
+        rid,
+        "point" | "degree" | "point_u" | "degree_u" | "point_v" | "degree_v"
+    )
 }
 
 fn is_check(rid: &str) -> bool {
@@ -888,12 +921,32 @@ impl RebuildPopup {
     pub fn new(draft: Draft) -> Self {
         let point_cps = str_to_u32(&draft.point_count.to_string());
         let degree_cps = str_to_u32(&draft.degree.to_string());
-        let surface_fields = draft.surface.as_ref().map(|s| {
-            SURFACE_FIELDS.into_iter().zip([s.u.0, s.u.1, s.v.0, s.v.1])
-                .map(|(rid, value)| (rid.to_string(), TextField::new(&str_to_u32(&value.to_string()), false, Some(MAX_FIELD_CHARS))))
-                .collect()
-        }).unwrap_or_default();
-        let focus = if draft.surface.is_some() { "point_u" } else { "point" }.to_string();
+        let surface_fields = draft
+            .surface
+            .as_ref()
+            .map(|s| {
+                SURFACE_FIELDS
+                    .into_iter()
+                    .zip([s.u.0, s.u.1, s.v.0, s.v.1])
+                    .map(|(rid, value)| {
+                        (
+                            rid.to_string(),
+                            TextField::new(
+                                &str_to_u32(&value.to_string()),
+                                false,
+                                Some(MAX_FIELD_CHARS),
+                            ),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let focus = if draft.surface.is_some() {
+            "point_u"
+        } else {
+            "point"
+        }
+        .to_string();
         Self {
             surface_fields,
             draft,
@@ -937,9 +990,20 @@ impl RebuildPopup {
     pub fn snapshot(&self) -> PopupSnapshot {
         let (fb_text, fb_err) = self.feedback();
         PopupSnapshot {
-            surface_fields: self.surface_fields.iter().map(|(rid, f)| (rid.clone(), FieldSnapshot {
-                text: u32_to_string(f.text()), caret: f.caret(), selection: f.selection(),
-            })).collect(),
+            surface_fields: self
+                .surface_fields
+                .iter()
+                .map(|(rid, f)| {
+                    (
+                        rid.clone(),
+                        FieldSnapshot {
+                            text: u32_to_string(f.text()),
+                            caret: f.caret(),
+                            selection: f.selection(),
+                        },
+                    )
+                })
+                .collect(),
             draft: self.draft.clone(),
             focus: self.focus.clone(),
             hover: self.hover.clone(),
@@ -963,7 +1027,11 @@ impl RebuildPopup {
     }
 
     pub fn active_fields(&self) -> &'static [&'static str] {
-        if self.draft.surface.is_some() { &SURFACE_FIELDS } else { &["point", "degree"] }
+        if self.draft.surface.is_some() {
+            &SURFACE_FIELDS
+        } else {
+            &["point", "degree"]
+        }
     }
 
     fn field_value(&self, rid: &str) -> Option<i64> {
@@ -980,17 +1048,23 @@ impl RebuildPopup {
 
     pub fn sync_fields(&mut self) {
         for &rid in self.active_fields() {
-            if self.field_error.as_ref().is_some_and(|(bad, _)| bad == rid) { continue; }
+            if self.field_error.as_ref().is_some_and(|(bad, _)| bad == rid) {
+                continue;
+            }
             let value = self.field_value(rid).unwrap().to_string();
             let cps = str_to_u32(&value);
             if let Some(field) = self.field_mut(rid) {
-                if field.text() != cps.as_slice() { field.set_text(&cps); }
+                if field.text() != cps.as_slice() {
+                    field.set_text(&cps);
+                }
             }
         }
     }
 
     pub fn commit(&mut self, rid: &str, actions: &mut Vec<HostAction>) -> bool {
-        if !self.active_fields().contains(&rid) { return false; }
+        if !self.active_fields().contains(&rid) {
+            return false;
+        }
         let (lo, hi, label, last_set) = match rid {
             "point" => (POINT_MIN, POINT_MAX, "Point count", "PointCount"),
             "degree" => (DEGREE_MIN, DEGREE_MAX, "Degree", "Degree"),
@@ -1003,21 +1077,42 @@ impl RebuildPopup {
         let text = u32_to_string(self.field(rid).unwrap().text());
         let value = match parse_count(Some(&text), lo, hi, label) {
             Ok(v) => v,
-            Err(message) => { self.field_error = Some((rid.into(), message)); return false; }
+            Err(message) => {
+                self.field_error = Some((rid.into(), message));
+                return false;
+            }
         };
-        if self.field_error.as_ref().is_some_and(|(bad, _)| bad == rid) { self.field_error = None; }
+        if self.field_error.as_ref().is_some_and(|(bad, _)| bad == rid) {
+            self.field_error = None;
+        }
         if Some(value) != self.field_value(rid) {
             if let Some(surface) = self.draft.surface.as_mut() {
-                let pair = if rid.ends_with("_u") { &mut surface.u } else { &mut surface.v };
+                let pair = if rid.ends_with("_u") {
+                    &mut surface.u
+                } else {
+                    &mut surface.v
+                };
                 let point = rid.starts_with("point_");
-                if point { pair.0 = value; } else { pair.1 = value; }
-                *pair = normalize_counts(pair.0, pair.1, if point { "PointCount" } else { "Degree" });
+                if point {
+                    pair.0 = value;
+                } else {
+                    pair.1 = value;
+                }
+                *pair =
+                    normalize_counts(pair.0, pair.1, if point { "PointCount" } else { "Degree" });
             } else {
-                if rid == "point" { self.draft.point_count = value; } else { self.draft.degree = value; }
-                (self.draft.point_count, self.draft.degree) = normalize_counts(self.draft.point_count, self.draft.degree, last_set);
+                if rid == "point" {
+                    self.draft.point_count = value;
+                } else {
+                    self.draft.degree = value;
+                }
+                (self.draft.point_count, self.draft.degree) =
+                    normalize_counts(self.draft.point_count, self.draft.degree, last_set);
             }
             self.error.clear();
-            actions.push(HostAction::CountsChanged { last_set: last_set.into() });
+            actions.push(HostAction::CountsChanged {
+                last_set: last_set.into(),
+            });
         }
         self.sync_fields();
         true
@@ -1158,7 +1253,11 @@ impl RebuildPopup {
         F: FnMut(&str, f64) -> Result<f64, RebuildPopupError>,
     {
         self.leave(actions);
-        let order: &[&str] = if self.draft.surface.is_some() { &SURFACE_FOCUS_ORDER } else { &FOCUS_ORDER };
+        let order: &[&str] = if self.draft.surface.is_some() {
+            &SURFACE_FOCUS_ORDER
+        } else {
+            &FOCUS_ORDER
+        };
         let cur_idx = order
             .iter()
             .position(|&name| name == self.focus)
@@ -1480,7 +1579,11 @@ impl RebuildPopup {
         ]);
         if self.draft.surface.is_some() {
             signature.as_array_mut().unwrap().push(serde_json::json!([
-                self.draft.to_json(), self.surface_fields.iter().map(|(k,f)| (k, u32_to_string(f.text()))).collect::<BTreeMap<_,_>>()
+                self.draft.to_json(),
+                self.surface_fields
+                    .iter()
+                    .map(|(k, f)| (k, u32_to_string(f.text())))
+                    .collect::<BTreeMap<_, _>>()
             ]));
         }
         signature

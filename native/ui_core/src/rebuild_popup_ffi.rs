@@ -616,21 +616,29 @@ pub unsafe extern "C" fn narwhal_ui_rebuild_popup_call(
                 }
             }
             OP_CURRENT_LABELS => {
-                let Ok(counts) = parse_counts_array(obj.get("counts")) else { return STATUS_ERR_ARG; };
-                let (a,b) = current_labels(counts.as_deref());
+                let Ok(counts) = parse_counts_array(obj.get("counts")) else {
+                    return STATUS_ERR_ARG;
+                };
+                let (a, b) = current_labels(counts.as_deref());
                 let surface = obj.get("surface").and_then(Value::as_bool).unwrap_or(false);
                 if surface {
                     let mut v_counts = Vec::new();
                     if let Some(rows) = obj.get("counts").and_then(Value::as_array) {
                         for row in rows {
-                            let Some(v) = row.as_array().filter(|v| v.len() == 4) else { return STATUS_ERR_ARG; };
-                            let (Some(n),Some(d)) = (v[2].as_i64(),v[3].as_i64()) else { return STATUS_ERR_ARG; };
-                            v_counts.push((n,d));
+                            let Some(v) = row.as_array().filter(|v| v.len() == 4) else {
+                                return STATUS_ERR_ARG;
+                            };
+                            let (Some(n), Some(d)) = (v[2].as_i64(), v[3].as_i64()) else {
+                                return STATUS_ERR_ARG;
+                            };
+                            v_counts.push((n, d));
                         }
                     }
-                    let (c,d) = current_labels(Some(&v_counts));
+                    let (c, d) = current_labels(Some(&v_counts));
                     json!({"labels": [a,b,c,d]})
-                } else { json!({"labels": [a,b]}) }
+                } else {
+                    json!({"labels": [a,b]})
+                }
             }
             OP_LAYOUT => {
                 if measure_cb.is_none() {
@@ -649,19 +657,33 @@ pub unsafe extern "C" fn narwhal_ui_rebuild_popup_call(
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let (c0, c1) = match obj.get("current").and_then(Value::as_array) {
-                    Some(arr) if arr.len() == 2 || (arr.len() == 4 && obj.get("surface") == Some(&Value::Bool(true))) => {
+                    Some(arr)
+                        if arr.len() == 2
+                            || (arr.len() == 4
+                                && obj.get("surface") == Some(&Value::Bool(true))) =>
+                    {
                         (arr[0].as_str().unwrap_or(""), arr[1].as_str().unwrap_or(""))
                     }
                     None => ("", ""),
                     _ => return STATUS_ERR_ARG,
                 };
-                let Ok(lay) = compute_layout_for_kind(rw, rh, scale, fb, scroll, (c0, c1), obj.get("surface") == Some(&Value::Bool(true)), &mut measure)
-                else {
+                let Ok(lay) = compute_layout_for_kind(
+                    rw,
+                    rh,
+                    scale,
+                    fb,
+                    scroll,
+                    (c0, c1),
+                    obj.get("surface") == Some(&Value::Bool(true)),
+                    &mut measure,
+                ) else {
                     return STATUS_ERR_ARG;
                 };
                 let mut response = lay.to_json();
                 if obj.get("surface") == Some(&Value::Bool(true)) {
-                    if let Some(current) = obj.get("current") { response["current"] = current.clone(); }
+                    if let Some(current) = obj.get("current") {
+                        response["current"] = current.clone();
+                    }
                 }
                 response
             }

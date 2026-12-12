@@ -1034,23 +1034,42 @@ fn ffi_scroll_for_last_option_scrolls_into_view_exact_roundtrip() {
 
 #[test]
 fn surface_uv_state_is_typed_independent_and_bounded() {
-    let mut draft = Draft::default();
-    draft.surface = Some(crate::rebuild_popup::SurfaceDraft { u: (4, 3), v: (10, 3) });
+    let draft = Draft {
+        surface: Some(crate::rebuild_popup::SurfaceDraft {
+            u: (4, 3),
+            v: (10, 3),
+        }),
+        ..Default::default()
+    };
     let mut popup = RebuildPopup::new(draft);
     assert_eq!(popup.focus, "point_u");
     let initial = popup.signature_json(None, 0);
-    popup.surface_fields.get_mut("degree_u").unwrap().set_text(&[b'9' as u32]);
+    popup
+        .surface_fields
+        .get_mut("degree_u")
+        .unwrap()
+        .set_text(&[b'9' as u32]);
     let mut actions = Vec::new();
     assert!(popup.commit("degree_u", &mut actions));
     assert_eq!(popup.draft.surface.as_ref().unwrap().u, (10, 9));
     assert_eq!(popup.draft.surface.as_ref().unwrap().v, (10, 3));
-    assert!(actions.contains(&HostAction::CountsChanged { last_set: "DegreeU".into() }));
+    assert!(actions.contains(&HostAction::CountsChanged {
+        last_set: "DegreeU".into()
+    }));
     assert_ne!(popup.signature_json(None, 0), initial);
-    popup.surface_fields.get_mut("point_v").unwrap().set_text(&[b'2' as u32]);
+    popup
+        .surface_fields
+        .get_mut("point_v")
+        .unwrap()
+        .set_text(&[b'2' as u32]);
     assert!(popup.commit("point_v", &mut actions));
     assert_eq!(popup.draft.surface.as_ref().unwrap().v, (2, 1));
     assert_eq!(popup.draft.surface.as_ref().unwrap().u, (10, 9));
-    popup.surface_fields.get_mut("point_v").unwrap().set_text(&[b'2' as u32,b'5' as u32,b'7' as u32]);
+    popup.surface_fields.get_mut("point_v").unwrap().set_text(&[
+        b'2' as u32,
+        b'5' as u32,
+        b'7' as u32,
+    ]);
     assert!(!popup.commit("point_v", &mut actions));
     assert_eq!(popup.draft.surface.as_ref().unwrap().v, (2, 1));
     assert_eq!(popup.field_error.as_ref().unwrap().0, "point_v");
@@ -1062,23 +1081,58 @@ fn surface_uv_state_is_typed_independent_and_bounded() {
 
 #[test]
 fn surface_uv_ffi_labels_layout_focus_and_curve_compatibility() {
-    let (status, result) = ffi_call_json(0, OP_CURRENT_LABELS,
-        &json!({"surface":true,"counts":[[10,3,12,4],[10,3,16,4]]}), false);
+    let (status, result) = ffi_call_json(
+        0,
+        OP_CURRENT_LABELS,
+        &json!({"surface":true,"counts":[[10,3,12,4],[10,3,16,4]]}),
+        false,
+    );
     assert_eq!(status, STATUS_OK);
-    assert_eq!(result.unwrap()["labels"], json!(["Current: 10","Current: 3","Current: varies","Current: 4"]));
+    assert_eq!(
+        result.unwrap()["labels"],
+        json!(["Current: 10", "Current: 3", "Current: varies", "Current: 4"])
+    );
     let mut measure = linear_measure;
-    let lay = crate::rebuild_popup::compute_layout_for_kind(700.0, 800.0, 1.0, "", 0.0, ("", ""), true, &mut measure).unwrap();
-    for rid in ["point_u","degree_u","point_v","degree_v"] {
+    let lay = crate::rebuild_popup::compute_layout_for_kind(
+        700.0,
+        800.0,
+        1.0,
+        "",
+        0.0,
+        ("", ""),
+        true,
+        &mut measure,
+    )
+    .unwrap();
+    for rid in ["point_u", "degree_u", "point_v", "degree_v"] {
         let r = lay.targets[rid];
-        assert_eq!(hit_test(&lay.targets, lay.body, lay.dialog, r.x+r.w/2.0,r.y+r.h/2.0), rid);
+        assert_eq!(
+            hit_test(
+                &lay.targets,
+                lay.body,
+                lay.dialog,
+                r.x + r.w / 2.0,
+                r.y + r.h / 2.0
+            ),
+            rid
+        );
     }
     assert!(lay.targets["point_u"].y > lay.targets["point_v"].y);
     assert!(!lay.targets.contains_key("tangent"));
-    let mut draft = Draft::default();
-    draft.surface = Some(crate::rebuild_popup::SurfaceDraft { u:(10,3), v:(12,4) });
+    let draft = Draft {
+        surface: Some(crate::rebuild_popup::SurfaceDraft {
+            u: (10, 3),
+            v: (12, 4),
+        }),
+        ..Default::default()
+    };
     let mut popup = RebuildPopup::new(draft);
-    for expected in ["degree_u","point_v","degree_v","delete","create","cancel","ok","close","point_u"] {
-        popup.handle_key(700.0, 800.0, 1.0, None, "tab", "", false, &mut measure).unwrap();
+    for expected in [
+        "degree_u", "point_v", "degree_v", "delete", "create", "cancel", "ok", "close", "point_u",
+    ] {
+        popup
+            .handle_key(700.0, 800.0, 1.0, None, "tab", "", false, &mut measure)
+            .unwrap();
         assert_eq!(popup.focus, expected);
     }
 }

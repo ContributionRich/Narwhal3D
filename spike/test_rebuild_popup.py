@@ -563,6 +563,76 @@ try:
                 rp.close(ui)
     design.set_theme(saved_theme)
     print("PASS: Current readouts fit their columns in small and large panes, in both themes")
+    # Real host glue must preserve the independent native U/V state through the operator.
+    # This cannot run in Rust: bpy events, BLF painting and the document Undo owner are host APIs.
+    app = state.AppState()
+    app.ctx = Context(app.model)
+    surface = r3.NurbsSurface.Create(3, False, 4, 4, 4, 4)
+    for i in range(4):
+        for j in range(4):
+            surface.Points[i, j] = r3.Point4d(i * 3, j * 2, i - j, 1)
+    for k, value in enumerate((0, 0, 0, 1, 1, 1)):
+        surface.KnotsU[k] = value
+        surface.KnotsV[k] = value
+    assert surface.IsValid
+    app.model.add_object(surface, "Input", 0)
+    ui.app_state = app
+    original_surface = app.ctx.geom_by_name("Input").Encode()
+
+    def begin_surface():
+        ui._rebuild_last.update(DEFAULTS, PointCountU=4, DegreeU=3, PointCountV=10, DegreeV=3)
+        cmd = commands.RebuildCmd()
+        cmd.args = [["Input"]]
+        ui._rebuild_window = dict(command=cmd, key=ui._doc_key(), preview=(), kind="surface",
+                                  counts=[(4, 3, 4, 3)], closed=False,
+                                  message="Set U/V point counts and degrees, then click OK")
+        assert rp.open(ui)
+        return rp._popup
+
+    st = begin_surface()
+    assert st.surface and st.focus == "point_u"
+    assert set(rp.SURFACE_FIELDS) <= set(st.fields)
+    assert rp.current_labels([(4, 3, 4, 3)], surface=True) == (
+        "Current: 4", "Current: 3", "Current: 4", "Current: 3")
+    for expected_focus in ("degree_u", "point_v", "degree_v", "delete", "create",
+                           "cancel", "ok", "close", "point_u"):
+        send([ev("TAB")])
+        assert st.focus == expected_focus
+    for field, value in (("degree_u", "9"), ("point_v", "2")):
+        click(field + "_box")
+        send([ev("A", ctrl=True)] + typed(value) + [ev("TAB")])
+    assert (st.draft.point_count_u, st.draft.degree_u) == (10, 9)
+    assert (st.draft.point_count_v, st.draft.degree_v) == (2, 1)
+    assert app.ctx.geom_by_name("Input").Encode() == original_surface and undo_count(app) == 0
+    for width, height in ((420, 360), (900, 640)):
+        lay = rp._layout(st, ui, width, height)
+        for field in rp.SURFACE_FIELDS:
+            rect = lay.targets[field]
+            assert rp.hit(lay, rect.x + rect.w / 2, rect.y + rect.h / 2) == field
+        rec = Recorder()
+        snapshot = rp._signature(st, ui)
+        rp.paint_popup(ui, st, width, height, rec)
+        assert rp._signature(st, ui) == snapshot
+        labels = [op[2] for op in rec.ops if op[0] == "text"]
+        assert "SURFACE SETTINGS" in labels and "Preserve end tangent directions" not in labels
+    click("cancel")
+    assert not rp.is_open() and app.ctx.geom_by_name("Input").Encode() == original_surface
+    st = begin_surface()
+    for field, value in (("point_u", "6"), ("point_v", "7")):
+        click(field + "_box")
+        send([ev("A", ctrl=True)] + typed(value) + [ev("TAB")])
+    expected_surface = rebuild.rebuild_surface(app.ctx.geom_by_name("Input"), 6, 3, 7, 3)[0].Encode()
+    click("ok")
+    assert not rp.is_open() and ui._rebuild_window is None
+    names = curve_names(app.model)
+    assert len(names) == 1 and "Input" not in names
+    actual = app.ctx.geom_by_name(names[0])
+    assert isinstance(actual, r3.NurbsSurface) and actual.IsValid
+    assert (actual.Points.CountU, actual.Points.CountV, actual.Degree(0), actual.Degree(1)) == (6, 7, 3, 3)
+    assert actual.Encode() == expected_surface and undo_count(app) == 1
+    assert app.ctx.undo_last() == "Rebuild" and app.ctx.geom_by_name("Input").Encode() == original_surface
+    assert app.ctx.redo_last() == "Rebuild" and app.ctx.geom_by_name(names[0]).Encode() == expected_surface
+    print("PASS: native surface U/V popup editing, independent coupling, focus, painting, exact OK and one Undo/Redo")
 finally:
     if rp.is_open():
         rp.close(ui)
