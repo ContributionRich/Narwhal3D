@@ -1244,26 +1244,15 @@ def preview_picture(args, cursor, plane):
 
 
 def preview_revolve(args, cursor, plane, resolve=None, cmd=None):
-    """`Revolve` -- MEASURED (research_preview_14 P54): nothing at the axis start; at the
-    axis end a rubber line from the start to the cursor; at both angle prompts the axis
-    stays and a circle about the axis passes through the cursor (edge-on in Top it reads as
-    a line symmetric about the axis, the cursor's Y ignored). A guide runs from the axis to
-    the cursor's projection. The swept surface itself was too faint to measure: not drawn.
-    """
+    """`Revolve` -- display-only axis and angle-circle preview via required Rust packet."""
     pts = [a for a in args[1:3] if _is_point(a)]
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], cursor]]
-    out = [[pts[0], pts[1]]]
-    frame_fn = getattr(cmd, "angle_frame", None)
-    frame = frame_fn(resolve, plane) if callable(frame_fn) and len(args) >= 3 else None
-    if frame is None:
-        return out
-    # The circle lies in the plane through the axis START (the readout at cursor (2,2) in
-    # Top was y 0 for an axis along Y): the cursor is projected into that plane.
-    origin, axis, _ref = frame
-    return out + _axis_circle(origin, axis, cursor)
+    frame = None
+    if len(pts) == 2 and len(args) >= 3:
+        frame_fn = getattr(cmd, "angle_frame", None)
+        if callable(frame_fn):
+            frame = frame_fn(resolve, plane)
+    from .native_preview import revolve
+    return revolve(pts, cursor, frame=frame, segments=CIRCLE_SEGMENTS)
 
 
 def _axis_circle(origin, axis, cursor):
