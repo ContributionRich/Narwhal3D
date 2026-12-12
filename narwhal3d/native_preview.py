@@ -238,6 +238,7 @@ def pyramid(stage, plane, center, cursor, sides, *, inscribed=True,
         raise NativePreviewError(f"native pyramid preview protocol status {code}")
     if meta.rows > n + 1 or meta.offsets_len != meta.rows + 1 or meta.values > 3 * (3 * n + 1):
         raise NativePreviewError("native pyramid preview returned invalid size metadata")
+    expected = (meta.values, meta.rows, meta.offsets_len)
     pos = array.array("d", bytes(meta.values * 8))
     offs = (C.c_size_t * meta.offsets_len)()
     code = fn(stage, n, flags, buf, 19, (C.c_double * meta.values).from_buffer(pos),
@@ -246,10 +247,14 @@ def pyramid(stage, plane, center, cursor, sides, *, inscribed=True,
         raise PreviewInputError("native pyramid preview refused invalid or nonfinite input")
     if code != 0:
         raise NativePreviewError(f"native pyramid preview protocol status {code}")
+    if (meta.values, meta.rows, meta.offsets_len) != expected:
+        raise NativePreviewError("native pyramid preview returned inconsistent write metadata")
     if offs[0] != 0 or offs[meta.rows] * 3 != meta.values:
         raise NativePreviewError("native pyramid preview returned invalid row offsets")
     rows = []
     for i in range(meta.rows):
+        if offs[i + 1] < offs[i]:
+            raise NativePreviewError("native pyramid preview returned non-monotonic row offsets")
         a, b = offs[i] * 3, offs[i + 1] * 3
         rows.append(list(zip(pos[a:b:3], pos[a + 1:b:3], pos[a + 2:b:3])))
     _native_calls += 1

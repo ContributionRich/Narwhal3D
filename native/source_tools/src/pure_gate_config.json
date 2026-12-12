@@ -120,6 +120,7 @@
       "encoder_legacy_abi",
       "earclip24_golden",
       "preview24_golden",
+      "preview_compute_pyramid",
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
