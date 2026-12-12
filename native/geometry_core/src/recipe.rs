@@ -303,6 +303,8 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("cap", StrOrNull),
             opt("inner_radius", NumberOrNull),
             opt("inner_end_radius", NumberOrNull),
+            // Issue #510: intermediate (normalized_arc_length, radius) stations along the rail.
+            opt("stations", ListOrNull),
         ],
     ),
     (
@@ -1364,7 +1366,7 @@ mod tests {
         ));
         assert!(
             r.detail.contains(
-                "accepts only required (kind, rail, radius) and optional (xform, end_radius, blend, cap, inner_radius, inner_end_radius)"
+                "accepts only required (kind, rail, radius) and optional (xform, end_radius, blend, cap, inner_radius, inner_end_radius, stations)"
             ),
             "{}",
             r.detail

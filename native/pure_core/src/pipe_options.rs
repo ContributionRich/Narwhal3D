@@ -24,8 +24,10 @@ use std::ptr;
 use crate::{checked_slice, raw_span_is_valid};
 
 const MAX_TEXT_INPUT: usize = 4096;
+const MAX_PIPE_STATIONS: usize = 1024;
 const WALL_EQUAL_TOL: f64 = 1e-12;
 const TAPER_TOL: f64 = 1e-9;
+const STATION_DUP_TOL: f64 = 1e-6;
 
 /// C ABI status codes for `pipe_options` entry points.
 pub const PIPE_OK: i32 = 0;
@@ -35,6 +37,9 @@ pub const PIPE_ERR_EQUAL_WALLS: i32 = -3;
 pub const PIPE_ERR_INVALID_CAP: i32 = -4;
 pub const PIPE_ERR_INVALID_SIZE_MODE: i32 = -5;
 pub const PIPE_ERR_INVALID_BLEND: i32 = -6;
+pub const PIPE_ERR_INVALID_STATION_PARAM: i32 = -7;
+pub const PIPE_ERR_DUPLICATE_STATION: i32 = -8;
+pub const PIPE_ERR_THICK_WITH_STATIONS: i32 = -9;
 
 /// Size input interpretation for `Pipe` (`Diameter/Radius`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +74,9 @@ pub enum PipeOptionError {
     InvalidCap,
     InvalidSizeMode,
     InvalidBlend,
+    InvalidStationParam,
+    DuplicateStation,
+    ThickWithStations,
 }
 
 impl PipeOptionError {
@@ -79,6 +87,34 @@ impl PipeOptionError {
             Self::InvalidCap => PIPE_ERR_INVALID_CAP,
             Self::InvalidSizeMode => PIPE_ERR_INVALID_SIZE_MODE,
             Self::InvalidBlend => PIPE_ERR_INVALID_BLEND,
+            Self::InvalidStationParam => PIPE_ERR_INVALID_STATION_PARAM,
+            Self::DuplicateStation => PIPE_ERR_DUPLICATE_STATION,
+            Self::ThickWithStations => PIPE_ERR_THICK_WITH_STATIONS,
+        }
+    }
+}
+
+/// One validated interior radius station along a rail, parameterized by
+/// normalized rail arc length `param` in `(0, 1)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PipeStation {
+    pub param: f64,
+    pub radius: f64,
+}
+
+/// C ABI layout for `PipeStation`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PipeStationC {
+    pub param: f64,
+    pub radius: f64,
+}
+
+impl From<PipeStation> for PipeStationC {
+    fn from(s: PipeStation) -> Self {
+        Self {
+            param: s.param,
+            radius: s.radius,
         }
     }
 }
@@ -233,6 +269,98 @@ pub fn resolve_pipe_plan(
     })
 }
 
+/// Validate, convert to radius units, sort along the rail, and deduplicate-check
+/// interior radius stations `(normalized_arc_length, raw_size)`.
+///
+/// `OURS:` Stations are parameterized by normalized arc length in `(0, 1)`.
+/// Points within `STATION_DUP_TOL` (`1e-6`) of either rail endpoint (`0` or `1`)
+/// or of another station are explicitly refused as duplicates. `Thick=Yes` with
+/// interior stations is refused by name.
+pub fn normalize_pipe_stations(
+    stations: &[(f64, f64)],
+    mode: PipeSizeMode,
+    thick: bool,
+) -> Result<Vec<PipeStation>, PipeOptionError> {
+    if stations.is_empty() {
+        return Ok(Vec::new());
+    }
+    if thick {
+        return Err(PipeOptionError::ThickWithStations);
+    }
+    let mut out = Vec::with_capacity(stations.len());
+    for &(param, raw_size) in stations {
+        if !param.is_finite() || !(0.0..=1.0).contains(&param) {
+            return Err(PipeOptionError::InvalidStationParam);
+        }
+        if param <= STATION_DUP_TOL || param >= 1.0 - STATION_DUP_TOL {
+            return Err(PipeOptionError::DuplicateStation);
+        }
+        let radius = normalize_size_to_radius(raw_size, mode)?;
+        out.push(PipeStation { param, radius });
+    }
+    out.sort_by(|a, b| a.param.total_cmp(&b.param));
+    for pair in out.windows(2) {
+        if (pair[1].param - pair[0].param).abs() <= STATION_DUP_TOL {
+            return Err(PipeOptionError::DuplicateStation);
+        }
+    }
+    Ok(out)
+}
+
+/// Evaluate the piecewise variable-radius law at normalized arc length `s` in `[0, 1]`.
+///
+/// `OURS:` Multi-station blending applies the chosen `ShapeBlending` between each
+/// pair of neighbouring stations `(s_i, r_i) -> (s_{i+1}, r_{i+1})`:
+///   * `Global`: linear in rail arc length (`Law_Linear` per span).
+///   * `Local`: cubic Hermite S-curve (`3u^2 - 2u^3`, matching OCCT `Law_S` per
+///     span), giving zero slope at start, end, and every interior station.
+pub fn eval_pipe_radius_law(
+    start_radius: f64,
+    end_radius: f64,
+    sorted_stations: &[PipeStation],
+    blend: PipeBlendMode,
+    s: f64,
+) -> Result<f64, PipeOptionError> {
+    if !start_radius.is_finite()
+        || start_radius <= 0.0
+        || !end_radius.is_finite()
+        || end_radius <= 0.0
+    {
+        return Err(PipeOptionError::NonPositive);
+    }
+    if !s.is_finite() || !(0.0..=1.0).contains(&s) {
+        return Err(PipeOptionError::InvalidStationParam);
+    }
+    let mut prev_p = 0.0_f64;
+    let mut prev_r = start_radius;
+    for st in sorted_stations {
+        if !st.param.is_finite()
+            || st.param <= prev_p + STATION_DUP_TOL
+            || st.param >= 1.0 - STATION_DUP_TOL
+        {
+            return Err(PipeOptionError::DuplicateStation);
+        }
+        if !st.radius.is_finite() || st.radius <= 0.0 {
+            return Err(PipeOptionError::NonPositive);
+        }
+        if s <= st.param {
+            return Ok(eval_span(prev_p, prev_r, st.param, st.radius, blend, s));
+        }
+        prev_p = st.param;
+        prev_r = st.radius;
+    }
+    Ok(eval_span(prev_p, prev_r, 1.0, end_radius, blend, s))
+}
+
+fn eval_span(u0: f64, r0: f64, u1: f64, r1: f64, blend: PipeBlendMode, s: f64) -> f64 {
+    let u = ((s - u0) / (u1 - u0)).clamp(0.0, 1.0);
+    let weight = match blend {
+        PipeBlendMode::Global => u,
+        PipeBlendMode::Local => u * u * (3.0 - 2.0 * u),
+    };
+    r0 + (r1 - r0) * weight
+}
+
 fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
     if len == 0 {
         return None;
@@ -354,6 +482,67 @@ pub unsafe extern "C" fn narwhal_pure_core_pipe_plan_v1(
     ) {
         Ok(plan) => {
             unsafe { ptr::write(out_plan, PipePlanC::from(plan)) };
+            PIPE_OK
+        }
+        Err(err) => err.status_code(),
+    }
+}
+
+/// C ABI: validate, convert, sort, and deduplicate-check interior pipe radius stations.
+///
+/// Writes `count` sorted `PipeStationC` records into `out_stations` only when
+/// returning `PIPE_OK` (`0`).
+///
+/// # Safety
+/// `params_ptr` and `sizes_ptr` must reference `count` `f64` values (or be null
+/// when `count == 0`). `out_stations` must point to `out_capacity` writable,
+/// aligned `PipeStationC` slots (when `count > 0`) and must not overlap either
+/// input buffer.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_pipe_normalize_stations_v1(
+    params_ptr: *const f64,
+    sizes_ptr: *const f64,
+    count: usize,
+    is_diameter: u8,
+    thick: u8,
+    out_stations: *mut PipeStationC,
+    out_capacity: usize,
+) -> i32 {
+    if is_diameter > 1 || thick > 1 || count > MAX_PIPE_STATIONS || out_capacity < count {
+        return PIPE_ERR_INVALID_ABI;
+    }
+    if count == 0 {
+        return PIPE_OK;
+    }
+    if !raw_span_is_valid(params_ptr, count)
+        || !raw_span_is_valid(sizes_ptr, count)
+        || !raw_span_is_valid(out_stations.cast_const(), count)
+    {
+        return PIPE_ERR_INVALID_ABI;
+    }
+    let out_range = byte_range(out_stations.cast_const(), count);
+    if ranges_overlap(byte_range(params_ptr, count), out_range)
+        || ranges_overlap(byte_range(sizes_ptr, count), out_range)
+    {
+        return PIPE_ERR_INVALID_ABI;
+    }
+    let Some(params) = (unsafe { checked_slice(params_ptr, count) }) else {
+        return PIPE_ERR_INVALID_ABI;
+    };
+    let Some(sizes) = (unsafe { checked_slice(sizes_ptr, count) }) else {
+        return PIPE_ERR_INVALID_ABI;
+    };
+    let pairs: Vec<(f64, f64)> = params.iter().copied().zip(sizes.iter().copied()).collect();
+    let mode = if is_diameter != 0 {
+        PipeSizeMode::Diameter
+    } else {
+        PipeSizeMode::Radius
+    };
+    match normalize_pipe_stations(&pairs, mode, thick != 0) {
+        Ok(normalized) => {
+            for (idx, st) in normalized.into_iter().enumerate() {
+                unsafe { ptr::write(out_stations.add(idx), PipeStationC::from(st)) };
+            }
             PIPE_OK
         }
         Err(err) => err.status_code(),
@@ -519,5 +708,224 @@ mod tests {
         let rc_null =
             unsafe { narwhal_pure_core_pipe_radius_from_input_v1(1.0, 0, ptr::null_mut()) };
         assert_eq!(rc_null, PIPE_ERR_INVALID_ABI);
+    }
+
+    #[test]
+    fn stations_sort_convert_and_refuse_duplicates_and_thick() {
+        let sorted = normalize_pipe_stations(
+            &[(0.75, 6.0), (0.25, 4.0), (0.5, 8.0)],
+            PipeSizeMode::Diameter,
+            false,
+        )
+        .expect("unsorted diameter stations should normalize and sort");
+        assert_eq!(
+            sorted,
+            vec![
+                PipeStation {
+                    param: 0.25,
+                    radius: 2.0
+                },
+                PipeStation {
+                    param: 0.5,
+                    radius: 4.0
+                },
+                PipeStation {
+                    param: 0.75,
+                    radius: 3.0
+                },
+            ]
+        );
+
+        // Duplicate interior station refused
+        assert_eq!(
+            normalize_pipe_stations(
+                &[(0.5, 2.0), (0.5 + 5e-7, 3.0)],
+                PipeSizeMode::Radius,
+                false
+            ),
+            Err(PipeOptionError::DuplicateStation)
+        );
+        // Endpoint stations (at 0 or 1) refused as duplicates
+        assert_eq!(
+            normalize_pipe_stations(&[(0.0, 2.0)], PipeSizeMode::Radius, false),
+            Err(PipeOptionError::DuplicateStation)
+        );
+        assert_eq!(
+            normalize_pipe_stations(&[(1.0, 2.0)], PipeSizeMode::Radius, false),
+            Err(PipeOptionError::DuplicateStation)
+        );
+        // Out of range / non-finite param refused
+        assert_eq!(
+            normalize_pipe_stations(&[(-0.1, 2.0)], PipeSizeMode::Radius, false),
+            Err(PipeOptionError::InvalidStationParam)
+        );
+        assert_eq!(
+            normalize_pipe_stations(&[(f64::NAN, 2.0)], PipeSizeMode::Radius, false),
+            Err(PipeOptionError::InvalidStationParam)
+        );
+        // Non-positive radius refused
+        assert_eq!(
+            normalize_pipe_stations(&[(0.5, 0.0)], PipeSizeMode::Radius, false),
+            Err(PipeOptionError::NonPositive)
+        );
+        // Thick=Yes with stations refused by name, empty stations allowed
+        assert_eq!(
+            normalize_pipe_stations(&[(0.5, 2.0)], PipeSizeMode::Radius, true),
+            Err(PipeOptionError::ThickWithStations)
+        );
+        assert_eq!(
+            normalize_pipe_stations(&[], PipeSizeMode::Radius, true),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn radius_law_global_is_piecewise_linear_and_local_has_zero_slope_at_stations() {
+        let stations = vec![PipeStation {
+            param: 0.5,
+            radius: 2.0,
+        }];
+        // Endpoint and station exactness
+        for blend in [PipeBlendMode::Global, PipeBlendMode::Local] {
+            assert!(
+                (eval_pipe_radius_law(1.0, 1.0, &stations, blend, 0.0).unwrap() - 1.0).abs()
+                    < 1e-12
+            );
+            assert!(
+                (eval_pipe_radius_law(1.0, 1.0, &stations, blend, 0.5).unwrap() - 2.0).abs()
+                    < 1e-12
+            );
+            assert!(
+                (eval_pipe_radius_law(1.0, 1.0, &stations, blend, 1.0).unwrap() - 1.0).abs()
+                    < 1e-12
+            );
+        }
+
+        // Global: 3 interior points per span are exact linear interpolation in arc length
+        for &(s, expected) in &[
+            (0.125, 1.25),
+            (0.25, 1.5),
+            (0.375, 1.75),
+            (0.625, 1.75),
+            (0.75, 1.5),
+            (0.875, 1.25),
+        ] {
+            let r = eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Global, s).unwrap();
+            assert!(
+                (r - expected).abs() < 1e-12,
+                "Global at s={s}: got {r}, want {expected}"
+            );
+        }
+
+        // Local: finite-difference slope at start, interior station, and end is < 1e-4
+        let h = 1e-6;
+        let slope_start = (eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, h)
+            .unwrap()
+            - eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, 0.0).unwrap())
+            / h;
+        let slope_mid_left = (eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, 0.5)
+            .unwrap()
+            - eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, 0.5 - h).unwrap())
+            / h;
+        let slope_mid_right =
+            (eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, 0.5 + h).unwrap()
+                - eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, 0.5).unwrap())
+                / h;
+        let slope_end = (eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, 1.0)
+            .unwrap()
+            - eval_pipe_radius_law(1.0, 1.0, &stations, PipeBlendMode::Local, 1.0 - h).unwrap())
+            / h;
+        assert!(slope_start.abs() < 1e-4, "slope_start={slope_start}");
+        assert!(
+            slope_mid_left.abs() < 1e-4,
+            "slope_mid_left={slope_mid_left}"
+        );
+        assert!(
+            slope_mid_right.abs() < 1e-4,
+            "slope_mid_right={slope_mid_right}"
+        );
+        assert!(slope_end.abs() < 1e-4, "slope_end={slope_end}");
+    }
+
+    #[test]
+    fn ffi_normalize_stations_sorts_validates_and_rejects_bad_abi() {
+        let params = [0.75, 0.25];
+        let sizes = [6.0, 4.0];
+        let mut out = [MaybeUninit::<PipeStationC>::uninit(); 2];
+        let rc = unsafe {
+            narwhal_pure_core_pipe_normalize_stations_v1(
+                params.as_ptr(),
+                sizes.as_ptr(),
+                2,
+                1,
+                0,
+                out.as_mut_ptr().cast::<PipeStationC>(),
+                2,
+            )
+        };
+        assert_eq!(rc, PIPE_OK);
+        let s0 = unsafe { out[0].assume_init() };
+        let s1 = unsafe { out[1].assume_init() };
+        assert_eq!(s0.param, 0.25);
+        assert_eq!(s0.radius, 2.0);
+        assert_eq!(s1.param, 0.75);
+        assert_eq!(s1.radius, 3.0);
+
+        // Duplicate station returns PIPE_ERR_DUPLICATE_STATION
+        let dup_params = [0.5, 0.5];
+        let dup_rc = unsafe {
+            narwhal_pure_core_pipe_normalize_stations_v1(
+                dup_params.as_ptr(),
+                sizes.as_ptr(),
+                2,
+                0,
+                0,
+                out.as_mut_ptr().cast::<PipeStationC>(),
+                2,
+            )
+        };
+        assert_eq!(dup_rc, PIPE_ERR_DUPLICATE_STATION);
+
+        // Thick + stations returns PIPE_ERR_THICK_WITH_STATIONS
+        let thick_rc = unsafe {
+            narwhal_pure_core_pipe_normalize_stations_v1(
+                params.as_ptr(),
+                sizes.as_ptr(),
+                2,
+                0,
+                1,
+                out.as_mut_ptr().cast::<PipeStationC>(),
+                2,
+            )
+        };
+        assert_eq!(thick_rc, PIPE_ERR_THICK_WITH_STATIONS);
+
+        // Short capacity rejected
+        let cap_rc = unsafe {
+            narwhal_pure_core_pipe_normalize_stations_v1(
+                params.as_ptr(),
+                sizes.as_ptr(),
+                2,
+                0,
+                0,
+                out.as_mut_ptr().cast::<PipeStationC>(),
+                1,
+            )
+        };
+        assert_eq!(cap_rc, PIPE_ERR_INVALID_ABI);
+
+        // Empty count with null pointers succeeds
+        let empty_rc = unsafe {
+            narwhal_pure_core_pipe_normalize_stations_v1(
+                ptr::null(),
+                ptr::null(),
+                0,
+                0,
+                1,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(empty_rc, PIPE_OK);
     }
 }
