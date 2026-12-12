@@ -62,7 +62,8 @@ ROUND24_MODULES = {"native/pure_core/src/preview_primitives.rs"}
 
 POLYLINE_EXPORTS = ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_core_nearest_on_polyline", "narwhal_pure_core_polyline_samples", "narwhal_pure_core_polycurve_samples", "narwhal_pure_core_remove_join_cv_v1",
                     "narwhal_pure_core_offset_fit", "narwhal_pure_core_surface_offset", "narwhal_pure_core_surface_grid", "narwhal_pure_core_surface_display_params", "narwhal_pure_core_dxf_approx_points", "narwhal_pure_core_planar_area_centroid",
-                    "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_closed_curve_area_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1")
+                    "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_closed_curve_area_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1",
+                    "narwhal_pure_core_divide_abi_version", "narwhal_pure_core_divide_polyline_v1")
 
 
 def pe_fixture(*, parser_abi=2, missing="", svg_abi=14, alias_abi=1, dxf_abi=2, reader_abi=1):
@@ -109,7 +110,7 @@ class PackageTests(unittest.TestCase):
         # Path/AST metadata only: never load the golden corpora into this test.
         closure = gate.require_rust_public_closure(ROOT / "native/pure_core")
         self.assertEqual(set(closure), set(gate.RUST_INTEGRATION_FILES))
-        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 70)
+        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 71)
         for suite in ("coords_message_golden", "legacy_v1_cases", "interpolate32_properties", "curve_construction_host_cases", "options29_engine", "options29_ffi", "options29_prompt",
                       "options29_prompt_ffi", "options29_registration"):
             self.assertIn(suite, gate.RUST_INTEGRATION_SUITES)

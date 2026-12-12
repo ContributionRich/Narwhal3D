@@ -550,6 +550,7 @@ def verify_pure_core_identity(path: Path) -> dict[str, object]:
         "narwhal_pure_core_svgpath_owned_version": 14, "narwhal_pure_core_alias_identity": 1,
         "narwhal_pure_core_dxf_owned_abi_version": 2,
         "narwhal_pure_core_dxf_reader24_abi_version": 1,
+        "narwhal_pure_core_divide_abi_version": 1,
     })
     if any(identity["exports"].count(name) != 1 for name in PURE_CORE_PARSE_EXPORTS):
         raise VerificationError("Windows pure-core lacks required parser ABI exports")
@@ -557,7 +558,8 @@ def verify_pure_core_identity(path: Path) -> dict[str, object]:
         raise VerificationError("Windows pure-core lacks required retirement ABI exports")
     for name in ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_core_nearest_on_polyline", "narwhal_pure_core_polyline_samples", "narwhal_pure_core_polycurve_samples", "narwhal_pure_core_remove_join_cv_v1",
                  "narwhal_pure_core_offset_fit", "narwhal_pure_core_surface_offset", "narwhal_pure_core_surface_grid", "narwhal_pure_core_surface_display_params", "narwhal_pure_core_dxf_approx_points", "narwhal_pure_core_planar_area_centroid",
-                 "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_closed_curve_area_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1"):
+                 "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_closed_curve_area_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1",
+                 "narwhal_pure_core_divide_abi_version", "narwhal_pure_core_divide_polyline_v1"):
         if identity["exports"].count(name) != 1:
             raise VerificationError("Windows pure-core lacks additive curve record/nearest export: " + name)
     if sys.platform == "win32":

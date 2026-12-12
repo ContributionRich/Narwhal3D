@@ -143,6 +143,12 @@ def check_pure_consumers():
         if joint is None or list(joint[0]) != [0.,0.,0.,3.,3.,6.,6.,6.]:
             raise RuntimeError('required joint native deletion policy unavailable or invalid')
 
+    def divide():
+        from narwhal3d import divide as divide_mod
+        pts = divide_mod.by_count([(0., 0., 0.), (10., 0., 0.)], 2)
+        if pts != [(0., 0., 0.), (5., 0., 0.), (10., 0., 0.)]:
+            raise RuntimeError('required divide native placement returned invalid startup result')
+
 
     def nearest():
         import ctypes
@@ -201,7 +207,7 @@ def check_pure_consumers():
                          ('vector', vector), ('DXF', dxf), ('Tween', tween),
                          ('earclip', earclip), ('control preview', control_preview),
                          ('preview', preview), ('DXF reader', dxf_reader),
-                         ('joint', joint), ('nearest', nearest), ('options', option_framework)):
+                         ('joint', joint), ('divide', divide), ('nearest', nearest), ('options', option_framework)):
         try:
             probe()
         except Exception as error:
