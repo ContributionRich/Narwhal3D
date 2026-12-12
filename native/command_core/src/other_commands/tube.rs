@@ -32,8 +32,11 @@
 //! - The V1 record shapes, correlation/request rules, service correlation matching
 //!   and resource limits are this project's contract, not reference-CAD limits.
 //! - A non-positive wall radius or height is re-prompted (`InvalidWallRadius`,
-//!   `InvalidHeight`); non-finite user answers are re-prompted (`NonFinite`). The
-//!   Python command relies on the OCCT kernel to fail these later.
+//!   `InvalidHeight`). A non-finite scalar/point payload — including a derived
+//!   point distance that overflows — is a malformed envelope: it is rejected
+//!   (`NonFinite`, not retryable) without advancing the request watermark, so
+//!   the same `request_id` can be resent corrected. The Python command relies
+//!   on the OCCT kernel to fail these later.
 //! - Equal wall radii are refused terminally at height completion, exactly where
 //!   `TubeCmd._make` refuses them, with its message. A service reply that resolves
 //!   `inner_radius >= outer_radius` is rejected as an invalid reply instead.
@@ -996,20 +999,21 @@ pub mod v1 {
             )
         }
 
-        fn radius(&mut self, value: f64, field: FamilyFieldV1) -> StepOutcomeV1 {
+        fn radius(&mut self, value: f64, field: FamilyFieldV1) -> Result<StepOutcomeV1, ErrorV1> {
             if !value.is_finite() {
-                return self.retry(
+                return Err(self.error(
                     ErrorCodeV1::NonFinite,
+                    Some(self.correlation),
                     field,
                     "Tube: the wall radius is not finite",
-                );
+                ));
             }
             if value <= 0.0 {
-                return self.retry(
+                return Ok(self.retry(
                     ErrorCodeV1::InvalidWallRadius,
                     field,
                     "Tube: a wall radius must be positive",
-                );
+                ));
             }
             match field {
                 FamilyFieldV1::FirstWallRadius => {
@@ -1022,17 +1026,18 @@ pub mod v1 {
                 }
                 _ => unreachable!("only the two wall prompts take a radius"),
             }
-            StepOutcomeV1::AwaitInput {
+            Ok(StepOutcomeV1::AwaitInput {
                 prompt: self.prompt().expect("a radius stage has a next prompt"),
                 diagnostic: None,
                 actions: Vec::new(),
-            }
+            })
         }
 
         fn accept_height(&mut self, value: f64) -> Result<StepOutcomeV1, ErrorV1> {
             if !value.is_finite() {
-                return Ok(self.retry(
+                return Err(self.error(
                     ErrorCodeV1::NonFinite,
+                    Some(self.correlation),
                     FamilyFieldV1::Height,
                     "Tube: the height is not finite",
                 ));
@@ -1130,7 +1135,7 @@ pub mod v1 {
                 }
                 ParsedInputV1::FirstWallRadius(value) => {
                     if self.stage == StageV1::FirstWallRadius {
-                        Ok(self.radius(value, FamilyFieldV1::FirstWallRadius))
+                        self.radius(value, FamilyFieldV1::FirstWallRadius)
                     } else {
                         Ok(self.retry(
                             ErrorCodeV1::UnsupportedRoute,
@@ -1141,7 +1146,7 @@ pub mod v1 {
                 }
                 ParsedInputV1::SecondWallRadius(value) => {
                     if self.stage == StageV1::SecondWallRadius {
-                        Ok(self.radius(value, FamilyFieldV1::SecondWallRadius))
+                        self.radius(value, FamilyFieldV1::SecondWallRadius)
                     } else {
                         Ok(self.retry(
                             ErrorCodeV1::UnsupportedRoute,
@@ -1173,8 +1178,9 @@ pub mod v1 {
                 StageV1::Service | StageV1::Closed => unreachable!("handled by feed_parsed"),
             };
             if !point.iter().all(|v| v.is_finite()) {
-                return Ok(self.retry(
+                return Err(self.error(
                     ErrorCodeV1::NonFinite,
+                    Some(self.correlation),
                     field,
                     "Tube: the point is not finite",
                 ));
@@ -1198,7 +1204,7 @@ pub mod v1 {
             let distance = crate::text::dist(base, point);
             match self.stage {
                 StageV1::FirstWallRadius | StageV1::SecondWallRadius => {
-                    Ok(self.radius(distance, field))
+                    self.radius(distance, field)
                 }
                 StageV1::Height => self.accept_height(distance),
                 StageV1::BaseCenter | StageV1::Service | StageV1::Closed => {
@@ -1214,10 +1220,8 @@ pub mod v1 {
                     FamilyFieldV1::BaseCenter,
                     "Tube: a number cannot answer the base centre prompt",
                 )),
-                StageV1::FirstWallRadius => Ok(self.radius(value, FamilyFieldV1::FirstWallRadius)),
-                StageV1::SecondWallRadius => {
-                    Ok(self.radius(value, FamilyFieldV1::SecondWallRadius))
-                }
+                StageV1::FirstWallRadius => self.radius(value, FamilyFieldV1::FirstWallRadius),
+                StageV1::SecondWallRadius => self.radius(value, FamilyFieldV1::SecondWallRadius),
                 StageV1::Height => self.accept_height(value),
                 StageV1::Service | StageV1::Closed => unreachable!("handled by feed_parsed"),
             }
@@ -1528,6 +1532,33 @@ pub mod v1 {
                         "Tube: unsupported service reply schema version",
                         false,
                     ));
+                }
+                if let FamilyServiceResultV1::TubeResolved {
+                    frame,
+                    inner_radius,
+                    outer_radius,
+                    height,
+                } = &reply.result
+                {
+                    if !frame.is_finite() {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::NonFinite,
+                            Some(correlation),
+                            FamilyFieldV1::CPlane,
+                            "Tube: the resolved frame is not finite",
+                            false,
+                        ));
+                    }
+                    if !inner_radius.is_finite() || !outer_radius.is_finite() || !height.is_finite()
+                    {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::NonFinite,
+                            Some(correlation),
+                            FamilyFieldV1::ServiceReply,
+                            "Tube: the resolved solid is not finite",
+                            false,
+                        ));
+                    }
                 }
             }
         }

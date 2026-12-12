@@ -643,6 +643,62 @@ fn operand_budgets_count_nested_components_without_advancing_on_rejection() {
 }
 
 #[test]
+fn nonfinite_derived_distance_is_rejected_without_advancing() {
+    // Both endpoints are finite, but their difference overflows f64, so the
+    // derived radius/height is non-finite: a malformed envelope, rejected
+    // without advancing so the same request_id can be corrected and resent.
+    let mut driver = Driver::new();
+    driver.feed(ParsedInputV1::BaseCenter([-1.0e308, 0.0, 0.0]));
+    let accepted = driver.session.correlation().request_id;
+    let error = driver
+        .try_feed(ParsedInputV1::Point([1.0e308, 0.0, 0.0]))
+        .expect_err("an overflowing derived radius is rejected");
+    assert_eq!(error.code, ErrorCodeV1::NonFinite);
+    assert!(!error.retryable);
+    assert_eq!(driver.session.correlation().request_id, accepted);
+    assert_eq!(
+        driver.session.prompt(),
+        Some(FamilyPromptV1::FirstWallRadius)
+    );
+    let step = driver.feed(ParsedInputV1::FirstWallRadius(3.0));
+    assert_eq!(prompt(&step), FamilyPromptV1::SecondWallRadius);
+    driver.feed(ParsedInputV1::SecondWallRadius(1.0));
+    let accepted = driver.session.correlation().request_id;
+    let error = driver
+        .try_feed(ParsedInputV1::Point([1.0e308, 0.0, 0.0]))
+        .expect_err("an overflowing derived height is rejected");
+    assert_eq!(error.code, ErrorCodeV1::NonFinite);
+    assert!(!error.retryable);
+    assert_eq!(driver.session.correlation().request_id, accepted);
+    assert_eq!(driver.session.prompt(), Some(FamilyPromptV1::Height));
+    match driver.feed(ParsedInputV1::Height(2.0)).outcome {
+        StepOutcomeV1::AwaitService { .. } => {}
+        other => panic!("expected AwaitService, got {other:?}"),
+    }
+}
+
+#[test]
+fn nonfinite_service_reply_is_rejected_then_a_corrected_reply_succeeds_once() {
+    let mut driver = Driver::new();
+    let request = driver.reach_service(3.0, 1.0, 2.0);
+    let mut bad = resolve(&request);
+    bad.result = FamilyServiceResultV1::TubeResolved {
+        frame: CPlaneFrameV1::WORLD_TOP,
+        inner_radius: f64::NAN,
+        outer_radius: 3.0,
+        height: 2.0,
+    };
+    let accepted = driver.session.correlation().request_id;
+    let error = driver.try_reply(bad).expect_err("a non-finite reply");
+    assert_eq!(error.code, ErrorCodeV1::NonFinite);
+    assert!(!error.retryable);
+    assert_eq!(driver.session.correlation().request_id, accepted);
+    assert!(driver.session.pending_service().is_some());
+    let plan = ready(&driver.reply(resolve(&request)));
+    plan.validate().unwrap();
+}
+
+#[test]
 fn a_point_answers_a_distance_step_from_the_base_centre() {
     let mut driver = Driver::new();
     driver.feed(ParsedInputV1::Point([0.0, 0.0, 0.0]));
@@ -820,6 +876,26 @@ fn text_and_plan_limits_are_exact() {
             component: None,
         };
         MAX_RECORDS + 1
+    ];
+    assert_eq!(
+        plan.validate().unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
+    );
+
+    // Plan operands count their nested component records too.
+    let mut plan = plan_for(3.0, 1.0, 2.0);
+    plan.expected_operands = vec![
+        OperandRefV1 {
+            object_id: [1; 16],
+            revision: 1,
+            component: Some(ComponentRefV1 {
+                owner_id: [2; 16],
+                kind: ComponentKindV1::Face,
+                occurrence: 0,
+                revision: 1,
+            }),
+        };
+        MAX_RECORDS / 2 + 1
     ];
     assert_eq!(
         plan.validate().unwrap_err().code,
