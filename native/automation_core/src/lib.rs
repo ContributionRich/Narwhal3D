@@ -315,7 +315,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             context,
         } => match conversation.external_modeling(binding, request_id, batch, context) {
             Ok(v) => Ok(v),
-            Err(code) => match conversation.last_modeling_scope_violation() {
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
                 Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
                 None => Err(code),
             },
@@ -420,7 +420,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             allow,
         } => match conversation.decide_modeling(ticket, binding, current, allow) {
             Ok(v) => Ok(v),
-            Err(code) => match conversation.last_modeling_scope_violation() {
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
                 Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
                 None => Err(code),
             },
@@ -431,7 +431,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
         } => match conversation.consume_modeling(ticket, binding, current) {
             Ok(v) => Ok(v),
-            Err(code) => match conversation.last_modeling_scope_violation() {
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
                 Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
                 None => Err(code),
             },

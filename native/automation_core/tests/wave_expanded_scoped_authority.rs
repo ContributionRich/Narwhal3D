@@ -1082,6 +1082,49 @@ fn ffi_dispatch_round_trip_and_external_modeling_violation_payload() {
     assert_eq!(ext_refused["violation"]["offending_uuid"], UUID_A);
     assert_eq!(ext_refused["diagnostic"]["category"], "permission_denied");
 
+    // An unrelated non-scope FFI error immediately following a scope violation
+    // must NOT carry a stale `violation` payload.
+    let stale_binding = binding("doc-other-stale", true);
+    let non_scope_err = ffi_exchange(
+        handle,
+        json!({
+            "op": "external_modeling",
+            "binding": stale_binding,
+            "request_id": "mcp-req-stale-binding",
+            "batch": Batch {
+                label: "stale_binding_batch".into(),
+                steps: vec![transform_step("stale_step", UUID_A, None, true)],
+            },
+            "context": ctx,
+        }),
+    );
+    assert_eq!(non_scope_err["status"], "failed");
+    assert_eq!(non_scope_err["code"], "modeling_context_stale");
+    assert!(
+        non_scope_err.get("violation").is_none(),
+        "stale violation leaked onto non-scope error: {non_scope_err}"
+    );
+
+    let bogus_ticket_err = ffi_exchange(
+        handle,
+        json!({
+            "op": "consume_modeling",
+            "ticket": {
+                "owner": {"conversation": handle, "generation": 999, "request": 1},
+                "call_id": "nonexistent",
+                "serial": 1,
+            },
+            "binding": b,
+            "current": ctx,
+        }),
+    );
+    assert_eq!(bogus_ticket_err["status"], "failed");
+    assert_eq!(bogus_ticket_err["code"], "stale_modeling_ticket");
+    assert!(
+        bogus_ticket_err.get("violation").is_none(),
+        "stale violation leaked onto stale_modeling_ticket: {bogus_ticket_err}"
+    );
+
     let revoke_resp = ffi_exchange(handle, json!({"op": "revoke_modeling_scope", "binding": b}));
     assert_eq!(revoke_resp["status"], "modeling_scope_revoked");
     assert_eq!(revoke_resp["revoked"], true);

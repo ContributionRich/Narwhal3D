@@ -786,6 +786,7 @@ impl Conversation {
         batch: crate::modeling::Batch,
         context: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         if binding != self.binding
             || context.document_session != binding.document_context
             || !binding.allow_reads
@@ -1004,6 +1005,14 @@ impl Conversation {
     ) -> Option<&crate::scoped_authority::ScopeViolation> {
         self.modeling.last_scope_violation()
     }
+    pub fn take_modeling_scope_violation(
+        &mut self,
+        code: &str,
+    ) -> Option<crate::scoped_authority::ScopeViolation> {
+        self.modeling
+            .take_scope_violation()
+            .filter(|v| v.code == code)
+    }
     fn modeling_binding(&self, binding: &Binding, owner: &Token) -> Result<(), &'static str> {
         if binding != &self.binding
             || owner.conversation != self.id
@@ -1020,6 +1029,7 @@ impl Conversation {
         call_id: String,
         context: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &owner)?;
         if context.document_session != binding.document_context {
             return Err("modeling_context_stale");
@@ -1039,7 +1049,10 @@ impl Conversation {
                 Err(code)
             }
             Err(code) => {
-                let violation = self.modeling.last_scope_violation().cloned();
+                let violation = self
+                    .modeling
+                    .take_scope_violation()
+                    .filter(|v| v.code == code);
                 let output = match &violation {
                     Some(v) => v.to_tool_output(),
                     None => {
@@ -1068,6 +1081,7 @@ impl Conversation {
         current: crate::modeling::Context,
         allow: bool,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &ticket.owner)?;
         self.modeling.decide(&ticket, &current, allow)
     }
@@ -1077,6 +1091,7 @@ impl Conversation {
         binding: Binding,
         current: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &ticket.owner)?;
         self.modeling.consume(&ticket, &current)
     }

@@ -957,6 +957,12 @@ impl Gate {
     pub fn last_scope_violation(&self) -> Option<&crate::scoped_authority::ScopeViolation> {
         self.last_scope_violation.as_ref()
     }
+    pub fn take_scope_violation(&mut self) -> Option<crate::scoped_authority::ScopeViolation> {
+        self.last_scope_violation.take()
+    }
+    pub fn clear_scope_violation(&mut self) {
+        self.last_scope_violation = None;
+    }
     pub fn set_mode(&mut self, mode: Mode) -> Result<Value, &'static str> {
         if self.records.values().any(|r| r.state != State::Finished) {
             return Err("modeling_pending");
