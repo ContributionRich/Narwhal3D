@@ -1,7 +1,7 @@
-//! Command families outside the shared protocol.
+//! Offline native command-state/planning modules.
 //!
-//! Each sibling owns a family-local session with its own typed states. These
-//! modules are offline foundations: they are not `CommandId`s, are not in the
-//! catalog and are not reachable from the C ABI. Production activation is
-//! deferred until a separately qualified host route exists.
+//! Each sibling owns its family-local versioned Rust session namespace.
+//! No root facade, production CommandId or C ABI route is registered here.
+//! Production activation requires separately qualified host integration.
 pub mod edgesrf;
+pub mod srfpt;
