@@ -442,6 +442,54 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Hover Highlight Snapshot ABI 1 (#826): viewport hover highlight choice
+ * precedence, validity masks, and geometry assembly.
+ * ProjectedPoint=24, Span=8, TargetDesc=24, Request=112, PointSquare=32,
+ * Point2D=16, SnapshotMeta=128 bytes on 64-bit targets.
+ * flags: bit 0=HAS_CHOICE, bit 1=GUIDE_PRESENT; other bits/reserved must be 0.
+ * Buffers must be aligned and pairwise non-overlapping with every output.
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE, 3 ERR_SHORT (writes required counts
+ * to *out_meta with zero writes to geometry buffers), 4 ERR_BOUND. */
+typedef struct NarwhalHoverProjectedPoint {
+    double x, y;
+    uint32_t valid, reserved;
+} NarwhalHoverProjectedPoint;
+typedef struct NarwhalHoverSpan {
+    uint32_t start, len;
+} NarwhalHoverSpan;
+typedef struct NarwhalHoverTargetDesc {
+    uint32_t point_start, point_count;
+    uint32_t polyline_start, polyline_count;
+    uint32_t triangle_start, triangle_count;
+} NarwhalHoverTargetDesc;
+typedef struct NarwhalHoverRequest {
+    uint64_t revision, min_revision;
+    double color[4];
+    NarwhalHoverTargetDesc choice;
+    NarwhalHoverTargetDesc base;
+    uint32_t ext_ghost_polyline_start, ext_ghost_polyline_count;
+    uint32_t flags, reserved;
+} NarwhalHoverRequest;
+typedef struct NarwhalHoverPointSquare {
+    double x0, y0, x1, y1;
+} NarwhalHoverPointSquare;
+typedef struct NarwhalHoverPoint2D {
+    double x, y;
+} NarwhalHoverPoint2D;
+typedef struct NarwhalHoverSnapshotMeta {
+    uint64_t revision, point_square_count, line_vertex_count, tri_vertex_count;
+    double point_color[4], line_color[4], face_color[4];
+} NarwhalHoverSnapshotMeta;
+uint32_t narwhal_ui_hover_highlight_abi(void);
+uint32_t narwhal_ui_hover_highlight_snapshot(
+    const NarwhalHoverRequest *request, size_t request_bytes,
+    const NarwhalHoverProjectedPoint *projected_points, size_t projected_point_count,
+    const NarwhalHoverSpan *polylines, size_t polyline_count,
+    NarwhalHoverPointSquare *out_point_squares, size_t point_square_capacity,
+    NarwhalHoverPoint2D *out_line_vertices, size_t line_vertex_capacity,
+    NarwhalHoverPoint2D *out_tri_vertices, size_t tri_vertex_capacity,
+    NarwhalHoverSnapshotMeta *out_meta, size_t meta_bytes);
+
 #ifdef __cplusplus
 }
 #endif
