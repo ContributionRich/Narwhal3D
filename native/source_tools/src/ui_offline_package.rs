@@ -1,25 +1,27 @@
-//! UI designer bundle stage integrity, offline resource closure and ZIP coverage.
+//! UI designer bundle stage integrity and offline resource closure.
 //!
-//! Caller policy ported from `scripts/build_ui_bundle.py`: `icon_names`,
-//! `validate_stage`, `validate_zip` and `make_zip`. This module owns only the UI
-//! manifest/input/hash/byte coverage, recursive icon references, document-relative
-//! DOM versus stylesheet-relative CSS URL resolution, network-API refusal and UI ZIP
-//! coverage/content policy. It owns no generic ZIP extraction and applies no Windows
-//! EXE footer/manifest/identity admission.
+//! Caller policy ported from `scripts/build_ui_bundle.py`: `icon_names` and
+//! `validate_stage`. This module owns only the UI manifest/input/hash/byte
+//! coverage, recursive icon references, document-relative DOM versus
+//! stylesheet-relative CSS URL resolution and network-API refusal. It owns no
+//! ZIP parsing/writing and applies no Windows EXE footer/manifest/identity
+//! admission.
 //!
-//! ZIP byte machinery: the qualified shared boundary is the proposed
-//! `packaging/windows/portable/src/archive.rs` (`inspect_zip`, bounded `read_member`,
-//! `write_zip`, `ArchiveLimits`) owned by T10, which is not present at this pin. Until
-//! that boundary lands this module uses the `zip` crate (the same bounded ordinary-ZIP
-//! machinery, including ZIP64 reads) behind the `ArchiveLimits` budgets below; switching
-//! to the T10 signatures must not change any UI policy in this file. The original UI
-//! budgets are preserved exactly: 16 MiB per file and 128 MiB total.
+//! ZIP activation is deliberately NOT provided here. The qualified shared
+//! boundary is the proposed `packaging/windows/portable/src/archive.rs`
+//! (`inspect_zip`, bounded `read_member`, `write_zip`, `ArchiveLimits`) owned
+//! by T10, which is not present at this pin. Issue #807 forbids a second
+//! ZIP parser/helper (including a direct `zip`-crate substitute) before that
+//! contract lands, so `validate_zip`/`make_zip` below fail closed. Production
+//! `scripts/build_ui_bundle.py` therefore retains its original Python
+//! `validate_zip`/`make_zip` bodies until T10 lands; only the offline stage
+//! policy is routed to Rust. The UI budgets below (16 MiB per file, 128 MiB
+//! total) are the values to pass to T10's `ArchiveLimits` at activation time.
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -28,7 +30,9 @@ pub const MAX_FILE: u64 = 16 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 128 * 1024 * 1024;
 pub const NAME: &str = "Narwhal3D-UI-Designer";
 
-/// UI caller's ZIP budgets, passed to the shared archive boundary unchanged.
+/// UI caller's ZIP budgets to pass to T10's shared archive boundary unchanged
+/// when production ZIP activation lands. Defining the budgets is not a ZIP
+/// implementation; no parser/writer is provided by this module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArchiveLimits {
     pub max_file_bytes: u64,
@@ -349,170 +353,21 @@ pub fn validate_stage(stage: &Path, expected_inputs: &Value) -> Result<usize, St
     Ok(entries.len())
 }
 
-fn zip_error(error: &zip::result::ZipError) -> String {
-    error.to_string()
+/// Failure for every ZIP action: production ZIP activation waits for the one
+/// qualified T10 shared boundary. No second parser/helper is substituted here.
+const ZIP_PENDING: &str = "ZIP activation pending T10 shared archive boundary \
+    (packaging/windows/portable/src/archive.rs inspect_zip/read_member/write_zip): \
+    production ZIP remains on the retained Python caller until that contract lands";
+
+/// Not activated: see [`ZIP_PENDING`]. Kept as a named, fail-closed stub so
+/// dispatch callers get an explicit refusal instead of a substitute parser.
+pub fn validate_zip(_path: &Path, _stage: &Path) -> Result<usize, String> {
+    Err(ZIP_PENDING.to_string())
 }
 
-/// Total central-directory entries declared by the end record (ZIP64 aware).
-/// The `zip` crate indexes members by name, so a duplicated name collapses to
-/// one entry there; comparing this raw total against the indexed count is how
-/// duplicate members (which Python's `namelist()` exposes) are refused.
-fn declared_entry_count(path: &Path) -> Result<u64, String> {
-    use std::io::{Seek, SeekFrom};
-    let mut file =
-        fs::File::open(path).map_err(|e| format!("ZIP open failed: {}: {e}", path.display()))?;
-    let length = file.metadata().map_err(|e| e.to_string())?.len();
-    let tail_size = length.min(65_557);
-    file.seek(SeekFrom::Start(length - tail_size))
-        .map_err(|e| e.to_string())?;
-    let mut tail = vec![0u8; tail_size as usize];
-    file.read_exact(&mut tail).map_err(|e| e.to_string())?;
-    let signature = tail
-        .windows(4)
-        .rposition(|window| window == b"PK\x05\x06")
-        .ok_or("ZIP end record missing")?;
-    let end = &tail[signature..];
-    if end.len() < 22 {
-        return Err("truncated ZIP end record".to_string());
-    }
-    let total = u64::from(u16::from_le_bytes([end[10], end[11]]));
-    if total != 0xFFFF {
-        return Ok(total);
-    }
-    let end_position = length - tail_size + signature as u64;
-    if end_position < 20 {
-        return Err("ZIP64 locator missing".to_string());
-    }
-    file.seek(SeekFrom::Start(end_position - 20))
-        .map_err(|e| e.to_string())?;
-    let mut locator = [0u8; 20];
-    file.read_exact(&mut locator).map_err(|e| e.to_string())?;
-    if &locator[..4] != b"PK\x06\x07" {
-        return Err("ZIP64 locator missing".to_string());
-    }
-    let record_offset = u64::from_le_bytes(locator[8..16].try_into().unwrap());
-    file.seek(SeekFrom::Start(record_offset))
-        .map_err(|e| e.to_string())?;
-    let mut record = [0u8; 56];
-    file.read_exact(&mut record).map_err(|e| e.to_string())?;
-    if &record[..4] != b"PK\x06\x06" {
-        return Err("ZIP64 end record missing".to_string());
-    }
-    Ok(u64::from_le_bytes(record[32..40].try_into().unwrap()))
-}
-
-/// Fully consumed/CRC-checked admission of a UI ZIP against the stage directory,
-/// with the exact expected-member coverage enforced separately by this UI policy.
-pub fn validate_zip(path: &Path, stage: &Path) -> Result<usize, String> {
-    let (expected, _) = walk_stage(stage)?;
-    let file =
-        fs::File::open(path).map_err(|e| format!("ZIP open failed: {}: {e}", path.display()))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("ZIP CRC failure: invalid archive: {}", zip_error(&e)))?;
-    let mut names: Vec<String> = Vec::new();
-    for index in 0..archive.len() {
-        let member = archive
-            .by_index(index)
-            .map_err(|e| format!("ZIP CRC failure: invalid archive: {}", zip_error(&e)))?;
-        names.push(member.name().to_owned());
-    }
-    if names.len() != names.iter().collect::<BTreeSet<_>>().len()
-        || declared_entry_count(path)? != archive.len() as u64
-    {
-        return Err("duplicate ZIP member".to_string());
-    }
-    let wanted: BTreeSet<String> = expected
-        .keys()
-        .map(|name| format!("{NAME}/{name}"))
-        .collect();
-    if names.iter().cloned().collect::<BTreeSet<_>>() != wanted {
-        return Err("ZIP coverage mismatch".to_string());
-    }
-    let mut declared_total: u64 = 0;
-    for index in 0..archive.len() {
-        let member = archive
-            .by_index(index)
-            .map_err(|e| format!("ZIP CRC failure: invalid archive: {}", zip_error(&e)))?;
-        declared_total = declared_total
-            .checked_add(member.size())
-            .ok_or("ZIP uncompressed size limit")?;
-        if declared_total > UI_ARCHIVE_LIMITS.max_total_bytes {
-            return Err("ZIP uncompressed size limit".to_string());
-        }
-    }
-    let prefix = format!("{NAME}/");
-    for index in 0..archive.len() {
-        let (full_name, member_is_symlink) = {
-            let member = archive
-                .by_index(index)
-                .map_err(|e| format!("ZIP CRC failure: invalid archive: {}", zip_error(&e)))?;
-            (
-                member.name().to_owned(),
-                member.is_symlink()
-                    || member
-                        .unix_mode()
-                        .is_some_and(|mode| mode & 0o170000 == 0o120000),
-            )
-        };
-        safe_name(&full_name)?;
-        if member_is_symlink {
-            return Err("ZIP symlink refused".to_string());
-        }
-        let rel = full_name
-            .strip_prefix(&prefix)
-            .ok_or("ZIP coverage mismatch")?
-            .to_owned();
-        let expected_path = expected
-            .get(&rel)
-            .ok_or_else(|| format!("ZIP content mismatch: {rel}"))?;
-        let expected_bytes =
-            fs::read(expected_path).map_err(|e| format!("ZIP content mismatch: {rel}: {e}"))?;
-        let mut member = archive.by_index(index).map_err(|e| {
-            format!(
-                "ZIP CRC failure: ZIP content mismatch: {rel}: {}",
-                zip_error(&e)
-            )
-        })?;
-        let mut actual = Vec::new();
-        // Bounded read: one byte past the expected length is enough to prove a
-        // mismatch; reading to member EOF is what makes the zip crate verify CRC.
-        let limit = (expected_bytes.len() as u64).saturating_add(1);
-        member
-            .by_ref()
-            .take(limit)
-            .read_to_end(&mut actual)
-            .map_err(|e| format!("ZIP CRC failure: ZIP content mismatch: {rel}: {e}"))?;
-        if actual != expected_bytes {
-            return Err(format!("ZIP content mismatch: {rel}"));
-        }
-    }
-    // Every member was fully consumed above, so its CRC was verified on read.
-    Ok(archive.len())
-}
-
-/// Write the stage directory as a deflated UI ZIP under the `NAME/` prefix,
-/// then fully validate it, exactly as the Python `make_zip` did.
-pub fn make_zip(path: &Path, stage: &Path) -> Result<usize, String> {
-    let (expected, _) = walk_stage(stage)?;
-    let file = fs::File::create(path)
-        .map_err(|e| format!("ZIP create failed: {}: {e}", path.display()))?;
-    let mut writer = zip::write::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .large_file(true);
-    for rel in expected.keys() {
-        let mut input = fs::File::open(stage.join(rel))
-            .map_err(|e| format!("ZIP input unreadable: {rel}: {e}"))?;
-        writer
-            .start_file(format!("{NAME}/{rel}"), options)
-            .map_err(|e| format!("ZIP write failed: {rel}: {}", zip_error(&e)))?;
-        std::io::copy(&mut input, &mut writer)
-            .map_err(|e| format!("ZIP write failed: {rel}: {e}"))?;
-    }
-    writer
-        .finish()
-        .map_err(|e| format!("ZIP finish failed: {}", zip_error(&e)))?;
-    validate_zip(path, stage)
+/// Not activated: see [`ZIP_PENDING`]. Must not create/truncate the output.
+pub fn make_zip(_path: &Path, _stage: &Path) -> Result<usize, String> {
+    Err(ZIP_PENDING.to_string())
 }
 
 pub fn dispatch(request: &Value) -> Result<Value, String> {

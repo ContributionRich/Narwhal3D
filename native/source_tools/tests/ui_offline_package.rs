@@ -1,19 +1,20 @@
 //! Focused Rust contracts for the UI offline package port. These mirror the
-//! stage/ZIP mutants of `spike/test_ui_bundle.py` (source omission resealed,
-//! referenced-icon omission without a manifest hint, content tamper, ZIP
-//! omission/traversal/duplicate/forbidden members, document-relative DOM URLs
-//! versus stylesheet-relative CSS URLs, and network/missing-resource refusal)
-//! against the production Rust caller in `ui_offline_package`.
+//! stage mutants of `spike/test_ui_bundle.py` (source omission resealed,
+//! referenced-icon omission without a manifest hint, content tamper,
+//! document-relative DOM URLs versus stylesheet-relative CSS URLs, and
+//! network/missing-resource refusal) against the production Rust caller in
+//! `ui_offline_package`. ZIP mutants remain covered by the retained Python
+//! caller in `spike/test_ui_bundle.py`; here ZIP activation must fail closed
+//! pending the T10 shared archive boundary (no substitute parser).
 use narwhal_source_tools::sha;
 use narwhal_source_tools::ui_offline_package::{
-    icon_names, make_zip, safe_name, validate_stage, validate_zip, MAX_FILE, NAME,
+    icon_names, make_zip, safe_name, validate_stage, validate_zip, MAX_FILE,
 };
 use serde_json::{json, Map, Value};
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -367,103 +368,28 @@ fn symlink_in_stage_refused() {
     assert!(error.contains("symlink in stage"), "{error}");
 }
 
-fn craft_zip(zip_path: &Path, stage: &Path, mode: &str) {
-    let script = r#"
-import sys, warnings, zipfile
-from pathlib import Path
-stage = Path(sys.argv[1]); out = sys.argv[2]; mode = sys.argv[3]
-files = [p for p in sorted(stage.rglob("*")) if p.is_file()]
-name = "Narwhal3D-UI-Designer"
-entries = [(name + "/" + p.relative_to(stage).as_posix(), p.read_bytes()) for p in files]
-compression = zipfile.ZIP_STORED if mode == "stored" else zipfile.ZIP_DEFLATED
-if mode == "omit":
-    entries = entries[:-1]
-elif mode == "traversal":
-    entries = entries + [("../escape", b"bad")]
-elif mode == "duplicate":
-    entries = entries + [entries[0]]
-elif mode == "forbidden":
-    entries = entries + [(name + "/More_Data/private.png", b"bad")]
-elif mode == "content":
-    entries[0] = (entries[0][0], b"tampered content")
-with warnings.catch_warnings():
-    warnings.simplefilter("ignore", UserWarning)
-    with zipfile.ZipFile(out, "w", compression) as archive:
-        if mode == "symlink":
-            info = zipfile.ZipInfo(entries[0][0], date_time=(1980, 1, 1, 0, 0, 0))
-            info.create_system = 3
-            info.external_attr = 0o120777 << 16
-            archive.writestr(info, b"/etc/passwd")
-            entries = entries[1:]
-        for arcname, data in entries:
-            archive.writestr(arcname, data)
-"#;
-    let output = Command::new("python3")
-        .arg("-c")
-        .arg(script)
-        .arg(stage)
-        .arg(zip_path)
-        .arg(mode)
-        .output()
-        .expect("python3 is required to craft ZIP mutants");
-    assert!(
-        output.status.success(),
-        "craft_zip {mode} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 #[test]
-fn zip_roundtrip_validates() {
+fn zip_activation_fails_closed_pending_t10_shared_boundary() {
+    // #807: production ZIP activation waits for the one qualified T10
+    // archive.rs contract; this module must not substitute a second parser.
     let fx = fixture();
     let zip_path = fx.root.join("bundle.zip");
-    let members = make_zip(&zip_path, &fx.stage).unwrap();
-    assert_eq!(members, 8);
-    assert_eq!(validate_zip(&zip_path, &fx.stage).unwrap(), 8);
-}
-
-#[test]
-fn zip_omission_traversal_duplicate_and_forbidden_refused() {
-    let fx = fixture();
-    let zip_path = fx.root.join("bundle.zip");
-    make_zip(&zip_path, &fx.stage).unwrap();
-    for mode in ["omit", "traversal", "duplicate", "forbidden"] {
-        craft_zip(&zip_path, &fx.stage, mode);
-        let result = validate_zip(&zip_path, &fx.stage);
-        assert!(result.is_err(), "{mode} unexpectedly accepted: {result:?}");
-    }
-    make_zip(&zip_path, &fx.stage).unwrap();
-}
-
-#[test]
-fn zip_content_crc_and_symlink_mutants_refused() {
-    let fx = fixture();
-    let zip_path = fx.root.join("bundle.zip");
-
-    craft_zip(&zip_path, &fx.stage, "content");
-    let error = validate_zip(&zip_path, &fx.stage).unwrap_err();
-    assert!(error.contains("ZIP content mismatch"), "{error}");
-
-    craft_zip(&zip_path, &fx.stage, "stored");
-    let mut bytes = fs::read(&zip_path).unwrap();
-    let needle = b"fixture ai settings";
-    let at = bytes
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .expect("stored fixture payload must be locatable");
-    bytes[at] ^= 0xff;
-    fs::write(&zip_path, &bytes).unwrap();
-    let error = validate_zip(&zip_path, &fx.stage).unwrap_err();
-    assert!(
-        error.contains("CRC") || error.contains("content mismatch"),
-        "{error}"
-    );
-
-    craft_zip(&zip_path, &fx.stage, "symlink");
-    let error = validate_zip(&zip_path, &fx.stage).unwrap_err();
-    assert!(error.contains("ZIP symlink refused"), "{error:?}");
-
-    let _ = NAME;
+    let validate_error = validate_zip(&zip_path, &fx.stage).unwrap_err();
+    assert!(validate_error.contains("pending T10"), "{validate_error}");
+    assert!(validate_error.contains("archive.rs"), "{validate_error}");
+    let make_error = make_zip(&zip_path, &fx.stage).unwrap_err();
+    assert!(make_error.contains("pending T10"), "{make_error}");
+    assert!(!zip_path.exists(), "make_zip must not create an archive");
+    // Dispatch must surface the same fail-closed refusal, not a substitute ZIP.
+    let dispatch_error = narwhal_source_tools::dispatch(&json!({
+        "op": "ui_offline_package",
+        "action": "make_zip",
+        "stage": fx.stage.to_string_lossy(),
+        "zip": zip_path.to_string_lossy(),
+    }))
+    .unwrap_err();
+    assert!(dispatch_error.contains("pending T10"), "{dispatch_error}");
+    assert!(!zip_path.exists());
 }
 
 #[test]

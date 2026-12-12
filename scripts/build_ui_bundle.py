@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'spike'))
@@ -243,9 +244,13 @@ def write_json(path, value):
 
 
 def _ui_offline_rpc(action, **arguments):
-    # Rust owns UI stage integrity, offline closure and ZIP policy; Python only
-    # transports paths/values. Lazy import keeps module import side-effect free
-    # (source_tools builds/launches the Rust CLI on first use).
+    # Rust owns UI stage integrity and offline closure; Python only transports
+    # paths/values for those actions. ZIP is deliberately not routed here yet:
+    # production ZIP activation waits for the qualified T10 shared boundary
+    # (packaging/windows/portable/src/archive.rs), so validate_zip/make_zip
+    # below retain their original Python bodies instead of a substitute parser.
+    # Lazy import keeps module import side-effect free (source_tools
+    # builds/launches the Rust CLI on first use).
     scripts_dir = str(ROOT / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
@@ -266,11 +271,35 @@ def validate_stage(stage, expected_inputs):
 
 
 def validate_zip(path, stage):
-    _ui_offline_rpc("validate_zip", zip=str(path), stage=str(stage))
+    # Retained production ZIP caller until the T10 shared archive boundary
+    # lands (#807 forbids a second Rust ZIP parser/helper in the meantime).
+    expected = {p.relative_to(stage).as_posix(): p for p in stage.rglob("*") if p.is_file()}
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate ZIP member")
+        wanted = {NAME + "/" + n for n in expected}
+        if set(names) != wanted:
+            raise ValueError("ZIP coverage mismatch")
+        if sum(i.file_size for i in archive.infolist()) > MAX_TOTAL:
+            raise ValueError("ZIP uncompressed size limit")
+        for info in archive.infolist():
+            safe_name(info.filename)
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError("ZIP symlink refused")
+            rel = info.filename.removeprefix(NAME + "/")
+            if archive.read(info) != expected[rel].read_bytes():
+                raise ValueError(f"ZIP content mismatch: {rel}")
+        if archive.testzip() is not None:
+            raise ValueError("ZIP CRC failure")
 
 
 def make_zip(path, stage):
-    _ui_offline_rpc("make_zip", zip=str(path), stage=str(stage))
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for p in sorted(stage.rglob("*")):
+            if p.is_file():
+                archive.write(p, NAME + "/" + p.relative_to(stage).as_posix())
+    validate_zip(path, stage)
 
 
 def prepare(stage, root=ROOT):
