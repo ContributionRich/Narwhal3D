@@ -1864,26 +1864,6 @@ mod tests {
         for &b in bytes {
             h ^= u64::from(b);
             h = h.wrapping_mul(FNV_PRIME);
-    const TEST_15_FIXTURE_HEADER: &str = "kind\tname\targs\texpected";
-    const TEST_15_FIXTURE_CASE_COUNT: usize = 7;
-    const TEST_15_FIXTURE_BYTES: usize = 539;
-    const TEST_15_FIXTURE_FNV1A_64: u64 = 0x2d48_878d_13f1_32e5;
-    const TEST_15_LAYOUT_FIXTURE: &str = "\
-kind\tname\targs\texpected
-page_size\tletter_landscape\tLetter,1,210.0,297.0\tok:279.4,215.9
-page_size\ta4_portrait\tA4,0,210.0,297.0\tok:210.0,297.0
-page_size\tcustom_exact\tCustom,1,300.0,123.5\tok:300.0,123.5
-page_size\tunknown_paper\tFoolscap,1,210.0,297.0\terr:3
-layout_page\tinch_letter_1_to_1\tLetter,1,1.0,Inches,0,2.0\tok:279.4,215.9,25.4,2,1,50.8
-layout_page\tperspective_refused\tLetter,1,1.0,Millimeters,1,0.0\terr:2
-resolve_objects\tprint_color_3obj\tPrintColor,0.13,1;1;1;0;1;1,1;1;1;0;0;0;0;2;0,0.50;0.0;0.0;0.0;0.0;-1.0\tok:1;0;0,0.50,1.0;0.0;0.0
-";
-
-    fn test_15_fnv1a_64(bytes: &[u8]) -> u64 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in bytes {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
         }
         h
     }
@@ -2125,6 +2105,33 @@ resolve_objects\tprint_color_3obj\tPrintColor,0.13,1;1;1;0;1;1,1;1;1;0;0;0;0;2;0
         assert!(
             worst_radial_err <= PAGE_TOL_MM,
             "worst radial error {worst_radial_err:.6e} exceeded PAGE_TOL_MM ({PAGE_TOL_MM})"
+        );
+    }
+
+    const TEST_15_FIXTURE_HEADER: &str = "kind\tname\targs\texpected";
+    const TEST_15_FIXTURE_CASE_COUNT: usize = 7;
+    const TEST_15_FIXTURE_BYTES: usize = 539;
+    const TEST_15_FIXTURE_FNV1A_64: u64 = 0x2d48_878d_13f1_32e5;
+    const TEST_15_LAYOUT_FIXTURE: &str = "\
+kind\tname\targs\texpected
+page_size\tletter_landscape\tLetter,1,210.0,297.0\tok:279.4,215.9
+page_size\ta4_portrait\tA4,0,210.0,297.0\tok:210.0,297.0
+page_size\tcustom_exact\tCustom,1,300.0,123.5\tok:300.0,123.5
+page_size\tunknown_paper\tFoolscap,1,210.0,297.0\terr:3
+layout_page\tinch_letter_1_to_1\tLetter,1,1.0,Inches,0,2.0\tok:279.4,215.9,25.4,2,1,50.8
+layout_page\tperspective_refused\tLetter,1,1.0,Millimeters,1,0.0\terr:2
+resolve_objects\tprint_color_3obj\tPrintColor,0.13,1;1;1;0;1;1,1;1;1;0;0;0;0;2;0,0.50;0.0;0.0;0.0;0.0;-1.0\tok:1;0;0,0.50,1.0;0.0;0.0
+";
+
+    fn test_15_fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
     fn test_15_validate_fixture_pin(text: &str) -> Result<Vec<[&str; 4]>, String> {
         let mut lines = text.lines();
         let header = lines
