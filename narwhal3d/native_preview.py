@@ -250,6 +250,8 @@ def torus(args, cursor, plane, segments):
         return []
     if off_cap < meta.rows + 1 or offsets[0] != 0 or offsets[meta.rows] * 3 != meta.values:
         raise NativePreviewError("native torus preview returned invalid row offsets")
+    if positions is None:
+        raise NativePreviewError("native torus preview returned rows without position buffer")
     rows = []
     for r in range(meta.rows):
         s, e = offsets[r], offsets[r + 1]
