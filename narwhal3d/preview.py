@@ -1192,34 +1192,9 @@ def preview_extrudesrf(args, cursor, plane, resolve, cmd=None):
 # ---------------------------------------------------------------------------
 
 def preview_angle(args, cursor, plane):
-    """`Angle`: the two imaginary lines, the unfinished one banded to the cursor.
-
-    MEASURED (commands/angle.htm): "Pick the start of an imaginary angle line.
-    Pick the end. Pick the start of a second. Pick the end." -- four POINT picks
-    (commands.py: AngleCmd.steps), two lines the angle is between. The preview
-    shows the finished first line as soon as it exists, and rubber-bands the
-    line currently being aimed from its START: that is the pick the cursor
-    completes, so the band's moving end is the answer the command is about.
-
-    The TwoObjects mode (two line/surface objects) has no point picks, and
-    `points_only` returns nothing for a list of names -- it previews nothing,
-    which is the honest state: the preview would be the objects themselves,
-    which `segments()` is not handed.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], cursor]]
-    lines = [[pts[0], pts[1]]]              # the finished first line
-    if len(pts) == 4:                       # both lines fixed -- the command is done
-        return lines + [[pts[2], pts[3]]]
-    # rubber band from the START of the line currently being aimed (spec):
-    # after two picks that is pts[0] (the first line's start doubles as the
-    # second line's start), after three it is pts[2] -- never pts[-1], which
-    # after two picks would be the first line's END
-    anchor = pts[0] if len(pts) == 2 else pts[-1]
-    return lines + [[anchor, cursor]]
+    """`Angle`: display-only four-point measurement guide via required pure_core."""
+    from .native_preview import angle
+    return angle(points_only(args), cursor)
 
 
 def preview_picture(args, cursor, plane):
