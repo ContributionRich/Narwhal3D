@@ -50,6 +50,8 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_ui_draw_list_tris', 'narwhal_ui_draw_list_validate',
            'narwhal_ui_glyph_abi', 'narwhal_ui_glyph_batch', 'narwhal_ui_glyph_bounds',
            'narwhal_ui_grid_render_abi', 'narwhal_ui_grid_render_parameters',
+           'narwhal_ui_grid_settings_abi', 'narwhal_ui_grid_settings_call',
+           'narwhal_ui_grid_settings_create', 'narwhal_ui_grid_settings_destroy',
            'narwhal_ui_keymap_policy_abi', 'narwhal_ui_keymap_policy_eval_v1',
            'narwhal_ui_keymap_policy_tables_v1',
            'narwhal_ui_library_panel_abi', 'narwhal_ui_library_panel_call',
@@ -111,6 +113,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_library_panel_abi = lambda: 1
     lib.narwhal_ui_statusbar_abi = lambda: 1
     lib.narwhal_ui_object_properties_abi = lambda: 1
+    lib.narwhal_ui_grid_settings_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     lib.narwhal_ui_ai_panel_abi = lambda: 1
@@ -267,7 +270,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 106)
+            self.assertEqual(len(before), 109)
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)
