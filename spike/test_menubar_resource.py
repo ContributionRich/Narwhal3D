@@ -66,7 +66,7 @@ EXPECTED_MENUS = [
 EXPECTED_RUNNABLE_COUNTS = {
     "File": 8,
     "Edit": 52,
-    "View": 14,
+    "View": 15,
     "Curve": 48,
     "Surface": 13,
     "SubD": 0,
@@ -83,7 +83,7 @@ EXPECTED_RUNNABLE_COUNTS = {
 EXPECTED_TODO_COUNTS = {
     "File": 10,
     "Edit": 37,
-    "View": 60,
+    "View": 59,
     "Curve": 32,
     "Surface": 35,
     "SubD": 34,
@@ -137,14 +137,14 @@ def _():
 
 @check("live bare-package registry includes all sibling providers")
 def _():
-    assert len(registered) == 194, len(registered)
+    assert len(registered) == 195, len(registered)
     assert {
         "import", "filletedge", "saveas", "print", "export", "setdisplaymode",
         "changelayer",
     } <= registered
 
 
-@check("all 194 registered commands appear exactly once")
+@check("all 195 registered commands appear exactly once")
 def _():
     runnable = [command for _menu, _path, _label, command in leaves()
                 if command in registered]
@@ -179,7 +179,7 @@ def _():
         for tab in data.toolbar_data.TABS for record in tab["buttons"]
         if record.get("command")
     }
-    assert len(todos) == 361, len(todos)
+    assert len(todos) == 360, len(todos)
     assert EXPECTED_SERVICE_TODOS <= payloads
     assert toolbar_commands - registered <= payloads
     for menu, label, command in todos:

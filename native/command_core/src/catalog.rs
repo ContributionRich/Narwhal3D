@@ -70,7 +70,7 @@ pub const BASE: &[&str] = &[
     "Spiral", "ExtrudeCrv", "Revolve", "Loft", "Offset", "Move", "Rotate", "Scale", "Copy",
     "Array", "CopyToClipboard", "Cut", "Paste", "Rotate3D", "Scale1D", "Scale2D", "Orient",
     "Orient3Pt", "ArrayPolar", "Mirror", "Delete", "Join", "JoinCopy", "Explode", "CloseCrv",
-    "Project", "ProjectToCPlane", "Extend", "Divide", "ExtractWireframe", "Select", "Zoom",
+    "Project", "ProjectToCPlane", "Extend", "Divide", "ExtractWireframe", "Select", "Zoom", "Plan",
     "Undo", "Redo", "ClearUndo", "PointsOn", "PointsOff", "SelAll", "SelNone", "Invert",
     "SelCrv", "SelSrf", "SelPolysrf", "SelPt", "SelClosedCrv", "SelOpenCrv", "SelDup",
     "SelName", "SelID", "SetObjectName", "SelGroup", "SelKey", "SelValue", "SelKeyValue", "SelLayer",

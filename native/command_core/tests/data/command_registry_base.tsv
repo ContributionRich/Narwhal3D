@@ -60,6 +60,7 @@ divide	Divide	DivideCmd
 extractwireframe	ExtractWireframe	ExtractWireframeCmd
 select	Select	SelectCmd
 zoom	Zoom	ZoomCmd
+plan	Plan	PlanCmd
 undo	Undo	UndoCmd
 redo	Redo	RedoCmd
 clearundo	ClearUndo	ClearUndoCmd

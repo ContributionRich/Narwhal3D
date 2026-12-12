@@ -916,6 +916,83 @@ def _():
     assert views.ortho_pixsize(1920, 1080, 1e308, sensor_size_mm=1e308) == 0.0
 
 
+def _quat_rotate_vec(q, v):
+    w, qx, qy, qz = q
+    vx, vy, vz = v
+    tx = 2.0 * (qy * vz - qz * vy)
+    ty = 2.0 * (qz * vx - qx * vz)
+    tz = 2.0 * (qx * vy - qy * vx)
+    return (
+        vx + w * tx + (qy * tz - qz * ty),
+        vy + w * ty + (qz * tx - qx * tz),
+        vz + w * tz + (qx * ty - qy * tx),
+    )
+
+
+@check("plan_view_quaternion: World Top matches VIEW_TOP and quat_to_label -> 'Top'")
+def _():
+    q = views.plan_view_quaternion((1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    assert views.quat_to_label(q, "ORTHO") == "Top", q
+    for got, want in zip(q, views.VIEW_TOP):
+        assert abs(got - want) < 1e-9, (q, views.VIEW_TOP)
+
+
+@check("plan_view_quaternion: 90 deg about world X (Front) -> dir == -zaxis, up == yaxis")
+def _():
+    xaxis = (1.0, 0.0, 0.0)
+    yaxis = (0.0, 0.0, 1.0)
+    zaxis = (0.0, -1.0, 0.0)
+    q = views.plan_view_quaternion(xaxis, yaxis)
+    assert views.quat_to_label(q, "ORTHO") == "Front", q
+    view_dir = _quat_rotate_vec(q, (0.0, 0.0, -1.0))
+    screen_up = _quat_rotate_vec(q, (0.0, 1.0, 0.0))
+    screen_right = _quat_rotate_vec(q, (1.0, 0.0, 0.0))
+    for got, want in zip(view_dir, (-zaxis[0], -zaxis[1], -zaxis[2])):
+        assert abs(got - want) < 1e-9, f"view_dir {view_dir} != -zaxis"
+    for got, want in zip(screen_up, yaxis):
+        assert abs(got - want) < 1e-9, f"screen_up {screen_up} != yaxis {yaxis}"
+    for got, want in zip(screen_right, xaxis):
+        assert abs(got - want) < 1e-9, f"screen_right {screen_right} != xaxis {xaxis}"
+
+
+@check("plan_view_quaternion: World Right and oblique CPlane align exactly")
+def _():
+    q_right = views.plan_view_quaternion((0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    assert views.quat_to_label(q_right, "ORTHO") == "Right", q_right
+    import math
+    c, s = math.cos(0.7), math.sin(0.7)
+    xaxis = (c, s, 0.0)
+    yaxis = (-s * 0.6, c * 0.6, 0.8)
+    zaxis = (
+        xaxis[1] * yaxis[2] - xaxis[2] * yaxis[1],
+        xaxis[2] * yaxis[0] - xaxis[0] * yaxis[2],
+        xaxis[0] * yaxis[1] - xaxis[1] * yaxis[0],
+    )
+    q = views.plan_view_quaternion(xaxis, yaxis)
+    view_dir = _quat_rotate_vec(q, (0.0, 0.0, -1.0))
+    screen_up = _quat_rotate_vec(q, (0.0, 1.0, 0.0))
+    for got, want in zip(view_dir, (-zaxis[0], -zaxis[1], -zaxis[2])):
+        assert abs(got - want) < 1e-9, (view_dir, zaxis)
+    for got, want in zip(screen_up, yaxis):
+        assert abs(got - want) < 1e-9, (screen_up, yaxis)
+
+
+@check("plan_view_quaternion: rejects degenerate, non-orthogonal, and non-finite axes")
+def _():
+    for bad_x, bad_y in (
+        ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        ((1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+        ((1.0, 0.0, 0.0), (0.2, 1.0, 0.0)),
+        ((float("nan"), 0.0, 0.0), (0.0, 1.0, 0.0)),
+    ):
+        try:
+            views.plan_view_quaternion(bad_x, bad_y)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted invalid axes {(bad_x, bad_y)}")
+
+
 # ---------------------------------------------------------------- report
 print(f"\n{'=' * 54}")
 print(" view and viewport-control tests (pure, bpy-free)")

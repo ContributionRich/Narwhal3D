@@ -15,6 +15,7 @@ import threading
 _ABI_VERSION = 1
 _CPLANE_ABI_VERSION = 2
 _FRAME_LEN = 9
+_QUAT_LEN = 4
 
 OK = 0
 ERR_SHORT = 1
@@ -117,6 +118,10 @@ def _load_exports():
             fn_xz.argtypes = [_DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
             fn_xz.restype = ctypes.c_int32
 
+            fn_plan_quat = lib.narwhal_pure_core_cplane_plan_quaternion
+            fn_plan_quat.argtypes = [_DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
+            fn_plan_quat.restype = ctypes.c_int32
+
             fn_h_new = lib.narwhal_pure_core_cplane_history_new
             fn_h_new.argtypes = [ctypes.c_size_t]
             fn_h_new.restype = ctypes.c_void_p
@@ -197,6 +202,7 @@ def _load_exports():
                 "surface_tangent": fn_srf,
                 "through": fn_through,
                 "from_xz": fn_xz,
+                "plan_quaternion": fn_plan_quat,
                 "history_new": fn_h_new,
                 "history_free": fn_h_free,
                 "history_record": fn_h_record,
@@ -366,6 +372,18 @@ def cplane_from_xz(origin, x_hint, z_axis, *, plane_cls=None):
     )
     _check_status(rc, "Object", "degenerate plane normal or axes")
     return _make_plane(out, "Object", plane_cls=plane_cls)
+
+
+def cplane_plan_quaternion(xaxis, yaxis) -> tuple[float, float, float, float]:
+    """Compute unit view quaternion ``(w, x, y, z)`` looking down a CPlane's Z axis."""
+    fn = _load_exports()["plan_quaternion"]
+    out = (ctypes.c_double * _QUAT_LEN)()
+    rc = fn(_vec3(xaxis, "xaxis"), _vec3(yaxis, "yaxis"), out, _QUAT_LEN)
+    _check_status(rc, "Plan", "CPlane axes must be finite, non-zero, and perpendicular")
+    vals = tuple(float(out[i]) for i in range(_QUAT_LEN))
+    if not all(math.isfinite(v) for v in vals):
+        raise RuntimeError("CPlane native Plan returned non-finite quaternion")
+    return vals
 
 
 class NativeCPlaneHistory:

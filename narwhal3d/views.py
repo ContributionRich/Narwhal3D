@@ -12,6 +12,7 @@ from __future__ import annotations
 
 try:
     from . import design
+    from . import native_cplane_ops
     from . import native_display_modes
 except ImportError:  # loaded by file path (pure tests): sibling modules
     import importlib.util as _ilu
@@ -23,6 +24,12 @@ except ImportError:  # loaded by file path (pure tests): sibling modules
     design = _ilu.module_from_spec(_design_spec)
     _sys.modules.setdefault("narwhal_design", design)
     _design_spec.loader.exec_module(design)
+    _nco_spec = _ilu.spec_from_file_location(
+        "narwhal_native_cplane_ops",
+        _os.path.join(_here, "native_cplane_ops.py"))
+    native_cplane_ops = _ilu.module_from_spec(_nco_spec)
+    _sys.modules.setdefault("narwhal_native_cplane_ops", native_cplane_ops)
+    _nco_spec.loader.exec_module(native_cplane_ops)
     _ndm_spec = _ilu.spec_from_file_location(
         "narwhal_native_display_modes",
         _os.path.join(_here, "native_display_modes.py"))
@@ -103,6 +110,15 @@ def quat_to_label(view_rotation, view_perspective, tol=1e-3):
         if _quat_close(quat, ref, tol):
             return name
     return "Custom"
+
+
+def plan_view_quaternion(xaxis, yaxis):
+    """Unit view quaternion ``(w, x, y, z)`` looking down a CPlane's Z axis (Rust pure_core).
+
+    OURS (#359): screen X follows CPlane X, screen Y follows CPlane Y, and the
+    view direction equals ``-(xaxis x yaxis)``.
+    """
+    return native_cplane_ops.cplane_plan_quaternion(xaxis, yaxis)
 
 
 # ---------------------------------------------------------------------------

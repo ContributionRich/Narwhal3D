@@ -44,6 +44,7 @@ const NORM_EPS: f64 = 1.0e-9;
 const ORTHO_TOL: f64 = 1.0e-6;
 const FRAME_EQ_TOL: f64 = 1.0e-9;
 const FRAME_DOUBLES: usize = 9;
+const QUAT_DOUBLES: usize = 4;
 const MAX_VIEWPORT_KEY_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -471,6 +472,134 @@ unsafe fn write_frame_out(
             OK
         }
         Err(code) => code,
+    }
+}
+
+/// Convert a right-handed CPlane `(xaxis, yaxis)` frame to a unit view quaternion
+/// `[w, x, y, z]` for `Plan`:
+///
+/// `OURS:` Screen X follows CPlane X, screen Y follows CPlane Y, and the camera looks
+/// straight down the CPlane Z axis (`view -Z -> -zaxis`, so `view +Z -> +zaxis`).
+/// The rotation matrix columns are `[x_hat, y_hat, z_hat]` in world space, converted
+/// via Shepperd's numerically stable 4-branch algorithm with canonical sign.
+pub fn cplane_plan_quaternion(xaxis: [f64; 3], yaxis: [f64; 3]) -> Result<[f64; 4], i32> {
+    let x = normalize(xaxis).ok_or(ERR_DEGENERATE)?;
+    let y_raw = normalize(yaxis).ok_or(ERR_DEGENERATE)?;
+    if dot(x, y_raw).abs() > ORTHO_TOL {
+        return Err(ERR_DEGENERATE);
+    }
+    let z = normalize(cross(x, y_raw)).ok_or(ERR_DEGENERATE)?;
+    let y = normalize(cross(z, x)).ok_or(ERR_DEGENERATE)?;
+
+    // Columns of R are x, y, z: R[row][col].
+    let r00 = x[0];
+    let r10 = x[1];
+    let r20 = x[2];
+    let r01 = y[0];
+    let r11 = y[1];
+    let r21 = y[2];
+    let r02 = z[0];
+    let r12 = z[1];
+    let r22 = z[2];
+
+    let trace = r00 + r11 + r22;
+    let (mut w, mut qx, mut qy, mut qz) = if trace > 0.0 {
+        let s = 2.0 * (trace + 1.0).sqrt();
+        (0.25 * s, (r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s)
+    } else if r00 >= r11 && r00 >= r22 {
+        let s = 2.0 * (1.0 + r00 - r11 - r22).sqrt();
+        ((r21 - r12) / s, 0.25 * s, (r01 + r10) / s, (r02 + r20) / s)
+    } else if r11 >= r22 {
+        let s = 2.0 * (1.0 + r11 - r00 - r22).sqrt();
+        ((r02 - r20) / s, (r01 + r10) / s, 0.25 * s, (r12 + r21) / s)
+    } else {
+        let s = 2.0 * (1.0 + r22 - r00 - r11).sqrt();
+        ((r10 - r01) / s, (r02 + r20) / s, (r12 + r21) / s, 0.25 * s)
+    };
+
+    let norm = (w * w + qx * qx + qy * qy + qz * qz).sqrt();
+    if !norm.is_finite() || norm < NORM_EPS {
+        return Err(ERR_DEGENERATE);
+    }
+    w /= norm;
+    qx /= norm;
+    qy /= norm;
+    qz /= norm;
+
+    // Canonicalize sign so q and -q pick a deterministic representative.
+    let flip = if w.abs() > 1.0e-12 {
+        w < 0.0
+    } else if qx.abs() > 1.0e-12 {
+        qx < 0.0
+    } else if qy.abs() > 1.0e-12 {
+        qy < 0.0
+    } else {
+        qz < 0.0
+    };
+    if flip {
+        w = -w;
+        qx = -qx;
+        qy = -qy;
+        qz = -qz;
+    }
+
+    let quat = [w, qx, qy, qz];
+    if !quat.iter().all(|c| c.is_finite()) {
+        return Err(ERR_DEGENERATE);
+    }
+    Ok(quat)
+}
+
+unsafe fn write_quat_out(
+    out_quat: *mut f64,
+    out_len: usize,
+    inputs: &[(*const f64, usize)],
+    compute: impl FnOnce() -> Result<[f64; 4], i32>,
+) -> i32 {
+    if !raw_span_is_valid(out_quat.cast_const(), out_len) {
+        return ERR_ABI;
+    }
+    for &(in_ptr, in_len) in inputs {
+        if !raw_span_is_valid(in_ptr, in_len) || in_ptr.is_null() {
+            return ERR_ABI;
+        }
+        if spans_overlap(in_ptr, in_len, out_quat.cast_const(), out_len) {
+            return ERR_ABI;
+        }
+    }
+    if out_len < QUAT_DOUBLES {
+        return ERR_SHORT;
+    }
+    if out_quat.is_null() {
+        return ERR_ABI;
+    }
+    match compute() {
+        Ok(quat) => {
+            unsafe { ptr::copy_nonoverlapping(quat.as_ptr(), out_quat, QUAT_DOUBLES) };
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// Convert a CPlane `(xaxis, yaxis)` frame to a unit view quaternion `[w, x, y, z]`.
+///
+/// # Safety
+/// `xaxis` and `yaxis` must each point to 3 readable `f64`s; `out_quat` must point to
+/// `out_len` writable `f64`s without overlapping any input.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_plan_quaternion(
+    xaxis: *const f64,
+    yaxis: *const f64,
+    out_quat: *mut f64,
+    out_len: usize,
+) -> i32 {
+    unsafe {
+        write_quat_out(out_quat, out_len, &[(xaxis, 3), (yaxis, 3)], || {
+            let x = read_f64_array::<3>(xaxis).ok_or(ERR_ABI)?;
+            let y = read_f64_array::<3>(yaxis).ok_or(ERR_ABI)?;
+            cplane_plan_quaternion(x, y)
+        })
     }
 }
 
@@ -1320,6 +1449,168 @@ mod tests {
                 p1.as_ptr(),
                 ok_buf.as_mut_ptr().cast::<f64>(),
                 9,
+            )
+        };
+        assert_eq!(rc_null, ERR_ABI);
+    }
+
+    fn quat_rotate_vec(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+        let [w, qx, qy, qz] = q;
+        let u = [qx, qy, qz];
+        let t = scale(cross(u, v), 2.0);
+        add(add(v, scale(t, w)), cross(u, t))
+    }
+
+    fn assert_quat_matches_frame(q: [f64; 4], xaxis: [f64; 3], yaxis: [f64; 3]) {
+        let norm = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        assert!((norm - 1.0).abs() < 1.0e-12, "non-unit quat: {q:?}");
+        let x = normalize(xaxis).unwrap();
+        let y = normalize(yaxis).unwrap();
+        let z = cross(x, y);
+        let neg_z = [-z[0], -z[1], -z[2]];
+        let got_right = quat_rotate_vec(q, [1.0, 0.0, 0.0]);
+        let got_up = quat_rotate_vec(q, [0.0, 1.0, 0.0]);
+        let got_dir = quat_rotate_vec(q, [0.0, 0.0, -1.0]);
+        for i in 0..3 {
+            assert!(
+                (got_right[i] - x[i]).abs() < 1.0e-12,
+                "right[{i}]: got {} want {}",
+                got_right[i],
+                x[i]
+            );
+            assert!(
+                (got_up[i] - y[i]).abs() < 1.0e-12,
+                "up[{i}]: got {} want {}",
+                got_up[i],
+                y[i]
+            );
+            assert!(
+                (got_dir[i] - neg_z[i]).abs() < 1.0e-12,
+                "dir[{i}]: got {} want {}",
+                got_dir[i],
+                neg_z[i]
+            );
+        }
+    }
+
+    #[test]
+    fn plan_quaternion_matches_world_views_and_arbitrary_frames() {
+        // World Top -> (1, 0, 0, 0)
+        let q_top = cplane_plan_quaternion([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
+        assert_quat_matches_frame(q_top, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        for (got, want) in q_top.iter().zip([1.0, 0.0, 0.0, 0.0]) {
+            assert!((got - want).abs() < 1.0e-12, "Top: {q_top:?}");
+        }
+
+        // World Front (rotated +90 deg about world X) -> (sqrt(2)/2, sqrt(2)/2, 0, 0)
+        let q_front = cplane_plan_quaternion([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        assert_quat_matches_frame(q_front, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        for (got, want) in q_front.iter().zip([s, s, 0.0, 0.0]) {
+            assert!((got - want).abs() < 1.0e-12, "Front: {q_front:?}");
+        }
+
+        // World Right -> (0.5, 0.5, 0.5, 0.5)
+        let q_right = cplane_plan_quaternion([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        assert_quat_matches_frame(q_right, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        for (got, want) in q_right.iter().zip([0.5, 0.5, 0.5, 0.5]) {
+            assert!((got - want).abs() < 1.0e-12, "Right: {q_right:?}");
+        }
+
+        // World Bottom, Back, Left, plus 180 deg rotations (cover all Shepperd branches).
+        let frames = [
+            ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),  // Bottom (r11 max)
+            ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),  // Back
+            ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),  // Left
+            ([1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),  // 180 about X (r00 max)
+            ([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]), // 180 about Z (r22 max)
+        ];
+        for (x, y) in frames {
+            let q = cplane_plan_quaternion(x, y).unwrap();
+            assert_quat_matches_frame(q, x, y);
+        }
+
+        // Arbitrary oblique frame rotated 37 deg about (1, 2, 3).
+        let top = CPlaneFrame {
+            origin: [5.0, 5.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        let oblique =
+            cplane_rotate_axis(&top.to_array(), [0.0, 0.0, 0.0], [1.0, 2.0, 3.0], 37.0).unwrap();
+        let q_oblique = cplane_plan_quaternion(oblique.xaxis, oblique.yaxis).unwrap();
+        assert_quat_matches_frame(q_oblique, oblique.xaxis, oblique.yaxis);
+    }
+
+    #[test]
+    fn plan_quaternion_rejects_degenerate_and_enforces_abi_safety() {
+        assert_eq!(
+            cplane_plan_quaternion([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_plan_quaternion([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_plan_quaternion([1.0, 0.0, 0.0], [0.1, 1.0, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_plan_quaternion([f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+
+        let x = [1.0, 0.0, 0.0];
+        let y = [0.0, 0.0, 1.0];
+
+        // Short MaybeUninit buffer returns ERR_SHORT without writing.
+        let mut short_buf = [MaybeUninit::<f64>::uninit(); 3];
+        let rc_short = unsafe {
+            narwhal_pure_core_cplane_plan_quaternion(
+                x.as_ptr(),
+                y.as_ptr(),
+                short_buf.as_mut_ptr().cast::<f64>(),
+                short_buf.len(),
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT);
+
+        // Full MaybeUninit buffer succeeds and initializes all 4 doubles.
+        let mut ok_buf = [MaybeUninit::<f64>::uninit(); 4];
+        let rc_ok = unsafe {
+            narwhal_pure_core_cplane_plan_quaternion(
+                x.as_ptr(),
+                y.as_ptr(),
+                ok_buf.as_mut_ptr().cast::<f64>(),
+                ok_buf.len(),
+            )
+        };
+        assert_eq!(rc_ok, OK);
+        let q: [f64; 4] = unsafe { std::mem::transmute(ok_buf) };
+        assert_quat_matches_frame(q, x, y);
+
+        // Overlapping input/output is rejected cleanly.
+        let mut overlap = [1.0, 0.0, 0.0, 0.0];
+        let before = overlap;
+        let rc_overlap = unsafe {
+            narwhal_pure_core_cplane_plan_quaternion(
+                overlap.as_ptr(),
+                y.as_ptr(),
+                overlap.as_mut_ptr(),
+                overlap.len(),
+            )
+        };
+        assert_eq!(rc_overlap, ERR_ABI);
+        assert_eq!(overlap, before);
+
+        // Null pointer is rejected cleanly.
+        let rc_null = unsafe {
+            narwhal_pure_core_cplane_plan_quaternion(
+                std::ptr::null(),
+                y.as_ptr(),
+                ok_buf.as_mut_ptr().cast::<f64>(),
+                4,
             )
         };
         assert_eq!(rc_null, ERR_ABI);

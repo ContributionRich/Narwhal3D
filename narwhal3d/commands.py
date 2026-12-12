@@ -21625,6 +21625,55 @@ def _surface_partial(surface, u, v, dom, direction):
     return ((p1.X - p0.X) / dt, (p1.Y - p0.Y) / dt, (p1.Z - p0.Z) / dt)
 
 
+class PlanCmd(Command):
+    """Orient the active viewport straight down the active CPlane Z axis in parallel projection.
+
+    OURS (#359): screen X follows CPlane X, screen Y follows CPlane Y, view target
+    moves to the CPlane origin, projection switches to ``ORTHO``, and the current
+    ``view_distance`` (zoom) is preserved. View-only: no Undo record and no document
+    mutation.
+    """
+    name = "Plan"
+    description = ("Set the active view to a parallel plan view looking straight down "
+                   "the active construction plane.")
+    steps = []
+    records_undo = False
+
+    def execute(self, ctx: NarwhalContext):
+        from . import native_cplane_ops
+
+        try:
+            from . import ui
+        except ImportError:
+            area = None
+        else:
+            area = ui.active_pane_area()
+        if area is None:
+            try:
+                import bpy
+            except ImportError:
+                area = None
+            else:
+                screen = getattr(bpy.context, "screen", None)
+                areas = ([a for a in screen.areas if a.type == "VIEW_3D"]
+                         if screen is not None else [])
+                area = areas[0] if areas else None
+        if area is None:
+            return "No 3D viewport", True
+        sp = area.spaces.active if getattr(area, "spaces", None) else None
+        r3d = getattr(sp, "region_3d", None)
+        if r3d is None:
+            return "No 3D viewport", True
+
+        plane = self._active_cplane(ctx)
+        quat = native_cplane_ops.cplane_plan_quaternion(plane.xaxis, plane.yaxis)
+        r3d.view_rotation = quat
+        r3d.view_location = tuple(float(c) for c in plane.origin)
+        r3d.view_perspective = "ORTHO"
+        area.tag_redraw()
+        return "Plan view aligned to active CPlane", True
+
+
 class CPlaneCmd(Command):
     # the `CPlane` command -- set the origin/orientation of the active
     # viewport's construction plane (the command behavior). the reference CAD application's own words:
@@ -23563,7 +23612,7 @@ def _build_registry():
                 Rotate3DCmd, Scale1DCmd, Scale2DCmd, OrientCmd, Orient3PtCmd,
                 ArrayPolarCmd, MirrorCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
                 ProjectCmd, ProjectToCPlaneCmd, ExtendCmd, DivideCmd, ExtractWireframeCmd,
-                SelectCmd, ZoomCmd,
+                SelectCmd, ZoomCmd, PlanCmd,
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,
                 SelAllCmd, SelNoneCmd, InvertCmd,
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,

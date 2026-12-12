@@ -364,6 +364,7 @@
       "spike/test_native_load_jobs.py",
       "spike/test_zoom_options.py",
       "spike/test_zoom_projection_gui.py",
+      "spike/test_plan_gui.py",
       "spike/test_face_pick_gui.py",
       "spike/test_edge_pick_gui.py",
       "spike/test_workspace_dialogs_gui.py",
