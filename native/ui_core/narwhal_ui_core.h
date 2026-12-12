@@ -442,6 +442,37 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Picture Ghost Placement ABI 1 (#823): world-space Picture preview quad
+ * corners, two-triangle indices/vertices/UVs, and 8-endpoint outline.
+ * Input=88 bytes, Snapshot=584 bytes on 64-bit targets.
+ * flags: bit 0=has_preview, bit 1=texture_available; other bits & reserved=0.
+ * texture_status: 0=not_applicable (empty), 1=available, 2=unavailable.
+ * Buffers must be non-null, aligned, and non-overlapping.
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_NONFINITE, 3 ERR_CAPACITY (output too short).
+ * Zero writes to output on any error. */
+typedef struct NarwhalPictureGhostInput {
+    double origin[3];
+    double u[3];
+    double v[3];
+    uint64_t revision;
+    uint32_t flags, reserved;
+} NarwhalPictureGhostInput;
+typedef struct NarwhalPictureGhostSnapshot {
+    uint64_t revision;
+    uint32_t has_preview, texture_status;
+    uint32_t corner_count, triangle_index_count;
+    uint32_t triangle_vertex_count, outline_endpoint_count;
+    uint32_t triangle_indices[6];
+    double corners[4][3];
+    double triangle_vertices[6][3];
+    double triangle_uvs[6][2];
+    double outline_endpoints[8][3];
+} NarwhalPictureGhostSnapshot;
+uint32_t narwhal_ui_picture_ghost_abi(void);
+uint32_t narwhal_ui_picture_ghost_layout(
+    const NarwhalPictureGhostInput *input, size_t input_bytes,
+    NarwhalPictureGhostSnapshot *output, size_t output_bytes);
+
 #ifdef __cplusplus
 }
 #endif

@@ -19014,34 +19014,34 @@ def draw_picture_ghost():
     g = picture_ghost()
     if g is None:
         return
-    path, (o, u, v) = g
-    corners = [tuple(o[i] + a * u[i] + b * v[i] for i in range(3))
-               for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    path, frame = g
     try:
         import gpu
         from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
         return
     img = _ghost_image(path)
+    from .native_picture_ghost import picture_ghost_snapshot
+    snap = picture_ghost_snapshot(frame, texture_available=img is not None)
+    if not snap.has_preview:
+        return
     try:
         gpu.state.blend_set(PICTURE_BLEND)
-        if img is not None:
+        if snap.texture_available and img is not None:
             shader = _picture_shader()
             if shader is None:
                 return
             shader.bind()
             shader.uniform_sampler("image", gpu.texture.from_image(img))
-            pos = [corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]]
-            uvs = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)]
-            batch_for_shader(shader, "TRIS", {"pos": pos, "texCoord": uvs}).draw(shader)
+            batch_for_shader(
+                shader, "TRIS",
+                {"pos": snap.triangle_vertices, "texCoord": snap.triangle_uvs},
+            ).draw(shader)
         line = _uniform_color_shader()
         if line is not None:
             line.bind()
             line.uniform_float("color", (0.1, 0.1, 0.1, 1.0))
-            seg = []
-            for i in range(4):
-                seg += [corners[i], corners[(i + 1) % 4]]
-            batch_for_shader(line, "LINES", {"pos": seg}).draw(line)
+            batch_for_shader(line, "LINES", {"pos": snap.outline_endpoints}).draw(line)
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] picture ghost draw failed: {e!r}")
     finally:
