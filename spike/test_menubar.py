@@ -49,6 +49,11 @@ for provider in REGISTRY_PROVIDERS:
     importlib.import_module(f"narwhal3d.{provider}")
 
 REGISTERED = frozenset(commands.COMMANDS)
+with open(os.path.join(ROOT, "native/command_core/tests/data/command_registry_final.tsv"),
+          encoding="utf-8") as catalog_file:
+    catalog_keys = [line.split("\t", 1)[0] for line in catalog_file.read().splitlines()
+                    if line and not line.startswith("#")]
+reviewed_commands = frozenset(catalog_keys)
 EXPECTED_MENUS = (
     "File", "Edit", "View", "Curve", "Surface", "SubD", "Solid", "Mesh", "Drafting",
     "Transform", "Analyze", "Render", "Tools", "Window", "Help",
@@ -103,8 +108,10 @@ def walk_rows(rows, path=()):
 
 
 print("\n-- live registry and authored structure --")
-check(len(REGISTERED) == 195, "the bare-package live registry has 195 commands",
-      repr(len(REGISTERED)))
+check(len(catalog_keys) == len(reviewed_commands) and REGISTERED == reviewed_commands,
+      "the live registry exactly matches the reviewed native catalog",
+      repr({"missing": sorted(reviewed_commands - REGISTERED),
+            "unexpected": sorted(REGISTERED - reviewed_commands)}))
 check(SIBLING_PINS <= REGISTERED,
       "commands unique to every sibling provider are present",
       repr(sorted(SIBLING_PINS - REGISTERED)))

@@ -39,6 +39,11 @@ def _registry():
 
 data = _load()
 registered = _registry()
+with open(os.path.join(ROOT, "native/command_core/tests/data/command_registry_final.tsv"),
+          encoding="utf-8") as catalog_file:
+    catalog_keys = [line.split("\t", 1)[0] for line in catalog_file.read().splitlines()
+                    if line and not line.startswith("#")]
+reviewed_commands = frozenset(catalog_keys)
 results = []
 
 
@@ -137,14 +142,17 @@ def _():
 
 @check("live bare-package registry includes all sibling providers")
 def _():
-    assert len(registered) == 195, len(registered)
+    assert len(catalog_keys) == len(reviewed_commands) and registered == reviewed_commands, {
+        "missing": sorted(reviewed_commands - registered),
+        "unexpected": sorted(registered - reviewed_commands),
+    }
     assert {
         "import", "filletedge", "saveas", "print", "export", "setdisplaymode",
         "changelayer",
     } <= registered
 
 
-@check("all 195 registered commands appear exactly once")
+@check("all reviewed registered commands appear exactly once")
 def _():
     runnable = [command for _menu, _path, _label, command in leaves()
                 if command in registered]
@@ -286,7 +294,7 @@ def _():
         "menus": len(EXPECTED_MENUS),
         "source": "original",
     }, (data.REPORT, counts)
-    assert counts == {"items": 557, "separators": 21, "popups": 57}, counts
+    assert counts == {"items": 558, "separators": 21, "popups": 57}, counts
 
 
 @check("resource source retains original provenance")
