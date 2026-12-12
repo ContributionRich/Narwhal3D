@@ -2952,6 +2952,29 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "mode-swaps-planning",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_SwapModeCmd",
+        "HideSwapCmd",
+        "LockSwapCmd"
+      ],
+      "bytes": 2987,
+      "native_replacement": "native/command_core/src/other_commands/mode_swaps.rs other_commands::mode_swaps::v1::Session",
+      "status": "twin",
+      "reachable": "production HideSwap and LockSwap still execute _SwapModeCmd.execute in narwhal3d/commands.py; the offline Rust v1::Session foundation is not yet activated in runtime dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_mode_swaps.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/mode_swaps.rs target_mode (HideSwap, Locked) => Some(Hidden): hide_swap_abc_identical_names_excludes_locked_and_is_involution and zero_eligible_objects_produces_no_change_and_no_plan RED"
+        ]
+      },
+      "issue": 729,
+      "note": "Offline Rust v1::Session and PlanV1 planning foundation for HideSwap/LockSwap (#729). Runtime activation, host Undo/reload qualification, and Python retirement are deferred to a follow-up activation PR."
     }
   ]
 }
