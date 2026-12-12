@@ -17,6 +17,7 @@ const ERR_ZERO_DISTANCE: i32 = 2;
 const ERR_NOT_SHELL: i32 = 2;
 const ERR_INVALID_RECIPE: i32 = 3;
 const ERR_INVALID_THICKNESS: i32 = 4;
+const ERR_UNSUPPORTED_CORNER: i32 = 5;
 const ERR_INVALID: i32 = -1;
 const ERR_DEGENERATE_NORMAL: i32 = -2;
 
@@ -42,6 +43,58 @@ pub enum ShellEditError {
     NotShell,
     InvalidRecipe,
     InvalidThickness,
+}
+
+/// Execution plan for exact polysurface/solid `OffsetSrf`.
+///
+/// OURS: Offsetting a closed solid produces the offset closed solid
+/// (`thickening = false`, `expect_closed = true`) rather than a hollow cavity
+/// with an unreachable internal void. Offsetting an open polysurface with
+/// `Solid=Yes` thickens it into an airtight closed solid (`thickening = true`,
+/// `expect_closed = true`); `Solid=No` produces an offset open polysurface
+/// (`thickening = false`, `expect_closed = false`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OffsetPolysurfacePlan {
+    pub distance: f64,
+    pub thickening: bool,
+    pub expect_closed: bool,
+}
+
+/// Errors returned by [`plan_offset_polysurface`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffsetPolysurfaceError {
+    InvalidInput,
+    ZeroDistance,
+    UnsupportedCorner,
+}
+
+/// Validate and plan an exact polysurface/solid `OffsetSrf` operation.
+///
+/// Refuses non-finite inputs, negative tolerances, distances within `tolerance`
+/// of zero, and unimplemented corner styles (`!corner_sharp`, i.e., `Corner=Round`).
+pub fn plan_offset_polysurface(
+    distance: f64,
+    solid: bool,
+    corner_sharp: bool,
+    is_closed_input: bool,
+    tolerance: f64,
+) -> Result<OffsetPolysurfacePlan, OffsetPolysurfaceError> {
+    if !tolerance.is_finite() || tolerance < 0.0 || !distance.is_finite() {
+        return Err(OffsetPolysurfaceError::InvalidInput);
+    }
+    if !corner_sharp {
+        return Err(OffsetPolysurfaceError::UnsupportedCorner);
+    }
+    if distance.abs() <= tolerance {
+        return Err(OffsetPolysurfaceError::ZeroDistance);
+    }
+    let thickening = !is_closed_input && solid;
+    let expect_closed = is_closed_input || thickening;
+    Ok(OffsetPolysurfacePlan {
+        distance,
+        thickening,
+        expect_closed,
+    })
 }
 
 fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
@@ -357,6 +410,80 @@ pub unsafe extern "C" fn narwhal_pure_core_validate_shell_edit_v1(
     OK
 }
 
+/// Plan an exact polysurface/solid `OffsetSrf` operation across the C ABI boundary.
+///
+/// Returns:
+/// - `0`: success; `*out_distance`, `*out_thickening` (`0`/`1`), and
+///   `*out_expect_closed` (`0`/`1`) receive the validated execution plan.
+/// - `2`: distance is zero or within `tolerance`; outputs untouched.
+/// - `5`: unsupported corner style (`corner_sharp == 0`); outputs untouched.
+/// - `-1`: invalid boolean flags, non-finite inputs, negative tolerance, or
+///   null/misaligned/overlapping output pointers; outputs untouched.
+///
+/// # Safety
+/// `out_distance` must reference 1 writable `f64`, and `out_thickening` and
+/// `out_expect_closed` must each reference 1 writable `u8`, all mutually disjoint.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_plan_offset_polysurface_v1(
+    distance: f64,
+    solid: u8,
+    corner_sharp: u8,
+    is_closed_input: u8,
+    tolerance: f64,
+    out_distance: *mut f64,
+    out_thickening: *mut u8,
+    out_expect_closed: *mut u8,
+) -> i32 {
+    if solid > 1 || corner_sharp > 1 || is_closed_input > 1 {
+        return ERR_INVALID;
+    }
+    if out_distance.is_null() || !raw_span_is_valid(out_distance.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if out_thickening.is_null() || !raw_span_is_valid(out_thickening.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if out_expect_closed.is_null() || !raw_span_is_valid(out_expect_closed.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if ranges_overlap(out_distance.cast_const(), 1, out_thickening.cast_const(), 1)
+        || ranges_overlap(
+            out_distance.cast_const(),
+            1,
+            out_expect_closed.cast_const(),
+            1,
+        )
+        || ranges_overlap(
+            out_thickening.cast_const(),
+            1,
+            out_expect_closed.cast_const(),
+            1,
+        )
+    {
+        return ERR_INVALID;
+    }
+    match plan_offset_polysurface(
+        distance,
+        solid != 0,
+        corner_sharp != 0,
+        is_closed_input != 0,
+        tolerance,
+    ) {
+        Ok(plan) => {
+            unsafe {
+                out_distance.write(plan.distance);
+                out_thickening.write(u8::from(plan.thickening));
+                out_expect_closed.write(u8::from(plan.expect_closed));
+            }
+            OK
+        }
+        Err(OffsetPolysurfaceError::ZeroDistance) => ERR_ZERO_DISTANCE,
+        Err(OffsetPolysurfaceError::UnsupportedCorner) => ERR_UNSUPPORTED_CORNER,
+        Err(OffsetPolysurfaceError::InvalidInput) => ERR_INVALID,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,5 +782,129 @@ mod tests {
             .collect();
         assert_eq!(faces, vec![1, 3, 6]);
         assert_eq!(unsafe { out_t.assume_init() }, 0.625);
+    }
+
+    #[test]
+    fn plan_offset_polysurface_handles_closed_solid_and_open_polysurface() {
+        for solid in [false, true] {
+            let plan = plan_offset_polysurface(1.0, solid, true, true, 1e-6)
+                .expect("closed solid outward offset");
+            assert_eq!(plan.distance, 1.0);
+            assert!(!plan.thickening);
+            assert!(plan.expect_closed);
+        }
+        let inward = plan_offset_polysurface(-0.5, true, true, true, 1e-6)
+            .expect("closed solid inward offset");
+        assert_eq!(inward.distance, -0.5);
+        assert!(!inward.thickening);
+        assert!(inward.expect_closed);
+
+        let open_solid = plan_offset_polysurface(1.0, true, true, false, 1e-6)
+            .expect("open polysurface thickened");
+        assert!(open_solid.thickening);
+        assert!(open_solid.expect_closed);
+
+        let open_shell =
+            plan_offset_polysurface(1.0, false, true, false, 1e-6).expect("open polysurface shell");
+        assert!(!open_shell.thickening);
+        assert!(!open_shell.expect_closed);
+    }
+
+    #[test]
+    fn plan_offset_polysurface_refuses_zero_invalid_and_round_corner() {
+        assert_eq!(
+            plan_offset_polysurface(0.0, true, true, true, 1e-6),
+            Err(OffsetPolysurfaceError::ZeroDistance)
+        );
+        assert_eq!(
+            plan_offset_polysurface(5e-7, true, true, true, 1e-6),
+            Err(OffsetPolysurfaceError::ZeroDistance)
+        );
+        assert_eq!(
+            plan_offset_polysurface(1.0, true, false, true, 1e-6),
+            Err(OffsetPolysurfaceError::UnsupportedCorner)
+        );
+        assert_eq!(
+            plan_offset_polysurface(f64::NAN, true, true, true, 1e-6),
+            Err(OffsetPolysurfaceError::InvalidInput)
+        );
+        assert_eq!(
+            plan_offset_polysurface(1.0, true, true, true, -1e-6),
+            Err(OffsetPolysurfaceError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn plan_offset_polysurface_c_abi_guards_outputs_and_flags() {
+        let mut out_d = -99.0_f64;
+        let mut out_th = 0xAA_u8;
+        let mut out_cl = 0xBB_u8;
+        let rc = unsafe {
+            narwhal_pure_core_plan_offset_polysurface_v1(
+                1.0,
+                1,
+                1,
+                0,
+                1e-6,
+                &mut out_d,
+                &mut out_th,
+                &mut out_cl,
+            )
+        };
+        assert_eq!(rc, OK);
+        assert_eq!(out_d, 1.0);
+        assert_eq!(out_th, 1);
+        assert_eq!(out_cl, 1);
+
+        out_d = -77.0;
+        out_th = 0xCC;
+        out_cl = 0xDD;
+        let rc_round = unsafe {
+            narwhal_pure_core_plan_offset_polysurface_v1(
+                1.0,
+                1,
+                0,
+                1,
+                1e-6,
+                &mut out_d,
+                &mut out_th,
+                &mut out_cl,
+            )
+        };
+        assert_eq!(rc_round, ERR_UNSUPPORTED_CORNER);
+        assert_eq!(out_d, -77.0);
+        assert_eq!(out_th, 0xCC);
+        assert_eq!(out_cl, 0xDD);
+
+        let rc_flag = unsafe {
+            narwhal_pure_core_plan_offset_polysurface_v1(
+                1.0,
+                2,
+                1,
+                1,
+                1e-6,
+                &mut out_d,
+                &mut out_th,
+                &mut out_cl,
+            )
+        };
+        assert_eq!(rc_flag, ERR_INVALID);
+        assert_eq!(out_d, -77.0);
+        assert_eq!(out_th, 0xCC);
+        assert_eq!(out_cl, 0xDD);
+
+        let rc_overlap = unsafe {
+            narwhal_pure_core_plan_offset_polysurface_v1(
+                1.0,
+                1,
+                1,
+                1,
+                1e-6,
+                &mut out_d,
+                &mut out_th,
+                &mut out_th,
+            )
+        };
+        assert_eq!(rc_overlap, ERR_INVALID);
     }
 }

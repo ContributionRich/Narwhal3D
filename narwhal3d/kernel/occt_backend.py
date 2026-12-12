@@ -145,9 +145,11 @@ RECIPE_KINDS = {
     "split_piece": ("a", "curves", "signature"),
     # One piece of a single-face surface split by exact UV isocurves (`u_params`, `v_params`).
     "split_isocurve_piece": ("a", "u_params", "v_params", "signature"),
-    # Shell (`remove` = 1-based face indices of `a`) and OffsetSrf Solid=Yes.
+    # Shell (`remove` = 1-based face indices of `a`), OffsetSrf Solid=Yes (single surface),
+    # and OffsetSrf on joined polysurfaces/closed solids (`offset`).
     "shell": ("a", "remove", "thickness"),
     "thick_surface": ("a", "distance"),
+    "offset": ("a", "distance"),
     # A closed solid of planar polygon faces -- `vertices` [[x, y, z], ...] and `faces`
     # [[loop, hole, ...], ...], each loop a list of 1-based vertex indices, the outer one
     # wound OUTWARD. What moving a face, edge
@@ -1472,6 +1474,71 @@ def boolean(shape_a, shape_b, operation, *, merge_coplanar=True):
     if not merge_coplanar:
         recipe["merge_coplanar"] = False
     return from_recipe(recipe)
+
+
+def offset_shape(shape, distance, *, solid=False, tolerance=1e-6):
+    """Exact OCCT offset of a joined polysurface or closed solid (sharp corner mode).
+
+    Uses ``BRepOffset_MakeOffset`` with ``BRepOffset_Skin`` and ``GeomAbs_Intersection``.
+    Closed solids offset to the offset closed solid (no internal void cavity); open
+    polysurfaces thicken into an airtight solid when ``solid=True`` and stay an open
+    offset shell when ``solid=False``. Refuses invalid, collapsed, or self-intersecting
+    results with ``KernelError``.
+    """
+    _need()
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Skin
+    from OCP.GeomAbs import GeomAbs_Intersection
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopoDS import TopoDS
+
+    dist = float(distance)
+    tol = float(tolerance)
+    if not math.isfinite(dist) or dist == 0.0:
+        raise KernelError("the offset distance must be finite and non-zero")
+    is_closed_input = is_airtight(shape)
+    thickening = (not is_closed_input) and bool(solid)
+    expect_closed = is_closed_input or thickening
+    mk = BRepOffset_MakeOffset()
+    try:
+        mk.Initialize(
+            shape,
+            dist,
+            tol,
+            BRepOffset_Skin,
+            False,
+            False,
+            GeomAbs_Intersection,
+            thickening,
+        )
+        mk.MakeOffsetShape()
+    except Exception as exc:  # noqa: BLE001
+        raise KernelError(f"the offset failed or self-intersected: {exc}") from exc
+    if not mk.IsDone():
+        raise KernelError("the offset failed or self-intersected")
+    out = mk.Shape()
+    if expect_closed and out.ShapeType() == TopAbs_SHELL:
+        ms = BRepBuilderAPI_MakeSolid(TopoDS.Shell(out))
+        if not ms.IsDone():
+            raise KernelError("the offset shell could not be closed into a solid")
+        out = ms.Solid()
+    if expect_closed:
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(out, props)
+        if solid_count(out) == 1 and props.Mass() < 0.0:
+            out = out.Reversed()
+            props = GProp_GProps()
+            BRepGProp.VolumeProperties_s(out, props)
+    if not is_valid(out):
+        raise KernelError("the offset result is invalid or self-intersecting")
+    if expect_closed:
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(out, props)
+        if not is_airtight(out) or props.Mass() <= 0.0:
+            raise KernelError("the offset solid is not airtight")
+    return _downcast(out)
 
 
 # --------------------------------------------------------------------------
