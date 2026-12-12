@@ -332,8 +332,18 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "0cb6c9f5a12953d04d6a847725d2b1d944504dbbfe791284659124a974de497f";
-const REVIEWED_ADDITIONS: [&str; 90] = [
+    "74094edfc3c1a8a8384b5825f3ef6d276bbd81200b929763bcea4aba51c1a5e0";
+const REVIEWED_ADDITIONS: [&str; 94] = [
+    r#"run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
+"#,
+    r#"run "Rust statusbar-height patcher tests" "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
+"#,
+    r#"run "Rust window-overlay patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_window_overlay.rs -o "$HOST_CORE_TEST_DIR/window-overlay-patcher"
+"#,
+    r#"run "Rust window-overlay patcher tests" "$HOST_CORE_TEST_DIR/window-overlay-patcher"
+"#,
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -584,7 +594,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 25] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 26] = [
     (r#"    spike/test_preferences.py
     spike/test_grid_render.py
 "#, r#"    spike/test_preferences.py
@@ -803,6 +813,13 @@ run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mu
         run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
             "$PYTHON" -B "spike/test_ui_core_$suite.py"
     done
+"#),
+    (r#"    spike/test_deferred_present_patch.py
+    spike/test_native_runtime_provenance.py
+"#, r#"    spike/test_deferred_present_patch.py
+    spike/test_statusbar_height_patch.py
+    spike/test_window_overlay_patch.py
+    spike/test_native_runtime_provenance.py
 "#),
 ];
 fn actual_dispatch(source: &str) -> String {

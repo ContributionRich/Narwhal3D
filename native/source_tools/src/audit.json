@@ -112,6 +112,8 @@
       "native/command_core/src/selection.rs",
       "native/command_core/tests/selection.rs",
       "blender_patches/apply_preclose.rs",
+      "blender_patches/apply_statusbar_height.rs",
+      "blender_patches/apply_window_overlay.rs",
       "docs/UI_DESIGNER_BUNDLE.md",
       "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
       "docs/NATIVE_INPUT_EVENTS.md",

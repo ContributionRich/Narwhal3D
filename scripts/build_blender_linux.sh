@@ -8,7 +8,7 @@ BRANDING_PATCH="$PATCH_DIR/apply_narwhal3d_branding.py"
 APP_DRAWN_PATCH="$PATCH_DIR/apply_app_drawn.py"
 BOUNDARY_PATCH="$PATCH_DIR/apply_cad_boundary_wires.py"
 DEFERRED_PRESENT_PATCH="$PATCH_DIR/apply_deferred_first_present.py"
-STATUSBAR_HEIGHT_PATCH="$PATCH_DIR/apply_statusbar_height.py"
+STATUSBAR_HEIGHT_PATCH="$PATCH_DIR/apply_statusbar_height.rs"
 PRECLOSE_PATCH="$PATCH_DIR/apply_preclose.rs"
 HOST_CORE_PATCH="$PATCH_DIR/apply_host_core.rs"
 NATIVE_STARTUP_PATCH="$PATCH_DIR/apply_native_startup.rs"
@@ -54,7 +54,7 @@ HOST_CORE_INPUTS=(
 HOST_CORE_ARCHIVE=""
 ICON_SOURCE="$PATCH_DIR/narwhal3d_app_icon.svg"
 WINDOW_ICON_BUNDLE="$PATCH_DIR/narwhal3d_window_icons.json"
-WINDOW_OVERLAY_PATCH="$PATCH_DIR/apply_window_overlay.py"
+WINDOW_OVERLAY_PATCH="$PATCH_DIR/apply_window_overlay.rs"
 REQUIRED_COMMIT="d13f752e3b9c4f8c261cda552b1021f8bcc0382c"
 SOURCE_DIR=""
 BUILD_DIR=""
@@ -204,6 +204,8 @@ ACTUAL_COMMIT="$(git --no-pager -C "$SOURCE_DIR" rev-parse HEAD)"
 }
 PRECLOSE_TOOL_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$PRECLOSE_TOOL_DIR"' EXIT
+rustc +1.95.0 --edition 2024 "$STATUSBAR_HEIGHT_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_statusbar_height"
+rustc +1.95.0 --edition 2024 "$WINDOW_OVERLAY_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_window_overlay"
 rustc --edition 2024 "$PRECLOSE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_preclose"
 rustc +1.95.0 --edition 2024 "$HOST_CORE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_host_core"
 rustc +1.95.0 --edition 2024 "$NATIVE_STARTUP_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_startup"
@@ -215,7 +217,7 @@ build_native() {
   exit 2
 }
 
-python3 - "$SOURCE_DIR" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" <<'PY'
+python3 - "$SOURCE_DIR" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$ICON_SOURCE" <<'PY'
 import importlib.util
 from pathlib import Path
 import sys
@@ -225,9 +227,7 @@ branding_path = Path(sys.argv[2])
 app_drawn_path = Path(sys.argv[3])
 boundary_path = Path(sys.argv[4])
 deferred_path = Path(sys.argv[5])
-statusbar_path = Path(sys.argv[6])
-icon = Path(sys.argv[7])
-overlay_path = Path(sys.argv[8])
+icon = Path(sys.argv[6])
 
 def load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -246,16 +246,10 @@ for name, path in (("narwhal3d_app_drawn", app_drawn_path),
     module = load(name, path)
     module.SRC = str(source / "source" / "blender")
     module.main()
-# Unlike the legacy patches, main() parses sys.argv. Call the explicit API so
-# the build driver's positional arguments never reach the patch's argparse.
-statusbar = load("narwhal3d_statusbar_height", statusbar_path)
-changed = statusbar.apply(source / "source" / "blender")
-print(f"statusbar-height patch applied ({len(changed)} changed paths)")
-overlay = load("narwhal3d_window_overlay", overlay_path)
-changed = overlay.apply(source / "source" / "blender")
-print(f"window-overlay patch applied ({len(changed)} changed paths)")
 PY
 
+"$PRECLOSE_TOOL_DIR/apply_statusbar_height" "$SOURCE_DIR/source/blender"
+"$PRECLOSE_TOOL_DIR/apply_window_overlay" "$SOURCE_DIR/source/blender"
 "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender"
 "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender"
 # Requires the host_core ABI header installed just above.
@@ -317,26 +311,8 @@ cmake --install "$BUILD_DIR"
 
 if ((RECORD_INSTALLED)); then
   # Read-only anchor verification: do not repair source after its binary was built.
-  python3 - "$SOURCE_DIR/source/blender" "$STATUSBAR_HEIGHT_PATCH" "$WINDOW_OVERLAY_PATCH" <<'PY'
-import importlib.util
-from pathlib import Path
-import sys
-
-source = Path(sys.argv[1])
-for name, patch_path in (("statusbar", sys.argv[2]), ("window-overlay", sys.argv[3])):
-    spec = importlib.util.spec_from_file_location(name, patch_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    for relative, old, new in module.EDITS:
-        path = source / relative
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
-        if text.count(new) != 1 or text.count(old) != new.count(old):
-            raise SystemExit(f"installed provenance requires the current {name} patch in source: {relative}")
-    if name == "window-overlay":
-        header = source / module.HEADER
-        if not header.is_file() or header.read_text(encoding="utf-8") != module.HEADER_TEXT:
-            raise SystemExit(f"installed provenance requires the current window-overlay header: {module.HEADER}")
-PY
+  "$PRECLOSE_TOOL_DIR/apply_statusbar_height" "$SOURCE_DIR/source/blender" --check
+  "$PRECLOSE_TOOL_DIR/apply_window_overlay" "$SOURCE_DIR/source/blender" --check
   "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender" --check
   "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender" --check
 "$PRECLOSE_TOOL_DIR/apply_native_startup" "$SOURCE_DIR/source/blender" --check
@@ -411,10 +387,10 @@ logical_inputs = (
     ("blender_patches/apply_app_drawn.py", Path(sys.argv[7])),
     ("blender_patches/apply_cad_boundary_wires.py", Path(sys.argv[8])),
     ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[9])),
-    ("blender_patches/apply_statusbar_height.py", Path(sys.argv[10])),
+    ("blender_patches/apply_statusbar_height.rs", Path(sys.argv[10])),
     ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[11])),
     ("blender_patches/narwhal3d_window_icons.json", Path(sys.argv[15])),
-    ("blender_patches/apply_window_overlay.py", Path(sys.argv[12])),
+    ("blender_patches/apply_window_overlay.rs", Path(sys.argv[12])),
     ("blender_patches/apply_preclose.rs", Path(sys.argv[13])),
 )
 logical_inputs += tuple((str(path.relative_to(Path(sys.argv[14]))), path) for path in map(Path, sys.argv[16:]))
