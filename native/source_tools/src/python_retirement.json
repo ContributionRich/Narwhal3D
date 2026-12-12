@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "history-commands-admission-consent",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "UndoCmd",
+        "RedoCmd",
+        "ClearUndoCmd"
+      ],
+      "bytes": 3720,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/history_commands.rs other_commands::history_commands::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python UndoCmd, RedoCmd, and ClearUndoCmd still handle production Undo/Redo/ClearUndo dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_history_commands.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/history_commands.rs ClearUndo Enter default No -> Yes: clear_undo_enter_default_keeps_history_with_zero_clear_requests and two_independent_sessions_do_not_share_state_or_watermarks RED, restored GREEN"
+        ]
+      },
+      "issue": 731,
+      "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     }
   ]
 }
