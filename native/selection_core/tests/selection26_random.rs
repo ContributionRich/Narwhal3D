@@ -802,3 +802,384 @@ fn count_pin_rejects_truncated_fixture() {
         "stored count field must agree with the rows array"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Issue #769: 100 randomized nearest-curve batches from
+// data/nearest_curve_numpy_capture.json (seed 0x5049434B)
+// ---------------------------------------------------------------------------
+const NEAREST_CURVE_CAPTURE_BYTES: &[u8] = include_bytes!("data/nearest_curve_numpy_capture.json");
+const NEAREST_CURVE_CAPTURE_LEN: usize = 2545;
+const NEAREST_CURVE_CAPTURE_SHA256: &str =
+    "e3ac5c4eb95dfc6372fa778f2b958f6a44ea38b0419bd2e9ee1d75b0f6fbc130";
+const NEAREST_CURVE_CAPTURE_ROWS: usize = 100;
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+fn parse_and_verify_nearest_curve_capture(raw: &[u8]) -> Result<Vec<(i64, f64)>, String> {
+    if raw.len() != NEAREST_CURVE_CAPTURE_LEN {
+        return Err(format!(
+            "capture byte length {} != pinned {}",
+            raw.len(),
+            NEAREST_CURVE_CAPTURE_LEN
+        ));
+    }
+    let digest = sha256_hex(raw);
+    if digest != NEAREST_CURVE_CAPTURE_SHA256 {
+        return Err(format!(
+            "capture sha256 {digest} != pinned {NEAREST_CURVE_CAPTURE_SHA256}"
+        ));
+    }
+    let text = std::str::from_utf8(raw).map_err(|e| format!("non-UTF-8 capture: {e}"))?;
+    if !text.starts_with("{\"about\":\"") {
+        return Err("capture schema missing leading \"about\" field".into());
+    }
+    let marker = "\"random\":[";
+    let start = text
+        .find(marker)
+        .ok_or_else(|| "capture schema missing \"random\" array".to_string())?
+        + marker.len();
+    let tail = text[start..]
+        .trim_end()
+        .strip_suffix("]}")
+        .ok_or_else(|| "capture schema missing closing \"]}\"".to_string())?;
+    let mut rows = Vec::with_capacity(NEAREST_CURVE_CAPTURE_ROWS);
+    let mut rest = tail;
+    while !rest.is_empty() {
+        let inner = rest
+            .strip_prefix('[')
+            .ok_or_else(|| format!("expected '[' at row {}", rows.len()))?;
+        let close = inner
+            .find(']')
+            .ok_or_else(|| format!("unterminated row {}", rows.len()))?;
+        let pair = &inner[..close];
+        let mut parts = pair.split(',');
+        let idx_str = parts
+            .next()
+            .ok_or_else(|| format!("missing index at row {}", rows.len()))?;
+        let dist_str = parts
+            .next()
+            .ok_or_else(|| format!("missing distance at row {}", rows.len()))?;
+        if parts.next().is_some() {
+            return Err(format!("extra element at row {}", rows.len()));
+        }
+        let idx: i64 = idx_str
+            .trim()
+            .parse()
+            .map_err(|e| format!("bad index at row {}: {e}", rows.len()))?;
+        let dist: f64 = dist_str
+            .trim()
+            .parse()
+            .map_err(|e| format!("bad distance at row {}: {e}", rows.len()))?;
+        if idx < -1 || !dist.is_finite() {
+            return Err(format!("invalid row {} value ({idx}, {dist})", rows.len()));
+        }
+        rows.push((idx, dist));
+        rest = &inner[close + 1..];
+        if let Some(next) = rest.strip_prefix(',') {
+            rest = next;
+        } else if !rest.is_empty() {
+            return Err(format!("unexpected separator after row {}", rows.len()));
+        }
+    }
+    if rows.len() != NEAREST_CURVE_CAPTURE_ROWS {
+        return Err(format!(
+            "capture row count {} != pinned {}",
+            rows.len(),
+            NEAREST_CURVE_CAPTURE_ROWS
+        ));
+    }
+    Ok(rows)
+}
+
+/// Minimal bit-exact implementation of NumPy's `default_rng(seed: u32)` (SeedSequence + PCG64).
+struct NumpyPcg64 {
+    state: u128,
+    inc: u128,
+    has_uint32: bool,
+    uinteger: u32,
+}
+
+impl NumpyPcg64 {
+    const MULT: u128 = (2549297995355413924u128 << 64) | 4865540595714422341u128;
+
+    fn from_u32_seed(seed: u32) -> Self {
+        const INIT_A: u32 = 0x43b0d7e5;
+        const MULT_A: u32 = 0x931e8875;
+        const INIT_B: u32 = 0x8b51f9dd;
+        const MULT_B: u32 = 0x58f38ded;
+        const MIX_MULT_L: u32 = 0xca01f9dd;
+        const MIX_MULT_R: u32 = 0x4973f715;
+
+        fn hashmix(value: u32, hash_const: &mut u32) -> u32 {
+            let mut v = value ^ *hash_const;
+            *hash_const = hash_const.wrapping_mul(MULT_A);
+            v = v.wrapping_mul(*hash_const);
+            v ^ (v >> 16)
+        }
+
+        fn mix(x: u32, y: u32) -> u32 {
+            let r = MIX_MULT_L
+                .wrapping_mul(x)
+                .wrapping_sub(MIX_MULT_R.wrapping_mul(y));
+            r ^ (r >> 16)
+        }
+
+        let mut hash_const = INIT_A;
+        let mut mixer = [
+            hashmix(seed, &mut hash_const),
+            hashmix(0, &mut hash_const),
+            hashmix(0, &mut hash_const),
+            hashmix(0, &mut hash_const),
+        ];
+        for i_src in 0..4 {
+            for i_dst in 0..4 {
+                if i_src != i_dst {
+                    mixer[i_dst] = mix(mixer[i_dst], hashmix(mixer[i_src], &mut hash_const));
+                }
+            }
+        }
+
+        let mut gen_const = INIT_B;
+        let mut words = [0u32; 8];
+        for (i, slot) in words.iter_mut().enumerate() {
+            let mut v = mixer[i % 4] ^ gen_const;
+            gen_const = gen_const.wrapping_mul(MULT_B);
+            v = v.wrapping_mul(gen_const);
+            *slot = v ^ (v >> 16);
+        }
+        let u64s = [
+            u64::from(words[0]) | (u64::from(words[1]) << 32),
+            u64::from(words[2]) | (u64::from(words[3]) << 32),
+            u64::from(words[4]) | (u64::from(words[5]) << 32),
+            u64::from(words[6]) | (u64::from(words[7]) << 32),
+        ];
+        let init_state = (u128::from(u64s[0]) << 64) | u128::from(u64s[1]);
+        let init_seq = (u128::from(u64s[2]) << 64) | u128::from(u64s[3]);
+
+        let mut rng = Self {
+            state: 0,
+            inc: (init_seq << 1) | 1,
+            has_uint32: false,
+            uinteger: 0,
+        };
+        rng.step();
+        rng.state = rng.state.wrapping_add(init_state);
+        rng.step();
+        rng
+    }
+
+    #[inline]
+    fn step(&mut self) {
+        self.state = self.state.wrapping_mul(Self::MULT).wrapping_add(self.inc);
+    }
+
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        self.step();
+        let x = ((self.state >> 64) as u64) ^ (self.state as u64);
+        let rot = (self.state >> 122) as u32;
+        x.rotate_right(rot)
+    }
+
+    #[inline]
+    fn next_u32(&mut self) -> u32 {
+        if self.has_uint32 {
+            self.has_uint32 = false;
+            self.uinteger
+        } else {
+            let next = self.next_u64();
+            self.has_uint32 = true;
+            self.uinteger = (next >> 32) as u32;
+            (next & 0xffff_ffff) as u32
+        }
+    }
+
+    /// Matches `rng.integers(0, 16)` (Lemire bounded uint32 path for rng <= 0xffffffff).
+    #[inline]
+    fn integers_0_16(&mut self) -> usize {
+        (self.next_u32() >> 28) as usize
+    }
+
+    #[inline]
+    fn next_double(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / 9_007_199_254_740_992.0)
+    }
+
+    #[inline]
+    fn uniform(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.next_double()
+    }
+}
+
+#[test]
+fn test_07_replay_nearest_curve_numpy_capture_100() {
+    let expected_rows = parse_and_verify_nearest_curve_capture(NEAREST_CURVE_CAPTURE_BYTES)
+        .expect("pinned nearest_curve_numpy_capture.json must pass hash/count/schema verification");
+    let mut rng = NumpyPcg64::from_u32_seed(0x5049_434B);
+    let mut saw_hit = 0usize;
+    let mut saw_miss = 0usize;
+
+    for (row_idx, &(expected_index, expected_distance)) in expected_rows.iter().enumerate() {
+        let curve_count = rng.integers_0_16();
+        let mut flat: Vec<f32> = Vec::new();
+        let mut offsets: Vec<u64> = Vec::with_capacity(curve_count + 1);
+        offsets.push(0);
+        let mut total_segs = 0u64;
+        for _ in 0..curve_count {
+            let seg_count = rng.integers_0_16();
+            total_segs += seg_count as u64;
+            for _ in 0..(seg_count * 6) {
+                flat.push(rng.uniform(-6.0, 6.0) as f32);
+            }
+            offsets.push(total_segs);
+        }
+        let cursor = [rng.uniform(-200.0, 1000.0), rng.uniform(-200.0, 800.0)];
+        let limit = rng.uniform(0.0, 300.0);
+
+        let mut out_index = u64::MAX;
+        let mut out_distance = f64::INFINITY;
+        let seg_ptr = if flat.is_empty() {
+            std::ptr::null()
+        } else {
+            flat.as_ptr()
+        };
+        let code = unsafe {
+            narwhal_selection_core::narwhal_nearest_projected_curve_f32(
+                PERSPECTIVE.as_ptr(),
+                seg_ptr,
+                total_segs as usize,
+                offsets.as_ptr(),
+                curve_count,
+                800.0,
+                600.0,
+                cursor.as_ptr(),
+                limit,
+                &mut out_index,
+                &mut out_distance,
+            )
+        };
+        if expected_index == -1 {
+            saw_miss += 1;
+            assert_eq!(
+                code, 0,
+                "row {row_idx}: expected PICK_NO_HIT (code 0), got code={code} idx={out_index} dist={out_distance}"
+            );
+            assert_eq!(
+                out_index,
+                u64::MAX,
+                "row {row_idx}: miss index must be u64::MAX"
+            );
+            assert!(
+                out_distance.is_infinite() && out_distance.is_sign_positive(),
+                "row {row_idx}: miss distance must be +inf, got {out_distance}"
+            );
+        } else {
+            saw_hit += 1;
+            assert_eq!(
+                code, 1,
+                "row {row_idx}: expected hit (code 1), got code={code} idx={out_index} dist={out_distance}"
+            );
+            assert_eq!(
+                out_index, expected_index as u64,
+                "row {row_idx}: index mismatch (got {out_index}, expected {expected_index})"
+            );
+            let tol = 1e-7 * expected_distance.max(1.0);
+            assert!(
+                (out_distance - expected_distance).abs() <= tol,
+                "row {row_idx}: distance {out_distance} vs expected {expected_distance} (tol {tol})"
+            );
+        }
+    }
+    assert!(saw_hit > 0 && saw_miss > 0, "expected both hits and misses");
+    assert_eq!(saw_hit + saw_miss, NEAREST_CURVE_CAPTURE_ROWS);
+}
+
+#[test]
+fn test_07_nearest_curve_capture_pin_rejects_truncation_and_edit() {
+    // Truncated copy must fail length/count/hash pin.
+    let truncated = &NEAREST_CURVE_CAPTURE_BYTES[..NEAREST_CURVE_CAPTURE_BYTES.len() - 10];
+    assert!(
+        parse_and_verify_nearest_curve_capture(truncated).is_err(),
+        "truncated capture must be rejected"
+    );
+    // Single-byte edited copy (same length) must fail SHA-256 pin.
+    let mut edited = NEAREST_CURVE_CAPTURE_BYTES.to_vec();
+    let pos = edited
+        .windows(4)
+        .position(|w| w == b"[13,")
+        .expect("expected literal row [13, in capture");
+    edited[pos + 2] = b'4'; // 13 -> 14, same byte length
+    assert!(
+        parse_and_verify_nearest_curve_capture(&edited).is_err(),
+        "edited capture must be rejected by SHA-256 pin"
+    );
+}

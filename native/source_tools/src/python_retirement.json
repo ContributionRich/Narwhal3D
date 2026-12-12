@@ -911,12 +911,17 @@
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
-          "native/selection_core/tests/selection26_static.rs"
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_static.rs::test_07_projected_point_and_sample_tie_calibration",
+          "native/selection_core/tests/selection26_static.rs::test_07_adversarial_point_exact_boundary_queries",
+          "native/selection_core/tests/selection26_random.rs::test_07_replay_nearest_curve_numpy_capture_100",
+          "native/selection_core/tests/selection26_random.rs::test_07_nearest_curve_capture_pin_rejects_truncation_and_edit"
         ],
         "mutants": [
           "narwhal3d/ui.py pick_point_object invalid index returns None instead of SelectionCoreFault: malformed point-object index checks RED",
           "narwhal3d/ui.py _hover_curve_object malformed row returns None: 'a malformed screen-polyline result is a named fault' RED",
-          "narwhal3d/ui.py _control_points_in_rect invalid indices filtered: 'malformed native grip pick and rectangle indices are named faults' RED"
+          "narwhal3d/ui.py _control_points_in_rect invalid indices filtered: 'malformed native grip pick and rectangle indices are named faults' RED",
+          "native/selection_core/src/lib.rs narwhal_nearest_projected_point_f64 L2853 distance <= best_distance mutated to distance < best_distance: test_07_projected_point_and_sample_tie_calibration RED"
         ]
       },
       "issue": 383,

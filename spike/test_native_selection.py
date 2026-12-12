@@ -537,16 +537,8 @@ try:
 
     point_values = np.array(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
                              (1.0, 1.0, 0.0)), dtype=np.float64)
-    nearest_point = native_selection.nearest_projected_point(
-        point_values, identity, 800, 600, (400.0, 300.0), 1.0)
-    check(nearest_point == (1, 0.0),
-          "native f64 point picker preserves later-candidate exact ties",
-          repr(nearest_point))
-    point_rect = native_selection.projected_points_in_rect(
-        point_values, identity, 800, 600, (400.0, 300.0, 800.0, 600.0))
-    check(point_rect == (0, 1, 2),
-          "native f64 point rectangle includes exact boundary points in order",
-          repr(point_rect))
+    # Portable point tie/rect and 100-batch nearest-curve capture replay live in
+    # native/selection_core/tests/selection26_{static,random}.rs (test_07_*).
     precise_point = np.array(((0.123456789123, -0.456789123456, 0.2),),
                              dtype=np.float64)
     blender_region = type("Region", (), {"width": 800, "height": 600})()
@@ -598,45 +590,6 @@ try:
         np.empty((2, 2), dtype=np.float64), identity, 800, 600,
         (400.0, 300.0), 1.0) is None,
           "malformed point shape is declined (None)")
-    check(native_selection.projected_points_in_rect(
-        point_values, identity, 800, 600, (800.0, 300.0, 400.0, 600.0)) is None,
-          "unordered point rectangle is declined (None)")
-
-    rng = np.random.default_rng(0x5049434B)
-    # Expected rows of the retired NumPy picker, frozen before it was deleted.
-    NEAREST_CURVE_CAPTURE = __import__("json").loads(
-        (ROOT / "native/selection_core/tests/data/nearest_curve_numpy_capture.json")
-        .read_text())["random"]
-    nearest_cases = []
-    nearest_equivalent = True
-    saw_hit = saw_miss = 0
-    for _ in range(100):
-        curves = [rng.uniform(-6.0, 6.0, size=(int(rng.integers(0, 16)), 2, 3))
-                  .astype(np.float32)
-                  for _curve in range(int(rng.integers(0, 16)))]
-        cursor = (float(rng.uniform(-200.0, 1000.0)),
-                  float(rng.uniform(-200.0, 800.0)))
-        limit = float(rng.uniform(0.0, 300.0))
-        expected_index, expected_distance = NEAREST_CURVE_CAPTURE[len(nearest_cases)]
-        nearest_cases.append(expected_index)
-        actual = native_selection.nearest_projected_curve(
-            curves, matrix, 800, 600, cursor, limit)
-        if expected_index == native_selection.PICK_NO_HIT:
-            saw_miss += 1
-            matches = (actual is not None
-                       and actual[0] == native_selection.PICK_NO_HIT
-                       and math.isinf(actual[1]))
-        else:
-            saw_hit += 1
-            matches = (actual is not None and actual[0] == expected_index
-                       and abs(actual[1] - expected_distance)
-                       <= 1e-7 * max(1.0, expected_distance))
-        if not matches:
-            nearest_equivalent = False
-            break
-    check(nearest_equivalent and saw_hit and saw_miss,
-          "100 randomized nearest batches match the retired NumPy picker's frozen rows",
-          repr((saw_hit, saw_miss)))
 
     signature = os.environ["NARWHAL_SELECTION_CORE"]
     native_selection._signature = signature
