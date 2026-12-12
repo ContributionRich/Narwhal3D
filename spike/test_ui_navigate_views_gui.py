@@ -13,7 +13,8 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = Path(os.environ.get("HARNESS_OUT") or tempfile.mkdtemp(prefix="nav-views-gui-"))
+OUT = Path(os.environ.get("HARNESS_OUT") or os.environ.get("VISIBILITY_07_OUTPUT")
+           or tempfile.mkdtemp(prefix="nav-views-gui-"))
 if __name__ == "__main__" and "--launch" in sys.argv:
     from test_ui_core_popup_gui import launch
     raise SystemExit(launch(Path(__file__).resolve()))
