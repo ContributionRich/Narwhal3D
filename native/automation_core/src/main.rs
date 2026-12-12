@@ -24,6 +24,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.model_result"
                 | "narwhal.inspect"
                 | "narwhal.measure"
+                | "narwhal.clearance_report"
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
@@ -88,6 +89,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.measure",
                 "Measure exact shape distance between two analytic solid/surface UUIDs in document units; never proxy meshes. Touching does not establish a unified solid.",
+            ),
+            (
+                "narwhal.clearance_report",
+                "Measure exact minimum distances for up to 16 distinct object UUID pairs against a clearance threshold in document units; never proxy meshes. Zero denotes touching/overlapping, never a unified solid.",
             ),
             (
                 "narwhal.model",

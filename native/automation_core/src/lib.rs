@@ -3,6 +3,7 @@ pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod catalog;
+pub mod clearance_report;
 pub mod conversation;
 pub mod curve_inspection;
 pub mod diagnostics;
@@ -158,6 +159,41 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::ClearanceReportAdmit {
+        pairs,
+        threshold,
+        admissions,
+    } = request
+    {
+        let req = clearance_report::Request { pairs, threshold };
+        let object_ids = clearance_report::admit_objects(&req, &admissions)?;
+        return Ok(json!({
+            "status": "clearance_report_admitted",
+            "object_ids": object_ids,
+        }));
+    }
+    if let Input::ClearanceReport {
+        pairs,
+        threshold,
+        units,
+        admissions,
+        measurements,
+        before_context,
+        after_context,
+        cancelled,
+    } = request
+    {
+        return clearance_report::build_report(&clearance_report::ReportInput {
+            pairs,
+            threshold,
+            units,
+            admissions,
+            measurements,
+            before_context,
+            after_context,
+            cancelled,
+        });
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -905,8 +941,10 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // 18 agent tools on main reached 99,859 output bytes across 4 begin
+            // rounds; adding narwhal_clearance_report (19th tool) adds ~2.4 KB.
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 104_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

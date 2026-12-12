@@ -703,6 +703,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_clearance_report"
                 ) {
                     return Err(code);
                 }
@@ -1146,6 +1147,9 @@ impl Conversation {
         }
         if call.name == "narwhal_measure" {
             return Ok(json!({"kind":"geometry_measurement","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_clearance_report" {
+            return Ok(json!({"kind":"clearance_report","arguments":call.arguments}));
         }
         if call.name == "narwhal_inspect" {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
@@ -1924,6 +1928,22 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    ClearanceReportAdmit {
+        pairs: Vec<crate::clearance_report::Pair>,
+        threshold: f64,
+        admissions: Vec<crate::clearance_report::ObjectAdmission>,
+    },
+    ClearanceReport {
+        pairs: Vec<crate::clearance_report::Pair>,
+        threshold: f64,
+        units: String,
+        admissions: Vec<crate::clearance_report::ObjectAdmission>,
+        measurements: Vec<crate::clearance_report::PairMeasurement>,
+        before_context: crate::clearance_report::DocumentPin,
+        after_context: crate::clearance_report::DocumentPin,
+        #[serde(default)]
+        cancelled: bool,
     },
     Activity {
         status: String,
@@ -3038,7 +3058,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()
