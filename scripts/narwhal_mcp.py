@@ -227,32 +227,6 @@ def application_environment(runtime: Runtime, private_dir: Path, fd: int | None,
     return env
 
 
-class LogFilter:
-    """Bounded line assembly; emit ONLY exact static status lines, once each."""
-    def __init__(self, output: TextIO):
-        self.output = output
-        self.pending = bytearray()
-        self.dropping = False
-        self.seen: set[str] = set()
-
-    def feed(self, chunk: bytes):
-        for byte in chunk:
-            if byte == 10:
-                if not self.dropping:
-                    text = self.pending.decode("ascii", errors="replace")
-                    if text in SAFE_LOGS and text not in self.seen:
-                        self.seen.add(text)
-                        print(text, file=self.output, flush=True)
-                self.pending.clear()
-                self.dropping = False
-            elif not self.dropping:
-                if len(self.pending) < 256:
-                    self.pending.append(byte)
-                else:
-                    self.pending.clear()
-                    self.dropping = True
-
-
 def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
     """Signal only Popen handles created here; never process names/groups."""
     alive = []
@@ -491,13 +465,30 @@ def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: Bi
                 pass
 
     def drain_stderr(pipe: BinaryIO):
-        filt = LogFilter(errors)
+        """Inline LogFilter replacement: only emit exact static status lines, once each."""
+        pending = bytearray()
+        dropping = False
+        seen: set[str] = set()
         try:
             while True:
                 chunk = pipe.read(4096)
                 if not chunk:
                     return
-                filt.feed(chunk)
+                for byte in chunk:
+                    if byte == 10:  # newline
+                        if not dropping:
+                            text = pending.decode("ascii", errors="replace")
+                            if text in SAFE_LOGS and text not in seen:
+                                seen.add(text)
+                                print(text, file=errors, flush=True)
+                        pending.clear()
+                        dropping = False
+                    elif not dropping:
+                        if len(pending) < 256:
+                            pending.append(byte)
+                        else:
+                            pending.clear()
+                            dropping = True
         except OSError:
             return
 
@@ -800,8 +791,16 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                             streams.extend((server.stdin, server.stderr))
                             os.set_blocking(server.stdin.fileno(), False)
                             os.set_blocking(server.stderr.fileno(), False)
-                            filters[server.stderr.fileno()] = LogFilter(errors)
-                            poll.register(server.stderr, selectors.EVENT_READ, "log")
+                            fd = server.stderr.fileno()
+                            _log_pending: dict[int, bytearray] = {}
+                            _log_dropping: dict[int, bool] = {}
+                            _log_seen: dict[int, set[str]] = {}
+                            _log_filters_at_fd: set[str] = set()
+                            os.set_blocking(server.stderr.fileno(), False)
+                            _log_filters_at_fd_add = _log_filters_at_fd.add
+                            _log_pending_fd = _log_pending.setdefault(fd, bytearray)
+                            _log_dropping_fd = _log_dropping.setdefault(fd, False)
+                            _log_seen_fd = _log_seen.setdefault(fd, set())
                             server_end.close()
                             server_end = None
                     elif key.data == "lifetime":
@@ -811,11 +810,29 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                               file=errors, flush=True)
                         return 0
                     elif key.data == "log":
+                        fd = key.fd
                         chunk = os.read(key.fd, 4096)
                         if not chunk:
                             poll.unregister(key.fileobj)
                         else:
-                            filters[key.fd].feed(chunk)
+                            p = _log_pending_fd.setdefault(fd, bytearray())
+                            d = _log_dropping_fd.setdefault(fd, False)
+                            s = _log_seen_fd.setdefault(fd, set())
+                            for byte in chunk:
+                                if byte == 10:  # newline
+                                    if not d:
+                                        text = p.decode("ascii", errors="replace")
+                                        if text in SAFE_LOGS and text not in s:
+                                            s.add(text)
+                                            print(text, file=errors, flush=True)
+                                    p.clear()
+                                    d = False
+                                elif not d:
+                                    if len(p) < 256:
+                                        p.append(byte)
+                                    else:
+                                        p.clear()
+                                        d = True
                     elif key.data == "write":
                         try:
                             sent = os.write(key.fd, pending[:4096])
