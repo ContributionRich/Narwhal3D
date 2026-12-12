@@ -1,0 +1,783 @@
+{
+  "chips": [
+    {
+      "gap": 8.0,
+      "label_pad": 4.0,
+      "label_widths": [
+        21.0,
+        56.0,
+        28.0,
+        105.0
+      ],
+      "rows": [
+        [
+          [
+            0,
+            0.0,
+            47.5
+          ],
+          [
+            1,
+            55.5,
+            82.5
+          ]
+        ],
+        [
+          [
+            2,
+            0.0,
+            138.0
+          ]
+        ],
+        [
+          [
+            3,
+            0.0,
+            138.0
+          ]
+        ]
+      ],
+      "width": 138.0
+    },
+    {
+      "gap": 8.0,
+      "label_pad": 4.0,
+      "label_widths": [
+        21.0,
+        56.0,
+        28.0,
+        105.0
+      ],
+      "rows": [
+        [
+          [
+            0,
+            0.0,
+            50.0
+          ],
+          [
+            1,
+            58.0,
+            85.0
+          ],
+          [
+            2,
+            151.0,
+            57.0
+          ]
+        ],
+        [
+          [
+            3,
+            0.0,
+            208.0
+          ]
+        ]
+      ],
+      "width": 208.0
+    },
+    {
+      "gap": 8.0,
+      "label_pad": 4.0,
+      "label_widths": [
+        21.0,
+        56.0,
+        28.0,
+        105.0
+      ],
+      "rows": [
+        [
+          [
+            0,
+            0.0,
+            132.0
+          ],
+          [
+            1,
+            140.0,
+            167.0
+          ],
+          [
+            2,
+            315.0,
+            139.0
+          ],
+          [
+            3,
+            462.0,
+            216.0
+          ]
+        ]
+      ],
+      "width": 678.0
+    },
+    {
+      "gap": 6.0,
+      "label_pad": 4.0,
+      "label_widths": [
+        21.0,
+        56.0,
+        28.0,
+        105.0
+      ],
+      "rows": [
+        [
+          [
+            0,
+            0.0,
+            50.0
+          ]
+        ],
+        [
+          [
+            1,
+            0.0,
+            50.0
+          ]
+        ],
+        [
+          [
+            2,
+            0.0,
+            50.0
+          ]
+        ],
+        [
+          [
+            3,
+            0.0,
+            50.0
+          ]
+        ]
+      ],
+      "width": 50.0
+    }
+  ],
+  "format_cases": [
+    {
+      "args": {
+        "ai_diagnostics": null,
+        "category": "bug",
+        "context": [],
+        "doc_error": null,
+        "doc_rel": null,
+        "log_lines": null,
+        "number": 1,
+        "shot_rel": null,
+        "text": "",
+        "when": "2026-12-11 10:00:00"
+      },
+      "expected": "## #1 -- Bug -- 2026-12-11 10:00:00\n\n**User report:**\n\n>\n\n**Context (captured automatically):**\n\n\n**Status:** open\n\n---\n",
+      "name": "empty_description_bug_minimal"
+    },
+    {
+      "args": {
+        "ai_diagnostics": "{\"events\":[],\"note\":\"```safe\"}",
+        "category": "behavior",
+        "context": [
+          [
+            "Command running",
+            "Trim"
+          ],
+          [
+            "Recent command line (oldest first)",
+            [
+              "> Trim",
+              "> w9,0,0"
+            ]
+          ],
+          [
+            "Empty list",
+            []
+          ]
+        ],
+        "doc_error": null,
+        "doc_rel": "files/0042.3dm",
+        "log_lines": [
+          "Traceback (most recent call last):",
+          "  boom ``` fence"
+        ],
+        "number": 42,
+        "shot_rel": "shots/0042.png",
+        "text": "  Trim lost selection — café\n\n日本語テスト AV fi 😀\nline 4  ",
+        "when": "2026-12-11 11:22:33"
+      },
+      "expected": "## #42 -- Behavior -- 2026-12-11 11:22:33\n\n**User report:**\n\n> Trim lost selection — café\n>\n> 日本語テスト AV fi 😀\n> line 4\n\n**Context (captured automatically):**\n\n- Command running: Trim\n- Recent command line (oldest first):\n    > Trim\n    > w9,0,0\n- Empty list:\n    (none)\n- Screenshot: `shots/0042.png`\n- Document file: `files/0042.3dm` (a copy, as it was when reported)\n\n**Session log (last 2 lines):**\n\n```\nTraceback (most recent call last):\n  boom ''' fence\n```\n\n**AI diagnostics (structural metadata; no chat text, images or credentials):**\n\n```json\n{\"events\":[],\"note\":\"'''safe\"}\n```\n\n**Status:** open\n\n---\n",
+      "name": "multi_paragraph_unicode_all_attachments"
+    },
+    {
+      "args": {
+        "ai_diagnostics": null,
+        "category": "idea",
+        "context": [
+          [
+            "Window",
+            "1920 x 1080"
+          ]
+        ],
+        "doc_error": "disk full",
+        "doc_rel": null,
+        "log_lines": null,
+        "number": 7,
+        "shot_rel": null,
+        "text": "Add snap toggle",
+        "when": "2026-12-11 12:00:00"
+      },
+      "expected": "## #7 -- Idea -- 2026-12-11 12:00:00\n\n**User report:**\n\n> Add snap toggle\n\n**Context (captured automatically):**\n\n- Window: 1920 x 1080\n- Document file: NOT saved -- disk full\n\n**Status:** open\n\n---\n",
+      "name": "idea_doc_error_no_shot"
+    },
+    {
+      "args": {
+        "ai_diagnostics": null,
+        "category": "missing",
+        "context": [
+          [
+            "Build",
+            "abc1234 test"
+          ]
+        ],
+        "doc_error": null,
+        "doc_rel": null,
+        "log_lines": null,
+        "number": 3,
+        "shot_rel": "shots/0003.png",
+        "text": "Loft along guide curve",
+        "when": "2026-12-11 13:00:00"
+      },
+      "expected": "## #3 -- Missing feature -- 2026-12-11 13:00:00\n\n**User report:**\n\n> Loft along guide curve\n\n**Context (captured automatically):**\n\n- Build: abc1234 test\n- Screenshot: `shots/0003.png`\n\n**Status:** open\n\n---\n",
+      "name": "missing_category_shot_only"
+    },
+    {
+      "args": {
+        "ai_diagnostics": null,
+        "category": "custom_cat",
+        "context": [],
+        "doc_error": null,
+        "doc_rel": null,
+        "log_lines": null,
+        "number": 99,
+        "shot_rel": null,
+        "text": "hello",
+        "when": "t"
+      },
+      "expected": "## #99 -- custom_cat -- t\n\n**User report:**\n\n> hello\n\n**Context (captured automatically):**\n\n\n**Status:** open\n\n---\n",
+      "name": "unknown_category_passthrough"
+    }
+  ],
+  "github": {
+    "body": {
+      "entry": "## #42 -- Behavior -- 2026-12-11 11:22:33\n\n**User report:**\n\n> /home/alice/work/Trim lost selection — café\n>\n> 日本語テスト AV fi 😀\n> line 4\n\n**Context (captured automatically):**\n\n- Command running: /home/alice/work/Trim\n- Recent command line (oldest first):\n    > /home/alice/work/Trim\n    > w9,0,0\n- Empty list:\n    (none)\n- Screenshot: `shots/0042.png`\n- Document file: `files/0042.3dm` (a copy, as it was when reported)\n\n**Session log (last 2 lines):**\n\n```\nTraceback (most recent call last):\n  boom ''' fence\n```\n\n**AI diagnostics (structural metadata; no chat text, images or credentials):**\n\n```json\n{\"events\":[],\"note\":\"'''safe\"}\n```\n\n**Status:** open\n\n---\n",
+      "expected": "<!-- Review this report and remove private information before submitting. Narwhal did not upload any screenshot, log, or document automatically. -->\n\n## #42 -- Behavior -- 2026-12-11 11:22:33\n\n**User report:**\n\n> ~/work/Trim lost selection — café\n>\n> 日本語テスト AV fi 😀\n> line 4\n\n**Context (captured automatically):**\n\n- Command running: ~/work/Trim\n- Recent command line (oldest first):\n    > ~/work/Trim\n    > w9,0,0\n- Empty list:\n    (none)\n- Screenshot: saved locally; attach it manually if it is safe to share\n- Document file: saved locally; attach it only after reviewing its contents\n\n**Session log (last 2 lines):**\n\n```\nTraceback (most recent call last):\n  boom ''' fence\n```\n\n**AI diagnostics (structural metadata; no chat text, images or credentials):**\n\n```json\n{\"events\":[],\"note\":\"'''safe\"}\n```\n\n**Status:** open\n\n---\n",
+      "home": "/home/alice"
+    },
+    "titles": [
+      {
+        "category": "bug",
+        "expected": "[Bug] first line",
+        "text": "  \nfirst line\nsecond"
+      },
+      {
+        "category": "missing",
+        "expected": "[Missing feature] Report",
+        "text": ""
+      },
+      {
+        "category": "idea",
+        "expected": "[Idea] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      {
+        "category": "other",
+        "expected": "[Report] abc",
+        "text": "abc"
+      }
+    ],
+    "urls": [
+      {
+        "body": "<!-- Review this report and remove private information before submitting. Narwhal did not upload any screenshot, log, or document automatically. -->\n\n## #42 -- Behavior -- 2026-12-11 11:22:33\n\n**User report:**\n\n> ~/work/Trim lost selection — café\n>\n> 日本語テスト AV fi 😀\n> line 4\n\n**Context (captured automatically):**\n\n- Command running: ~/work/Trim\n- Recent command line (oldest first):\n    > ~/work/Trim\n    > w9,0,0\n- Empty list:\n    (none)\n- Screenshot: saved locally; attach it manually if it is safe to share\n- Document file: saved locally; attach it only after reviewing its contents\n\n**Session log (last 2 lines):**\n\n```\nTraceback (most recent call last):\n  boom ''' fence\n```\n\n**AI diagnostics (structural metadata; no chat text, images or credentials):**\n\n```json\n{\"events\":[],\"note\":\"'''safe\"}\n```\n\n**Status:** open\n\n---\n",
+        "category": "bug",
+        "expected": "https://github.com/ContributionRich/Narwhal3D/issues/new?title=%5BBug%5D+moving+the+curve+leaves+its+points+behind&body=%3C%21--+Review+this+report+and+remove+private+information+before+submitting.+Narwhal+did+not+upload+any+screenshot%2C+log%2C+or+document+automatically.+--%3E%0A%0A%23%23+%2342+--+Behavior+--+2026-12-11+11%3A22%3A33%0A%0A%2A%2AUser+report%3A%2A%2A%0A%0A%3E+~%2Fwork%2FTrim+lost+selection+%E2%80%94+caf%C3%A9%0A%3E%0A%3E+%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%83%86%E3%82%B9%E3%83%88+AV+fi+%F0%9F%98%80%0A%3E+line+4%0A%0A%2A%2AContext+%28captured+automatically%29%3A%2A%2A%0A%0A-+Command+running%3A+~%2Fwork%2FTrim%0A-+Recent+command+line+%28oldest+first%29%3A%0A++++%3E+~%2Fwork%2FTrim%0A++++%3E+w9%2C0%2C0%0A-+Empty+list%3A%0A++++%28none%29%0A-+Screenshot%3A+saved+locally%3B+attach+it+manually+if+it+is+safe+to+share%0A-+Document+file%3A+saved+locally%3B+attach+it+only+after+reviewing+its+contents%0A%0A%2A%2ASession+log+%28last+2+lines%29%3A%2A%2A%0A%0A%60%60%60%0ATraceback+%28most+recent+call+last%29%3A%0A++boom+%27%27%27+fence%0A%60%60%60%0A%0A%2A%2AAI+diagnostics+%28structural+metadata%3B+no+chat+text%2C+images+or+credentials%29%3A%2A%2A%0A%0A%60%60%60json%0A%7B%22events%22%3A%5B%5D%2C%22note%22%3A%22%27%27%27safe%22%7D%0A%60%60%60%0A%0A%2A%2AStatus%3A%2A%2A+open%0A%0A---%0A&labels=bug",
+        "limit": 3500,
+        "text": "moving the curve leaves its points behind"
+      },
+      {
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "category": "idea",
+        "expected": "https://github.com/ContributionRich/Narwhal3D/issues/new?title=%5BIdea%5D+long+body&body=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx%0A%0A---%0AThe+full+sanitized+report+is+in+your+clipboard.+Paste+it+here+before+submitting.%0A&labels=bug",
+        "limit": 3500,
+        "text": "long body"
+      },
+      {
+        "body": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "category": "behavior",
+        "expected": "https://github.com/ContributionRich/Narwhal3D/issues/new?title=%5BBehavior%5D+tiny+limit+clamp&body=yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy%0A%0A---%0AThe+full+sanitized+report+is+in+your+clipboard.+Paste+it+here+before+submitting.%0A&labels=bug",
+        "limit": 50,
+        "text": "tiny limit clamp"
+      }
+    ]
+  },
+  "layouts": [
+    {
+      "body": [
+        0.0,
+        0.0,
+        160.0,
+        600.0
+      ],
+      "box": [
+        11.0,
+        258.0,
+        149.0,
+        528.0
+      ],
+      "buttons": [
+        [
+          "submit",
+          [
+            11.0,
+            11.0,
+            149.0,
+            43.0
+          ]
+        ]
+      ],
+      "category": [
+        11.0,
+        536.0,
+        149.0,
+        567.0
+      ],
+      "checks": [
+        [
+          "shot",
+          [
+            11.0,
+            223.0,
+            149.0,
+            250.0
+          ]
+        ],
+        [
+          "log",
+          [
+            11.0,
+            196.0,
+            149.0,
+            223.0
+          ]
+        ],
+        [
+          "ai",
+          [
+            11.0,
+            169.0,
+            149.0,
+            196.0
+          ]
+        ],
+        [
+          "file",
+          [
+            11.0,
+            142.0,
+            149.0,
+            169.0
+          ]
+        ],
+        [
+          "usage",
+          [
+            11.0,
+            115.0,
+            149.0,
+            142.0
+          ]
+        ]
+      ],
+      "scale": 1.0,
+      "status": [
+        11.0,
+        51.0,
+        149.0,
+        107.0
+      ],
+      "title": [
+        11.0,
+        575.0,
+        149.0,
+        590.0
+      ]
+    },
+    {
+      "body": [
+        0.0,
+        0.0,
+        200.0,
+        600.0
+      ],
+      "box": [
+        11.0,
+        258.0,
+        189.0,
+        528.0
+      ],
+      "buttons": [
+        [
+          "submit",
+          [
+            11.0,
+            11.0,
+            189.0,
+            43.0
+          ]
+        ]
+      ],
+      "category": [
+        11.0,
+        536.0,
+        189.0,
+        567.0
+      ],
+      "checks": [
+        [
+          "shot",
+          [
+            11.0,
+            223.0,
+            189.0,
+            250.0
+          ]
+        ],
+        [
+          "log",
+          [
+            11.0,
+            196.0,
+            189.0,
+            223.0
+          ]
+        ],
+        [
+          "ai",
+          [
+            11.0,
+            169.0,
+            189.0,
+            196.0
+          ]
+        ],
+        [
+          "file",
+          [
+            11.0,
+            142.0,
+            189.0,
+            169.0
+          ]
+        ],
+        [
+          "usage",
+          [
+            11.0,
+            115.0,
+            189.0,
+            142.0
+          ]
+        ]
+      ],
+      "scale": 1.0,
+      "status": [
+        11.0,
+        51.0,
+        189.0,
+        107.0
+      ],
+      "title": [
+        11.0,
+        575.0,
+        189.0,
+        590.0
+      ]
+    },
+    {
+      "body": [
+        0.0,
+        0.0,
+        230.0,
+        600.0
+      ],
+      "box": [
+        16.5,
+        387.0,
+        213.5,
+        492.0
+      ],
+      "buttons": [
+        [
+          "submit",
+          [
+            16.5,
+            16.5,
+            213.5,
+            64.5
+          ]
+        ]
+      ],
+      "category": [
+        16.5,
+        504.0,
+        213.5,
+        550.5
+      ],
+      "checks": [
+        [
+          "shot",
+          [
+            16.5,
+            334.5,
+            213.5,
+            375.0
+          ]
+        ],
+        [
+          "log",
+          [
+            16.5,
+            294.0,
+            213.5,
+            334.5
+          ]
+        ],
+        [
+          "ai",
+          [
+            16.5,
+            253.5,
+            213.5,
+            294.0
+          ]
+        ],
+        [
+          "file",
+          [
+            16.5,
+            213.0,
+            213.5,
+            253.5
+          ]
+        ],
+        [
+          "usage",
+          [
+            16.5,
+            172.5,
+            213.5,
+            213.0
+          ]
+        ]
+      ],
+      "scale": 1.5,
+      "status": [
+        16.5,
+        76.5,
+        213.5,
+        160.5
+      ],
+      "title": [
+        16.5,
+        562.5,
+        213.5,
+        585.0
+      ]
+    },
+    {
+      "body": [
+        10.0,
+        20.0,
+        710.0,
+        620.0
+      ],
+      "box": [
+        32.0,
+        536.0,
+        688.0,
+        536.0
+      ],
+      "buttons": [
+        [
+          "submit",
+          [
+            32.0,
+            42.0,
+            688.0,
+            106.0
+          ]
+        ]
+      ],
+      "category": [
+        32.0,
+        492.0,
+        688.0,
+        554.0
+      ],
+      "checks": [
+        [
+          "shot",
+          [
+            32.0,
+            466.0,
+            688.0,
+            520.0
+          ]
+        ],
+        [
+          "log",
+          [
+            32.0,
+            412.0,
+            688.0,
+            466.0
+          ]
+        ],
+        [
+          "ai",
+          [
+            32.0,
+            358.0,
+            688.0,
+            412.0
+          ]
+        ],
+        [
+          "file",
+          [
+            32.0,
+            304.0,
+            688.0,
+            358.0
+          ]
+        ],
+        [
+          "usage",
+          [
+            32.0,
+            250.0,
+            688.0,
+            304.0
+          ]
+        ]
+      ],
+      "scale": 2.0,
+      "status": [
+        32.0,
+        122.0,
+        688.0,
+        234.0
+      ],
+      "title": [
+        32.0,
+        570.0,
+        688.0,
+        600.0
+      ]
+    },
+    {
+      "body": [
+        0.0,
+        0.0,
+        180.0,
+        300.0
+      ],
+      "box": [
+        5.5,
+        129.0,
+        174.5,
+        264.0
+      ],
+      "buttons": [
+        [
+          "submit",
+          [
+            5.5,
+            5.5,
+            174.5,
+            21.5
+          ]
+        ]
+      ],
+      "category": [
+        5.5,
+        268.0,
+        174.5,
+        283.5
+      ],
+      "checks": [
+        [
+          "shot",
+          [
+            5.5,
+            111.5,
+            174.5,
+            125.0
+          ]
+        ],
+        [
+          "log",
+          [
+            5.5,
+            98.0,
+            174.5,
+            111.5
+          ]
+        ],
+        [
+          "ai",
+          [
+            5.5,
+            84.5,
+            174.5,
+            98.0
+          ]
+        ],
+        [
+          "file",
+          [
+            5.5,
+            71.0,
+            174.5,
+            84.5
+          ]
+        ],
+        [
+          "usage",
+          [
+            5.5,
+            57.5,
+            174.5,
+            71.0
+          ]
+        ]
+      ],
+      "scale": 0.25,
+      "status": [
+        5.5,
+        25.5,
+        174.5,
+        53.5
+      ],
+      "title": [
+        5.5,
+        287.5,
+        174.5,
+        295.0
+      ]
+    }
+  ],
+  "numbering": {
+    "empty_next": 1,
+    "empty_open": 0,
+    "sample_md": "# User reports\n\n---\n\n## #1 -- Bug -- 2026-12-11 10:00:00\n\n**User report:**\n\n>\n\n**Context (captured automatically):**\n\n\n**Status:** open\n\n---\n## #42 -- Behavior -- 2026-12-11 11:22:33\n\n**User report:**\n\n> Trim lost selection — café\n>\n> 日本語テスト AV fi 😀\n> line 4\n\n**Context (captured automatically):**\n\n- Command running: Trim\n- Recent command line (oldest first):\n    > Trim\n    > w9,0,0\n- Empty list:\n    (none)\n- Screenshot: `shots/0042.png`\n- Document file: `files/0042.3dm` (a copy, as it was when reported)\n\n**Session log (last 2 lines):**\n\n```\nTraceback (most recent call last):\n  boom ''' fence\n```\n\n**AI diagnostics (structural metadata; no chat text, images or credentials):**\n\n```json\n{\"events\":[],\"note\":\"'''safe\"}\n```\n\n**Status:** fixed\n\n---\n## #7 -- Idea -- 2026-12-11 12:00:00\n\n**User report:**\n\n> Add snap toggle\n\n**Context (captured automatically):**\n\n- Window: 1920 x 1080\n- Document file: NOT saved -- disk full\n\n**Status:** open\n\n---\n",
+    "sample_next": 43,
+    "sample_open": 2
+  }
+}

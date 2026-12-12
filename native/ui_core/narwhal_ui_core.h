@@ -790,6 +790,47 @@ uint32_t narwhal_ui_rebuild_popup_call(uint64_t handle, uint32_t op,
     const uint8_t *input, size_t input_len,
     NarwhalRebuildPopupMeasureFn measure_cb, void *measure_ctx,
     uint8_t *output, size_t capacity, size_t *required_out);
+/* Bug Report Panel ABI 1 (#363): panel layout, hit testing, chip packing,
+ * interaction transitions, report numbering, Markdown formatting, and GitHub URLs.
+ * Struct sizes on 64-bit targets: Layout=320, State=32, Action=64, ChipPlacement=24.
+ * Status: 0 OK, 1 invalid/null/unaligned/overlap/UTF-8/flags/bound,
+ * 3 short output buffer (*out_count / *out_len receives required size; no writes). */
+typedef struct NarwhalReportPanelLayout {
+    double title[4], category[4], box_rect[4];
+    double checks[5][4];
+    double submit[4], status[4];
+} NarwhalReportPanelLayout;
+typedef struct NarwhalReportPanelState {
+    uint32_t focus, flags;
+    int64_t scroll;
+    double goal_x;
+    uint64_t reserved;
+} NarwhalReportPanelState;
+typedef struct NarwhalReportPanelAction {
+    uint32_t code, detail, editor_op, flags;
+    int64_t result_i64, view_rows;
+    double view_line_h, view_x0, view_top, view_width;
+} NarwhalReportPanelAction;
+typedef struct NarwhalReportChipPlacement {
+    uint32_t row, index;
+    double x, width;
+} NarwhalReportChipPlacement;
+uint32_t narwhal_ui_report_panel_abi(void);
+uint32_t narwhal_ui_report_panel_layout_v1(double x0, double y0, double x1,
+    double y1, double scale, NarwhalReportPanelLayout *out_layout,
+    size_t layout_bytes);
+uint32_t narwhal_ui_report_panel_interact_v1(uint32_t op,
+    const NarwhalReportPanelLayout *layout, size_t layout_bytes,
+    NarwhalReportPanelState *state, size_t state_bytes,
+    double x, double y, uint32_t flags, int64_t arg0, int64_t arg1,
+    NarwhalReportPanelAction *out_action, size_t action_bytes);
+uint32_t narwhal_ui_report_panel_chip_rows_v1(double width, double gap,
+    double label_pad, const double *label_widths, size_t label_count,
+    NarwhalReportChipPlacement *out_chips, size_t out_capacity,
+    size_t *out_count);
+uint32_t narwhal_ui_report_panel_text_op_v1(uint32_t op,
+    const uint8_t *input_utf8, size_t input_len,
+    uint8_t *out_utf8, size_t out_capacity, size_t *out_len);
 
 #ifdef __cplusplus
 }

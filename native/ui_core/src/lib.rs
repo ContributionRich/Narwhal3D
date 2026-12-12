@@ -64,6 +64,10 @@ mod rebuild_popup_ffi;
 #[cfg(test)]
 mod rebuild_popup_tests;
 pub mod registration;
+mod report_panel;
+mod report_panel_ffi;
+#[cfg(test)]
+mod report_panel_tests;
 pub mod routing;
 mod routing_ffi;
 #[cfg(test)]

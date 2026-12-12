@@ -1,27 +1,121 @@
-"""The report panel's model: text editing, layout, and report-file capture.
+"""Fail-closed ctypes adapter for the Rust Bug Report panel model (#363).
 
-Reports are appended to one Markdown file in the configured report directory, newest
-last. Each entry is numbered and timestamped and may include application context, a
-window image, a session-log excerpt, and a copy of the current document. The UI gathers
-those optional resources; this module formats and writes them.
-
-Coordinates for `layout`/`hit` are Blender REGION pixels: origin bottom-left, y up.
+Rust (`native/ui_core`: `report_panel` + `text_metrics`) owns layout, hit testing,
+chip packing, click/drag/release/key transitions, exact-substring text layout,
+report numbering, Markdown formatting, and GitHub issue URL generation.
+Python keeps only ctypes marshaling, host filesystem I/O, and OS home expansion.
 """
 from __future__ import annotations
 
-import os
-import re
+import ctypes as C
 from dataclasses import dataclass, field
+import json
+import os
 
-from . import textfield
+from . import native_text_layout as _ntl, native_textfield as _ntf, textfield
 
-#: Public category identifiers and labels shown by the report panel.
 CATEGORIES = (("bug", "Bug"), ("behavior", "Behavior"), ("idea", "Idea"),
               ("missing", "Missing feature"))
-REPORT_FILE = "BUG_REPORTS.md"
-MAX_CHARS = 8000                       # keep individual reports bounded
+CHECKS = (("shot", "Include screenshot"), ("log", "Include session log"),
+          ("ai", "Include AI diagnostics"),
+          ("file", "Include current file"), ("usage", "Monitor usage (local)"))
+REPORT_FILE, MAX_CHARS = "BUG_REPORTS.md", 8000
 GITHUB_NEW_ISSUE = "https://github.com/ContributionRich/Narwhal3D/issues/new"
 GITHUB_PREFILL_LIMIT = 3500
+
+_CHECK_IDS = tuple(cid for cid, _ in CHECKS)
+_STATE_FLAGS = ("include_shot", "include_log", "include_ai", "include_file", "monitor_usage")
+_KEY_CODES = {k: i for i, k in enumerate((
+    "char", "back", "delete", "enter", "submit", "paste", "esc", "select_all",
+    "copy", "cut", "left", "right", "home", "end", "up", "down",
+))}
+_HIT_KINDS = {1: "category", 2: "box", 3: "check", 4: "button"}
+_ACTIONS = {0: None, 1: "blur", 2: "focus", 3: "category_menu", 5: "submit",
+            6: "clear", 7: "edited", 8: "moved", 9: "copy"}
+_D4 = C.c_double * 4
+
+
+class _CLayout(C.Structure):
+    _fields_ = [("title", _D4), ("category", _D4), ("box_rect", _D4),
+                ("checks", _D4 * 5), ("submit", _D4), ("status", _D4)]
+
+
+class _CState(C.Structure):
+    _fields_ = [("focus", C.c_uint32), ("flags", C.c_uint32),
+                ("scroll", C.c_int64), ("goal_x", C.c_double), ("reserved", C.c_uint64)]
+
+
+class _CAction(C.Structure):
+    _fields_ = [("code", C.c_uint32), ("detail", C.c_uint32),
+                ("editor_op", C.c_uint32), ("flags", C.c_uint32),
+                ("result_i64", C.c_int64), ("view_rows", C.c_int64),
+                ("view_line_h", C.c_double), ("view_x0", C.c_double),
+                ("view_top", C.c_double), ("view_width", C.c_double)]
+
+
+class _CChip(C.Structure):
+    _fields_ = [("row", C.c_uint32), ("index", C.c_uint32),
+                ("x", C.c_double), ("width", C.c_double)]
+
+
+_bound = None
+
+
+def _lib() -> C.CDLL:
+    global _bound
+    lib = _ntf.library()
+    if lib is _bound:
+        return lib
+    d, u, i64, sz, vp = C.c_double, C.c_uint32, C.c_int64, C.c_size_t, C.c_void_p
+    try:
+        for fn, args in (
+            ("narwhal_ui_report_panel_abi", []),
+            ("narwhal_ui_report_panel_layout_v1", [d] * 5 + [C.POINTER(_CLayout), sz]),
+            ("narwhal_ui_report_panel_interact_v1",
+             [u, C.POINTER(_CLayout), sz, C.POINTER(_CState), sz, d, d, u, i64, i64, C.POINTER(_CAction), sz]),
+            ("narwhal_ui_report_panel_chip_rows_v1",
+             [d] * 3 + [C.POINTER(d), sz, C.POINTER(_CChip), sz, C.POINTER(sz)]),
+            ("narwhal_ui_report_panel_text_op_v1", [u, vp, sz, vp, sz, C.POINTER(sz)]),
+        ):
+            sym = getattr(lib, fn)
+            sym.argtypes, sym.restype = args, u
+        if lib.narwhal_ui_report_panel_abi() != 1:
+            raise RuntimeError("report panel ABI mismatch")
+    except (AttributeError, OSError, RuntimeError) as exc:
+        raise RuntimeError(f"native report panel ABI 1 unavailable: {exc}") from exc
+    _bound = lib
+    return lib
+
+
+def _interact(op, cl=None, cs=None, x=0.0, y=0.0, flags=0, a0=0, a1=0) -> _CAction:
+    act = _CAction()
+    rc = _lib().narwhal_ui_report_panel_interact_v1(
+        op, C.byref(cl) if cl is not None else None, C.sizeof(cl) if cl is not None else 0,
+        C.byref(cs) if cs is not None else None, C.sizeof(cs) if cs is not None else 0,
+        float(x), float(y), flags, int(a0), int(a1), C.byref(act), C.sizeof(act))
+    if rc != 0:
+        raise RuntimeError(f"report panel interact op {op} failed with status {rc}")
+    return act
+
+
+def _text_op(op: int, payload: str) -> str:
+    lib, raw = _lib(), payload.encode("utf-8")
+    in_buf = C.create_string_buffer(raw, len(raw)) if raw else None
+    out_len, cap = C.c_size_t(0), max(256, len(raw) * 2 + 256)
+    for _ in range(2):
+        out_buf = (C.c_ubyte * cap)()
+        rc = lib.narwhal_ui_report_panel_text_op_v1(op, in_buf, len(raw), out_buf, cap, C.byref(out_len))
+        if rc == 0:
+            return bytes(out_buf[:out_len.value]).decode("utf-8")
+        if rc == 3 and out_len.value > cap:
+            cap = int(out_len.value)
+            continue
+        raise RuntimeError(f"report panel text op {op} failed with status {rc}")
+    raise RuntimeError(f"report panel text op {op} exceeded buffer retry")
+
+
+def _json_op(op: int, **kw) -> str:
+    return _text_op(op, json.dumps(kw, ensure_ascii=False))
 
 
 @dataclass
@@ -31,24 +125,14 @@ class ReportState:
     focus: bool = False
     message: str = ""
     extra: dict = field(default_factory=dict)
-    #: Window capture is enabled by default; session logs remain opt-in.
     include_shot: bool = True
     include_log: bool = False
-    #: Opt-in structural native AI trace; never raw chat, images or credentials.
     include_ai: bool = False
-    #: Document copies are opt-in because model files can be large.
     include_file: bool = False
-    #: OURS: local usage monitoring is opt-in and persists as a preference.
     monitor_usage: bool = False
 
 
-# ---------------------------------------------------------------------------
-# editing -- caret placement and text selection
-# ---------------------------------------------------------------------------
-
 def field_of(state):
-    """The `textfield.TextField` behind `state.text`, kept in step with it (callers and
-    tests may assign `state.text` directly; the field follows, caret at the end)."""
     f = state.extra.get("field")
     if f is None:
         f = textfield.TextField(state.text, multiline=True, max_chars=MAX_CHARS)
@@ -58,348 +142,273 @@ def field_of(state):
     return f
 
 
-#: key kinds that move the caret (with `shift`, they extend the selection)
-_MOTION = ("left", "right", "home", "end", "up", "down")
+def _pack_state(st: ReportState) -> _CState:
+    gx = st.extra.get("goal_x")
+    flags = sum(1 << i for i, a in enumerate(_STATE_FLAGS) if getattr(st, a))
+    flags |= (32 if st.extra.get("dragging") else 0) | (64 if gx is not None else 0)
+    return _CState(int(bool(st.focus)), flags, int(st.extra.get("scroll", 0)),
+                   float(gx) if gx is not None else 0.0, 0)
 
 
-def key(state, kind, char="", shift=False, measure=None, width=None):
-    """A key while the text box has focus. Returns "edited", "moved", "copy", "submit",
-    "blur" or None.
-
-    `kind`: "char", "back", "delete", "enter" (a NEW LINE -- reports are paragraphs),
-    "submit" (Ctrl+Enter), "paste" (`char` holds the clipboard text), "esc" (leave the
-    box), "select_all", "copy" / "cut" (the text for the clipboard is left in
-    ``state.extra["clipboard"]``), and the motions left / right / home / end / up / down
-    -- `shift` extends the selection. Up/down need the drawing font's `measure` and the
-    text `width`, because they move by VISUAL line.
-    """
-    if not state.focus:
-        return None
-    if kind == "esc":
-        state.focus = False
-        return "blur"
-    if kind == "submit":
-        return "submit"
-    f = field_of(state)
-    did = "edited"
-    if kind == "back":
-        f.backspace()
-    elif kind == "delete":
-        f.delete()
-    elif kind == "select_all":
-        f.select_all()
-        did = "moved"
-    elif kind in ("copy", "cut"):
-        state.extra["clipboard"] = f.cut() if kind == "cut" else f.selected_text()
-        did = "copy" if kind == "copy" else "edited"
-    elif kind in _MOTION:
-        did = "moved"
-        if kind == "left":
-            f.move(-1, select=shift)
-        elif kind == "right":
-            f.move(1, select=shift)
-        elif kind == "home":
-            f.home(select=shift)
-        elif kind == "end":
-            f.end(select=shift)
-        elif measure is not None and width is not None:
-            spans = textfield.wrap_spans(f.text, width, measure)
-            _x, line = textfield.caret_xy(spans, f.text, f.caret, measure, 1)
-            x = state.extra.get("goal_x")
-            if x is None:
-                x = _x
-            target = line + (-1 if kind == "up" else 1)
-            if 0 <= target < len(spans):
-                f.set_caret(textfield.index_at(spans, f.text, x, target, measure),
-                            select=shift)
-            state.extra["goal_x"] = x
-            state.text = f.text
-            return did
+def _unpack_state(st: ReportState, cs: _CState) -> None:
+    st.focus = bool(cs.focus)
+    for i, a in enumerate(_STATE_FLAGS):
+        setattr(st, a, bool(cs.flags & (1 << i)))
+    if cs.flags & 32:
+        st.extra["dragging"] = True
     else:
-        add = {"char": char, "enter": "\n", "paste": char}.get(kind)
-        if add is None:
-            return None
-        if not f.insert(add) and add:
-            state.message = f"a report is limited to {MAX_CHARS} characters"
-    state.extra.pop("goal_x", None)          # a vertical run ends at any other key
-    state.text = f.text
-    return did
+        st.extra.pop("dragging", None)
+    if cs.flags & 64:
+        st.extra["goal_x"] = float(cs.goal_x)
+    else:
+        st.extra.pop("goal_x", None)
+    st.extra["scroll"] = int(cs.scroll)
 
 
-def wrap(text, width, measure):
-    """Lines for drawing: paragraphs kept, words wrapped to `width` px, a word longer
-    than a line broken by characters. An empty text gives no lines."""
-    out = []
-    for para in text.split("\n"):
-        if not para:
-            out.append("")
-            continue
-        cur = ""
-        for word in para.split(" "):
-            trial = word if not cur else f"{cur} {word}"
-            if measure(trial) <= width:
-                cur = trial
-                continue
-            if cur:
-                out.append(cur)
-            cur = ""
-            while word and measure(word) > width:
-                n = len(word)
-                while n > 1 and measure(word[:n]) > width:
-                    n -= 1
-                out.append(word[:n])
-                word = word[n:]
-            cur = word
-        out.append(cur)
-    return out
+def _pack_layout(lay: dict) -> _CLayout:
+    cl = _CLayout()
+    for key, attr in (("title", "title"), ("category", "category"), ("box", "box_rect"), ("status", "status")):
+        setattr(cl, attr, _D4(*map(float, lay[key])))
+    chk = dict(lay.get("checks", ()))
+    for i, cid in enumerate(_CHECK_IDS):
+        cl.checks[i] = _D4(*map(float, chk.get(cid, (0, 0, 0, 0))))
+    cl.submit = _D4(*map(float, dict(lay.get("buttons", ())).get("submit", (0, 0, 0, 0))))
+    return cl
 
 
-# ---------------------------------------------------------------------------
-# layout
-# ---------------------------------------------------------------------------
+def _epoch_for(st: ReportState, width: float, scale: float = 1.0, measure=None) -> _ntl.TextMetricEpoch:
+    t_rev = int(getattr(getattr(getattr(field_of(st), "_native", None), "state", None), "text_revision", 1) or 1)
+    f_rev = 1 if measure is None else (id(measure) & 0x7FFF_FFFF_FFFF_FFFF) or 1
+    return _ntl.TextMetricEpoch(1, f_rev, 11.0, max(0.5, float(scale)), 1, 1, max(1, t_rev), float(width))
+
+
+def text_layout_session(st: ReportState, epoch: _ntl.TextMetricEpoch) -> _ntl.NativeTextLayoutSession:
+    sess = st.extra.get("_text_layout_session")
+    if sess is None:
+        sess = _ntl.NativeTextLayoutSession(epoch)
+        st.extra["_text_layout_session"] = sess
+    elif sess.epoch != epoch:
+        sess.set_epoch(epoch)
+    return sess
+
+
+def wrap(text, width, measure, *, epoch: _ntl.TextMetricEpoch | None = None):
+    ep = epoch or _ntl.TextMetricEpoch(1, (id(measure) & 0x7FFF_FFFF_FFFF_FFFF) or 1, 11.0, 1.0, 1, 1, 1, float(width))
+    sess = _ntl.NativeTextLayoutSession(ep)
+    try:
+        spans = sess.wrap_spans(text, float(width), measure)
+    finally:
+        sess.close()
+    return [text[s:e].rstrip(" ") for s, e in spans]
+
 
 def chip_rows(width, labels, measure, gap, label_pad):
-    """Pack chips into rows so that no label is CUT OFF: ``[[(index, x, w), ...], ...]``.
-
-    Each chip uses its label's measured width plus padding so labels are not clipped.
-    Chips flow left to right
-    and wrap when the next would not fit, then each row's spare width is shared equally so
-    the row fills the panel. A label wider than the whole panel gets a row to itself at
-    the panel's width -- the floor, rather than vanishing. `x` is relative to the left.
-    """
-    rows, cur, used = [], [], 0.0
-    for i, lb in enumerate(labels):
-        w = measure(lb) + 2 * label_pad
-        need = w if not cur else used + gap + w
-        if cur and need > width:
-            rows.append(cur)
-            cur, used = [], 0.0
-            need = w
-        cur.append((i, w))
-        used = need
-    if cur:
-        rows.append(cur)
-    out = []
-    for row in rows:
-        natural = sum(w for _i, w in row) + gap * (len(row) - 1)
-        extra = max(0.0, width - natural) / len(row)
-        x, placed = 0.0, []
-        for i, w in row:
-            ww = min(width, w + extra)
-            placed.append((i, x, ww))
-            x += ww + gap
-        out.append(placed)
-    return out
-
-
-#: (id, label) for the optional attachments above the buttons.
-CHECKS = (("shot", "Include screenshot"), ("log", "Include session log"),
-          ("ai", "Include AI diagnostics"),
-          ("file", "Include current file"), ("usage", "Monitor usage (local)"))
+    n = len(labels)
+    widths = (C.c_double * n)(*(float(measure(lb)) for lb in labels)) if n else None
+    out, count = (_CChip * max(1, n))(), C.c_size_t(0)
+    rc = _lib().narwhal_ui_report_panel_chip_rows_v1(
+        float(width), float(gap), float(label_pad), widths, n, out, max(1, n), C.byref(count))
+    if rc != 0:
+        raise RuntimeError(f"report panel chip_rows failed with status {rc}")
+    rows: list[list[tuple[int, float, float]]] = []
+    for i in range(count.value):
+        c = out[i]
+        while len(rows) <= c.row:
+            rows.append([])
+        rows[c.row].append((int(c.index), float(c.x), float(c.width)))
+    return rows
 
 
 def layout(body, scale=1.0, measure=None):
-    """Approved v4.4 dropdown, editor, attachments, notice and full-width submit.
-
-    Coordinates are shared with hit-testing; category choices are a popup, not
-    permanent chip rows. `measure` is retained for caller compatibility.
-    """
-    s = max(0.5, float(scale))
-    x0, y0, x1, y1 = body
-    pad, gap = 11 * s, 8 * s
-    left, right = x0 + pad, max(x0 + pad, x1 - pad)
-    title = (left, y1 - 25*s, right, y1 - 10*s)
-    category = (left, title[1] - gap - 31*s, right, title[1] - gap)
-    submit = (left, y0 + pad, right, y0 + pad + 32*s)
-    status = (left, submit[3] + gap, right, submit[3] + gap + 56*s)
-    checks = []
-    cy = status[3] + gap
-    for cid, _label in reversed(CHECKS):
-        checks.append((cid, (left, cy, right, cy + 27*s)))
-        cy += 27*s
-    checks.reverse()
-    box = (left, cy + gap, right, max(cy + gap, category[1] - gap))
-    return {"title": title, "category": category, "box": box, "checks": checks,
-            "buttons": [("submit", submit)], "status": status}
+    del measure
+    out = _CLayout()
+    rc = _lib().narwhal_ui_report_panel_layout_v1(*map(float, body), float(scale), C.byref(out), C.sizeof(out))
+    if rc != 0:
+        raise RuntimeError(f"report panel layout failed with status {rc}")
+    return {
+        "title": tuple(out.title),
+        "category": tuple(out.category),
+        "box": tuple(out.box_rect),
+        "checks": [(cid, tuple(out.checks[i])) for i, cid in enumerate(_CHECK_IDS)],
+        "buttons": [("submit", tuple(out.submit))],
+        "status": tuple(out.status),
+    }
 
 
-#: inner padding of the text box and its line height, at scale 1 (what ui.py draws)
-BOX_PAD = 10
-LINE_H = 17
+def text_view(state, box, measure, scale=1.0, *, epoch: _ntl.TextMetricEpoch | None = None):
+    cl, f = _CLayout(), field_of(state)
+    cl.box_rect = _D4(*map(float, box))
+    width = float(_interact(3, cl, _CState(), float(scale), 0.0, 0, 0, 1).view_width)
+    ep = epoch if epoch is not None else _epoch_for(state, width, scale, measure=measure)
+    sess = text_layout_session(state, ep)
+    spans = sess.wrap_spans(f.text, width, measure, epoch=ep)
+    _cx, caret_line = sess.caret_xy(spans, f.text, f.caret, measure, epoch=ep)
+    cs = _pack_state(state)
+    act = _interact(3, cl, cs, float(scale), 0.0, 0, caret_line, len(spans))
+    _unpack_state(state, cs)
+    return {
+        "spans": spans, "first": int(act.result_i64), "rows": int(act.view_rows),
+        "line_h": float(act.view_line_h), "x0": float(act.view_x0),
+        "top": float(act.view_top), "width": float(act.view_width),
+        "epoch": ep, "session": sess,
+    }
 
 
-def text_view(state, box, measure, scale=1.0):
-    """Where every visual line of the report is drawn -- shared by the draw and the
-    click, so a click lands on the character that is under it.
+def _view_session(state, view, measure, epoch):
+    sess, ep = view.get("session"), (epoch if epoch is not None else view.get("epoch"))
+    if sess is None or ep is None:
+        ep = _epoch_for(state, view["width"], measure=measure)
+        sess = text_layout_session(state, ep)
+    return sess, ep
 
-    Returns ``{"spans", "first", "rows", "line_h", "x0", "top", "width"}``: wrapped
-    `textfield` spans, the first visible one, how many fit, and the geometry. The view
-    scrolls to keep the CARET visible (it used to pin the end of the text, which was
-    right only while typing could happen nowhere else).
-    """
-    s = max(0.5, float(scale))
+
+def index_at_point(state, view, x, y, measure, *, epoch: _ntl.TextMetricEpoch | None = None):
+    act = _interact(4, None, _CState(0, 0, int(view["first"]), float(y), 0), view["top"], view["line_h"])
+    sess, ep = _view_session(state, view, measure, epoch)
+    return sess.index_at(view["spans"], field_of(state).text, float(x) - float(view["x0"]),
+                         int(act.result_i64), measure, epoch=ep)
+
+
+def selection_rects(state, view, measure, *, epoch: _ntl.TextMetricEpoch | None = None):
     f = field_of(state)
-    width = (box[2] - box[0]) - 2 * BOX_PAD * s
-    spans = textfield.wrap_spans(f.text, width, measure)
-    line_h = LINE_H * s
-    rows = max(1, int(((box[3] - box[1]) - 2 * BOX_PAD * s) // line_h))
-    _x, caret_line = textfield.caret_xy(spans, f.text, f.caret, measure, line_h)
-    first = int(state.extra.get("scroll", 0))
-    first = min(first, caret_line)
-    first = max(first, caret_line - rows + 1)
-    first = max(0, min(first, max(0, len(spans) - rows)))
-    state.extra["scroll"] = first
-    return {"spans": spans, "first": first, "rows": rows, "line_h": line_h,
-            "x0": box[0] + BOX_PAD * s, "top": box[3] - BOX_PAD * s, "width": width}
+    sel = f.selection()
+    if sel is None:
+        return []
+    sess, ep = _view_session(state, view, measure, epoch)
+    return sess.selection_rects(view["spans"], f.text, sel, measure, epoch=ep)
 
 
-def index_at_point(state, view, x, y, measure):
-    """The text index under region point (x, y) in the box drawn as `view`."""
+def caret_xy(state, view, measure, *, epoch: _ntl.TextMetricEpoch | None = None):
     f = field_of(state)
-    line = view["first"] + int((view["top"] - y) // view["line_h"])
-    return textfield.index_at(view["spans"], f.text, x - view["x0"], line, measure)
-
-
-def _inside(r, x, y):
-    return r[0] <= x < r[2] and r[1] <= y < r[3]
+    sess, ep = _view_session(state, view, measure, epoch)
+    return sess.caret_xy(view["spans"], f.text, f.caret, measure, epoch=ep)
 
 
 def hit(lay, x, y):
-    """``("chip", id)`` / ``("box", None)`` / ``("check", id)`` / ``("button", id)``
-    / None."""
-    if _inside(lay["category"], x, y):
-        return ("category", None)
-    if _inside(lay["box"], x, y):
-        return ("box", None)
-    for cid, r in lay.get("checks", ()):
-        if _inside(r, x, y):
-            return ("check", cid)
-    for bid, r in lay["buttons"]:
-        if _inside(r, x, y):
-            return ("button", bid)
-    return None
-
-
-def click(state, lay, x, y, view=None, measure=None, shift=False, log_ok=True):
-    """A click in the panel body. Returns "focus", "category:<id>", "check:<id>",
-    "submit", "clear", "blur" (clicked elsewhere in the body) or None (not on the panel).
-
-    In the box, with the drawn `view` and `measure`, the click PLACES THE CARET there
-    (Shift extends the selection to it) and arms a drag-select (`drag`). `log_ok` False
-    leaves the log checkbox alone -- there is no log to attach.
-    """
-    h = hit(lay, x, y)
-    if h is None:
-        if state.focus:
-            state.focus = False
-            return "blur"
+    act = _interact(0, _pack_layout(lay), None, x, y)
+    kind = _HIT_KINDS.get(act.code)
+    if kind is None:
         return None
-    kind, ident = h
-    if kind == "box":
-        state.focus = True
-        if view is not None and measure is not None:
-            f = field_of(state)
-            f.set_caret(index_at_point(state, view, x, y, measure), select=shift)
-            state.extra["dragging"] = True
-            state.extra.pop("goal_x", None)
-        return "focus"
-    if kind == "category":
-        state.focus = False
-        return "category_menu"
     if kind == "check":
-        if ident == "shot":
-            state.include_shot = not state.include_shot
-        elif ident == "file":
-            state.include_file = not state.include_file
-        elif ident == "ai":
-            state.include_ai = not state.include_ai
-        elif ident == "usage":
-            state.monitor_usage = not state.monitor_usage
-        elif log_ok:
-            state.include_log = not state.include_log
-        return f"check:{ident}"
-    if ident == "clear":
+        return ("check", _CHECK_IDS[act.detail])
+    if kind == "button":
+        return ("button", "clear" if act.detail == 1 else "submit")
+    return (kind, None)
+
+
+def click(state, lay, x, y, view=None, measure=None, shift=False, log_ok=True, *,
+          epoch: _ntl.TextMetricEpoch | None = None):
+    cs = _pack_state(state)
+    flags = int(bool(log_ok)) | (2 if (view is not None and measure is not None) else 0)
+    act = _interact(1, _pack_layout(lay), cs, x, y, flags)
+    _unpack_state(state, cs)
+    if act.code == 4:
+        return f"check:{_CHECK_IDS[act.detail]}"
+    if act.code == 2 and (act.flags & 1):
+        field_of(state).set_caret(index_at_point(state, view, x, y, measure, epoch=epoch), select=shift)
+    elif act.code == 6:
         state.text, state.message = "", ""
         field_of(state)
-        return "clear"
-    return "submit"
+    return _ACTIONS.get(act.code)
 
 
-def drag(state, view, x, y, measure):
-    """Mouse moved with the button down after a click in the box: extend the selection
-    to the character under it. Returns True when the selection changed."""
-    if not state.extra.get("dragging") or not state.focus:
+def drag(state, view, x, y, measure, *, epoch: _ntl.TextMetricEpoch | None = None):
+    if not _interact(5, None, _pack_state(state)).code:
         return False
     f = field_of(state)
     before = (f.anchor, f.caret)
-    f.set_caret(index_at_point(state, view, x, y, measure), select=True)
+    f.set_caret(index_at_point(state, view, x, y, measure, epoch=epoch), select=True)
     return (f.anchor, f.caret) != before
 
 
 def release(state):
-    state.extra.pop("dragging", None)
+    cs = _pack_state(state)
+    _interact(6, None, cs)
+    _unpack_state(state, cs)
 
 
-# ---------------------------------------------------------------------------
-# the report file
-# ---------------------------------------------------------------------------
+def key(state, kind, char="", shift=False, measure=None, width=None, *,
+        scale=1.0, epoch: _ntl.TextMetricEpoch | None = None):
+    kcode = _KEY_CODES.get(kind)
+    if kcode is None:
+        return None
+    f = field_of(state) if state.focus else None
+    has_mw = measure is not None and width is not None
+    spans = sess = ep = None
+    cx, cline, scnt = 0.0, 0, 0
+    if state.focus and kind in ("up", "down") and has_mw and f is not None:
+        ep = epoch if epoch is not None else _epoch_for(state, float(width), scale, measure=measure)
+        sess = text_layout_session(state, ep)
+        spans = sess.wrap_spans(f.text, float(width), measure, epoch=ep)
+        cx, cline = sess.caret_xy(spans, f.text, f.caret, measure, epoch=ep)
+        scnt = len(spans)
+    cs = _pack_state(state)
+    saved_scroll = cs.scroll
+    if kind in ("up", "down"):
+        cs.scroll = scnt
+    act = _interact(2, None, cs, cx, 0.0, int(bool(shift)) | (2 if has_mw else 0), kcode, cline)
+    cs.scroll = saved_scroll
+    _unpack_state(state, cs)
+    res = _ACTIONS.get(act.code)
+    if f is None or act.editor_op == 0:
+        return res
+    op = act.editor_op
+    if op == 1: f.backspace()
+    elif op == 2: f.delete()
+    elif op == 3: f.select_all()
+    elif op == 4: state.extra["clipboard"] = f.selected_text()
+    elif op == 5: state.extra["clipboard"] = f.cut()
+    elif op in (6, 7): f.move(-1 if op == 6 else 1, select=shift)
+    elif op == 8: f.home(select=shift)
+    elif op == 9: f.end(select=shift)
+    elif op == 10 and (act.flags & 2) and sess is not None and spans is not None:
+        f.set_caret(sess.index_at(spans, f.text, float(act.view_x0), int(act.result_i64),
+                                  measure, epoch=ep), select=shift)
+    elif op in (11, 12, 13):
+        add = "\n" if op == 12 else char
+        if not f.insert(add) and add:
+            state.message = f"a report is limited to {MAX_CHARS} characters"
+    state.text = f.text
+    return res
+
 
 def report_dir(root):
     return os.environ.get("NARWHAL3D_REPORT_DIR") or os.path.join(root, "bug_reports")
 
 
-def next_number(folder):
-    """1 + the highest `## #N` heading already in the file (0 reports -> 1)."""
+def _read_int(folder, op, default):
     path = os.path.join(folder, REPORT_FILE)
     if not os.path.exists(path):
-        return 1
+        return default
     with open(path, encoding="utf-8") as fh:
-        nums = [int(m) for m in re.findall(r"^## #(\d+)\b", fh.read(), re.M)]
-    return max(nums, default=0) + 1
+        return int(_text_op(op, fh.read()))
+
+
+def next_number(folder):
+    return _read_int(folder, 0, 1)
+
+
+def count_open(folder):
+    return _read_int(folder, 1, 0)
 
 
 def file_rel(number):
-    """Where report `number`'s document copy goes, relative to the report folder."""
-    return os.path.join("files", f"{int(number):04d}.3dm")
+    return _json_op(2, number=int(number), sep=os.sep)
 
 
 def format_report(number, when, category, text, context, shot_rel=None, log_lines=None,
                   doc_rel=None, doc_error=None, ai_diagnostics=None):
-    """Format one report as Markdown.
-
-    `context` is ``[(label, value)]``; list values become indented blocks. Optional
-    `log_lines` form a fenced session-log excerpt. `doc_rel` names a saved document copy,
-    while `doc_error` records why a requested copy could not be saved.
-    """
-    label = dict(CATEGORIES).get(category, category)
-    lines = [f"## #{number} -- {label} -- {when}", "", "**User report:**", ""]
-    lines += [f"> {ln}" if ln else ">" for ln in text.strip().split("\n")]
-    lines += ["", "**Context (captured automatically):**", ""]
-    for k, v in context:
-        if isinstance(v, (list, tuple)):
-            lines.append(f"- {k}:")
-            lines += [f"    {item}" for item in v] or ["    (none)"]
-        else:
-            lines.append(f"- {k}: {v}")
-    if shot_rel:
-        lines.append(f"- Screenshot: `{shot_rel}`")
-    if doc_rel:
-        lines.append(f"- Document file: `{doc_rel}` (a copy, as it was when reported)")
-    elif doc_error:
-        lines.append(f"- Document file: NOT saved -- {doc_error}")
-    if log_lines:
-        lines += ["", f"**Session log (last {len(log_lines)} lines):**", "", "```"]
-        lines += [ln.replace("```", "'''") for ln in log_lines]
-        lines.append("```")
-    if ai_diagnostics is not None:
-        lines += ["", "**AI diagnostics (structural metadata; no chat text, images or credentials):**", "", "```json",
-                  ai_diagnostics.replace("```", "'''"), "```"]
-    lines += ["", "**Status:** open", "", "---", ""]
-    return "\n".join(lines)
+    ctx = [[str(k), [str(x) for x in v] if isinstance(v, (list, tuple)) else str(v)] for k, v in context]
+    return _json_op(
+        3, number=int(number), when=str(when), category=str(category), text=str(text),
+        context=ctx, shot_rel=None if shot_rel is None else str(shot_rel),
+        log_lines=None if log_lines is None else [str(ln) for ln in log_lines],
+        doc_rel=None if doc_rel is None else str(doc_rel),
+        doc_error=None if doc_error is None else str(doc_error),
+        ai_diagnostics=None if ai_diagnostics is None else str(ai_diagnostics))
 
 
 def write_report(folder, entry):
-    """Append `entry` to the report file (creating it with a header). Returns its path."""
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, REPORT_FILE)
     new = not os.path.exists(path)
@@ -410,59 +419,16 @@ def write_report(folder, entry):
     return path
 
 
-def count_open(folder):
-    path = os.path.join(folder, REPORT_FILE)
-    if not os.path.exists(path):
-        return 0
-    with open(path, encoding="utf-8") as fh:
-        return len(re.findall(r"^\*\*Status:\*\* open\s*$", fh.read(), re.M))
-
-
 def github_title(category, text):
-    """Build a bounded issue title from the selected category and first report line."""
-    label = dict(CATEGORIES).get(category, "Report")
-    first = next((line.strip() for line in (text or "").splitlines() if line.strip()), "Report")
-    prefix = f"[{label}] "
-    return prefix + first[:max(1, 100 - len(prefix))]
+    return _json_op(4, category=str(category), text="" if text is None else str(text))
 
 
 def github_body(entry, home=None):
-    """Return a privacy-reviewed Markdown body for a user-controlled GitHub submission.
-
-    No attachment is uploaded. Local home paths are shortened, and local screenshot or
-    document references become instructions to attach those files manually after review.
-    """
-    body = str(entry or "")
-    home = os.path.abspath(os.path.expanduser(home or "~"))
-    if home and home != os.path.sep:
-        body = body.replace(home, "~")
-    lines = []
-    for line in body.splitlines():
-        if line.startswith("- Screenshot: `"):
-            lines.append("- Screenshot: saved locally; attach it manually if it is safe to share")
-        elif line.startswith("- Document file: `"):
-            lines.append("- Document file: saved locally; attach it only after reviewing its contents")
-        else:
-            lines.append(line)
-    notice = (
-        "<!-- Review this report and remove private information before submitting. "
-        "Narwhal did not upload any screenshot, log, or document automatically. -->"
-    )
-    return notice + "\n\n" + "\n".join(lines).strip() + "\n"
+    raw_home = home or "~"
+    resolved = raw_home if (home is not None and raw_home.startswith("/")) else os.path.abspath(os.path.expanduser(raw_home))
+    return _json_op(5, entry="" if entry is None else str(entry), home=resolved)
 
 
 def github_issue_url(category, text, body, limit=GITHUB_PREFILL_LIMIT):
-    """Return a prefilled GitHub issue URL; the complete body is copied separately."""
-    from urllib.parse import urlencode
-
-    body = str(body or "")
-    limit = max(200, int(limit))
-    if len(body) > limit:
-        body = (body[:limit].rstrip()
-                + "\n\n---\nThe full sanitized report is in your clipboard. Paste it here before submitting.\n")
-    query = urlencode({
-        "title": github_title(category, text),
-        "body": body,
-        "labels": "bug",
-    })
-    return f"{GITHUB_NEW_ISSUE}?{query}"
+    return _json_op(6, category=str(category), text="" if text is None else str(text),
+                    body="" if body is None else str(body), limit=int(limit))

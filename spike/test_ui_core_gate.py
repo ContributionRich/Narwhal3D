@@ -63,6 +63,9 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_ui_orbit_pivot_abi', 'narwhal_ui_orbit_pivot_resolve', 'narwhal_ui_orbit_pivot_step',
            'narwhal_ui_rebuild_popup_abi', 'narwhal_ui_rebuild_popup_call',
            'narwhal_ui_rebuild_popup_create', 'narwhal_ui_rebuild_popup_destroy',
+           'narwhal_ui_report_panel_abi', 'narwhal_ui_report_panel_chip_rows_v1',
+           'narwhal_ui_report_panel_interact_v1', 'narwhal_ui_report_panel_layout_v1',
+           'narwhal_ui_report_panel_text_op_v1',
            'narwhal_ui_route_abi', 'narwhal_ui_route_console',
            'narwhal_ui_scale_compute',
            'narwhal_ui_sidebar_layout_abi', 'narwhal_ui_sidebar_layout_query',
@@ -119,6 +122,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_grid_settings_abi = lambda: 1
     lib.narwhal_ui_orbit_pivot_abi = lambda: 1
     lib.narwhal_ui_rebuild_popup_abi = lambda: 1
+    lib.narwhal_ui_report_panel_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     lib.narwhal_ui_ai_panel_abi = lambda: 1
@@ -275,7 +279,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 117)
+            self.assertEqual(len(before), 122)
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)
