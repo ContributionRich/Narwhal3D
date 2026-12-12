@@ -8663,9 +8663,11 @@ class OffsetSrfCmd(Command):
     is offset, the resulting surface is exact". Solid=No (the offset surface alone) uses the
     existing `offset.surface_offset`. `ThroughPoint` (at the flip prompt) asks for a point
     and offsets by its signed distance from the surface along the normal at the closest
-    point, without changing the sticky Distance. Declared, not built: Corner, FlipAll,
-    Loose, Tolerance, BothSides. Polysurfaces are refused by name. Solid defaults No
-    (the help gives no default), DeleteInput No."""
+    point, without changing the sticky Distance. `BothSides=Yes` offsets at both `+d` and
+    `-d` (parameter policy in Rust `native_offset_shell.offset_srf_distances`); with
+    `Solid=Yes` the two exact solids are united via `bridge.boolean_occt(..., "union")`
+    into one airtight slab. Declared, not built: Corner, Loose, Tolerance. Polysurfaces
+    are refused by name. Solid defaults No (the help gives no default), DeleteInput No."""
     name = "OffsetSrf"
     description = "Offset a surface along its normal; Solid=Yes makes the solid between them."
     # MEASURED (research_all_13 #093): with the surface preselected the prompt is "Select
@@ -8749,7 +8751,7 @@ class OffsetSrfCmd(Command):
                 return "OffsetSrf: the distance must be positive", False
             OffsetSrfCmd._sticky_distance[0] = d
             return None
-        if option.name in ("Corner", "Loose", "Tolerance", "BothSides") and value:
+        if option.name in ("Corner", "Loose", "Tolerance") and value:
             if option.name == "Corner" and value == "Sharp":
                 return super().on_option_set(option, value, ctx)
             self.opt[option.name] = option.default
@@ -8795,19 +8797,49 @@ class OffsetSrfCmd(Command):
         if not bridge.is_single_surface(geom):
             return ("OffsetSrf: offsetting POLYSURFACES is not implemented yet -- a single "
                     "surface is"), True
-        if self.opt.get("Solid"):
+        both_sides = bool(self.opt.get("BothSides"))
+        if both_sides:
+            from . import native_offset_shell
+
             try:
-                out = bridge.offset_surface_solid(geom, distance)
+                distances = native_offset_shell.offset_srf_distances(
+                    distance, both_sides=True, tolerance=_document_tolerance(ctx)
+                )
             except ValueError as e:
                 return f"OffsetSrf: {e}", True
+        else:
+            distances = (distance,)
+        if self.opt.get("Solid"):
+            try:
+                solids = [bridge.offset_surface_solid(geom, d) for d in distances]
+                if len(solids) == 2:
+                    out = bridge.boolean_occt(solids[0], solids[1], "union")
+                    if out is None:
+                        reason = (
+                            bridge.last_occt_decline()
+                            if hasattr(bridge, "last_occt_decline")
+                            else None
+                        )
+                        raise ValueError(
+                            f"could not unite both offset sides into one solid: "
+                            f"{reason or 'exact boolean union failed'}"
+                        )
+                else:
+                    out = solids[0]
+            except ValueError as e:
+                return f"OffsetSrf: {e}", True
+            outputs = [out]
             base = "Solid"
         else:
             from . import offset as _offset
 
-            res = _offset.surface_offset(geom.Faces[0].ToNurbsSurface(), distance)
-            if res.curve is None:
-                return f"OffsetSrf: {res.warning or 'the offset failed'}", True
-            out = r3.Brep.CreateFromSurface(res.curve)
+            ns = geom.Faces[0].ToNurbsSurface()
+            outputs = []
+            for d in distances:
+                res = _offset.surface_offset(ns, d)
+                if res.curve is None:
+                    return f"OffsetSrf: {res.warning or 'the offset failed'}", True
+                outputs.append(r3.Brep.CreateFromSurface(res.curve))
             base = "Surface"
         if self.opt.get("DeleteInput"):
             ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
@@ -8816,8 +8848,11 @@ class OffsetSrfCmd(Command):
             oid = ctx.model.object_id_by_name(name)
             if oid is not None:
                 ctx.model.remove_object(oid)
-        _, display = ctx.add_geometry(out, base)
-        return f"Created {display} (offset {_num(distance)})", True
+        displays = [ctx.add_geometry(out, base)[1] for out in outputs]
+        if both_sides:
+            span = _num(abs(distance))
+            return f"Created {', '.join(displays)} (offset +/-{span})", True
+        return f"Created {displays[0]} (offset {_num(distance)})", True
 
 
 class RevolveCmd(Command):

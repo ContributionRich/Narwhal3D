@@ -44,6 +44,13 @@ pub enum ShellEditError {
     InvalidThickness,
 }
 
+/// Errors returned by [`offset_srf_distances`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffsetSrfPlanError {
+    InvalidInput,
+    ZeroDistance,
+}
+
 fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
     if a_len == 0 || b_len == 0 {
         return false;
@@ -170,6 +177,33 @@ pub fn validate_shell_edit(
     normalized.sort_unstable();
     normalized.dedup();
     Ok((normalized, new_thickness))
+}
+
+/// Compute the ordered signed offset distances for `OffsetSrf`.
+///
+/// When `both_sides` is `false`, returns `(1, [distance, 0.0])`.
+/// When `both_sides` is `true`, returns `(2, [|distance|, -|distance|])` so
+/// callers always execute the positive-side offset first and the opposite-side
+/// offset second regardless of flip state.
+///
+/// Refuses non-finite inputs, negative tolerances, and `|distance| <= tolerance`.
+pub fn offset_srf_distances(
+    distance: f64,
+    both_sides: bool,
+    tolerance: f64,
+) -> Result<(usize, [f64; 2]), OffsetSrfPlanError> {
+    if !tolerance.is_finite() || tolerance < 0.0 || !distance.is_finite() {
+        return Err(OffsetSrfPlanError::InvalidInput);
+    }
+    let mag = distance.abs();
+    if mag <= tolerance {
+        return Err(OffsetSrfPlanError::ZeroDistance);
+    }
+    if both_sides {
+        Ok((2, [mag, -mag]))
+    } else {
+        Ok((1, [distance, 0.0]))
+    }
 }
 
 /// Compute signed through-point offset distance across the C ABI boundary.
@@ -353,6 +387,61 @@ pub unsafe extern "C" fn narwhal_pure_core_validate_shell_edit_v1(
     unsafe {
         std::ptr::copy_nonoverlapping(normalized.as_ptr(), out_remove, needed);
         out_thickness.write(valid_t);
+    }
+    OK
+}
+
+/// Plan signed offset distances for `OffsetSrf` (single-sided or `BothSides=Yes`)
+/// across the C ABI boundary.
+///
+/// Returns:
+/// - `0`: success; `*out_len` receives `1` or `2` and `out_distances[..*out_len]`
+///   receives the ordered signed offset distances (`[+d, -d]` when `both_sides != 0`).
+/// - `1`: `out_capacity` is smaller than the required count; `*out_len` receives
+///   the required count and `out_distances` is untouched.
+/// - `2`: `|distance| <= tolerance`; nothing written.
+/// - `-1`: null/misaligned/overlapping pointers or non-finite inputs; nothing written.
+///
+/// # Safety
+/// For non-zero `out_capacity`, `out_distances` must reference `out_capacity`
+/// writable `f64` slots disjoint from `out_len`, and `out_len` must reference
+/// 1 writable `usize`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_offset_srf_distances_v1(
+    distance: f64,
+    both_sides: u8,
+    tolerance: f64,
+    out_distances: *mut f64,
+    out_capacity: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if !raw_span_is_valid(out_distances.cast_const(), out_capacity) {
+        return ERR_INVALID;
+    }
+    if ranges_overlap(
+        out_distances.cast_const(),
+        out_capacity,
+        out_len.cast_const(),
+        1,
+    ) {
+        return ERR_INVALID;
+    }
+    let (count, vals) = match offset_srf_distances(distance, both_sides != 0, tolerance) {
+        Ok(plan) => plan,
+        Err(OffsetSrfPlanError::ZeroDistance) => return ERR_ZERO_DISTANCE,
+        Err(OffsetSrfPlanError::InvalidInput) => return ERR_INVALID,
+    };
+    unsafe {
+        out_len.write(count);
+    }
+    if out_capacity < count {
+        return ERR_SHORT_BUFFER;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(vals.as_ptr(), out_distances, count);
     }
     OK
 }
@@ -655,5 +744,90 @@ mod tests {
             .collect();
         assert_eq!(faces, vec![1, 3, 6]);
         assert_eq!(unsafe { out_t.assume_init() }, 0.625);
+
+        // offset_srf_distances_v1 with MaybeUninit outputs
+        let mut out_dists = [MaybeUninit::<f64>::uninit(); 2];
+        let mut out_dlen = MaybeUninit::<usize>::uninit();
+        let rc_od = unsafe {
+            narwhal_pure_core_offset_srf_distances_v1(
+                -2.0,
+                1,
+                1e-6,
+                out_dists.as_mut_ptr().cast::<f64>(),
+                out_dists.len(),
+                out_dlen.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_od, OK);
+        let dcount = unsafe { out_dlen.assume_init() };
+        assert_eq!(dcount, 2);
+        let dists: Vec<f64> = out_dists[..dcount]
+            .iter()
+            .map(|slot| unsafe { slot.assume_init() })
+            .collect();
+        assert_eq!(dists, vec![2.0, -2.0]);
+    }
+
+    #[test]
+    fn offset_srf_distances_policy_and_abi_contracts() {
+        assert_eq!(offset_srf_distances(2.0, false, 1e-6), Ok((1, [2.0, 0.0])));
+        assert_eq!(
+            offset_srf_distances(-2.5, false, 1e-6),
+            Ok((1, [-2.5, 0.0]))
+        );
+        assert_eq!(offset_srf_distances(2.0, true, 1e-6), Ok((2, [2.0, -2.0])));
+        assert_eq!(offset_srf_distances(-2.0, true, 1e-6), Ok((2, [2.0, -2.0])));
+        assert_eq!(
+            offset_srf_distances(0.0, true, 0.0),
+            Err(OffsetSrfPlanError::ZeroDistance)
+        );
+        assert_eq!(
+            offset_srf_distances(5e-7, true, 1e-6),
+            Err(OffsetSrfPlanError::ZeroDistance)
+        );
+        assert_eq!(
+            offset_srf_distances(f64::NAN, true, 1e-6),
+            Err(OffsetSrfPlanError::InvalidInput)
+        );
+        assert_eq!(
+            offset_srf_distances(f64::INFINITY, true, 1e-6),
+            Err(OffsetSrfPlanError::InvalidInput)
+        );
+        assert_eq!(
+            offset_srf_distances(2.0, true, -1e-6),
+            Err(OffsetSrfPlanError::InvalidInput)
+        );
+
+        // Short buffer reports required count without touching out_distances.
+        let mut buf = [-99.0_f64; 2];
+        let mut len = 77_usize;
+        let rc_short = unsafe {
+            narwhal_pure_core_offset_srf_distances_v1(2.0, 1, 1e-6, buf.as_mut_ptr(), 1, &mut len)
+        };
+        assert_eq!(rc_short, ERR_SHORT_BUFFER);
+        assert_eq!(len, 2);
+        assert_eq!(buf, [-99.0, -99.0]);
+
+        // Zero distance leaves both outputs untouched.
+        let mut len2 = 55_usize;
+        let rc_zero = unsafe {
+            narwhal_pure_core_offset_srf_distances_v1(0.0, 1, 1e-6, buf.as_mut_ptr(), 2, &mut len2)
+        };
+        assert_eq!(rc_zero, ERR_ZERO_DISTANCE);
+        assert_eq!(len2, 55);
+        assert_eq!(buf, [-99.0, -99.0]);
+
+        // Null out_len fails with ERR_INVALID.
+        let rc_null = unsafe {
+            narwhal_pure_core_offset_srf_distances_v1(
+                2.0,
+                1,
+                1e-6,
+                buf.as_mut_ptr(),
+                2,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc_null, ERR_INVALID);
     }
 }
