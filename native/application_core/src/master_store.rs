@@ -86,6 +86,46 @@ pub(crate) struct Capture {
     objects: Arc<Objects>,
 }
 
+/// OURS (#631): one captured object binding plus an immutable pin on its exact
+/// entry. Cloned `Arc`s keep the entry bytes, wrapper and recipe alive for as
+/// long as the pin is held, independent of the live table and of the snapshot
+/// that produced it.
+pub(crate) struct PinnedBinding {
+    pub(crate) object: ObjectId,
+    pub(crate) key: Arc<str>,
+    pub(crate) generation: u64,
+    pub(crate) data: Arc<[u8]>,
+    pub(crate) sha256: [u8; 32],
+    pub(crate) wrapper: Arc<str>,
+    pub(crate) recipe: Option<Arc<str>>,
+}
+
+impl Capture {
+    /// Read-only view of every captured binding with its exact entry pinned,
+    /// sorted by object UUID. A binding whose entry is missing or at another
+    /// generation is CORRUPT (the same check `restore_objects` performs).
+    pub(crate) fn binding_restore_delta_view(&self) -> Result<Vec<PinnedBinding>, i32> {
+        let mut pins = Vec::with_capacity(self.objects.len());
+        for (id, binding) in self.objects.iter() {
+            let entry = self.table.get(&binding.key).ok_or(CORRUPT)?;
+            if entry.generation != binding.generation {
+                return Err(CORRUPT);
+            }
+            pins.push(PinnedBinding {
+                object: *id,
+                key: binding.key.clone(),
+                generation: entry.generation,
+                data: entry.data.clone(),
+                sha256: entry.sha256,
+                wrapper: entry.wrapper.clone(),
+                recipe: entry.recipe.clone(),
+            });
+        }
+        pins.sort_by_key(|pin| pin.object);
+        Ok(pins)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Store {
     table: Arc<Table>,
@@ -531,6 +571,16 @@ impl Store {
             }
         }
         Ok(count)
+    }
+
+    /// The pinned-binding view of capture `handle` (see
+    /// `Capture::binding_restore_delta_view`); ABSENT when no such capture.
+    pub(crate) fn binding_restore_delta_view(
+        &self,
+        handle: u64,
+    ) -> Result<Vec<PinnedBinding>, i32> {
+        let capture = self.snapshots.get(&handle).ok_or(ABSENT)?;
+        capture.binding_restore_delta_view()
     }
 
     pub(crate) fn stats(&self) -> (u64, u64, u64) {

@@ -409,6 +409,23 @@ impl Registry {
             Ok((restored, changed))
         })
     }
+
+    /// Validate `history`/`payload` exactly as `restore_masters` does and
+    /// return the master capture handle `payload` owns, so a caller can pin
+    /// that capture's bindings (see `binding_restore_delta`). Read-only: an
+    /// unknown history, payload, or payload without masters refuses with
+    /// HISTORY_UNKNOWN / PAYLOAD_UNKNOWN / NO_MASTERS and changes nothing.
+    pub(crate) fn prepare_binding_restore_delta(
+        &self,
+        history: u64,
+        payload: u64,
+    ) -> std::result::Result<u64, i32> {
+        let h = self.histories.get(&history).ok_or(HISTORY_UNKNOWN)?;
+        if !h.payloads.contains_key(&payload) {
+            return Err(PAYLOAD_UNKNOWN);
+        }
+        h.masters.get(&payload).copied().ok_or(NO_MASTERS)
+    }
 }
 impl History {
     fn header(&self) -> Header {
