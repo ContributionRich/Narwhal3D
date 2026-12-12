@@ -1277,4 +1277,920 @@ mod tests {
         }
         assert_eq!(&out[6..9], &[15.0, 1.0, 2.0]);
     }
+
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    fn fnv1a64_update(mut hash: u64, bytes: &[u8]) -> u64 {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        hash
+    }
+
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        fnv1a64_update(FNV_OFFSET_BASIS, bytes)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct MutationExperimentCase {
+        name: &'static str,
+        anchor: Option<&'static str>,
+        replacement: Option<&'static str>,
+        expected_pass: bool,
+    }
+
+    const MUTATION_EXPERIMENT_SCHEMA: &str =
+        "cage_rust_mutations_v1:name|anchor|replacement|expected_pass";
+    const MUTATION_EXPERIMENT_COUNT: usize = 5;
+    const MUTATION_EXPERIMENT_CASES: [MutationExperimentCase; MUTATION_EXPERIMENT_COUNT] = [
+        MutationExperimentCase {
+            name: "baseline",
+            anchor: None,
+            replacement: None,
+            expected_pass: true,
+        },
+        MutationExperimentCase {
+            name: "positive degree",
+            anchor: Some("length2 == 0.0 || degrees[d] == 0"),
+            replacement: Some("length2 == 0.0"),
+            expected_pass: false,
+        },
+        MutationExperimentCase {
+            name: "finite squared length",
+            anchor: Some("!length2.is_finite()"),
+            replacement: Some("false"),
+            expected_pass: false,
+        },
+        MutationExperimentCase {
+            name: "underflowed nonzero axis",
+            anchor: Some("length2 == 0.0 || degrees[d] == 0"),
+            replacement: Some("degrees[d] == 0"),
+            expected_pass: false,
+        },
+        MutationExperimentCase {
+            name: "restored",
+            anchor: None,
+            replacement: None,
+            expected_pass: true,
+        },
+    ];
+    const MUTATION_EXPERIMENT_PINNED_HASH: u64 = 0xfff0_2994_22ba_546e;
+
+    fn hash_mutation_fixture(cases: &[MutationExperimentCase]) -> u64 {
+        let mut h = FNV_OFFSET_BASIS;
+        h = fnv1a64_update(h, MUTATION_EXPERIMENT_SCHEMA.as_bytes());
+        h = fnv1a64_update(h, &(cases.len() as u64).to_le_bytes());
+        for case in cases {
+            h = fnv1a64_update(h, b"\x1e");
+            h = fnv1a64_update(h, case.name.as_bytes());
+            h = fnv1a64_update(h, b"\x1f");
+            h = fnv1a64_update(h, case.anchor.unwrap_or("").as_bytes());
+            h = fnv1a64_update(h, b"\x1f");
+            h = fnv1a64_update(h, case.replacement.unwrap_or("").as_bytes());
+            h = fnv1a64_update(h, b"\x1f");
+            h = fnv1a64_update(h, &[u8::from(case.expected_pass)]);
+        }
+        h
+    }
+
+    fn calibrate_mutation_fixture(
+        cases: &[MutationExperimentCase],
+        expected_hash: u64,
+    ) -> Result<(), String> {
+        if cases.len() != MUTATION_EXPERIMENT_COUNT {
+            return Err(format!(
+                "case count mismatch: got {}, expected {MUTATION_EXPERIMENT_COUNT}",
+                cases.len()
+            ));
+        }
+        for (idx, case) in cases.iter().enumerate() {
+            if case.name.is_empty() {
+                return Err(format!("row {idx} has empty name"));
+            }
+            match (case.anchor, case.replacement) {
+                (None, None) => {
+                    if !case.expected_pass {
+                        return Err(format!(
+                            "unmutated row {idx} (`{}`) must expect pass",
+                            case.name
+                        ));
+                    }
+                }
+                (Some(anchor), Some(replacement)) => {
+                    if anchor.is_empty() || replacement.is_empty() || anchor == replacement {
+                        return Err(format!(
+                            "mutated row {idx} (`{}`) has invalid anchor/replacement",
+                            case.name
+                        ));
+                    }
+                    if case.expected_pass {
+                        return Err(format!(
+                            "mutated row {idx} (`{}`) must expect failure",
+                            case.name
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "row {idx} (`{}`) must specify both anchor and replacement or neither",
+                        case.name
+                    ));
+                }
+            }
+        }
+        let actual_hash = hash_mutation_fixture(cases);
+        if actual_hash != expected_hash {
+            return Err(format!(
+                "fixture hash mismatch: got {actual_hash:#018x}, expected {expected_hash:#018x}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn replace_once_in_production(source: &str, anchor: &str, replacement: &str) -> String {
+        let mut boundary: Option<usize> = None;
+        let mut offset = 0usize;
+        for line in source.split_inclusive('\n') {
+            if line.trim_end_matches(['\r', '\n']) == "#[cfg(test)]" {
+                assert!(
+                    boundary.is_none(),
+                    "cage.rs must contain a single top-level test module attribute"
+                );
+                boundary = Some(offset);
+            }
+            offset += line.len();
+        }
+        let split_at = boundary.expect("cage.rs missing top-level test module attribute");
+        let (prod, tests_tail) = source.split_at(split_at);
+        let count = prod.matches(anchor).count();
+        assert_eq!(
+            count, 1,
+            "production mutation anchor `{anchor}` must occur exactly once (found {count})"
+        );
+        let mutated_prod = prod.replacen(anchor, replacement, 1);
+        format!("{mutated_prod}{tests_tail}")
+    }
+
+    struct TempBinaryGuard(std::path::PathBuf);
+
+    impl Drop for TempBinaryGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let pdb = self.0.with_extension("pdb");
+            if pdb != self.0 {
+                let _ = std::fs::remove_file(pdb);
+            }
+        }
+    }
+
+    const MAX_COMMAND_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+    const READER_CHUNK_BYTES: usize = 16 * 1024;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum OutputStreamKind {
+        Stdout,
+        Stderr,
+    }
+
+    impl OutputStreamKind {
+        fn label(self) -> &'static str {
+            match self {
+                Self::Stdout => "stdout",
+                Self::Stderr => "stderr",
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    enum StreamEvent {
+        StdoutEof(Vec<u8>),
+        StderrEof(Vec<u8>),
+        StdinDone,
+        OutputLimitExceeded {
+            stream: OutputStreamKind,
+            limit_bytes: usize,
+        },
+        IoError(String),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum BoundedCommandError {
+        OutputLimitExceeded {
+            stream: OutputStreamKind,
+            limit_bytes: usize,
+        },
+        TimedOut {
+            timeout_secs: u64,
+        },
+        Io(String),
+    }
+
+    impl std::fmt::Display for BoundedCommandError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::OutputLimitExceeded {
+                    stream,
+                    limit_bytes,
+                } => write!(
+                    f,
+                    "process {} output exceeded limit of {limit_bytes} bytes",
+                    stream.label()
+                ),
+                Self::TimedOut { timeout_secs } => {
+                    write!(f, "process timed out after {timeout_secs}s")
+                }
+                Self::Io(msg) => f.write_str(msg),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    enum IsolatedRunError {
+        CompileFailed(String),
+        OutputLimitExceeded {
+            phase: &'static str,
+            stream: OutputStreamKind,
+            limit_bytes: usize,
+        },
+        Infra(String),
+    }
+
+    impl IsolatedRunError {
+        fn detail(&self) -> String {
+            match self {
+                Self::CompileFailed(msg) | Self::Infra(msg) => msg.clone(),
+                Self::OutputLimitExceeded {
+                    phase,
+                    stream,
+                    limit_bytes,
+                } => format!(
+                    "{phase} {} output exceeded limit of {limit_bytes} bytes",
+                    stream.label()
+                ),
+            }
+        }
+
+        fn from_bounded(phase: &'static str, err: BoundedCommandError) -> Self {
+            match err {
+                BoundedCommandError::OutputLimitExceeded {
+                    stream,
+                    limit_bytes,
+                } => Self::OutputLimitExceeded {
+                    phase,
+                    stream,
+                    limit_bytes,
+                },
+                other => Self::Infra(other.to_string()),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    enum IsolatedRunOutcome {
+        Passed(String),
+        Failed {
+            exit_code: i32,
+            stdout: String,
+            stderr: String,
+        },
+    }
+
+    fn spawn_bounded_reader<R: std::io::Read + Send + 'static>(
+        mut pipe: R,
+        stream: OutputStreamKind,
+        max_output_bytes: usize,
+        tx: std::sync::mpsc::Sender<StreamEvent>,
+    ) {
+        std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            let mut chunk = [0u8; READER_CHUNK_BYTES];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => {
+                        let event = match stream {
+                            OutputStreamKind::Stdout => StreamEvent::StdoutEof(captured),
+                            OutputStreamKind::Stderr => StreamEvent::StderrEof(captured),
+                        };
+                        let _ = tx.send(event);
+                        return;
+                    }
+                    Ok(n) => {
+                        if captured.len().saturating_add(n) > max_output_bytes {
+                            drop(captured);
+                            drop(pipe);
+                            let _ = tx.send(StreamEvent::OutputLimitExceeded {
+                                stream,
+                                limit_bytes: max_output_bytes,
+                            });
+                            return;
+                        }
+                        captured.extend_from_slice(&chunk[..n]);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        let _ = tx.send(StreamEvent::IoError(format!(
+                            "{} read failed: {err}",
+                            stream.label()
+                        )));
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    fn kill_and_reap(child: &mut std::process::Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn handle_stream_event(
+        event: StreamEvent,
+        child: &mut std::process::Child,
+        stdout_bytes: &mut Option<Vec<u8>>,
+        stderr_bytes: &mut Option<Vec<u8>>,
+        stdin_done: &mut bool,
+    ) -> Result<(), BoundedCommandError> {
+        match event {
+            StreamEvent::StdoutEof(bytes) => {
+                *stdout_bytes = Some(bytes);
+                Ok(())
+            }
+            StreamEvent::StderrEof(bytes) => {
+                *stderr_bytes = Some(bytes);
+                Ok(())
+            }
+            StreamEvent::StdinDone => {
+                *stdin_done = true;
+                Ok(())
+            }
+            StreamEvent::OutputLimitExceeded {
+                stream,
+                limit_bytes,
+            } => {
+                kill_and_reap(child);
+                Err(BoundedCommandError::OutputLimitExceeded {
+                    stream,
+                    limit_bytes,
+                })
+            }
+            StreamEvent::IoError(err) => {
+                kill_and_reap(child);
+                Err(BoundedCommandError::Io(err))
+            }
+        }
+    }
+
+    fn run_command_bounded(
+        program: &std::ffi::OsStr,
+        args: &[&std::ffi::OsStr],
+        stdin_bytes: Option<&[u8]>,
+        timeout_secs: u64,
+    ) -> Result<(i32, String, String), BoundedCommandError> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(if stdin_bytes.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| BoundedCommandError::Io(format!("failed to spawn {:?}: {e}", program)))?;
+
+        let Some(stdout_pipe) = child.stdout.take() else {
+            kill_and_reap(&mut child);
+            return Err(BoundedCommandError::Io(
+                "missing child stdout pipe".to_string(),
+            ));
+        };
+        let Some(stderr_pipe) = child.stderr.take() else {
+            kill_and_reap(&mut child);
+            return Err(BoundedCommandError::Io(
+                "missing child stderr pipe".to_string(),
+            ));
+        };
+
+        let (tx, rx) = mpsc::channel::<StreamEvent>();
+        spawn_bounded_reader(
+            stdout_pipe,
+            OutputStreamKind::Stdout,
+            MAX_COMMAND_OUTPUT_BYTES,
+            tx.clone(),
+        );
+        spawn_bounded_reader(
+            stderr_pipe,
+            OutputStreamKind::Stderr,
+            MAX_COMMAND_OUTPUT_BYTES,
+            tx.clone(),
+        );
+
+        let expect_stdin = stdin_bytes.is_some();
+        if let Some(data) = stdin_bytes {
+            let Some(mut stdin_pipe) = child.stdin.take() else {
+                kill_and_reap(&mut child);
+                return Err(BoundedCommandError::Io(
+                    "missing child stdin pipe".to_string(),
+                ));
+            };
+            let owned = data.to_vec();
+            let tx_in = tx.clone();
+            thread::spawn(move || {
+                let event = match stdin_pipe.write_all(&owned) {
+                    Ok(()) => StreamEvent::StdinDone,
+                    Err(e) => StreamEvent::IoError(format!("stdin write failed: {e}")),
+                };
+                drop(stdin_pipe);
+                let _ = tx_in.send(event);
+            });
+        }
+        drop(tx);
+
+        let begin = Instant::now();
+        let mut status = None;
+        let mut stdout_bytes: Option<Vec<u8>> = None;
+        let mut stderr_bytes: Option<Vec<u8>> = None;
+        let mut stdin_done = !expect_stdin;
+        let mut channel_open = true;
+
+        loop {
+            while let Ok(event) = rx.try_recv() {
+                handle_stream_event(
+                    event,
+                    &mut child,
+                    &mut stdout_bytes,
+                    &mut stderr_bytes,
+                    &mut stdin_done,
+                )?;
+            }
+
+            if status.is_none() {
+                status = child
+                    .try_wait()
+                    .map_err(|e| BoundedCommandError::Io(format!("try_wait failed: {e}")))?;
+            }
+            let all_streams_done = stdout_bytes.is_some() && stderr_bytes.is_some() && stdin_done;
+            if status.is_some() && all_streams_done {
+                break;
+            }
+            if begin.elapsed() > Duration::from_secs(timeout_secs) {
+                kill_and_reap(&mut child);
+                return Err(BoundedCommandError::TimedOut { timeout_secs });
+            }
+
+            if channel_open && !all_streams_done {
+                let remaining = Duration::from_secs(timeout_secs).saturating_sub(begin.elapsed());
+                match rx.recv_timeout(remaining.min(Duration::from_millis(10))) {
+                    Ok(event) => {
+                        handle_stream_event(
+                            event,
+                            &mut child,
+                            &mut stdout_bytes,
+                            &mut stderr_bytes,
+                            &mut stdin_done,
+                        )?;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        channel_open = false;
+                        if stdout_bytes.is_none() || stderr_bytes.is_none() || !stdin_done {
+                            kill_and_reap(&mut child);
+                            return Err(BoundedCommandError::Io(
+                                "stream worker terminated unexpectedly".to_string(),
+                            ));
+                        }
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        let code = status
+            .expect("loop exited with status")
+            .code()
+            .unwrap_or(-1);
+        let stdout = String::from_utf8_lossy(stdout_bytes.as_deref().unwrap_or(&[])).into_owned();
+        let stderr = String::from_utf8_lossy(stderr_bytes.as_deref().unwrap_or(&[])).into_owned();
+        Ok((code, stdout, stderr))
+    }
+
+    fn compile_and_run_isolated_cage(
+        slug: &str,
+        wrapper: &str,
+    ) -> Result<IsolatedRunOutcome, IsolatedRunError> {
+        use std::ffi::{OsStr, OsString};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let binary_path = std::env::temp_dir().join(format!(
+            "narwhal-cage-safety-{}-{}-{slug}{}",
+            std::process::id(),
+            seq,
+            std::env::consts::EXE_SUFFIX
+        ));
+        let _guard = TempBinaryGuard(binary_path.clone());
+
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
+        let compile_args: [&OsStr; 9] = [
+            OsStr::new("--edition=2021"),
+            OsStr::new("--test"),
+            OsStr::new("-C"),
+            OsStr::new("codegen-units=1"),
+            OsStr::new("-A"),
+            OsStr::new("dead_code"),
+            OsStr::new("-o"),
+            binary_path.as_os_str(),
+            OsStr::new("-"),
+        ];
+        let (compile_code, _compile_out, compile_err) = run_command_bounded(
+            rustc.as_os_str(),
+            &compile_args,
+            Some(wrapper.as_bytes()),
+            30,
+        )
+        .map_err(|err| IsolatedRunError::from_bounded("compile", err))?;
+        if compile_code != 0 {
+            return Err(IsolatedRunError::CompileFailed(compile_err));
+        }
+
+        let test_args: [&OsStr; 8] = [
+            OsStr::new("cage::tests"),
+            OsStr::new("--skip"),
+            OsStr::new("test_25_isolated_rust_mutation_driver"),
+            OsStr::new("--skip"),
+            OsStr::new("test_25_compiler_failure_is_driver_error_not_killed_mutant"),
+            OsStr::new("--skip"),
+            OsStr::new("test_25_output_limit_exceeded_is_driver_error_not_killed_mutant"),
+            OsStr::new("--test-threads=1"),
+        ];
+        let (test_code, test_out, test_err) =
+            run_command_bounded(binary_path.as_os_str(), &test_args, None, 10)
+                .map_err(|err| IsolatedRunError::from_bounded("test", err))?;
+        match test_code {
+            0 => Ok(IsolatedRunOutcome::Passed(test_out)),
+            101 => Ok(IsolatedRunOutcome::Failed {
+                exit_code: test_code,
+                stdout: test_out,
+                stderr: test_err,
+            }),
+            other => Err(IsolatedRunError::Infra(format!(
+                "unexpected test binary exit code {other}: stdout={test_out}\nstderr={test_err}"
+            ))),
+        }
+    }
+
+    #[test]
+    fn test_25_literal_zero_degree_and_underflow_nonfinite_controls() {
+        type ControlCase<'a> = (&'a str, [[f64; 3]; 3], [usize; 3], [usize; 3]);
+        let unit = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let invalid_cases: [ControlCase<'_>; 15] = [
+            ("zero-degree X (count 2)", unit, [0, 1, 1], [2, 2, 2]),
+            ("zero-degree Y (count 2)", unit, [1, 0, 1], [2, 2, 2]),
+            ("zero-degree Z (count 2)", unit, [1, 1, 0], [2, 2, 2]),
+            ("zero-degree X (count 1)", unit, [0, 1, 1], [1, 2, 2]),
+            ("zero-degree Y (count 1)", unit, [1, 0, 1], [2, 1, 2]),
+            ("zero-degree Z (count 1)", unit, [1, 1, 0], [2, 2, 1]),
+            (
+                "overflow length2 X (1e200)",
+                [[1e200, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+            (
+                "overflow length2 Y (1e308)",
+                [[1.0, 0.0, 0.0], [0.0, 1e308, 0.0], [0.0, 0.0, 1.0]],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+            (
+                "underflow nonzero X (1e-200)",
+                [[1e-200, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+            (
+                "underflow nonzero X flat-shape (1e-200)",
+                [[1e-200, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [0, 1, 1],
+                [1, 2, 2],
+            ),
+            (
+                "underflow nonzero Y (MIN_POSITIVE)",
+                [
+                    [1.0, 0.0, 0.0],
+                    [0.0, f64::MIN_POSITIVE, 0.0],
+                    [0.0, 0.0, 1.0],
+                ],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+            (
+                "underflow nonzero Z (1e-200)",
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1e-200]],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+            (
+                "nonfinite NaN axis",
+                [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+            (
+                "nonfinite +Inf axis",
+                [[f64::INFINITY, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+            (
+                "nonfinite -Inf axis",
+                [
+                    [1.0, 0.0, 0.0],
+                    [0.0, f64::NEG_INFINITY, 0.0],
+                    [0.0, 0.0, 1.0],
+                ],
+                [1, 1, 1],
+                [2, 2, 2],
+            ),
+        ];
+
+        for (label, axes, degrees, counts) in invalid_cases {
+            assert!(
+                Cage::new([0.0; 3], axes, degrees, counts).is_none(),
+                "Cage::new must reject `{label}`"
+            );
+            let frame = [
+                0.0, 0.0, 0.0, axes[0][0], axes[0][1], axes[0][2], axes[1][0], axes[1][1],
+                axes[1][2], axes[2][0], axes[2][1], axes[2][2],
+            ];
+            let shape = [
+                degrees[0] as u64,
+                degrees[1] as u64,
+                degrees[2] as u64,
+                counts[0] as u64,
+                counts[1] as u64,
+                counts[2] as u64,
+            ];
+            let lattice = [0.0; 24];
+            let point = [0.5; 3];
+            let mut out = [77.0; 24];
+            unsafe {
+                assert_eq!(
+                    narwhal_pure_core_cage_rest_points(
+                        frame.as_ptr(),
+                        shape.as_ptr(),
+                        out.as_mut_ptr(),
+                        out.len(),
+                    ),
+                    i64::from(ERR_INPUT),
+                    "rest_points ABI must reject `{label}`"
+                );
+                assert_eq!(
+                    narwhal_pure_core_cage_deform(
+                        frame.as_ptr(),
+                        shape.as_ptr(),
+                        lattice.as_ptr(),
+                        point.as_ptr(),
+                        1,
+                        out.as_mut_ptr(),
+                    ),
+                    i64::from(ERR_INPUT),
+                    "deform ABI must reject `{label}`"
+                );
+            }
+            assert_eq!(out, [77.0; 24], "output buffer mutated on `{label}`");
+        }
+
+        // Valid controls: 3D unit cage, 2D flat cage, and 1D line cage.
+        let valid_cases = [
+            ("3D unit cage", unit, [1, 1, 1], [2, 2, 2]),
+            (
+                "2D flat Z cage",
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]],
+                [1, 1, 0],
+                [2, 2, 1],
+            ),
+            (
+                "1D line cage",
+                [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [1, 0, 0],
+                [2, 1, 1],
+            ),
+        ];
+        for (label, axes, degrees, counts) in valid_cases {
+            assert!(
+                Cage::new([0.0; 3], axes, degrees, counts).is_some(),
+                "Cage::new must accept valid control `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn test_25_mutation_experiment_fixture_calibration_and_tamper_rejection() {
+        calibrate_mutation_fixture(&MUTATION_EXPERIMENT_CASES, MUTATION_EXPERIMENT_PINNED_HASH)
+            .expect("pinned mutation fixture must calibrate cleanly");
+
+        // Truncated copy must fail calibration.
+        let truncated = &MUTATION_EXPERIMENT_CASES[..MUTATION_EXPERIMENT_COUNT - 1];
+        assert!(
+            calibrate_mutation_fixture(truncated, MUTATION_EXPERIMENT_PINNED_HASH).is_err(),
+            "truncated fixture copy must fail calibration"
+        );
+
+        // Edited copy (mutated replacement string) must fail calibration.
+        let mut edited_replacement = MUTATION_EXPERIMENT_CASES;
+        edited_replacement[1].replacement = Some("false");
+        assert!(
+            calibrate_mutation_fixture(&edited_replacement, MUTATION_EXPERIMENT_PINNED_HASH)
+                .is_err(),
+            "edited replacement copy must fail calibration"
+        );
+
+        // Edited copy (flipped expected outcome) must fail calibration.
+        let mut edited_expected = MUTATION_EXPERIMENT_CASES;
+        edited_expected[2].expected_pass = true;
+        assert!(
+            calibrate_mutation_fixture(&edited_expected, MUTATION_EXPERIMENT_PINNED_HASH).is_err(),
+            "edited expected_pass copy must fail calibration"
+        );
+    }
+
+    #[test]
+    fn test_25_compiler_failure_is_driver_error_not_killed_mutant() {
+        let broken = "fn broken_syntax( { let x = ; }";
+        let result = compile_and_run_isolated_cage("compile-error-control", broken);
+        match result {
+            Err(err @ IsolatedRunError::CompileFailed(_)) => {
+                assert!(
+                    !err.detail().trim().is_empty(),
+                    "compiler failure must capture rustc diagnostics"
+                );
+            }
+            other => {
+                panic!(
+                    "compiler failure must be reported as IsolatedRunError::CompileFailed, got {other:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_25_output_limit_exceeded_is_driver_error_not_killed_mutant() {
+        let make_noisy_wrapper = |target: &str| -> String {
+            format!(
+                r#"
+mod cage {{
+    #[cfg(test)]
+    mod tests {{
+        #[test]
+        fn noisy_stream_exceeds_cap() {{
+            use std::io::Write;
+            let mut stream = std::io::{target}().lock();
+            let chunk = [b'x'; 65_536];
+            // Write past 8 MiB directly to the OS pipe, then block past the 10s
+            // test timeout so only streaming enforcement (not post-EOF) triggers.
+            for _ in 0..136 {{
+                if stream.write_all(&chunk).is_err() {{
+                    return;
+                }}
+            }}
+            let _ = stream.flush();
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }}
+    }}
+}}
+"#
+            )
+        };
+
+        for (slug, target, expected_stream) in [
+            (
+                "output-limit-stdout-control",
+                "stdout",
+                OutputStreamKind::Stdout,
+            ),
+            (
+                "output-limit-stderr-control",
+                "stderr",
+                OutputStreamKind::Stderr,
+            ),
+        ] {
+            let wrapper = make_noisy_wrapper(target);
+            let result = compile_and_run_isolated_cage(slug, &wrapper);
+            match result {
+                Err(IsolatedRunError::OutputLimitExceeded {
+                    phase: "test",
+                    stream,
+                    limit_bytes,
+                }) => {
+                    assert_eq!(stream, expected_stream);
+                    assert_eq!(limit_bytes, MAX_COMMAND_OUTPUT_BYTES);
+                }
+                other => {
+                    panic!(
+                        "over-limit {target} must be reported as IsolatedRunError::OutputLimitExceeded, got {other:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_25_isolated_rust_mutation_driver_kills_all_three_mutants() {
+        calibrate_mutation_fixture(&MUTATION_EXPERIMENT_CASES, MUTATION_EXPERIMENT_PINNED_HASH)
+            .expect("mutation fixture must calibrate before running driver");
+
+        let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") else {
+            panic!("CARGO_MANIFEST_DIR must be set when running under cargo test");
+        };
+        let src_dir = std::path::Path::new(manifest_dir).join("src");
+        let cage_path = src_dir.join("cage.rs");
+        let lib_path = src_dir.join("lib.rs");
+
+        let cage_source = std::fs::read_to_string(&cage_path).expect("read cage.rs");
+        let live_hash_before = fnv1a64(cage_source.as_bytes());
+        let lib_source = std::fs::read_to_string(&lib_path).expect("read lib.rs");
+
+        let helpers_start = lib_source
+            .find("use std::mem::{")
+            .expect("lib.rs missing ABI helper start anchor");
+        let helpers_end = lib_source
+            .find("/// Return the stable ABI version")
+            .expect("lib.rs missing ABI helper end anchor");
+        assert!(
+            helpers_start < helpers_end,
+            "lib.rs ABI helper slice markers are out of order"
+        );
+        let helpers = &lib_source[helpers_start..helpers_end];
+
+        for case in &MUTATION_EXPERIMENT_CASES {
+            let text = match (case.anchor, case.replacement) {
+                (Some(anchor), Some(replacement)) => {
+                    replace_once_in_production(&cage_source, anchor, replacement)
+                }
+                (None, None) => cage_source.clone(),
+                _ => unreachable!("calibrated fixture enforces paired anchor/replacement"),
+            };
+            let wrapper = format!("{helpers}\nmod cage {{\n{text}\n}}\n");
+            let slug: String = case
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let outcome = compile_and_run_isolated_cage(&slug, &wrapper).unwrap_or_else(|err| {
+                panic!(
+                    "driver error on case `{}` (compiler/infra failures are never killed mutants): {err:?}",
+                    case.name
+                )
+            });
+            match (case.expected_pass, outcome) {
+                (true, IsolatedRunOutcome::Passed(stdout)) => {
+                    assert!(
+                        stdout.contains("test result: ok."),
+                        "expected passing summary for `{}`, got:\n{stdout}",
+                        case.name
+                    );
+                }
+                (
+                    false,
+                    IsolatedRunOutcome::Failed {
+                        exit_code: 101,
+                        stdout,
+                        stderr,
+                    },
+                ) => {
+                    assert!(
+                        stdout.contains("test result: FAILED."),
+                        "expected semantic test failure summary for `{}`, got stdout:\n{stdout}\nstderr:\n{stderr}",
+                        case.name
+                    );
+                }
+                (expected, actual) => {
+                    panic!(
+                        "unexpected mutation outcome for `{}` (expected_pass={expected}): {actual:?}",
+                        case.name
+                    );
+                }
+            }
+        }
+
+        let cage_after = std::fs::read(&cage_path).expect("re-read cage.rs");
+        assert_eq!(
+            fnv1a64(&cage_after),
+            live_hash_before,
+            "live cage.rs on disk must remain byte-identical"
+        );
+    }
 }
