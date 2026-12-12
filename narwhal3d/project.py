@@ -130,59 +130,25 @@ def projection_transform(plane, direction=None):
     then no point of the plane along it, so no projection exists.
     """
     origin, normal = _plane_origin_normal(plane)
-    n = _unit(normal)
-    if n is None:
-        raise ValueError("the plane's normal is zero-length")
-
-    if direction is None:
-        d = n
-    else:
-        d = _unit(direction)
-        if d is None:
-            raise ValueError("the projection direction is zero-length")
-
-    k = _dot(d, n)
-    if abs(k) < MIN_DIRECTION_COSINE:
-        raise ValueError(
-            f"the projection direction {tuple(round(c, 6) for c in d)} lies in "
-            f"the plane (direction.normal = {k:.3g}); nothing projects along it")
-
-    on = _dot(origin, n)
+    dir_xyz = None if direction is None else _pt(direction)
+    mat = _native_project().plane_projection_matrix(origin, normal, dir_xyz)
     xf = r3.Transform.Identity()
-    rows = ("M0", "M1", "M2")
-    for i in range(3):
-        for j in range(3):
-            delta = 1.0 if i == j else 0.0
-            setattr(xf, f"{rows[i]}{j}", delta - d[i] * n[j] / k)
-        setattr(xf, f"{rows[i]}3", on / k * d[i])
-    xf.M30 = 0.0
-    xf.M31 = 0.0
-    xf.M32 = 0.0
-    xf.M33 = 1.0
+    rows = ("M0", "M1", "M2", "M3")
+    for i in range(4):
+        for j in range(4):
+            setattr(xf, f"{rows[i]}{j}", mat[i * 4 + j])
     return xf
 
 
 def project_point(point, plane, direction=None):
     """A single 3-D point projected onto `plane`, as an ``(x, y, z)`` tuple.
 
-    The same affine map as :func:`project_curve` uses, applied by hand, so a test
-    can project points independently of any curve machinery.
+    Delegates to Rust `native_project.project_point_onto_plane` (the exact
+    same affine map as :func:`project_curve`).
     """
     origin, normal = _plane_origin_normal(plane)
-    n = _unit(normal)
-    if n is None:
-        raise ValueError("the plane's normal is zero-length")
-    d = n if direction is None else _unit(direction)
-    if d is None:
-        raise ValueError("the projection direction is zero-length")
-    k = _dot(d, n)
-    if abs(k) < MIN_DIRECTION_COSINE:
-        raise ValueError(
-            f"the projection direction lies in the plane "
-            f"(direction.normal = {k:.3g}); nothing projects along it")
-    p = _pt(point)
-    s = _dot(_sub(p, _pt(origin)), n) / k
-    return (p[0] - s * d[0], p[1] - s * d[1], p[2] - s * d[2])
+    dir_xyz = None if direction is None else _pt(direction)
+    return _native_project().project_point_onto_plane(_pt(point), origin, normal, dir_xyz)
 
 
 # ---------------------------------------------------------------------------
@@ -425,14 +391,6 @@ def _pt(p):
     return (float(p[0]), float(p[1]), float(p[2]))
 
 
-def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
 def _polyline_curve(pts):
     """A degree-1 curve through `pts` -- the fallback when CreateControlPointCurve
     returns None (too few or coincident points)."""
@@ -449,8 +407,8 @@ def _unit(v):
 
 # ---------------------------------------------------------------------------
 # Loose surface projection (Rust-backed exact NURBS ray projection)
-# Note: plane projection (`project_curve` / `project_point`, also used by
-# `Project Direction=View` on CPlane) is tracked for migration to Rust in #304.
+# Plane projection (`projection_transform` / `project_point`) also delegates
+# to Rust `native_project` (`native/pure_core/src/project_ops.rs`).
 # ---------------------------------------------------------------------------
 
 class LooseProjectResult:

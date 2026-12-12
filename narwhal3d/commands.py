@@ -341,6 +341,25 @@ class Command:
                 return None
         return None
 
+    def _active_view_is_perspective(self, ctx):
+        """Whether the active viewport uses perspective projection, or None if unknown.
+
+        OURS: Used by `Project Direction=View` to refuse perspective views
+        explicitly by name rather than silently applying a parallel projection.
+        Returns `False` only for legacy contexts that do not expose
+        `active_view_is_perspective`; returns `None` if the query itself
+        returns `None` or raises so an unreadable projection mode is never
+        silently treated as parallel.
+        """
+        getter = getattr(ctx, "active_view_is_perspective", None)
+        if not callable(getter):
+            return False
+        try:
+            res = getter()
+        except Exception:  # noqa: BLE001
+            return None
+        return None if res is None else bool(res)
+
     def variable_prompt(self, n):
         """The prompt for the `n`-th point of a variable-point command."""
         return f"{self.name} Point {n}:"
@@ -1590,6 +1609,17 @@ class NarwhalContext:
             return None
         try:
             return ui.active_view_direction()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def active_view_is_perspective(self):
+        """Whether the ACTIVE viewport uses perspective projection, or None."""
+        try:
+            from . import ui
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            return ui.active_view_is_perspective()
         except Exception:  # noqa: BLE001
             return None
 
@@ -13091,6 +13121,7 @@ class ProjectCmd(Command):
     # `Target surface:` step dynamically via `_sync_steps()`.
     steps = [("Object:", OBJECTS)]
     preselect_names = 1
+    _sticky_direction: str = "CPlaneZ"
     options = (
         opts.Option("Direction", opts.ENUM,
                     default="CPlaneZ",
@@ -13110,6 +13141,10 @@ class ProjectCmd(Command):
                     help="The layer the projected geometry is placed on."),
     )
 
+    def __init__(self):
+        super().__init__()
+        self.opt["Direction"] = ProjectCmd._sticky_direction
+
     def _sync_steps(self):
         """OURS: Include `Target surface:` step when `Loose=Yes`, else CPlane single step."""
         if self.opt.get("Loose"):
@@ -13118,6 +13153,7 @@ class ProjectCmd(Command):
             self.steps = [("Object:", OBJECTS)]
 
     def begin(self, ctx):
+        self.opt["Direction"] = ProjectCmd._sticky_direction
         self._sync_steps()
         return super().begin(ctx)
 
@@ -13169,12 +13205,21 @@ class ProjectCmd(Command):
 
         plane = self._active_cplane(ctx)
         view_dir = self._active_view_direction(ctx) if direction_mode == "View" else None
+        is_perspective = (
+            self._active_view_is_perspective(ctx) if direction_mode == "View" else False
+        )
+        if direction_mode == "View" and view_dir is not None and is_perspective is None:
+            return (
+                "Project: Direction=View requires a known parallel viewport "
+                "projection, which could not be determined here"
+            ), True
         try:
             direction = native_project.resolve_direction(
                 direction_mode,
                 plane.zaxis,
                 view_dir,
                 check_plane_angle=not loose,
+                is_perspective=bool(is_perspective),
             )
         except (ValueError, RuntimeError) as exc:
             return str(exc), True
@@ -13240,7 +13285,7 @@ class ProjectCmd(Command):
                     result = bridge.make_point(pt)
             else:
                 # Plane projection (shared with CPlaneZ and Direction=View);
-                # migration of `project.project_curve` to Rust is tracked in #304.
+                # affine projection math runs in Rust `native_project`.
                 proj_dir = direction if direction_mode == "View" else None
                 if is_curve:
                     result = project.project_curve(
@@ -13313,6 +13358,7 @@ class ProjectCmd(Command):
                 rollback.release()
         if owns_undo:
             ctx.end_undo()
+        ProjectCmd._sticky_direction = direction_mode
         extra = " (input deleted)" if delete_input else ""
         if loose:
             if is_curve:

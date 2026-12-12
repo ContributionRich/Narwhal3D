@@ -2559,6 +2559,27 @@ def active_view_direction():
     return _view_direction(space.region_3d)
 
 
+def active_view_is_perspective():
+    """Whether the ACTIVE 3D viewport uses perspective projection, or None.
+
+    OURS: Reads ``region_3d.is_perspective`` (falling back to
+    ``view_perspective != "ORTHO"`` only if unavailable), returning ``True``
+    for perspective viewports/cameras, ``False`` for orthographic/parallel
+    viewports/cameras, and ``None`` when no active 3D viewport exists. Used by
+    `Project Direction=View` to refuse perspective views explicitly by name.
+    """
+    area = active_pane_area()
+    if area is None or area.type != "VIEW_3D":
+        return None
+    space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
+    if space is None or getattr(space, "region_3d", None) is None:
+        return None
+    rv3d = space.region_3d
+    if hasattr(rv3d, "is_perspective"):
+        return bool(rv3d.is_perspective)
+    return getattr(rv3d, "view_perspective", "ORTHO") != "ORTHO"
+
+
 def draw_viewport_label(context=None):
     """Draw handler for a VIEW_3D pane: the pane's name in its top-left corner.
 

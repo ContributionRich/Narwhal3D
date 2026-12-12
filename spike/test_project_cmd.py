@@ -91,6 +91,25 @@ class ProjectNativeCoreTests(unittest.TestCase):
         self.assertAlmostEqual(v[1], 0.0, places=12)
         self.assertAlmostEqual(v[2], -inv_s2, places=12)
 
+        # Perspective viewport refuses Direction=View by name (OURS:),
+        # while Direction=CPlaneZ still succeeds in a perspective viewport.
+        with self.assertRaisesRegex(ValueError, "perspective viewport is not implemented yet"):
+            native_project.resolve_direction(
+                "View",
+                (0.0, 0.0, 1.0),
+                (0.0, 0.0, -1.0),
+                check_plane_angle=True,
+                is_perspective=True,
+            )
+        d_persp = native_project.resolve_direction(
+            "CPlaneZ",
+            (0.0, 0.0, 3.0),
+            (0.0, 0.0, -1.0),
+            check_plane_angle=True,
+            is_perspective=True,
+        )
+        self.assertAlmostEqual(d_persp[2], 1.0, places=12)
+
         # View without camera refuses cleanly.
         with self.assertRaisesRegex(ValueError, "viewport camera"):
             native_project.resolve_direction("View", (0.0, 0.0, 1.0), None)
@@ -108,6 +127,68 @@ class ProjectNativeCoreTests(unittest.TestCase):
         self.assertAlmostEqual(vh[0], 0.6, places=12)
         self.assertAlmostEqual(vh[1], 0.8, places=12)
         self.assertAlmostEqual(vh[2], 0.0, places=12)
+
+    def test_plane_projection_matrix_and_point_front_and_rotated_view(self):
+        def _apply(mat, p):
+            return (
+                mat[0] * p[0] + mat[1] * p[1] + mat[2] * p[2] + mat[3],
+                mat[4] * p[0] + mat[5] * p[1] + mat[6] * p[2] + mat[7],
+                mat[8] * p[0] + mat[9] * p[1] + mat[10] * p[2] + mat[11],
+            )
+
+        # 1. Front view (0, 1, 0): 9-CV circle at y=-5 projected onto y=0 moves
+        # every control point by (0, 5, 0) within 1e-12.
+        r = 3.0
+        cx, cy, cz = 1.5, -5.0, 2.0
+        cvs = [
+            (cx + r, cy, cz),
+            (cx + r, cy, cz + r),
+            (cx, cy, cz + r),
+            (cx - r, cy, cz + r),
+            (cx - r, cy, cz),
+            (cx - r, cy, cz - r),
+            (cx, cy, cz - r),
+            (cx + r, cy, cz - r),
+            (cx + r, cy, cz),
+        ]
+        front_mat = native_project.plane_projection_matrix(
+            (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)
+        )
+        for p in cvs:
+            q_mat = _apply(front_mat, p)
+            q_pt = native_project.project_point_onto_plane(
+                p, (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)
+            )
+            want = (p[0], p[1] + 5.0, p[2])
+            for k in range(3):
+                self.assertAlmostEqual(q_mat[k], want[k], places=12)
+                self.assertAlmostEqual(q_pt[k], want[k], places=12)
+
+        # 2. Rotated parallel view (3, -4, -5) onto World XY (z=0): matches
+        # independent closed-form affine formula within 1e-12.
+        vdir = (3.0, -4.0, -5.0)
+        rot_mat = native_project.plane_projection_matrix(
+            (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), vdir
+        )
+        for p in ((1.0, 2.0, 5.0), (-3.5, 4.25, 10.0), (0.0, -1.0, -2.5)):
+            want = (
+                p[0] - (p[2] / vdir[2]) * vdir[0],
+                p[1] - (p[2] / vdir[2]) * vdir[1],
+                0.0,
+            )
+            q_mat = _apply(rot_mat, p)
+            q_pt = native_project.project_point_onto_plane(
+                p, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), vdir
+            )
+            for k in range(3):
+                self.assertAlmostEqual(q_mat[k], want[k], places=12)
+                self.assertAlmostEqual(q_pt[k], want[k], places=12)
+
+        # 3. Parallel direction refuses cleanly.
+        with self.assertRaisesRegex(ValueError, "lies in the plane"):
+            native_project.plane_projection_matrix(
+                (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 2.0, 0.0)
+            )
 
     def test_output_layer_current_input_target_and_named(self):
         layers = ("Default", "Curves", "TargetSrf")
@@ -172,7 +253,7 @@ class ProjectNativeCoreTests(unittest.TestCase):
         try:
             os.environ["NARWHAL_PURE_CORE"] = "/nonexistent/missing_narwhal_pure_core.so"
             native_project._reset_for_tests()
-            with self.assertRaisesRegex(RuntimeError, "narwhal_pure_core_project_direction_v1"):
+            with self.assertRaisesRegex(RuntimeError, "narwhal_pure_core_project_direction_v2"):
                 native_project.resolve_direction("CPlaneZ", (0.0, 0.0, 1.0))
         finally:
             if saved is None:
@@ -182,10 +263,13 @@ class ProjectNativeCoreTests(unittest.TestCase):
             native_project._reset_for_tests()
 
     def test_raw_ffi_short_buffer_and_overlap_guards(self):
-        _, fn_dir, _, fn_srf, _, _ = native_project._bindings()
+        _, fn_dir, _, fn_srf, _, _, fn_mat, fn_pt = native_project._bindings()
         buf = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
         # Overlapping input and output must return ERR_INVALID (-1).
-        self.assertEqual(fn_dir(0, buf, 0, None, 1, buf), -1)
+        self.assertEqual(fn_dir(0, buf, 0, None, 1, 0, buf), -1)
+        mat_buf = (ctypes.c_double * 16)()
+        self.assertEqual(fn_mat(mat_buf, buf, 0, None, mat_buf), -1)
+        self.assertEqual(fn_pt(buf, buf, buf, 0, None, buf), -1)
 
         du, dv, cu, cv, ku, kv, scvs = _planar_patch_z(0.0)
         ku_a = (ctypes.c_double * len(ku))(*ku)
@@ -777,6 +861,347 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
         self.assertEqual(cmd2.step_index, 0)
         self.assertLess(cmd2.step_index, len(cmd2.steps))
 
+    def test_direction_view_front_circle_rotated_perspective_and_sticky(self):
+        """#483: Direction=View Front circle, rotated parallel view, perspective
+        refusal, exact NURBS preservation, and session stickiness via real
+        `ProjectCmd` + `narwhal3d.project` + Rust `native_project` DLL."""
+        from narwhal3d import options as real_opts
+
+        class _StubPoint3d:
+            def __init__(self, x, y, z):
+                self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+        class _StubPoint4d:
+            def __init__(self, x, y, z, w):
+                self.X, self.Y, self.Z, self.W = float(x), float(y), float(z), float(w)
+
+        class _StubPoint:
+            def __init__(self, loc):
+                self.Location = loc
+
+        class _StubBBox:
+            def __init__(self, mn, mx):
+                self.Min = mn
+                self.Max = mx
+
+        class _StubTransform:
+            def __init__(self):
+                for i in range(4):
+                    for j in range(4):
+                        setattr(self, f"M{i}{j}", 1.0 if i == j else 0.0)
+
+            @classmethod
+            def Identity(cls):
+                return cls()
+
+        class _StubCurve:
+            pass
+
+        class _StubNurbsCurve(_StubCurve):
+            def __init__(self, degree, knots, pts4d):
+                self.Degree = degree
+                self.Knots = list(knots)
+                self.Points = [_StubPoint4d(p.X, p.Y, p.Z, p.W) for p in pts4d]
+
+            def Duplicate(self):
+                return _StubNurbsCurve(self.Degree, self.Knots, self.Points)
+
+            def ToNurbsCurve(self):
+                return self.Duplicate()
+
+            def GetBoundingBox(self):
+                xs = [p.X / p.W for p in self.Points]
+                ys = [p.Y / p.W for p in self.Points]
+                zs = [p.Z / p.W for p in self.Points]
+                return _StubBBox(
+                    _StubPoint3d(min(xs), min(ys), min(zs)),
+                    _StubPoint3d(max(xs), max(ys), max(zs)),
+                )
+
+            def Transform(self, xf):
+                # Apply affine 4x4 transform to each rational control point (wx, wy, wz, w)
+                # without touching knots or weights (exact openNURBS behaviour).
+                new_pts = []
+                for p in self.Points:
+                    w = p.W
+                    x, y, z = p.X / w, p.Y / w, p.Z / w
+                    nx = xf.M00 * x + xf.M01 * y + xf.M02 * z + xf.M03
+                    ny = xf.M10 * x + xf.M11 * y + xf.M12 * z + xf.M13
+                    nz = xf.M20 * x + xf.M21 * y + xf.M22 * z + xf.M23
+                    new_pts.append(_StubPoint4d(nx * w, ny * w, nz * w, w))
+                self.Points = new_pts
+                return True
+
+        fake_r3 = types.SimpleNamespace(
+            Curve=_StubCurve,
+            NurbsCurve=_StubNurbsCurve,
+            Point=_StubPoint,
+            Point3d=_StubPoint3d,
+            Point4d=_StubPoint4d,
+            Transform=_StubTransform,
+            Mesh=type("Mesh", (), {}),
+            Surface=type("Surface", (), {}),
+            NurbsSurface=type("NurbsSurface", (), {}),
+            Brep=type("Brep", (), {}),
+            Extrusion=type("Extrusion", (), {}),
+        )
+        fake_units = types.SimpleNamespace(document_tolerance=lambda: 0.01)
+        fake_nearest = types.SimpleNamespace()
+        _install_isolated_stubs(self)
+        pkg = sys.modules["narwhal3d"]
+        sys.modules["rhino3dm"] = fake_r3
+        sys.modules["narwhal3d.units"] = fake_units
+        sys.modules["narwhal3d.nearest"] = fake_nearest
+        pkg.units = fake_units
+        pkg.nearest = fake_nearest
+
+        spec = importlib.util.spec_from_file_location(
+            "narwhal3d.project", str(ROOT / "narwhal3d" / "project.py")
+        )
+        proj_mod = importlib.util.module_from_spec(spec)
+        sys.modules["narwhal3d.project"] = proj_mod
+        pkg.project = proj_mod
+        spec.loader.exec_module(proj_mod)
+
+        # Compile real ProjectCmd AST from narwhal3d/commands.py.
+        src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(ROOT / "narwhal3d" / "commands.py"))
+        cls_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ProjectCmd"
+        )
+        mod_ast = ast.Module(body=[cls_node], type_ignores=[])
+        ast.fix_missing_locations(mod_ast)
+
+        class _BaseCommand:
+            def __init__(self):
+                self.steps = list(type(self).steps)
+                self.step_index = 0
+                self.args = []
+                self.opt = real_opts.defaults(self.options)
+
+            def begin(self, ctx):
+                return (None, False)
+
+            def _active_cplane(self, ctx):
+                return ctx.active_cplane()
+
+            def _active_view_direction(self, ctx):
+                return ctx.active_view_direction()
+
+            def _active_view_is_perspective(self, ctx):
+                getter = getattr(ctx, "active_view_is_perspective", None)
+                if not callable(getter):
+                    return False
+                res = getter()
+                return None if res is None else bool(res)
+
+        ns = {
+            "Command": _BaseCommand,
+            "OBJECTS": "objects",
+            "opts": real_opts,
+            "NarwhalContext": object,
+            "native_project": native_project,
+            "project": proj_mod,
+            "r3": fake_r3,
+            "bridge": types.SimpleNamespace(make_point=lambda xyz: _StubPoint(_StubPoint3d(*xyz))),
+            "_layer_index_of": lambda ctx, name: 0,
+            "_document_tolerance": lambda ctx: 0.01,
+            "_keeping_last_created": lambda ctx, fn: fn(),
+            "_remove_object_from_scene": lambda disp: None,
+        }
+        exec(compile(mod_ast, str(ROOT / "narwhal3d" / "commands.py"), "exec"), ns)
+        ProjectCmd = ns["ProjectCmd"]
+
+        def _make_circle_xz(cx, cy, cz, r):
+            w = math.sqrt(0.5)
+            raw = [
+                (cx + r, cy, cz, 1.0),
+                (cx + r, cy, cz + r, w),
+                (cx, cy, cz + r, 1.0),
+                (cx - r, cy, cz + r, w),
+                (cx - r, cy, cz, 1.0),
+                (cx - r, cy, cz - r, w),
+                (cx, cy, cz - r, 1.0),
+                (cx + r, cy, cz - r, w),
+                (cx + r, cy, cz, 1.0),
+            ]
+            knots = [0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0]
+            return _StubNurbsCurve(2, knots, [_StubPoint4d(x * wt, y * wt, z * wt, wt) for x, y, z, wt in raw])
+
+        def _make_circle_xy(cx, cy, cz, r):
+            w = math.sqrt(0.5)
+            raw = [
+                (cx + r, cy, cz, 1.0),
+                (cx + r, cy + r, cz, w),
+                (cx, cy + r, cz, 1.0),
+                (cx - r, cy + r, cz, w),
+                (cx - r, cy, cz, 1.0),
+                (cx - r, cy - r, cz, w),
+                (cx, cy - r, cz, 1.0),
+                (cx + r, cy - r, cz, w),
+                (cx + r, cy, cz, 1.0),
+            ]
+            knots = [0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0]
+            return _StubNurbsCurve(2, knots, [_StubPoint4d(x * wt, y * wt, z * wt, wt) for x, y, z, wt in raw])
+
+        def _make_ctx(origin, normal, view_dir, is_perspective=False, geoms=None):
+            geoms = dict(geoms or {})
+            added = []
+            undo_events = []
+
+            class _Model:
+                def object_id_by_name(self, name):
+                    return name if name in geoms else None
+
+                def snapshot(self):
+                    return {}
+
+                def rollback_scope(self):
+                    return types.SimpleNamespace(release=lambda: None)
+
+                def layers(self):
+                    return [{"index": 0, "name": "Default"}]
+
+            class _Ctx:
+                def __init__(self):
+                    self.model = _Model()
+                    self.added = added
+                    self.undo = types.SimpleNamespace(
+                        recording=False, _open=None, abandon=lambda: None
+                    )
+                    self.undo_events = undo_events
+                    self.counters = {}
+
+                def active_cplane(self):
+                    return types.SimpleNamespace(origin=origin, normal=normal, zaxis=normal)
+
+                def active_view_direction(self):
+                    return view_dir
+
+                def active_view_is_perspective(self):
+                    return is_perspective
+
+                def selected_objects(self):
+                    return []
+
+                def geom_by_name(self, name):
+                    return geoms.get(name)
+
+                def object_by_name(self, name):
+                    return types.SimpleNamespace(name=name) if name in geoms else None
+
+                def begin_undo(self, name):
+                    undo_events.append(("begin", name))
+
+                def end_undo(self):
+                    undo_events.append(("end",))
+
+                def note_change(self, name=None):
+                    undo_events.append(("note", name))
+
+                def add_geometry(self, geom, base_name, layer_index=None):
+                    disp = f"{base_name}{len(added) + 1}"
+                    added.append((geom, base_name, layer_index, disp))
+                    return disp, disp
+
+            return _Ctx()
+
+        ProjectCmd._sticky_direction = "CPlaneZ"
+        try:
+            # 1. Front view (direction (0, 1, 0)): circle at y=-5 projected onto
+            # plane y=0 -> identical circle at y=0, every CV shifts by (0, 5, 0)
+            # within 1e-12, knots & weights untouched.
+            circ_front = _make_circle_xz(1.5, -5.0, 2.0, 3.0)
+            ctx_front = _make_ctx(
+                origin=(0.0, 0.0, 0.0),
+                normal=(0.0, 1.0, 0.0),
+                view_dir=(0.0, 1.0, 0.0),
+                geoms={"FrontCircle": circ_front},
+            )
+            cmd_f = ProjectCmd()
+            cmd_f.opt["Direction"] = "View"
+            cmd_f.args = ["FrontCircle"]
+            msg_f, done_f = cmd_f.execute(ctx_front)
+            self.assertTrue(done_f, msg_f)
+            self.assertEqual(len(ctx_front.added), 1)
+            out_front = ctx_front.added[0][0]
+            self.assertIsInstance(out_front, _StubNurbsCurve)
+            self.assertEqual(out_front.Degree, circ_front.Degree)
+            self.assertEqual(out_front.Knots, circ_front.Knots)
+            for p_in, p_out in zip(circ_front.Points, out_front.Points):
+                self.assertEqual(p_out.W, p_in.W)
+                self.assertAlmostEqual(p_out.X / p_out.W, p_in.X / p_in.W, places=12)
+                self.assertAlmostEqual(p_out.Y / p_out.W, p_in.Y / p_in.W + 5.0, places=12)
+                self.assertAlmostEqual(p_out.Z / p_out.W, p_in.Z / p_in.W, places=12)
+
+            # Session persistence: both a new ProjectCmd and a copied prototype
+            # running begin() pick up Direction=View.
+            self.assertEqual(ProjectCmd().opt["Direction"], "View")
+            proto_copy = ProjectCmd()
+            proto_copy.opt["Direction"] = "CPlaneZ"
+            proto_copy.begin(ctx_front)
+            self.assertEqual(proto_copy.opt["Direction"], "View")
+
+            # 2. Rotated parallel view (3, -4, -5) onto World XY (z=0):
+            # matches independent affine projection within 1e-12 and preserves
+            # exact NURBS structure (knots & weights).
+            vdir = (3.0, -4.0, -5.0)
+            circ_rot = _make_circle_xy(1.0, 2.0, 5.0, 2.0)
+            ctx_rot = _make_ctx(
+                origin=(0.0, 0.0, 0.0),
+                normal=(0.0, 0.0, 1.0),
+                view_dir=vdir,
+                geoms={"RotCircle": circ_rot},
+            )
+            cmd_r = ProjectCmd()  # inherits sticky Direction="View"
+            self.assertEqual(cmd_r.opt["Direction"], "View")
+            cmd_r.args = ["RotCircle"]
+            msg_r, done_r = cmd_r.execute(ctx_rot)
+            self.assertTrue(done_r, msg_r)
+            self.assertEqual(len(ctx_rot.added), 1)
+            out_rot = ctx_rot.added[0][0]
+            self.assertEqual(out_rot.Degree, circ_rot.Degree)
+            self.assertEqual(out_rot.Knots, circ_rot.Knots)
+            for p_in, p_out in zip(circ_rot.Points, out_rot.Points):
+                self.assertEqual(p_out.W, p_in.W)
+                xi, yi, zi = p_in.X / p_in.W, p_in.Y / p_in.W, p_in.Z / p_in.W
+                want_x = xi - (zi / vdir[2]) * vdir[0]
+                want_y = yi - (zi / vdir[2]) * vdir[1]
+                self.assertAlmostEqual(p_out.X / p_out.W, want_x, places=12)
+                self.assertAlmostEqual(p_out.Y / p_out.W, want_y, places=12)
+                self.assertAlmostEqual(p_out.Z / p_out.W, 0.0, places=12)
+
+            # 3. Perspective view refuses Direction=View explicitly by name
+            # with no document change and no undo.
+            ctx_persp = _make_ctx(
+                origin=(0.0, 0.0, 0.0),
+                normal=(0.0, 0.0, 1.0),
+                view_dir=(1.0, -1.0, -1.0),
+                is_perspective=True,
+                geoms={"RotCircle": circ_rot},
+            )
+            cmd_p = ProjectCmd()
+            cmd_p.opt["Direction"] = "View"
+            cmd_p.args = ["RotCircle"]
+            msg_p, done_p = cmd_p.execute(ctx_persp)
+            self.assertTrue(done_p)
+            self.assertIn("perspective", msg_p.lower())
+            self.assertIn("not implemented yet", msg_p)
+            self.assertEqual(ctx_persp.added, [])
+            self.assertEqual(ctx_persp.undo_events, [])
+
+            # Direction=CPlaneZ still succeeds in perspective and resets sticky.
+            cmd_pc = ProjectCmd()
+            cmd_pc.opt["Direction"] = "CPlaneZ"
+            cmd_pc.args = ["RotCircle"]
+            msg_pc, done_pc = cmd_pc.execute(ctx_persp)
+            self.assertTrue(done_pc, msg_pc)
+            self.assertEqual(len(ctx_persp.added), 1)
+            self.assertEqual(ProjectCmd().opt["Direction"], "CPlaneZ")
+        finally:
+            ProjectCmd._sticky_direction = "CPlaneZ"
+
     def test_dupedge_dupborder_output_layer_sticky_and_missing_dll(self):
         """#453: DupEdge/DupBorder OutputLayer=Current/Input via Rust DLL, stickiness,
         trimmed-plane border routing, unimplemented-option refusal, and missing-DLL refusal.
@@ -1015,14 +1440,15 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
 class ProjectCmdHostTests(unittest.TestCase):
     """End-to-end `ProjectCmd` tests exercising real `rhino3dm` + `NarwhalModel`."""
 
-    def _make_ctx(self, view_dir=None):
+    def _make_ctx(self, view_dir=None, *, is_perspective=False, plane=None):
         from narwhal3d import bridge, commands, cplane, model
 
         class _Ctx:
             def __init__(self):
                 self.model = model.NarwhalModel()
-                self.cplane = cplane.WORLD_TOP
+                self.cplane = plane if plane is not None else cplane.WORLD_TOP
                 self.view_dir = view_dir
+                self.is_perspective = is_perspective
                 self._selected = []
                 self.added = []
                 self.undo = commands.undo.UndoStack()
@@ -1034,6 +1460,9 @@ class ProjectCmdHostTests(unittest.TestCase):
 
             def active_view_direction(self):
                 return self.view_dir
+
+            def active_view_is_perspective(self):
+                return self.is_perspective
 
             def selected_objects(self):
                 return list(self._selected)
@@ -1075,34 +1504,128 @@ class ProjectCmdHostTests(unittest.TestCase):
     def test_direction_view_oblique_and_missing_camera_refusal(self):
         # 1. With an oblique viewport camera (1, 0, -1), (0, 2, 5) projects to (5, 2, 0).
         ctx, bridge, commands = self._make_ctx(view_dir=(1.0, 0.0, -1.0))
-        ctx.add_input(bridge.make_point((0.0, 2.0, 5.0)), "PtView")
-        ctx._selected = []
-        cmd = commands.ProjectCmd()
-        cmd.begin(ctx)
-        msg_opt, done_opt = cmd.feed("Direction=View", ctx)
-        self.assertFalse(done_opt)
-        self.assertEqual(msg_opt, "Direction=View")
-        msg, done = cmd.feed("PtView", ctx)
-        self.assertTrue(done)
-        self.assertEqual(len(ctx.added), 1)
-        pt = ctx.added[0][0]
-        self.assertAlmostEqual(pt.Location.X, 5.0, places=6)
-        self.assertAlmostEqual(pt.Location.Y, 2.0, places=6)
-        self.assertAlmostEqual(pt.Location.Z, 0.0, places=6)
-        self.assertTrue(ctx.undo.can_undo)
+        commands.ProjectCmd._sticky_direction = "CPlaneZ"
+        try:
+            ctx.add_input(bridge.make_point((0.0, 2.0, 5.0)), "PtView")
+            ctx._selected = []
+            cmd = commands.ProjectCmd()
+            cmd.begin(ctx)
+            msg_opt, done_opt = cmd.feed("Direction=View", ctx)
+            self.assertFalse(done_opt)
+            self.assertEqual(msg_opt, "Direction=View")
+            msg, done = cmd.feed("PtView", ctx)
+            self.assertTrue(done)
+            self.assertEqual(len(ctx.added), 1)
+            pt = ctx.added[0][0]
+            self.assertAlmostEqual(pt.Location.X, 5.0, places=6)
+            self.assertAlmostEqual(pt.Location.Y, 2.0, places=6)
+            self.assertAlmostEqual(pt.Location.Z, 0.0, places=6)
+            self.assertTrue(ctx.undo.can_undo)
 
-        # 2. Without a viewport camera, Direction=View refuses cleanly with no undo.
-        ctx_no_cam, bridge, commands = self._make_ctx(view_dir=None)
-        ctx_no_cam.add_input(bridge.make_point((0.0, 2.0, 5.0)), "PtView")
-        ctx_no_cam._selected = []
-        cmd2 = commands.ProjectCmd()
-        cmd2.begin(ctx_no_cam)
-        cmd2.feed("Direction=View", ctx_no_cam)
-        msg2, done2 = cmd2.feed("PtView", ctx_no_cam)
-        self.assertTrue(done2)
-        self.assertIn("viewport camera", msg2)
-        self.assertEqual(ctx_no_cam.added, [])
-        self.assertFalse(ctx_no_cam.undo.can_undo)
+            # 2. Without a viewport camera, Direction=View refuses cleanly with no undo.
+            ctx_no_cam, bridge, commands = self._make_ctx(view_dir=None)
+            ctx_no_cam.add_input(bridge.make_point((0.0, 2.0, 5.0)), "PtView")
+            ctx_no_cam._selected = []
+            cmd2 = commands.ProjectCmd()
+            cmd2.begin(ctx_no_cam)
+            cmd2.feed("Direction=View", ctx_no_cam)
+            msg2, done2 = cmd2.feed("PtView", ctx_no_cam)
+            self.assertTrue(done2)
+            self.assertIn("viewport camera", msg2)
+            self.assertEqual(ctx_no_cam.added, [])
+            self.assertFalse(ctx_no_cam.undo.can_undo)
+        finally:
+            commands.ProjectCmd._sticky_direction = "CPlaneZ"
+
+    def test_direction_view_front_circle_rotated_perspective_and_sticky_host(self):
+        from narwhal3d import cplane
+
+        commands_mod = None
+        try:
+            # 1. Front view (direction (0, 1, 0)): circle at y=-5 projected onto
+            # Front plane (y=0) shifts every control point by (0, 5, 0) within 1e-12.
+            front_plane = cplane.WORLD_FRONT
+            ctx_front, bridge, commands_mod = self._make_ctx(
+                view_dir=(0.0, 1.0, 0.0), plane=front_plane
+            )
+            commands_mod.ProjectCmd._sticky_direction = "CPlaneZ"
+            circ_xz = bridge.make_circle(
+                (1.5, -5.0, 2.0), 3.0, plane=front_plane
+            ).ToNurbsCurve()
+            ctx_front.add_input(circ_xz, "FrontCircle")
+            ctx_front._selected = []
+            cmd_f = commands_mod.ProjectCmd()
+            cmd_f.begin(ctx_front)
+            cmd_f.feed("Direction=View", ctx_front)
+            msg_f, done_f = cmd_f.feed("FrontCircle", ctx_front)
+            self.assertTrue(done_f, msg_f)
+            self.assertEqual(len(ctx_front.added), 1)
+            out_front = ctx_front.added[0][0]
+            self.assertIsInstance(out_front, r3.NurbsCurve)
+            self.assertEqual(out_front.Degree, circ_xz.Degree)
+            self.assertEqual(len(out_front.Points), len(circ_xz.Points))
+            self.assertEqual(
+                [out_front.Knots[k] for k in range(len(out_front.Knots))],
+                [circ_xz.Knots[k] for k in range(len(circ_xz.Knots))],
+            )
+            for k in range(len(circ_xz.Points)):
+                p_in = circ_xz.Points[k]
+                p_out = out_front.Points[k]
+                self.assertAlmostEqual(p_out.W, p_in.W, places=15)
+                self.assertAlmostEqual(p_out.X / p_out.W, p_in.X / p_in.W, places=12)
+                self.assertAlmostEqual(p_out.Y / p_out.W, p_in.Y / p_in.W + 5.0, places=12)
+                self.assertAlmostEqual(p_out.Z / p_out.W, p_in.Z / p_in.W, places=12)
+
+            # Session stickiness: next ProjectCmd defaults to Direction=View.
+            self.assertEqual(commands_mod.ProjectCmd().opt["Direction"], "View")
+
+            # 2. Rotated parallel view (3, -4, -5) onto World XY: exact NURBS
+            # matching independent affine formula within 1e-12.
+            vdir = (3.0, -4.0, -5.0)
+            ctx_rot, bridge, commands_mod = self._make_ctx(view_dir=vdir)
+            circ_xy = bridge.make_circle((1.0, 2.0, 5.0), 2.0).ToNurbsCurve()
+            ctx_rot.add_input(circ_xy, "RotCircle")
+            ctx_rot._selected = []
+            cmd_r = commands_mod.ProjectCmd()
+            cmd_r.begin(ctx_rot)
+            msg_r, done_r = cmd_r.feed("RotCircle", ctx_rot)
+            self.assertTrue(done_r, msg_r)
+            self.assertEqual(len(ctx_rot.added), 1)
+            out_rot = ctx_rot.added[0][0]
+            self.assertIsInstance(out_rot, r3.NurbsCurve)
+            self.assertEqual(out_rot.Degree, circ_xy.Degree)
+            self.assertEqual(
+                [out_rot.Knots[k] for k in range(len(out_rot.Knots))],
+                [circ_xy.Knots[k] for k in range(len(circ_xy.Knots))],
+            )
+            for k in range(len(circ_xy.Points)):
+                p_in = circ_xy.Points[k]
+                p_out = out_rot.Points[k]
+                xi, yi, zi = p_in.X / p_in.W, p_in.Y / p_in.W, p_in.Z / p_in.W
+                want_x = xi - (zi / vdir[2]) * vdir[0]
+                want_y = yi - (zi / vdir[2]) * vdir[1]
+                self.assertAlmostEqual(p_out.W, p_in.W, places=15)
+                self.assertAlmostEqual(p_out.X / p_out.W, want_x, places=12)
+                self.assertAlmostEqual(p_out.Y / p_out.W, want_y, places=12)
+                self.assertAlmostEqual(p_out.Z / p_out.W, 0.0, places=12)
+
+            # 3. Perspective viewport refuses Direction=View by name with no undo.
+            ctx_persp, bridge, commands_mod = self._make_ctx(
+                view_dir=(1.0, -1.0, -1.0), is_perspective=True
+            )
+            ctx_persp.add_input(bridge.make_circle((1.0, 2.0, 5.0), 2.0), "PerspCircle")
+            ctx_persp._selected = []
+            cmd_p = commands_mod.ProjectCmd()
+            cmd_p.begin(ctx_persp)
+            msg_p, done_p = cmd_p.feed("PerspCircle", ctx_persp)
+            self.assertTrue(done_p)
+            self.assertIn("perspective", msg_p.lower())
+            self.assertIn("not implemented yet", msg_p)
+            self.assertEqual(ctx_persp.added, [])
+            self.assertFalse(ctx_persp.undo.can_undo)
+        finally:
+            if commands_mod is not None:
+                commands_mod.ProjectCmd._sticky_direction = "CPlaneZ"
 
     def test_loose_surface_projection_target_layer_and_single_undo(self):
         ctx, bridge, commands = self._make_ctx()
