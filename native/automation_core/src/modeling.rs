@@ -1273,6 +1273,7 @@ pub fn mcp_schema(name: &str) -> Value {
             json!({"request_id":{"type":"string","maxLength":96}}),
             vec!["request_id"],
         ),
+        "narwhal.context_pack" => crate::catalog::schema("narwhal.context_pack"),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
@@ -1297,6 +1298,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.inspect" {
         return crate::catalog::validate_read("narwhal.object_summary", args);
+    }
+    if name == "narwhal.context_pack" {
+        return crate::catalog::validate_read("narwhal.context_pack", args);
     }
     if !matches!(name, "narwhal.model" | "narwhal.model_result") {
         return Err("tool_not_allowed");

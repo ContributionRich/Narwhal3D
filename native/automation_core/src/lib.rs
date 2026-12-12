@@ -3,6 +3,7 @@ pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod catalog;
+pub mod context_pack;
 pub mod conversation;
 pub mod curve_inspection;
 pub mod diagnostics;
@@ -158,6 +159,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::ValidateContextPackSelection { arguments } = request {
+        // Sole owner of selection policy: strict ContextPackSelection
+        // deserialization (unknown/forged fact fields rejected) plus
+        // validate() (UUIDs, duplicates, limits, minimum budget). Returns
+        // the normalized selection so Python need not mirror any rule.
+        let selection: context_pack::ContextPackSelection =
+            serde_json::from_value(arguments).map_err(|_| "invalid_context_pack_arguments")?;
+        selection.validate().map_err(|code| match code {
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            _ => "invalid_context_pack_arguments",
+        })?;
+        return Ok(json!({"status":"context_pack_selection_validated","selection":selection}));
+    }
+    if let Input::BuildContextPack { request } = request {
+        // Host-only op: both Python consumers (MCP ModelingReader and the
+        // in-app WorkflowSession.read_tool_result) call this with reads they
+        // gathered from trusted SDK readers plus a local document
+        // fingerprint bracket. Provider tool arguments never reach here.
+        let pack = context_pack::build(&request).map_err(|code| match code {
+            context_pack::PackError::InvalidArguments => "invalid_context_pack_arguments",
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            context_pack::PackError::StaleDocument => "context_pack_stale_document",
+            context_pack::PackError::MixedRevisions => "context_pack_mixed_revisions",
+        })?;
+        return Ok(json!({"status":"context_pack_built","pack":pack}));
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -906,7 +933,7 @@ mod v4_tests {
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 140_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

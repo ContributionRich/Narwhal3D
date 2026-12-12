@@ -1150,6 +1150,24 @@ impl Conversation {
         if call.name == "narwhal_inspect" {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
         }
+        if call.name == "narwhal_context_pack" {
+            // Provider-facing route accepts ONLY a selection (object IDs,
+            // read kinds, budget, opt-ins). Facts/revision tags in provider
+            // arguments are rejected by the strict selection schema and are
+            // never built into a pack here: the host consumer gathers
+            // trusted SDK reads for these IDs and calls the host-only
+            // `build_context_pack` op (context_pack::build) itself.
+            let selection: crate::context_pack::ContextPackSelection =
+                serde_json::from_value(Value::Object(call.arguments.clone()))
+                    .map_err(|_| "invalid_context_pack_arguments")?;
+            selection.validate().map_err(|code| match code {
+                crate::context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+                _ => "invalid_context_pack_arguments",
+            })?;
+            let arguments =
+                serde_json::to_value(&selection).map_err(|_| "invalid_context_pack_arguments")?;
+            return Ok(json!({"kind":"context_pack_request","arguments":arguments}));
+        }
         if call.name == "narwhal_create_box" {
             return Ok(json!({"kind":"box_proposal","arguments":call.arguments}));
         }
@@ -1924,6 +1942,18 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    /// Host-only trusted assembly: `request` reads/fingerprints are gathered
+    /// by local Python host glue from SDK reads, never from provider data.
+    BuildContextPack {
+        request: crate::context_pack::ContextPackRequest,
+    },
+    /// Selection validation delegated to the native validator
+    /// (`ContextPackSelection::validate` + strict deserialization). Python
+    /// holds no duplicate selection policy; it sends the raw arguments and
+    /// consumes the native normalized selection.
+    ValidateContextPackSelection {
+        arguments: Value,
     },
     Activity {
         status: String,
@@ -3038,7 +3068,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

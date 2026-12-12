@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.context_pack'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -68,6 +68,8 @@ class ModelingReader:
             return inspect_object(self._app, arguments['object_id'])
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
+        if tool == 'narwhal.context_pack':
+            return self._read_context_pack(arguments)
         workflow = self._workflow
         doc = self._document_session
         binding = workflow._binding(doc)
@@ -187,6 +189,166 @@ class ModelingReader:
                         ui.bpy.app.timers.unregister(finish_cb)
                 self._visual_pending=None
         self._workflow.close()
+
+    def _read_context_pack(self, arguments):
+        """MCP consumer for ``narwhal.context_pack``.
+
+        ``arguments`` is the registered selection schema (object_ids /
+        read_kinds / budget_bytes / opt-ins only). Trusted reads are gathered
+        from the ApplicationReader and assembled by the Rust builder via the
+        host-only ``build_context_pack`` op; the returned value is that exact
+        bounded native pack, never a raw reads request.
+        """
+        try:
+            return build_context_pack_with_workflow(
+                self._workflow, self._reader, self._app, arguments,
+                scope_check=self._scope_check)
+        except ContextPackRefused as exc:
+            return dict(code=exc.code, available=False, applied=False)
+
+
+class ContextPackRefused(Exception):
+    """Native context-pack refusal with its stable Rust code."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _context_pack_fingerprint(app):
+    """Local encoded-document digest bracketing a read set; never returned.
+
+    Same SDK Encode image ``context()`` hashes locally. Returns None only
+    when no app/Encode is available (offline fixtures); real hosts bracket.
+    """
+    if app is None:
+        return None
+    try:
+        import hashlib
+        image = app.model.file.Encode()
+        if isinstance(image, str):
+            image = image.encode('ascii')
+        if type(image) is not bytes or not image:
+            return None
+        return hashlib.sha256(image).hexdigest()
+    except Exception:
+        return None
+
+
+def validate_context_pack_selection(workflow, arguments):
+    """Validate a selection through the native validator; return its normalized form.
+
+    Selection policy (allowed fields, UUID shape, duplicates, read-kind
+    enum, object/budget limits) lives solely in Rust
+    ``ContextPackSelection`` -- Python mirrors none of it. The native
+    ``validate_context_pack_selection`` op applies strict deserialization
+    plus ``validate()`` and returns the normalized selection with defaults
+    filled. Raises :class:`ContextPackRefused` with the stable native code
+    for invalid/forged selections and under-minimum budgets, and
+    ``ReadError('invalid_arguments')`` for a non-object transport shape.
+    """
+    from .automation_tools import ReadError
+    if type(arguments) is not dict:
+        raise ReadError('invalid_arguments')
+    try:
+        result = workflow._exchange(
+            {'op': 'validate_context_pack_selection', 'arguments': arguments})
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = str(exc)
+        if code in ('invalid_context_pack_arguments', 'context_pack_budget_too_small'):
+            raise ContextPackRefused(code) from None
+        raise
+    selection = result.get('selection') if isinstance(result, dict) else None
+    if not isinstance(selection, dict):
+        raise ContextPackRefused('context_pack_unavailable')
+    return selection
+
+
+def gather_context_pack_reads(reader, app, selection):
+    """Gather trusted SDK observations for exactly the selected IDs.
+
+    Scalar facts come from the existing ``narwhal.object_summary`` reader;
+    curve detail, when requested, from ``inspect_object`` on the same app.
+    Unavailable objects keep their static read code. Selection/layer facts
+    are gathered only when that read kind is requested and opted in.
+    """
+    from .automation_tools import ReadError
+    reads = []
+    want_detail = 'curve_detail' in selection['read_kinds']
+    for oid in selection['object_ids']:
+        try:
+            summary = reader.read('narwhal.object_summary', {'object_id': oid})
+        except ReadError as exc:
+            code = exc.args[0] if exc.args else None
+            reads.append({'object_id': oid, 'scalar_facts': None,
+                          'detail_facts': None, 'revision_tag': None,
+                          'unavailable': code if type(code) is str and code else 'read_failed'})
+            continue
+        detail = None
+        if want_detail and app is not None:
+            try:
+                inspected = inspect_object(app, oid)
+            except Exception:
+                inspected = None
+            if (isinstance(inspected, dict) and inspected.get('available', True) is not False
+                    and inspected.get('code') != 'object_not_found'):
+                detail = inspected
+        reads.append({'object_id': oid, 'scalar_facts': summary,
+                      'detail_facts': detail,
+                      'revision_tag': summary.get('revision_token') if isinstance(summary, dict) else None,
+                      'unavailable': None})
+    selection_facts = layer_facts = None
+    if selection['include_selection'] and 'selection' in selection['read_kinds']:
+        try:
+            selection_facts = reader.read('narwhal.selection_summary', {})
+        except Exception:
+            selection_facts = None
+    if selection['include_layer'] and 'layer' in selection['read_kinds']:
+        try:
+            layer_facts = reader.read('narwhal.layers', {'offset': 0, 'limit': 32})
+        except Exception:
+            layer_facts = None
+    return reads, selection_facts, layer_facts
+
+
+def build_context_pack_with_workflow(workflow, reader, app, arguments, *, scope_check=None):
+    """Shared bounded-pack delivery for the MCP and in-app consumers.
+
+    Validates the selection via the native validator (no Python selection
+    policy), brackets trusted gathering with the local encoded-document
+    fingerprint, then returns the Rust builder's exact pack. Raises
+    ContextPackRefused for native validation/budget/stale codes.
+    """
+    from .automation_tools import ReadError
+    selection = validate_context_pack_selection(workflow, arguments)
+    before = _context_pack_fingerprint(app)
+    reads, selection_facts, layer_facts = gather_context_pack_reads(reader, app, selection)
+    if scope_check is not None:
+        scope_check()
+    after = _context_pack_fingerprint(app)
+    if app is not None and (before is None or after is None):
+        # A real host read set must be bracketed by local document equality;
+        # an unbracketed composite is refused, never built.
+        raise ReadError('read_failed')
+    request = dict(reads=reads, read_kinds=selection['read_kinds'],
+                   budget_bytes=selection['budget_bytes'],
+                   include_selection=selection['include_selection'],
+                   include_layer=selection['include_layer'],
+                   document_fingerprint_before=before,
+                   document_fingerprint_after=after,
+                   selection_facts=selection_facts, layer_facts=layer_facts)
+    try:
+        result = workflow._exchange({'op': 'build_context_pack', 'request': request})
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = str(exc)
+        if code in ('context_pack_budget_too_small', 'context_pack_stale_document',
+                    'invalid_context_pack_arguments', 'context_pack_mixed_revisions'):
+            raise ContextPackRefused(code) from None
+        raise
+    pack = result.get('pack') if isinstance(result, dict) else None
+    if not isinstance(pack, dict) or pack.get('budget_bytes') != selection['budget_bytes']:
+        raise ContextPackRefused('context_pack_unavailable')
+    return pack
 
 
 def context(app, document_session):
