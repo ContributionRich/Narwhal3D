@@ -20,32 +20,34 @@ empty packet only for empty input); it is a Python twin, not evidence of a
 native call.
 
 Library discovery refuses missing/stale libraries instead of silently
-falling back: a configured ``NARWHAL_UI_CORE_LIBRARY`` that does not exist
-raises, and a library that fails to load or lacks the required snapshot ABI
-symbol (:data:`REQUIRED_SYMBOLS`) raises :class:`StaleLibraryError`.
+falling back: a configured ``NARWHAL_UI_CORE_LIBRARY`` that is empty or does
+not exist raises, and a library that fails to load or lacks the required
+snapshot ABI symbol (:data:`REQUIRED_SYMBOLS`) raises
+:class:`StaleLibraryError`. Unconfigured discovery considers only the exact
+platform filename (:data:`LIBRARY_NAME`) -- never another platform's
+filename, a versioned suffix, or a glob match.
 """
 from __future__ import annotations
 
 import ctypes as C
 import math
 import os
+import platform
 import sys
 from pathlib import Path
 from typing import Any, Optional, Sequence, Tuple
 
 import narwhal3d.subobject as subobject
 
-#: All platform library filenames. ``LIBRARY_NAME`` (not an index into a
-#: platform-selected string) is the actual filename for this platform.
+#: All platform library filenames. ``LIBRARY_NAME`` is the one actual
+#: filename for this platform; discovery uses it verbatim and never indexes
+#: a platform-selected string (the previous bug searched for a
+#: one-character filename such as ``"i"``).
 LIBRARY_NAMES = (
     "narwhal_ui_core.dll",
     "libnarwhal_ui_core.so",
     "libnarwhal_ui_core.dylib",
 )
-#: Back-compatible alias: a tuple of filenames, so ``LIB_NAMES[i]`` is a
-#: whole filename (the previous bug indexed a single platform-selected
-#: *string*, yielding one-character filenames such as ``"i"``).
-LIB_NAMES = LIBRARY_NAMES
 
 _LIBRARY_BY_PLATFORM = {
     "win32": "narwhal_ui_core.dll",
@@ -70,9 +72,20 @@ class StaleLibraryError(NativeUnavailableError):
     """A configured/found library is unloadable or lacks the snapshot ABI."""
 
 
+def _artifacts_dir() -> Path:
+    """``artifacts/ui-core/<system>-<machine>`` (house layout, cf. native_ui_theme)."""
+    system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+    raw_machine = platform.machine().lower()
+    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(raw_machine, raw_machine)
+    repo_root = Path(__file__).resolve().parents[1]
+    return repo_root / "artifacts" / "ui-core" / f"{system}-{machine}"
+
+
 def _find_library() -> Path | None:
     configured = os.environ.get("NARWHAL_UI_CORE_LIBRARY")
-    if configured:
+    if configured is not None:
+        if not configured:
+            raise NativeUnavailableError("empty NARWHAL_UI_CORE_LIBRARY path")
         p = Path(configured)
         if p.is_file():
             return p
@@ -82,17 +95,17 @@ def _find_library() -> Path | None:
 
     if LIBRARY_NAME is None:
         return None
-    p = Path(__file__).resolve().parent / LIBRARY_NAME
-    if p.is_file():
-        return p
-
-    repo_root = Path(__file__).resolve().parents[1]
-    artifacts = repo_root / "artifacts" / "ui-core"
-    if artifacts.is_dir():
-        for name in LIBRARY_NAMES:
-            for candidate in artifacts.glob(f"*{name.removeprefix('lib')}"):
-                if candidate.is_file():
-                    return candidate
+    # Exact platform filename only: no glob, no other-platform name, no
+    # versioned suffix. A wrong-platform or stale-suffixed file in these
+    # directories is simply not a candidate here; ``load_library`` then
+    # reports the snapshot library as not found instead of crediting it.
+    module_dir = Path(__file__).resolve().parent
+    for candidate in (
+        module_dir / "native" / LIBRARY_NAME,
+        _artifacts_dir() / LIBRARY_NAME,
+    ):
+        if candidate.is_file():
+            return candidate
 
     return None
 

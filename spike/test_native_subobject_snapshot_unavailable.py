@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """#827/PR #840 review regressions: honest library-only snapshot surface.
 
-- ``LIBRARY_NAME`` is the whole platform filename, not ``LIB_NAMES[1]`` of a
+- ``LIBRARY_NAME`` is the whole platform filename, not an index into a
   platform-selected string (which yielded one-character filenames).
-- A configured-but-missing library is refused, and a stale library (garbage
-  bytes, or a loadable library without the snapshot ABI symbol) is refused
-  by ``load_library`` instead of silently falling back.
+  Unconfigured discovery considers that exact filename only: a
+  wrong-platform or versioned (``<name>.1``) file in the artifacts
+  directory is not a candidate, while the exact name is.
+- A configured-but-missing/empty library is refused, and a stale library
+  (garbage bytes, or a loadable library without the snapshot ABI symbol) is
+  refused by ``load_library`` instead of silently falling back.
 - The public native entry points are explicitly unavailable: they raise
   instead of returning a successful-looking packet computed in Python.
 - The ``*_py`` twins compute real results: the tapered neighbour edge is
@@ -15,6 +18,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import sys
 import tempfile
 from pathlib import Path
@@ -43,8 +47,8 @@ def test_library_name_is_whole_filename():
     assert host.LIBRARY_NAME == expected
     assert len(host.LIBRARY_NAME) > 1
     assert host.LIBRARY_NAME in host.LIBRARY_NAMES
-    # Tuple indexing (the back-compat alias) yields whole filenames.
-    assert all(len(name) > 1 for name in host.LIB_NAMES)
+    # The misleading string-index alias is gone, not redefined as a tuple.
+    assert not hasattr(host, "LIB_NAMES")
 
 
 def test_missing_configured_library_refused():
@@ -57,6 +61,71 @@ def test_missing_configured_library_refused():
             assert host.native_available() is False
         finally:
             del os.environ["NARWHAL_UI_CORE_LIBRARY"]
+
+
+def test_empty_configured_library_refused():
+    saved = os.environ.get("NARWHAL_UI_CORE_LIBRARY")
+    os.environ["NARWHAL_UI_CORE_LIBRARY"] = ""
+    try:
+        _raises(host.NativeUnavailableError, host._find_library)
+        _raises(host.NativeUnavailableError, host.load_library)
+        assert host.native_available() is False
+    finally:
+        if saved is None:
+            del os.environ["NARWHAL_UI_CORE_LIBRARY"]
+        else:
+            os.environ["NARWHAL_UI_CORE_LIBRARY"] = saved
+
+
+def _artifacts_platform_dir() -> Path:
+    system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+    raw = platform.machine().lower()
+    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(raw, raw)
+    return ROOT / "artifacts" / "ui-core" / f"{system}-{machine}"
+
+
+def test_discovery_uses_exact_platform_filename_only():
+    packaged = ROOT / "narwhal3d" / "native" / host.LIBRARY_NAME
+    if packaged.is_file():
+        return  # Packaged build present: artifacts assertions would be shadowed.
+    saved = os.environ.pop("NARWHAL_UI_CORE_LIBRARY", None)
+    artifacts_dir = _artifacts_platform_dir()
+    created_dirs = []
+    directory = artifacts_dir
+    while not directory.exists():
+        created_dirs.append(directory)
+        directory = directory.parent
+    exact = artifacts_dir / host.LIBRARY_NAME
+    wrong_platform = next(
+        name for name in host.LIBRARY_NAMES if name != host.LIBRARY_NAME)
+    stray = [
+        artifacts_dir / wrong_platform,
+        artifacts_dir / (host.LIBRARY_NAME + ".1"),
+        artifacts_dir / ("stale-" + host.LIBRARY_NAME),
+    ]
+    try:
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        for path in stray:
+            path.write_bytes(b"not the platform snapshot library")
+        assert host._find_library() is None, (
+            "wrong-platform/versioned files must not be discovered")
+        exact.write_bytes(b"not a shared library")
+        assert host._find_library() == exact
+        # The discovered garbage file is then refused as stale, not loaded.
+        _raises(host.StaleLibraryError, host.load_library)
+    finally:
+        for path in [exact, *stray]:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        for directory in created_dirs:
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+        if saved is not None:
+            os.environ["NARWHAL_UI_CORE_LIBRARY"] = saved
 
 
 def test_stale_library_refused():
@@ -140,6 +209,8 @@ def test_python_twin_taper_and_nonempty_packet():
 def main() -> int:
     test_library_name_is_whole_filename()
     test_missing_configured_library_refused()
+    test_empty_configured_library_refused()
+    test_discovery_uses_exact_platform_filename_only()
     test_stale_library_refused()
     test_public_native_entry_points_unavailable()
     test_python_twin_taper_and_nonempty_packet()
