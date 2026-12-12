@@ -17,7 +17,9 @@
 //! parameters are positions along an existing curve; this never creates or changes
 //! document geometry.
 
-use crate::nearest::Nurbs;
+use std::mem::size_of;
+
+use crate::nearest::{Nurbs, MAX_ORDER};
 use crate::nearest_record::{self, Eval};
 
 const ERR_NULL: i32 = -1;
@@ -29,6 +31,406 @@ pub(crate) const PARAM_EPS: f64 = 1e-12;
 /// `arclength._GL_ORDER`: 24-point Gauss-Legendre rule per smooth knot span.
 pub(crate) const GL_ORDER: usize = 24;
 const NEWTON_STEPS: usize = 60;
+
+/// Classified reason why a NURBS curve's exact arc length was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum CurveLengthRefusal {
+    InvalidOrderOrCvCount = -10,
+    InvalidKnotCount = -11,
+    NonFiniteKnot = -12,
+    NonMonotoneKnots = -13,
+    ExcessiveKnotMultiplicity = -14,
+    NonFiniteControlPoint = -15,
+    NonPositiveWeight = -16,
+    DegenerateDomain = -17,
+    NonFiniteDerivative = -18,
+    NonFiniteLength = -19,
+}
+
+impl CurveLengthRefusal {
+    /// Human-readable refusal reason reported by `analysis.curve_length` and `Length`.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::InvalidOrderOrCvCount => "invalid order or control point count",
+            Self::InvalidKnotCount => "invalid knot vector length",
+            Self::NonFiniteKnot => "non-finite knot",
+            Self::NonMonotoneKnots => "non-monotone knots",
+            Self::ExcessiveKnotMultiplicity => "excessive knot multiplicity",
+            Self::NonFiniteControlPoint => "non-finite control point",
+            Self::NonPositiveWeight => "non-positive weight",
+            Self::DegenerateDomain => "degenerate domain",
+            Self::NonFiniteDerivative => "non-finite derivative",
+            Self::NonFiniteLength => "non-finite arc length",
+        }
+    }
+
+    /// Decode a C ABI status code returned by `narwhal_pure_core_nurbs_length`.
+    pub const fn from_code(code: i32) -> Option<Self> {
+        match code {
+            -10 => Some(Self::InvalidOrderOrCvCount),
+            -11 => Some(Self::InvalidKnotCount),
+            -12 => Some(Self::NonFiniteKnot),
+            -13 => Some(Self::NonMonotoneKnots),
+            -14 => Some(Self::ExcessiveKnotMultiplicity),
+            -15 => Some(Self::NonFiniteControlPoint),
+            -16 => Some(Self::NonPositiveWeight),
+            -17 => Some(Self::DegenerateDomain),
+            -18 => Some(Self::NonFiniteDerivative),
+            -19 => Some(Self::NonFiniteLength),
+            _ => None,
+        }
+    }
+}
+
+/// 24-point Gauss-Legendre nodes and weights on `[-1, 1]` (matches `arclength._gauss_legendre(24)`).
+fn gauss_legendre_24() -> ([f64; GL_ORDER], [f64; GL_ORDER]) {
+    let mut nodes = [0.0_f64; GL_ORDER];
+    let mut weights = [0.0_f64; GL_ORDER];
+    let nf = GL_ORDER as f64;
+    for i in 0..GL_ORDER {
+        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).cos();
+        let mut dp = 0.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, 0.0);
+            for k in 1..=GL_ORDER {
+                let kf = k as f64;
+                let next = ((2.0 * kf - 1.0) * x * p0 - (kf - 1.0) * p1) / kf;
+                p1 = p0;
+                p0 = next;
+            }
+            dp = nf * (x * p0 - p1) / (x * x - 1.0);
+            let dx = p0 / dp;
+            x -= dx;
+            if dx.abs() <= 1e-15 {
+                break;
+            }
+        }
+        nodes[i] = x;
+        weights[i] = 2.0 / ((1.0 - x * x) * dp * dp);
+    }
+    (nodes, weights)
+}
+
+/// Exact-to-tolerance arc length of an openNURBS NURBS curve by 24-point Gauss-Legendre
+/// quadrature per knot span, refusing invalid or degenerate curves with a classified reason.
+pub fn nurbs_curve_length(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+) -> Result<f64, CurveLengthRefusal> {
+    if !(2..=MAX_ORDER).contains(&order) || !cvs.len().is_multiple_of(CV_STRIDE) {
+        return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+    }
+    let cv_count = cvs.len() / CV_STRIDE;
+    if cv_count < order || cv_count > MAX_CVS {
+        return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+    }
+    let expected_knots = cv_count
+        .checked_add(order)
+        .and_then(|v| v.checked_sub(2))
+        .ok_or(CurveLengthRefusal::InvalidKnotCount)?;
+    if knots.len() != expected_knots {
+        return Err(CurveLengthRefusal::InvalidKnotCount);
+    }
+    if knots.iter().any(|k| !k.is_finite()) {
+        return Err(CurveLengthRefusal::NonFiniteKnot);
+    }
+    if knots.windows(2).any(|w| w[1] < w[0]) {
+        return Err(CurveLengthRefusal::NonMonotoneKnots);
+    }
+    let t0 = knots[order - 2];
+    let t1 = knots[cv_count - 1];
+    if !t0.is_finite() || !t1.is_finite() || t1 - t0 <= PARAM_EPS {
+        return Err(CurveLengthRefusal::DegenerateDomain);
+    }
+    let max_mult = order - 1;
+    let mut run = 1usize;
+    for w in knots.windows(2) {
+        if w[1] == w[0] {
+            run += 1;
+            if run > max_mult {
+                return Err(CurveLengthRefusal::ExcessiveKnotMultiplicity);
+            }
+        } else {
+            run = 1;
+        }
+    }
+    for cv in cvs.chunks_exact(CV_STRIDE) {
+        if !cv.iter().all(|v| v.is_finite()) {
+            return Err(CurveLengthRefusal::NonFiniteControlPoint);
+        }
+        if cv[3] <= 0.0 {
+            return Err(CurveLengthRefusal::NonPositiveWeight);
+        }
+    }
+    let curve =
+        Nurbs::new(order, knots, cvs, rational).ok_or(CurveLengthRefusal::InvalidOrderOrCvCount)?;
+    let eps = (t1 - t0) * PARAM_EPS;
+    let mut cuts = Vec::with_capacity(knots.len() + 2);
+    cuts.push(t0);
+    for &k in knots {
+        if t0 + eps < k && k < t1 - eps && k - cuts[cuts.len() - 1] > eps {
+            cuts.push(k);
+        }
+    }
+    cuts.push(t1);
+    let (nodes, weights) = gauss_legendre_24();
+    let mut total = 0.0_f64;
+    for span in cuts.windows(2) {
+        let lo = span[0];
+        let hi = span[1];
+        let half = 0.5 * (hi - lo);
+        let mid = 0.5 * (hi + lo);
+        let mut acc = 0.0_f64;
+        for (&x, &w) in nodes.iter().zip(&weights) {
+            let [_, v] = curve.point_and_tangent(mid + half * x);
+            let speed = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if !speed.is_finite() {
+                return Err(CurveLengthRefusal::NonFiniteDerivative);
+            }
+            acc += w * speed;
+        }
+        total += half * acc;
+    }
+    if !total.is_finite() || total < 0.0 {
+        return Err(CurveLengthRefusal::NonFiniteLength);
+    }
+    Ok(total)
+}
+
+fn spans_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let Some(a_bytes) = a_len.checked_mul(size_of::<T>()) else {
+        return true;
+    };
+    let Some(b_bytes) = b_len.checked_mul(size_of::<U>()) else {
+        return true;
+    };
+    let a_start = a as usize;
+    let b_start = b as usize;
+    let Some(a_end) = a_start.checked_add(a_bytes) else {
+        return true;
+    };
+    let Some(b_end) = b_start.checked_add(b_bytes) else {
+        return true;
+    };
+    a_start < b_end && b_start < a_end
+}
+
+/// Sum the exact arc lengths of one or more openNURBS NURBS segments in Rust.
+///
+/// Uses Neumaier compensated summation across segments so multi-segment `PolyCurve`
+/// totals stay accurate, refusing any invalid segment with its classified
+/// [`CurveLengthRefusal`] reason and refusing a non-finite total.
+pub fn nurbs_curves_length_sum(
+    orders: &[usize],
+    knot_counts: &[usize],
+    knots: &[f64],
+    cv_counts: &[usize],
+    cvs: &[f64],
+    rationals: &[u8],
+) -> Result<f64, CurveLengthRefusal> {
+    let seg_count = orders.len();
+    if seg_count == 0
+        || knot_counts.len() != seg_count
+        || cv_counts.len() != seg_count
+        || rationals.len() != seg_count
+    {
+        return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+    }
+    let mut knot_off = 0usize;
+    let mut cv_off = 0usize;
+    let mut sum = 0.0_f64;
+    let mut comp = 0.0_f64;
+    for i in 0..seg_count {
+        let kc = knot_counts[i];
+        let cc = cv_counts[i];
+        let rat = rationals[i];
+        if rat > 1 {
+            return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+        }
+        let Some(k_end) = knot_off.checked_add(kc) else {
+            return Err(CurveLengthRefusal::InvalidKnotCount);
+        };
+        let Some(cv_floats) = cc.checked_mul(CV_STRIDE) else {
+            return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+        };
+        let Some(c_end) = cv_off.checked_add(cv_floats) else {
+            return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+        };
+        if k_end > knots.len() {
+            return Err(CurveLengthRefusal::InvalidKnotCount);
+        }
+        if c_end > cvs.len() {
+            return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+        }
+        let seg_len = nurbs_curve_length(
+            orders[i],
+            &knots[knot_off..k_end],
+            &cvs[cv_off..c_end],
+            rat == 1,
+        )?;
+        let t = sum + seg_len;
+        if sum.abs() >= seg_len.abs() {
+            comp += (sum - t) + seg_len;
+        } else {
+            comp += (seg_len - t) + sum;
+        }
+        sum = t;
+        knot_off = k_end;
+        cv_off = c_end;
+    }
+    if knot_off != knots.len() {
+        return Err(CurveLengthRefusal::InvalidKnotCount);
+    }
+    if cv_off != cvs.len() {
+        return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
+    }
+    let total = sum + comp;
+    if !total.is_finite() || total < 0.0 {
+        return Err(CurveLengthRefusal::NonFiniteLength);
+    }
+    Ok(total)
+}
+
+/// Exact arc-length sum of one or more openNURBS NURBS segments with classified refusal codes.
+///
+/// Returns `0` and writes the exact sum to `out_length` on success.
+/// Returns `ERR_NULL` (`-1`) on invalid/null/misaligned pointers, `ERR_INPUT` (`-2`) on
+/// empty segment list or overlapping buffers, or a [`CurveLengthRefusal`] code (`-10..=-19`)
+/// on refusal. On any non-zero return, `out_length` is never written.
+///
+/// # Safety
+/// `orders`, `knot_counts`, `cv_counts`, and `rationals` must each be readable for `seg_count`
+/// elements; `knots` for `total_knots` `f64` values; `cvs` for `total_cvs * 4` `f64` values;
+/// and `out_length` must be writable for 1 `f64` value in a buffer disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_nurbs_length_sum(
+    seg_count: usize,
+    orders: *const usize,
+    knot_counts: *const usize,
+    knots: *const f64,
+    total_knots: usize,
+    cv_counts: *const usize,
+    cvs: *const f64,
+    total_cvs: usize,
+    rationals: *const u8,
+    out_length: *mut f64,
+) -> i32 {
+    if !crate::raw_span_is_valid(out_length.cast_const(), 1) {
+        return ERR_NULL;
+    }
+    if seg_count == 0 {
+        return ERR_INPUT;
+    }
+    let Some(cv_len) = total_cvs.checked_mul(CV_STRIDE) else {
+        return CurveLengthRefusal::InvalidOrderOrCvCount as i32;
+    };
+    if !crate::raw_span_is_valid(orders, seg_count)
+        || !crate::raw_span_is_valid(knot_counts, seg_count)
+        || !crate::raw_span_is_valid(knots, total_knots)
+        || !crate::raw_span_is_valid(cv_counts, seg_count)
+        || !crate::raw_span_is_valid(cvs, cv_len)
+        || !crate::raw_span_is_valid(rationals, seg_count)
+    {
+        return ERR_NULL;
+    }
+    let out_ro = out_length.cast_const();
+    if spans_overlap(orders, seg_count, out_ro, 1)
+        || spans_overlap(knot_counts, seg_count, out_ro, 1)
+        || spans_overlap(knots, total_knots, out_ro, 1)
+        || spans_overlap(cv_counts, seg_count, out_ro, 1)
+        || spans_overlap(cvs, cv_len, out_ro, 1)
+        || spans_overlap(rationals, seg_count, out_ro, 1)
+    {
+        return ERR_INPUT;
+    }
+    let (
+        Some(orders_s),
+        Some(kcounts_s),
+        Some(knots_s),
+        Some(cvcounts_s),
+        Some(cvs_s),
+        Some(rats_s),
+    ) = (
+        unsafe { crate::checked_slice(orders, seg_count) },
+        unsafe { crate::checked_slice(knot_counts, seg_count) },
+        unsafe { crate::checked_slice(knots, total_knots) },
+        unsafe { crate::checked_slice(cv_counts, seg_count) },
+        unsafe { crate::checked_slice(cvs, cv_len) },
+        unsafe { crate::checked_slice(rationals, seg_count) },
+    )
+    else {
+        return ERR_NULL;
+    };
+    match nurbs_curves_length_sum(orders_s, kcounts_s, knots_s, cvcounts_s, cvs_s, rats_s) {
+        Ok(total) => {
+            // Safety: `out_length` is validated as aligned, non-null, and disjoint from inputs.
+            unsafe { out_length.write(total) };
+            0
+        }
+        Err(refusal) => refusal as i32,
+    }
+}
+
+/// Exact arc length of an openNURBS NURBS curve with classified refusal codes.
+///
+/// Returns `0` and writes the exact length to `out_length` on success.
+/// Returns `ERR_NULL` (`-1`) on invalid/null/misaligned pointers, `ERR_INPUT` (`-2`) on
+/// overlapping buffers, or a [`CurveLengthRefusal`] code (`-10..=-19`) on refusal.
+/// On any non-zero return, `out_length` is never written.
+///
+/// # Safety
+/// `knots` must be readable for `knot_count` `f64` values, `cvs` for `cv_count * 4` `f64`
+/// values, and `out_length` must be writable for 1 `f64` value in a disjoint buffer.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_nurbs_length(
+    order: usize,
+    knots: *const f64,
+    knot_count: usize,
+    cvs: *const f64,
+    cv_count: usize,
+    rational: u8,
+    out_length: *mut f64,
+) -> i32 {
+    if !crate::raw_span_is_valid(out_length.cast_const(), 1) {
+        return ERR_NULL;
+    }
+    let Some(cv_len) = cv_count.checked_mul(CV_STRIDE) else {
+        return CurveLengthRefusal::InvalidOrderOrCvCount as i32;
+    };
+    if !crate::raw_span_is_valid(knots, knot_count) || !crate::raw_span_is_valid(cvs, cv_len) {
+        return ERR_NULL;
+    }
+    if spans_overlap(knots, knot_count, out_length.cast_const(), 1)
+        || spans_overlap(cvs, cv_len, out_length.cast_const(), 1)
+    {
+        return ERR_INPUT;
+    }
+    if rational > 1 {
+        return CurveLengthRefusal::InvalidOrderOrCvCount as i32;
+    }
+    let (Some(curve_knots), Some(cv_values)) =
+        (unsafe { crate::checked_slice(knots, knot_count) }, unsafe {
+            crate::checked_slice(cvs, cv_len)
+        })
+    else {
+        return ERR_NULL;
+    };
+    match nurbs_curve_length(order, curve_knots, cv_values, rational == 1) {
+        Ok(length) => {
+            // Safety: `out_length` is validated as aligned, non-null, and disjoint from inputs.
+            unsafe { out_length.write(length) };
+            0
+        }
+        Err(refusal) => refusal as i32,
+    }
+}
 
 /// Per-length status: answered here.
 pub const DONE: u8 = 0;
@@ -561,5 +963,343 @@ mod tests {
         assert_eq!(bisect_left(&[], 2.0), 0);
         assert!(py_max(0.0, -0.0).is_sign_positive());
         assert_eq!(py_min(1.0, f64::NAN), 1.0);
+    }
+
+    /// Standard 9-CV rational quadratic NURBS circle of radius `r` in XY (openNURBS form).
+    fn rational_circle_r(r: f64) -> (Vec<f64>, Vec<f64>) {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let q = std::f64::consts::FRAC_PI_2;
+        let knots = vec![
+            0.0,
+            0.0,
+            q,
+            q,
+            2.0 * q,
+            2.0 * q,
+            3.0 * q,
+            3.0 * q,
+            4.0 * q,
+            4.0 * q,
+        ];
+        // Homogeneous coordinates [w*x, w*y, w*z, w].
+        let pts = [
+            (r, 0.0, 1.0),
+            (r * w, r * w, w),
+            (0.0, r, 1.0),
+            (-r * w, r * w, w),
+            (-r, 0.0, 1.0),
+            (-r * w, -r * w, w),
+            (0.0, -r, 1.0),
+            (r * w, -r * w, w),
+            (r, 0.0, 1.0),
+        ];
+        let cvs = pts
+            .iter()
+            .flat_map(|&(wx, wy, wt)| [wx, wy, 0.0, wt])
+            .collect();
+        (knots, cvs)
+    }
+
+    #[test]
+    fn nurbs_length_rational_circle_r5_matches_10_pi_within_1e_12() {
+        let (knots, cvs) = rational_circle_r(5.0);
+        let len = nurbs_curve_length(3, &knots, &cvs, true).expect("valid r=5 circle");
+        let expected = 10.0 * std::f64::consts::PI;
+        assert!(
+            (len - expected).abs() < 1e-12,
+            "got {len:.16}, expected {expected:.16}, err={:e}",
+            (len - expected).abs()
+        );
+    }
+
+    #[test]
+    fn nurbs_length_classifies_every_refusal_reason() {
+        let line_knots = [0.0, 1.0];
+        let line_cvs = [0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0];
+        let line_len = nurbs_curve_length(2, &line_knots, &line_cvs, false).expect("valid line");
+        assert!((line_len - 10.0).abs() < 1e-12, "got {line_len}");
+
+        assert_eq!(
+            nurbs_curve_length(1, &line_knots, &line_cvs, false),
+            Err(CurveLengthRefusal::InvalidOrderOrCvCount)
+        );
+        assert_eq!(
+            nurbs_curve_length(2, &[0.0, 0.5, 1.0], &line_cvs, false),
+            Err(CurveLengthRefusal::InvalidKnotCount)
+        );
+        assert_eq!(
+            nurbs_curve_length(2, &[0.0, f64::NAN], &line_cvs, false),
+            Err(CurveLengthRefusal::NonFiniteKnot)
+        );
+        assert_eq!(
+            nurbs_curve_length(2, &[1.0, 0.0], &line_cvs, false),
+            Err(CurveLengthRefusal::NonMonotoneKnots)
+        );
+        assert_eq!(
+            nurbs_curve_length(2, &[0.5, 0.5], &line_cvs, false),
+            Err(CurveLengthRefusal::DegenerateDomain)
+        );
+        // Quadratic (order=3, degree=2) with triple interior knot (multiplicity 3 > degree=2).
+        let bad_mult_knots = [0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0];
+        let bad_mult_cvs: Vec<f64> = (0..6).flat_map(|i| [i as f64, 0.0, 0.0, 1.0]).collect();
+        assert_eq!(
+            nurbs_curve_length(3, &bad_mult_knots, &bad_mult_cvs, false),
+            Err(CurveLengthRefusal::ExcessiveKnotMultiplicity)
+        );
+        let nan_cvs = [0.0, f64::NAN, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0];
+        assert_eq!(
+            nurbs_curve_length(2, &line_knots, &nan_cvs, false),
+            Err(CurveLengthRefusal::NonFiniteControlPoint)
+        );
+        let zero_w_cvs = [0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0];
+        assert_eq!(
+            nurbs_curve_length(2, &line_knots, &zero_w_cvs, true),
+            Err(CurveLengthRefusal::NonPositiveWeight)
+        );
+        for code in -19..=-10 {
+            let r = CurveLengthRefusal::from_code(code).expect("known refusal code");
+            assert!(!r.reason().is_empty());
+        }
+    }
+
+    #[test]
+    fn nurbs_length_ffi_accepts_maybe_uninit_and_rejects_overlap_and_bad_pointers() {
+        use std::mem::MaybeUninit;
+
+        let (knots, cvs) = rational_circle_r(5.0);
+        let mut out = MaybeUninit::<f64>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_nurbs_length(
+                3,
+                knots.as_ptr(),
+                knots.len(),
+                cvs.as_ptr(),
+                cvs.len() / 4,
+                1,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(code, 0);
+        let len = unsafe { out.assume_init() };
+        assert!((len - 10.0 * std::f64::consts::PI).abs() < 1e-12);
+
+        // Null output pointer.
+        let code_null_out = unsafe {
+            narwhal_pure_core_nurbs_length(
+                3,
+                knots.as_ptr(),
+                knots.len(),
+                cvs.as_ptr(),
+                cvs.len() / 4,
+                1,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code_null_out, ERR_NULL);
+
+        // Null input pointers do not modify out_length.
+        let mut sentinel = 123.456_f64;
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length(
+                    3,
+                    std::ptr::null(),
+                    knots.len(),
+                    cvs.as_ptr(),
+                    cvs.len() / 4,
+                    1,
+                    &mut sentinel,
+                )
+            },
+            ERR_NULL
+        );
+        assert_eq!(sentinel, 123.456_f64);
+
+        // Overlapping knots / cvs with out_length rejected without writing.
+        let mut knots_mut = knots.clone();
+        let before_knot = knots_mut[0];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length(
+                    3,
+                    knots_mut.as_ptr(),
+                    knots_mut.len(),
+                    cvs.as_ptr(),
+                    cvs.len() / 4,
+                    1,
+                    knots_mut.as_mut_ptr(),
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(knots_mut[0], before_knot);
+
+        let mut cvs_mut = cvs.clone();
+        let before_cv = cvs_mut[0];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length(
+                    3,
+                    knots.as_ptr(),
+                    knots.len(),
+                    cvs_mut.as_ptr(),
+                    cvs_mut.len() / 4,
+                    1,
+                    cvs_mut.as_mut_ptr(),
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(cvs_mut[0], before_cv);
+
+        // Invalid rational flag and cv_count overflow leave sentinel untouched.
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length(
+                    3,
+                    knots.as_ptr(),
+                    knots.len(),
+                    cvs.as_ptr(),
+                    cvs.len() / 4,
+                    2,
+                    &mut sentinel,
+                )
+            },
+            CurveLengthRefusal::InvalidOrderOrCvCount as i32
+        );
+        assert_eq!(sentinel, 123.456_f64);
+
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length(
+                    3,
+                    knots.as_ptr(),
+                    knots.len(),
+                    cvs.as_ptr(),
+                    usize::MAX,
+                    1,
+                    &mut sentinel,
+                )
+            },
+            CurveLengthRefusal::InvalidOrderOrCvCount as i32
+        );
+        assert_eq!(sentinel, 123.456_f64);
+    }
+
+    #[test]
+    fn nurbs_length_sum_computes_polycurve_and_refuses_invalid_segment_in_rust() {
+        use std::mem::MaybeUninit;
+
+        let line_knots = [0.0, 1.0];
+        let line_cvs = [0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0];
+        let (circ_knots, circ_cvs) = rational_circle_r(5.0);
+
+        let orders = [2usize, 3usize];
+        let kcounts = [line_knots.len(), circ_knots.len()];
+        let mut all_knots = Vec::new();
+        all_knots.extend_from_slice(&line_knots);
+        all_knots.extend_from_slice(&circ_knots);
+        let cvcounts = [2usize, circ_cvs.len() / 4];
+        let mut all_cvs = Vec::new();
+        all_cvs.extend_from_slice(&line_cvs);
+        all_cvs.extend_from_slice(&circ_cvs);
+        let rats = [0u8, 1u8];
+
+        let mut out = MaybeUninit::<f64>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_nurbs_length_sum(
+                2,
+                orders.as_ptr(),
+                kcounts.as_ptr(),
+                all_knots.as_ptr(),
+                all_knots.len(),
+                cvcounts.as_ptr(),
+                all_cvs.as_ptr(),
+                all_cvs.len() / 4,
+                rats.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(code, 0);
+        let total = unsafe { out.assume_init() };
+        let expected = 5.0 + 10.0 * std::f64::consts::PI;
+        assert!(
+            (total - expected).abs() < 1e-12,
+            "got {total:.16}, expected {expected:.16}"
+        );
+
+        // Empty segment list is rejected without writing out_length.
+        let mut sentinel = 77.75_f64;
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length_sum(
+                    0,
+                    orders.as_ptr(),
+                    kcounts.as_ptr(),
+                    all_knots.as_ptr(),
+                    all_knots.len(),
+                    cvcounts.as_ptr(),
+                    all_cvs.as_ptr(),
+                    all_cvs.len() / 4,
+                    rats.as_ptr(),
+                    &mut sentinel,
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(sentinel, 77.75_f64);
+
+        // Second segment has excessive knot multiplicity -> refused with -14, sentinel untouched.
+        let bad_knots = [0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0];
+        let bad_cvs: Vec<f64> = (0..6).flat_map(|i| [i as f64, 0.0, 0.0, 1.0]).collect();
+        let mut mix_knots = Vec::new();
+        mix_knots.extend_from_slice(&line_knots);
+        mix_knots.extend_from_slice(&bad_knots);
+        let mut mix_cvs = Vec::new();
+        mix_cvs.extend_from_slice(&line_cvs);
+        mix_cvs.extend_from_slice(&bad_cvs);
+        let mix_kcounts = [line_knots.len(), bad_knots.len()];
+        let mix_cvcounts = [2usize, 6usize];
+        let mix_rats = [0u8, 0u8];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length_sum(
+                    2,
+                    orders.as_ptr(),
+                    mix_kcounts.as_ptr(),
+                    mix_knots.as_ptr(),
+                    mix_knots.len(),
+                    mix_cvcounts.as_ptr(),
+                    mix_cvs.as_ptr(),
+                    mix_cvs.len() / 4,
+                    mix_rats.as_ptr(),
+                    &mut sentinel,
+                )
+            },
+            CurveLengthRefusal::ExcessiveKnotMultiplicity as i32
+        );
+        assert_eq!(sentinel, 77.75_f64);
+
+        // Overlapping output buffer rejected without writing.
+        let mut knots_mut = all_knots.clone();
+        let before = knots_mut[0];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nurbs_length_sum(
+                    2,
+                    orders.as_ptr(),
+                    kcounts.as_ptr(),
+                    knots_mut.as_ptr(),
+                    knots_mut.len(),
+                    cvcounts.as_ptr(),
+                    all_cvs.as_ptr(),
+                    all_cvs.len() / 4,
+                    rats.as_ptr(),
+                    knots_mut.as_mut_ptr(),
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(knots_mut[0], before);
     }
 }

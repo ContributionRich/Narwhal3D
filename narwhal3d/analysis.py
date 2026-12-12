@@ -3,7 +3,7 @@
 rhino3dm 8.35.0 has no AreaMassProperties / VolumeMassProperties classes, so
 these are computed numerically:
 
-- curve length by dense sampling (exact for lines/circles at high n)
+- curve length by exact Gauss-Legendre quadrature (refuses explicitly if exact integration fails)
 - closed planar curve area by the shoelace formula in its plane
 - surface area and solid volume from a triangulated grid of each face's domain
 
@@ -16,41 +16,57 @@ from __future__ import annotations
 
 import math
 
-try:                                  # normal import, inside the addon package
-    from . import arclength
-except ImportError:                   # supports loading this module directly, with
-    import os as _os                  # no package context and
-    import sys as _sys                # no narwhal3d on sys.path)
-    _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-    import arclength
-
 
 # ---------------------------------------------------------------------------
 # curves
 # ---------------------------------------------------------------------------
 
-def curve_length(curve, n: int = 1024) -> float:
-    """Arc length of a curve, exact to tolerance.
+class CurveLengthError(RuntimeError):
+    """Exact arc length could not be measured for a curve."""
 
-    Was a chord-sampled polyline estimate that UNDER-estimated a curved input
-    (a radius-5 circle came out 31.415876928 vs the true 31.415926536 -- short by
-    4.96e-5). Now delegates to `arclength.length_of` (Gauss-Legendre per knot
-    span). `n` is kept for signature compatibility but is unused -- the exact
-    integrator needs no sample count. Falls back to the old dense sampling only if
-    the exact route raises (a degenerate curve).
-    """
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _native_arclength():
     try:
-        return arclength.length_of(curve)
-    except Exception:  # noqa: BLE001
-        d = curve.Domain
-        t0, t1 = d.T0, d.T1
-        prev = curve.PointAt(t0)
-        total = 0.0
-        for i in range(1, n + 1):
-            p = curve.PointAt(t0 + (t1 - t0) * i / n)
-            total += math.dist((prev.X, prev.Y, prev.Z), (p.X, p.Y, p.Z))
-            prev = p
-        return total
+        from . import native_arclength
+    except ImportError:                   # loaded raw, by file path
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import native_arclength
+    return native_arclength
+
+
+def _nurbs_segments(curve):
+    seg_count = getattr(curve, "SegmentCount", None)
+    if seg_count is not None and callable(getattr(curve, "SegmentCurve", None)):
+        count = int(seg_count)
+        if count <= 0:
+            raise CurveLengthError("empty polycurve")
+        out = []
+        for i in range(count):
+            seg = curve.SegmentCurve(i)
+            if seg is None:
+                raise CurveLengthError(f"missing segment {i}")
+            out.extend(_nurbs_segments(seg))
+        return out
+    to_nurbs = getattr(curve, "ToNurbsCurve", None)
+    nc = curve if hasattr(curve, "Knots") else (to_nurbs() if callable(to_nurbs) else None)
+    if nc is None:
+        raise CurveLengthError("curve has no NURBS representation")
+    return [nc]
+
+
+def curve_length(curve, n: int = 1024) -> float:
+    """Exact arc length via required Rust quadrature (no chord or Python fallback)."""
+    na = _native_arclength()
+    try:
+        return na.nurbs_length(_nurbs_segments(curve))
+    except na.ArcLengthRefused as exc:
+        raise CurveLengthError(str(exc)) from exc
 
 
 def _native_nearest():

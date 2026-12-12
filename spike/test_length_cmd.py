@@ -23,7 +23,7 @@ sys.path.insert(0, ROOT)
 import bpy  # noqa: E402
 import rhino3dm as r3  # noqa: E402
 
-from narwhal3d import bridge, commands, ui  # noqa: E402
+from narwhal3d import analysis, bridge, commands, ui  # noqa: E402
 from narwhal3d import model as model_mod  # noqa: E402
 from narwhal3d.state import app_state  # noqa: E402
 
@@ -174,6 +174,72 @@ try:
     check(done and "owner no longer exists" in (msgs[0] or "")
           and "Length =" not in (msgs[0] or ""),
           "a stale solid EDGE is refused rather than reporting a wrong number", msgs[0])
+
+    # --- (d) REFUSAL on curves rejected by the exact integrator (no chord fallback) ---
+    bad_nc = r3.NurbsCurve(3, False, 3, 6)
+    for i in range(6):
+        bad_nc.Points[i] = r3.Point4d(float(i), 0.0, 0.0, 1.0)
+    for i, k in enumerate((0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0)):
+        bad_nc.Knots[i] = k
+    refusal_err = None
+    try:
+        analysis.curve_length(bad_nc)
+    except analysis.CurveLengthError as exc:
+        refusal_err = exc
+    check(refusal_err is not None and bool(refusal_err.reason),
+          "analysis.curve_length refuses excessive-multiplicity NURBS with CurveLengthError",
+          refusal_err)
+    if refusal_err is not None:
+        want_msg = f"BadCrv: length cannot be measured exactly ({refusal_err.reason})"
+        cmd, msgs, done = run(Ctx([("BadCrv", bad_nc)], selected=["BadCrv"]))
+        check(done and msgs[0] == want_msg and "Length =" not in msgs[0],
+              "preselected refused curve replies '<name>: length cannot be measured exactly (<reason>)' with no number",
+              msgs)
+        cmd, msgs, done = run(Ctx([("BadCrv", bad_nc)]), ["BadCrv"])
+        check(done and msgs[-1] == want_msg and "Length =" not in msgs[-1],
+              "picked refused curve replies '<name>: length cannot be measured exactly (<reason>)' with no number",
+              msgs)
+        cmd, msgs, done = run(Ctx([("L", LINE), ("BadCrv", bad_nc)], selected=["L", "BadCrv"]))
+        check(done and "Length = 5 " in (msgs[0] or "") and want_msg in (msgs[0] or "")
+              and "Cumulative" not in (msgs[0] or ""),
+              "mixed good + refused selection measures good curve and refuses bad curve by name",
+              msgs)
+        details = dict(bridge.object_details(bad_nc))
+        check(details.get("Length") == f"cannot be measured exactly ({refusal_err.reason})",
+              "bridge.object_details reports explicit refusal for Length row",
+              details.get("Length"))
+    # Missing native library must raise NativeArcLengthError (no silent fallback).
+    from narwhal3d import native_arclength
+    prev_env = os.environ.get("NARWHAL_PURE_CORE")
+    os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-pure-core.so")
+    missing_err = None
+    try:
+        analysis.curve_length(LINE)
+    except native_arclength.NativeArcLengthError as exc:
+        missing_err = exc
+    finally:
+        if prev_env is None:
+            os.environ.pop("NARWHAL_PURE_CORE", None)
+        else:
+            os.environ["NARWHAL_PURE_CORE"] = prev_env
+    check(missing_err is not None,
+          "analysis.curve_length raises NativeArcLengthError when native library is missing",
+          missing_err)
+    # PolyCurve containing an invalid NURBS segment must also be refused in Rust.
+    bad_pc = r3.PolyCurve()
+    bad_pc.Append(LINE)
+    bad_pc.Append(bad_nc)
+    pc_err = None
+    try:
+        analysis.curve_length(bad_pc)
+    except analysis.CurveLengthError as exc:
+        pc_err = exc
+    check(pc_err is not None and pc_err.reason == "excessive knot multiplicity",
+          "analysis.curve_length refuses PolyCurve containing an invalid NURBS segment",
+          pc_err)
+    check(abs(analysis.curve_length(pc) - (1.0 + 2.0 * math.pi)) < 1e-12,
+          "analysis.curve_length sums multi-segment PolyCurve in Rust",
+          analysis.curve_length(pc))
 
     # --- THE REAL APP PATH: app_state + the UI's own sub-object set ------------------
     app_state.set_model(model_mod.NarwhalModel())
