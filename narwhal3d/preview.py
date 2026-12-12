@@ -710,27 +710,11 @@ def preview_tube(args, cursor, plane):
 
 
 def preview_truncatedcone(args, cursor, plane):
-    """`TruncatedCone` -- MEASURED (research_preview_14 P08): a live base circle; at "Top
-    of truncated cone" a live cone wire to an apex at the cursor's height on the CPlane
-    normal; at "Radius at top" the top circle (radius from the top centre, as the command
-    measures it) and the frustum edges."""
+    """Display-only TruncatedCone frustum wire; host pick validation, native math."""
     if not args or not _is_point(args[0]):
         return []
-    center, r1, base = _size_and_ring(args, cursor, plane)
-    if len(args) == 1 or not base:
-        return [base] if base else []
-    z = plane.zaxis
-    h = float(args[2]) if len(args) >= 3 else _signed_height(cursor, center, plane)
-    if abs(h) <= 1e-12:
-        return [base]
-    top_center = _along(center, z, h)
-    if len(args) == 2:
-        return [base] + [[p, top_center] for p in _cardinals(base)]
-    r2 = _length(_sub(cursor, top_center))
-    top = circle_polyline(plane, top_center, r2)
-    if not top:
-        return [base] + [[p, top_center] for p in _cardinals(base)]
-    return [base, top] + [[a, b] for a, b in zip(_cardinals(base), _cardinals(top))]
+    from .native_preview import truncatedcone
+    return truncatedcone(args, cursor, plane, CIRCLE_SEGMENTS)
 
 
 def preview_ellipsoid(args, cursor, plane):

@@ -1,0 +1,341 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! Display-only staged frustum wireframe preview for `TruncatedCone`.
+//! Authority: DISPLAY ONLY. Returned polylines are viewport guides, never
+//! authoritative curves, faces, solids, or recipes.
+//!
+//! Reuses `preview_primitives::sample` circle op (op 1) for ring sampling.
+
+use crate::preview_primitives;
+
+pub const MAX_SEGMENTS: usize = 100_000;
+pub const MAX_ROWS: usize = 6;
+pub const INPUT_LEN: usize = 17;
+pub const MAX_POSITIONS_CAPACITY: usize = (2 * (MAX_SEGMENTS + 1) + 8) * 3;
+pub const MAX_OFFSETS_CAPACITY: usize = 64;
+
+const ZERO_HEIGHT_EPS: f64 = 1e-12;
+
+type Point = [f64; 3];
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TruncatedConePreviewMetaV1 {
+    pub values: usize,
+    pub rows: usize,
+    pub offsets_len: usize,
+}
+
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn length(a: Point) -> f64 {
+    dot(a, a).powf(0.5)
+}
+
+// Neumaier compensated sum matching CPython 3.12+ sum(generator).
+fn py_sum(values: Point) -> f64 {
+    let (mut total, mut correction) = (0.0_f64, 0.0_f64);
+    for value in values {
+        let sum = total + value;
+        correction += if total.abs() >= value.abs() {
+            (total - sum) + value
+        } else {
+            (value - sum) + total
+        };
+        total = sum;
+    }
+    if correction != 0.0 && correction.is_finite() {
+        total + correction
+    } else {
+        total
+    }
+}
+
+fn sample_circle(
+    center: Point,
+    xaxis: Point,
+    yaxis: Point,
+    radius: f64,
+    segments: usize,
+) -> Result<Vec<Point>, i32> {
+    let input = [
+        center[0], center[1], center[2], xaxis[0], xaxis[1], xaxis[2], yaxis[0], yaxis[1],
+        yaxis[2], radius,
+    ];
+    let rows = preview_primitives::sample(1, &input, segments, 0)?;
+    Ok(rows.into_iter().next().unwrap_or_default())
+}
+
+fn cardinals(ring: &[Point], segments: usize) -> Result<[Point; 4], i32> {
+    let p0 = *ring.first().ok_or(-2)?;
+    let p1 = *ring.get(segments / 4).ok_or(-2)?;
+    let p2 = *ring.get(segments / 2).ok_or(-2)?;
+    let p3 = *ring.get((3 * segments) / 4).ok_or(-2)?;
+    Ok([p0, p1, p2, p3])
+}
+
+/// Compute the display-only wireframe rows for `TruncatedCone`.
+///
+/// `stage`:
+/// - `1`: center picked; base radius derived from cursor distance to center.
+/// - `2`: center and base radius picked; signed height derived from cursor
+///   projection onto plane `zaxis`, drawing base circle + 4 apex spokes.
+/// - `3`: center, base radius, and signed height picked; top radius derived
+///   from cursor distance to `top_center`. Zero top radius uses 4 apex spokes.
+///
+/// `data` layout (`INPUT_LEN == 17` doubles):
+/// `[center(3), cursor(3), xaxis(3), yaxis(3), zaxis(3), base_radius, height]`.
+pub fn compute(stage: u32, data: &[f64], segments: usize) -> Result<Vec<Vec<Point>>, i32> {
+    let Ok(d): Result<&[f64; INPUT_LEN], _> = data.try_into() else {
+        return Err(-2);
+    };
+    if !(1..=3).contains(&stage) || !(1..=MAX_SEGMENTS).contains(&segments) {
+        return Err(-2);
+    }
+    if !d.iter().all(|v| v.is_finite()) {
+        return Err(-2);
+    }
+
+    let center = [d[0], d[1], d[2]];
+    let cursor = [d[3], d[4], d[5]];
+    let xaxis = [d[6], d[7], d[8]];
+    let yaxis = [d[9], d[10], d[11]];
+    let zaxis = [d[12], d[13], d[14]];
+    let base_radius_arg = d[15];
+    let height_arg = d[16];
+
+    let r1 = if stage >= 2 {
+        base_radius_arg
+    } else {
+        length(sub(cursor, center))
+    };
+    if !r1.is_finite() {
+        return Err(-2);
+    }
+
+    let base = sample_circle(center, xaxis, yaxis, r1, segments)?;
+    if stage == 1 || base.is_empty() {
+        return Ok(if base.is_empty() {
+            Vec::new()
+        } else {
+            vec![base]
+        });
+    }
+
+    let height = if stage >= 3 {
+        height_arg
+    } else {
+        py_sum([
+            (cursor[0] - center[0]) * zaxis[0],
+            (cursor[1] - center[1]) * zaxis[1],
+            (cursor[2] - center[2]) * zaxis[2],
+        ])
+    };
+    if !height.is_finite() {
+        return Err(-2);
+    }
+    if height.abs() <= ZERO_HEIGHT_EPS {
+        return Ok(vec![base]);
+    }
+
+    let top_center = [
+        center[0] + zaxis[0] * height,
+        center[1] + zaxis[1] * height,
+        center[2] + zaxis[2] * height,
+    ];
+    if !top_center.iter().all(|v| v.is_finite()) {
+        return Err(-2);
+    }
+
+    let base_cardinals = cardinals(&base, segments)?;
+    let rows = if stage == 2 {
+        vec![
+            base,
+            vec![base_cardinals[0], top_center],
+            vec![base_cardinals[1], top_center],
+            vec![base_cardinals[2], top_center],
+            vec![base_cardinals[3], top_center],
+        ]
+    } else {
+        let r2 = length(sub(cursor, top_center));
+        if !r2.is_finite() {
+            return Err(-2);
+        }
+        let top = sample_circle(top_center, xaxis, yaxis, r2, segments)?;
+        if top.is_empty() {
+            vec![
+                base,
+                vec![base_cardinals[0], top_center],
+                vec![base_cardinals[1], top_center],
+                vec![base_cardinals[2], top_center],
+                vec![base_cardinals[3], top_center],
+            ]
+        } else {
+            let top_cardinals = cardinals(&top, segments)?;
+            vec![
+                base,
+                top,
+                vec![base_cardinals[0], top_cardinals[0]],
+                vec![base_cardinals[1], top_cardinals[1]],
+                vec![base_cardinals[2], top_cardinals[2]],
+                vec![base_cardinals[3], top_cardinals[3]],
+            ]
+        }
+    };
+
+    if rows.len() > MAX_ROWS || rows.iter().flatten().flatten().any(|v| !v.is_finite()) {
+        return Err(-2);
+    }
+    Ok(rows)
+}
+
+fn range<T>(p: *const T, n: usize) -> Option<(usize, usize)> {
+    if p.is_null() || !(p as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return None;
+    }
+    let bytes = n.checked_mul(std::mem::size_of::<T>())?;
+    if bytes > isize::MAX as usize {
+        return None;
+    }
+    Some((p as usize, (p as usize).checked_add(bytes)?))
+}
+
+fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+/// Bounded size-query/write C ABI export for staged `TruncatedCone` display wireframes.
+///
+/// Output layout:
+/// - `positions`: flat xyz triples (`meta.values == total_points * 3`).
+/// - `row_offsets`: point-index prefix sums (`meta.offsets_len == 0` when `meta.rows == 0`,
+///   otherwise `meta.rows + 1`, with `row_offsets[0] == 0` and `row_offsets[rows] * 3 == values`).
+///
+/// Status codes:
+/// - `0`: success; outputs and `metadata` written.
+/// - `-1`: null/misaligned/wrapping/overlapping pointer or layout error; zero writes.
+/// - `-2`: invalid stage/length/segments/nonfinite/resource excess; zero writes.
+/// - `-3`: undersized `positions` or `row_offsets` buffer; outputs untouched, required
+///   sizes published in `*metadata`.
+///
+/// # Safety
+/// All non-empty spans must reference live, aligned, non-overlapping readable/writable
+/// caller allocations for the duration of the call. `metadata` must be writable for one
+/// `TruncatedConePreviewMetaV1`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_preview_truncatedcone_v1(
+    stage: u32,
+    data: *const f64,
+    data_len: usize,
+    segments: usize,
+    positions: *mut f64,
+    positions_capacity: usize,
+    row_offsets: *mut usize,
+    offsets_capacity: usize,
+    metadata: *mut TruncatedConePreviewMetaV1,
+) -> i32 {
+    let Some(mr) = range(metadata, 1) else {
+        return -1;
+    };
+    let Some(dr) = range(data, data_len) else {
+        return -1;
+    };
+    if overlaps(mr, dr) {
+        return -1;
+    }
+
+    let pr = if positions_capacity != 0 {
+        let Some(r) = range(positions, positions_capacity) else {
+            return -1;
+        };
+        if overlaps(r, mr) || overlaps(r, dr) {
+            return -1;
+        }
+        Some(r)
+    } else {
+        None
+    };
+
+    let or = if offsets_capacity != 0 {
+        let Some(r) = range(row_offsets, offsets_capacity) else {
+            return -1;
+        };
+        if overlaps(r, mr) || overlaps(r, dr) {
+            return -1;
+        }
+        if let Some(pr) = pr {
+            if overlaps(r, pr) {
+                return -1;
+            }
+        }
+        Some(r)
+    } else {
+        None
+    };
+    let _ = or;
+
+    if positions_capacity > MAX_POSITIONS_CAPACITY || offsets_capacity > MAX_OFFSETS_CAPACITY {
+        return -2;
+    }
+    if data_len != INPUT_LEN {
+        return -2;
+    }
+
+    let d = unsafe { std::slice::from_raw_parts(data, data_len) };
+    let rows = match compute(stage, d, segments) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+
+    let mut total_points = 0usize;
+    for row in &rows {
+        let Some(next) = total_points.checked_add(row.len()) else {
+            return -2;
+        };
+        total_points = next;
+    }
+    let Some(values) = total_points.checked_mul(3) else {
+        return -2;
+    };
+    let offsets_len = if rows.is_empty() { 0 } else { rows.len() + 1 };
+    let meta = TruncatedConePreviewMetaV1 {
+        values,
+        rows: rows.len(),
+        offsets_len,
+    };
+
+    if positions_capacity < meta.values || offsets_capacity < meta.offsets_len {
+        unsafe {
+            *metadata = meta;
+        }
+        return -3;
+    }
+
+    if meta.values != 0 {
+        let out_pos = unsafe { std::slice::from_raw_parts_mut(positions, meta.values) };
+        for (dst, value) in out_pos.iter_mut().zip(rows.iter().flatten().flatten()) {
+            *dst = *value;
+        }
+    }
+    if meta.offsets_len != 0 {
+        let out_off = unsafe { std::slice::from_raw_parts_mut(row_offsets, meta.offsets_len) };
+        let mut cursor_pts = 0usize;
+        if let Some(first) = out_off.first_mut() {
+            *first = 0;
+        }
+        for (slot, row) in out_off.iter_mut().skip(1).zip(&rows) {
+            cursor_pts += row.len();
+            *slot = cursor_pts;
+        }
+    }
+    unsafe {
+        *metadata = meta;
+    }
+    0
+}
