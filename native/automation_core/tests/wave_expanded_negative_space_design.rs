@@ -432,6 +432,55 @@ fn absent_subtraction_is_refused_and_valid_two_hole_receipt_passes() {
         .unwrap()["status"],
         "modeling_geometry_checked"
     );
+
+    // Regression (a): cylindrical stock (already has CYLINDER:1) with a non-intersecting cutter
+    // (volume unchanged relative to source_volume) must still be refused.
+    let cyl_stock_miss_receipt = json!({
+        "applied": true,
+        "label": "Non-intersecting cutter",
+        "objects": [{
+            "step": "diff_1",
+            "object_id": OUTPUT_UUID,
+            "name": "Missed Cylinder Stock",
+            "valid": true,
+            "solid": true,
+            "airtight": true,
+            "bounds": [[-5.0, -5.0, 0.0], [5.0, 5.0, 4.0]],
+            "source_volume": 100.0 * PI,
+            "volume": 100.0 * PI,
+            "face_types": {"PLANE": 2, "CYLINDER": 1}
+        }]
+    });
+    assert_eq!(
+        miss_batch
+            .check_output(&cyl_stock_miss_receipt, 0.001)
+            .unwrap_err(),
+        "absent_subtraction_not_reported_as_hole"
+    );
+
+    // Regression (b): legitimate planar-cap cylinder trim removes real volume and leaves
+    // face_types: {"PLANE": 6} (0 CYLINDER faces) -> must be accepted when source_volume decreased.
+    let planar_cap_trim_receipt = json!({
+        "applied": true,
+        "label": "Intersecting cutter",
+        "objects": [{
+            "step": "diff_1",
+            "object_id": OUTPUT_UUID,
+            "name": "Planar-Cap Trimmed Box",
+            "valid": true,
+            "solid": true,
+            "airtight": true,
+            "bounds": [[0.0, 0.0, 0.0], [10.0, 10.0, 6.0]],
+            "source_volume": 1000.0,
+            "volume": 600.0,
+            "face_types": {"PLANE": 6}
+        }]
+    });
+    assert!(
+        hit_batch
+            .check_output(&planar_cap_trim_receipt, 0.001)
+            .is_ok()
+    );
 }
 
 #[test]

@@ -1038,6 +1038,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 attribute_changes[step['id']] = changes
             geom = _construct(action, resolve, expected['tolerance'])
             facts[step['id']] = inspect_geometry(geom, expected['tolerance'])
+            if action['op'] == 'boolean' and action['kind'] == 'difference':
+                left_id = action['left']
+                left_fact = facts.get(left_id) or inspect_geometry(resolve(left_id), expected['tolerance'])
+                facts[step['id']]['source_volume'] = left_fact['volume']
             if step['action']['op'] in ('circle', 'curve', 'nurbs') and step['action'].get('closed', True):
                 if not facts[step['id']].get('closed'):
                     raise ValueError('closed_curve_required')
@@ -1164,7 +1168,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                         'replacement_unavailable', 'replacement_changed', 'target_layer_unavailable', 'object_name_collision',
                         'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
             'solid_validation_failed', 'exact_geometry_required',
-            'join_connected_group_required', 'cap_planar_closure_refused') else 'exact_operation_or_publication_failed'
+            'join_connected_group_required', 'cap_planar_closure_refused',
+            'absent_subtraction_not_reported_as_hole') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
