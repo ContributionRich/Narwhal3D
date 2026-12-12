@@ -441,6 +441,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/polyline_helpers.rs",
             "native/pure_core/src/preview_compute_polycurve_stitch.rs",
             "native/pure_core/tests/preview_compute_polycurve_stitch.rs",
+            "native/pure_core/src/preview_compute_exact_admission.rs",
             "native/pure_core/src/primitive_modes.rs",
             "native/pure_core/src/conic_modes.rs",
             "native/pure_core/src/project_ops.rs",

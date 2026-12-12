@@ -144,7 +144,8 @@
       "printwidths_host_cases",
       "line_samples_host_cases",
       "nurbs_record_host_cases",
-      "preview_compute_polycurve_stitch"
+      "preview_compute_polycurve_stitch",
+      "preview_compute_exact_admission"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -420,7 +421,8 @@
       "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
       "native/pure_core/tests/line_samples_host_cases.rs",
       "native/pure_core/tests/nurbs_record_host_cases.rs",
-      "native/pure_core/tests/preview_compute_polycurve_stitch.rs"
+      "native/pure_core/tests/preview_compute_polycurve_stitch.rs",
+      "native/pure_core/tests/preview_compute_exact_admission.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -432,7 +434,8 @@
       "native/pure_core/src/options_prompt.rs",
       "native/pure_core/src/options_coerce.rs",
       "native/pure_core/src/coords_message.rs",
-      "native/pure_core/src/preview_compute_polycurve_stitch.rs"
+      "native/pure_core/src/preview_compute_polycurve_stitch.rs",
+      "native/pure_core/src/preview_compute_exact_admission.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
