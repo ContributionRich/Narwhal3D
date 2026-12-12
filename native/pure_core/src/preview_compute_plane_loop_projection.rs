@@ -14,6 +14,7 @@
 //! explicitly without partial writes.
 
 use std::mem::size_of;
+use std::ptr;
 
 /// Null, misaligned, overflowing, or overlapping ABI pointer/span.
 pub const ERR_NULL: i32 = -1;
@@ -163,9 +164,10 @@ pub fn project_to_plane(
 ///
 /// # Safety
 /// `normal` must reference 3 readable `f64` values, `out_basis` must reference
-/// 6 exclusively writable `f64` values, and `out_values` must reference 1
-/// exclusively writable `u64` value. All three spans must be aligned and
-/// mutually non-overlapping.
+/// 6 exclusively writable `f64` slots (uninitialized storage such as `MaybeUninit`
+/// is supported), and `out_values` must reference 1 exclusively writable `u64`
+/// slot (uninitialized storage is supported). All three spans must be aligned
+/// and mutually non-overlapping.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_display_plane_basis_v1(
     normal: *const f64,
@@ -183,26 +185,26 @@ pub unsafe extern "C" fn narwhal_pure_core_display_plane_basis_v1(
     {
         return ERR_NULL;
     }
-    let Some(count) = (unsafe { crate::checked_slice_mut(out_values, 1) }) else {
-        return ERR_NULL;
-    };
-    count[0] = 0;
+    // SAFETY: `out_values` is aligned, non-null, and disjoint from `normal` and
+    // `out_basis`; `ptr::write` supports uninitialized caller output storage.
+    unsafe {
+        ptr::write(out_values, 0);
+    }
     let Some(n_slice) = (unsafe { crate::checked_slice(normal, 3) }) else {
-        return ERR_NULL;
-    };
-    let Some(out_slice) = (unsafe { crate::checked_slice_mut(out_basis, 6) }) else {
         return ERR_NULL;
     };
     let Ok((u, v)) = plane_basis([n_slice[0], n_slice[1], n_slice[2]]) else {
         return ERR_INPUT;
     };
-    out_slice[0] = u[0];
-    out_slice[1] = u[1];
-    out_slice[2] = u[2];
-    out_slice[3] = v[0];
-    out_slice[4] = v[1];
-    out_slice[5] = v[2];
-    count[0] = 6;
+    let basis = [u[0], u[1], u[2], v[0], v[1], v[2]];
+    // SAFETY: `out_basis` and `out_values` were validated for alignment,
+    // non-null, required span length, and pairwise non-overlap. Publishing via
+    // `copy_nonoverlapping` and `ptr::write` avoids forming `&mut [T]` over
+    // potentially uninitialized caller storage.
+    unsafe {
+        ptr::copy_nonoverlapping(basis.as_ptr(), out_basis, 6);
+        ptr::write(out_values, 6);
+    }
     0
 }
 
@@ -219,8 +221,9 @@ pub unsafe extern "C" fn narwhal_pure_core_display_plane_basis_v1(
 /// Non-empty spans must be live, aligned, and non-overlapping. `origin`,
 /// `u_axis`, and `v_axis` each span 3 readable `f64` values. `points3d` spans
 /// `point_count * 3` readable `f64` values. `output` spans `output_capacity`
-/// exclusively writable `f64` values, and `out_points` spans 1 exclusively
-/// writable `u64` value.
+/// exclusively writable `f64` slots (uninitialized storage such as `MaybeUninit`
+/// is supported), and `out_points` spans 1 exclusively writable `u64` slot
+/// (uninitialized storage is supported).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_display_project_to_plane_v1(
@@ -246,8 +249,10 @@ pub unsafe extern "C" fn narwhal_pure_core_display_project_to_plane_v1(
         return ERR_NULL;
     }
     if point_count > MAX_POINTS {
-        if let Some(count) = unsafe { crate::checked_slice_mut(out_points, 1) } {
-            count[0] = 0;
+        // SAFETY: `out_points` is aligned, non-null, and disjoint from read
+        // inputs; `ptr::write` supports uninitialized caller output storage.
+        unsafe {
+            ptr::write(out_points, 0);
         }
         return ERR_INPUT;
     }
@@ -255,19 +260,28 @@ pub unsafe extern "C" fn narwhal_pure_core_display_project_to_plane_v1(
     let needed = point_count * 2;
     if !crate::raw_span_is_valid(points3d, in_len)
         || ranges_overlap(out_points, 1, points3d, in_len)
+    {
+        return ERR_NULL;
+    }
+    if output_capacity < needed {
+        // SAFETY: `out_points` is aligned, non-null, and disjoint from inputs;
+        // `output` is not accessed when capacity is insufficient.
+        unsafe {
+            ptr::write(out_points, 0);
+        }
+        return ERR_SIZE;
+    }
+    if !crate::raw_span_is_valid(output.cast_const(), needed)
         || ranges_overlap(out_points, 1, output, needed)
     {
         return ERR_NULL;
     }
-    let Some(count) = (unsafe { crate::checked_slice_mut(out_points, 1) }) else {
-        return ERR_NULL;
-    };
-    count[0] = 0;
-    if output_capacity < needed {
-        return ERR_SIZE;
+    // SAFETY: `out_points` is aligned, non-null, and disjoint from every input
+    // and output span.
+    unsafe {
+        ptr::write(out_points, 0);
     }
-    if !crate::raw_span_is_valid(output.cast_const(), needed)
-        || ranges_overlap(output, needed, points3d, in_len)
+    if ranges_overlap(output, needed, points3d, in_len)
         || ranges_overlap(output, needed, origin, 3)
         || ranges_overlap(output, needed, u_axis, 3)
         || ranges_overlap(output, needed, v_axis, 3)
@@ -286,9 +300,6 @@ pub unsafe extern "C" fn narwhal_pure_core_display_project_to_plane_v1(
     let Some(pts_slice) = (unsafe { crate::checked_slice(points3d, in_len) }) else {
         return ERR_NULL;
     };
-    let Some(out_slice) = (unsafe { crate::checked_slice_mut(output, needed) }) else {
-        return ERR_NULL;
-    };
 
     let o_arr = [o_slice[0], o_slice[1], o_slice[2]];
     let u_arr = [u_slice[0], u_slice[1], u_slice[2]];
@@ -304,14 +315,24 @@ pub unsafe extern "C" fn narwhal_pure_core_display_project_to_plane_v1(
         }
     }
 
-    // Pass 2: publish all validated coordinates transactionally.
-    for (chunk, dst) in pts_slice.chunks_exact(3).zip(out_slice.chunks_exact_mut(2)) {
+    // Pass 2: publish all validated coordinates transactionally via raw `ptr::write`
+    // without forming `&mut [f64]` over potentially uninitialized caller storage.
+    for (idx, chunk) in pts_slice.chunks_exact(3).enumerate() {
         if let Ok([pu, pv]) = project_one([chunk[0], chunk[1], chunk[2]], o_arr, u_arr, v_arr) {
-            dst[0] = pu;
-            dst[1] = pv;
+            let dst_offset = idx * 2;
+            // SAFETY: `output` spans `needed = point_count * 2` aligned, writable
+            // `f64` slots disjoint from all inputs and `out_points`, and
+            // `dst_offset + 1 < needed`.
+            unsafe {
+                ptr::write(output.add(dst_offset), pu);
+                ptr::write(output.add(dst_offset + 1), pv);
+            }
         }
     }
-    count[0] = point_count as u64;
+    // SAFETY: `out_points` was validated as aligned, non-null, and disjoint.
+    unsafe {
+        ptr::write(out_points, point_count as u64);
+    }
     0
 }
 
@@ -350,5 +371,70 @@ mod tests {
             plane_basis([1e-16, 0.0, 0.0]),
             Ok(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
         );
+    }
+
+    #[test]
+    fn c_abi_accepts_maybe_uninit_outputs_and_preserves_sentinels() {
+        use std::mem::MaybeUninit;
+
+        let normal = [0.0_f64, 0.0, 2.0];
+        let mut basis = [MaybeUninit::<f64>::uninit(); 6];
+        let mut count = MaybeUninit::<u64>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_display_plane_basis_v1(
+                normal.as_ptr(),
+                basis.as_mut_ptr().cast::<f64>(),
+                count.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(unsafe { count.assume_init() }, 6);
+        assert_eq!(
+            basis.map(|v| unsafe { v.assume_init() }),
+            [0.0, -1.0, 0.0, 1.0, 0.0, 0.0]
+        );
+
+        let pts = [11.0_f64, 22.0, 30.0, 9.0, 20.0, 34.0];
+        let origin = [10.0_f64, 20.0, 30.0];
+        let u = [0.0_f64, -1.0, 0.0];
+        let v = [1.0_f64, 0.0, 0.0];
+        let mut out = [MaybeUninit::<f64>::uninit(); 4];
+        let mut out_pts = MaybeUninit::<u64>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_display_project_to_plane_v1(
+                pts.as_ptr(),
+                2,
+                origin.as_ptr(),
+                u.as_ptr(),
+                v.as_ptr(),
+                out.as_mut_ptr().cast::<f64>(),
+                out.len(),
+                out_pts.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(unsafe { out_pts.assume_init() }, 2);
+        assert_eq!(
+            out.map(|x| unsafe { x.assume_init() }),
+            [-2.0, 1.0, 0.0, -1.0]
+        );
+
+        let mut sentinel = [-999.0_f64; 4];
+        let mut short_pts = MaybeUninit::<u64>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_display_project_to_plane_v1(
+                pts.as_ptr(),
+                2,
+                origin.as_ptr(),
+                u.as_ptr(),
+                v.as_ptr(),
+                sentinel.as_mut_ptr(),
+                3,
+                short_pts.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, ERR_SIZE);
+        assert_eq!(unsafe { short_pts.assume_init() }, 0);
+        assert_eq!(sentinel, [-999.0_f64; 4]);
     }
 }

@@ -4,6 +4,8 @@
 //! refusal/empty-stage cases, and transactional C ABI safety tests for
 //! `preview_compute_plane_loop_projection`.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::earclip::ear_clip;
 use narwhal_pure_core::preview_compute_plane_loop_projection::{
     narwhal_pure_core_display_plane_basis_v1, narwhal_pure_core_display_project_to_plane_v1,
@@ -400,4 +402,169 @@ fn c_abi_project_transactional_capacity_overlap_and_bounds() {
         },
         ERR_NULL
     );
+}
+
+#[test]
+fn c_abi_maybe_uninit_outputs_and_short_or_error_sentinel_controls() {
+    // 1. plane_basis: uninitialized MaybeUninit<f64> and MaybeUninit<u64> succeed (OK).
+    let normal = [0.0_f64, 0.0, 2.0];
+    let mut uninit_basis = [MaybeUninit::<f64>::uninit(); 6];
+    let mut uninit_basis_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_plane_basis_v1(
+            normal.as_ptr(),
+            uninit_basis.as_mut_ptr().cast::<f64>(),
+            uninit_basis_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, 0);
+    assert_eq!(unsafe { uninit_basis_count.assume_init() }, 6);
+    let got_basis: Vec<f64> = uninit_basis
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(got_basis, vec![0.0, -1.0, 0.0, 1.0, 0.0, 0.0]);
+
+    // plane_basis error control: MaybeUninit count receives 0 and sentinel basis stays untouched.
+    let bad_normal = [f64::NAN, 0.0, 1.0];
+    let mut sentinel_basis = [-777.0_f64; 6];
+    let mut err_basis_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_plane_basis_v1(
+            bad_normal.as_ptr(),
+            sentinel_basis.as_mut_ptr(),
+            err_basis_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_INPUT);
+    assert_eq!(unsafe { err_basis_count.assume_init() }, 0);
+    assert_eq!(sentinel_basis, [-777.0_f64; 6]);
+
+    // 2. project_to_plane: uninitialized MaybeUninit<f64> (with excess capacity) and MaybeUninit<u64> succeed (OK).
+    let origin = [10.0_f64, 20.0, 30.0];
+    let u = [0.0_f64, -1.0, 0.0];
+    let v = [1.0_f64, 0.0, 0.0];
+    let pts = [11.0_f64, 22.0, 30.0, 9.0, 20.0, 34.0];
+    let mut uninit_coords = [
+        MaybeUninit::<f64>::uninit(),
+        MaybeUninit::<f64>::uninit(),
+        MaybeUninit::<f64>::uninit(),
+        MaybeUninit::<f64>::uninit(),
+        MaybeUninit::new(-555.0_f64),
+        MaybeUninit::new(-555.0_f64),
+    ];
+    let mut uninit_pts_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_project_to_plane_v1(
+            pts.as_ptr(),
+            2,
+            origin.as_ptr(),
+            u.as_ptr(),
+            v.as_ptr(),
+            uninit_coords.as_mut_ptr().cast::<f64>(),
+            uninit_coords.len(),
+            uninit_pts_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, 0);
+    let written_pts = unsafe { uninit_pts_count.assume_init() };
+    assert_eq!(written_pts, 2);
+    let got_coords: Vec<f64> = uninit_coords[..4]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(got_coords, vec![-2.0, 1.0, 0.0, -1.0]);
+    // Excess slots beyond needed=4 remain untouched.
+    assert_eq!(unsafe { uninit_coords[4].assume_init() }, -555.0);
+    assert_eq!(unsafe { uninit_coords[5].assume_init() }, -555.0);
+
+    // Empty stage with MaybeUninit out_points and null output succeeds with 0.
+    let mut empty_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_project_to_plane_v1(
+            std::ptr::null(),
+            0,
+            origin.as_ptr(),
+            u.as_ptr(),
+            v.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            empty_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, 0);
+    assert_eq!(unsafe { empty_count.assume_init() }, 0);
+
+    // Short buffer (ERR_SIZE) with MaybeUninit out_points and sentinel output leaves sentinel untouched.
+    let mut sentinel_coords = [-888.0_f64; 4];
+    let mut short_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_project_to_plane_v1(
+            pts.as_ptr(),
+            2,
+            origin.as_ptr(),
+            u.as_ptr(),
+            v.as_ptr(),
+            sentinel_coords.as_mut_ptr(),
+            3,
+            short_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_SIZE);
+    assert_eq!(unsafe { short_count.assume_init() }, 0);
+    assert_eq!(sentinel_coords, [-888.0_f64; 4]);
+
+    // Null/zero-capacity query control (ERR_SIZE) with MaybeUninit out_points sets 0.
+    let mut query_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_project_to_plane_v1(
+            pts.as_ptr(),
+            2,
+            origin.as_ptr(),
+            u.as_ptr(),
+            v.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            query_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_SIZE);
+    assert_eq!(unsafe { query_count.assume_init() }, 0);
+
+    // Non-finite input error control (ERR_INPUT) with MaybeUninit out_points leaves sentinel untouched.
+    let bad_pts = [11.0_f64, 22.0, 30.0, f64::INFINITY, 20.0, 34.0];
+    let mut err_pts_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_project_to_plane_v1(
+            bad_pts.as_ptr(),
+            2,
+            origin.as_ptr(),
+            u.as_ptr(),
+            v.as_ptr(),
+            sentinel_coords.as_mut_ptr(),
+            sentinel_coords.len(),
+            err_pts_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_INPUT);
+    assert_eq!(unsafe { err_pts_count.assume_init() }, 0);
+    assert_eq!(sentinel_coords, [-888.0_f64; 4]);
+
+    // MAX_POINTS + 1 error control (ERR_INPUT) with MaybeUninit out_points leaves sentinel untouched.
+    let mut max_pts_count = MaybeUninit::<u64>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_display_project_to_plane_v1(
+            pts.as_ptr(),
+            MAX_POINTS + 1,
+            origin.as_ptr(),
+            u.as_ptr(),
+            v.as_ptr(),
+            sentinel_coords.as_mut_ptr(),
+            sentinel_coords.len(),
+            max_pts_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_INPUT);
+    assert_eq!(unsafe { max_pts_count.assume_init() }, 0);
+    assert_eq!(sentinel_coords, [-888.0_f64; 4]);
 }
