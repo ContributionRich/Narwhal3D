@@ -421,6 +421,7 @@
       "native/pure_core/src/coil.rs",
       "native/pure_core/src/command_search.rs",
       "native/pure_core/src/conic_modes.rs",
+      "native/pure_core/src/cplane.rs",
       "native/pure_core/src/cplane_ops.rs",
       "native/pure_core/src/curve_fillet.rs",
       "native/pure_core/src/curvex.rs",

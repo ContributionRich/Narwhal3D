@@ -3321,6 +3321,68 @@
       },
       "issue": 479,
       "note": "Deleted Python bool parsing/formatting, value coercion, %g option formatting, and key_split bodies inside these public host functions (bytes counted in options-python-coerce-helpers)."
+    },
+    {
+      "id": "cplane-frame-and-ray-math",
+      "python_file": "narwhal3d/cplane.py",
+      "symbols": [
+        "dot",
+        "cross",
+        "normalize",
+        "CPlane.__init__",
+        "CPlane.zaxis",
+        "CPlane.to_world",
+        "CPlane.from_world",
+        "CPlane.vector_to_world",
+        "CPlane.elevated",
+        "CPlane.__eq__",
+        "from_camera",
+        "ray_axis_point",
+        "ray_plane_intersect"
+      ],
+      "inline": true,
+      "bytes": 4131,
+      "native_adapter": "narwhal3d/cplane.py",
+      "native_replacement": "native/pure_core/src/cplane.rs narwhal_pure_core_cplane_{abi,dot,cross,normalize,frame_init,to_world,from_world,vector_to_world,elevated,frames_equal,from_camera,ray_axis_point,ray_plane_intersect}",
+      "status": "retired",
+      "reachable": "none: narwhal3d/cplane.py delegates all vector, frame, camera-plane, and ray math to narwhal_pure_core_cplane_* and fails closed with CPlaneCoreUnavailable when the native library or ABI is unavailable",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/cplane.rs",
+          "spike/test_cplane_options.py",
+          "spike/test_native_pickconstraint.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/cplane.rs from_camera flips cross(neg_d, x) -> cross(x, neg_d): cplane::tests::from_camera_six_standard_views_and_skewed_perspective RED (view_align=-1) and spike/test_cplane_options.py RED (66/67)",
+          "native/pure_core/src/cplane.rs ray_plane_intersect denom.abs() < RAY_PLANE_EPS -> denom.abs() < 0.0: cplane::tests::ray_plane_intersect_hit_parallel_and_behind RED (near-parallel toward plane z=-1e-12)"
+        ]
+      },
+      "issue": 472,
+      "note": "Inline: deleted all Python vector, frame, camera-plane, and ray math bodies from dot, cross, normalize, CPlane, from_camera, ray_axis_point, and ray_plane_intersect; thin fail-closed ctypes wrappers remain."
+    },
+    {
+      "id": "cplane-eps-constant",
+      "python_file": "narwhal3d/cplane.py",
+      "symbols": [
+        "_EPS"
+      ],
+      "bytes": 12,
+      "native_adapter": "narwhal3d/cplane.py",
+      "native_replacement": "native/pure_core/src/cplane.rs NORM_EPS and RAY_PLANE_EPS",
+      "status": "retired",
+      "reachable": "none: epsilon tolerance is owned by native/pure_core/src/cplane.rs",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/cplane.rs",
+          "spike/test_cplane_options.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/cplane.rs from_camera flips cross(neg_d, x) -> cross(x, neg_d): cplane::tests::from_camera_six_standard_views_and_skewed_perspective RED and spike/test_cplane_options.py RED",
+          "native/pure_core/src/cplane.rs ray_plane_intersect denom.abs() < RAY_PLANE_EPS -> denom.abs() < 0.0: cplane::tests::ray_plane_intersect_hit_parallel_and_behind RED (near-parallel toward plane z=-1e-12)"
+        ]
+      },
+      "issue": 472,
+      "note": "Deleted Python _EPS constant once normalize and ray_plane_intersect moved to native/pure_core/src/cplane.rs."
     }
   ]
 }

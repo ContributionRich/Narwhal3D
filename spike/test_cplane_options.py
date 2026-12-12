@@ -329,12 +329,81 @@ def _run_native_and_history_tests():
                 missing_hist,
                 "Missing native library refuses CPlaneHistory without Python fallback",
             )
+            cplane.reload_binding()
+            missing_math = False
+            try:
+                cplane.from_camera((0, 0, -1), (0, 1, 0))
+            except cplane.CPlaneCoreUnavailable:
+                missing_math = True
+            check(
+                missing_math,
+                "Missing native library raises CPlaneCoreUnavailable for cplane math",
+            )
         finally:
             if saved_env is None:
                 os.environ.pop("NARWHAL_PURE_CORE", None)
             else:
                 os.environ["NARWHAL_PURE_CORE"] = saved_env
             native_ops.reload_binding()
+            cplane.reload_binding()
+
+        # 6b. Direct Rust cplane math via narwhal3d/cplane.py
+        cam_cases = (
+            ("Top", (0, 0, -1), (0, 1, 0), cplane.WORLD_TOP),
+            ("Bottom", (0, 0, 1), (0, 1, 0), cplane.WORLD_BOTTOM),
+            ("Front", (0, 1, 0), (0, 0, 1), cplane.WORLD_FRONT),
+            ("Back", (0, -1, 0), (0, 0, 1), cplane.WORLD_BACK),
+            ("Right", (-1, 0, 0), (0, 0, 1), cplane.WORLD_RIGHT),
+            ("Left", (1, 0, 0), (0, 0, 1), cplane.WORLD_LEFT),
+        )
+        cam_ok = all(
+            (p := cplane.from_camera(d, u)) is not None
+            and p == want
+            and _is_orthonormal(p, 1e-15)
+            and _dot(_cross(p.xaxis, p.yaxis), p.zaxis) > 0.999999999999999
+            for _, d, u, want in cam_cases
+        )
+        skew = cplane.from_camera((-1.2, 2.3, -1.7), (0.35, -0.15, 1.0), (3.5, -2.25, 7.0))
+        d_u = _unit((-1.2, 2.3, -1.7))
+        skew_ok = (
+            skew is not None
+            and _is_orthonormal(skew, 1e-15)
+            and _dot(_cross(skew.xaxis, skew.yaxis), (-d_u[0], -d_u[1], -d_u[2])) > 0.999999999999999
+            and cplane.from_camera((0, 0, 1), (0, 0, 1)) is None
+        )
+        check(cam_ok and skew_ok, "DLL cplane.from_camera matches 6 standard views + skewed perspective")
+
+        rp_hit = cplane.ray_plane_intersect((1, 2, 10), (0.5, -1, -2.5), (0, 0, 5), (0, 0, 1))
+        rp_par = cplane.ray_plane_intersect((0, 0, 5), (1, 0, 0), (0, 0, 0), (0, 0, 1))
+        rp_near_par_toward = cplane.ray_plane_intersect((0, 0, 5), (1, 0, -1e-12), (0, 0, 0), (0, 0, 1))
+        rp_beh = cplane.ray_plane_intersect((0, 0, 10), (0, 0, 1), (0, 0, 0), (0, 0, 1))
+        check(
+            rp_hit is not None
+            and _vec_close(rp_hit, (2, 0, 5), 1e-12)
+            and rp_par is None
+            and rp_near_par_toward is None
+            and rp_beh is None,
+            "DLL cplane.ray_plane_intersect handles hit, parallel/near-parallel miss, and behind-origin miss",
+        )
+
+        ra_pt = cplane.ray_axis_point((0, -20, 7), (0, 1, 0), (0, 0, 0), (0, 0, 1))
+        ra_par = cplane.ray_axis_point((1, 0, 0), (0, 0, 2), (0, 0, 0), (0, 0, 1))
+        check(
+            ra_pt is not None and _vec_close(ra_pt, (0, 0, 7), 1e-12) and ra_par is None,
+            "DLL cplane.ray_axis_point handles skew-line closest approach and parallel miss",
+        )
+
+        wp = (-12.5, 7.25, 3.125)
+        rt_ok = (
+            _vec_close(skew.to_world(*skew.from_world(wp)), wp, 1e-12)
+            and _vec_close(
+                skew.moved_to((0, 0, 0)).from_world(skew.vector_to_world(2.0, -3.0, 4.0)),
+                (2.0, -3.0, 4.0),
+                1e-12,
+            )
+            and _vec_close(cplane.WORLD_TOP.elevated(3.5).origin, (0, 0, 3.5), 1e-12)
+        )
+        check(rt_ok, "DLL cplane to_world/from_world/vector_to_world/elevated round-trip within 1e-12")
 
         # 7. Rust-owned bounded per-viewport CPlaneHistory
         hist = cplane.CPlaneHistory(max_entries=3)

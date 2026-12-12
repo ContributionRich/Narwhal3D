@@ -1588,6 +1588,7 @@
       "native/pure_core/src/dxf_approx.rs",
       "native/pure_core/src/handlecurve.rs",
       "native/pure_core/src/handlecurve_spec.rs",
+      "native/pure_core/src/cplane.rs",
       "native/pure_core/src/cplane_ops.rs",
       "native/pure_core/src/picture_frame.rs",
       "native/pure_core/src/picture_metadata.rs",

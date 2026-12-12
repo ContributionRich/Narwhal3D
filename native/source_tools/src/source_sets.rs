@@ -370,6 +370,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/circle_modes.rs",
             "native/pure_core/src/coil.rs",
             "native/pure_core/src/command_search.rs",
+            "native/pure_core/src/cplane.rs",
             "native/pure_core/src/cplane_ops.rs",
             "narwhal3d/native_cplane_ops.py",
             "native/pure_core/src/curve_fillet.rs",
