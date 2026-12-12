@@ -390,6 +390,8 @@ fn aabb_rects(
 }
 
 /// `narwhal_nearest_projected_polylines_f64`.
+type OptionalNearHit = Option<(u64, f64, f64)>;
+
 fn projected_near(
     matrix: &[f64],
     points: &[f64],
@@ -398,7 +400,7 @@ fn projected_near(
     width: f64,
     height: f64,
     mouse: [f64; 2],
-) -> (i32, Vec<Option<(u64, f64, f64)>>) {
+) -> (i32, Vec<OptionalNearHit>) {
     let mut segments = vec![0u64; curve_count];
     let mut parameters = vec![0.0f64; curve_count];
     let mut distances = vec![0.0f64; curve_count];
