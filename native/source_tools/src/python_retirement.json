@@ -554,6 +554,9 @@
       "evidence": {
         "tests": [
           "native/pure_core/tests/arclength_record_frozen.rs",
+          "native/pure_core/tests/arclength_record_frozen.rs::test_17_source_arc_analytic_total_and_end_tolerance_snap",
+          "native/pure_core/tests/arclength_record_frozen.rs::test_17_straight_polyline_literal_inverse_controls",
+          "native/pure_core/tests/arclength_record_frozen.rs::test_17_fixture_pins_counts_schema_and_lf_sha256_and_rejects_tamper",
           "native/pure_core/tests/fixtures/arclength_record_frozen_linux.txt",
           "native/pure_core/tests/arclength_golden.rs",
           "spike/test_native_arclength.py",
