@@ -41,6 +41,10 @@
 //! - `PlanV1::validate` re-checks the version, correlation, bounds, expected
 //!   operands, the `consume_ids == []` EdgeSrf invariant and every boundary
 //!   and surface fact before a plan can be treated as complete.
+//!   `StepV1::validate` additionally cross-checks the nested plan, service
+//!   request and error correlations against the step correlation, and
+//!   `ServiceReplyV1::validate` cross-checks a `NamedRefusal` correlation
+//!   against the reply's service correlation.
 //!
 //! OURS (not documented by the reference): the typed records, the
 //! request/reply correlation, the authority/geometry-kind compatibility
@@ -477,18 +481,51 @@ pub mod v1 {
             }
             validate_correlation_identity(&self.correlation)?;
             match &self.outcome {
-                StepOutcomeV1::Ready { plan } => plan.validate(),
-                StepOutcomeV1::AwaitService { request } => request.validate(),
+                StepOutcomeV1::Ready { plan } => {
+                    if plan.correlation != self.correlation {
+                        return Err(make_error(
+                            ErrorCodeV1::InvalidIdentity,
+                            Some(self.correlation),
+                            FamilyFieldV1::Correlation,
+                            "EdgeSrf: plan correlation does not match the step correlation",
+                            true,
+                        ));
+                    }
+                    plan.validate()
+                }
+                StepOutcomeV1::AwaitService { request } => {
+                    request.validate()?;
+                    let service = &request.correlation;
+                    if service.session_id != self.correlation.session_id
+                        || service.document_id != self.correlation.document_id
+                        || service.base_revision != self.correlation.document_revision
+                    {
+                        return Err(make_error(
+                            ErrorCodeV1::InvalidIdentity,
+                            Some(self.correlation),
+                            FamilyFieldV1::ServiceCorrelation,
+                            "EdgeSrf: service request correlation does not match the step correlation",
+                            true,
+                        ));
+                    }
+                    Ok(())
+                }
                 StepOutcomeV1::AwaitInput {
                     diagnostic, actions, ..
                 } => {
                     check_record_total(Some(actions.len()), Some(self.correlation))?;
                     match diagnostic {
-                        Some(diagnostic) => validate_error_envelope(diagnostic),
+                        Some(diagnostic) => {
+                            validate_error_envelope(diagnostic)?;
+                            check_error_correlation_matches(diagnostic, &self.correlation)
+                        }
                         None => Ok(()),
                     }
                 }
-                StepOutcomeV1::Refused { error, .. } => validate_error_envelope(error),
+                StepOutcomeV1::Refused { error, .. } => {
+                    validate_error_envelope(error)?;
+                    check_error_correlation_matches(error, &self.correlation)
+                }
                 _ => Ok(()),
             }
         }
@@ -540,7 +577,23 @@ pub mod v1 {
                     validate_exact_surface(surface, None, ErrorCodeV1::ReplyMismatch)
                 }
                 FamilyServiceResultV1::NamedRefusal { error } => {
-                    validate_named_refusal(error, None)
+                    validate_named_refusal(error, None)?;
+                    if let Some(correlation) = &error.correlation {
+                        if correlation.session_id != self.correlation.session_id
+                            || correlation.document_id != self.correlation.document_id
+                            || correlation.document_revision != self.correlation.base_revision
+                        {
+                            return Err(make_error(
+                                ErrorCodeV1::ReplyMismatch,
+                                None,
+                                FamilyFieldV1::NamedRefusal,
+                                "EdgeSrf: named refusal correlation does not match the \
+                                 service reply correlation",
+                                true,
+                            ));
+                        }
+                    }
+                    Ok(())
                 }
             }
         }
@@ -739,6 +792,29 @@ pub mod v1 {
         check_text_len(error.diagnostic.len(), error.correlation, FamilyFieldV1::Text)?;
         if let Some(correlation) = &error.correlation {
             validate_correlation_identity(correlation)?;
+        }
+        Ok(())
+    }
+
+    /// A nested error, when it carries a correlation, must name the same
+    /// session, document and revision as the step that carries it.
+    fn check_error_correlation_matches(
+        error: &ErrorV1,
+        expected: &CorrelationV1,
+    ) -> Result<(), ErrorV1> {
+        if let Some(correlation) = &error.correlation {
+            if correlation.session_id != expected.session_id
+                || correlation.document_id != expected.document_id
+                || correlation.document_revision != expected.document_revision
+            {
+                return Err(make_error(
+                    ErrorCodeV1::InvalidIdentity,
+                    Some(*expected),
+                    FamilyFieldV1::Correlation,
+                    "EdgeSrf: nested error correlation does not match the step correlation",
+                    true,
+                ));
+            }
         }
         Ok(())
     }
@@ -1120,6 +1196,9 @@ pub mod v1 {
             correlation,
             FamilyFieldV1::NamedRefusal,
         )?;
+        if let Some(inner) = &refusal.correlation {
+            validate_correlation_identity(inner)?;
+        }
         if refusal.code != ErrorCodeV1::ExactBuildRefused {
             return Err(make_error(
                 ErrorCodeV1::ReplyMismatch,

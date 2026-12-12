@@ -1158,6 +1158,156 @@ fn step_validate_rejects_mutated_envelopes() {
 }
 
 #[test]
+fn step_validate_rejects_nested_correlation_mutations() {
+    // Ready: the plan must carry the step's own session correlation.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    let ready = session
+        .feed(reply(
+            41,
+            3,
+            pending,
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: surface(b"S0"),
+            },
+        ))
+        .unwrap();
+    ready.validate().expect("emitted Ready step validates");
+    let mut foreign_plan = ready.clone();
+    if let StepOutcomeV1::Ready { plan } = &mut foreign_plan.outcome {
+        plan.correlation.session_id = 42;
+    }
+    assert_eq!(
+        foreign_plan.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut stale_plan = ready;
+    if let StepOutcomeV1::Ready { plan } = &mut stale_plan.outcome {
+        plan.correlation.document_revision = REV + 1;
+    }
+    assert_eq!(
+        stale_plan.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // AwaitService: the request correlation must name this session, this
+    // document and this base revision (P1: a reply/request for session A
+    // request 1 must be distinguishable from session B request 1).
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let awaiting = session
+        .feed(parsed(41, 2, ParsedInputV1::ConfirmSelection))
+        .unwrap();
+    awaiting.validate().expect("emitted AwaitService validates");
+    let mut foreign_request = awaiting.clone();
+    if let StepOutcomeV1::AwaitService { request } = &mut foreign_request.outcome {
+        request.correlation.session_id = 42;
+    }
+    assert_eq!(
+        foreign_request.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut stale_request = awaiting;
+    if let StepOutcomeV1::AwaitService { request } = &mut stale_request.outcome {
+        request.correlation.base_revision = REV + 1;
+    }
+    assert_eq!(
+        stale_request.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // AwaitInput diagnostic: a diagnostic correlated to another session
+    // does not validate inside this session's step.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0)]);
+    let diagnostic_step = session
+        .feed(parsed(41, 2, ParsedInputV1::ConfirmSelection))
+        .unwrap();
+    diagnostic_step
+        .validate()
+        .expect("emitted diagnostic step validates");
+    let mut foreign_diagnostic = diagnostic_step;
+    if let StepOutcomeV1::AwaitInput { diagnostic, .. } = &mut foreign_diagnostic.outcome {
+        if let Some(diagnostic) = diagnostic {
+            if let Some(correlation) = &mut diagnostic.correlation {
+                correlation.session_id = 42;
+            }
+        }
+    }
+    assert_eq!(
+        foreign_diagnostic.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+}
+
+#[test]
+fn service_reply_validate_and_feed_reject_foreign_or_zeroed_refusal_correlation() {
+    let service_correlation = ServiceCorrelationV1 {
+        session_id: 41,
+        service_request_id: 1,
+        document_id: DOC,
+        base_revision: REV,
+        kind: FamilyServiceKindV1::BuildEdgeSurface,
+    };
+    let refusal = |correlation: CorrelationV1| ServiceReplyV1 {
+        schema_version: 1,
+        correlation: service_correlation,
+        result: FamilyServiceResultV1::NamedRefusal {
+            error: ErrorV1::new(
+                ErrorCodeV1::ExactBuildRefused,
+                Some(correlation),
+                FamilyFieldV1::NamedRefusal,
+                "EdgeSrf: the curves do not bound a surface",
+                false,
+            ),
+        },
+    };
+    // Matching session/document/revision correlation validates.
+    refusal(corr(41, 3)).validate().unwrap();
+    // A refusal correlated to another session is a reply mismatch.
+    assert_eq!(
+        refusal(corr(42, 3)).validate().unwrap_err().code,
+        ErrorCodeV1::ReplyMismatch
+    );
+    // A zeroed inner correlation identity is invalid identity.
+    let mut zeroed = corr(41, 3);
+    zeroed.session_id = 0;
+    assert_eq!(
+        refusal(zeroed).validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut nil_doc = corr(41, 3);
+    nil_doc.document_id = [0; 16];
+    assert_eq!(
+        refusal(nil_doc).validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // Through a live session the zeroed refusal is refused before use and
+    // leaves the pending request and watermark intact.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2);
+    let error = session
+        .feed(reply(
+            41,
+            3,
+            pending.correlation,
+            FamilyServiceResultV1::NamedRefusal {
+                error: ErrorV1::new(
+                    ErrorCodeV1::ExactBuildRefused,
+                    Some(zeroed),
+                    FamilyFieldV1::NamedRefusal,
+                    "EdgeSrf: the curves do not bound a surface",
+                    false,
+                ),
+            },
+        ))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCodeV1::InvalidIdentity);
+    assert_eq!(session.pending_request(), Some(&pending));
+    assert_eq!(session.next_request_id(), 3);
+    assert!(!session.is_closed());
+}
+
+#[test]
 fn aggregate_boundary_plus_surface_payload_exact_bound_preserves_pending_on_overflow() {
     // Boundary tokens total MAX_PAYLOAD_BYTES_V1 - 2, so a 2-byte surface
     // token lands the plan exactly on the aggregate bound and a 3-byte
