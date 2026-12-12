@@ -2952,6 +2952,56 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "shell-popup-paint-snapshot-math",
+      "python_file": "narwhal3d/shell_popup.py",
+      "symbols": [
+        "_intersection",
+        "region_rect",
+        "draw"
+      ],
+      "inline": true,
+      "bytes": 1825,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs narwhal_ui_popup_paint_snapshot, narwhal_ui_popup_rect_intersect, narwhal_ui_popup_region_rect",
+      "status": "retired",
+      "reachable": "none: _intersection, region_rect, and draw delegate all clipping, coordinate translation, and decoration placement to ui_core Popup Paint ABI 1 via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender RNA reads, BLF string width measurement, and GPU/BLF draw dispatch",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
+          "spike/test_shell_popup.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs body-intersection test removed before emitting row selected fill/text: literal_control_4_scrolling_utf8_and_no_hidden_selected_row RED"
+        ]
+      },
+      "issue": 829,
+      "note": "Deleted Python rectangle intersection, region coordinate translation, and visible decoration/shortcut/label clipping arithmetic from shell_popup._intersection, region_rect, and draw; retained only thin Blender GPU/BLF/RNA host dispatch."
+    },
+    {
+      "id": "workspace-overlay-region-union",
+      "python_file": "narwhal3d/workspace_overlay.py",
+      "symbols": [
+        "region"
+      ],
+      "inline": true,
+      "bytes": 38,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs narwhal_ui_workspace_bounds",
+      "status": "retired",
+      "reachable": "none: workspace_overlay.region delegates the WINDOW region union calculation to ui_core narwhal_ui_workspace_bounds via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender ui._view3d_areas() RNA reads",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
+          "spike/test_workspace_overlay.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs body-intersection test removed before emitting row selected fill/text: literal_control_4_scrolling_utf8_and_no_hidden_selected_row RED"
+        ]
+      },
+      "issue": 829,
+      "note": "Deleted Python min/max WINDOW region union calculation from workspace_overlay.region; retained only Blender area/region RNA reading."
     }
   ]
 }

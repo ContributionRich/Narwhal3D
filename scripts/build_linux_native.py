@@ -133,6 +133,8 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
     "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
+    "narwhal_ui_popup_paint_abi", "narwhal_ui_popup_paint_snapshot",
+    "narwhal_ui_popup_rect_intersect", "narwhal_ui_popup_region_rect",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
@@ -140,6 +142,7 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
     "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
     "narwhal_ui_theme_abi", "narwhal_ui_theme_query",
+    "narwhal_ui_workspace_bounds",
 )
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
@@ -163,6 +166,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
+    'src/ui_popup_paint_workspace_snapshot.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -178,6 +182,7 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/editor27_golden.rs",
     "tests/unicode28_golden.rs",
     "tests/popup28_native.rs",
+    "tests/ui_popup_paint_workspace_snapshot.rs",
     "tests/support/popup28_fixture.rs",
     "tests/data/popup28_golden.bin",
     "tests/data/popup28_golden.provenance.json",
@@ -340,6 +345,10 @@ lib.narwhal_ui_grid_render_abi.argtypes = []
 lib.narwhal_ui_grid_render_abi.restype = c.c_uint32
 if lib.narwhal_ui_grid_render_abi() != 1:
     raise RuntimeError("ui-core grid_render ABI mismatch")
+lib.narwhal_ui_popup_paint_abi.argtypes = []
+lib.narwhal_ui_popup_paint_abi.restype = c.c_uint32
+if lib.narwhal_ui_popup_paint_abi() != 1:
+    raise RuntimeError("ui-core popup_paint ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:

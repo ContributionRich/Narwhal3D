@@ -442,6 +442,61 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Popup Paint & Workspace Bounds ABI 1 (#829): region-local clipped popup
+ * decoration snapshots, rectangle intersection/translation, and read-only
+ * workspace WINDOW region union. Buffers must be valid, aligned, and pairwise
+ * non-overlapping. Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE, 3 ERR_SHORT (writes
+ * needed counts only, leaving item/text buffers untouched), 4 ERR_BOUND. */
+typedef struct NarwhalWorkspaceRegion {
+    double x, y, width, height;
+    uint32_t is_window, reserved;
+} NarwhalWorkspaceRegion;
+typedef struct NarwhalPopupPaintRequest {
+    uint64_t layout_revision, expected_layout_revision, window_id;
+    double region_bounds[4];
+    double scale, chip_radius;
+    double menu_bg[4], border_strong[4], border[4], accent[4];
+    double text[4], text_muted[4], text_disabled[4], bar_text_strong[4];
+    double danger_normal[4], danger_selected[4];
+} NarwhalPopupPaintRequest;
+typedef struct NarwhalPopupPaintPanel {
+    uint64_t row_start, row_count;
+    int64_t selected;
+    double rect[4], body[4], up[4], down[4];
+    double offset, max_scroll;
+    uint32_t title_off, title_len, flags, reserved;
+} NarwhalPopupPaintPanel;
+typedef struct NarwhalPopupPaintRow {
+    double rect[4];
+    double shortcut_width;
+    uint32_t label_off, label_len, shortcut_off, shortcut_len, flags, reserved;
+} NarwhalPopupPaintRow;
+typedef struct NarwhalPopupPaintItem {
+    uint32_t kind, panel_index;
+    int64_t row_index;
+    double rect[4];
+    double origin[2];
+    double font_size, radius;
+    double color[4], border_color[4];
+    uint32_t text_off, text_len;
+} NarwhalPopupPaintItem;
+uint32_t narwhal_ui_popup_paint_abi(void);
+uint32_t narwhal_ui_popup_rect_intersect(const double *a, const double *b,
+    double *out_rect, uint32_t *out_nonempty);
+uint32_t narwhal_ui_popup_region_rect(const double *rect, const double *origin,
+    double *out_rect);
+uint32_t narwhal_ui_workspace_bounds(const NarwhalWorkspaceRegion *regions,
+    size_t region_count, double *out_rect, uint32_t *out_nonempty);
+uint32_t narwhal_ui_popup_paint_snapshot(
+    const NarwhalPopupPaintRequest *request, size_t request_bytes,
+    const NarwhalPopupPaintPanel *panels, size_t panel_count,
+    const NarwhalPopupPaintRow *rows, size_t row_count,
+    const uint8_t *strings, size_t strings_len,
+    NarwhalPopupPaintItem *out_items, size_t item_capacity,
+    size_t *out_item_count,
+    uint8_t *out_text, size_t text_capacity,
+    size_t *out_text_bytes);
+
 #ifdef __cplusplus
 }
 #endif
