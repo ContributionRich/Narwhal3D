@@ -455,6 +455,7 @@
       "native/pure_core/src/offset_boundary.rs",
       "native/pure_core/src/offset_corners.rs",
       "native/pure_core/src/offset_shell.rs",
+      "native/pure_core/src/preview_compute_trim_loop_display.rs",
       "native/pure_core/src/primitive_modes.rs",
       "native/pure_core/src/print2d.rs",
       "native/pure_core/src/pipe_options.rs",
