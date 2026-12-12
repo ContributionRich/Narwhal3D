@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "ui-sweep-marker-draw-hit",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_sweep_direction_markers",
+        "_draw_sweep_orientation_guides",
+        "_sweep_orientation_click"
+      ],
+      "bytes": 1120,
+      "native_adapter": "narwhal3d/native_sweep_markers.py",
+      "native_replacement": "native/ui_core/src/ui_sweep_marker_draw_hit.rs sweep_marker_snapshot, marker_hit, narwhal_ui_sweep_marker_snapshot, narwhal_ui_sweep_marker_hit",
+      "status": "retired",
+      "reachable": "none: Python direction normalization, shaft/arrowhead/rect/label layout math, and closed-circle hit-radius math were deleted from _sweep_direction_markers, _draw_sweep_orientation_guides, and _sweep_orientation_click; host functions keep only bpy_extras.view3d_utils.location_3d_to_region_2d projection, Blender GPU shader/text drawing, and command reverse_section dispatch, failing closed via narwhal3d/native_sweep_markers.py",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_sweep_marker_draw_hit.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_sweep_marker_draw_hit.rs overlap branch removed (return first index whenever hits nonempty): coincident_markers_return_overlap_never_first_match RED"
+        ]
+      },
+      "issue": 828,
+      "inline": true,
+      "note": "Deleted inline Python direction normalization, arrow/shaft/rect/label layout, and closed-circle hit-radius math in _sweep_direction_markers, _draw_sweep_orientation_guides, and _sweep_orientation_click; host callbacks now consume one revisioned native/ui_core snapshot fail-closed through narwhal3d/native_sweep_markers.py."
     }
   ]
 }

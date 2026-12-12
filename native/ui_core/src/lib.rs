@@ -48,6 +48,7 @@ mod transcript;
 mod transcript_ffi;
 #[cfg(test)]
 mod transcript_tests;
+pub mod ui_sweep_marker_draw_hit;
 mod unicode16;
 use editor::TextField;
 use std::collections::BTreeMap;

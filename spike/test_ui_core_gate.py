@@ -50,6 +50,9 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_ui_modal_abi', 'narwhal_ui_modal_guard', 'narwhal_ui_modal_plan',
            'narwhal_ui_route_abi', 'narwhal_ui_route_console',
            'narwhal_ui_scale_compute',
+           'narwhal_ui_sweep_marker_abi', 'narwhal_ui_sweep_marker_create',
+           'narwhal_ui_sweep_marker_destroy', 'narwhal_ui_sweep_marker_hit',
+           'narwhal_ui_sweep_marker_snapshot',
            'narwhal_ui_text_caret_xy', 'narwhal_ui_text_index_at', 'narwhal_ui_text_layout_abi',
            'narwhal_ui_text_metrics_create', 'narwhal_ui_text_metrics_destroy',
            'narwhal_ui_text_metrics_set_epoch', 'narwhal_ui_text_metrics_stats',
@@ -89,6 +92,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
     lib.narwhal_ui_curve_pass_abi = lambda: 1
+    lib.narwhal_ui_sweep_marker_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     for name in missing:
@@ -241,7 +245,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 77)
+            self.assertEqual(len(before), 79)
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)
