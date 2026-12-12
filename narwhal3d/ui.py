@@ -12600,30 +12600,32 @@ def _show_cmdbar_header():
 #: without padding the bar out. Too small clips text; too large wastes the strip.
 #: The gate that matters is not this number but that the row does not MOVE, which
 #: the live-window UI checks asserts from real pixels.
-STATUSBAR_UNITS_PER_CHAR = 0.42
-
-#: Panes whose MODE we have not built. Drawn, but clicking one says so.
-STATUSBAR_UNIMPLEMENTED = frozenset({
-    "planar", "smarttrack",
-    "auto_cplane", "record_history", "filter", "info",
+_STATUSBAR_LAZY_ATTRS = frozenset({
+    "STATUSBAR_UNITS_PER_CHAR",
+    "STATUSBAR_UNIMPLEMENTED",
+    "STATUSBAR_RIGHT_CLICK_MENUS",
+    "STATUS_UNIT_OPTIONS",
+    "STATUS_TOLERANCES",
 })
 
-#: True when the coordinate readout shows CPlane coordinates, False for world.
-#: "The construction plane/world coordinates toggle."
-_statusbar_cplane_mode = True
 
-#: The last cursor location seen in a viewport, in world coordinates, or None.
-#: "The x/y/z coordinates of the mouse cursor location."
+def __getattr__(name):
+    if name in _STATUSBAR_LAZY_ATTRS:
+        return getattr(sbar, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+_statusbar_cplane_mode = True
 _statusbar_cursor = None
 
 
 def statusbar_cplane_mode():
-    """True when the readout is in CPlane coordinates, False for World."""
+    """Host state accessor (Blender viewport/statusbar): True for CPlane, False for World."""
     return _statusbar_cplane_mode
 
 
 def set_statusbar_cursor(point):
-    """Record the cursor's world location for the readout. Returns True if changed."""
+    """Host state mutator (Blender modal pointer tracking): returns True if cursor changed."""
     global _statusbar_cursor
     new = tuple(point) if point is not None else None
     if new == _statusbar_cursor:
@@ -12632,19 +12634,11 @@ def set_statusbar_cursor(point):
     return True
 
 
-#: `_statusbar_layer_name`'s last answer for the selection: the rows it read (by
-#: identity -- a new document state is a new rows list), the selected names, the layer
-#: indices they are on.
 _statusbar_layer_cache = {"rows": None, "sel": None, "idxs": frozenset()}
 
 
 def _statusbar_layer_name():
-    """The layer the bar should show.
-
-    Verified: "If objects are selected, the Layer pane displays the layer of the
-    selected objects. If no objects are selected, the Layer pane displays the
-    current layer."
-    """
+    """Gather model layers + Blender display selection; resolve display name in Rust."""
     model = getattr(app_state, "model", None)
     if model is None:
         return None
@@ -12654,56 +12648,33 @@ def _statusbar_layer_name():
         return None
     if not layers:
         return None
-    names = [getattr(l, "name", None) or (l.get("name") if isinstance(l, dict) else None)
-             for l in layers]
-    names = [n for n in names if n]
+    names = [n for l in layers
+             if (n := getattr(l, "name", None) or (l.get("name") if isinstance(l, dict) else None))]
     if not names:
         return None
-    # the selected objects' layer, when they agree on one
     try:
         selected = [o.name for o in bridge.selected_display_objects()]
     except Exception:  # noqa: BLE001
         selected = []
+    idxs = []
     if selected:
-        # From the shared document rows, kept while rows / selection / layers stand.
-        # Large-document profiling showed that
-        # walking all 5,702 objects with a list lookup was 55 ms of EVERY status-bar
-        # redraw -- every Gumball move -- over half the time between moves.
         rows = _doc_rows()
         sel = frozenset(selected)
         c = _statusbar_layer_cache
         if c["rows"] is rows and c["sel"] == sel:
-            idxs = set(c["idxs"])
+            idxs = list(c["idxs"])
         else:
-            idxs = {r[2] for r in rows if r[0] in sel and r[2] is not None}
-            c.update(rows=rows, sel=sel, idxs=frozenset(idxs))
-        if len(idxs) == 1:
-            i = idxs.pop()
-            if 0 <= i < len(names):
-                return names[i]
-        elif len(idxs) > 1:
-            return "varies"
-    return names[0]
+            found = frozenset(r[2] for r in rows if r[0] in sel and r[2] is not None)
+            c.update(rows=rows, sel=sel, idxs=found)
+            idxs = list(found)
+    return sbar.resolve_layer_name(names, idxs)
 
 
 def statusbar_state():
-    """Live values for every pane, in the shape `statusbar.render` expects.
-
-    A pane we have no state for is left ABSENT rather than given a placeholder:
-    the pure model already renders an absent readout as its own label ("x y z",
-    "Units"), which is exactly how an idle the reference CAD application bar reads.
-    """
-    state = {}
-
-    # "The construction plane/world coordinates toggle."
-    state["cplane"] = "CPlane" if _statusbar_cplane_mode else "World"
-
-    # "The x/y/z coordinates of the mouse cursor location."
+    """Gather live host state (Blender CPlane, model, snap, gumball) for Rust rendering."""
+    state = {"cplane": "CPlane" if _statusbar_cplane_mode else "World"}
     if _statusbar_cursor is not None:
         point = _statusbar_cursor
-        # "The construction plane/world coordinates toggle" -- in CPlane mode the
-        # readout is in the ACTIVE pane's plane, which is the same transform a
-        # typed point goes through (`CPlane.from_world` is `to_world`'s inverse).
         if _statusbar_cplane_mode:
             plane = get_cplane(active_pane_area())
             if plane is not None:
@@ -12712,148 +12683,82 @@ def statusbar_state():
                 except Exception:  # noqa: BLE001
                     pass
         state["coordinates"] = point
-
-    # "The current units setting." -- the DOCUMENT's: an Inches file opened from real
-    # the reference CAD application showed "Millimeters" here (the app default was read instead).
     try:
         from . import units
-
         model = getattr(app_state, "model", None)
         doc_unit = model.unit_system() if model is not None else None
         state["units"] = doc_unit or units.default_tolerances()["unit"]
     except Exception:  # noqa: BLE001
         pass
-
     layer = _statusbar_layer_name()
     if layer:
         state["layer"] = layer
-
-    # Osnap: the pane is lit when snapping is in effect. `SnapSettings.disabled`
-    # is the reference CAD application's own Disable checkbox, so "in effect" is "not disabled".
     settings = snap_settings()
     if settings is not None:
         state["osnap"] = not settings.disabled
-
-    # Gumball is an ALIGNMENT pane: "Gumball (CPlane)" in the screenshot.
     state["gumball"] = {"on": gumball_enabled(), "alignment": gumball_alignment()}
-
     state["grid_snap"] = grid_snap_on()
-
-    # Ortho: lit while the persistent mode is on (Shift only flips it for a pick)
     state["ortho"] = bool(_ortho_on)
-
-    # the document's absolute tolerance (UI design)
     try:
         model = getattr(app_state, "model", None)
         if model is not None:
-            state["tolerance"] = (
-                f"Absolute Tolerance: {float(model.absolute_tolerance()):.6g}")
+            state["tolerance"] = sbar.format_tolerance(model.absolute_tolerance())["readout"]
     except Exception:  # noqa: BLE001
         pass
-
     return state
 
 
 def statusbar_click(pane_id):
-    """Act on a click in pane `pane_id`. Returns the message to log, or None.
-
-    Every branch either changes real state or says it cannot. Nothing here may
-    silently do nothing: a pane that looks like a button and answers nothing is
-    the exact failure mode rule 4 exists to prevent.
-    """
+    """Execute the host action decided by Rust for a left-click on `pane_id`."""
     global _statusbar_cplane_mode
-
-    if not sbar.is_clickable(pane_id):
+    settings = snap_settings() if pane_id == "osnap" else None
+    layer = _statusbar_layer_name() if pane_id == "layer" else None
+    decision = sbar.decide_click(
+        pane_id,
+        osnap_has_session=settings is not None,
+        osnap_panel_visible=osnap_panel_visible() if settings is not None else False,
+        layer_name=layer,
+        unimplemented=globals().get("STATUSBAR_UNIMPLEMENTED", sbar.STATUSBAR_UNIMPLEMENTED),
+    )
+    action = decision["action"]
+    if action == "none":
         return None
-
-    if pane_id in STATUSBAR_UNIMPLEMENTED:
-        label = sbar.pane(pane_id).label
-        return f"{label} is not implemented yet"
-
-    if pane_id == 'units':
+    if action == "message":
+        return decision["message"]
+    if action == "call_menu":
         if not bpy.app.background:
-            bpy.ops.wm.call_menu(name='NARWHAL_MT_status_units')
+            bpy.ops.wm.call_menu(name=decision["menu_name"])
         return None
-    if pane_id == "grid_snap":
+    if action == "toggle_grid_snap":
         return toggle_grid_snap()
-
-    if pane_id == 'tolerance':
-        if not bpy.app.background:
-            bpy.ops.wm.call_menu(name='NARWHAL_MT_status_tolerance')
-        return None
-
-    if pane_id == "cplane":
+    if action == "toggle_cplane":
         _statusbar_cplane_mode = not _statusbar_cplane_mode
-        mode = "CPlane" if _statusbar_cplane_mode else "World"
-        return f"Coordinate readout: {mode}"
-
-    if pane_id == "osnap":
-        settings = snap_settings()
-        if settings is None:
-            return "Osnap: no viewport session"
-        # Verified (the reference CAD application documentation, "Osnap pane"): "The Osnap controls
-        # let you select which object snaps are currently in effect. When the Osnap
-        # PANEL IS OFF, clicking the Osnap pane BRINGS UP THE PANEL. If the panel is
-        # already on, the DISABLE checkbox is toggled."
-        #
-        # We used to toggle Disable unconditionally, which is the second half of that
-        # rule applied in both cases -- so with the panel hidden the pane could never
-        # bring it back, the same shape of one-way door the Gumball had.
-        if not osnap_panel_visible():
-            set_osnap_panel_visible(True)
-            return "Osnap panel shown"
+        return f"Coordinate readout: {'CPlane' if _statusbar_cplane_mode else 'World'}"
+    if action == "show_osnap_panel":
+        set_osnap_panel_visible(True)
+        return decision["message"]
+    if action == "toggle_osnap_disabled":
         settings.disabled = not settings.disabled
         _remember_snap_preferences()
         _tag_redraw_viewports()
         return f"Osnap is {'off' if settings.disabled else 'on'}"
-
-    if pane_id == "gumball":
+    if action == "toggle_gumball":
         on = set_gumball(not gumball_enabled())
         return f"Gumball is {'on' if on else 'off'}"
-
-    if pane_id == "ortho":
-        # "clicking Ortho in the status bar ... [is a] toggle" (the reference CAD application documentation)
+    if action == "toggle_ortho":
         return toggle_ortho()
-
-    if pane_id == "layer":
-        # "Click the Layer pane to access quick controls for setting the selected
-        # objects' layer or to change layer visibility and status." That popup is
-        # not built; report the current layer rather than opening nothing.
-        return (f"Current layer: {_statusbar_layer_name() or 'none'} "
-                f"(the layer popup is not implemented yet)")
-
-    return f"{sbar.pane(pane_id).label}: not implemented yet"
-
-
-#: Which status-bar panes answer a RIGHT-click, and with what.
-#:
-#: Verified (the reference CAD application documentation): "Right-click the pane to show the
-#: Gumball menu" for the Gumball pane, and the SmartTrack / Grid Snap / Osnap panes
-#: each document their own right-click menu too. Only the Gumball one is built,
-#: because only the Gumball menu exists -- the rest report themselves.
-#:
-#: This is not a nicety. `Gumball Off` is reached FROM the menu ball, which is part
-#: of the widget, so switching the Gumball off removes the only thing that could
-#: switch it back on. the reference CAD application's answer is this pane: left-click toggles, right-click
-#: raises the menu.
-STATUSBAR_RIGHT_CLICK_MENUS = {
-    "gumball": "NARWHAL_MT_gumball",
-}
+    return decision.get("message")
 
 
 def statusbar_right_click(pane_id):
-    """Right-click on a status-bar pane. Returns the menu raised, or a message.
-
-    Returns the menu's class name when one opened, a string when the pane has no
-    built menu, and None when the pane is not clickable at all -- three distinct
-    answers, so a caller can tell "opened" from "said why not".
-    """
-    if not sbar.is_clickable(pane_id):
+    """Execute the host action decided by Rust for a right-click on `pane_id`."""
+    decision = sbar.decide_right_click(pane_id)
+    action = decision["action"]
+    if action == "none":
         return None
-    name = STATUSBAR_RIGHT_CLICK_MENUS.get(pane_id)
-    if name is None:
-        label = sbar.pane(pane_id).label
-        return f"the {label} pane's right-click menu is not implemented yet"
+    if action == "message":
+        return decision["message"]
+    name = decision["menu_name"]
     try:
         bpy.ops.wm.call_menu(name=name)
     except Exception as e:  # noqa: BLE001
@@ -12862,40 +12767,24 @@ def statusbar_right_click(pane_id):
 
 
 def _statusbar_button_context_menu(self, context):
-    """Appended to Blender's button right-click menu: the reference CAD application's pane menus.
-
-    Verified: "Right-click the pane to show the Gumball menu." A header button has
-    no right-click hook of its own, but Blender routes every button's right-click
-    through `UI_MT_button_context_menu`, and `context.button_operator` says WHICH
-    button. So the entry is added only when the button under the cursor really is
-    one of our panes -- other buttons' menus are untouched.
-
-    HONEST LIMIT, stated because it is visible: Blender's own entries (Copy Data
-    Path, Add to Quick Favourites, ...) still appear below ours. Replacing the menu
-    wholesale would mean overriding `UI_MT_button_context_menu.draw`, which would
-    strip those entries from every button in the application, not just ours. the reference CAD application's
-    pane menu has nothing under it; ours has Blender's tail.
-    """
+    """Host glue (`bpy.types.UI_MT_button_context_menu` draw hook) backed by Rust decision."""
     op = getattr(context, "button_operator", None)
     if op is None or getattr(op, "bl_rna", None) is None:
         return
     if op.bl_rna.identifier != "NARWHAL_OT_statusbar_click":
         return
     pane_id = getattr(op, "pane", "") or ""
-    menu = STATUSBAR_RIGHT_CLICK_MENUS.get(pane_id)
+    decision = sbar.decide_context_menu(pane_id)
+    action = decision["action"]
     layout = self.layout
-    if menu is None:
-        if sbar.is_clickable(pane_id):
-            row = layout.row()
-            row.enabled = False
-            row.label(text=f"{sbar.pane(pane_id).label} menu: not implemented yet")
-            layout.separator()
-        return
-    # Drawn INLINE rather than as a submenu: the reference CAD application's right-click puts you straight
-    # in the Gumball menu, and this is the path back when the widget (and therefore
-    # its menu ball) has been switched off.
-    _draw_gumball_menu_into(layout)
-    layout.separator()
+    if action == "disabled_label":
+        row = layout.row()
+        row.enabled = False
+        row.label(text=decision["label"])
+        layout.separator()
+    elif action == "inline_gumball_menu":
+        _draw_gumball_menu_into(layout)
+        layout.separator()
 
 
 def _install_statusbar_context_menu():
@@ -13645,19 +13534,17 @@ class NARWHAL_OT_maximize_viewport(Operator):
         return {"FINISHED"}
 
 
-STATUS_UNIT_OPTIONS = ('Microns', 'Millimeters', 'Centimeters', 'Meters', 'Inches', 'Feet')
-
-
 def choose_status_units(unit):
-    """Use the existing document command, including its scale-model question."""
-    if unit not in STATUS_UNIT_OPTIONS:
-        return 'Unknown document unit'
-    if app_state.active_command is not None:
-        return 'Finish or cancel the current command before changing document units'
-    if app_state.model.unit_system() == unit:
+    """Host glue (`app_state.feed_line` + redraw) backed by Rust unit validation."""
+    model = getattr(app_state, "model", None)
+    current = model.unit_system() if (app_state.active_command is None and model is not None) else None
+    decision = sbar.decide_choose_units(unit, app_state.active_command is not None, current)
+    if decision["action"] == "message":
+        return decision["message"]
+    if decision["action"] == "none":
         return None
     app_state.feed_line('-Units')
-    app_state.feed_line(unit)
+    app_state.feed_line(decision["unit"])
     _tag_redraw_statusbar()
     redraw_cmdbar()
     return f'Document units: {app_state.model.unit_system()}'
@@ -13682,33 +13569,23 @@ class NARWHAL_MT_status_units(bpy.types.Menu):
 
     def draw(self, context):
         current = app_state.model.unit_system()
-        for unit in STATUS_UNIT_OPTIONS:
+        for unit in sbar.STATUS_UNIT_OPTIONS:
             op = self.layout.operator('narwhal.status_units', text=unit,
                 icon='CHECKMARK' if unit == current else 'BLANK1')
             op.unit = unit
 
 
-# OURS: convenient numeric choices; Custom retains the full positive-value domain.
-STATUS_TOLERANCES = (0.0001, 0.001, 0.01, 0.1, 1.0)
-
-
 def choose_status_tolerance(value):
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return 'Absolute tolerance must be a finite positive number'
-    if not math.isfinite(value) or value <= 0:
-        return 'Absolute tolerance must be a finite positive number'
-    if app_state.active_command is not None:
-        return 'Finish or cancel the current command before changing tolerance'
-    # Enter at Units' unit prompt keeps the unit; the existing command owns undo
-    # and document persistence. No model scaling or unrelated setting is changed.
+    """Host glue (`app_state.feed_line` + redraw) backed by Rust tolerance validation."""
+    decision = sbar.decide_choose_tolerance(value, app_state.active_command is not None)
+    if decision["action"] == "message":
+        return decision["message"]
     app_state.feed_line('-Units')
-    app_state.feed_line(f'AbsoluteTolerance={value:.12g}')
+    app_state.feed_line(decision["command_arg"])
     app_state.feed_line('')
     _tag_redraw_statusbar()
     redraw_cmdbar()
-    return f'Absolute tolerance: {app_state.model.absolute_tolerance():.12g}'
+    return sbar.format_tolerance(app_state.model.absolute_tolerance())["log"]
 
 
 class NARWHAL_OT_status_tolerance(Operator):
@@ -13738,7 +13615,7 @@ class NARWHAL_MT_status_tolerance(bpy.types.Menu):
 
     def draw(self, context):
         current = app_state.model.absolute_tolerance()
-        values = sorted(set(STATUS_TOLERANCES + (current,)))
+        values = sorted(set(sbar.STATUS_TOLERANCES + (current,)))
         self.layout.operator_context = 'EXEC_DEFAULT'
         for value in values:
             # Keep menu decimals exact instead of round-tripping through an RNA
@@ -13791,52 +13668,34 @@ class NARWHAL_OT_statusbar_click(Operator):
 
 
 def _draw_narwhal_statusbar(self, context):
-    """Replacement body for `STATUSBAR_HT_header.draw`.
-
-    Left-to-right in the model's canonical order. A clickable pane is an operator
-    button; a lit pane is
-    drawn `depress`ed, which is Blender's rendering of "this is on" and the
-    closest thing it has to the reference CAD application's "the pane lights up when the mode is turned
-    on".
-    """
+    """Host glue (`STATUSBAR_HT_header.draw` override) consuming Rust cell layout."""
     layout = self.layout
     try:
         state = statusbar_state()
+        cells = sbar.layout_cells(
+            state,
+            coordinate_slot_w=design.COORDINATE_SLOT_W,
+            units_per_char=globals().get("STATUSBAR_UNITS_PER_CHAR", sbar.STATUSBAR_UNITS_PER_CHAR),
+            unimplemented=globals().get("STATUSBAR_UNIMPLEMENTED", sbar.STATUSBAR_UNIMPLEMENTED),
+        )
     except Exception as exc:  # noqa: BLE001
         layout.label(text=f"status bar failed: {exc!r}")
         return
-    # Separate rounded chips with a small gap (UI design), not one fused strip.
     row = layout.row(align=False)
     row.scale_y = 0.9
-    for pane in sbar.panes():
-        try:
-            text = (sbar.compact_coordinates(state.get('coordinates')) if pane.id == 'coordinates'
-                    else sbar.render(pane.id, state))
-        except Exception:  # noqa: BLE001
-            continue
-        # Each pane gets its own fixed-width cell so changing coordinate digits cannot
-        # shift the rest of the bar.
-        #
-        # Padding the coordinate STRING to a constant character count was the first
-        # attempt and it was not enough: the status bar uses a PROPORTIONAL font, so
-        # equal character counts are not equal pixel widths ("1" is narrower than
-        # "8"). The row kept shifting. Pinning the CELL with `ui_units_x` is what
-        # actually fixes it, and it fixes every pane at once rather than only the
-        # readout -- a long layer name would have moved the row too.
+    for spec in cells:
         cell = row.row(align=True)
-        cell.ui_units_x = (design.COORDINATE_SLOT_W / 20.0 if pane.id == 'coordinates'
-                           else sbar.pane_width_chars(pane.id) * STATUSBAR_UNITS_PER_CHAR)
-        if pane.id == 'coordinates':
+        cell.ui_units_x = spec["ui_units_x"]
+        text = spec["text"]
+        if spec["clip"]:
             text = _clip_text(text, _fpx(design.COORDINATE_SLOT_W - 16), _fpx(12))
-        cell.active = pane.id not in STATUSBAR_UNIMPLEMENTED
-        if pane.id == 'units':
-            cell.menu('NARWHAL_MT_status_units', text=text + '  ▾')
-        elif pane.id == 'tolerance':
-            cell.menu('NARWHAL_MT_status_tolerance', text=text + '  ▾')
-        elif pane.clickable:
-            op = cell.operator("narwhal.statusbar_click", text=text,
-                               depress=sbar.is_active(pane.id, state))
-            op.pane = pane.id
+        cell.active = spec["active"]
+        widget = spec["widget"]
+        if widget == "menu":
+            cell.menu(spec["menu_name"], text=text)
+        elif widget == "operator":
+            op = cell.operator("narwhal.statusbar_click", text=text, depress=spec["depress"])
+            op.pane = spec["id"]
         else:
             cell.label(text=text)
 

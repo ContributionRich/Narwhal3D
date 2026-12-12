@@ -52,6 +52,10 @@ pub mod sidebar_layout;
 mod sidebar_layout_ffi;
 #[cfg(test)]
 mod sidebar_layout_tests;
+mod statusbar;
+mod statusbar_ffi;
+#[cfg(test)]
+mod statusbar_tests;
 mod text_metrics;
 mod text_metrics_ffi;
 mod theme;

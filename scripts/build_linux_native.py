@@ -143,6 +143,7 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
     "narwhal_ui_sidebar_layout_abi", "narwhal_ui_sidebar_layout_query",
+    "narwhal_ui_statusbar_abi", "narwhal_ui_statusbar_eval",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
     "narwhal_ui_text_metrics_create", "narwhal_ui_text_metrics_destroy",
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
@@ -172,6 +173,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
     'src/curve_pass.rs', 'src/curve_pass_ffi.rs', 'src/curve_pass_tests.rs',
     'src/library_panel.rs', 'src/library_panel_ffi.rs', 'src/library_panel_tests.rs',
+    'src/statusbar.rs', 'src/statusbar_ffi.rs', 'src/statusbar_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
@@ -205,6 +207,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/keymap_policy_trace.provenance.json",
     "tests/data/curve_pass_golden.json",
     "tests/data/curve_pass_golden.provenance.json",
+    "tests/data/statusbar370_golden.json",
+    "tests/data/statusbar370_provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -388,6 +392,10 @@ lib.narwhal_ui_ai_panel_abi.argtypes = []
 lib.narwhal_ui_ai_panel_abi.restype = c.c_uint32
 if lib.narwhal_ui_ai_panel_abi() != 1:
     raise RuntimeError("ui-core ai_panel ABI mismatch")
+lib.narwhal_ui_statusbar_abi.argtypes = []
+lib.narwhal_ui_statusbar_abi.restype = c.c_uint32
+if lib.narwhal_ui_statusbar_abi() != 1:
+    raise RuntimeError("ui-core statusbar ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

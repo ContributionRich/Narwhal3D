@@ -986,9 +986,9 @@
       "native/source_tools/tests/backend_integration.rs",
       "rhino3dm_patches/README.md",
       "rhino3dm_patches/document_snapshot.patch",
-        "rhino3dm_patches/test_snapshot_abi.cpp",
-        "rhino3dm_patches/test_snapshot_bounds.cpp",
-        "rhino3dm_patches/test_snapshot_recovery.rs",
+      "rhino3dm_patches/test_snapshot_abi.cpp",
+      "rhino3dm_patches/test_snapshot_bounds.cpp",
+      "rhino3dm_patches/test_snapshot_recovery.rs",
       "rhino3dm_patches/build_rhino3dm.sh",
       "rhino3dm_patches/compare_loaded.sh",
       "rhino3dm_patches/mutate.sh",
@@ -1758,7 +1758,13 @@
       "native/source_tools/tests/windows_preclose_release.rs",
       "native/source_tools/tests/windows_transport.rs",
       "packaging/linux-pdf.lock.json",
-      "packaging/pdf-fonts.conf"
+      "packaging/pdf-fonts.conf",
+      "native/ui_core/src/statusbar.rs",
+      "native/ui_core/src/statusbar_ffi.rs",
+      "native/ui_core/src/statusbar_tests.rs",
+      "native/ui_core/tests/data/statusbar370_golden.json",
+      "native/ui_core/tests/data/statusbar370_provenance.json",
+      "spike/test_ui_statusbar.py"
     ]
   },
   "FORBIDDEN_EXACT": {

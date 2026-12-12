@@ -2328,7 +2328,13 @@
       "native/source_tools/tests/windows_transport.rs",
       "native/pure_core/tests/aci_colors_host_cases.rs",
       "native/pure_core/tests/metadata_host_cases.rs",
-      "native/pure_core/tests/printwidths_host_cases.rs"
+      "native/pure_core/tests/printwidths_host_cases.rs",
+      "native/ui_core/src/statusbar.rs",
+      "native/ui_core/src/statusbar_ffi.rs",
+      "native/ui_core/src/statusbar_tests.rs",
+      "native/ui_core/tests/data/statusbar370_golden.json",
+      "native/ui_core/tests/data/statusbar370_provenance.json",
+      "spike/test_ui_statusbar.py"
     ]
   },
   "RUNTIME_FILES": {

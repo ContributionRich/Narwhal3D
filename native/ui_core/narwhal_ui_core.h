@@ -565,6 +565,14 @@ uint32_t narwhal_ui_sidebar_layout_abi(void);
 uint32_t narwhal_ui_sidebar_layout_query(
     uint32_t op, const uint8_t *input, size_t input_len,
     uint8_t *output, size_t capacity, size_t *required);
+/* Status-bar ABI 1 (#370): stateless UTF-8 JSON evaluation for pane model,
+ * coordinate/compact formatting, cell layout, layer resolution, and click/
+ * right-click/context-menu/unit/tolerance decisions. Buffers are caller-owned,
+ * valid, and non-overlapping (overlap rejected with status 1 before any read/write).
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/overlap/op, 2 schema, 3 short/bound. */
+uint32_t narwhal_ui_statusbar_abi(void);
+uint32_t narwhal_ui_statusbar_eval(uint32_t op, const uint8_t *input,
+    size_t input_len, uint8_t *output, size_t capacity, size_t *required);
 
 #ifdef __cplusplus
 }

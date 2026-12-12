@@ -68,6 +68,7 @@ EXPORTS = (
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
     "narwhal_ui_sidebar_layout_abi", "narwhal_ui_sidebar_layout_query",
+    "narwhal_ui_statusbar_abi", "narwhal_ui_statusbar_eval",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
     "narwhal_ui_text_metrics_create", "narwhal_ui_text_metrics_destroy",
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
@@ -189,6 +190,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     lib.narwhal_ui_completion_abi = lambda: 1
     lib.narwhal_ui_curve_pass_abi = lambda: 1
     lib.narwhal_ui_library_panel_abi = lambda: 1
+    lib.narwhal_ui_statusbar_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     lib.narwhal_ui_ai_panel_abi = lambda: 1
@@ -209,7 +211,7 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
     data = bytearray(0x5200)
     data[:2] = b"MZ"
@@ -241,6 +243,7 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
                  "narwhal_ui_content_abi": content, "narwhal_ui_keymap_policy_abi": keymap_policy,
                  "narwhal_ui_curve_pass_abi": curve_pass, "narwhal_ui_grid_render_abi": grid_render,
                  "narwhal_ui_sidebar_layout_abi": sidebar_layout, "narwhal_ui_library_panel_abi": library_panel,
+                 "narwhal_ui_statusbar_abi": statusbar,
                  "narwhal_ui_text_layout_abi": text_layout,
                  "narwhal_ui_theme_abi": theme, "narwhal_ui_ai_panel_abi": ai_panel}.get(symbol, editor)
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
@@ -428,7 +431,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 88)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 93)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()
@@ -638,7 +641,7 @@ class UiPackaging(unittest.TestCase):
                 self.assertFalse(mac_build.reuse_output(source, output))
 
     def test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen(self):
-        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"sidebar_layout": 2}, {"library_panel": 2}, {"text_layout": 2}, {"unknown": True},
+        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"sidebar_layout": 2}, {"library_panel": 2}, {"text_layout": 2}, {"unknown": True}, {"statusbar": 2},
                  {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
         cases += [{"missing": (name,)} for name in EXPORTS]
         with tempfile.TemporaryDirectory() as directory:
