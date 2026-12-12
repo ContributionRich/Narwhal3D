@@ -643,6 +643,40 @@ fn operand_budgets_count_nested_components_without_advancing_on_rejection() {
 }
 
 #[test]
+fn the_reported_full_vector_of_nested_operands_is_rejected() {
+    // The maintainer's counterexample: MAX_RECORDS operands that each carry a
+    // component are 2 * MAX_RECORDS nested records, not MAX_RECORDS.
+    let operand = OperandRefV1 {
+        object_id: [1; 16],
+        revision: 1,
+        component: Some(ComponentRefV1 {
+            owner_id: [2; 16],
+            kind: ComponentKindV1::Edge,
+            occurrence: 0,
+            revision: 1,
+        }),
+    };
+    let begin = InputV1 {
+        operands: vec![operand.clone(); MAX_RECORDS],
+        ..input(1, REVISION)
+    };
+    assert_eq!(
+        Session::begin(begin).unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
+    );
+
+    let mut driver = Driver::new();
+    let rejected_at = driver.next_request;
+    let error = driver
+        .try_feed(ParsedInputV1::Select(vec![operand; MAX_RECORDS]))
+        .expect_err("the selection exceeds the aggregate record limit");
+    assert_eq!(error.code, ErrorCodeV1::LimitExceeded);
+    assert_eq!(driver.next_request, rejected_at);
+    let step = driver.feed(ParsedInputV1::BaseCenter([0.0, 0.0, 0.0]));
+    assert_eq!(prompt(&step), FamilyPromptV1::FirstWallRadius);
+}
+
+#[test]
 fn nonfinite_derived_distance_is_rejected_without_advancing() {
     // Both endpoints are finite, but their difference overflows f64, so the
     // derived radius/height is non-finite: a malformed envelope, rejected
