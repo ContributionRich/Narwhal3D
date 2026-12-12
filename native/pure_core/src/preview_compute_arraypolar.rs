@@ -8,9 +8,10 @@
 //! Reuses `preview_primitives::sample` circle op 1; `array_polar_spec` stays
 //! the separate copy-placement authority.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
-use crate::{checked_slice, checked_slice_mut, preview_primitives};
+use crate::{checked_slice, preview_primitives, raw_span_is_valid};
 
 /// Maximum circle segment count accepted by the ArrayPolar preview producer.
 pub const MAX_SEGMENTS: usize = 100_000;
@@ -122,17 +123,14 @@ pub fn compute_arraypolar_preview(
     Ok(rows)
 }
 
-fn span_range<T>(ptr: *const T, len: usize) -> Option<Option<(usize, usize)>> {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<Option<(usize, usize)>> {
+    if !raw_span_is_valid(ptr, len) {
+        return None;
+    }
     if len == 0 {
         return Some(None);
     }
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
-        return None;
-    }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
     Some(Some((start, end)))
@@ -163,8 +161,11 @@ fn spans_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
 ///
 /// # Safety
 ///
-/// `metadata` must point to a writable `PacketMetadata`. Every non-empty input or output
-/// span must reference a live, properly aligned, non-aliasing allocation of the stated length.
+/// `metadata` must point to a writable `PacketMetadata` (which may be uninitialized).
+/// Every non-empty input span must reference live, properly aligned, initialized values
+/// of the stated length, and every non-empty output span (`positions`, `row_offsets`)
+/// must reference live, properly aligned, writable storage (which may be uninitialized)
+/// of the stated capacity, pairwise disjoint from `metadata` and from all input/output spans.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_arraypolar_v1(
@@ -179,19 +180,19 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_arraypolar_v1(
     row_offsets_capacity: usize,
     metadata: *mut PacketMetadata,
 ) -> i32 {
-    let Some(meta_span) = span_range(metadata.cast_const(), 1) else {
+    let Some(meta_span) = byte_range(metadata.cast_const(), 1) else {
         return STATUS_ERR_POINTER;
     };
-    let Some(kinds_span) = span_range(arg_kinds, arg_count) else {
+    let Some(kinds_span) = byte_range(arg_kinds, arg_count) else {
         return STATUS_ERR_POINTER;
     };
-    let Some(frame_span) = span_range(frame_data, frame_len) else {
+    let Some(frame_span) = byte_range(frame_data, frame_len) else {
         return STATUS_ERR_POINTER;
     };
-    let Some(pos_span) = span_range(positions.cast_const(), positions_capacity) else {
+    let Some(pos_span) = byte_range(positions.cast_const(), positions_capacity) else {
         return STATUS_ERR_POINTER;
     };
-    let Some(off_span) = span_range(row_offsets.cast_const(), row_offsets_capacity) else {
+    let Some(off_span) = byte_range(row_offsets.cast_const(), row_offsets_capacity) else {
         return STATUS_ERR_POINTER;
     };
 
@@ -291,41 +292,29 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_arraypolar_v1(
 
     if positions_capacity < meta.values || row_offsets_capacity < required_offsets {
         unsafe {
-            *metadata = meta;
+            ptr::write(metadata, meta);
         }
         return STATUS_ERR_CAPACITY;
     }
 
     if meta.rows > 0 {
-        let Some(pos_out) = (unsafe { checked_slice_mut(positions, meta.values) }) else {
-            return STATUS_ERR_POINTER;
-        };
-        let Some(off_out) = (unsafe { checked_slice_mut(row_offsets, required_offsets) }) else {
-            return STATUS_ERR_POINTER;
-        };
-        if let Some(first) = off_out.first_mut() {
-            *first = 0;
-        }
-        let mut point_offset: usize = 0;
-        let mut value_offset: usize = 0;
-        for (row_idx, row) in rows.iter().enumerate() {
-            for pt in row {
-                for &coord in pt {
-                    if let Some(dst) = pos_out.get_mut(value_offset) {
-                        *dst = coord;
-                    }
-                    value_offset += 1;
+        unsafe {
+            ptr::write(row_offsets, 0);
+            let mut point_offset: usize = 0;
+            let mut value_offset: usize = 0;
+            for (row_idx, row) in rows.iter().enumerate() {
+                for pt in row {
+                    ptr::copy_nonoverlapping(pt.as_ptr(), positions.add(value_offset), 3);
+                    value_offset += 3;
                 }
-            }
-            point_offset += row.len();
-            if let Some(slot) = off_out.get_mut(row_idx + 1) {
-                *slot = point_offset;
+                point_offset += row.len();
+                ptr::write(row_offsets.add(row_idx + 1), point_offset);
             }
         }
     }
 
     unsafe {
-        *metadata = meta;
+        ptr::write(metadata, meta);
     }
     STATUS_OK
 }

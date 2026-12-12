@@ -3,6 +3,8 @@
 //! Independent literal-control, stage-admission, refusal, and C ABI transactional
 //! tests for `preview_compute_arraypolar`.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_arraypolar::{
     compute_arraypolar_preview, narwhal_pure_core_preview_arraypolar_v1, PacketMetadata,
     ARG_KIND_OTHER, ARG_KIND_POINT, FRAME_DATA_LEN, MAX_ARGS, MAX_POSITIONS_CAPACITY,
@@ -585,5 +587,164 @@ fn c_abi_rejects_null_misaligned_overflow_aliasing_and_bad_len_transactionally()
         assert_eq!(meta, sentinel_meta);
         assert!(pos.iter().all(|&v| v == 99.0));
         assert_eq!(off, [55, 55, 55]);
+    }
+}
+
+#[test]
+fn c_abi_writes_uninitialized_maybeuninit_outputs_and_preserves_short_error_sentinels() {
+    let kinds = [ARG_KIND_OTHER, ARG_KIND_POINT, ARG_KIND_OTHER];
+    let frame = [
+        1.0, 2.0, 3.0, // center
+        1.0, 5.0, 7.0, // cursor
+        1.0, 0.0, 0.0, // xaxis
+        0.0, 1.0, 0.0, // yaxis
+    ];
+
+    unsafe {
+        // 1. Pass 1 size query into uninitialized MaybeUninit<PacketMetadata>.
+        let mut uninit_meta = MaybeUninit::<PacketMetadata>::uninit();
+        let status = narwhal_pure_core_preview_arraypolar_v1(
+            kinds.as_ptr(),
+            kinds.len(),
+            frame.as_ptr(),
+            frame.len(),
+            64,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            uninit_meta.as_mut_ptr(),
+        );
+        assert_eq!(status, STATUS_ERR_CAPACITY);
+        let meta1 = uninit_meta.assume_init();
+        assert_eq!(
+            meta1,
+            PacketMetadata {
+                values: 201,
+                rows: 2
+            }
+        );
+
+        // 2. Pass 2 write into uninitialized MaybeUninit storage for positions, row_offsets, and metadata.
+        let mut uninit_pos: Vec<MaybeUninit<f64>> = vec![MaybeUninit::uninit(); meta1.values];
+        let mut uninit_off = [MaybeUninit::<usize>::uninit(); 3];
+        let mut uninit_meta2 = MaybeUninit::<PacketMetadata>::uninit();
+        let status = narwhal_pure_core_preview_arraypolar_v1(
+            kinds.as_ptr(),
+            kinds.len(),
+            frame.as_ptr(),
+            frame.len(),
+            64,
+            uninit_pos.as_mut_ptr().cast::<f64>(),
+            uninit_pos.len(),
+            uninit_off.as_mut_ptr().cast::<usize>(),
+            uninit_off.len(),
+            uninit_meta2.as_mut_ptr(),
+        );
+        assert_eq!(status, STATUS_OK);
+        let meta2 = uninit_meta2.assume_init();
+        assert_eq!(meta2, meta1);
+        let init_off = [
+            uninit_off[0].assume_init(),
+            uninit_off[1].assume_init(),
+            uninit_off[2].assume_init(),
+        ];
+        assert_eq!(init_off, [0, 65, 67]);
+        let init_pos: Vec<f64> = uninit_pos
+            .into_iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert!(init_pos.iter().all(|v| v.is_finite()));
+        assert_eq!(&init_pos[0..3], &[6.0, 2.0, 3.0]);
+        assert_eq!(&init_pos[195..201], &[1.0, 2.0, 3.0, 1.0, 5.0, 7.0]);
+
+        // 3. Ordinary no-preview stage writes {0, 0} into uninitialized PacketMetadata.
+        let wrong_count = [ARG_KIND_OTHER, ARG_KIND_POINT];
+        let mut uninit_empty_meta = MaybeUninit::<PacketMetadata>::uninit();
+        let status = narwhal_pure_core_preview_arraypolar_v1(
+            wrong_count.as_ptr(),
+            wrong_count.len(),
+            frame.as_ptr(),
+            frame.len(),
+            64,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            uninit_empty_meta.as_mut_ptr(),
+        );
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(
+            uninit_empty_meta.assume_init(),
+            PacketMetadata { values: 0, rows: 0 }
+        );
+
+        // 4. Short-buffer and error sentinel controls: no writes to pos/off on -3, no writes at all on -2/-1.
+        let mut sentinel_pos = vec![42.0_f64; 201];
+        let mut sentinel_off = [88usize; 3];
+        let sentinel_meta = PacketMetadata {
+            values: 17,
+            rows: 19,
+        };
+
+        let mut meta_short = sentinel_meta;
+        assert_eq!(
+            narwhal_pure_core_preview_arraypolar_v1(
+                kinds.as_ptr(),
+                kinds.len(),
+                frame.as_ptr(),
+                frame.len(),
+                64,
+                sentinel_pos.as_mut_ptr(),
+                200,
+                sentinel_off.as_mut_ptr(),
+                sentinel_off.len(),
+                &mut meta_short,
+            ),
+            STATUS_ERR_CAPACITY
+        );
+        assert_eq!(meta_short, meta1);
+        assert!(sentinel_pos.iter().all(|&v| v == 42.0));
+        assert_eq!(sentinel_off, [88, 88, 88]);
+
+        let mut meta_err_input = sentinel_meta;
+        assert_eq!(
+            narwhal_pure_core_preview_arraypolar_v1(
+                kinds.as_ptr(),
+                kinds.len(),
+                frame.as_ptr(),
+                frame.len(),
+                0,
+                sentinel_pos.as_mut_ptr(),
+                sentinel_pos.len(),
+                sentinel_off.as_mut_ptr(),
+                sentinel_off.len(),
+                &mut meta_err_input,
+            ),
+            STATUS_ERR_INPUT
+        );
+        assert_eq!(meta_err_input, sentinel_meta);
+        assert!(sentinel_pos.iter().all(|&v| v == 42.0));
+        assert_eq!(sentinel_off, [88, 88, 88]);
+
+        let mut meta_err_ptr = sentinel_meta;
+        let mut overlap_frame = frame;
+        assert_eq!(
+            narwhal_pure_core_preview_arraypolar_v1(
+                kinds.as_ptr(),
+                kinds.len(),
+                overlap_frame.as_ptr(),
+                overlap_frame.len(),
+                64,
+                overlap_frame.as_mut_ptr(),
+                overlap_frame.len(),
+                sentinel_off.as_mut_ptr(),
+                sentinel_off.len(),
+                &mut meta_err_ptr,
+            ),
+            STATUS_ERR_POINTER
+        );
+        assert_eq!(meta_err_ptr, sentinel_meta);
+        assert_eq!(sentinel_off, [88, 88, 88]);
     }
 }
