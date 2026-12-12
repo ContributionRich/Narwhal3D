@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.revolved_profile_design"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -80,6 +81,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.compare_curves",
                 "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
+            ),
+            (
+                "narwhal.revolved_profile_design",
+                "Compile an explicit degree-3 rational meridian specification (radius/height controls, weights, knots, axis frame, sweep, and open/solid intent) into a validated narwhal.model draft batch with full derivation metadata. Draft-only: no document change, no invented caps or thickness.",
             ),
             (
                 "narwhal.frame",

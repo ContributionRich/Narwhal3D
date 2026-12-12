@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.revolved_profile_design', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -57,6 +57,13 @@ class ModelingReader:
                 return result
             except Exception:
                 raise ReadError('read_failed') from None
+        if tool == 'narwhal.revolved_profile_design':
+            try:
+                result = self._workflow._exchange(dict(op='compile_revolved_profile_design', design=arguments))
+                self._scope_check()
+                return result
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('invalid_arguments') from None
         if tool == 'narwhal.frame':
             try:
                 result = frame_objects(self._app,self._workflow,**arguments)

@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod revolved_profile_design;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -158,6 +159,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::CompileRevolvedProfileDesign { design } = request {
+        return revolved_profile_design::compile_value(&design);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -905,8 +909,9 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // 19 agent tools + 3 fixture primitive tools across 3 `begin` calls (~99.8 KB baseline + 3 * ~1.7 KB for narwhal_revolved_profile_design = ~104.9 KB).
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 108_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,
