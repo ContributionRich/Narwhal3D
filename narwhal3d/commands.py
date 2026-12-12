@@ -10406,20 +10406,78 @@ def _surface_faces(geom):
     return []
 
 
-def _surface_refusal_reason(geom, name):
+def _surface_refusal_reason(geom, name, *, command_name=None):
     """Named refusal message when ``geom`` cannot supply an exact surface normal."""
     if geom is not None and _is_faceted_or_triangulated_proxy(geom):
         return f"{name} is a triangulated or faceted proxy, so it gives no exact surface normal"
+    # OURS (#403): Move Normal accepts curves and SubDs in the reference CAD application,
+    # so those are unimplemented features rather than invalid input types; Rotate3D
+    # SurfaceNormal accepts surfaces only and keeps the "not a surface" refusal.
+    if command_name == "Move" and geom is not None:
+        curve_cls = getattr(r3, "Curve", None)
+        if curve_cls is not None and isinstance(geom, curve_cls):
+            return "Normal from a curve is not implemented yet"
+        subd_cls = getattr(r3, "SubD", None)
+        if subd_cls is not None and isinstance(geom, subd_cls):
+            return "Normal from a SubD is not implemented yet"
     return f"{name} is not a surface, so it gives no surface normal"
 
 
-def _surface_normal_at_point(geom, point, name):
+def _occt_shape_for_surface(geom):
+    """Return ``(occt_mod, shape, err)`` for an exact OCCT-backed geometry.
+
+    Returns ``(None, None, None)`` only when ``geom`` has neither a live master
+    nor a recipe (so the untrimmed ``NormalAt`` path is permitted). When a
+    master or recipe exists, a missing kernel or failed recipe replay refuses by
+    name instead of falling back to untrimmed ``NormalAt``.
+    """
+    get_kernel = getattr(bridge, "_kernel", None)
+    get_occt = getattr(bridge, "_occt", None)
+    if not callable(get_kernel) and not callable(get_occt):
+        return None, None, None
+    if not callable(get_kernel):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    try:
+        kernel_mod = get_kernel()
+    except Exception:  # noqa: BLE001
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if kernel_mod is None:
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    master = kernel_mod.master_of(geom)
+    recipe = None if master is not None else kernel_mod.recipe_of(geom)
+    if master is None and not recipe:
+        return None, None, None
+    if not callable(get_occt):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    try:
+        occt_mod = get_occt()
+    except Exception:  # noqa: BLE001
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if occt_mod is None or not hasattr(occt_mod, "closest_point_and_normal_on_shape"):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if master is None:
+        try:
+            master = occt_mod.from_recipe(recipe)
+        except Exception:  # noqa: BLE001
+            return None, None, "the exact surface could not be rebuilt; Normal is refused"
+        if master is None:
+            return None, None, "the exact surface could not be rebuilt; Normal is refused"
+    return occt_mod, master, None
+
+
+def _surface_normal_at_point(geom, point, name, tol=None):
     """Evaluate the closest point and unit normal on ``geom`` near ``point``.
 
-    Uses ``nearest.closest_point_on_surface`` and ``NormalAt`` at the closest
-    face, then normalizes and computes the unit axis endpoint in Rust
-    (``native_transform_normal.surface_normal_axis``). Returns
-    ``(origin, unit_normal, axis_end, None)`` on success or
+    When ``geom`` has an exact OCCT master/recipe, evaluates the closest point
+    and oriented face normal on the **trimmed** shape via
+    ``occt_backend.closest_point_and_normal_on_shape`` and refuses points whose
+    untrimmed surface foot lies outside the face's trim (beyond the document
+    absolute tolerance). Refuses by name if a master/recipe is present but the
+    exact surface cannot be rebuilt or the kernel is unavailable. Uses
+    ``nearest.closest_point_on_surface`` and ``NormalAt`` only for geometry with
+    no master and no recipe. Normalizes and computes the unit axis endpoint in
+    Rust (``native_transform_normal.surface_normal_axis``).
+    Returns ``(origin, unit_normal, axis_end, None)`` on success or
     ``(None, None, None, error_message)`` on refusal.
     """
     from . import nearest
@@ -10427,22 +10485,47 @@ def _surface_normal_at_point(geom, point, name):
     faces = _surface_faces(geom)
     if not faces:
         return None, None, None, _surface_refusal_reason(geom, name)
-    best = None
+    best_untrimmed = None
     for ns, rev in faces:
         foot = nearest.closest_point_on_surface(ns, point)
-        if best is None or foot.distance < best[0].distance:
-            best = (foot, ns, rev)
-    foot, ns, rev = best
-    n = ns.NormalAt(foot.u, foot.v)
-    raw_normal = (float(n.X), float(n.Y), float(n.Z))
+        if best_untrimmed is None or foot.distance < best_untrimmed[0].distance:
+            best_untrimmed = (foot, ns, rev)
+
+    occt_mod, master, occt_err = _occt_shape_for_surface(geom)
+    if occt_err is not None:
+        return None, None, None, occt_err
+    if master is not None:
+        hit = occt_mod.closest_point_and_normal_on_shape(master, point)
+        if hit is None:
+            return (None, None, None,
+                    f"the surface normal at the picked point on {name} is undefined")
+        _trimmed_dist, trimmed_foot, trimmed_normal = hit
+        abs_tol = _document_tolerance() if tol is None else float(tol)
+        # OURS (#403): The foot point is the closest point on the trimmed OCCT
+        # master. If the closest point on the untrimmed surface lies outside the
+        # face's trim (trimmed and untrimmed feet differ by more than the
+        # document absolute tolerance), refuse by name instead of accepting an
+        # off-object point.
+        if math.dist(trimmed_foot, best_untrimmed[0].point) > abs_tol:
+            return None, None, None, f"the picked point is not on {name}"
+        foot_point = trimmed_foot
+        raw_normal = tuple(float(c) for c in trimmed_normal)
+        flip = False
+    else:
+        foot, ns, rev = best_untrimmed
+        n = ns.NormalAt(foot.u, foot.v)
+        foot_point = foot.point
+        raw_normal = (float(n.X), float(n.Y), float(n.Z))
+        flip = rev
+
     try:
         unit_normal, axis_end = native_transform_normal.surface_normal_axis(
-            foot.point, raw_normal, flip=rev
+            foot_point, raw_normal, flip=flip
         )
     except ValueError:
         return (None, None, None,
                 f"the surface normal at the picked point on {name} is undefined")
-    return tuple(float(c) for c in foot.point), unit_normal, axis_end, None
+    return tuple(float(c) for c in foot_point), unit_normal, axis_end, None
 
 
 class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
@@ -10547,11 +10630,15 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
                 surface_name = self.args[1]
                 geom = ctx.geom_by_name(surface_name)
                 if not _surface_faces(geom):
-                    return f"Move: {_surface_refusal_reason(geom, surface_name)}", True
+                    return (
+                        f"Move: {_surface_refusal_reason(geom, surface_name, command_name='Move')}",
+                        True,
+                    )
                 self._normal_surface = geom
             elif len(self.args) == 3:
                 origin, unit_normal, _axis_end, err = _surface_normal_at_point(
-                    self._normal_surface, self.args[2], self.args[1]
+                    self._normal_surface, self.args[2], self.args[1],
+                    tol=_document_tolerance(ctx),
                 )
                 if err is not None:
                     return f"Move: {err}", True
@@ -10846,7 +10933,8 @@ class Rotate3DCmd(_AngleCmd):
                 self._surface_name = surface_name
             elif len(self.args) == 3:
                 origin, _unit_normal, axis_end, err = _surface_normal_at_point(
-                    self._surface_geom, self.args[2], self._surface_name
+                    self._surface_geom, self.args[2], self._surface_name,
+                    tol=_document_tolerance(ctx),
                 )
                 if err is not None:
                     return f"Rotate3D: {err}", True

@@ -145,6 +145,18 @@ class _StubBrep:
         return self._user_strings.get(key)
 
 
+class _StubSubD:
+    pass
+
+
+class _StubPoint:
+    pass
+
+
+class _StubMesh:
+    pass
+
+
 class _StubClosestPoint:
     def __init__(self, point, distance=0.0):
         self.u = 0.5
@@ -190,6 +202,9 @@ def _install_isolated_commands(test_case):
     r3_stub.Vector3d = _StubVector3d
     r3_stub.Transform = _StubTransform
     r3_stub.Curve = _StubCurve
+    r3_stub.SubD = _StubSubD
+    r3_stub.Point = _StubPoint
+    r3_stub.Mesh = _StubMesh
     r3_stub.Surface = _StubSurface
     r3_stub.Brep = _StubBrep
     r3_stub.GeometryBase = object
@@ -611,12 +626,26 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
         ctx = _FakeCtx()
         ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
 
-        # Non-surface refused by name with zero document changes
+        # Curve refused as not implemented yet (valid in reference CAD) with zero document changes
         _, msg, done = self._run(ctx, self.commands.MoveCmd(), ["Normal", "L"])
         self.assertTrue(done)
-        self.assertIn("L is not a surface", msg)
+        self.assertEqual(msg, "Move: Normal from a curve is not implemented yet")
         self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
         self.assertEqual(ctx.undo_changes, [])
+
+        # SubD refused as not implemented yet; Point and Mesh keep "not a surface" refusal
+        ctx.add("MySubD", _StubSubD())
+        _, msg_s, done_s = self._run(ctx, self.commands.MoveCmd(), ["Normal", "MySubD"])
+        self.assertTrue(done_s)
+        self.assertEqual(msg_s, "Move: Normal from a SubD is not implemented yet")
+        self.assertEqual(ctx.undo_changes, [])
+
+        for nm, geom in (("PtObj", _StubPoint()), ("MeshObj", _StubMesh())):
+            ctx.add(nm, geom)
+            _, msg_o, done_o = self._run(ctx, self.commands.MoveCmd(), ["Normal", nm])
+            self.assertTrue(done_o)
+            self.assertIn(f"{nm} is not a surface", msg_o)
+            self.assertEqual(ctx.undo_changes, [])
 
         # Vertical + Normal refused
         cmd_v = self.commands.MoveCmd()
@@ -802,6 +831,221 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
             msg, done = cmd.feed("SubCrv", ctx)
             self.assertFalse(done, f"{cls.name} SubCrv should stay open on refusal")
             self.assertIn("not implemented yet", msg or "", f"{cls.name} SubCrv: {msg!r}")
+
+    def test_trimmed_face_refusal_and_acceptance_via_occt_master(self):
+        # Isolated trim-check wiring: untrimmed foot (1.9, 1.9, 5) differs from
+        # trimmed foot (sqrt(2), sqrt(2), 5) by 0.687 > tol -> refused by name.
+        untrimmed_cap = _StubBrepFace(_StubSurface((1.9, 1.9, 5.0), (0, 0, 1)), False)
+        cyl = _StubBrep([untrimmed_cap])
+        r2 = math.sqrt(2.0)
+
+        fake_kernel = types.SimpleNamespace(master_of=lambda g: "M" if g is cyl else None,
+                                            recipe_of=lambda _g: None)
+        fake_occt = types.SimpleNamespace(
+            closest_point_and_normal_on_shape=lambda _m, _p: (0.687, (r2, r2, 5.0), (0.0, 0.0, 1.0))
+        )
+        bridge_mod = sys.modules["narwhal3d.bridge"]
+        with patch.object(bridge_mod, "_occt", lambda: fake_occt, create=True), \
+             patch.object(bridge_mod, "_kernel", lambda: fake_kernel, create=True):
+            for cls, opt in ((self.commands.MoveCmd, "Normal"), (self.commands.Rotate3DCmd, "SurfaceNormal")):
+                ctx = _FakeCtx()
+                ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+                ctx.add("Cyl", cyl)
+                _, msg, done = self._run(ctx, cls(), [opt, "Cyl", "1.9,1.9,5"])
+                self.assertTrue(done)
+                self.assertEqual(msg, f"{cls.name}: the picked point is not on Cyl")
+                self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
+                self.assertEqual(ctx.undo_changes, [])
+
+    def test_refuses_failed_recipe_replay_and_missing_kernel_without_silent_fallback(self):
+        # A geometry with a recipe whose replay fails (or whose kernel is unavailable)
+        # must refuse by name rather than silently falling back to untrimmed NormalAt.
+        untrimmed_cap = _StubBrepFace(_StubSurface((1.9, 1.9, 5.0), (0, 0, 1)), False)
+        cyl = _StubBrep([untrimmed_cap])
+        bridge_mod = sys.modules["narwhal3d.bridge"]
+
+        fake_kernel_recipe = types.SimpleNamespace(
+            master_of=lambda _g: None,
+            recipe_of=lambda g: {"op": "cylinder"} if g is cyl else None,
+        )
+
+        # 1. Recipe replay raises -> refused by name (no silent untrimmed fallback).
+        def _boom(_recipe):
+            raise RuntimeError("corrupt recipe")
+
+        occt_raises = types.SimpleNamespace(
+            closest_point_and_normal_on_shape=lambda _m, _p: (0.0, (1.9, 1.9, 5.0), (0.0, 0.0, 1.0)),
+            from_recipe=_boom,
+        )
+        # 2. Recipe replay returns None -> refused by name.
+        occt_none = types.SimpleNamespace(
+            closest_point_and_normal_on_shape=lambda _m, _p: (0.0, (1.9, 1.9, 5.0), (0.0, 0.0, 1.0)),
+            from_recipe=lambda _recipe: None,
+        )
+        for occt_case in (occt_raises, occt_none):
+            with patch.object(bridge_mod, "_occt", lambda c=occt_case: c, create=True), \
+                 patch.object(bridge_mod, "_kernel", lambda: fake_kernel_recipe, create=True):
+                for cls, opt in ((self.commands.MoveCmd, "Normal"), (self.commands.Rotate3DCmd, "SurfaceNormal")):
+                    ctx = _FakeCtx()
+                    ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+                    ctx.add("Cyl", cyl)
+                    _, msg, done = self._run(ctx, cls(), [opt, "Cyl", "1.9,1.9,5", "3"])
+                    self.assertTrue(done)
+                    self.assertEqual(msg, f"{cls.name}: the exact surface could not be rebuilt; Normal is refused")
+                    self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
+                    self.assertEqual(ctx.undo_changes, [])
+
+        # 3. Missing or failing OCCT / kernel when a recipe is present -> refused by name.
+        def _raise_kernel():
+            raise RuntimeError("kernel unavailable")
+
+        for occt_fn, kernel_fn in (
+            (lambda: None, lambda: fake_kernel_recipe),
+            (_raise_kernel, lambda: fake_kernel_recipe),
+            (lambda: occt_none, _raise_kernel),
+        ):
+            with patch.object(bridge_mod, "_occt", occt_fn, create=True), \
+                 patch.object(bridge_mod, "_kernel", kernel_fn, create=True):
+                for cls, opt in ((self.commands.MoveCmd, "Normal"), (self.commands.Rotate3DCmd, "SurfaceNormal")):
+                    ctx = _FakeCtx()
+                    ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+                    ctx.add("Cyl", cyl)
+                    _, msg, done = self._run(ctx, cls(), [opt, "Cyl", "1.9,1.9,5", "3"])
+                    self.assertTrue(done)
+                    self.assertEqual(msg, f"{cls.name}: the exact surface kernel is unavailable; Normal is refused")
+                    self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
+                    self.assertEqual(ctx.undo_changes, [])
+
+        # 4. Plain surface with NO master and NO recipe keeps the untrimmed NormalAt path
+        # even when OCCT is unavailable.
+        fake_kernel_empty = types.SimpleNamespace(
+            master_of=lambda _g: None,
+            recipe_of=lambda _g: None,
+        )
+        with patch.object(bridge_mod, "_occt", lambda: None, create=True), \
+             patch.object(bridge_mod, "_kernel", lambda: fake_kernel_empty, create=True):
+            ctx = _FakeCtx()
+            ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+            ctx.add("Plane", _StubSurface((0, 0, 0), (0, 0, 1)))
+            _, msg, done = self._run(ctx, self.commands.MoveCmd(), ["Normal", "Plane", "0,0,0", "3"])
+            self.assertTrue(done, msg)
+            self.assertEqual(_ends(ctx.geom_by_name("L")), [(1.0, 0.0, 3.0), (2.0, 0.0, 3.0)])
+            self.assertEqual(len(ctx.undo_changes), 1)
+
+
+class TransformNormalTrimmedCylinderOcctTests(unittest.TestCase):
+    """Real rhino3dm + OCCT acceptance tests for #403 (trimmed cylinder + oriented normals)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import rhino3dm as r3  # noqa: F401
+            from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder  # noqa: F401
+        except Exception as exc:  # noqa: BLE001
+            raise unittest.SkipTest(f"real rhino3dm + OCP required: {exc}") from exc
+
+    def _cylinder_and_box_ctx(self):
+        import rhino3dm as r3
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+        from narwhal3d import bridge, commands, kernel
+
+        cyl = bridge.make_cylinder((0, 0, 0), 2.0, 5.0)
+        if kernel.master_of(cyl) is None:
+            kernel.register_master(cyl, BRepPrimAPI_MakeCylinder(2.0, 5.0).Shape())
+        box = bridge.make_box((5, 1, 0), (6, 2, 0), 1.0)
+
+        class _RealCtx(_FakeCtx):
+            def geom_by_name(self, name):
+                for o in self.model.file.Objects:
+                    if (o.Attributes.Name or "").lower() == name.lower():
+                        return o.Geometry
+                return None
+
+        ctx = _RealCtx()
+        ctx.add("Box", box, select=True)
+        ctx.add("Cyl", cyl)
+        return r3, commands, ctx
+
+    @staticmethod
+    def _verts(brep):
+        return [(v.Location.X, v.Location.Y, v.Location.Z) for v in brep.Vertices]
+
+    def _run(self, ctx, cmd, inputs):
+        cmd.begin(ctx)
+        msg, done = None, False
+        for line in inputs:
+            msg, done = cmd.feed(line, ctx)
+            if done:
+                break
+        return msg, done
+
+    def test_trimmed_cylinder_move_normal_and_rotate3d_surface_normal(self):
+        _, commands, ctx = self._cylinder_and_box_ctx()
+        before = self._verts(ctx.geom_by_name("Box"))
+
+        # 1. Pick (1.9, 1.9, 5) outside cap's circular trim -> refused, no doc change, no Undo.
+        msg, done = self._run(ctx, commands.MoveCmd(), ["Normal", "Cyl", "1.9,1.9,5"])
+        self.assertTrue(done)
+        self.assertEqual(msg, "Move: the picked point is not on Cyl")
+        self.assertEqual(self._verts(ctx.geom_by_name("Box")), before)
+        self.assertEqual(ctx.undo_changes, [])
+
+        # 2. Pick (1, 1, 5) inside top cap -> normal (0, 0, 1), distance 3 -> delta (0, 0, 3).
+        _, commands, ctx = self._cylinder_and_box_ctx()
+        before = self._verts(ctx.geom_by_name("Box"))
+        msg, done = self._run(ctx, commands.MoveCmd(), ["Normal", "Cyl", "1,1,5", "3"])
+        self.assertTrue(done, msg)
+        after = self._verts(ctx.geom_by_name("Box"))
+        for b, a in zip(before, after):
+            self.assertLessEqual(math.dist(a, (b[0], b[1], b[2] + 3.0)), 1e-12)
+        self.assertEqual(len(ctx.undo_changes), 1)
+
+        # 3. Pick (2, 0, 2.5) on wall -> normal (1, 0, 0), distance 3 -> delta (3, 0, 0).
+        _, commands, ctx = self._cylinder_and_box_ctx()
+        before = self._verts(ctx.geom_by_name("Box"))
+        msg, done = self._run(ctx, commands.MoveCmd(), ["Normal", "Cyl", "2,0,2.5", "3"])
+        self.assertTrue(done, msg)
+        after = self._verts(ctx.geom_by_name("Box"))
+        for b, a in zip(before, after):
+            self.assertLessEqual(math.dist(a, (b[0] + 3.0, b[1], b[2])), 1e-12)
+
+        # 4. Pick (1, 1, 0) on bottom cap (reversed OCCT face) -> normal (0, 0, -1), dist 3 -> (0, 0, -3).
+        _, commands, ctx = self._cylinder_and_box_ctx()
+        before = self._verts(ctx.geom_by_name("Box"))
+        msg, done = self._run(ctx, commands.MoveCmd(), ["Normal", "Cyl", "1,1,0", "3"])
+        self.assertTrue(done, msg)
+        after = self._verts(ctx.geom_by_name("Box"))
+        for b, a in zip(before, after):
+            self.assertLessEqual(math.dist(a, (b[0], b[1], b[2] - 3.0)), 1e-12)
+
+        # 5. Pick (1, 1, 5.3) above cap, inside trim -> foot (1, 1, 5), normal (0, 0, 1), dist 3 -> (0, 0, 3).
+        _, commands, ctx = self._cylinder_and_box_ctx()
+        before = self._verts(ctx.geom_by_name("Box"))
+        msg, done = self._run(ctx, commands.MoveCmd(), ["Normal", "Cyl", "1,1,5.3", "3"])
+        self.assertTrue(done, msg)
+        after = self._verts(ctx.geom_by_name("Box"))
+        for b, a in zip(before, after):
+            self.assertLessEqual(math.dist(a, (b[0], b[1], b[2] + 3.0)), 1e-12)
+
+        # 6. Rotate3D SurfaceNormal: (1.9, 1.9, 5) refused; (2, 0, 2.5) rotates 90 deg about +X through (2,0,2.5).
+        _, commands, ctx = self._cylinder_and_box_ctx()
+        before = self._verts(ctx.geom_by_name("Box"))
+        msg, done = self._run(ctx, commands.Rotate3DCmd(), ["SurfaceNormal", "Cyl", "1.9,1.9,5"])
+        self.assertTrue(done)
+        self.assertEqual(msg, "Rotate3D: the picked point is not on Cyl")
+        self.assertEqual(self._verts(ctx.geom_by_name("Box")), before)
+        self.assertEqual(ctx.undo_changes, [])
+
+        _, commands, ctx = self._cylinder_and_box_ctx()
+        before = self._verts(ctx.geom_by_name("Box"))
+        msg, done = self._run(ctx, commands.Rotate3DCmd(), ["SurfaceNormal", "Cyl", "2,0,2.5", "90"])
+        self.assertTrue(done, msg)
+        after = self._verts(ctx.geom_by_name("Box"))
+        # Closed-form 90 deg right-handed about (2, 0, 2.5) + t*(1, 0, 0):
+        # (x, y, z) -> (x, 2.5 - z, 2.5 + y).
+        for b, a in zip(before, after):
+            expected = (b[0], 2.5 - b[2], 2.5 + b[1])
+            self.assertLessEqual(math.dist(a, expected), 1e-12)
 
 
 if __name__ == "__main__":
