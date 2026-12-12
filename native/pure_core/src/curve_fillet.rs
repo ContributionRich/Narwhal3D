@@ -49,6 +49,13 @@ pub const PRIM_LINE: u32 = 0;
 pub const PRIM_CIRCLE: u32 = 1;
 pub const PRIM_ARC: u32 = 2;
 
+pub const EXTEND_ARCS_ARC: u32 = 0;
+pub const EXTEND_ARCS_LINE: u32 = 1;
+
+pub const EXT_MODE_NONE: u32 = 0;
+pub const EXT_MODE_ARC_START_LINE: u32 = 1;
+pub const EXT_MODE_ARC_END_LINE: u32 = 2;
+
 const MAX_NEWTON_ITERS: usize = 80;
 const NEWTON_STEP_TOL: f64 = 1e-12;
 /// Documented Newton residual tolerance: `|dist(C, A) - r| <= 1e-6` and `|dist(C, B) - r| <= 1e-6`.
@@ -734,6 +741,757 @@ pub fn fillet_primitives(
         normal: chosen.normal,
         sweep: chosen.sweep,
     })
+}
+
+// ---------------------------------------------------------------------------
+// ExtendArcsBy=Line primitive fillet & chamfer (tangent-line arc extension)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct PrimitiveFilletExtSolution {
+    pub centre: P3,
+    pub ta3: P3,
+    pub mid: P3,
+    pub tb3: P3,
+    pub normal: P3,
+    pub sweep: f64,
+    pub ext_mode_a: u32,
+    pub ext_anchor_a: P3,
+    pub ext_mode_b: u32,
+    pub ext_anchor_b: P3,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PrimitiveChamferExtSolution {
+    pub pa3: P3,
+    pub pb3: P3,
+    pub arm_a: f64,
+    pub arm_b: f64,
+    pub ext_mode_a: u32,
+    pub ext_anchor_a: P3,
+    pub ext_mode_b: u32,
+    pub ext_anchor_b: P3,
+}
+
+fn arc_point_3d(center: P3, radius: f64, plane: Plane3, angle: f64) -> P3 {
+    let (s, c) = angle.sin_cos();
+    [
+        center[0] + radius * (c * plane.x_axis[0] + s * plane.y_axis[0]),
+        center[1] + radius * (c * plane.x_axis[1] + s * plane.y_axis[1]),
+        center[2] + radius * (c * plane.x_axis[2] + s * plane.y_axis[2]),
+    ]
+}
+
+fn arc_tangent_rays(prim: Primitive3) -> Option<[(u32, P3, P3); 2]> {
+    let Primitive3::Arc {
+        center,
+        radius,
+        plane,
+        start_angle,
+        end_angle,
+    } = prim
+    else {
+        return None;
+    };
+    let (ss, cs) = start_angle.sin_cos();
+    let p_start = arc_point_3d(center, radius, plane, start_angle);
+    // Outward tangent at start_angle (opposite to increasing-angle tangent -sin*X + cos*Y).
+    let d_start = unit3([
+        ss * plane.x_axis[0] - cs * plane.y_axis[0],
+        ss * plane.x_axis[1] - cs * plane.y_axis[1],
+        ss * plane.x_axis[2] - cs * plane.y_axis[2],
+    ]);
+    let (se, ce) = end_angle.sin_cos();
+    let p_end = arc_point_3d(center, radius, plane, end_angle);
+    // Outward tangent at end_angle (along increasing-angle tangent -sin*X + cos*Y).
+    let d_end = unit3([
+        -se * plane.x_axis[0] + ce * plane.y_axis[0],
+        -se * plane.x_axis[1] + ce * plane.y_axis[1],
+        -se * plane.x_axis[2] + ce * plane.y_axis[2],
+    ]);
+    if !(finite3(p_start) && finite3(p_end)) || is_zero3(d_start) || is_zero3(d_end) {
+        return None;
+    }
+    Some([
+        (EXT_MODE_ARC_START_LINE, p_start, d_start),
+        (EXT_MODE_ARC_END_LINE, p_end, d_end),
+    ])
+}
+
+fn intersect_ray_line_3d(
+    ray_origin: P3,
+    ray_dir: P3,
+    b0: P3,
+    b1: P3,
+    tol: f64,
+) -> Option<(P3, f64)> {
+    let (ok, u, v) = line_line(ray_origin, add3(ray_origin, ray_dir), b0, b1);
+    if !ok || !u.is_finite() || !v.is_finite() || u <= 1e-9 {
+        return None;
+    }
+    let qa = add3(ray_origin, scale3(ray_dir, u));
+    let qb = add3(b0, scale3(sub3(b1, b0), v));
+    if !(finite3(qa) && finite3(qb)) || dist3(qa, qb) > tol.max(1e-6) {
+        return None;
+    }
+    Some((qa, u))
+}
+
+fn intersect_ray_ray_3d(oa: P3, da: P3, ob: P3, db: P3, tol: f64) -> Option<(P3, f64, f64)> {
+    let (ok, u, v) = line_line(oa, add3(oa, da), ob, add3(ob, db));
+    if !ok || !u.is_finite() || !v.is_finite() || u <= 1e-9 || v <= 1e-9 {
+        return None;
+    }
+    let qa = add3(oa, scale3(da, u));
+    let qb = add3(ob, scale3(db, v));
+    if !(finite3(qa) && finite3(qb)) || dist3(qa, qb) > tol.max(1e-6) {
+        return None;
+    }
+    Some((qa, u, v))
+}
+
+fn corner_fillet_from_dirs(
+    q: P3,
+    dir_a: P3,
+    arm_a: f64,
+    dir_b: P3,
+    arm_b: f64,
+    radius: f64,
+    normal_hint: P3,
+) -> Option<(P3, P3, P3, P3, P3, f64, f64)> {
+    let half = dot3(dir_a, dir_b).clamp(-1.0, 1.0).acos() / 2.0;
+    if half.sin() < 1e-9 || half < 1e-9 {
+        return None;
+    }
+    let tan_len = radius / half.tan();
+    if tan_len > arm_a + 1e-9 || tan_len > arm_b + 1e-9 {
+        return None;
+    }
+    let ta3 = add3(q, scale3(dir_a, tan_len));
+    let tb3 = add3(q, scale3(dir_b, tan_len));
+    let bisector = unit3(add3(dir_a, dir_b));
+    if is_zero3(bisector) {
+        return None;
+    }
+    let centre = add3(q, scale3(bisector, radius / half.sin()));
+    let mid = arc_midpoint(centre, ta3, tb3, radius)?;
+    let sweep = sweep_angle(centre, ta3, tb3);
+    let n = unit3(cross3(dir_a, dir_b));
+    let normal = if is_zero3(n) { normal_hint } else { n };
+    Some((centre, ta3, mid, tb3, normal, sweep, tan_len))
+}
+
+fn fillet_ray_against_circle_or_arc(
+    ray: (u32, P3, P3),
+    other: Primitive3,
+    radius: f64,
+    tol: f64,
+    ray_is_a: bool,
+    out: &mut Vec<(f64, PrimitiveFilletExtSolution)>,
+) {
+    let (ray_mode, ray_origin, ray_dir) = ray;
+    let plane = match other {
+        Primitive3::Circle { plane, .. } | Primitive3::Arc { plane, .. } => plane,
+        Primitive3::Line { .. } => return,
+    };
+    if dot3(sub3(ray_origin, plane.origin), plane.z_axis).abs() > tol.max(1e-6)
+        || dot3(ray_dir, plane.z_axis).abs() > 1e-6
+    {
+        return;
+    }
+    let la = Primitive2::Line {
+        p0: proj_pt(ray_origin, plane.origin, plane.x_axis, plane.y_axis),
+        p1: proj_pt(
+            add3(ray_origin, ray_dir),
+            plane.origin,
+            plane.x_axis,
+            plane.y_axis,
+        ),
+    };
+    let lb = to_plane(other, plane);
+    let (loci_a, na) = offset_loci(la, radius);
+    let (loci_b, nb) = offset_loci(lb, radius);
+    for ca in loci_a.into_iter().take(na).flatten() {
+        for cb in loci_b.into_iter().take(nb).flatten() {
+            let (pts, np) = locus_intersections(ca, cb);
+            for c in pts.into_iter().take(np).flatten() {
+                let (Some(tan_r), Some(tan_o)) = (tangent_point(la, c), tangent_point(lb, c))
+                else {
+                    continue;
+                };
+                if (dist2(c, tan_r) - radius).abs() > 1e-6
+                    || (dist2(c, tan_o) - radius).abs() > 1e-6
+                {
+                    continue;
+                }
+                let tr3 = from_plane(tan_r, plane.origin, plane.x_axis, plane.y_axis);
+                let to3 = from_plane(tan_o, plane.origin, plane.x_axis, plane.y_axis);
+                let s_r = dot3(sub3(tr3, ray_origin), ray_dir);
+                if s_r < -1e-9 || !on_input(other, to3) {
+                    continue;
+                }
+                let c3 = from_plane(c, plane.origin, plane.x_axis, plane.y_axis);
+                let (ta3, tb3) = if ray_is_a { (tr3, to3) } else { (to3, tr3) };
+                let Some(mid) = arc_midpoint(c3, ta3, tb3, radius) else {
+                    continue;
+                };
+                let sweep = sweep_angle(c3, ta3, tb3);
+                let (ext_mode_a, ext_anchor_a, ext_mode_b, ext_anchor_b) = if ray_is_a {
+                    (ray_mode, ray_origin, EXT_MODE_NONE, [0.0; 3])
+                } else {
+                    (EXT_MODE_NONE, [0.0; 3], ray_mode, ray_origin)
+                };
+                out.push((
+                    s_r.max(0.0),
+                    PrimitiveFilletExtSolution {
+                        centre: c3,
+                        ta3,
+                        mid,
+                        tb3,
+                        normal: plane.z_axis,
+                        sweep,
+                        ext_mode_a,
+                        ext_anchor_a,
+                        ext_mode_b,
+                        ext_anchor_b,
+                    },
+                ));
+            }
+        }
+    }
+}
+
+/// Closed-form primitive/primitive fillet supporting `ExtendArcsBy=Arc` (unchanged) and
+/// `ExtendArcsBy=Line` (extend a short arc by a tangent line at its end).
+pub fn fillet_primitives_ext(
+    pa: Primitive3,
+    pb: Primitive3,
+    radius: f64,
+    tol: f64,
+    extend_arcs_by: u32,
+) -> Result<PrimitiveFilletExtSolution, i32> {
+    if !radius.is_finite() || !tol.is_finite() || tol < 0.0 {
+        return Err(ERR_INPUT);
+    }
+    if radius <= 0.0 {
+        return Err(ERR_NONPOSITIVE_RADIUS);
+    }
+    if extend_arcs_by != EXTEND_ARCS_ARC && extend_arcs_by != EXTEND_ARCS_LINE {
+        return Err(ERR_INPUT);
+    }
+    match fillet_primitives(pa, pb, radius, tol) {
+        Ok(sol) => {
+            return Ok(PrimitiveFilletExtSolution {
+                centre: sol.centre,
+                ta3: sol.ta3,
+                mid: sol.mid,
+                tb3: sol.tb3,
+                normal: sol.normal,
+                sweep: sol.sweep,
+                ext_mode_a: EXT_MODE_NONE,
+                ext_anchor_a: [0.0; 3],
+                ext_mode_b: EXT_MODE_NONE,
+                ext_anchor_b: [0.0; 3],
+            });
+        }
+        Err(code) if extend_arcs_by == EXTEND_ARCS_ARC => return Err(code),
+        Err(ERR_CONCENTRIC) => return Err(ERR_CONCENTRIC),
+        Err(ERR_INPUT) => return Err(ERR_INPUT),
+        Err(ERR_NONPOSITIVE_RADIUS) => return Err(ERR_NONPOSITIVE_RADIUS),
+        Err(_) => {}
+    }
+
+    let rays_a = arc_tangent_rays(pa);
+    let rays_b = arc_tangent_rays(pb);
+    if rays_a.is_none() && rays_b.is_none() {
+        return Err(ERR_NO_FIT);
+    }
+
+    let pl = common_plane(pa, pb);
+    let mut cands: Vec<(f64, PrimitiveFilletExtSolution)> = Vec::new();
+
+    // Ray of A + Line B
+    if let (Some(ra_list), Primitive3::Line { p0: b0, p1: b1 }) = (rays_a, pb) {
+        for (mode_a, orig_a, dir_ray_a) in ra_list {
+            let Some((q, u)) = intersect_ray_line_3d(orig_a, dir_ray_a, b0, b1, tol) else {
+                continue;
+            };
+            let far_b = if dist3(q, b1) >= dist3(q, b0) { b1 } else { b0 };
+            let arm_b = dist3(q, far_b);
+            let dir_b = unit3(sub3(far_b, q));
+            let dir_a = scale3(dir_ray_a, -1.0);
+            if let Some((centre, ta3, mid, tb3, normal, sweep, tan_len)) =
+                corner_fillet_from_dirs(q, dir_a, u, dir_b, arm_b, radius, pl.z_axis)
+            {
+                cands.push((
+                    (u - tan_len).max(0.0),
+                    PrimitiveFilletExtSolution {
+                        centre,
+                        ta3,
+                        mid,
+                        tb3,
+                        normal,
+                        sweep,
+                        ext_mode_a: mode_a,
+                        ext_anchor_a: orig_a,
+                        ext_mode_b: EXT_MODE_NONE,
+                        ext_anchor_b: [0.0; 3],
+                    },
+                ));
+            }
+        }
+    }
+
+    // Line A + Ray of B
+    if let (Primitive3::Line { p0: a0, p1: a1 }, Some(rb_list)) = (pa, rays_b) {
+        for (mode_b, orig_b, dir_ray_b) in rb_list {
+            let Some((q, u)) = intersect_ray_line_3d(orig_b, dir_ray_b, a0, a1, tol) else {
+                continue;
+            };
+            let far_a = if dist3(q, a1) >= dist3(q, a0) { a1 } else { a0 };
+            let arm_a = dist3(q, far_a);
+            let dir_a = unit3(sub3(far_a, q));
+            let dir_b = scale3(dir_ray_b, -1.0);
+            if let Some((centre, ta3, mid, tb3, normal, sweep, tan_len)) =
+                corner_fillet_from_dirs(q, dir_a, arm_a, dir_b, u, radius, pl.z_axis)
+            {
+                cands.push((
+                    (u - tan_len).max(0.0),
+                    PrimitiveFilletExtSolution {
+                        centre,
+                        ta3,
+                        mid,
+                        tb3,
+                        normal,
+                        sweep,
+                        ext_mode_a: EXT_MODE_NONE,
+                        ext_anchor_a: [0.0; 3],
+                        ext_mode_b: mode_b,
+                        ext_anchor_b: orig_b,
+                    },
+                ));
+            }
+        }
+    }
+
+    // Ray of A + Ray of B (both arcs)
+    if let (Some(ra_list), Some(rb_list)) = (rays_a, rays_b) {
+        for (mode_a, orig_a, dir_ray_a) in ra_list {
+            for (mode_b, orig_b, dir_ray_b) in rb_list {
+                let Some((q, ua, ub)) =
+                    intersect_ray_ray_3d(orig_a, dir_ray_a, orig_b, dir_ray_b, tol)
+                else {
+                    continue;
+                };
+                let dir_a = scale3(dir_ray_a, -1.0);
+                let dir_b = scale3(dir_ray_b, -1.0);
+                if let Some((centre, ta3, mid, tb3, normal, sweep, tan_len)) =
+                    corner_fillet_from_dirs(q, dir_a, ua, dir_b, ub, radius, pl.z_axis)
+                {
+                    let ext_len = (ua - tan_len).max(0.0) + (ub - tan_len).max(0.0);
+                    cands.push((
+                        ext_len,
+                        PrimitiveFilletExtSolution {
+                            centre,
+                            ta3,
+                            mid,
+                            tb3,
+                            normal,
+                            sweep,
+                            ext_mode_a: mode_a,
+                            ext_anchor_a: orig_a,
+                            ext_mode_b: mode_b,
+                            ext_anchor_b: orig_b,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    // Ray of A + Arc/Circle B
+    if let Some(ra_list) = rays_a {
+        if matches!(pb, Primitive3::Circle { .. } | Primitive3::Arc { .. }) {
+            for ray_a in ra_list {
+                fillet_ray_against_circle_or_arc(ray_a, pb, radius, tol, true, &mut cands);
+            }
+        }
+    }
+
+    // Arc/Circle A + Ray of B
+    if let Some(rb_list) = rays_b {
+        if matches!(pa, Primitive3::Circle { .. } | Primitive3::Arc { .. }) {
+            for ray_b in rb_list {
+                fillet_ray_against_circle_or_arc(ray_b, pa, radius, tol, false, &mut cands);
+            }
+        }
+    }
+
+    cands
+        .into_iter()
+        .min_by(|(ea, sa), (eb, sb)| ea.total_cmp(eb).then_with(|| sa.sweep.total_cmp(&sb.sweep)))
+        .map(|(_, s)| s)
+        .ok_or(ERR_NO_FIT)
+}
+
+fn walk_back_extended_arc(
+    arc: Primitive3,
+    ext_mode: u32,
+    ray_origin: P3,
+    ray_dir: P3,
+    q: P3,
+    u: f64,
+    dist: f64,
+) -> Result<(P3, f64, u32, P3), f64> {
+    let Primitive3::Arc {
+        center,
+        radius,
+        plane,
+        start_angle,
+        end_angle,
+    } = arc
+    else {
+        return Err(0.0);
+    };
+    let arc_len = radius * (end_angle - start_angle).abs();
+    let total_arm = u + arc_len;
+    if dist > total_arm + 1e-12 {
+        return Err(total_arm);
+    }
+    if dist <= u + 1e-12 {
+        let pt = add3(q, scale3(scale3(ray_dir, -1.0), dist));
+        return Ok((pt, total_arm, ext_mode, ray_origin));
+    }
+    let rem = dist - u;
+    let phi = if ext_mode == EXT_MODE_ARC_END_LINE {
+        end_angle - rem / radius
+    } else {
+        start_angle + rem / radius
+    };
+    let pt = arc_point_3d(center, radius, plane, phi);
+    Ok((pt, total_arm, EXT_MODE_NONE, [0.0; 3]))
+}
+
+fn walk_back_arc_or_circle(prim: Primitive3, q: P3, dist: f64) -> Result<(P3, f64), f64> {
+    match prim {
+        Primitive3::Arc {
+            center,
+            radius,
+            plane,
+            start_angle,
+            end_angle,
+        } => {
+            let tau = 2.0 * std::f64::consts::PI;
+            let span = (end_angle - start_angle).abs();
+            let rel = (arc_angle(plane, center, q) - start_angle)
+                .rem_euclid(tau)
+                .clamp(0.0, span);
+            let len_to_start = radius * rel;
+            let len_to_end = radius * (span - rel);
+            if len_to_end >= len_to_start {
+                if dist > len_to_end + 1e-12 {
+                    return Err(len_to_end);
+                }
+                let phi = start_angle + rel + dist / radius;
+                Ok((arc_point_3d(center, radius, plane, phi), len_to_end))
+            } else {
+                if dist > len_to_start + 1e-12 {
+                    return Err(len_to_start);
+                }
+                let phi = start_angle + rel - dist / radius;
+                Ok((arc_point_3d(center, radius, plane, phi), len_to_start))
+            }
+        }
+        Primitive3::Circle {
+            center,
+            radius,
+            plane,
+        } => {
+            let circ = 2.0 * std::f64::consts::PI * radius;
+            if dist > circ + 1e-12 {
+                return Err(circ);
+            }
+            let phi = arc_angle(plane, center, q) + dist / radius;
+            Ok((arc_point_3d(center, radius, plane, phi), circ))
+        }
+        Primitive3::Line { .. } => Err(0.0),
+    }
+}
+
+/// Primitive/primitive chamfer with `ExtendArcsBy=Line` (extend a short arc by a tangent line
+/// at its end to meet the other curve, then measure chamfer distances back from the intersection).
+pub fn chamfer_primitives_ext(
+    pa: Primitive3,
+    pb: Primitive3,
+    dist_a: f64,
+    dist_b: f64,
+    tol: f64,
+    extend_arcs_by: u32,
+) -> Result<PrimitiveChamferExtSolution, (i32, f64, f64)> {
+    if !dist_a.is_finite() || !dist_b.is_finite() || !tol.is_finite() || tol < 0.0 {
+        return Err((ERR_INPUT, 0.0, 0.0));
+    }
+    if dist_a < 0.0 || dist_b < 0.0 {
+        return Err((ERR_NEGATIVE_DIST, 0.0, 0.0));
+    }
+    if extend_arcs_by != EXTEND_ARCS_ARC && extend_arcs_by != EXTEND_ARCS_LINE {
+        return Err((ERR_INPUT, 0.0, 0.0));
+    }
+    if extend_arcs_by != EXTEND_ARCS_LINE {
+        return Err((ERR_NO_HITS, 0.0, 0.0));
+    }
+
+    let rays_a = arc_tangent_rays(pa);
+    let rays_b = arc_tangent_rays(pb);
+    if rays_a.is_none() && rays_b.is_none() {
+        return Err((ERR_NO_HITS, 0.0, 0.0));
+    }
+
+    let mut cands: Vec<(f64, PrimitiveChamferExtSolution)> = Vec::new();
+    let mut too_large: Option<(f64, f64)> = None;
+
+    // Ray of A + Line B
+    if let (Some(ra_list), Primitive3::Line { p0: b0, p1: b1 }) = (rays_a, pb) {
+        for (mode_a, orig_a, dir_ray_a) in ra_list {
+            let Some((q, u)) = intersect_ray_line_3d(orig_a, dir_ray_a, b0, b1, tol) else {
+                continue;
+            };
+            let far_b = if dist3(q, b1) >= dist3(q, b0) { b1 } else { b0 };
+            let arm_b = dist3(q, far_b);
+            let dir_b = unit3(sub3(far_b, q));
+            match walk_back_extended_arc(pa, mode_a, orig_a, dir_ray_a, q, u, dist_a) {
+                Ok((pa3, arm_a, em_a, anc_a)) => {
+                    if dist_b > arm_b + 1e-12 {
+                        too_large = Some((arm_a, arm_b));
+                        continue;
+                    }
+                    let pb3 = add3(q, scale3(dir_b, dist_b));
+                    cands.push((
+                        u,
+                        PrimitiveChamferExtSolution {
+                            pa3,
+                            pb3,
+                            arm_a,
+                            arm_b,
+                            ext_mode_a: em_a,
+                            ext_anchor_a: anc_a,
+                            ext_mode_b: EXT_MODE_NONE,
+                            ext_anchor_b: [0.0; 3],
+                        },
+                    ));
+                }
+                Err(arm_a) => {
+                    too_large = Some((arm_a, arm_b));
+                }
+            }
+        }
+    }
+
+    // Line A + Ray of B
+    if let (Primitive3::Line { p0: a0, p1: a1 }, Some(rb_list)) = (pa, rays_b) {
+        for (mode_b, orig_b, dir_ray_b) in rb_list {
+            let Some((q, u)) = intersect_ray_line_3d(orig_b, dir_ray_b, a0, a1, tol) else {
+                continue;
+            };
+            let far_a = if dist3(q, a1) >= dist3(q, a0) { a1 } else { a0 };
+            let arm_a = dist3(q, far_a);
+            let dir_a = unit3(sub3(far_a, q));
+            match walk_back_extended_arc(pb, mode_b, orig_b, dir_ray_b, q, u, dist_b) {
+                Ok((pb3, arm_b, em_b, anc_b)) => {
+                    if dist_a > arm_a + 1e-12 {
+                        too_large = Some((arm_a, arm_b));
+                        continue;
+                    }
+                    let pa3 = add3(q, scale3(dir_a, dist_a));
+                    cands.push((
+                        u,
+                        PrimitiveChamferExtSolution {
+                            pa3,
+                            pb3,
+                            arm_a,
+                            arm_b,
+                            ext_mode_a: EXT_MODE_NONE,
+                            ext_anchor_a: [0.0; 3],
+                            ext_mode_b: em_b,
+                            ext_anchor_b: anc_b,
+                        },
+                    ));
+                }
+                Err(arm_b) => {
+                    too_large = Some((arm_a, arm_b));
+                }
+            }
+        }
+    }
+
+    // Ray of A + Ray of B (both arcs)
+    if let (Some(ra_list), Some(rb_list)) = (rays_a, rays_b) {
+        for (mode_a, orig_a, dir_ray_a) in ra_list {
+            for (mode_b, orig_b, dir_ray_b) in rb_list {
+                let Some((q, ua, ub)) =
+                    intersect_ray_ray_3d(orig_a, dir_ray_a, orig_b, dir_ray_b, tol)
+                else {
+                    continue;
+                };
+                match (
+                    walk_back_extended_arc(pa, mode_a, orig_a, dir_ray_a, q, ua, dist_a),
+                    walk_back_extended_arc(pb, mode_b, orig_b, dir_ray_b, q, ub, dist_b),
+                ) {
+                    (Ok((pa3, arm_a, em_a, anc_a)), Ok((pb3, arm_b, em_b, anc_b))) => {
+                        cands.push((
+                            ua + ub,
+                            PrimitiveChamferExtSolution {
+                                pa3,
+                                pb3,
+                                arm_a,
+                                arm_b,
+                                ext_mode_a: em_a,
+                                ext_anchor_a: anc_a,
+                                ext_mode_b: em_b,
+                                ext_anchor_b: anc_b,
+                            },
+                        ));
+                    }
+                    (Err(arm_a), Ok((_, arm_b, _, _)))
+                    | (Ok((_, arm_a, _, _)), Err(arm_b))
+                    | (Err(arm_a), Err(arm_b)) => {
+                        too_large = Some((arm_a, arm_b));
+                    }
+                }
+            }
+        }
+    }
+
+    // Ray of A + Arc/Circle B
+    if let Some(ra_list) = rays_a {
+        if let Primitive3::Circle {
+            center,
+            radius,
+            plane,
+        }
+        | Primitive3::Arc {
+            center,
+            radius,
+            plane,
+            ..
+        } = pb
+        {
+            for (mode_a, orig_a, dir_ray_a) in ra_list {
+                if dot3(sub3(orig_a, plane.origin), plane.z_axis).abs() > tol.max(1e-6)
+                    || dot3(dir_ray_a, plane.z_axis).abs() > 1e-6
+                {
+                    continue;
+                }
+                let lp = proj_pt(orig_a, plane.origin, plane.x_axis, plane.y_axis);
+                let ld = unit2(proj_dir(dir_ray_a, plane.x_axis, plane.y_axis));
+                let c2 = proj_pt(center, plane.origin, plane.x_axis, plane.y_axis);
+                let (pts, np) = line_circle_2d(lp, ld, c2, radius);
+                for q2 in pts.into_iter().take(np).flatten() {
+                    let q3 = from_plane(q2, plane.origin, plane.x_axis, plane.y_axis);
+                    let u = dot3(sub3(q3, orig_a), dir_ray_a);
+                    if u <= 1e-9 || !on_input(pb, q3) {
+                        continue;
+                    }
+                    match (
+                        walk_back_extended_arc(pa, mode_a, orig_a, dir_ray_a, q3, u, dist_a),
+                        walk_back_arc_or_circle(pb, q3, dist_b),
+                    ) {
+                        (Ok((pa3, arm_a, em_a, anc_a)), Ok((pb3, arm_b))) => {
+                            cands.push((
+                                u,
+                                PrimitiveChamferExtSolution {
+                                    pa3,
+                                    pb3,
+                                    arm_a,
+                                    arm_b,
+                                    ext_mode_a: em_a,
+                                    ext_anchor_a: anc_a,
+                                    ext_mode_b: EXT_MODE_NONE,
+                                    ext_anchor_b: [0.0; 3],
+                                },
+                            ));
+                        }
+                        (Err(arm_a), Ok((_, arm_b)))
+                        | (Ok((_, arm_a, _, _)), Err(arm_b))
+                        | (Err(arm_a), Err(arm_b)) => {
+                            too_large = Some((arm_a, arm_b));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Arc/Circle A + Ray of B
+    if let Some(rb_list) = rays_b {
+        if let Primitive3::Circle {
+            center,
+            radius,
+            plane,
+        }
+        | Primitive3::Arc {
+            center,
+            radius,
+            plane,
+            ..
+        } = pa
+        {
+            for (mode_b, orig_b, dir_ray_b) in rb_list {
+                if dot3(sub3(orig_b, plane.origin), plane.z_axis).abs() > tol.max(1e-6)
+                    || dot3(dir_ray_b, plane.z_axis).abs() > 1e-6
+                {
+                    continue;
+                }
+                let lp = proj_pt(orig_b, plane.origin, plane.x_axis, plane.y_axis);
+                let ld = unit2(proj_dir(dir_ray_b, plane.x_axis, plane.y_axis));
+                let c2 = proj_pt(center, plane.origin, plane.x_axis, plane.y_axis);
+                let (pts, np) = line_circle_2d(lp, ld, c2, radius);
+                for q2 in pts.into_iter().take(np).flatten() {
+                    let q3 = from_plane(q2, plane.origin, plane.x_axis, plane.y_axis);
+                    let u = dot3(sub3(q3, orig_b), dir_ray_b);
+                    if u <= 1e-9 || !on_input(pa, q3) {
+                        continue;
+                    }
+                    match (
+                        walk_back_arc_or_circle(pa, q3, dist_a),
+                        walk_back_extended_arc(pb, mode_b, orig_b, dir_ray_b, q3, u, dist_b),
+                    ) {
+                        (Ok((pa3, arm_a)), Ok((pb3, arm_b, em_b, anc_b))) => {
+                            cands.push((
+                                u,
+                                PrimitiveChamferExtSolution {
+                                    pa3,
+                                    pb3,
+                                    arm_a,
+                                    arm_b,
+                                    ext_mode_a: EXT_MODE_NONE,
+                                    ext_anchor_a: [0.0; 3],
+                                    ext_mode_b: em_b,
+                                    ext_anchor_b: anc_b,
+                                },
+                            ));
+                        }
+                        (Err(arm_a), Ok((_, arm_b, _, _)))
+                        | (Ok((_, arm_a)), Err(arm_b))
+                        | (Err(arm_a), Err(arm_b)) => {
+                            too_large = Some((arm_a, arm_b));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((_, best)) = cands
+        .into_iter()
+        .min_by(|(ua, _), (ub, _)| ua.total_cmp(ub))
+    {
+        return Ok(best);
+    }
+    if let Some((arm_a, arm_b)) = too_large {
+        return Err((ERR_DIST_TOO_LARGE, arm_a, arm_b));
+    }
+    Err((ERR_NO_HITS, 0.0, 0.0))
 }
 
 // ---------------------------------------------------------------------------
@@ -1531,6 +2289,171 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_primitives_v1(
             OK
         }
         Err(code) => code,
+    }
+}
+
+/// Closed-form primitive/primitive fillet with `ExtendArcsBy` support.
+/// Writes 22 doubles to `out` and 2 `u32` extension modes to `out_ext_modes` on `OK`.
+/// Performs zero writes to any output buffer on error.
+///
+/// # Safety
+/// `data_a` and `data_b` must each be readable for 18 `f64` values; `out` must be writable
+/// for 22 `f64` values; `out_ext_modes` must be writable for 2 `u32` values; all outputs must
+/// be disjoint from all inputs and from each other.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_primitives_ext_v1(
+    kind_a: u32,
+    data_a: *const f64,
+    kind_b: u32,
+    data_b: *const f64,
+    radius: f64,
+    tol: f64,
+    extend_arcs_by: u32,
+    out: *mut f64,
+    out_ext_modes: *mut u32,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 22) || !raw_span_is_valid(out_ext_modes.cast_const(), 2)
+    {
+        return ERR_NULL;
+    }
+    let (Some(ra), Some(rb), Some(rout), Some(rmodes)) = (
+        region(data_a, 18),
+        region(data_b, 18),
+        region(out.cast_const(), 22),
+        region(out_ext_modes.cast_const(), 2),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[ra, rb], &[rout, rmodes]) || !separate(&[rout], &[rmodes]) {
+        return ERR_NULL;
+    }
+    let (Some(sa), Some(sb)) = (unsafe { checked_slice(data_a, 18) }, unsafe {
+        checked_slice(data_b, 18)
+    }) else {
+        return ERR_NULL;
+    };
+    let pa = match decode_primitive(kind_a, sa) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let pb = match decode_primitive(kind_b, sb) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match fillet_primitives_ext(pa, pb, radius, tol, extend_arcs_by) {
+        Ok(sol) => {
+            let vals = [
+                sol.centre[0],
+                sol.centre[1],
+                sol.centre[2],
+                sol.ta3[0],
+                sol.ta3[1],
+                sol.ta3[2],
+                sol.mid[0],
+                sol.mid[1],
+                sol.mid[2],
+                sol.tb3[0],
+                sol.tb3[1],
+                sol.tb3[2],
+                sol.normal[0],
+                sol.normal[1],
+                sol.normal[2],
+                sol.sweep,
+                sol.ext_anchor_a[0],
+                sol.ext_anchor_a[1],
+                sol.ext_anchor_a[2],
+                sol.ext_anchor_b[0],
+                sol.ext_anchor_b[1],
+                sol.ext_anchor_b[2],
+            ];
+            unsafe {
+                write_f64_slice(out, &vals);
+                ptr::write(out_ext_modes, sol.ext_mode_a);
+                ptr::write(out_ext_modes.add(1), sol.ext_mode_b);
+            }
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// Primitive/primitive chamfer with `ExtendArcsBy=Line` support.
+/// Writes 14 doubles to `out` and 2 `u32` extension modes to `out_ext_modes` on `OK`.
+/// Performs zero writes to any output buffer on error.
+///
+/// # Safety
+/// `data_a` and `data_b` must each be readable for 18 `f64` values; `out` must be writable
+/// for 14 `f64` values; `out_ext_modes` must be writable for 2 `u32` values; all outputs must
+/// be disjoint from all inputs and from each other.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_primitives_ext_v1(
+    kind_a: u32,
+    data_a: *const f64,
+    kind_b: u32,
+    data_b: *const f64,
+    dist_a: f64,
+    dist_b: f64,
+    tol: f64,
+    extend_arcs_by: u32,
+    out: *mut f64,
+    out_ext_modes: *mut u32,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 14) || !raw_span_is_valid(out_ext_modes.cast_const(), 2)
+    {
+        return ERR_NULL;
+    }
+    let (Some(ra), Some(rb), Some(rout), Some(rmodes)) = (
+        region(data_a, 18),
+        region(data_b, 18),
+        region(out.cast_const(), 14),
+        region(out_ext_modes.cast_const(), 2),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[ra, rb], &[rout, rmodes]) || !separate(&[rout], &[rmodes]) {
+        return ERR_NULL;
+    }
+    let (Some(sa), Some(sb)) = (unsafe { checked_slice(data_a, 18) }, unsafe {
+        checked_slice(data_b, 18)
+    }) else {
+        return ERR_NULL;
+    };
+    let pa = match decode_primitive(kind_a, sa) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let pb = match decode_primitive(kind_b, sb) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match chamfer_primitives_ext(pa, pb, dist_a, dist_b, tol, extend_arcs_by) {
+        Ok(sol) => {
+            let vals = [
+                sol.pa3[0],
+                sol.pa3[1],
+                sol.pa3[2],
+                sol.pb3[0],
+                sol.pb3[1],
+                sol.pb3[2],
+                sol.arm_a,
+                sol.arm_b,
+                sol.ext_anchor_a[0],
+                sol.ext_anchor_a[1],
+                sol.ext_anchor_a[2],
+                sol.ext_anchor_b[0],
+                sol.ext_anchor_b[1],
+                sol.ext_anchor_b[2],
+            ];
+            unsafe {
+                write_f64_slice(out, &vals);
+                ptr::write(out_ext_modes, sol.ext_mode_a);
+                ptr::write(out_ext_modes.add(1), sol.ext_mode_b);
+            }
+            OK
+        }
+        Err((code, _, _)) => code,
     }
 }
 
@@ -2638,5 +3561,318 @@ mod tests {
             )
         };
         assert_eq!(rc_nurbs_overlap, ERR_NULL);
+    }
+
+    #[test]
+    fn extend_arcs_by_line_fillet_and_chamfer_acceptance_criteria() {
+        // Issue #503 acceptance criterion 1 & 2:
+        // Arc from (10, 0) to (0, 10) (center origin, r = 10, XY plane)
+        // and line x = -5 from y = 20 to y = 30.
+        let arc = Primitive3::Arc {
+            center: [0.0, 0.0, 0.0],
+            radius: 10.0,
+            plane: xy_plane(),
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        };
+        let line = Primitive3::Line {
+            p0: [-5.0, 20.0, 0.0],
+            p1: [-5.0, 30.0, 0.0],
+        };
+
+        // ExtendArcsBy=Arc remains unchanged (ERR_NO_FIT since inputs don't reach).
+        assert_eq!(
+            fillet_primitives_ext(arc, line, 1.0, 1e-7, EXTEND_ARCS_ARC).unwrap_err(),
+            ERR_NO_FIT
+        );
+
+        // ExtendArcsBy=Line: tangent line at (0, 10) dir (-1, 0) meets x = -5 at (-5, 10);
+        // fillet radius 1 has center (-4, 11), ta3 = (-4, 10), tb3 = (-5, 11).
+        let fsol = fillet_primitives_ext(arc, line, 1.0, 1e-7, EXTEND_ARCS_LINE)
+            .expect("ExtendArcsBy=Line fillet must succeed");
+        assert_pt_close(
+            fsol.centre,
+            [-4.0, 11.0, 0.0],
+            1e-9,
+            "fillet centre (-4, 11)",
+        );
+        assert_pt_close(
+            fsol.ta3,
+            [-4.0, 10.0, 0.0],
+            1e-9,
+            "fillet tangent on arc line",
+        );
+        assert_pt_close(fsol.tb3, [-5.0, 11.0, 0.0], 1e-9, "fillet tangent on x=-5");
+        assert_close(dist3(fsol.centre, fsol.mid), 1.0, 1e-12, "mid radius == 1");
+        assert_eq!(fsol.ext_mode_a, EXT_MODE_ARC_END_LINE);
+        assert_pt_close(
+            fsol.ext_anchor_a,
+            [0.0, 10.0, 0.0],
+            1e-12,
+            "anchor at arc end",
+        );
+        assert_eq!(fsol.ext_mode_b, EXT_MODE_NONE);
+
+        // Symmetric order (line, arc) yields the same fillet centre.
+        let fsol_rev = fillet_primitives_ext(line, arc, 1.0, 1e-7, EXTEND_ARCS_LINE)
+            .expect("reversed (line, arc) ExtendArcsBy=Line fillet");
+        assert_pt_close(fsol_rev.centre, [-4.0, 11.0, 0.0], 1e-9, "reversed centre");
+        assert_eq!(fsol_rev.ext_mode_a, EXT_MODE_NONE);
+        assert_eq!(fsol_rev.ext_mode_b, EXT_MODE_ARC_END_LINE);
+
+        // Chamfer distances 1, 1 on the same input: (-4, 10) to (-5, 11).
+        let csol = chamfer_primitives_ext(arc, line, 1.0, 1.0, 1e-7, EXTEND_ARCS_LINE)
+            .expect("ExtendArcsBy=Line chamfer must succeed");
+        assert_pt_close(csol.pa3, [-4.0, 10.0, 0.0], 1e-9, "chamfer start (-4, 10)");
+        assert_pt_close(csol.pb3, [-5.0, 11.0, 0.0], 1e-9, "chamfer end (-5, 11)");
+        assert_eq!(csol.ext_mode_a, EXT_MODE_ARC_END_LINE);
+        assert_pt_close(csol.ext_anchor_a, [0.0, 10.0, 0.0], 1e-12, "chamfer anchor");
+        assert_eq!(csol.ext_mode_b, EXT_MODE_NONE);
+
+        // Chamfer distance larger than tangent line length (6 > 5) walks 1 unit back onto the arc.
+        let csol_deep = chamfer_primitives_ext(arc, line, 6.0, 1.0, 1e-7, EXTEND_ARCS_LINE)
+            .expect("chamfer walking past arc end onto arc");
+        let exp_phi = std::f64::consts::FRAC_PI_2 - 0.1;
+        assert_pt_close(
+            csol_deep.pa3,
+            [10.0 * exp_phi.cos(), 10.0 * exp_phi.sin(), 0.0],
+            1e-9,
+            "chamfer walked back onto arc",
+        );
+        assert_eq!(csol_deep.ext_mode_a, EXT_MODE_NONE);
+
+        // Two short arcs meeting via their tangent lines:
+        // Arc A: center (0,0), R=10, 0..pi/2 -> end tangent at (0,10) dir (-1,0) (line y=10)
+        // Arc B: center (-15,20), R=10, -pi/2..0 -> end tangent at (-5,20) dir (0,1) ...
+        // Use start tangent at (-15,10)? No, use end at (-5,20) going down: sa=0, ea=pi/2 -> start at (-5,20) dir (0,-1) (line x=-5)!
+        let arc_b = Primitive3::Arc {
+            center: [-15.0, 20.0, 0.0],
+            radius: 10.0,
+            plane: xy_plane(),
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        };
+        let faa = fillet_primitives_ext(arc, arc_b, 1.0, 1e-7, EXTEND_ARCS_LINE)
+            .expect("arc/arc ExtendArcsBy=Line fillet");
+        assert_pt_close(
+            faa.centre,
+            [-4.0, 11.0, 0.0],
+            1e-9,
+            "arc/arc tangent-line centre",
+        );
+        assert_eq!(faa.ext_mode_a, EXT_MODE_ARC_END_LINE);
+        assert_eq!(faa.ext_mode_b, EXT_MODE_ARC_START_LINE);
+
+        // Extending an arc at its START (sa=0 at (10,0), outward tangent (0,-1))
+        // against horizontal line y = -5 (x in [20, 30]): corner Q = (10, -5).
+        let line_start = Primitive3::Line {
+            p0: [20.0, -5.0, 0.0],
+            p1: [30.0, -5.0, 0.0],
+        };
+        assert_eq!(
+            fillet_primitives_ext(arc, line_start, 1.0, 1e-7, EXTEND_ARCS_ARC).unwrap_err(),
+            ERR_NO_FIT
+        );
+        let fstart = fillet_primitives_ext(arc, line_start, 1.0, 1e-7, EXTEND_ARCS_LINE)
+            .expect("ExtendArcsBy=Line fillet at arc start must succeed");
+        assert_pt_close(fstart.centre, [11.0, -4.0, 0.0], 1e-9, "start-ext fillet centre");
+        assert_pt_close(fstart.ta3, [10.0, -4.0, 0.0], 1e-9, "start-ext fillet ta3");
+        assert_pt_close(fstart.tb3, [11.0, -5.0, 0.0], 1e-9, "start-ext fillet tb3");
+        assert_eq!(fstart.ext_mode_a, EXT_MODE_ARC_START_LINE);
+        assert_pt_close(fstart.ext_anchor_a, [10.0, 0.0, 0.0], 1e-12, "start-ext anchor");
+        assert_eq!(fstart.ext_mode_b, EXT_MODE_NONE);
+
+        let cstart = chamfer_primitives_ext(arc, line_start, 1.0, 1.0, 1e-7, EXTEND_ARCS_LINE)
+            .expect("ExtendArcsBy=Line chamfer at arc start must succeed");
+        assert_pt_close(cstart.pa3, [10.0, -4.0, 0.0], 1e-9, "start-ext chamfer pa3");
+        assert_pt_close(cstart.pb3, [11.0, -5.0, 0.0], 1e-9, "start-ext chamfer pb3");
+        assert_eq!(cstart.ext_mode_a, EXT_MODE_ARC_START_LINE);
+        assert_pt_close(cstart.ext_anchor_a, [10.0, 0.0, 0.0], 1e-12, "start-ext chamfer anchor");
+        assert_eq!(cstart.ext_mode_b, EXT_MODE_NONE);
+    }
+
+    #[test]
+    fn ffi_extend_arcs_by_line_safety_maybe_uninit_overlap_null_nonfinite_zero_writes() {
+        let mut arc_data = [0.0_f64; 18];
+        arc_data[3] = 10.0; // radius
+        arc_data[7] = 1.0; // XAxis
+        arc_data[11] = 1.0; // YAxis
+        arc_data[15] = 1.0; // ZAxis
+        arc_data[16] = 0.0; // start_angle
+        arc_data[17] = std::f64::consts::FRAC_PI_2; // end_angle
+
+        let mut line_data = [0.0_f64; 18];
+        line_data[0] = -5.0;
+        line_data[1] = 20.0;
+        line_data[3] = -5.0;
+        line_data[4] = 30.0;
+
+        // 1. Fillet into MaybeUninit buffers
+        let mut fout = MaybeUninit::<[f64; 22]>::uninit();
+        let mut fmodes = MaybeUninit::<[u32; 2]>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_curve_fillet_primitives_ext_v1(
+                PRIM_ARC,
+                arc_data.as_ptr(),
+                PRIM_LINE,
+                line_data.as_ptr(),
+                1.0,
+                1e-7,
+                EXTEND_ARCS_LINE,
+                fout.as_mut_ptr().cast(),
+                fmodes.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc, OK);
+        let fv = unsafe { fout.assume_init() };
+        let fm = unsafe { fmodes.assume_init() };
+        assert_pt_close(
+            [fv[0], fv[1], fv[2]],
+            [-4.0, 11.0, 0.0],
+            1e-9,
+            "FFI fillet centre",
+        );
+        assert_eq!(fm, [EXT_MODE_ARC_END_LINE, EXT_MODE_NONE]);
+
+        // 2. Chamfer into MaybeUninit buffers
+        let mut cout = MaybeUninit::<[f64; 14]>::uninit();
+        let mut cmodes = MaybeUninit::<[u32; 2]>::uninit();
+        let rc_c = unsafe {
+            narwhal_pure_core_curve_chamfer_primitives_ext_v1(
+                PRIM_ARC,
+                arc_data.as_ptr(),
+                PRIM_LINE,
+                line_data.as_ptr(),
+                1.0,
+                1.0,
+                1e-7,
+                EXTEND_ARCS_LINE,
+                cout.as_mut_ptr().cast(),
+                cmodes.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_c, OK);
+        let cv = unsafe { cout.assume_init() };
+        let cm = unsafe { cmodes.assume_init() };
+        assert_pt_close(
+            [cv[0], cv[1], cv[2]],
+            [-4.0, 10.0, 0.0],
+            1e-9,
+            "FFI chamfer pa3",
+        );
+        assert_pt_close(
+            [cv[3], cv[4], cv[5]],
+            [-5.0, 11.0, 0.0],
+            1e-9,
+            "FFI chamfer pb3",
+        );
+        assert_eq!(cm, [EXT_MODE_ARC_END_LINE, EXT_MODE_NONE]);
+
+        // 3. Null pointers rejected
+        let mut sentinel_f = [-999.0_f64; 22];
+        let mut sentinel_m = [0xDEAD_BEEF_u32; 2];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_curve_fillet_primitives_ext_v1(
+                    PRIM_ARC,
+                    ptr::null(),
+                    PRIM_LINE,
+                    line_data.as_ptr(),
+                    1.0,
+                    1e-7,
+                    EXTEND_ARCS_LINE,
+                    sentinel_f.as_mut_ptr(),
+                    sentinel_m.as_mut_ptr(),
+                )
+            },
+            ERR_NULL
+        );
+        assert_eq!(sentinel_f, [-999.0_f64; 22]);
+        assert_eq!(sentinel_m, [0xDEAD_BEEF_u32; 2]);
+
+        // 4. Overlap between input and output rejected with zero writes
+        let mut shared = [0.0_f64; 22];
+        shared[..18].copy_from_slice(&arc_data);
+        let before_shared = shared;
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_curve_fillet_primitives_ext_v1(
+                    PRIM_ARC,
+                    shared.as_ptr(),
+                    PRIM_LINE,
+                    line_data.as_ptr(),
+                    1.0,
+                    1e-7,
+                    EXTEND_ARCS_LINE,
+                    shared.as_mut_ptr(),
+                    sentinel_m.as_mut_ptr(),
+                )
+            },
+            ERR_NULL
+        );
+        assert_eq!(shared, before_shared);
+        assert_eq!(sentinel_m, [0xDEAD_BEEF_u32; 2]);
+
+        // 5. Overlap between out and out_ext_modes rejected with zero writes
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_curve_chamfer_primitives_ext_v1(
+                    PRIM_ARC,
+                    arc_data.as_ptr(),
+                    PRIM_LINE,
+                    line_data.as_ptr(),
+                    1.0,
+                    1.0,
+                    1e-7,
+                    EXTEND_ARCS_LINE,
+                    sentinel_f.as_mut_ptr(),
+                    sentinel_f.as_mut_ptr().cast(),
+                )
+            },
+            ERR_NULL
+        );
+        assert_eq!(sentinel_f, [-999.0_f64; 22]);
+
+        // 6. Non-finite inputs and ERR_DIST_TOO_LARGE perform zero writes
+        let mut c_sentinel = [-777.0_f64; 14];
+        let mut cm_sentinel = [0xCAFE_BABE_u32; 2];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_curve_fillet_primitives_ext_v1(
+                    PRIM_ARC,
+                    arc_data.as_ptr(),
+                    PRIM_LINE,
+                    line_data.as_ptr(),
+                    f64::NAN,
+                    1e-7,
+                    EXTEND_ARCS_LINE,
+                    sentinel_f.as_mut_ptr(),
+                    sentinel_m.as_mut_ptr(),
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(sentinel_f, [-999.0_f64; 22]);
+        assert_eq!(sentinel_m, [0xDEAD_BEEF_u32; 2]);
+
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_curve_chamfer_primitives_ext_v1(
+                    PRIM_ARC,
+                    arc_data.as_ptr(),
+                    PRIM_LINE,
+                    line_data.as_ptr(),
+                    999.0,
+                    1.0,
+                    1e-7,
+                    EXTEND_ARCS_LINE,
+                    c_sentinel.as_mut_ptr(),
+                    cm_sentinel.as_mut_ptr(),
+                )
+            },
+            ERR_DIST_TOO_LARGE
+        );
+        assert_eq!(c_sentinel, [-777.0_f64; 14]);
+        assert_eq!(cm_sentinel, [0xCAFE_BABE_u32; 2]);
     }
 }

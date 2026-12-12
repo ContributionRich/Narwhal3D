@@ -926,7 +926,7 @@ def trim_result_to_bmesh(result):
     return bm
 
 
-def fillet_curves(curve_a, curve_b, radius, trim: bool = True):
+def fillet_curves(curve_a, curve_b, radius, trim: bool = True, extend_arcs_by: str = "Arc"):
     """Thin wrapper over `fillet.fillet_curves` (the reference CAD application's Fillet).
 
     Builds the arc of `radius` tangent to both curves in their corner: closed-form for
@@ -936,13 +936,13 @@ def fillet_curves(curve_a, curve_b, radius, trim: bool = True):
 
     this used to call the LINE-only `fillet_lines`, so the general kernel built was unreachable from here -- a line + circle fillet was refused.
     """
-    return _fillet().fillet_curves(curve_a, curve_b, radius, trim)
+    return _fillet().fillet_curves(curve_a, curve_b, radius, trim, extend_arcs_by=extend_arcs_by)
 
 
-def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True):
+def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True, extend_arcs_by: str = "Arc"):
     """Thin wrapper over `fillet.chamfer_curves` (the reference CAD application's Chamfer): exact for
     two lines, an arc-length walk-back for any other curve. (was `chamfer_lines`.)"""
-    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim)
+    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim, extend_arcs_by=extend_arcs_by)
 
 
 def _fillet():
