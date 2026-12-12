@@ -96,6 +96,17 @@ def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
                 verts = _polyline_verts(curve)
                 if verts is not None and len(verts) >= 2:
                     res = _offset_polyline(verts, distance, n, corner, trim=trim)
+                elif style == "round" and trim:
+                    segs = _line_arc_polycurve_segments(curve)
+                    if segs is not None:
+                        res = _offset_line_arc_polycurve(
+                            segs, distance, n, corner, trim=trim, closed=bool(curve.IsClosed)
+                        )
+                    else:
+                        return OffsetResult(
+                            None, False, 0.0,
+                            f"Offset: Corner={corner} on non-polyline curves is not implemented yet",
+                        )
                 elif style in ("round", "smooth", "chamfer"):
                     return OffsetResult(
                         None, False, 0.0,
@@ -365,6 +376,20 @@ def _offset_polyline(verts, distance, n, corner, *, trim=True):
     return OffsetResult(built, True, 0.0, "")
 
 
+def _offset_line_arc_polycurve(segs, distance, n, corner, *, trim=True, closed=False):
+    style = corner.lower()
+    try:
+        out_segs = _native_offset_corners().offset_polycurve(
+            segs, n, distance, corner=style, trim=trim, closed=closed
+        )
+    except (ValueError, RuntimeError) as exc:
+        return OffsetResult(None, True, 0.0, str(exc))
+    built = _build_curve_from_segments(out_segs)
+    if built is None:
+        return OffsetResult(None, True, 0.0, "degenerate line/arc polycurve offset")
+    return OffsetResult(built, True, 0.0, "")
+
+
 # ---------------------------------------------------------------------------
 # general (approximate) case
 # ---------------------------------------------------------------------------
@@ -508,6 +533,29 @@ def _polyline_verts(curve):
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+def _line_arc_polycurve_segments(curve):
+    """Extract exact line/arc segment specs from a joined ``rhino3dm.PolyCurve``."""
+    if not isinstance(curve, r3.PolyCurve) or curve.SegmentCount < 2:
+        return None
+    if bool(curve.HasGap):
+        return None
+    specs = []
+    for i in range(curve.SegmentCount):
+        seg = curve.SegmentCurve(i)
+        if seg is None:
+            return None
+        if _is_linear(seg):
+            specs.append(("line", _pt(seg.PointAtStart), _pt(seg.PointAtEnd)))
+            continue
+        if seg.TryGetCircle() is None and seg.TryGetArc() is not None:
+            dom = seg.Domain
+            mid = _pt(seg.PointAt(0.5 * (dom.T0 + dom.T1)))
+            specs.append(("arc", _pt(seg.PointAtStart), mid, _pt(seg.PointAtEnd)))
+            continue
+        return None
+    return specs
 
 
 def _dist_point_to_curve(curve, p, samples=200):
