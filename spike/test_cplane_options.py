@@ -242,69 +242,26 @@ def _run_native_and_history_tests():
             bad_ref = True
         check(bad_ref, "DLL Rotate refuses reference point lying on the rotation axis")
 
-        # 3. Curve perpendicular frame
-        c_perp = native_ops.cplane_curve_perp((3, 4, 5), (1, 0, 0), hint_x=(1, 0, 0))
+        # 3-5. Host boundary: CPlane object/axis properties, real Through call,
+        # and ValueError presentation (numeric differential-frame/Through fixtures live in Rust).
+        base = cplane.CPlane((1, 2, 0), (1, 0, 0), (0, 1, 0))
+        th = native_ops.cplane_through(base, (9, -5, 6.25))
         check(
-            _is_orthonormal(c_perp)
-            and _vec_close(c_perp.origin, (3.0, 4.0, 5.0))
-            and _vec_close(c_perp.zaxis, (1.0, 0.0, 0.0)),
-            "DLL Curve perp aligns Z to curve tangent even when hint_x is parallel",
-        )
-        zero_tan = False
-        try:
-            native_ops.cplane_curve_perp((0, 0, 0), (0, 0, 0))
-        except ValueError:
-            zero_tan = True
-        check(zero_tan, "DLL Curve perp refuses zero-length tangent")
-
-        # 4. Surface tangent frame (including small regular derivatives & parallel refusal)
-        s_tan = native_ops.cplane_surface_tangent(
-            (1, 2, 3), (0, 1, 0), (0, 0, 1), (1, 0, 0)
-        )
-        check(
-            _is_orthonormal(s_tan)
-            and _vec_close(s_tan.origin, (1.0, 2.0, 3.0))
-            and _vec_close(s_tan.xaxis, (0.0, 1.0, 0.0))
-            and _vec_close(s_tan.yaxis, (0.0, 0.0, 1.0))
-            and _vec_close(s_tan.zaxis, (1.0, 0.0, 0.0)),
-            "DLL Surface tangent aligns X with du and Z with surface normal",
-        )
-        s_small = native_ops.cplane_surface_tangent(
-            (1, 2, 3), (1e-5, 0, 0), (0, 1e-5, 0), (0, 0, -1e-10)
-        )
-        check(
-            _is_orthonormal(s_small)
-            and _vec_close(s_small.xaxis, (1.0, 0.0, 0.0))
-            and _vec_close(s_small.zaxis, (0.0, 0.0, -1.0)),
-            "DLL Surface tangent accepts regular small derivatives and preserves reversed normal",
+            isinstance(th, cplane.CPlane)
+            and _is_orthonormal(th)
+            and _vec_close(th.origin, (1.0, 2.0, 6.25))
+            and _vec_close(th.xaxis, base.xaxis)
+            and _vec_close(th.yaxis, base.yaxis)
+            and _vec_close(th.zaxis, (0.0, 0.0, 1.0))
+            and abs(th.from_world((9, -5, 6.25))[2]) < 1e-9,
+            "DLL Through returns orthonormal CPlane object with expected axes",
         )
         s_par = False
         try:
             native_ops.cplane_surface_tangent((0, 0, 0), (1e-5, 0, 0), (2e-5, 0, 0), (0, 0, 0))
         except ValueError:
             s_par = True
-        check(s_par, "DLL Surface tangent refuses parallel derivatives")
-
-        # 5. Through frame & overflow refusal
-        base = cplane.CPlane((1, 2, 0), (1, 0, 0), (0, 1, 0))
-        th = native_ops.cplane_through(base, (9, -5, 6.25))
-        check(
-            _is_orthonormal(th)
-            and _vec_close(th.origin, (1.0, 2.0, 6.25))
-            and _vec_close(th.xaxis, base.xaxis)
-            and _vec_close(th.yaxis, base.yaxis)
-            and abs(th.from_world((9, -5, 6.25))[2]) < 1e-9,
-            "DLL Through shifts origin along normal so target lies on plane",
-        )
-        th_ovf = False
-        try:
-            native_ops.cplane_through(
-                cplane.CPlane((0, 0, -1e308), (1, 0, 0), (0, 1, 0)),
-                (0, 0, 1e308),
-            )
-        except ValueError:
-            th_ovf = True
-        check(th_ovf, "DLL Through refuses overflowing coordinate offsets cleanly")
+        check(s_par, "DLL Surface tangent presents degenerate refusal as ValueError")
 
         # 6. Missing library refuses explicitly with no Python fallback (frame ops & history)
         saved_env = os.environ.get("NARWHAL_PURE_CORE")
