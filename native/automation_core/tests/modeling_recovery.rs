@@ -322,6 +322,7 @@ fn malformed_inspection_arguments_are_canonical_and_recoverable() {
         "narwhal_inspect",
         "narwhal_measure",
         "narwhal_frame",
+        "narwhal_select",
         "narwhal_curve_samples",
         "narwhal_compare_curves",
     ] {
