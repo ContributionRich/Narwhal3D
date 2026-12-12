@@ -612,6 +612,56 @@ uint32_t narwhal_ui_view_math(const NarwhalViewMathRequest *request, size_t requ
     NarwhalViewMathReply *output, size_t output_bytes);
 uint32_t narwhal_ui_view_scene_extent(double grid_extent, const double *mins,
     const double *maxs, size_t box_count, double *out_center, double *out_radius);
+/* Toolbar tab-row, scroll-layout & button presentation ABI 1 (#371).
+ * CellInput=40 bytes, Cell=72 bytes, Hit=80 bytes, Request=128 bytes, Reply=136 bytes.
+ * apply op: 0=create category scroll, 1=publish category scroll,
+ * 2=create context scroll, 3=publish context scroll, 4=create tab row,
+ * 5=create category boxes, 6=create scroll cells, 7=destroy.
+ * hit flags: 1=tab-row vertical strip hit, 2=check flyout corner on full cell.
+ * query op: 0=bounded_scroll_offset, 1=context_grid, 2=scroll_indicator,
+ * 3=category_icon, 4=macro_lines_from_steps, 5=button_hover_text,
+ * 6=activation_plan, 7=tab_meta, 8=coverage.
+ * Status: 0 OK, 1 bad descriptor/pointer/size/aliasing/argument,
+ * 2 stale handle/revision/schema, 3 bound/short capacity, 4 poisoned/content error. */
+typedef struct NarwhalToolbarCellInput {
+    uint64_t index;
+    double rect[4];
+} NarwhalToolbarCellInput;
+typedef struct NarwhalToolbarCell {
+    uint64_t index;
+    double rect[4], hit_rect[4];
+} NarwhalToolbarCell;
+typedef struct NarwhalToolbarHit {
+    uint32_t kind, reserved;
+    int64_t index;
+    double rect[4], hit_rect[4];
+} NarwhalToolbarHit;
+typedef struct NarwhalToolbarRequest {
+    uint32_t op, flags;
+    uint64_t count, columns;
+    double viewport[4];
+    double offset, x_offset, item_size, gap, pad, width, x0, row_top, row_h;
+} NarwhalToolbarRequest;
+typedef struct NarwhalToolbarReply {
+    uint64_t handle, revision, cell_count, total, hidden;
+    double offset, max_offset, content_extent;
+    double x_offset, max_x_offset, content_width;
+    double viewport[4];
+    double row_top, row_h;
+} NarwhalToolbarReply;
+uint32_t narwhal_ui_toolbar_abi(void);
+uint32_t narwhal_ui_toolbar_apply(uint64_t handle,
+    const NarwhalToolbarRequest *request, size_t request_bytes,
+    const double *widths, size_t width_count,
+    const NarwhalToolbarCellInput *cells, size_t cell_count,
+    NarwhalToolbarReply *output, size_t output_bytes);
+uint32_t narwhal_ui_toolbar_read(uint64_t handle, uint64_t revision,
+    size_t start, NarwhalToolbarCell *output, size_t capacity, size_t *total);
+uint32_t narwhal_ui_toolbar_hit(uint64_t handle, uint64_t revision,
+    double x, double y, uint32_t flags, double pad, double mark, double hot,
+    NarwhalToolbarHit *output, size_t output_bytes);
+uint32_t narwhal_ui_toolbar_query(uint32_t op, const uint8_t *input,
+    size_t input_len, uint8_t *output, size_t capacity, size_t *required);
 
 #ifdef __cplusplus
 }

@@ -77,6 +77,8 @@ EXPORTS = (
     "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
     "narwhal_ui_theme_abi", "narwhal_ui_theme_query",
     "narwhal_ui_view_math", "narwhal_ui_view_scene_extent",
+    "narwhal_ui_toolbar_abi", "narwhal_ui_toolbar_apply",
+    "narwhal_ui_toolbar_hit", "narwhal_ui_toolbar_query", "narwhal_ui_toolbar_read",
 )
 IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
             "transcript_abi": 1, "transcript_capabilities": 7,
@@ -198,6 +200,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     lib.narwhal_ui_theme_abi = lambda: 1
     lib.narwhal_ui_ai_panel_abi = lambda: 1
     lib.narwhal_ui_nav_abi = lambda: 1
+    lib.narwhal_ui_toolbar_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -215,7 +218,7 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
     data = bytearray(0x5200)
     data[:2] = b"MZ"
@@ -249,7 +252,7 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
                  "narwhal_ui_sidebar_layout_abi": sidebar_layout, "narwhal_ui_library_panel_abi": library_panel,
                  "narwhal_ui_statusbar_abi": statusbar,
                  "narwhal_ui_text_layout_abi": text_layout,
-                 "narwhal_ui_theme_abi": theme, "narwhal_ui_ai_panel_abi": ai_panel}.get(symbol, editor)
+                 "narwhal_ui_theme_abi": theme, "narwhal_ui_ai_panel_abi": ai_panel, "narwhal_ui_toolbar_abi": toolbar}.get(symbol, editor)
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
         if unknown and symbol == "narwhal_popup_abi":
             data[at(function_rva)] = 0x90
@@ -435,7 +438,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 97)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 100)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()

@@ -544,11 +544,47 @@ fn counts(menus: &Value) -> Result<Value> {
     ]))
 }
 static CONTENT: OnceLock<Result<Content>> = OnceLock::new();
-fn request(op: u32, input: &[u8]) -> Result<Vec<u8>> {
-    let content = CONTENT
+fn loaded_content() -> Result<&'static Content> {
+    CONTENT
         .get_or_init(|| Content::load(DATA))
         .as_ref()
-        .map_err(|_| 4u32)?;
+        .map_err(|_| 4u32)
+}
+pub(crate) fn toolbar_meta() -> Result<(String, Vec<String>)> {
+    let content = loaded_content()?;
+    let toolbar = content.resource("toolbar_data")?;
+    let container = text(field(toolbar, "CONTAINER")?)?.to_owned();
+    let mut names = Vec::new();
+    for tab in tuple(field(toolbar, "TABS")?)? {
+        names.push(text(field(tab, "name")?)?.to_owned());
+    }
+    Ok((container, names))
+}
+pub(crate) fn toolbar_coverage(implemented: &BTreeSet<String>) -> Result<(usize, usize)> {
+    let content = loaded_content()?;
+    let toolbar = content.resource("toolbar_data")?;
+    let mut enabled = 0usize;
+    let mut total = 0usize;
+    for tab in tuple(field(toolbar, "TABS")?)? {
+        for button in tuple(field(tab, "buttons")?)? {
+            if let Some(cmd) = optional_text(button, "command")? {
+                if !cmd.is_empty() {
+                    total += 1;
+                    let available = match field(button, "available") {
+                        Ok(Value::Bool(b)) => *b,
+                        _ => true,
+                    };
+                    if available && implemented.contains(cmd) {
+                        enabled += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok((enabled, total))
+}
+fn request(op: u32, input: &[u8]) -> Result<Vec<u8>> {
+    let content = loaded_content()?;
     let args: Value = serde_json::from_slice(input).map_err(|_| 2u32)?;
     let args = args.as_object().ok_or(2u32)?;
     let result = match op {

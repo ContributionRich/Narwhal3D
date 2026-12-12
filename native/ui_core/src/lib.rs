@@ -64,6 +64,10 @@ mod text_metrics;
 mod text_metrics_ffi;
 mod theme;
 mod theme_ffi;
+mod toolbar;
+mod toolbar_ffi;
+#[cfg(test)]
+mod toolbar_tests;
 mod transcript;
 mod transcript_ffi;
 #[cfg(test)]
