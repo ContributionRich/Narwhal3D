@@ -18031,9 +18031,8 @@ class FilletCmd(_TwoCurveCmd):
     """`Fillet` (curves) -- the command behavior.
 
     steps: "Select the first curve near the end. Select the second curve near the
-    end." Options built: `Radius`, `Join`, `Trim`. Declared, not implemented:
-    `ExtendArcsBy`, `ExtendOtherCurvesBy` (the kernel does not extend a curve to meet the
-    arc -- a fillet that would need it is refused by the kernel, not faked), `Dynamic`.
+    end." Options built: `Radius`, `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`).
+    Declared, not implemented: `ExtendArcsBy`, `Dynamic`.
 
     The kernel is `fillet.fillet_curves`: exact for lines and arcs, Newton on the exact
     distance for free-form curves; the arc is a rational degree-2 NURBS, never a polyline.
@@ -18065,7 +18064,7 @@ class FilletCmd(_TwoCurveCmd):
         # Dynamic=No" -- the values are shown; only the defaults are built.
         opts.Option("ExtendArcsBy", opts.ENUM, choices=("Arc", "Line"), default="Arc",
                     help="How an arc is extended to meet the fillet arc."),
-        opts.Option("ExtendOtherCurvesBy", opts.ENUM, choices=("Line", "Arc", "Smooth"),
+        opts.Option("ExtendOtherCurvesBy", opts.ENUM, choices=("Line", "Smooth"),
                     default="Line",
                     help="How a curve that is not a line or arc is extended."),
         opts.Option("Dynamic", opts.TOGGLE, default=False,
@@ -18089,8 +18088,7 @@ class FilletCmd(_TwoCurveCmd):
                 return "Fillet: the radius must be positive", False
             FilletCmd._sticky_radius[0] = r
             return None
-        if option.name in ("ExtendArcsBy", "ExtendOtherCurvesBy", "Dynamic") \
-                and value != option.default:
+        if option.name in ("ExtendArcsBy", "Dynamic") and value != option.default:
             self.opt[option.name] = option.default
             return f"Fillet: {option.name}={value} is not implemented yet", False
         return super().on_option_set(option, value, ctx)
@@ -18183,8 +18181,9 @@ class FilletCmd(_TwoCurveCmd):
         sa, sb = self._picked_segment(a, 0), self._picked_segment(b, 1)
         ca = sa[0][sa[1]] if sa else a
         cb = sb[0][sb[1]] if sb else b
+        extend_other = str(self.opt.get("ExtendOtherCurvesBy", "Line"))
         try:
-            res = bridge.fillet_curves(ca, cb, radius, trim)
+            res = bridge.fillet_curves(ca, cb, radius, trim, extend_other=extend_other)
         except ValueError as e:
             return f"{self.UNABLE} ({e})", True
         if trim and (sa or sb):
@@ -18205,8 +18204,8 @@ class ChamferCmd(_TwoCurveCmd):
 
     steps: "Select the first curve near the end for the chamfer. Select the
     second curve...". Options built: `Distances` (the reference CAD application's two prompts "First chamfer
-    distance" / "Second chamfer distance"), `Join`, `Trim`. Declared, not implemented:
-    `ExtendArcsBy`, `ExtendOtherCurvesBy`. The kernel is `fillet.chamfer_curves` (exact
+    distance" / "Second chamfer distance"), `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`).
+    Declared, not implemented: `ExtendArcsBy`. The kernel is `fillet.chamfer_curves` (exact
     for lines; arc-length walk-back for any other curve).
     the default distances are 1, 1 (the reference CAD application's are document settings we do not have).
     """
@@ -18225,7 +18224,7 @@ class ChamferCmd(_TwoCurveCmd):
                     help="Trims the input curves to the chamfer line."),
         opts.Option("ExtendArcsBy", opts.ENUM, choices=("Arc", "Line"), default="Arc",
                     help="How an arc is extended to meet the chamfer line."),
-        opts.Option("ExtendOtherCurvesBy", opts.ENUM, choices=("Line", "Arc", "Smooth"),
+        opts.Option("ExtendOtherCurvesBy", opts.ENUM, choices=("Line", "Smooth"),
                     default="Line",
                     help="How a curve that is not a line or arc is extended."),
     )
@@ -18244,7 +18243,7 @@ class ChamferCmd(_TwoCurveCmd):
         return base.replace("( Distances  ", f"( {shown}  ").replace("( Distances )", f"( {shown} )")
 
     def on_option_set(self, option, value, ctx):
-        if option.name in ("ExtendArcsBy", "ExtendOtherCurvesBy") and value != option.default:
+        if option.name == "ExtendArcsBy" and value != option.default:
             self.opt[option.name] = option.default
             return f"Chamfer: {option.name}={value} is not implemented yet", False
         return super().on_option_set(option, value, ctx)
@@ -18290,8 +18289,11 @@ class ChamferCmd(_TwoCurveCmd):
             return pair, True
         (_na, a), (_nb, b) = pair
         d1, d2 = self.distances
+        extend_other = str(self.opt.get("ExtendOtherCurvesBy", "Line"))
         try:
-            res = bridge.chamfer_curves(a, b, d1, d2, bool(self.opt.get("Trim", True)))
+            res = bridge.chamfer_curves(
+                a, b, d1, d2, bool(self.opt.get("Trim", True)), extend_other=extend_other
+            )
         except ValueError as e:
             return f"Unable to chamfer the curves: {e}", True
         return self._commit(ctx, pair, res, f"chamfer {_num(d1)},{_num(d2)}"), True

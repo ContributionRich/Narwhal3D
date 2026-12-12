@@ -110,25 +110,104 @@ def chamfer_lines(line_a, line_b, dist_a, dist_b, trim=True):
     return CornerResult(seg, ta, tb)
 
 
-def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim=True):
+_EXTEND_OTHER_CHOICES = ("Line", "Smooth")
+
+
+def _normalise_extend_other(extend_other):
+    key = str(extend_other).strip().lower()
+    for choice in _EXTEND_OTHER_CHOICES:
+        if choice.lower() == key:
+            return choice
+    raise ValueError(f"unknown ExtendOtherCurvesBy={extend_other!r}; valid: Line, Smooth")
+
+
+def _cubic_bezier_nurbs(cvs4):
+    """Build an exact clamped cubic NURBS curve from 4 Rust-computed Bezier control points."""
+    crv = r3.NurbsCurve(3, False, 4, 4)
+    for i, p in enumerate(cvs4):
+        crv.Points[i] = r3.Point4d(p[0], p[1], p[2], 1.0)
+    for i in range(6):
+        crv.Knots[i] = 0.0 if i < 3 else 1.0
+    return crv
+
+
+def _join_extension(curve, ext_curve, prepend):
+    """Join a Rust-computed smooth extension segment to `curve` as a `PolyCurve`."""
+    pc = r3.PolyCurve()
+    first, second = (ext_curve, curve) if prepend else (curve, ext_curve)
+    if not pc.Append(first) or not pc.Append(second):
+        raise ValueError("could not join smooth extension to curve")
+    remove = getattr(pc, "RemoveNesting", None)
+    if callable(remove):
+        remove()
+    return pc
+
+
+def _apply_smooth_trim(curve, ext, foot3, other_foot3, near):
+    if ext is not None and ext.cvs is not None:
+        return _join_extension(curve, _cubic_bezier_nurbs(ext.cvs), ext.at_start)
+    if ext is not None and ext.cvs is None:
+        # Chamfer walked past the extension onto the original curve: keep the end
+        # opposite the extended end (`at_start` extended Start -> keep End side).
+        return _trim_at_point_keep_end(curve, foot3, not ext.at_start, near)
+    return _trim_at_point(curve, foot3, other_foot3, near)
+
+
+def _trim_at_point_keep_end(curve, foot3, keep_start, near):
+    res = near.closest_point_on_curve(curve, foot3)
+    try:
+        split = curve.Split(res.t)
+    except Exception:  # noqa: BLE001
+        split = None
+    if not split or len(split) < 2 or split[0] is None or split[1] is None:
+        return curve
+    target = _pt(curve.PointAtStart if keep_start else curve.PointAtEnd)
+
+    def dist_to_kept_end(piece):
+        s, e = _pt(piece.PointAtStart), _pt(piece.PointAtEnd)
+        return min(math.dist(s, target), math.dist(e, target))
+
+    return min(split[:2], key=dist_to_kept_end)
+
+
+def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim=True, extend_other="Line"):
     """Straight chamfer between two curves of any kind."""
     if dist_a < 0 or dist_b < 0:
         raise ValueError("chamfer distances must be non-negative")
+    ext_mode = _normalise_extend_other(extend_other)
     pa = _primitive(curve_a)
     pb = _primitive(curve_b)
     if pa is not None and pb is not None and pa[0] == "line" and pb[0] == "line":
         return chamfer_lines(curve_a, curve_b, dist_a, dist_b, trim)
-    return _chamfer_general(curve_a, curve_b, dist_a, dist_b, trim)
+    return _chamfer_general(
+        curve_a, curve_b, dist_a, dist_b, trim, extend_other=ext_mode, pa=pa, pb=pb
+    )
 
 
-def _chamfer_general(curve_a, curve_b, dist_a, dist_b, trim, tol=1e-6):
+def _chamfer_general(
+    curve_a, curve_b, dist_a, dist_b, trim, tol=1e-6, extend_other="Line", pa=None, pb=None
+):
     near = _nearest()
     isc = _intersect()
     hits = [h for h in isc.curve_curve(curve_a, curve_b, tol) if not h.overlap]
-    if not hits:
-        raise ValueError("chamfer: the curves do not meet; there is no corner to cut")
     na = _nurbs_pack(curve_a)
     nb = _nurbs_pack(curve_b)
+    if extend_other == "Smooth":
+        allow_a = (pa is None) and not bool(curve_a.IsClosed)
+        allow_b = (pb is None) and not bool(curve_b.IsClosed)
+        sol = _native().chamfer_general_nurbs_smooth(
+            *na, *nb, [(h.point, h.t_a, h.t_b) for h in hits],
+            allow_a, allow_b, dist_a, dist_b,
+        )
+        seg = r3.LineCurve(r3.Point3d(*sol.pa3), r3.Point3d(*sol.pb3))
+        if trim:
+            ca = _apply_smooth_trim(curve_a, sol.ext_a, sol.pa3, sol.pb3, near)
+            cb = _apply_smooth_trim(curve_b, sol.ext_b, sol.pb3, sol.pa3, near)
+        else:
+            ca, cb = curve_a, curve_b
+        return CornerResult(seg, ca, cb)
+    if not hits:
+        raise ValueError("chamfer: the curves do not meet; there is no corner to cut")
     sol = _native().chamfer_general_nurbs(
         *na, *nb, [(h.point, h.t_a, h.t_b) for h in hits], dist_a, dist_b)
     seg = r3.LineCurve(r3.Point3d(*sol.pa3), r3.Point3d(*sol.pb3))
@@ -137,14 +216,17 @@ def _chamfer_general(curve_a, curve_b, dist_a, dist_b, trim, tol=1e-6):
     return CornerResult(seg, ca, cb)
 
 
-def fillet_curves(curve_a, curve_b, radius, trim=True, tol=1e-7):
+def fillet_curves(curve_a, curve_b, radius, trim=True, tol=1e-7, extend_other="Line"):
     """Fillet arc of `radius` between two coplanar curves."""
     if radius <= 0:
         raise ValueError("fillet radius must be positive")
+    ext_mode = _normalise_extend_other(extend_other)
     pa = _primitive(curve_a)
     pb = _primitive(curve_b)
     if pa is None or pb is None:
-        return _fillet_general(curve_a, curve_b, radius, trim, tol)
+        return _fillet_general(
+            curve_a, curve_b, radius, trim, tol, extend_other=ext_mode, pa=pa, pb=pb
+        )
     if pa[0] == "line" and pb[0] == "line":
         return fillet_lines(curve_a, curve_b, radius, trim)
     sol = _native().fillet_primitives(pa, pb, radius, tol)
@@ -159,10 +241,28 @@ def fillet_curves(curve_a, curve_b, radius, trim=True, tol=1e-7):
     return CornerResult(arc, ta, tb)
 
 
-def _fillet_general(curve_a, curve_b, radius, trim, tol=1e-7):
+def _fillet_general(
+    curve_a, curve_b, radius, trim, tol=1e-7, extend_other="Line", pa=None, pb=None
+):
     near = _nearest()
     na = _nurbs_pack(curve_a)
     nb = _nurbs_pack(curve_b)
+    if extend_other == "Smooth":
+        allow_a = (pa is None) and not bool(curve_a.IsClosed)
+        allow_b = (pb is None) and not bool(curve_b.IsClosed)
+        sol = _native().fillet_general_nurbs_smooth(
+            *na, *nb, allow_a, allow_b, radius, tol
+        )
+        arc = r3.NurbsCurve.CreateFromArc(
+            r3.Arc(r3.Point3d(*sol.fa3), r3.Point3d(*sol.mid), r3.Point3d(*sol.fb3)))
+        if arc is None:
+            raise ValueError("fillet: the tangent points coincide; no corner at this radius")
+        if trim:
+            ta = _apply_smooth_trim(curve_a, sol.ext_a, sol.fa3, sol.fb3, near)
+            tb = _apply_smooth_trim(curve_b, sol.ext_b, sol.fb3, sol.fa3, near)
+        else:
+            ta, tb = curve_a, curve_b
+        return CornerResult(arc, ta, tb)
     sol = _native().fillet_general_nurbs(*na, *nb, radius, tol)
     arc = r3.NurbsCurve.CreateFromArc(
         r3.Arc(r3.Point3d(*sol.fa3), r3.Point3d(*sol.mid), r3.Point3d(*sol.fb3)))

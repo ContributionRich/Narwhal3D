@@ -926,23 +926,24 @@ def trim_result_to_bmesh(result):
     return bm
 
 
-def fillet_curves(curve_a, curve_b, radius, trim: bool = True):
+def fillet_curves(curve_a, curve_b, radius, trim: bool = True, extend_other: str = "Line"):
     """Thin wrapper over `fillet.fillet_curves` (the reference CAD application's Fillet).
 
     Builds the arc of `radius` tangent to both curves in their corner: closed-form for
-    lines and arcs, Newton on the exact distance for free-form curves. Raises ValueError
-    for parallel lines, concentric circles, or a radius that does not fit. Returns a
-    `fillet.CornerResult` (arc + the inputs trimmed to the tangent points when `trim`).
+    lines and arcs, Newton on the exact distance for free-form curves (with optional G2
+    smooth extension when `extend_other="Smooth"`). Raises ValueError for parallel lines,
+    concentric circles, or a radius that does not fit. Returns a `fillet.CornerResult`
+    (arc + the inputs trimmed to the tangent points when `trim`).
 
     this used to call the LINE-only `fillet_lines`, so the general kernel built was unreachable from here -- a line + circle fillet was refused.
     """
-    return _fillet().fillet_curves(curve_a, curve_b, radius, trim)
+    return _fillet().fillet_curves(curve_a, curve_b, radius, trim, extend_other=extend_other)
 
 
-def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True):
+def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True, extend_other: str = "Line"):
     """Thin wrapper over `fillet.chamfer_curves` (the reference CAD application's Chamfer): exact for
-    two lines, an arc-length walk-back for any other curve. (was `chamfer_lines`.)"""
-    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim)
+    two lines, an arc-length walk-back for any other curve (with optional G2 smooth extension)."""
+    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim, extend_other=extend_other)
 
 
 def _fillet():

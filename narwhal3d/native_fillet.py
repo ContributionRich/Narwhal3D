@@ -24,6 +24,7 @@ ERR_RADIUS_TOO_LARGE, ERR_NEGATIVE_DIST, ERR_DIST_TOO_LARGE, ERR_CONCENTRIC = -5
 ERR_NO_FIT, ERR_COINCIDENT_TANGENTS, ERR_NO_CONVERGENCE, ERR_NO_HITS = -9, -10, -11, -12
 ERR_SAME_SEGMENT, ERR_NOT_ADJACENT, ERR_WRONG_CORNER, ERR_SHORT = -13, -14, -15, -16
 PRIM_LINE, PRIM_CIRCLE, PRIM_ARC = 0, 1, 2
+EXT_NONE, EXT_START, EXT_END, EXT_TRIM_FROM_START, EXT_TRIM_FROM_END = 0, 1, 2, 3, 4
 
 
 class NativeFilletError(RuntimeError):
@@ -64,13 +65,31 @@ GeneralChamferResult = NamedTuple("GeneralChamferResult", [
     ("pb3", tuple[float, float, float]), ("tb", float),
     ("arm_a", float), ("arm_b", float),
 ])
+SmoothExtensionResult = NamedTuple("SmoothExtensionResult", [
+    ("at_start", bool),
+    ("cvs", tuple[tuple[float, float, float], ...] | None),
+])
+SmoothGeneralFilletResult = NamedTuple("SmoothGeneralFilletResult", [
+    ("centre", tuple[float, float, float]), ("fa3", tuple[float, float, float]),
+    ("mid", tuple[float, float, float]), ("fb3", tuple[float, float, float]),
+    ("ta", float), ("tb", float), ("sweep", float),
+    ("ext_a", SmoothExtensionResult | None), ("ext_b", SmoothExtensionResult | None),
+])
+SmoothGeneralChamferResult = NamedTuple("SmoothGeneralChamferResult", [
+    ("pa3", tuple[float, float, float]), ("ta", float),
+    ("pb3", tuple[float, float, float]), ("tb", float),
+    ("arm_a", float), ("arm_b", float),
+    ("ext_a", SmoothExtensionResult | None), ("ext_b", SmoothExtensionResult | None),
+])
 
 _Bindings = NamedTuple("_Bindings", [
     ("signature", tuple[str, str | None]), ("library", C.CDLL),
     ("fillet_lines", object), ("chamfer_lines", object),
     ("fillet_primitives", object), ("primitive_candidates", object),
     ("fillet_general_nurbs", object), ("fillet_newton_nurbs", object),
-    ("chamfer_general_nurbs", object), ("pick_corner", object), ("adjacent_pair", object),
+    ("chamfer_general_nurbs", object),
+    ("fillet_general_nurbs_smooth", object), ("chamfer_general_nurbs_smooth", object),
+    ("pick_corner", object), ("adjacent_pair", object),
 ])
 
 _lock = threading.Lock()
@@ -108,6 +127,14 @@ def _bind_fn(lib: C.CDLL, name: str, argtypes: list, restype=C.c_int32):
     return fn
 
 
+def _bind_optional_fn(lib: C.CDLL, name: str, argtypes: list, restype=C.c_int32):
+    fn = getattr(lib, name, None)
+    if fn is None:
+        return None
+    fn.argtypes, fn.restype = argtypes, restype
+    return fn
+
+
 def _bindings() -> _Bindings:
     global _cache
     explicit = os.environ.get(_ENV)
@@ -132,6 +159,8 @@ def _bindings() -> _Bindings:
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_general_nurbs_v1", na + na + [C.c_double, C.c_double, _D]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_newton_nurbs_v1", na + na + [C.c_double, _D, _D, _D, C.c_double, C.c_double, C.c_uint32, _D]),
                 _bind_fn(lib, "narwhal_pure_core_curve_chamfer_general_nurbs_v1", na + na + [_D, _D, _D, C.c_size_t, C.c_double, C.c_double, _D]),
+                _bind_optional_fn(lib, "narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1", na + na + [C.c_ubyte, C.c_ubyte, C.c_double, C.c_double, _D]),
+                _bind_optional_fn(lib, "narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1", na + na + [_D, _D, _D, C.c_size_t, C.c_ubyte, C.c_ubyte, C.c_double, C.c_double, _D]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_pick_corner_v1", [_D, _D, C.c_size_t, C.c_ubyte, _D, _D, _D, _D, _SZ]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_adjacent_pair_v1", [C.c_size_t, C.c_ubyte, C.c_size_t, C.c_size_t, C.c_ubyte, _D, _D, _D, _D, _SZ]),
             )
@@ -333,6 +362,87 @@ def chamfer_general_nurbs(
         use_b = out[9] > 0.0 and dist_b > out[9] + 1e-9
         raise ValueError(f"chamfer distance {dist_b if use_b else dist_a} exceeds the available curve length {(out[9] if use_b else out[8]):.4f}")
     _raise_err(rc, "curve_chamfer_general_nurbs")
+
+
+def _unpack_smooth_ext(out, offset: int) -> SmoothExtensionResult | None:
+    flag = int(round(out[offset]))
+    if flag == EXT_NONE:
+        return None
+    if flag in (EXT_TRIM_FROM_START, EXT_TRIM_FROM_END):
+        return SmoothExtensionResult(flag == EXT_TRIM_FROM_START, None)
+    cvs = tuple(
+        (float(out[offset + 1 + i * 3]), float(out[offset + 2 + i * 3]), float(out[offset + 3 + i * 3]))
+        for i in range(4)
+    )
+    return SmoothExtensionResult(flag == EXT_START, cvs)
+
+
+def fillet_general_nurbs_smooth(
+    order_a: int, knots_a, cvs_a, rational_a: bool, closed_a: bool,
+    order_b: int, knots_b, cvs_b, rational_b: bool, closed_b: bool,
+    allow_extend_a: bool, allow_extend_b: bool,
+    radius: float, tol: float = 1e-7,
+) -> SmoothGeneralFilletResult:
+    global _native_calls
+    fn = _bindings().fillet_general_nurbs_smooth
+    if fn is None:
+        raise NativeFilletError("required pure_core smooth fillet export missing (stale library)")
+    aa, _ka = _pack_nurbs(order_a, knots_a, cvs_a, rational_a, closed_a)
+    ab, _kb = _pack_nurbs(order_b, knots_b, cvs_b, rational_b, closed_b)
+    out = (C.c_double * 41)()
+    rc = fn(
+        *aa, *ab, int(bool(allow_extend_a)), int(bool(allow_extend_b)),
+        float(radius), float(tol), out,
+    )
+    _native_calls += 1
+    if rc == OK:
+        return SmoothGeneralFilletResult(
+            (out[0], out[1], out[2]), (out[3], out[4], out[5]), (out[6], out[7], out[8]),
+            (out[9], out[10], out[11]), out[12], out[13], out[14],
+            _unpack_smooth_ext(out, 15), _unpack_smooth_ext(out, 28),
+        )
+    if rc == ERR_PARALLEL:
+        raise ValueError("fillet: the curves are tangent or parallel at their nearest approach; there is no corner to round")
+    if rc == ERR_NO_CONVERGENCE:
+        raise ValueError(f"fillet radius {radius} does not fit between these curves (Newton refinement did not converge to a tangent arc within their extents)")
+    _raise_err(rc, "curve_fillet_general_nurbs_smooth")
+
+
+def chamfer_general_nurbs_smooth(
+    order_a: int, knots_a, cvs_a, rational_a: bool, closed_a: bool,
+    order_b: int, knots_b, cvs_b, rational_b: bool, closed_b: bool,
+    hits, allow_extend_a: bool, allow_extend_b: bool,
+    dist_a: float, dist_b: float,
+) -> SmoothGeneralChamferResult:
+    global _native_calls
+    fn = _bindings().chamfer_general_nurbs_smooth
+    if fn is None:
+        raise NativeFilletError("required pure_core smooth chamfer export missing (stale library)")
+    aa, _ka = _pack_nurbs(order_a, knots_a, cvs_a, rational_a, closed_a)
+    ab, _kb = _pack_nurbs(order_b, knots_b, cvs_b, rational_b, closed_b)
+    n_hits = len(hits)
+    if n_hits > 0:
+        _bx, cx = _doubles(v for pt, _, _ in hits for v in _p3(pt))
+        _ba, ca = _doubles(float(ta) for _, ta, _ in hits)
+        _bb, cb = _doubles(float(tb) for _, _, tb in hits)
+    else:
+        cx = ca = cb = None
+    out = (C.c_double * 36)()
+    rc = fn(
+        *aa, *ab, cx, ca, cb, n_hits,
+        int(bool(allow_extend_a)), int(bool(allow_extend_b)),
+        float(dist_a), float(dist_b), out,
+    )
+    _native_calls += 1
+    if rc == OK:
+        return SmoothGeneralChamferResult(
+            (out[0], out[1], out[2]), out[3], (out[4], out[5], out[6]), out[7],
+            out[8], out[9], _unpack_smooth_ext(out, 10), _unpack_smooth_ext(out, 23),
+        )
+    if rc == ERR_DIST_TOO_LARGE:
+        use_b = out[9] > 0.0 and dist_b > out[9] + 1e-9
+        raise ValueError(f"chamfer distance {dist_b if use_b else dist_a} exceeds the available curve length {(out[9] if use_b else out[8]):.4f}")
+    _raise_err(rc, "curve_chamfer_general_nurbs_smooth")
 
 
 def pick_corner(distances_p0, distances_p1, closed: bool, seg_starts, seg_ends, p0, p1) -> tuple[int, int]:
