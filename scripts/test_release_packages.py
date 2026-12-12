@@ -71,20 +71,30 @@ class PackageTests(unittest.TestCase):
 
     @classmethod
     def _native_portable(cls):
-        """Return the compiled portable executable, building it once if needed."""
+        """Return the compiled portable executable, rebuilding it from current source.
+
+        An explicit override must exist (fail closed by name); otherwise cargo
+        rebuilds incrementally so a stale prebuilt binary is never silently
+        tested in place of the current production-native invocation. Only
+        when cargo is unavailable may an existing prebuilt binary be used.
+        """
         root = Path(__file__).resolve().parents[1]
         exe_name = "narwhal-portable-payload.exe" if os.name == "nt" else "narwhal-portable-payload"
-        candidates = []
         override = os.environ.get("NARWHAL_PORTABLE_EXE") or os.environ.get("NARWHAL3D_PORTABLE_EXE")
         if override:
-            candidates.append(Path(override))
-        candidates.append(root / "packaging/windows/portable/target/debug" / exe_name)
-        candidates.append(root / "packaging/windows/portable/target/release" / exe_name)
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
+            path = Path(override)
+            if not path.is_file():
+                raise AssertionError(f"portable native helper override not found: {path}")
+            return path
+        candidates = [
+            root / "packaging/windows/portable/target/debug" / exe_name,
+            root / "packaging/windows/portable/target/release" / exe_name,
+        ]
         cargo = shutil.which("cargo")
         if cargo is None:
+            for candidate in candidates:
+                if candidate.is_file():
+                    return candidate
             raise unittest.SkipTest(
                 "portable native helper not built and cargo unavailable "
                 "(scripts/setup_dev_native.sh)")
@@ -96,7 +106,9 @@ class PackageTests(unittest.TestCase):
         for candidate in candidates:
             if candidate.is_file():
                 return candidate
-        raise unittest.SkipTest("portable native helper was not produced by cargo build")
+        raise AssertionError(
+            "portable native helper was not produced by cargo build: "
+            + ", ".join(str(candidate) for candidate in candidates))
 
     def _run_native(self, portable, *args, env_extra=None):
         root = Path(__file__).resolve().parents[1]

@@ -78,7 +78,12 @@ updater cannot migrate itself to an EXE-only release.
   assembles the EXE and verifies its actual extracted payload with the existing
   Windows gates; it locates `scripts/verify_windows_release.py` in the source
   tree or through `NARWHAL3D_VERIFY_WINDOWS_RELEASE`. A tiny fixture is never a
-  release asset.
+  release asset. Invocation, with the host packer executable built from the
+  same source: `<portable-exe> release-orchestrate assemble <package> <stub>
+  <packer> <output> <version> <source-revision>
+  packaging/windows/narwhal3d.ico`, or `<portable-exe> release-orchestrate
+  --verify-existing <exe> <packer> <version> <source-revision>
+  packaging/windows/narwhal3d.ico`.
 - The existing VM has4 virtual CPUs; use4 compiler workers when measured RAM permits.
   Keep logs local to the guest and readable while writing. Losing an RDP monitor
   does not mean compilation stopped; inspect before retrying. Never restart by
