@@ -1922,11 +1922,8 @@ def preview_array(args, cursor, plane, resolve, cmd=None):
     if not hasattr(cmd, "_preview_cache"):
         cmd._preview_cache = {}
     wires = _object_wires(resolve, names, cmd._preview_cache)
-    out = []
-    for d in cmd.offsets(plane)[:ARRAY_PREVIEW_COPIES]:
-        for wire in wires:
-            out.append([(p[0] + d[0], p[1] + d[1], p[2] + d[2]) for p in wire])
-    return out
+    from .native_preview import array_repeated_wires
+    return array_repeated_wires(wires, cmd.offsets(plane))
 
 
 def preview_copy(args, cursor, plane, resolve, cmd=None):

@@ -583,6 +583,66 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
         self.assertIn("width and a depth", msg_tiny)
         self.assertEqual(cmd4.step_index, idx)
 
+    def test_08_array_preview_native_ctypes_route_and_no_doc_mutation(self):
+        native_preview = _load_real("native_preview", "narwhal3d/native_preview.py")
+        preview_mod = _load_real("preview", "narwhal3d/preview.py")
+
+        # Direct literal control through the real ctypes route
+        before_calls = native_preview._native_calls
+        literal = native_preview.array_repeated_wires(
+            [[(1.0, 2.0, 3.0), (4.0, 5.0, 6.0)]],
+            [(0.0, 0.0, 0.0), (10.0, -2.0, 1.0)],
+        )
+        self.assertGreater(native_preview._native_calls, before_calls)
+        self.assertEqual(
+            literal,
+            [
+                [(1.0, 2.0, 3.0), (4.0, 5.0, 6.0)],
+                [(11.0, 0.0, 4.0), (14.0, 3.0, 7.0)],
+            ],
+        )
+
+        # Production preview.segments("array", ...) integration:
+        # unchanged model count, exact master token, and Undo depth during motion/cancel
+        stack = self.undo.UndoStack()
+        ctx = _FakeCtx(self.cplane.WORLD_TOP, stack)
+        pt = self.r3.Point(self.r3.Point3d(1.0, 2.0, 3.0))
+        pt._representation = "exact-master-token"
+        ctx.add(pt, "P0", select=True)
+
+        cmd = self.commands.ArrayLinearCmd()
+        cmd.begin(ctx)
+        # Non-accept / no-cell stage gives no rows
+        self.assertEqual(
+            preview_mod.segments("array", [["P0"]], (5.0, 5.0, 0.0), self.cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd),
+            [],
+        )
+        for line in ("3", "2", "1", "5", "7"):
+            msg, done = cmd.feed(line, ctx)
+            self.assertFalse(done, msg)
+        calls_before_motion = native_preview._native_calls
+        with patch.object(
+            sys.modules["narwhal3d.bridge"], "extract_wireframe", lambda _g: ([], []), create=True
+        ):
+            rows = preview_mod.segments(
+                "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                resolve=ctx.geom_by_name, cmd=cmd,
+            )
+        self.assertGreater(native_preview._native_calls, calls_before_motion)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows[0], [(6.0, 2.0, 3.0), (6.0, 2.0, 3.0)])
+        self.assertEqual(rows[4], [(11.0, 9.0, 3.0), (11.0, 9.0, 3.0)])
+        # Motion and cancel must cause zero document/Undo/master changes
+        self.assertEqual(len(ctx._geoms), 1)
+        self.assertEqual(ctx._geoms["P0"]._representation, "exact-master-token")
+        self.assertEqual(len(stack.undo_names()), 0)
+
+        # Missing native library fails closed
+        with patch.object(native_preview, "_array_cache", None), \
+                patch.dict(os.environ, {"NARWHAL_PURE_CORE": "/nonexistent/narwhal_pure_core.dll"}):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.array_repeated_wires([[(1.0, 2.0, 3.0)]], [(0.0, 0.0, 0.0)])
+
 
 if __name__ == "__main__":
     unittest.main()
