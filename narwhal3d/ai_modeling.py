@@ -517,7 +517,7 @@ def select_objects(app, workflow, mode, object_ids, expected_selection_ids, expe
             idx = int(obj.Attributes.LayerIndex)
             if 0 <= idx < len(layers_table):
                 layer_id = str(layers_table[idx].Id)
-        bname = model.blender_name_for(oid) if obj is not None else None
+        bname = model.blender_name_for(str(obj.Attributes.Id).lower()) if obj is not None else None
         display = bpy.data.objects.get(bname) if bname else None
         mode_text = '' if obj is None else str(obj.Attributes.Mode)
         candidates.append(dict(
@@ -554,7 +554,7 @@ def select_objects(app, workflow, mode, object_ids, expected_selection_ids, expe
     except ai_assistant.WorkflowUnavailable as exc:
         code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
         raise ValueError(code) from None
-    target_names = [model.blender_name_for(oid) for oid in plan['selected_ids']]
+    target_names = [model.blender_name_for(oid.lower()) for oid in plan['selected_ids']]
     if any(not name for name in target_names):
         raise ValueError('display_unavailable')
     app.ctx.select_by_names(target_names, already_expanded=True)
