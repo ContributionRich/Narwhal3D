@@ -17,10 +17,7 @@
       "spike/test_numparse_owned.py",
       "spike/test_pure_core_packaging.py",
       "spike/test_native_calc.py",
-      "spike/test_aci_colors.py",
-      "spike/test_printwidths_contract.py",
       "spike/test_printwidths_owned.py",
-      "spike/test_unitformat_contract.py",
       "spike/test_unitformat_owned.py",
       "spike/portfolio_review/test_metadata.py",
       "spike/test_native_bearing.py",
@@ -58,7 +55,6 @@
       "spike/test_preview24_boundaries.py",
       "spike/test_native_tessellate.py",
       "spike/test_native_unit_table.py",
-      "spike/test_unit_table_owned.py",
       "spike/test_unit_ops_owned.py",
       "spike/test_native_nearest.py",
       "spike/test_rebuild_performance.py",
@@ -145,7 +141,10 @@
       "display_record_frozen",
       "curvex_arc_frozen",
       "arclength_record_frozen",
-      "planar_area_host_cases"
+      "planar_area_host_cases",
+      "aci_colors_host_cases",
+      "metadata_host_cases",
+      "printwidths_host_cases"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -390,6 +389,9 @@
       "native/pure_core/tests/svgpath_golden.rs",
       "native/pure_core/tests/unit_golden.rs",
       "native/pure_core/tests/unitformat_golden.rs",
+      "native/pure_core/tests/aci_colors_host_cases.rs",
+      "native/pure_core/tests/metadata_host_cases.rs",
+      "native/pure_core/tests/printwidths_host_cases.rs",
       "native/pure_core/tests/nearest25_api.h",
       "native/pure_core/tests/nearest25_golden.rs",
       "native/pure_core/tests/fixtures/nearest25_callbacks_linux.tsv",

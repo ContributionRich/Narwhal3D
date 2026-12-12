@@ -108,9 +108,9 @@
     "$tuple": [
       "rhino3dm_patches/README.md",
       "rhino3dm_patches/document_snapshot.patch",
-        "rhino3dm_patches/test_snapshot_abi.cpp",
-        "rhino3dm_patches/test_snapshot_bounds.cpp",
-        "rhino3dm_patches/test_snapshot_recovery.rs",
+      "rhino3dm_patches/test_snapshot_abi.cpp",
+      "rhino3dm_patches/test_snapshot_bounds.cpp",
+      "rhino3dm_patches/test_snapshot_recovery.rs",
       "rhino3dm_patches/build_rhino3dm.sh",
       "rhino3dm_patches/compare_loaded.sh",
       "rhino3dm_patches/mutate.sh",
@@ -429,7 +429,6 @@
       "spike/test_native_obj.py",
       "spike/test_native_stl.py",
       "spike/test_native_calc.py",
-      "spike/test_aci_colors.py",
       "spike/portfolio_review/test_metadata.py",
       "spike/rust_ports_overnight/gen_py_unicode_tables.py",
       "spike/test_native_bearing.py",
@@ -521,7 +520,6 @@
       "spike/test_native_tessellate.py",
       "spike/test_native_unit_table.py",
       "spike/test_unit_ops_owned.py",
-      "spike/test_unit_table_owned.py",
       "spike/test_native_nearest.py",
       "spike/test_surface_nearest.py",
       "spike/test_native_curve_samples.py",
@@ -669,8 +667,6 @@
       "spike/test_numparse_owned.py",
       "spike/test_printwidths_owned.py",
       "spike/test_unitformat_owned.py",
-      "spike/test_printwidths_contract.py",
-      "spike/test_unitformat_contract.py",
       "spike/test_set_document_user_text.py",
       "spike/test_get_document_user_text.py",
       "spike/test_set_user_text_object.py",
@@ -2329,7 +2325,10 @@
       "native/source_tools/tests/launcher_cache.rs",
       "native/source_tools/tests/release_pdf_closure.rs",
       "native/source_tools/tests/windows_preclose_release.rs",
-      "native/source_tools/tests/windows_transport.rs"
+      "native/source_tools/tests/windows_transport.rs",
+      "native/pure_core/tests/aci_colors_host_cases.rs",
+      "native/pure_core/tests/metadata_host_cases.rs",
+      "native/pure_core/tests/printwidths_host_cases.rs"
     ]
   },
   "RUNTIME_FILES": {
