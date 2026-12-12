@@ -1978,4 +1978,200 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(output.as_slice(), expected);
     }
+
+    #[test]
+    fn test_20_reader_abi_sizing_canary_and_null_pointer_guards() {
+        let riff = crate::reader::tests::LEGACY_RIFF_BYTES;
+        let sample_metadata = metadata(&package_request()).unwrap();
+
+        // Sizing query reports a bounded caller-owned output size.
+        let mut required = 999usize;
+        // SAFETY: riff and sample_metadata are live slices; required is a live usize.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!(code, 1);
+        assert!((2..=512 * 1024 * 1024).contains(&required));
+
+        // Short output canary buffer remains completely untouched.
+        let mut canary = [0xa5u8; 16];
+        // SAFETY: all pointers address live buffers; required is a live usize.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                canary.as_mut_ptr(),
+                canary.len(),
+                &mut required,
+            )
+        };
+        assert_eq!(code, 1);
+        assert_eq!(canary, [0xa5u8; 16]);
+
+        // Null non-empty input rejected with -1 and clears required.
+        required = 999;
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                std::ptr::null(),
+                1,
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!((code, required), (-1, 0));
+
+        // Null non-empty metadata rejected with -1 and clears required.
+        required = 999;
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                std::ptr::null(),
+                1,
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!((code, required), (-1, 0));
+
+        // Null output with nonzero capacity rejected with -1.
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                1,
+                &mut required,
+            )
+        };
+        assert_eq!(code, -1);
+
+        // Null required-size pointer rejected with -1.
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, -1);
+    }
+
+    #[test]
+    fn test_20_reader_abi_malformed_and_unsupported_status_codes() {
+        let legacy = crate::reader::tests::LEGACY_RIFF_BYTES;
+        let sample_metadata = metadata(&package_request()).unwrap();
+
+        let read_status_and_reason = |data: &[u8]| -> (i32, usize, String) {
+            let mut required = 999usize;
+            // SAFETY: data and sample_metadata are live slices; required is a live usize.
+            let code = unsafe {
+                super::narwhal_cdr_v15_read(
+                    data.as_ptr(),
+                    data.len(),
+                    sample_metadata.as_ptr(),
+                    sample_metadata.len(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut required,
+                )
+            };
+            let mut err_len = 0usize;
+            // SAFETY: as above.
+            let err_code = unsafe {
+                super::narwhal_cdr_v15_read_error(
+                    data.as_ptr(),
+                    data.len(),
+                    sample_metadata.as_ptr(),
+                    sample_metadata.len(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut err_len,
+                )
+            };
+            assert_eq!(err_code, 1);
+            let mut buf = vec![0u8; err_len];
+            // SAFETY: buf addresses err_len writable bytes.
+            let err_code2 = unsafe {
+                super::narwhal_cdr_v15_read_error(
+                    data.as_ptr(),
+                    data.len(),
+                    sample_metadata.as_ptr(),
+                    sample_metadata.len(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut err_len,
+                )
+            };
+            assert_eq!(err_code2, 0);
+            (code, required, String::from_utf8(buf).unwrap())
+        };
+
+        // Truncated RIFF -> -2, required == 0.
+        let truncated = &legacy[..legacy.len() - 1];
+        let (code, req, reason) = read_status_and_reason(truncated);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "invalid CDR RIFF size");
+
+        // Unsupported CDR version 1600 -> -4, required == 0.
+        let mut unsupported = legacy.to_vec();
+        unsupported[20..22].copy_from_slice(&1600u16.to_le_bytes());
+        let (code, req, reason) = read_status_and_reason(&unsupported);
+        assert_eq!((code, req), (-4, 0));
+        assert_eq!(reason, "native CDR reader supports version 15, not 1600");
+
+        // Invalid loda argument offset -> -2.
+        let invalid_loda = crate::reader::tests::malformed_invalid_loda(legacy);
+        let (code, req, reason) = read_status_and_reason(&invalid_loda);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "invalid CDR loda argument offset");
+
+        // Overlapping loda argument tables -> -2.
+        let overlap_loda = crate::reader::tests::malformed_overlap_loda(legacy);
+        let (code, req, reason) = read_status_and_reason(&overlap_loda);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "invalid CDR loda argument table");
+
+        // Odd final record missing RIFF padding byte -> -2.
+        let missing_padding = crate::reader::tests::malformed_missing_padding();
+        let (code, req, reason) = read_status_and_reason(&missing_padding);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "CDR record is missing its padding byte");
+
+        // RIFF nesting depth limit exceeded -> -2.
+        let nested = crate::reader::tests::malformed_nested_riff();
+        let (code, req, reason) = read_status_and_reason(&nested);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "CDR RIFF nesting is too deep");
+
+        // Mixed supported and unsupported objects -> -2.
+        let mixed = crate::reader::tests::malformed_mixed_object(legacy);
+        let (code, req, reason) = read_status_and_reason(&mixed);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "the CDR contains an unsupported non-curve object");
+    }
 }
