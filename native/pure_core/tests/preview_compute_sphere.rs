@@ -3,6 +3,8 @@
 //! Independent literal-control, refusal, and C ABI transactional tests for
 //! native Sphere latitude/meridian command preview (`preview_compute_sphere`).
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_sphere::{
     compute_sphere_preview, narwhal_pure_core_preview_sphere_v1, SpherePreviewMetadata,
     SPHERE_PREVIEW_MAX_ROW_OFFSETS, SPHERE_PREVIEW_MAX_SEGMENTS, SPHERE_PREVIEW_MAX_VALUES,
@@ -548,5 +550,266 @@ fn abi_two_pass_transactional_and_safety_contract() {
         assert_eq!(meta_guard, sentinel_meta);
         assert!(pos_guard.iter().all(|&v| v == 11.0));
         assert!(off_guard.iter().all(|&v| v == 22));
+    }
+}
+
+#[test]
+fn abi_maybe_uninit_outputs_and_sentinel_controls() {
+    unsafe {
+        let d = xy_data([1.0, 2.0, 3.0], [1.0, 2.0, 5.0], 2.0);
+        const SEGS: usize = 64;
+        const NEED_VALUES: usize = 7 * (SEGS + 1) * 3;
+        const NEED_OFFSETS: usize = 8;
+
+        // Pass 1 size query with uninitialized MaybeUninit metadata.
+        let mut meta_query = MaybeUninit::<SpherePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                d.as_ptr(),
+                d.len(),
+                SEGS,
+                SPHERE_RADIUS_EXPLICIT,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                meta_query.as_mut_ptr(),
+            ),
+            -3
+        );
+        let queried = meta_query.assume_init();
+        assert_eq!(
+            queried,
+            SpherePreviewMetadata {
+                values: NEED_VALUES,
+                rows: 7,
+                row_offsets_len: NEED_OFFSETS,
+            }
+        );
+
+        // Short buffer with uninitialized MaybeUninit outputs + uninitialized metadata.
+        let mut short_pos = vec![MaybeUninit::<f64>::uninit(); NEED_VALUES - 1];
+        let mut short_off = [MaybeUninit::<usize>::uninit(); NEED_OFFSETS];
+        let mut short_meta = MaybeUninit::<SpherePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                d.as_ptr(),
+                d.len(),
+                SEGS,
+                SPHERE_RADIUS_EXPLICIT,
+                short_pos.as_mut_ptr().cast::<f64>(),
+                short_pos.len(),
+                short_off.as_mut_ptr().cast::<usize>(),
+                short_off.len(),
+                short_meta.as_mut_ptr(),
+            ),
+            -3
+        );
+        assert_eq!(short_meta.assume_init(), queried);
+
+        // Pass 2: genuinely uninitialized MaybeUninit output storage (with slack positions capacity).
+        let mut uninit_pos = vec![MaybeUninit::<f64>::uninit(); NEED_VALUES + 6];
+        let mut uninit_off = [MaybeUninit::<usize>::uninit(); NEED_OFFSETS];
+        let mut uninit_meta = MaybeUninit::<SpherePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                d.as_ptr(),
+                d.len(),
+                SEGS,
+                SPHERE_RADIUS_EXPLICIT,
+                uninit_pos.as_mut_ptr().cast::<f64>(),
+                uninit_pos.len(),
+                uninit_off.as_mut_ptr().cast::<usize>(),
+                uninit_off.len(),
+                uninit_meta.as_mut_ptr(),
+            ),
+            0
+        );
+        let written_meta = uninit_meta.assume_init();
+        assert_eq!(written_meta, queried);
+
+        let offsets: Vec<usize> = uninit_off[..written_meta.row_offsets_len]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(offsets, vec![0, 65, 130, 195, 260, 325, 390, 455]);
+
+        let coords: Vec<f64> = uninit_pos[..written_meta.values]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(&coords[0..3], &[3.0, 2.0, 3.0]);
+        let s2 = 2.0_f64.sqrt();
+        let lat_n_start = offsets[1] * 3;
+        assert_point_close(
+            [
+                coords[lat_n_start],
+                coords[lat_n_start + 1],
+                coords[lat_n_start + 2],
+            ],
+            [1.0 + s2, 2.0, 3.0 + s2],
+            "MaybeUninit north latitude first point",
+        );
+        let mer1_start = offsets[4] * 3;
+        assert_point_close(
+            [
+                coords[mer1_start],
+                coords[mer1_start + 1],
+                coords[mer1_start + 2],
+            ],
+            [1.0 + s2, 2.0 + s2, 3.0],
+            "MaybeUninit second meridian first point",
+        );
+
+        // Empty stage into uninitialized MaybeUninit row_offsets + metadata.
+        let empty_d = xy_data([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 0.0);
+        let mut empty_off = [MaybeUninit::<usize>::uninit(); 2];
+        let mut empty_meta = MaybeUninit::<SpherePreviewMetadata>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                empty_d.as_ptr(),
+                empty_d.len(),
+                SEGS,
+                SPHERE_RADIUS_LIVE_CURSOR,
+                std::ptr::null_mut(),
+                0,
+                empty_off.as_mut_ptr().cast::<usize>(),
+                empty_off.len(),
+                empty_meta.as_mut_ptr(),
+            ),
+            0
+        );
+        assert_eq!(
+            empty_meta.assume_init(),
+            SpherePreviewMetadata {
+                values: 0,
+                rows: 0,
+                row_offsets_len: 1,
+            }
+        );
+        assert_eq!(empty_off[0].assume_init(), 0);
+
+        // Sentinel controls: short (-3), domain error (-2), and aliasing error (-1)
+        // must never write past published lengths or touch outputs on error.
+        let sentinel_pos_val = -9876.5_f64;
+        let sentinel_off_val = usize::MAX - 7;
+        let sentinel_meta = SpherePreviewMetadata {
+            values: 123,
+            rows: 456,
+            row_offsets_len: 789,
+        };
+
+        let mut sent_pos = vec![sentinel_pos_val; NEED_VALUES + 3];
+        let mut sent_off = vec![sentinel_off_val; NEED_OFFSETS];
+        let mut sent_meta = sentinel_meta;
+
+        // Short offsets cap -> -3, metadata updated, buffers untouched.
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                d.as_ptr(),
+                d.len(),
+                SEGS,
+                SPHERE_RADIUS_EXPLICIT,
+                sent_pos.as_mut_ptr(),
+                sent_pos.len(),
+                sent_off.as_mut_ptr(),
+                NEED_OFFSETS - 1,
+                &mut sent_meta,
+            ),
+            -3
+        );
+        assert_eq!(sent_meta, queried);
+        assert!(sent_pos.iter().all(|&v| v == sentinel_pos_val));
+        assert!(sent_off.iter().all(|&v| v == sentinel_off_val));
+
+        // Domain error (NaN input) -> -2, metadata and buffers untouched.
+        let mut bad_d = d;
+        bad_d[15] = f64::NAN;
+        sent_meta = sentinel_meta;
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                bad_d.as_ptr(),
+                bad_d.len(),
+                SEGS,
+                SPHERE_RADIUS_EXPLICIT,
+                sent_pos.as_mut_ptr(),
+                sent_pos.len(),
+                sent_off.as_mut_ptr(),
+                sent_off.len(),
+                &mut sent_meta,
+            ),
+            -2
+        );
+        assert_eq!(sent_meta, sentinel_meta);
+        assert!(sent_pos.iter().all(|&v| v == sentinel_pos_val));
+        assert!(sent_off.iter().all(|&v| v == sentinel_off_val));
+
+        // Aliasing error (metadata overlaps row_offsets) -> -1, metadata and buffers untouched.
+        let mut overlap_raw = [sentinel_off_val; 8];
+        let overlap_meta_ptr = overlap_raw.as_mut_ptr().cast::<SpherePreviewMetadata>();
+        ptr_write_sentinel_meta(overlap_meta_ptr, sentinel_meta);
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                d.as_ptr(),
+                d.len(),
+                SEGS,
+                SPHERE_RADIUS_EXPLICIT,
+                sent_pos.as_mut_ptr(),
+                sent_pos.len(),
+                overlap_raw.as_mut_ptr(),
+                overlap_raw.len(),
+                overlap_meta_ptr,
+            ),
+            -1
+        );
+        assert_eq!(std::ptr::read(overlap_meta_ptr), sentinel_meta);
+        assert!(sent_pos.iter().all(|&v| v == sentinel_pos_val));
+
+        // Success with slack positions capacity leaves trailing sentinel elements untouched.
+        sent_meta = sentinel_meta;
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                d.as_ptr(),
+                d.len(),
+                SEGS,
+                SPHERE_RADIUS_EXPLICIT,
+                sent_pos.as_mut_ptr(),
+                sent_pos.len(),
+                sent_off.as_mut_ptr(),
+                sent_off.len(),
+                &mut sent_meta,
+            ),
+            0
+        );
+        assert_eq!(sent_meta, queried);
+        assert!(sent_pos[NEED_VALUES..]
+            .iter()
+            .all(|&v| v == sentinel_pos_val));
+
+        // Empty stage with slack row_offsets capacity leaves trailing sentinel elements untouched.
+        let mut empty_sent_off = [sentinel_off_val; 4];
+        let mut empty_sent_meta = sentinel_meta;
+        assert_eq!(
+            narwhal_pure_core_preview_sphere_v1(
+                empty_d.as_ptr(),
+                empty_d.len(),
+                SEGS,
+                SPHERE_RADIUS_LIVE_CURSOR,
+                std::ptr::null_mut(),
+                0,
+                empty_sent_off.as_mut_ptr(),
+                empty_sent_off.len(),
+                &mut empty_sent_meta,
+            ),
+            0
+        );
+        assert_eq!(empty_sent_off[0], 0);
+        assert!(empty_sent_off[1..].iter().all(|&v| v == sentinel_off_val));
+    }
+}
+
+unsafe fn ptr_write_sentinel_meta(dst: *mut SpherePreviewMetadata, value: SpherePreviewMetadata) {
+    unsafe {
+        std::ptr::write(dst, value);
     }
 }

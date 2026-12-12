@@ -7,6 +7,7 @@
 //! authoritative curves, faces, solids, or recipes.
 
 use std::f64::consts::PI;
+use std::ptr;
 
 use crate::preview_primitives;
 
@@ -161,19 +162,18 @@ pub fn compute_sphere_preview(
     Ok(out)
 }
 
-fn range<T>(p: *const T, n: usize) -> Option<(usize, usize)> {
-    if p.is_null() || !(p as usize).is_multiple_of(std::mem::align_of::<T>()) {
-        return None;
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if len == 0 {
+        return Some((0, 0));
     }
-    let bytes = n.checked_mul(std::mem::size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
-    Some((p as usize, (p as usize).checked_add(bytes)?))
+    let bytes = len.checked_mul(std::mem::size_of::<T>())?;
+    let start = ptr as usize;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
 }
 
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 /// Bounded two-pass size-query/write C ABI export for the Sphere preview packet.
@@ -190,9 +190,12 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 /// - `0`: success (outputs and `*metadata` written)
 ///
 /// # Safety
-/// All non-empty spans must reference live readable/writable allocations.
-/// `metadata` must be writable for one `SpherePreviewMetadata`. Pointer
-/// validity is the caller's obligation.
+/// - When `data_len > 0`, `data` must reference `data_len` initialized `f64` values.
+/// - All non-empty output spans (`positions` for `positions_cap`, `row_offsets` for
+///   `row_offsets_cap`, and `metadata` for one `SpherePreviewMetadata`) must reference
+///   live, aligned, writable, pairwise-disjoint caller-owned allocations (uninitialized
+///   output storage such as `MaybeUninit` is supported). Pointer validity is the
+///   caller's obligation.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_sphere_v1(
@@ -206,48 +209,49 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_sphere_v1(
     row_offsets_cap: usize,
     metadata: *mut SpherePreviewMetadata,
 ) -> i32 {
-    let Some(mr) = range(metadata, 1) else {
-        return -1;
-    };
-    let Some(dr) = range(data, data_len) else {
-        return -1;
-    };
-    if overlaps(mr, dr) {
+    if !crate::raw_span_is_valid(metadata.cast_const(), 1)
+        || !crate::raw_span_is_valid(data, data_len)
+    {
         return -1;
     }
     if positions_cap > SPHERE_PREVIEW_MAX_VALUES || row_offsets_cap > SPHERE_PREVIEW_MAX_ROW_OFFSETS
     {
         return -2;
     }
-    let pr = if positions_cap != 0 {
-        let Some(r) = range(positions, positions_cap) else {
-            return -1;
-        };
-        if overlaps(r, mr) || overlaps(r, dr) {
-            return -1;
-        }
-        Some(r)
-    } else {
-        None
-    };
-    if row_offsets_cap != 0 {
-        let Some(rr) = range(row_offsets, row_offsets_cap) else {
-            return -1;
-        };
-        if overlaps(rr, mr) || overlaps(rr, dr) {
-            return -1;
-        }
-        if let Some(pr) = pr {
-            if overlaps(rr, pr) {
-                return -1;
-            }
-        }
+    if !crate::raw_span_is_valid(positions.cast_const(), positions_cap)
+        || !crate::raw_span_is_valid(row_offsets.cast_const(), row_offsets_cap)
+    {
+        return -1;
     }
+
+    let Some(meta_range) = byte_range(metadata.cast_const(), 1) else {
+        return -1;
+    };
+    let Some(data_range) = byte_range(data, data_len) else {
+        return -1;
+    };
+    let Some(pos_range) = byte_range(positions.cast_const(), positions_cap) else {
+        return -1;
+    };
+    let Some(off_range) = byte_range(row_offsets.cast_const(), row_offsets_cap) else {
+        return -1;
+    };
+    if ranges_overlap(meta_range, data_range)
+        || ranges_overlap(pos_range, meta_range)
+        || ranges_overlap(pos_range, data_range)
+        || ranges_overlap(off_range, meta_range)
+        || ranges_overlap(off_range, data_range)
+        || ranges_overlap(off_range, pos_range)
+    {
+        return -1;
+    }
+
     if data_len != SPHERE_INPUT_LEN {
         return -2;
     }
-
-    let d = unsafe { std::slice::from_raw_parts(data, data_len) };
+    let Some(d) = (unsafe { crate::checked_slice(data, data_len) }) else {
+        return -1;
+    };
     let rows = match compute_sphere_preview(d, segments, radius_mode) {
         Ok(v) => v,
         Err(code) => return code,
@@ -279,31 +283,35 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_sphere_v1(
         row_offsets_len,
     };
     if positions_cap < meta.values || row_offsets_cap < meta.row_offsets_len {
+        // SAFETY: `metadata` was validated for alignment, non-null, non-wrapping span
+        // of one `SpherePreviewMetadata`, and disjointness from all other spans.
         unsafe {
-            *metadata = meta;
+            ptr::write(metadata, meta);
         }
         return -3;
     }
 
-    let offsets_out = unsafe { std::slice::from_raw_parts_mut(row_offsets, meta.row_offsets_len) };
-    let mut point_cursor = 0usize;
-    if let Some(first) = offsets_out.first_mut() {
-        *first = 0;
-    }
-    for (slot, row) in offsets_out.iter_mut().skip(1).zip(rows.iter()) {
-        point_cursor = point_cursor.saturating_add(row.len());
-        *slot = point_cursor;
-    }
-
-    if meta.values != 0 {
-        let pos_out = unsafe { std::slice::from_raw_parts_mut(positions, meta.values) };
-        for (dst, value) in pos_out.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *value;
-        }
-    }
-
+    // SAFETY: `positions`, `row_offsets`, and `metadata` were validated for alignment,
+    // non-null (for non-empty spans), sufficient capacity, non-wrapping spans, and
+    // pairwise disjointness. Using `ptr::write` and `ptr::copy_nonoverlapping` avoids
+    // forming `&mut [T]` or `&mut SpherePreviewMetadata` over uninitialized caller storage.
     unsafe {
-        *metadata = meta;
+        let mut point_cursor = 0usize;
+        ptr::write(row_offsets, 0);
+        for (idx, row) in rows.iter().enumerate() {
+            point_cursor = point_cursor.saturating_add(row.len());
+            ptr::write(row_offsets.add(idx + 1), point_cursor);
+        }
+
+        if meta.values != 0 {
+            let mut dst = positions;
+            for pt in rows.iter().flatten() {
+                ptr::copy_nonoverlapping(pt.as_ptr(), dst, 3);
+                dst = dst.add(3);
+            }
+        }
+
+        ptr::write(metadata, meta);
     }
     0
 }
