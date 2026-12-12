@@ -44,6 +44,40 @@ class DiagnosticTests(unittest.TestCase):
             self.assertIn(required, command)
         self.assertEqual(launch.call_args.kwargs["timeout"], 360)
 
+    def test_malformed_rpc_results_fail_closed(self):
+        def with_result(result, call, *args):
+            with patch.object(b.source_tools, "ui_asset_admission", return_value=result):
+                with self.assertRaises(ValueError):
+                    call(*args)
+
+        # Well-formed results pass through unchanged.
+        with patch.object(b.source_tools, "ui_asset_admission", return_value={"ok": True}):
+            self.assertEqual(b.safe_name("a/b.png"), "a/b.png")
+        with patch.object(b.source_tools, "ui_asset_admission", return_value=b"bytes"):
+            self.assertEqual(b.read_input(ROOT, "a.png"), b"bytes")
+        with patch.object(b.source_tools, "ui_asset_admission",
+                          return_value={"ok": True, "assets": {"a.png": b"x"}}):
+            self.assertEqual(b.asset_inventory(ROOT), {"a.png": b"x"})
+        with patch.object(b.source_tools, "ui_asset_admission",
+                          return_value={"ok": True, "destination": "assets/branding/f.png"}):
+            self.assertEqual(b.asset_destination("launch/f.png"), "assets/branding/f.png")
+        # Malformed shapes raise ValueError, never KeyError/TypeError leaks.
+        for result in (None, "ok", {}, {"ok": False}, {"ok": "true"}, {"assets": {}}):
+            with_result(result, b.safe_name, "a/b.png")
+        for result in (None, "text", 123, {"ok": True}, {"$bytes": "eA=="}):
+            with_result(result, b.read_input, ROOT, "a.png")
+        for result in (None, {}, {"ok": True}, {"ok": True, "assets": []},
+                       {"ok": True, "assets": {"a.png": "text"}},
+                       {"ok": False, "assets": {}}, {"assets": {"a.png": b"x"}}):
+            with_result(result, b.asset_inventory, ROOT)
+        for result in (None, {}, {"ok": True}, {"ok": True, "destination": 123},
+                       {"ok": True, "destination": ""}, {"destination": "assets/x"}):
+            with_result(result, b.asset_destination, "launch/f.png")
+        # Transport decoding rejects malformed $bytes/$set/$tuple packets.
+        for bad in ({"$bytes": 123}, {"$bytes": "not!base64"}, {"$set": "x"}, {"$tuple": "x"}):
+            with self.assertRaises(b.source_tools.AuditError):
+                b.source_tools._decode(bad)
+
     def test_missing_entry_never_formats_inventory(self):
         class UnprintableInventory(dict):
             formatted = False

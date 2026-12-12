@@ -42,10 +42,20 @@ def _decode(value):
         return [_decode(x) for x in value]
     if isinstance(value, dict):
         if '$bytes' in value:
-            return base64.b64decode(value['$bytes'])
+            encoded = value['$bytes']
+            if not isinstance(encoded, str):
+                raise AuditError('malformed source_tools result: $bytes must be a string')
+            try:
+                return base64.b64decode(encoded, validate=True)
+            except ValueError as error:
+                raise AuditError(f'malformed source_tools result: bad $bytes: {error}') from error
         if '$set' in value:
+            if not isinstance(value['$set'], list):
+                raise AuditError('malformed source_tools result: $set must be a list')
             return set(map(_decode, value['$set']))
         if '$tuple' in value:
+            if not isinstance(value['$tuple'], list):
+                raise AuditError('malformed source_tools result: $tuple must be a list')
             return tuple(map(_decode, value['$tuple']))
         if '$regex' in value:
             return re.compile(_decode(value['$regex']), value['flags'])
@@ -71,9 +81,18 @@ def _rpc(op, _process_timeout=300, **arguments):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=_process_timeout, cwd=ROOT)
     if result.returncode:
         raise AuditError(result.stderr.decode('utf-8', 'replace').strip())
-    reply = json.loads(result.stdout)
+    try:
+        reply = json.loads(result.stdout)
+    except ValueError as error:
+        raise AuditError(f'malformed source_tools reply: {error}') from error
+    if not isinstance(reply, dict) or (reply.get('ok') is not True and reply.get('ok') is not False):
+        raise AuditError('malformed source_tools reply: missing ok')
     if not reply['ok']:
-        raise AuditError(reply['error'])
+        error = reply.get('error')
+        raise AuditError(error if isinstance(error, str) and error
+                         else 'source_tools rpc failed')
+    if 'value' not in reply:
+        raise AuditError('malformed source_tools reply: missing value')
     return _decode(reply['value'])
 
 
@@ -156,3 +175,12 @@ def require_root_commit(root, ref):
 
 def commit_root(paths, message, timestamp):
     return _rpc('commit_root', paths=list(paths), message=message, timestamp=timestamp)
+
+
+def ui_asset_admission(kind, **arguments):
+    """Route a ui_asset_admission request through the Rust CLI.
+
+    kind is one of: safe_name, read_input, asset_inventory, asset_destination.
+    AuditError propagates as ValueError to callers that convert it.
+    """
+    return _rpc('ui_asset_admission', kind=kind, **arguments)
