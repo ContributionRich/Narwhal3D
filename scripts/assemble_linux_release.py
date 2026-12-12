@@ -614,8 +614,8 @@ def validate_native_components(
     if not directory.is_dir() or directory.is_symlink():
         raise ReleaseError(f"native component directory is missing or symlinked: {directory}")
     try:
-        from verify_document_core import verify_directory as verify_document_core
-        document_manifest = verify_document_core(document_core_artifacts)
+        from source_tools import _rpc
+        document_manifest = _rpc("document_core", action="verify", directory=str(document_core_artifacts))
     except Exception as exc:  # noqa: BLE001
         raise ReleaseError(f"document-core artifacts are not source-bound: {exc}") from exc
     linux_records = [record for record in document_manifest["artifacts"]

@@ -22,6 +22,18 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("gate-run") {
         std::process::exit(gate_runner::main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("document-core") {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or("source root missing")?
+            .to_path_buf();
+        if let Err(err) = document_core_artifacts::cli(&root, &args[1..]) {
+            eprintln!("document-core failed: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("pure-gate") {
         let mut crate_path = "native/pure_core".to_string();
         let mut as_json = false;

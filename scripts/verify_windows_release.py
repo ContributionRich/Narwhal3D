@@ -744,8 +744,8 @@ def verify_directory(root: Path, args: argparse.Namespace) -> None:
                     or DOCUMENT_CORE_PROTOCOL.encode("ascii") not in data):
                 raise VerificationError("Windows Narwhal document core has the wrong protocol")
             try:
-                from verify_document_core import source_aggregate
-                expected_source = source_aggregate()
+                from source_tools import _rpc
+                expected_source = _rpc("document_core", action="source_aggregate")
             except Exception as exc:  # noqa: BLE001
                 raise VerificationError(f"cannot bind document-core source: {exc}") from exc
             if record.get("source_aggregate_sha256") != expected_source:

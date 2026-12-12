@@ -202,10 +202,10 @@ class PackageTests(unittest.TestCase):
                 b"NARWHAL3D_VERSION", b"releases?per_page=20", b"download sha256 does not match",
                 b"could not atomically replace current AppImage")))
             doc = directory / "narwhal-document-core"
-            import verify_document_core
+            import source_tools
             manifest = {"artifacts": [{"platform": "linux-x86_64", "size": doc.stat().st_size,
                                       "sha256": linux_assemble.sha256_file(doc)}], "source_aggregate_sha256": "fixture"}
-            with patch.object(verify_document_core, "verify_directory", return_value=manifest), \
+            with patch.object(source_tools, "_rpc", return_value=manifest), \
                     patch.object(linux_assemble, "probe_supervisor_memory"), \
                     patch.object(linux_assemble, "scan_runtime_glibc", return_value=((2, 28), "fixture")), \
                     patch.object(linux_assemble, "probe_native_library_abi", return_value=1), \

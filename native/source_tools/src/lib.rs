@@ -1,5 +1,6 @@
 mod audit_cases;
 pub mod checks;
+pub mod document_core_artifacts;
 pub mod gate_runner;
 pub mod pdf_bundle;
 pub mod pe_appicon;
@@ -1480,6 +1481,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
                 .collect(),
         ),
         "pe_appicon" => pe_appicon::dispatch(request)?,
+        "document_core" => document_core_artifacts::dispatch(&root, request)?,
         "config" => wire(&c),
         "pure_probe" => pure_gate::probe(request)?,
         "pure_probe_records" => json!(pure_abi::record_witnesses(

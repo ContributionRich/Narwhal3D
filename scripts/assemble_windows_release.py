@@ -16,7 +16,7 @@ import zipfile
 
 from release_policy import validate_preview_version
 import verify_windows_release as verifier
-from verify_document_core import source_aggregate
+from source_tools import _rpc
 
 RUNTIME_REVISION = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c"
 SOURCE_DIRECTORIES = ("narwhal3d", "launch", "licenses")
@@ -241,7 +241,7 @@ def native_records(package: Path, source_root: Path | None = None) -> dict[str, 
             record["memory_limit_probe_mib"] = 64
         elif name == "narwhal-document-core.exe":
             record["protocol"] = verifier.DOCUMENT_CORE_PROTOCOL
-            record["source_aggregate_sha256"] = source_aggregate()
+            record["source_aggregate_sha256"] = _rpc("document_core", action="source_aggregate")
         records[name] = record
     return records
 
