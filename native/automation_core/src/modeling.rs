@@ -1319,7 +1319,11 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.frame" => crate::catalog::frame_schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
         "narwhal.model" => obj(
-            json!({"request_id":{"type":"string","maxLength":96},"batch":schema()}),
+            json!({
+                "request_id":{"type":"string","maxLength":96},
+                "batch":schema(),
+                "constraints":{"anyOf":[crate::modeling_constraints::schema(),{"type":"null"}]}
+            }),
             vec!["request_id", "batch"],
         ),
         "narwhal.model_result" => obj(

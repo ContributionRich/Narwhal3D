@@ -932,8 +932,17 @@ fn mandatory_lifecycle_controls_stale_rebind_cancel_replay_mcp_and_capsule() {
         Err("modeling_publication_spent")
     );
 
-    // 8e. MCP validate_mcp accepts valid constraints, refuses unknown/unavailable/extra keys;
+    // 8e. MCP mcp_schema exposes optional constraints (not in required) and validate_mcp
+    // accepts valid constraints, refuses unknown/unavailable/extra keys;
     // external_modeling_with_constraints enforces Review even after Build mode.
+    let mcp_model_schema = modeling::mcp_schema("narwhal.model");
+    assert_eq!(mcp_model_schema["required"], json!(["request_id", "batch"]));
+    assert_eq!(mcp_model_schema["additionalProperties"], json!(false));
+    assert_eq!(
+        mcp_model_schema["properties"]["constraints"],
+        json!({"anyOf": [narwhal_automation::modeling_constraints::schema(), {"type": "null"}]})
+    );
+
     let mut mcp_ok = Map::new();
     mcp_ok.insert("request_id".into(), json!("mcp_req_1"));
     mcp_ok.insert("batch".into(), json!(batch));

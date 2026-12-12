@@ -322,10 +322,9 @@ impl ConstraintCheck {
                 let bounds: [[f64; 3]; 2] =
                     serde_json::from_value(fact.get("bounds").cloned().unwrap_or(Value::Null))
                         .map_err(|_| "constraint_dimensions_unmet")?;
+                let [min_pt, max_pt] = bounds;
                 let tol = tolerance.unwrap_or(doc_tolerance);
-                for ((&lo, &hi), &exp) in
-                    bounds[0].iter().zip(bounds[1].iter()).zip(expected.iter())
-                {
+                for ((&lo, &hi), &exp) in min_pt.iter().zip(max_pt.iter()).zip(expected.iter()) {
                     if !lo.is_finite() || !hi.is_finite() || lo > hi {
                         return Err("constraint_dimensions_unmet");
                     }
