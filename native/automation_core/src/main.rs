@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.reconcile_resume"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -80,6 +81,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.compare_curves",
                 "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
+            ),
+            (
+                "narwhal.reconcile_resume",
+                "Read-only reconciliation report comparing a stale resume capsule's retained object IDs and historical receipts against explicitly authorized current reads. Never bypasses resume refusal or carries authority.",
             ),
             (
                 "narwhal.frame",

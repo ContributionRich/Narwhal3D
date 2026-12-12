@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.reconcile_resume', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -66,6 +66,15 @@ class ModelingReader:
                 raise ReadError('read_failed') from None
         if tool == 'narwhal.inspect':
             return inspect_object(self._app, arguments['object_id'])
+        if tool == 'narwhal.reconcile_resume':
+            try:
+                result = reconcile_resume(
+                    self._app, self._workflow, self._document_session,
+                    arguments['capsule_json'], read_budget=arguments.get('read_budget'))
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
         workflow = self._workflow
@@ -286,6 +295,51 @@ def inspect_object(app, object_id, *, surface_net=True):
                 attributes=dict(layer_id=str(layer.Id), color=list(obj.Attributes.ObjectColor),
                                 color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible)),
                 **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
+
+
+def reconcile_resume(app, workflow, document_session, capsule_json, *, read_budget=None, object_ids=None):
+    """Host glue composing existing UUID reads (`inspect_object`) for native Rust reconciliation."""
+    import json
+    ai_assistant.WorkflowSession._main_thread()
+    ctx = context(app, document_session)
+    existing_ids = [str(obj.Attributes.Id) for obj in list(app.model.file.Objects)[:1024]]
+    if object_ids is None:
+        parsed = json.loads(capsule_json)
+        cap = 64 if read_budget is None else max(0, min(int(read_budget), 64))
+        object_ids = [item['object_id'] for item in parsed.get('committed_objects', [])[:cap]]
+    observations = []
+    for oid in object_ids:
+        try:
+            info = inspect_object(app, oid, surface_net=False)
+        except Exception:
+            observations.append(dict(object_id=oid, available=False))
+            continue
+        if not info.get('available', True) or info.get('code') == 'object_not_found':
+            observations.append(dict(object_id=oid, available=False))
+            continue
+        attrs = info.get('attributes') or {}
+        obs = dict(object_id=oid, available=True, name=info.get('name') or None,
+                   layer_id=attrs.get('layer_id'), visible=attrs.get('visible'))
+        if info.get('valid'):
+            geom = dict(geometry_type=info.get('type'), bounds=info.get('bounds'),
+                        solid=bool(info.get('solid', False)), airtight=bool(info.get('airtight', False)))
+            if info.get('volume') is not None:
+                geom['volume'] = info['volume']
+            if info.get('face_types') is not None:
+                geom['face_types'] = info['face_types']
+            if info.get('recipe_kind') is not None:
+                geom['recipe_kind'] = info['recipe_kind']
+            obs['geometry'] = geom
+        observations.append(obs)
+    req = dict(op='reconcile_resume_capsule', binding=workflow._binding(document_session),
+               capsule_json=capsule_json,
+               current=dict(document_context=document_session, document_fingerprint=ctx['fingerprint'],
+                            units=ctx['units'], undo_top_serial=ctx['undo_top_serial'],
+                            existing_object_ids=existing_ids, current_read_verified=True),
+               observations=observations)
+    if read_budget is not None:
+        req['read_budget'] = read_budget
+    return workflow._exchange(req)
 
 
 def _inspection_curve(app, object_id):
