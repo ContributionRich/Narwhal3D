@@ -1156,3 +1156,267 @@ fn step_validate_rejects_mutated_envelopes() {
         ErrorCodeV1::LimitExceeded
     );
 }
+
+#[test]
+fn aggregate_boundary_plus_surface_payload_exact_bound_preserves_pending_on_overflow() {
+    // Boundary tokens total MAX_PAYLOAD_BYTES_V1 - 2, so a 2-byte surface
+    // token lands the plan exactly on the aggregate bound and a 3-byte
+    // surface token lands it one byte over.
+    let half = (MAX_PAYLOAD_BYTES_V1 - 2) / 2;
+    assert_eq!(2 * half + 2, MAX_PAYLOAD_BYTES_V1);
+    let facts = vec![fact(&vec![0u8; half], 1, 0), fact(&vec![0u8; half], 2, 1)];
+    let (mut session, _) = begin(41, facts);
+    let pending = confirm(&mut session, 41, 2);
+    assert_eq!(session.next_request_id(), 3);
+
+    // Bound + 1: the complete proposed plan exceeds the aggregate payload
+    // limit, so the reply is refused before any state change.
+    let overflow = ExactRefV1 {
+        token: vec![0u8; 3],
+        ..surface(b"S0")
+    };
+    let error = session
+        .feed(reply(
+            41,
+            3,
+            pending.correlation,
+            FamilyServiceResultV1::EdgeSurfaceBuilt { surface: overflow },
+        ))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCodeV1::LimitExceeded);
+    // Pending request, accepted boundaries and watermark are all preserved,
+    // and the session is not closed.
+    assert_eq!(session.pending_request(), Some(&pending));
+    assert_eq!(session.accepted_boundaries().len(), 2);
+    assert_eq!(session.next_request_id(), 3);
+    assert!(!session.is_closed());
+
+    // Exact bound: the corrected reply at the same request ID succeeds and
+    // the emitted plan validates against the same aggregate accounting.
+    let step = session
+        .feed(reply(
+            41,
+            3,
+            pending.correlation,
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: surface(b"S0"),
+            },
+        ))
+        .unwrap();
+    let plan = match step.outcome {
+        StepOutcomeV1::Ready { plan } => plan,
+        other => panic!("expected Ready, got {other:?}"),
+    };
+    plan.validate().expect("exact-bound plan validates");
+    assert!(session.is_closed());
+    assert_eq!(session.next_request_id(), 4);
+
+    // The same accounting rejects a cloned exact-bound plan grown by one
+    // surface byte when validated directly.
+    let mut grown = plan.clone();
+    let FamilyPlanV1::EdgeSurface { surface, .. } = &mut grown.family;
+    surface.token.push(0);
+    assert_eq!(
+        grown.validate().unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
+    );
+}
+
+#[test]
+fn foreign_session_replies_are_refused_in_both_directions_without_advancing() {
+    let facts = || vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)];
+    let (mut a, _) = begin(41, facts());
+    let (mut b, _) = begin(42, facts());
+    let pending_a = confirm(&mut a, 41, 2);
+    let pending_b = confirm(&mut b, 42, 2);
+    // Same document, revision and service request ID: only the session
+    // identity distinguishes the two outstanding requests.
+    assert_eq!(pending_a.correlation.service_request_id, 1);
+    assert_eq!(pending_b.correlation.service_request_id, 1);
+    assert_eq!(
+        pending_a.correlation.document_id,
+        pending_b.correlation.document_id
+    );
+    assert_ne!(
+        pending_a.correlation.session_id,
+        pending_b.correlation.session_id
+    );
+
+    let built_result = || FamilyServiceResultV1::EdgeSurfaceBuilt {
+        surface: surface(b"S0"),
+    };
+
+    // B's reply details presented to A, and A's presented to B: refused as
+    // ReplyMismatch under the target envelope, InvalidIdentity under the
+    // foreign envelope, with neither watermark nor pending request moving.
+    for (target, target_id, foreign_pending) in [
+        (&mut a, 41u64, pending_b.correlation),
+        (&mut b, 42u64, pending_a.correlation),
+    ] {
+        assert_eq!(
+            target
+                .feed(reply(target_id, 3, foreign_pending, built_result()))
+                .unwrap_err()
+                .code,
+            ErrorCodeV1::ReplyMismatch
+        );
+        let foreign_id = if target_id == 41 { 42 } else { 41 };
+        assert_eq!(
+            target
+                .feed(reply(foreign_id, 3, foreign_pending, built_result()))
+                .unwrap_err()
+                .code,
+            ErrorCodeV1::InvalidIdentity
+        );
+        assert_eq!(target.next_request_id(), 3);
+        assert!(!target.is_closed());
+    }
+    assert_eq!(a.pending_request(), Some(&pending_a));
+    assert_eq!(b.pending_request(), Some(&pending_b));
+
+    // A foreign-correlated NamedRefusal inner error is likewise refused
+    // before use, leaving A's pending request intact for its own reply.
+    let foreign_refusal = ErrorV1::new(
+        ErrorCodeV1::ExactBuildRefused,
+        Some(corr(42, 3)),
+        FamilyFieldV1::NamedRefusal,
+        "EdgeSrf: refusal belonging to another session",
+        false,
+    );
+    assert_eq!(
+        a.feed(reply(
+            41,
+            3,
+            pending_a.correlation,
+            FamilyServiceResultV1::NamedRefusal {
+                error: foreign_refusal
+            }
+        ))
+        .unwrap_err()
+        .code,
+        ErrorCodeV1::ReplyMismatch
+    );
+    assert_eq!(a.pending_request(), Some(&pending_a));
+    assert_eq!(a.next_request_id(), 3);
+
+    // Each session still completes exactly once with its own reply.
+    built(&mut a, 41, 3).validate().unwrap();
+    built(&mut b, 42, 3).validate().unwrap();
+}
+
+#[test]
+fn every_terminal_outcome_rejects_further_events_as_already_complete() {
+    fn assert_already_complete(session: &mut Session, event: EventV1) {
+        let error = session.feed(event).unwrap_err();
+        assert_eq!(error.code, ErrorCodeV1::AlreadyComplete);
+        assert!(!error.retryable);
+        assert!(session.is_closed());
+    }
+
+    // Ready: a correctly sequenced parsed event and a duplicate reply are
+    // both refused; the closed check precedes version validation too.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    built(&mut session, 41, 3);
+    assert!(session.is_closed());
+    assert_already_complete(
+        &mut session,
+        parsed(
+            41,
+            4,
+            ParsedInputV1::BoundarySelection(vec![fact(b"E2", 3, 2)]),
+        ),
+    );
+    assert_already_complete(
+        &mut session,
+        reply(
+            41,
+            4,
+            pending,
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: surface(b"S0"),
+            },
+        ),
+    );
+    let mut late_version = parsed(41, 4, ParsedInputV1::Cancel);
+    late_version.schema_version = 2;
+    assert_already_complete(&mut session, late_version);
+
+    // Terminal NamedRefusal: no revival by a parsed selection or a reply.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    let pending = confirm(&mut session, 41, 2).correlation;
+    let refusal = ErrorV1::new(
+        ErrorCodeV1::ExactBuildRefused,
+        Some(corr(41, 3)),
+        FamilyFieldV1::NamedRefusal,
+        "EdgeSrf: the curves do not meet end to end, so they bound no surface",
+        false,
+    );
+    let step = session
+        .feed(reply(
+            41,
+            3,
+            pending,
+            FamilyServiceResultV1::NamedRefusal { error: refusal },
+        ))
+        .unwrap();
+    assert!(matches!(
+        step.outcome,
+        StepOutcomeV1::Refused { terminal: true, .. }
+    ));
+    assert!(session.is_closed());
+    assert_already_complete(
+        &mut session,
+        parsed(
+            41,
+            4,
+            ParsedInputV1::BoundarySelection(vec![fact(b"E2", 3, 2)]),
+        ),
+    );
+    assert_already_complete(
+        &mut session,
+        reply(
+            41,
+            4,
+            pending,
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: surface(b"S0"),
+            },
+        ),
+    );
+
+    // Cancelled (explicit cancel with a fact held): confirm is refused.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0)]);
+    let step = session.feed(parsed(41, 2, ParsedInputV1::Cancel)).unwrap();
+    assert!(matches!(step.outcome, StepOutcomeV1::Cancelled));
+    assert_already_complete(&mut session, parsed(41, 3, ParsedInputV1::ConfirmSelection));
+
+    // NoChange (empty boundary selection): a service reply is refused.
+    let (mut session, _) = begin(41, vec![]);
+    let step = session
+        .feed(parsed(41, 2, ParsedInputV1::BoundarySelection(vec![])))
+        .unwrap();
+    assert!(matches!(
+        step.outcome,
+        StepOutcomeV1::NoChange {
+            reason: FamilyNoChangeV1::NoBoundariesSelected
+        }
+    ));
+    assert_already_complete(
+        &mut session,
+        reply(
+            41,
+            3,
+            ServiceCorrelationV1 {
+                session_id: 41,
+                service_request_id: 1,
+                document_id: DOC,
+                base_revision: REV,
+                kind: FamilyServiceKindV1::BuildEdgeSurface,
+            },
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: surface(b"S0"),
+            },
+        ),
+    );
+}
