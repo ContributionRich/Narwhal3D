@@ -2952,6 +2952,27 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "plane-command-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PlaneCmd"
+      ],
+      "bytes": 6210,
+      "native_replacement": "native/command_core/src/other_commands/plane.rs",
+      "status": "twin",
+      "reachable": "always: native/command_core/src/other_commands/plane.rs is an offline Rust V1 foundation with no C ABI, catalog CommandId, adapter or host dispatch, so the Python PlaneCmd is the only production route and runs for every Plane invocation",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_plane.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/plane.rs emits PlaneProducerV1::RectangleCurve instead of ExactPlanarFace for completed corners: default_corners_emit_planar_surface_not_a_curve RED (left RectangleCurve, right ExactPlanarFace), restored GREEN"
+        ]
+      },
+      "issue": 713,
+      "note": "Offline foundation only (#713): the Rust v1 session covers Default/ThreePoint/Vertical corner collection and emits a planar-surface plan intent, but no host activation, exact corner-resolution service wiring or Python retirement has happened; PlaneCmd remains the production implementation and this entry must stay twin (pending) until a separately qualified activation deletes it."
     }
   ]
 }
