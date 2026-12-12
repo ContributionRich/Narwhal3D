@@ -938,7 +938,8 @@ impl Gate {
             State::Awaiting
         };
         let result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
-            "ticket":ticket,"batch":batch,"context":context,"mode":self.mode,"require_planar":self.require_planar});
+            "ticket":ticket,"batch":batch,"context":context,"mode":self.mode,"require_planar":self.require_planar,
+            "impact_targets":batch.targets()});
         self.records.insert(
             call_id,
             Record {
@@ -977,6 +978,31 @@ impl Gate {
             return Err("modeling_context_stale");
         }
         Ok(record)
+    }
+    pub fn impact_report(
+        &mut self,
+        ticket: &Ticket,
+        current: &Context,
+        inspected_objects: Vec<crate::impact_report::InspectedObject>,
+    ) -> Result<Value, &'static str> {
+        let mode = self.mode;
+        let record = self.checked(ticket, current)?;
+        if record.state == State::Consumed {
+            return Err("modeling_ticket_spent");
+        }
+        let requires_owner_decision = record.state == State::Awaiting;
+        let report = crate::impact_report::build_report(
+            &record.ticket,
+            &record.batch,
+            &record.context,
+            mode,
+            requires_owner_decision,
+            inspected_objects,
+        )?;
+        Ok(json!({
+            "status": "modeling_impact_report",
+            "report": report,
+        }))
     }
     pub fn decide(
         &mut self,

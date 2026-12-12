@@ -288,6 +288,51 @@ def inspect_object(app, object_id, *, surface_net=True):
                 **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
 
 
+def inspect_staged_impact(app, workflow, descriptor, document_session, scope_check, *, known_object_ids=None):
+    """Read-only SDK adapter for Rust's pre-approval modeling impact report.
+
+    Python is unavoidable here only for SDK object/layer/geometry getters and
+    local document context encoding. Rust owns target classification, refusal,
+    context binding, and report construction. Grants no approval and never
+    publishes or modifies Undo.
+    """
+    from .ai_workspace import WorkspaceSnapshots
+    ai_assistant.WorkflowSession._main_thread()
+    scope_check()
+    current = context(app, document_session)
+    seen, ordered = set(), []
+    for oid in list(descriptor.get('impact_targets') or ()) + list(known_object_ids or ()):
+        key = str(oid).lower()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(str(oid))
+    inspected = []
+    snapshots = WorkspaceSnapshots(app)
+    for oid in ordered:
+        obj = app.model.file.Objects.FindId(oid)
+        if obj is None:
+            inspected.append(dict(object_id=oid, available=False, code='object_not_found'))
+            continue
+        layer = app.model.file.Layers[obj.Attributes.LayerIndex]
+        layer_id = str(layer.Id)
+        flags = snapshots.layer_flags([layer_id]).get(layer_id, {})
+        attrs = dict(layer_id=layer_id, color=list(obj.Attributes.ObjectColor),
+                     color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible))
+        try:
+            raw = inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=False, surface_net=False)
+            geom = {k: raw[k] for k in ('valid', 'type', 'bounds', 'solid', 'airtight', 'volume', 'closed', 'planar', 'degree', 'recipe_kind', 'face_types') if k in raw}
+            geom['available'] = True
+        except Exception:
+            geom = dict(available=False, code='exact_measurement_unavailable')
+        inspected.append(dict(object_id=oid, available=True, name=obj.Attributes.Name,
+                              locked=str(obj.Attributes.Mode).endswith('Locked'),
+                              layer_locked=flags.get('locked') is not False,
+                              attributes=attrs, geometry=geom))
+    return workflow.modeling_exchange('modeling_impact_report', document_session,
+                                      ticket=descriptor['ticket'], current=current,
+                                      inspected_objects=inspected)
+
+
 def _inspection_curve(app, object_id):
     import rhino3dm as r3
     ai_assistant.WorkflowSession._main_thread()

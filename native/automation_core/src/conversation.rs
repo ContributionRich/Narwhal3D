@@ -1032,6 +1032,17 @@ impl Conversation {
         self.modeling_binding(&binding, &ticket.owner)?;
         self.modeling.decide(&ticket, &current, allow)
     }
+    pub fn modeling_impact_report(
+        &mut self,
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        inspected_objects: Vec<crate::impact_report::InspectedObject>,
+    ) -> Result<Value, &'static str> {
+        self.modeling_binding(&binding, &ticket.owner)?;
+        self.modeling
+            .impact_report(&ticket, &current, inspected_objects)
+    }
     pub fn consume_modeling(
         &mut self,
         ticket: crate::modeling::Ticket,
@@ -2047,6 +2058,12 @@ pub enum Input {
         binding: Binding,
         current: crate::modeling::Context,
         allow: bool,
+    },
+    ModelingImpactReport {
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        inspected_objects: Vec<crate::impact_report::InspectedObject>,
     },
     ConsumeModeling {
         ticket: crate::modeling::Ticket,

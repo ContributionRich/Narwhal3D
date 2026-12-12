@@ -865,7 +865,8 @@ class WorkflowSession:
         """Trusted main-thread batch authority/receipt adapter, not a model tool."""
         self._main_thread()
         if op not in ('modeling_mode', 'stage_modeling', 'decide_modeling',
-                      'consume_modeling', 'modeling_publication', 'modeling_result'):
+                      'consume_modeling', 'modeling_publication', 'modeling_result',
+                      'modeling_impact_report'):
             raise WorkflowUnavailable('unsupported_modeling_exchange')
         if op not in ('modeling_mode', 'modeling_result'):
             fields['binding'] = self._binding(document_context)

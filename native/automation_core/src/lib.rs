@@ -13,6 +13,7 @@ pub mod group_state;
 pub mod groups;
 pub mod host_service;
 pub mod http_transport;
+pub mod impact_report;
 pub mod json;
 pub mod modeling;
 pub mod modeling_quality;
@@ -407,6 +408,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
             allow,
         } => conversation.decide_modeling(ticket, binding, current, allow),
+        Input::ModelingImpactReport {
+            ticket,
+            binding,
+            current,
+            inspected_objects,
+        } => conversation.modeling_impact_report(ticket, binding, current, inspected_objects),
         Input::ConsumeModeling {
             ticket,
             binding,
