@@ -5080,14 +5080,12 @@ SUBOBJECT_PLANAR_TOL = 1e-9
 
 def _polyhedron_signed_volume(occt, verts, faces):
     """Signed volume of `faces` (planar_polyhedron loops, outer wound outward, holes
-    opposite) over `verts`: sum of Newell(loop). p0 / 6. Positive for an outward solid."""
-    total = 0.0
-    for loops in faces:
-        for loop in loops:
-            pts = [verts[j - 1] for j in loop]
-            n = occt._newell(pts)
-            total += n[0] * pts[0][0] + n[1] * pts[0][1] + n[2] * pts[0][2]
-    return total / 6.0
+    opposite) over `verts`, computed by `narwhal_pure_core`. Positive for an outward solid."""
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+    return native_preview.polyhedron_signed_volume(verts, faces)
 
 
 def _matrix_vector(matrix, vector):
