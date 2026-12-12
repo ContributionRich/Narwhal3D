@@ -3419,6 +3419,24 @@ def make_rectangle_3point(corner_a, corner_b, side_point, plane=None):
     return make_polyline(pts, degree=1)
 
 
+def make_rectangle_edge_midpoint(midpoint, edge_end, side_point, plane=None):
+    """A closed rectangle from first-edge midpoint, edge end, and opposite-side pick.
+
+    Delegates exact CPlane corner math to Rust `native_primitive_modes.solve_rect_edge_midpoint`
+    (no Python fallback) and builds a closed degree-1 polyline `[P0, P1, P2, P3, P0]`.
+    """
+    try:
+        from . import native_primitive_modes
+    except ImportError:
+        import native_primitive_modes
+    px = tuple(float(c) for c in plane.xaxis) if plane is not None else (1.0, 0.0, 0.0)
+    py = tuple(float(c) for c in plane.yaxis) if plane is not None else (0.0, 1.0, 0.0)
+    p0, p1, p2, p3 = native_primitive_modes.solve_rect_edge_midpoint(
+        midpoint, edge_end, side_point, px, py
+    )
+    return make_polyline([p0, p1, p2, p3, p0], degree=1)
+
+
 def make_rounded_rectangle(corners, radius):
     """A closed rectangle whose corners are rounded with TRUE arcs of `radius`.
 

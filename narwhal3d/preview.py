@@ -488,6 +488,35 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
             h = dot(_sub(cur, a), n)
         top = [tuple(p[i] + h * n[i] for i in range(3)) for p in (b, a)]
         return [[a, b, top[0], top[1], a]]
+    if (
+        name in ("rectangle", "plane")
+        and (getattr(cmd, "mode", None) == "EdgeMidpoint" or getattr(cmd, "_edge_midpoint", False))
+        and pts
+    ):
+        px = tuple(float(c) for c in plane.xaxis)
+        py = tuple(float(c) for c in plane.yaxis)
+
+        def _edge_guide(mid, end):
+            raw = _sub(end, mid)
+            hu, hv = dot(raw, px), dot(raw, py)
+            h = tuple(hu * px[i] + hv * py[i] for i in range(3))
+            if _length(h) <= 1e-12:
+                return []
+            return [[tuple(mid[i] - h[i] for i in range(3)),
+                     tuple(mid[i] + h[i] for i in range(3))]]
+
+        if len(pts) == 1:
+            return _edge_guide(pts[0], cur)
+        from . import native_primitive_modes
+        try:
+            p0, p1, p2, p3 = native_primitive_modes.solve_rect_edge_midpoint(
+                pts[0], pts[1], cur, px, py
+            )
+            return [[p0, p1, p2, p3, p0]]
+        except ValueError:
+            return _edge_guide(pts[0], pts[1])
+        except native_primitive_modes.NativePrimitiveModesError:
+            return []
     if name == "polygon" and getattr(cmd, "_star", False) and pts:
         if len(pts) == 1:
             outer = cur

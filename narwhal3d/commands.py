@@ -5050,6 +5050,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # plane) expresses it exactly -- no new geometry needed.
             # Update the step labels so the prompts say "Center:"/"Corner:"
             # (the explicit-refusal policy: a prompt still reading "Corner 1:" is a quiet lie).
+            self._vertical_rect = False
             self.steps = [("Center:", POINT), ("Corner:", POINT)]
             return ("Rectangle: Center mode -- pick the centre, then a corner.",
                     False)
@@ -5066,10 +5067,20 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # Update the step labels so the prompts say "Corner 1:"/"Corner 2:"/
             # "Opposite side:" (the explicit-refusal policy: a prompt that mislabels its step is a
             # quiet lie).
+            self._vertical_rect = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
                           ("Opposite side:", POINT)]
             return ("Rectangle: 3Point mode -- pick two adjacent corners, then "
                     "a point on the opposite side.", False)
+        if name == "EdgeMidpoint":
+            if self.args:
+                return "Rectangle: EdgeMidpoint is chosen before the first point", False
+            self._vertical_rect = False
+            self.steps = [("Midpoint of first edge:", POINT),
+                          ("End of first edge:", POINT),
+                          ("Opposite side:", POINT)]
+            return ("Rectangle: EdgeMidpoint mode -- pick the midpoint of the first "
+                    "edge, an end of that edge, then a point on the opposite side.", False)
         if name == "Rounded":
             # (the command behavior): "Rounded -- Rounds the corners of
             # the rectangle with arcs... Pick the radius of the rounded corner." A
@@ -5080,7 +5091,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
             return ("Rectangle: Rounded -- after the corners, type the corner radius or "
                     "pick a point the corner passes through.", False)
-        # EdgeMidpoint / Vertical / AroundCurve: keep reporting as they did before
+        # AroundCurve: keep reporting as it did before
         # (the explicit-refusal policy -- an unimplemented option must never look implemented).
         return f"Rectangle: the {name} option is not implemented yet", False
 
@@ -5099,24 +5110,27 @@ class RectangleCmd(_VerticalRectMixin, Command):
         # overwrite `self.mode`, which the base sets for every MODE option.
         prev = self.mode
         out = super()._apply_option(m, ctx)
-        if m.status == opts.BRANCH and m.option.name not in ("Center", "3Point"):
+        if m.status == opts.BRANCH and (
+            m.option.name not in ("Center", "3Point", "EdgeMidpoint")
+            or (m.option.name == "EdgeMidpoint" and self.args)
+        ):
             self.mode = prev
         if self._rounded and (not self.steps or self.steps[-1][0] != self.ROUNDED_PROMPT):
             self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
         return out
 
     def active_modes(self):
-        """The shape (Center / 3Point -- `self.mode`, which `_apply_option` keeps for
-        those two only) and, independently, Rounded."""
-        out = {self.mode} if self.mode in ("Center", "3Point") else set()
+        """The shape (Center / 3Point / EdgeMidpoint -- `self.mode`, which `_apply_option`
+        keeps for those only) and, independently, Rounded."""
+        out = {self.mode} if self.mode in ("Center", "3Point", "EdgeMidpoint") else set()
         if self._rounded:
             out.add("Rounded")
         return out
 
     def _corner_count(self):
         """How many args the shape takes before the Rounded radius."""
-        if self.mode == "3Point" or self._typed_length() is not None:
-            return 3                    # 3Point's points, or corner + length + width
+        if self.mode in ("3Point", "EdgeMidpoint") or self._typed_length() is not None:
+            return 3                    # 3Point/EdgeMidpoint points, or corner + length + width
         return 2
 
     def _current_label(self):
@@ -5129,14 +5143,14 @@ class RectangleCmd(_VerticalRectMixin, Command):
         Ortho holds a pick to "multiples of a specified angle from the last point created"
         (commands/ortho.htm), and Shift toggles it; the opposite corner at 0 or 90 degrees
         from the first corner is a zero-area rectangle, so Shift turned it into a line.
-        3Point's second corner is an EDGE direction, and keeps Ortho."""
-        if self.mode == "3Point" or getattr(self, "_vertical_rect", False):
+        3Point's and EdgeMidpoint's second pick is an EDGE direction, and keeps Ortho."""
+        if self.mode in ("3Point", "EdgeMidpoint") or getattr(self, "_vertical_rect", False):
             return True
         return self._current_label() not in (self.OTHER_PROMPT, "Corner:")
 
     def _typed_length(self):
         """The SIGNED length typed at "Other corner or length", or None (a click)."""
-        if self.mode in ("Center", "3Point") or len(self.args) < 2:
+        if self.mode in ("Center", "3Point", "EdgeMidpoint") or len(self.args) < 2:
             return None
         other = self.args[1]
         return None if isinstance(other, tuple) else float(other)
@@ -5280,6 +5294,11 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 return bridge.make_rectangle_3point(*self.args[:3], p)
             except ValueError as e:
                 return str(e)
+        if self.mode == "EdgeMidpoint":
+            try:
+                return bridge.make_rectangle_edge_midpoint(*self.args[:3], p)
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as e:
+                return f"Rectangle: {e}"
         c1, c2 = self.args[0], self._opposite_corner(p)
         u1, v1, _w1 = p.from_world(c1)
         u2, v2, _w2 = p.from_world(c2)
@@ -5337,6 +5356,11 @@ class RectangleCmd(_VerticalRectMixin, Command):
                     corner_a, corner_b, side_point, p)
             except ValueError as e:
                 return str(e), True
+        elif self.mode == "EdgeMidpoint":
+            try:
+                geom = bridge.make_rectangle_edge_midpoint(*self.args[:3], p)
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as e:
+                return f"Rectangle: {e}", True
         else:
             # Default: two OPPOSITE corners (the behaviour), or corner 1 +
             # a typed length and width.
@@ -5407,20 +5431,44 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                     help="Draws a rectangle perpendicular to a curve."),
     )
 
+    def _apply_option(self, m, ctx):
+        prev = self.mode
+        out = super()._apply_option(m, ctx)
+        if m.status == opts.BRANCH and (
+            self.args or m.option.name not in ("3Point", "EdgeMidpoint", "Vertical")
+        ):
+            self.mode = prev
+        return out
+
     def on_mode(self, name, ctx):
         # Every documented non-default mode is a different way to define the
         # rectangle, none of which `make_planar_srf` + `make_rectangle` express in
         # this build. Refuse by name (the explicit-refusal policy) rather than draw the default and
         # call it the picked option.
         if name == "Vertical":
+            if not self.args:
+                self._edge_midpoint = False
+                self._three_point = False
             return self._start_vertical()
         if name == "3Point":
             # OURS: the same three picks as Rectangle 3Point (two adjacent corners, then the
             # opposite side); the result is the planar surface of that rectangle.
             if self.args:
                 return "Plane: 3Point is chosen before the first point", False
+            self._vertical_rect = False
             self._three_point = True
+            self._edge_midpoint = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
+                          ("Opposite side:", POINT)]
+            return None, False
+        if name == "EdgeMidpoint":
+            if self.args:
+                return "Plane: EdgeMidpoint is chosen before the first point", False
+            self._vertical_rect = False
+            self._edge_midpoint = True
+            self._three_point = False
+            self.steps = [("Midpoint of first edge:", POINT),
+                          ("End of first edge:", POINT),
                           ("Opposite side:", POINT)]
             return None, False
         return f"Plane: the {name} option is not implemented yet", False
@@ -5428,6 +5476,19 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
     def execute(self, ctx: NarwhalContext):
         from . import analysis
 
+        if getattr(self, "_edge_midpoint", False):
+            try:
+                boundary = bridge.make_rectangle_edge_midpoint(
+                    *self.args[:3], self._active_cplane(ctx))
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as e:
+                return f"Plane: {e}", True
+            try:
+                geom = bridge.make_planar_srf([boundary])[0]
+            except ValueError as e:
+                return f"Plane: {e}", True
+            _, display_name = ctx.add_geometry(geom, "Plane")
+            return (f"Created {display_name} "
+                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
         if getattr(self, "_three_point", False):
             try:
                 boundary = bridge.make_rectangle_3point(*self.args[:3],
