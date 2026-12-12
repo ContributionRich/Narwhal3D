@@ -742,15 +742,9 @@ def preview_ellipsoid(args, cursor, plane):
 
 
 def preview_arraypolar(args, cursor, plane):
-    """`ArrayPolar` -- MEASURED (research_preview_14 P29): at "Angle to fill" a live circle
-    about the centre through the cursor, and a guide line from the centre to the cursor.
-    (Where the copies are drawn was unclear in the evidence, so none are drawn.)"""
-    if len(args) != 3 or not _is_point(args[1]):
-        return []
-    center = args[1]
-    radius = _length(_sub(cursor, center))
-    circle = circle_polyline(plane, center, radius)
-    return [circle, [center, tuple(cursor)]] if circle else []
+    """Display-only ArrayPolar angle-stage guide; required Rust owns admission and math."""
+    from .native_preview import arraypolar
+    return arraypolar(args, cursor, plane, CIRCLE_SEGMENTS)
 
 
 def preview_sphere(args, cursor, plane):

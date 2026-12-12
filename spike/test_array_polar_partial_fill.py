@@ -549,6 +549,31 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
         self.assertEqual(ctx.model.file.Objects[0].Attributes.Name, "L")
         self._assert_pts_close(ctx.model.file.Objects[0].Geometry.coords(), list(ASYMMETRIC_L))
 
+    def test_native_preview_ctypes_route_and_zero_document_mutation(self):
+        native_preview = _load_real("native_preview", "narwhal3d/native_preview.py")
+        preview = _load_real("preview", "narwhal3d/preview.py")
+        ctx = _FakeCtx(self.cplane.WORLD_TOP)
+        ctx.add("L", _StubPolylineCurve(ASYMMETRIC_L), select=True)
+        before_calls = native_preview._native_calls
+        rows = preview.segments("ArrayPolar", [["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP)
+        self.assertEqual(native_preview._native_calls, before_calls + 1)
+        self.assertEqual([len(r) for r in rows], [65, 2])
+        self.assertEqual(rows[0][0], (6.0, 2.0, 3.0))
+        self.assertEqual(rows[1], [(1.0, 2.0, 3.0), (1.0, 5.0, 7.0)])
+        self.assertEqual(preview.segments("ArrayPolar", [["L"], (1, 2, 3)], (1, 5, 7), self.cplane.WORLD_TOP), [])
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        self.assertEqual(len(ctx.undo_stack.records), 0)
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "missing-arraypolar-preview-lib")):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.arraypolar([["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP, 64)
+        def _fake_excess_rows(*cb_args):
+            meta = cb_args[-1]._obj
+            meta.values, meta.rows = 6, 64
+            return -3
+        with patch.object(native_preview, "_arraypolar_binding", return_value=_fake_excess_rows):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.arraypolar([["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP, 64)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
