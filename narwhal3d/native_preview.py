@@ -164,3 +164,98 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class SphereMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("row_offsets_len", C.c_size_t)]
+
+
+_sphere_cache = None
+
+
+def _sphere_binding():
+    global _sphere_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _sphere_cache is not None and _sphere_cache[0] == key:
+        return _sphere_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _sphere_cache is not None and _sphere_cache[0] == key:
+            return _sphere_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_sphere_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.c_size_t, C.c_uint32,
+                           C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(SphereMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required sphere preview library missing or stale: {path}: {exc}") from exc
+        _sphere_cache = key, fn
+        return fn
+
+
+def sphere(center, cursor, plane, has_explicit_radius, explicit_radius, segments):
+    global _native_calls
+    fn = _sphere_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    cur = (0.0, 0.0, 0.0) if (has_explicit_radius and cursor is None) else _point(cursor)
+    rad = _scalar(explicit_radius) if has_explicit_radius else 0.0
+    data = (_point(center) + cur + _point(plane.xaxis) +
+            _point(plane.yaxis) + _point(plane.zaxis) + (rad,))
+    values = array.array("d", data)
+    data_buf = (C.c_double * len(values)).from_buffer(values)
+    mode = 1 if has_explicit_radius else 0
+    meta1 = SphereMetadata()
+    code = fn(data_buf, len(values), n, mode, None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native sphere preview refused nonfinite, malformed or excessive input/output")
+    if code != -3:
+        raise NativePreviewError(f"native sphere preview size query status {code}")
+    max_values = 7 * (n + 1) * 3
+    if (meta1.rows > 7 or meta1.row_offsets_len != meta1.rows + 1 or
+            meta1.values > max_values or meta1.values % 3 != 0):
+        raise NativePreviewError("native sphere preview returned invalid size metadata")
+    if meta1.rows == 0:
+        if meta1.values != 0:
+            raise NativePreviewError("native sphere preview returned nonzero values for empty rows")
+        _native_calls += 1
+        return []
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None or len(positions) != meta1.values:
+        raise NativePreviewError("native sphere preview positions buffer allocation failed")
+    row_offsets = (C.c_size_t * meta1.row_offsets_len)()
+    meta2 = SphereMetadata()
+    code = fn(data_buf, len(values), n, mode,
+              (C.c_double * meta1.values).from_buffer(positions), meta1.values,
+              row_offsets, meta1.row_offsets_len, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native sphere preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native sphere preview protocol status {code}")
+    if (meta2.values, meta2.rows, meta2.row_offsets_len) != (meta1.values, meta1.rows, meta1.row_offsets_len):
+        raise NativePreviewError("native sphere preview metadata mismatch between passes")
+    offsets = list(row_offsets)
+    if (len(offsets) != meta2.rows + 1 or offsets[0] != 0 or
+            offsets[-1] * 3 != meta2.values or
+            any(offsets[i] > offsets[i + 1] for i in range(meta2.rows))):
+        raise NativePreviewError("native sphere preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start, stop = offsets[i] * 3, offsets[i + 1] * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
