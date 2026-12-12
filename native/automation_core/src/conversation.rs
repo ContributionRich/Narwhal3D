@@ -2289,7 +2289,7 @@ pub enum Input {
         parent_id: Option<String>,
     },
     Catalog,
-    CompactToolDiscovery,
+    CompactToolDiscovery {},
     ToolSchema {
         name: String,
         #[serde(default)]

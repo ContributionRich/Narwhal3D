@@ -834,3 +834,85 @@ fn ffi_dispatch_roundtrip_enforces_subset_and_discovery_contracts() {
     let closed = ffi_call(handle, json!({"op": "close"}));
     assert_eq!(closed["status"], json!("closed"));
 }
+
+#[test]
+fn unknown_fields_and_stale_binding_are_rejected() {
+    let b = binding(DOC_A);
+    let b_stale = binding(DOC_B);
+
+    // Direct deserialization rejects unknown fields on TurnSchemaRequest and TurnSchemaPin.
+    assert!(
+        serde_json::from_value::<TurnSchemaRequest>(json!({
+            "tool_subset": ["narwhal_inspect"],
+            "expected_catalog_digest": null,
+            "extra_authority": true
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<TurnSchemaPin>(json!({
+            "catalog_digest": catalog_digest(),
+            "subset_revision": 1,
+            "mode": "explicit_subset",
+            "tool_count": 1,
+            "allowed_tools": ["narwhal_inspect"],
+            "extra_field": "forged"
+        }))
+        .is_err()
+    );
+
+    // Direct Conversation::set_tool_subset refuses stale binding without mutating state.
+    let mut conv = Conversation::new(60, b.clone()).unwrap();
+    assert_eq!(
+        conv.set_tool_subset(b_stale.clone(), Some(vec!["narwhal_inspect".into()]), None)
+            .unwrap_err(),
+        "stale"
+    );
+    assert_eq!(
+        conv.public_state()["schema_session"]["mode"],
+        json!("full_catalog")
+    );
+
+    // FFI rejects unknown fields on all new ops and stale binding on set_tool_subset.
+    let created = ffi_call(0, json!({"op": "create", "binding": b}));
+    let handle = created["handle"].as_u64().unwrap();
+
+    for invalid_payload in [
+        json!({"op": "compact_tool_discovery", "extra": 1}),
+        json!({"op": "tool_schema", "name": "narwhal_inspect", "extra": 1}),
+        json!({
+            "op": "set_tool_subset",
+            "binding": b,
+            "tool_names": ["narwhal_inspect"],
+            "extra": 1
+        }),
+        json!({
+            "op": "begin",
+            "binding": b,
+            "text": "Inspect",
+            "context": null,
+            "timeout_ms": 30_000,
+            "max_tokens": 512,
+            "tool_subset": ["narwhal_inspect"],
+            "extra": 1
+        }),
+    ] {
+        let resp = ffi_call(handle, invalid_payload);
+        assert_eq!(resp["status"], json!("failed"));
+        assert_eq!(resp["code"], json!("invalid_request"));
+    }
+
+    let stale_resp = ffi_call(
+        handle,
+        json!({
+            "op": "set_tool_subset",
+            "binding": b_stale,
+            "tool_names": ["narwhal_inspect"]
+        }),
+    );
+    assert_eq!(stale_resp["status"], json!("failed"));
+    assert_eq!(stale_resp["code"], json!("stale"));
+
+    let closed = ffi_call(handle, json!({"op": "close"}));
+    assert_eq!(closed["status"], json!("closed"));
+}

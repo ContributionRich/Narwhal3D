@@ -157,7 +157,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             json!({"status":"catalog","tools":catalog::definitions(),"operations":actions::operations()}),
         );
     }
-    if matches!(request, Input::CompactToolDiscovery) {
+    if matches!(request, Input::CompactToolDiscovery {}) {
         let discovery = schema_sessions::compact_discovery();
         return Ok(json!({
             "status": "compact_tool_discovery",

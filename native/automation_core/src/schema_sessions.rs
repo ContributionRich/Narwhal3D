@@ -20,6 +20,7 @@ pub enum SubsetPinMode {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CompactToolSummary {
     pub name: String,
     pub description: String,
@@ -27,6 +28,7 @@ pub struct CompactToolSummary {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CompactDiscovery {
     pub catalog_digest: String,
     pub tool_count: usize,
@@ -35,6 +37,7 @@ pub struct CompactDiscovery {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolSchemaRecord {
     pub catalog_digest: String,
     pub schema_digest: String,
@@ -43,12 +46,14 @@ pub struct ToolSchemaRecord {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct TurnSchemaRequest {
     pub tool_subset: Option<Vec<String>>,
     pub expected_catalog_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct TurnSchemaPin {
     pub catalog_digest: String,
     pub subset_revision: u64,
@@ -539,14 +544,9 @@ impl Sha256 {
             a = temp1.wrapping_add(temp2);
         }
 
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
+        for (slot, delta) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *slot = slot.wrapping_add(delta);
+        }
     }
 }
 
