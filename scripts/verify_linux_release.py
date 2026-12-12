@@ -444,6 +444,7 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
         "blender_patches/apply_deferred_first_present.py",
         "blender_patches/apply_narwhal3d_branding.py",
         "blender_patches/apply_preclose.rs",
+        "blender_patches/branding_patcher.rs",
         "blender_patches/apply_statusbar_height.py",
         "blender_patches/apply_window_overlay.py",
         "blender_patches/narwhal3d_app_icon.svg",

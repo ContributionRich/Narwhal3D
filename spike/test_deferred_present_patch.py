@@ -102,7 +102,7 @@ expected_marker_args = [
     "$DEFERRED_PRESENT_PATCH", "$STATUSBAR_HEIGHT_PATCH", "$ICON_SOURCE",
     "$WINDOW_OVERLAY_PATCH", "$PRECLOSE_PATCH", "$ROOT_DIR",
     "$WINDOW_ICON_BUNDLE", "$HOST_CORE_PATCH", "$NATIVE_STARTUP_PATCH", "${HOST_CORE_INPUTS[@]}",
-    "$NATIVE_PAINTER_PATCH", "${NATIVE_PAINTER_INPUTS[@]}",
+    "$NATIVE_PAINTER_PATCH", "${NATIVE_PAINTER_INPUTS[@]}", "$BRANDING_RUST_PATCH",
 ]
 host_input_body = builder.split("HOST_CORE_INPUTS=(\n", 1)[1].split("\n)", 1)[0]
 expected_host_inputs = ["$ROOT_DIR/native/host_core/" + name for name in (

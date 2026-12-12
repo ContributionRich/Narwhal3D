@@ -26,7 +26,7 @@ NAMES = (
     'apply_narwhal3d_branding.py', 'apply_app_drawn.py', 'apply_cad_boundary_wires.py',
     'apply_deferred_first_present.py', 'apply_statusbar_height.py',
     'narwhal3d_app_icon.svg', 'narwhal3d_window_icons.json', 'apply_window_overlay.py',
-    'apply_preclose.rs',
+    'apply_preclose.rs', 'branding_patcher.rs',
 )
 
 
@@ -70,7 +70,7 @@ def run_checks(check):
     linux = (ROOT / 'scripts/build_blender_linux.sh').read_text()
     names = re.search(r'\$NativeInputNames = @\((.*?)\n\)', script, re.S)[1]
     check(tuple(re.findall(r'"([^"]+)"', names)) == NAMES,
-          'Windows native provenance uses exactly the nine current inputs')
+          'Windows native provenance uses exactly the ten current inputs')
     check('apply_host_core.rs' not in names,
           'Windows host-core pilot is unsupported; no host pilot attestation is claimed')
     for name in NAMES:
@@ -175,7 +175,7 @@ def run_checks(check):
                 (patches / name).write_text('<svg/>')
                 continue
             if name == 'apply_narwhal3d_branding.py':
-                body = 'def apply(source, icon):\n    log("branding", source, icon)\n    return []\n'
+                body = 'def apply(source, icon, qualified=False):\n    log("branding", source, icon, qualified)\n    return []\n'
             elif name in ('apply_statusbar_height.py', 'apply_window_overlay.py'):
                 body = (f'def apply(source):\n    log({name!r}, str(source))\n    return []\n'
                         'def main():\n    raise AssertionError("argparse main must not be called")\n')
@@ -183,7 +183,7 @@ def run_checks(check):
                 body = f'def main():\n    log({name!r}, SRC)\n'
             (patches / name).write_text(prelude + body)
         execute(codes['PatchDriver'], (source, patches))
-        expected = [['branding', str(source), str(patches / NAMES[5])]] + [
+        expected = [['branding', str(source), str(patches / NAMES[5]), True]] + [
             [name, str(source / 'source/blender')] for name in (NAMES[1], NAMES[2], NAMES[3], NAMES[4], 'apply_window_overlay.py')]
         check([json.loads(line) for line in calls.read_text().splitlines()] == expected,
               'driver applies all six patches in order with correct checkout/source-blender roots')

@@ -292,7 +292,7 @@ $NativeInputNames = @(
     "apply_narwhal3d_branding.py", "apply_app_drawn.py", "apply_cad_boundary_wires.py",
     "apply_deferred_first_present.py", "apply_statusbar_height.py",
     "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.py",
-    "apply_preclose.rs"
+    "apply_preclose.rs", "branding_patcher.rs"
 )
 
 function Invoke-PreclosePatch([switch]$Check) {
@@ -491,7 +491,7 @@ def load(name, path):
     return module
 
 branding = load("narwhal_branding", patch_dir / "apply_narwhal3d_branding.py")
-changed = branding.apply(str(source), str(patch_dir / "narwhal3d_app_icon.svg"))
+changed = branding.apply(str(source), str(patch_dir / "narwhal3d_app_icon.svg"), qualified=True)
 print(f"branding changed {len(changed)} path(s)")
 for name in ("apply_app_drawn.py", "apply_cad_boundary_wires.py", "apply_deferred_first_present.py"):
     module = load("narwhal_" + name.replace(".py", ""), patch_dir / name)
@@ -503,6 +503,13 @@ for name in ("apply_statusbar_height.py", "apply_window_overlay.py"):
     changed = module.apply(source / "source" / "blender")
     print(f"{name} changed {len(changed)} path(s)")
 '@ | Set-Content -LiteralPath $PatchDriver -Encoding UTF8
+$RustupCommand = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$PinnedRustup = if ($RustupCommand) { $RustupCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe' }
+if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw 'rustup.exe is required for the native branding patch' }
+$BrandingTool = Join-Path $Workspace 'branding_patcher.exe'
+Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
+    (Join-Path $PatchDirectory 'branding_patcher.rs'), '-o', $BrandingTool) 'compile native branding patch tool'
+$env:NARWHAL3D_BRANDING_PATCHER = $BrandingTool
 # Invalidate successful-build provenance BEFORE patching, including failed rebuilds.
 Remove-Item -LiteralPath $RuntimeMarker -Force -ErrorAction SilentlyContinue
 Run-Native $Python @('-B', $PatchDriver, $BlenderSource, $PatchDirectory) "apply Narwhal native patches"
