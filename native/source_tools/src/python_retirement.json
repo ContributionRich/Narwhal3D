@@ -2968,10 +2968,12 @@
       "reachable": "none: Python direction normalization, shaft/arrowhead/rect/label layout math, and closed-circle hit-radius math were deleted from _sweep_direction_markers, _draw_sweep_orientation_guides, and _sweep_orientation_click; host functions keep only bpy_extras.view3d_utils.location_3d_to_region_2d projection, Blender GPU shader/text drawing, and command reverse_section dispatch, failing closed via narwhal3d/native_sweep_markers.py",
       "evidence": {
         "tests": [
-          "native/ui_core/tests/ui_sweep_marker_draw_hit.rs"
+          "native/ui_core/tests/ui_sweep_marker_draw_hit.rs",
+          "spike/test_ui_sweep_markers.py"
         ],
         "mutants": [
-          "native/ui_core/src/ui_sweep_marker_draw_hit.rs overlap branch removed (return first index whenever hits nonempty): coincident_markers_return_overlap_never_first_match RED"
+          "native/ui_core/src/ui_sweep_marker_draw_hit.rs overlap branch removed (return first index whenever hits nonempty): coincident_markers_return_overlap_never_first_match RED",
+          "narwhal3d/ui.py _sweep_orientation_click bypasses stale-snapshot refusal on mismatch (re-snapshots on click): test_view_change_without_redraw_rejects_old_snapshot_then_redraw_targets_new_revision RED"
         ]
       },
       "issue": 828,

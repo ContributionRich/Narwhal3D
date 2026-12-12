@@ -112,6 +112,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/grid_render_tests.rs",
     "native/ui_core/src/ui_sweep_marker_draw_hit.rs",
     "native/ui_core/tests/ui_sweep_marker_draw_hit.rs",
+    "spike/test_ui_sweep_markers.py",
     "native/ui_core/tests/data/curve_pass_golden.json",
     "native/ui_core/tests/data/curve_pass_golden.provenance.json",
     "spike/test_ui_curve_pass.py",
