@@ -12,6 +12,7 @@
 //! or topology changes.
 
 use std::mem::{align_of, size_of};
+use std::ptr;
 
 /// Exact strict joint-suppression threshold matching `bridge._curve_display_points`.
 pub const JOINT_TOLERANCE: f64 = 1e-9;
@@ -165,10 +166,12 @@ fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 ///   `out_points[..(*out_count) * 3]` receives the flattened `x, y, z` points.
 ///
 /// # Safety
-/// - `out_count` must be valid and writable for one `usize`.
-/// - `segment_offsets` must be valid and readable for `segment_count + 1` `usize` values.
-/// - When `point_count > 0`, `points` must be valid and readable for `point_count * 3` `f64` values.
-/// - When `out_capacity > 0`, `out_points` must be valid and writable for `out_capacity * 3` `f64` values.
+/// - `out_count` must be valid and writable for one `usize` (uninitialized
+///   storage such as `MaybeUninit<usize>` is supported).
+/// - `segment_offsets` must be valid and readable for `segment_count + 1` initialized `usize` values.
+/// - When `point_count > 0`, `points` must be valid and readable for `point_count * 3` initialized `f64` values.
+/// - When `out_capacity > 0`, `out_points` must be valid and writable for `out_capacity * 3` `f64` values
+///   (uninitialized storage such as `MaybeUninit<f64>` is supported).
 /// - Mutable output spans (`out_points`, `out_count`) must not overlap each other or any input span.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_polycurve_display_stitch_v1(
@@ -180,6 +183,9 @@ pub unsafe extern "C" fn narwhal_pure_core_polycurve_display_stitch_v1(
     out_capacity: usize,
     out_count: *mut usize,
 ) -> i32 {
+    if !crate::raw_span_is_valid(out_count.cast_const(), 1) {
+        return ERR_POINTER;
+    }
     let Some(out_count_range) = byte_range(out_count.cast_const(), 1) else {
         return ERR_POINTER;
     };
@@ -196,6 +202,9 @@ pub unsafe extern "C" fn narwhal_pure_core_polycurve_display_stitch_v1(
         return ERR_INPUT;
     };
 
+    if !crate::raw_span_is_valid(out_points.cast_const(), out_coord_cap) {
+        return ERR_POINTER;
+    }
     let Some(offsets_range) = byte_range(segment_offsets, offsets_len) else {
         return ERR_POINTER;
     };
@@ -230,8 +239,11 @@ pub unsafe extern "C" fn narwhal_pure_core_polycurve_display_stitch_v1(
 
     let required = stitched.len();
     if required > out_capacity {
+        // SAFETY: `out_count` was validated for alignment, non-null, single-`usize` span,
+        // and disjointness from all inputs and `out_points`. `ptr::write` supports
+        // uninitialized caller storage.
         unsafe {
-            *out_count = required;
+            ptr::write(out_count, required);
         }
         return ERR_SIZE;
     }
@@ -240,16 +252,23 @@ pub unsafe extern "C" fn narwhal_pure_core_polycurve_display_stitch_v1(
         let Some(required_coords) = required.checked_mul(3) else {
             return ERR_INPUT;
         };
-        let Some(out_slice) = (unsafe { crate::checked_slice_mut(out_points, required_coords) })
-        else {
+        if !crate::raw_span_is_valid(out_points.cast_const(), required_coords) {
             return ERR_POINTER;
-        };
-        for (slot, pt) in out_slice.chunks_exact_mut(3).zip(&stitched) {
-            slot.copy_from_slice(pt);
+        }
+        let flat = stitched.as_flattened();
+        // SAFETY: `out_points` was validated for alignment, non-null, non-wrapping
+        // span, sufficient capacity (`required <= out_capacity`), and disjointness from
+        // all input buffers and `out_count`. Using `ptr::copy_nonoverlapping` avoids
+        // forming `&mut [f64]` over potentially uninitialized (`MaybeUninit`) memory.
+        unsafe {
+            ptr::copy_nonoverlapping(flat.as_ptr(), out_points, required_coords);
         }
     }
+    // SAFETY: `out_count` was validated for alignment, non-null, single-`usize` span,
+    // and disjointness from all inputs and `out_points`. `ptr::write` supports
+    // uninitialized caller storage.
     unsafe {
-        *out_count = required;
+        ptr::write(out_count, required);
     }
     0
 }

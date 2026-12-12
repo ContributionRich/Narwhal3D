@@ -3,6 +3,8 @@
 //! Independent literal controls and C ABI contract tests for
 //! `preview_compute_polycurve_stitch`.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_polycurve_stitch::{
     narwhal_pure_core_polycurve_display_stitch_v1, stitch_ordered_segments, ERR_INPUT, ERR_POINTER,
     ERR_SIZE, JOINT_TOLERANCE, MAX_POINTS, MAX_SEGMENTS,
@@ -484,4 +486,151 @@ fn c_abi_pointer_alignment_aliasing_bounds_and_atomic_error_output() {
     assert_eq!(code, ERR_INPUT);
     assert_eq!(out_count, 333);
     assert!(out_buf.iter().all(|&v| v == 555.0));
+}
+
+#[test]
+fn c_abi_supports_uninitialized_maybeuninit_outputs_and_preserves_controls() {
+    let seg_a = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+    let seg_b = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 1.0, 0.0]];
+    let seg_c = [[5.0, 1.0, 0.0], [6.0, 1.0, 0.0]];
+    let (pts, offsets) = pack_segments(&[&seg_a, &seg_b, &seg_c]);
+    let point_count = pts.len() / 3;
+    let segment_count = offsets.len() - 1;
+    let expected = [
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 2.0, 1.0, 0.0, 5.0, 1.0, 0.0, 6.0, 1.0, 0.0,
+    ];
+
+    // 1. Capacity query into uninitialized `MaybeUninit<usize>`.
+    let mut query_count = MaybeUninit::<usize>::uninit();
+    let code = unsafe {
+        narwhal_pure_core_polycurve_display_stitch_v1(
+            pts.as_ptr(),
+            point_count,
+            offsets.as_ptr(),
+            segment_count,
+            std::ptr::null_mut(),
+            0,
+            query_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, ERR_SIZE);
+    assert_eq!(unsafe { query_count.assume_init() }, 6);
+
+    // 2. Successful write into completely uninitialized `MaybeUninit<f64>` and `MaybeUninit<usize>`
+    //    (oversized buffer: trailing elements remain uninitialized and unread).
+    let mut uninit_points = [MaybeUninit::<f64>::uninit(); 24];
+    let mut uninit_count = MaybeUninit::<usize>::uninit();
+    let code = unsafe {
+        narwhal_pure_core_polycurve_display_stitch_v1(
+            pts.as_ptr(),
+            point_count,
+            offsets.as_ptr(),
+            segment_count,
+            uninit_points.as_mut_ptr().cast::<f64>(),
+            8,
+            uninit_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0);
+    let written = unsafe { uninit_count.assume_init() };
+    assert_eq!(written, 6);
+    let initialized: Vec<f64> = uninit_points[..written * 3]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(initialized, expected);
+
+    // 3. Exact-capacity write into uninitialized `MaybeUninit` storage.
+    let mut exact_points = [MaybeUninit::<f64>::uninit(); 18];
+    let mut exact_count = MaybeUninit::<usize>::uninit();
+    let code = unsafe {
+        narwhal_pure_core_polycurve_display_stitch_v1(
+            pts.as_ptr(),
+            point_count,
+            offsets.as_ptr(),
+            segment_count,
+            exact_points.as_mut_ptr().cast::<f64>(),
+            6,
+            exact_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0);
+    assert_eq!(unsafe { exact_count.assume_init() }, 6);
+    let exact_init: Vec<f64> = exact_points
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(exact_init, expected);
+
+    // 4. Empty input with non-null uninitialized output buffer succeeds with count = 0.
+    let zero_offsets = [0usize];
+    let mut empty_points = [MaybeUninit::<f64>::uninit(); 3];
+    let mut empty_count = MaybeUninit::<usize>::uninit();
+    let code = unsafe {
+        narwhal_pure_core_polycurve_display_stitch_v1(
+            std::ptr::null(),
+            0,
+            zero_offsets.as_ptr(),
+            0,
+            empty_points.as_mut_ptr().cast::<f64>(),
+            1,
+            empty_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0);
+    assert_eq!(unsafe { empty_count.assume_init() }, 0);
+
+    // 5. Short buffer sentinel control: ERR_SIZE writes required count without touching out_points.
+    let mut short_sentinel = [777.0_f64; 15];
+    let mut short_uninit_count = MaybeUninit::<usize>::uninit();
+    let code = unsafe {
+        narwhal_pure_core_polycurve_display_stitch_v1(
+            pts.as_ptr(),
+            point_count,
+            offsets.as_ptr(),
+            segment_count,
+            short_sentinel.as_mut_ptr(),
+            5,
+            short_uninit_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, ERR_SIZE);
+    assert_eq!(unsafe { short_uninit_count.assume_init() }, 6);
+    assert!(short_sentinel.iter().all(|&v| v == 777.0));
+
+    // 6. Error sentinel and aliasing controls remain no-write on ERR_INPUT and ERR_POINTER.
+    let mut err_sentinel = [555.0_f64; 18];
+    let mut err_count_sentinel: usize = 333;
+    let bad_pts = [0.0_f64, f64::NAN, 0.0, 1.0, 0.0, 0.0];
+    let bad_offsets = [0usize, 2];
+    let code = unsafe {
+        narwhal_pure_core_polycurve_display_stitch_v1(
+            bad_pts.as_ptr(),
+            2,
+            bad_offsets.as_ptr(),
+            1,
+            err_sentinel.as_mut_ptr(),
+            6,
+            &mut err_count_sentinel,
+        )
+    };
+    assert_eq!(code, ERR_INPUT);
+    assert_eq!(err_count_sentinel, 333);
+    assert!(err_sentinel.iter().all(|&v| v == 555.0));
+
+    let mut aliased = [0.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let code = unsafe {
+        narwhal_pure_core_polycurve_display_stitch_v1(
+            aliased.as_ptr(),
+            2,
+            bad_offsets.as_ptr(),
+            1,
+            aliased.as_mut_ptr(),
+            2,
+            &mut err_count_sentinel,
+        )
+    };
+    assert_eq!(code, ERR_POINTER);
+    assert_eq!(err_count_sentinel, 333);
+    assert_eq!(aliased, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 }
