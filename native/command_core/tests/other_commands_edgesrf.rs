@@ -362,7 +362,9 @@ fn stale_or_face_edge_occurrences_cannot_be_reused() {
         revision: REV,
     });
     assert_eq!(
-        Session::begin(input(41, vec![conflicting])).unwrap_err().code,
+        Session::begin(input(41, vec![conflicting]))
+            .unwrap_err()
+            .code,
         ErrorCodeV1::InvalidIdentity
     );
     let mut agreeing = fact(b"E0", 1, 0);

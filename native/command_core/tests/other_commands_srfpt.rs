@@ -49,7 +49,10 @@ fn begin_input() -> InputV1 {
     }
 }
 
-fn begin_empty() -> (Session, narwhal_command_core::other_commands::srfpt::v1::StepV1) {
+fn begin_empty() -> (
+    Session,
+    narwhal_command_core::other_commands::srfpt::v1::StepV1,
+) {
     Session::begin(begin_input()).unwrap()
 }
 
@@ -176,12 +179,14 @@ fn begin_malformed_snapshots_are_rejected() {
     );
 
     let mut bad_frame = begin_input();
-    bad_frame.frame = Some(narwhal_command_core::other_commands::srfpt::v1::CPlaneFrameV1 {
-        origin: [f64::NAN, 0.0, 0.0],
-        x_axis: [1.0, 0.0, 0.0],
-        y_axis: [0.0, 1.0, 0.0],
-        z_axis: [0.0, 0.0, 1.0],
-    });
+    bad_frame.frame = Some(
+        narwhal_command_core::other_commands::srfpt::v1::CPlaneFrameV1 {
+            origin: [f64::NAN, 0.0, 0.0],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 1.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+        },
+    );
     assert_eq!(
         Session::begin(bad_frame).unwrap_err().code,
         ErrorCodeV1::NonFinite
@@ -313,7 +318,9 @@ fn witness_bilinear_explicit_fourth_corner_guarded_pending() {
     s.feed(corner(41, 3, [2.0, 0.0, 0.0])).unwrap();
     let third = s.feed(corner(41, 4, [2.0, 3.0, 0.0])).unwrap();
     match &third.outcome {
-        StepOutcomeV1::AwaitInput { prompt, actions, .. } => {
+        StepOutcomeV1::AwaitInput {
+            prompt, actions, ..
+        } => {
             assert_eq!(prompt.corner_index, 3);
             assert_eq!(prompt.prompt, "Fourth corner of surface:");
             assert!(actions.contains(
@@ -386,7 +393,13 @@ fn enter_after_two_corners_is_cancelled_not_triangle() {
 #[test]
 fn enter_at_first_prompt_cancels() {
     let (mut s, _) = begin_empty();
-    let step = s.feed(parsed(41, 2, ParsedInputV1::Family(FamilyOptionActionV1::Enter))).unwrap();
+    let step = s
+        .feed(parsed(
+            41,
+            2,
+            ParsedInputV1::Family(FamilyOptionActionV1::Enter),
+        ))
+        .unwrap();
     assert_eq!(step.outcome, StepOutcomeV1::Cancelled);
 }
 
@@ -411,10 +424,7 @@ fn closed_session_always_already_complete_first() {
         vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 3.0, 0.0]],
         CornerSurfaceKindV1::Triangle,
     );
-    assert_eq!(
-        s.feed(dup).unwrap_err().code,
-        ErrorCodeV1::AlreadyComplete
-    );
+    assert_eq!(s.feed(dup).unwrap_err().code, ErrorCodeV1::AlreadyComplete);
     // Even a malformed-version event on a closed session: AlreadyComplete first.
     let mut bad_version = corner(41, 8, [9.0, 9.0, 9.0]);
     bad_version.schema_version = 2;
@@ -447,7 +457,10 @@ fn rejected_events_leave_state_and_watermark_then_corrected_works() {
     // Version 2.
     let mut ev = corner(41, 3, [9.0, 9.0, 9.0]);
     ev.schema_version = 2;
-    assert_eq!(s.feed(ev).unwrap_err().code, ErrorCodeV1::UnsupportedVersion);
+    assert_eq!(
+        s.feed(ev).unwrap_err().code,
+        ErrorCodeV1::UnsupportedVersion
+    );
     assert_eq!(s.corners(), before.as_slice());
     assert_eq!(s.last_request_id(), watermark);
 
@@ -459,10 +472,7 @@ fn rejected_events_leave_state_and_watermark_then_corrected_works() {
     // Stale revision.
     let mut stale = corner(41, 3, [9.0, 9.0, 9.0]);
     stale.correlation.document_revision = 6;
-    assert_eq!(
-        s.feed(stale).unwrap_err().code,
-        ErrorCodeV1::StaleRevision
-    );
+    assert_eq!(s.feed(stale).unwrap_err().code, ErrorCodeV1::StaleRevision);
     // Out of order (skip request 3).
     assert_eq!(
         s.feed(corner(41, 4, [9.0, 9.0, 9.0])).unwrap_err().code,
@@ -475,7 +485,9 @@ fn rejected_events_leave_state_and_watermark_then_corrected_works() {
     );
     // Non-finite corner.
     assert_eq!(
-        s.feed(corner(41, 3, [f64::NAN, 0.0, 0.0])).unwrap_err().code,
+        s.feed(corner(41, 3, [f64::NAN, 0.0, 0.0]))
+            .unwrap_err()
+            .code,
         ErrorCodeV1::NonFinite
     );
     // Oversized text.
@@ -498,9 +510,13 @@ fn rejected_events_leave_state_and_watermark_then_corrected_works() {
 #[test]
 fn wrong_kind_input_is_retryable_diagnostic_and_advances_watermark() {
     let (mut s, _) = begin_empty();
-    let step = s.feed(parsed(41, 2, ParsedInputV1::Text("hello".into()))).unwrap();
+    let step = s
+        .feed(parsed(41, 2, ParsedInputV1::Text("hello".into())))
+        .unwrap();
     match step.outcome {
-        StepOutcomeV1::AwaitInput { prompt, diagnostic, .. } => {
+        StepOutcomeV1::AwaitInput {
+            prompt, diagnostic, ..
+        } => {
             assert_eq!(prompt.corner_index, 0);
             let d = diagnostic.expect("retryable diagnostic");
             assert_eq!(d.code, ErrorCodeV1::UnsupportedRoute);
@@ -563,10 +579,7 @@ fn unsolicited_reply_is_unexpected_service_without_advancement() {
             },
         }),
     };
-    assert_eq!(
-        s.feed(ev).unwrap_err().code,
-        ErrorCodeV1::UnexpectedService
-    );
+    assert_eq!(s.feed(ev).unwrap_err().code, ErrorCodeV1::UnexpectedService);
     assert_eq!(s.last_request_id(), 1);
     s.feed(corner(41, 2, [1.0, 2.0, 3.0])).unwrap();
 }
@@ -578,7 +591,13 @@ fn pending_reply_mismatches_refused_then_corrected_succeeds_once() {
     let wm = s.last_request_id();
 
     // Reply schema version 2.
-    let mut ev = validated_reply(41, 6, pending, good_corners.clone(), CornerSurfaceKindV1::Triangle);
+    let mut ev = validated_reply(
+        41,
+        6,
+        pending,
+        good_corners.clone(),
+        CornerSurfaceKindV1::Triangle,
+    );
     if let EventValueV1::ServiceReply(reply) = &mut ev.value {
         reply.schema_version = 2;
     }
@@ -591,9 +610,15 @@ fn pending_reply_mismatches_refused_then_corrected_succeeds_once() {
     let mut wrong_id = pending;
     wrong_id.service_request_id = 99;
     assert_eq!(
-        s.feed(validated_reply(41, 6, wrong_id, good_corners.clone(), CornerSurfaceKindV1::Triangle))
-            .unwrap_err()
-            .code,
+        s.feed(validated_reply(
+            41,
+            6,
+            wrong_id,
+            good_corners.clone(),
+            CornerSurfaceKindV1::Triangle
+        ))
+        .unwrap_err()
+        .code,
         ErrorCodeV1::ReplyMismatch
     );
 
@@ -601,9 +626,15 @@ fn pending_reply_mismatches_refused_then_corrected_succeeds_once() {
     let mut wrong_session = pending;
     wrong_session.session_id = 42;
     assert_eq!(
-        s.feed(validated_reply(41, 6, wrong_session, good_corners.clone(), CornerSurfaceKindV1::Triangle))
-            .unwrap_err()
-            .code,
+        s.feed(validated_reply(
+            41,
+            6,
+            wrong_session,
+            good_corners.clone(),
+            CornerSurfaceKindV1::Triangle
+        ))
+        .unwrap_err()
+        .code,
         ErrorCodeV1::ReplyMismatch
     );
 
@@ -611,9 +642,15 @@ fn pending_reply_mismatches_refused_then_corrected_succeeds_once() {
     let mut stale = pending;
     stale.base_revision = 6;
     assert_eq!(
-        s.feed(validated_reply(41, 6, stale, good_corners.clone(), CornerSurfaceKindV1::Triangle))
-            .unwrap_err()
-            .code,
+        s.feed(validated_reply(
+            41,
+            6,
+            stale,
+            good_corners.clone(),
+            CornerSurfaceKindV1::Triangle
+        ))
+        .unwrap_err()
+        .code,
         ErrorCodeV1::StaleRevision
     );
 
@@ -659,7 +696,13 @@ fn pending_reply_mismatches_refused_then_corrected_succeeds_once() {
 
     // Corrected reply succeeds once.
     let step = s
-        .feed(validated_reply(41, 6, pending, good_corners, CornerSurfaceKindV1::Triangle))
+        .feed(validated_reply(
+            41,
+            6,
+            pending,
+            good_corners,
+            CornerSurfaceKindV1::Triangle,
+        ))
         .unwrap();
     assert!(matches!(step.outcome, StepOutcomeV1::Ready { .. }));
 }
@@ -681,7 +724,9 @@ fn named_refusal_reply_is_terminal_refused() {
         value: EventValueV1::ServiceReply(ServiceReplyV1 {
             schema_version: 1,
             correlation: pending,
-            result: FamilyServiceResultV1::NamedRefusal { error: error.clone() },
+            result: FamilyServiceResultV1::NamedRefusal {
+                error: error.clone(),
+            },
         }),
     };
     let step = s.feed(ev).unwrap();

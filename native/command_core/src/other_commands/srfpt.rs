@@ -241,7 +241,9 @@ pub mod v1 {
             corners: Vec<Point3>,
             kind: CornerSurfaceKindV1,
         },
-        NamedRefusal { error: ErrorV1 },
+        NamedRefusal {
+            error: ErrorV1,
+        },
     }
 
     /// Versioned service reply fed back into a session.
@@ -591,8 +593,7 @@ pub mod v1 {
             if let Some(frame) = &input.frame {
                 validate_frame(frame, Some(input.correlation))?;
             }
-            let operand_records =
-                count_operand_records(&input.operands, Some(input.correlation))?;
+            let operand_records = count_operand_records(&input.operands, Some(input.correlation))?;
             if operand_records > MAX_RECORDS_V1 {
                 return Err(make_error(
                     ErrorCodeV1::LimitExceeded,
@@ -1099,10 +1100,7 @@ pub mod v1 {
         }
     }
 
-    fn checked_sum(
-        correlation: Option<CorrelationV1>,
-        parts: &[usize],
-    ) -> Result<usize, ErrorV1> {
+    fn checked_sum(correlation: Option<CorrelationV1>, parts: &[usize]) -> Result<usize, ErrorV1> {
         let mut total: usize = 0;
         for &part in parts {
             total = total.checked_add(part).ok_or_else(|| {

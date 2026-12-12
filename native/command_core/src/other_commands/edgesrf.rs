@@ -803,7 +803,11 @@ pub mod v1 {
                 true,
             ));
         }
-        check_text_len(error.diagnostic.len(), error.correlation, FamilyFieldV1::Text)?;
+        check_text_len(
+            error.diagnostic.len(),
+            error.correlation,
+            FamilyFieldV1::Text,
+        )?;
         if let Some(correlation) = &error.correlation {
             validate_correlation_identity(correlation)?;
         }
