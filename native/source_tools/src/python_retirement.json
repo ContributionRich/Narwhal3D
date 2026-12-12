@@ -2961,10 +2961,10 @@
         "_subobject_highlight_keys"
       ],
       "bytes": 2625,
-      "native_adapter": null,
+      "native_adapter": "narwhal3d/native_subobject_snapshot.py",
       "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs subobject_snapshot",
       "status": "twin",
-      "reachable": "draw_subobject_highlight calls _brep_preview_wireframe for the frozen gumball drag part and _subobject_highlight_keys for the selected/command/frozen key union; production still runs the Python computation until the host adapter consumes the native snapshot",
+      "reachable": "draw_subobject_highlight calls _brep_preview_wireframe for the frozen gumball drag part and _subobject_highlight_keys for the selected/command/frozen key union; the host adapter narwhal3d/native_subobject_snapshot.py may delegate to the native snapshot; production still runs the Python computation until the host adapter fully qualifies the paint path",
       "evidence": {
         "tests": [
           "native/ui_core/tests/ui_subobject_preview_snapshot.rs"
@@ -2972,7 +2972,7 @@
         "mutants": []
       },
       "issue": 827,
-      "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain."
+      "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). A host adapter (narwhal3d/native_subobject_snapshot.py) now bridges to the native snapshot; the Python twin is retired once the adapter's paint-path qualification is approved."
     }
   ]
 }

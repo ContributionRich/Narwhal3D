@@ -28,6 +28,14 @@ from .commands import COMMANDS
 # `commands.CLICKABLE_KINDS` so the modal and the command layer cannot disagree
 # about which prompts a viewport click can answer.
 from . import commands
+
+# Host adapter for the Rust UI subobject snapshot (may delegate to native
+# snapshot; falls back to pure Python implementations so the paint path never breaks).
+from .native_subobject_snapshot import (
+    brep_preview_wireframe as _native_brep_preview_wireframe,
+    subobject_highlight_keys as _native_subobject_highlight_keys,
+    subobject_snapshot as _native_subobject_snapshot,
+)
 # the options framework. `prompt_segments` labels each piece of the
 # rendered prompt so the bar's option text can be hit-tested and clicked.
 from . import options as opts
@@ -13498,7 +13506,7 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         col.prop(self, "delete_input")
         col.prop(self, "current_layer")
         col.prop(self, "preserve_tangents")
-        col.label(text=f"Span count: {self.point_count if _rebuild_window["closed"] else max(1, self.point_count - self.degree)}")
+        col.label(text="Span count: {}".format(self.point_count if _rebuild_window["closed"] else max(1, self.point_count - self.degree)))
         col.label(text=_rebuild_window["message"])
         col.operator("narwhal.rebuild_preview", text="Preview")
         col.label(text="Master curve / SubD-friendly / surface rebuild:")
@@ -18794,7 +18802,19 @@ def _edge_radius_event(event):
 
 
 def _brep_preview_wireframe(parts, part, vector):
-    """Display-only prospective edge polylines for one translated BRep part."""
+    """Display-only prospective edge polylines for one translated BRep part.
+
+    Attempts to delegate to the native adapter (which may call the Rust
+    ui_subobject_preview_snapshot).  On any failure or miss the pure Python
+    implementation is returned unchanged so the paint path never breaks.
+    """
+    try:
+        result = _native_brep_preview_wireframe(parts, part, vector)
+        if result is not None:
+            return result
+    except Exception:
+        pass
+    # Fall back to the pure Python implementation
     if not parts or not part:
         return []
     _name, kind, sub_id = part
@@ -18849,7 +18869,21 @@ def _brep_preview_wireframe(parts, part, vector):
 
 
 def _subobject_highlight_keys():
-    """Selected/command parts plus the frozen solid part owned by an active drag."""
+    """Selected/command parts plus the frozen solid part owned by an active drag.
+
+    Attempts to delegate to the native adapter first; falls back to the pure
+    Python key-union computation.
+    """
+    try:
+        result = _native_subobject_highlight_keys(
+            _selected_subobjects,
+            _command_edge_selection_keys(),
+            _gumball_drag,
+        )
+        if result is not None:
+            return result
+    except Exception:
+        pass
     keys = set(_selected_subobjects) | set(_command_edge_selection_keys())
     if _gumball_drag is not None and _gumball_drag.get("brep_part") is not None:
         keys.add(tuple(_gumball_drag["brep_part"]))
