@@ -1805,10 +1805,15 @@
         "tests": [
           "spike/test_native_pickconstraint.py",
           "native/pure_core/tests/pickconstraint_golden.rs",
+          "native/pure_core/tests/pickconstraint_golden.rs::test_24_frozen_ui_parity_fixture_calibration_and_tamper_refusal",
+          "native/pure_core/tests/pickconstraint_golden.rs::test_24_parse_typed_tokens_hand_derived_and_describe_and_radial_overflow",
+          "native/pure_core/tests/pickconstraint_host_cases.rs",
+          "native/pure_core/tests/pickconstraint_host_cases.rs::test_24_independent_axis_aligned_fixed_length_and_event_packet_statuses",
           "native/pure_core/tests/fixtures/pickconstraint_ui_parity.txt"
         ],
         "mutants": [
-          "native/pure_core/src/pickconstraint.rs parse_constraint angle value + 1.0: parse_typed_tokens_hand_derived and frozen_parity_fixture_matches_rust RED"
+          "native/pure_core/src/pickconstraint.rs parse_constraint angle value + 1.0: parse_typed_tokens_hand_derived and frozen_parity_fixture_matches_rust RED",
+          "native/pure_core/src/pickconstraint.rs solve ignore fixed-length normalization: test_24_independent_axis_aligned_fixed_length_and_event_packet_statuses RED"
         ]
       },
       "issue": 389,
