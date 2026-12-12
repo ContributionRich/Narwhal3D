@@ -85,6 +85,15 @@ check(done and through is not None
           r3.Point3d(0, 0.5, 0)) < 1e-10,
       "picked through-point solves rho and lies exactly on the conic")
 
+ctx, command, _message, done = run(["-1,0,0", "1,0,0", "0,1,0", "-0.32,0.6,0"])
+asym = ctx.made[0] if ctx.made else None
+asym_t = asym.Domain.T0 + 0.25 * (asym.Domain.T1 - asym.Domain.T0) if asym else 0.0
+asym_mid = asym.PointAt((asym.Domain.T0 + asym.Domain.T1) / 2.0) if asym else None
+check(done and asym is not None
+      and asym.PointAt(asym_t).DistanceTo(r3.Point3d(-0.32, 0.6, 0)) < 1e-10
+      and asym_mid is not None and abs(asym_mid.Y - (5.0 / 7.0)) < 1e-10,
+      "asymmetric through-point (rho != 0.5) solves exact weight and lies on the conic")
+
 ctx, command, _message, done = run(["Apex", "-1,0,0", "0,1,0", "1,0,0", "0.5"])
 check(done and ctx.made and ctx.made[0].PointAtStart.DistanceTo(r3.Point3d(-1, 0, 0)) < 1e-12,
       "Apex option changes pick order without changing geometry semantics")

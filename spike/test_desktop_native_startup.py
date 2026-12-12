@@ -19,7 +19,7 @@ SOURCES=('native_textfield','native_popup','command_transcript','native_transcri
          'native_interpolate','native_coil','native_stl','native_obj',
          'native_vector_export','native_dxf','native_tween',
          'native_tessellate','native_bspline','native_preview','native_dxf_reader',
-         'native_nearest','options','bridge','native_geometry')
+         'native_nearest','native_conic_modes','options','bridge','native_geometry')
 
 
 REQUIRED_PURE_EXPORTS = {
@@ -101,6 +101,8 @@ PROTOCOL_EXPORTS.update({name: owner for name, owner in REQUIRED_PURE_EXPORTS.it
 
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
 PROTOCOL_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
+REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
+PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 
 
 def elf_export_entries(data):

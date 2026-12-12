@@ -49,6 +49,7 @@ Current production routing:
 | standalone number / bearing / surveyor parsing | Rust only | grammar and rejection classification owned natively; host type/error presentation only |
 | SVG path parsing | required Rust owned ABI14 | tokenizer, numeric conversion, cubic construction and error identity native-only; historical elliptical-arc cubic approximation unchanged; tiny calls retain FFI overhead |
 | alias macro grammar | required Rust identity1 | prefix/command/option spans and invalid classification native-only; AliasTable state/CRUD remain host code |
+| conic, parabola, and hyperbola control nets (`narwhal3d/conics.py` through `native_conic_modes.conic_net`) | required Rust (`narwhal_pure_core_conic_net_v1`) | exact rational-quadratic homogeneous control points, weights, knots, and derived analytic metadata (vertex, focus, rho, hyperbola `a`/`b`) in Rust; Python keeps only `rhino3dm.NurbsCurve` assembly |
 | display segment counts (`screen_segments_for`) | Python | 0.5 µs per call, below one ctypes call; not ported |
 
 **Math-library parity.** Curve display tessellation (`src/display.rs`) repeats the retired

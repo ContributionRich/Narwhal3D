@@ -145,7 +145,8 @@
       "display_record_frozen",
       "curvex_arc_frozen",
       "arclength_record_frozen",
-      "planar_area_host_cases"
+      "planar_area_host_cases",
+      "conics_net"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -414,7 +415,8 @@
       "native/pure_core/tests/curvex_record_witnesses.rs",
       "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv",
       "native/pure_core/tests/sample_witnesses.rs",
-      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv"
+      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
+      "native/pure_core/tests/conics_net.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {

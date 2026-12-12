@@ -19,6 +19,9 @@ pub const ERR_INVALID: i32 = -1;
 pub const ERR_DEGENERATE_TANGENT: i32 = -2;
 pub const ERR_NO_APEX: i32 = -3;
 pub const ERR_INVALID_THROUGH_POINT: i32 = -4;
+pub const ERR_HYPERBOLA_END_ON_AXIS: i32 = -5;
+pub const ERR_SHORT: i32 = -6;
+pub const ERR_COINCIDENT_ENDS: i32 = -7;
 
 pub const CONSTRAINT_TANGENT: u32 = 0;
 pub const CONSTRAINT_PERPENDICULAR: u32 = 1;
@@ -28,6 +31,20 @@ pub const END_END: u32 = 1;
 
 pub const SHAPE_RHO: u32 = 0;
 pub const SHAPE_THROUGH_POINT: u32 = 1;
+
+pub const CONIC_KIND_CONIC: u32 = 0;
+pub const CONIC_KIND_RHO_FROM_POINT: u32 = 1;
+pub const CONIC_KIND_PARABOLA_VERTEX: u32 = 2;
+pub const CONIC_KIND_PARABOLA_FOCUS: u32 = 3;
+pub const CONIC_KIND_PARABOLA_THREE: u32 = 4;
+pub const CONIC_KIND_PARABOLA_THROUGH_DIR: u32 = 5;
+pub const CONIC_KIND_HYPERBOLA_CENTER: u32 = 6;
+
+pub const CONIC_FLAG_HALF: u32 = 1;
+
+pub const CONIC_NET_HOMOGENEOUS_LEN: usize = 12;
+pub const CONIC_NET_KNOTS_LEN: usize = 4;
+pub const CONIC_NET_META_LEN: usize = 9;
 
 const EPS_LEN: f64 = 1e-12;
 const EPS_PARALLEL_DENOM: f64 = 1e-16;
@@ -115,7 +132,7 @@ fn normalize(a: [f64; 3]) -> Option<[f64; 3]> {
     if !len.is_finite() || len <= EPS_LEN {
         return None;
     }
-    Some(scale(a, 1.0 / len))
+    Some([a[0] / len, a[1] / len, a[2] / len])
 }
 
 fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
@@ -590,6 +607,653 @@ pub unsafe extern "C" fn narwhal_pure_core_conic_mode_solve_v1(
         ptr::copy_nonoverlapping(flat_pts.as_ptr(), out_control_points, 9);
         ptr::copy_nonoverlapping(sol.weights.as_ptr(), out_weights, 3);
         ptr::write(out_rho, sol.rho);
+    }
+    OK
+}
+
+/// Exact rational-quadratic control net and derived analytic metadata for
+/// `Conic`, `Parabola`, `Parabola3Pt`, and `Hyperbola`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConicNetSolution {
+    /// Homogeneous control points `[x0*w0, y0*w0, z0*w0, w0, x1*w1, y1*w1, z1*w1, w1, x2*w2, y2*w2, z2*w2, w2]`.
+    pub homogeneous: [f64; CONIC_NET_HOMOGENEOUS_LEN],
+    /// Clamped quadratic Bezier knot vector `[0.0, 0.0, 1.0, 1.0]`.
+    pub knots: [f64; CONIC_NET_KNOTS_LEN],
+    /// Derived values `[vertex.x, vertex.y, vertex.z, focus.x, focus.y, focus.z, rho, a, b]`.
+    pub meta: [f64; CONIC_NET_META_LEN],
+    /// `true` for rational conics/hyperbolas; `false` for polynomial parabolas.
+    pub is_rational: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConicNetError {
+    InvalidInput,
+    InvalidThroughPoint,
+    HyperbolaEndOnAxis,
+    CoincidentEnds,
+}
+
+impl ConicNetError {
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::InvalidInput => ERR_INVALID,
+            Self::InvalidThroughPoint => ERR_INVALID_THROUGH_POINT,
+            Self::HyperbolaEndOnAxis => ERR_HYPERBOLA_END_ON_AXIS,
+            Self::CoincidentEnds => ERR_COINCIDENT_ENDS,
+        }
+    }
+}
+
+#[inline]
+fn homogeneous_quadratic(p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], w1: f64) -> [f64; 12] {
+    [
+        p0[0],
+        p0[1],
+        p0[2],
+        1.0,
+        p1[0] * w1,
+        p1[1] * w1,
+        p1[2] * w1,
+        w1,
+        p2[0],
+        p2[1],
+        p2[2],
+        1.0,
+    ]
+}
+
+#[inline]
+fn all_finite(slice: &[f64]) -> bool {
+    slice.iter().all(|v| v.is_finite())
+}
+
+/// Solve the rational conic `rho` and control net whose segment passes through `point`.
+pub fn conic_rho_from_point(
+    start: [f64; 3],
+    end: [f64; 3],
+    apex: [f64; 3],
+    point: [f64; 3],
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !is_finite_vec(start) || !is_finite_vec(end) || !is_finite_vec(apex) || !is_finite_vec(point)
+    {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let v0 = sub(apex, start);
+    let v1 = sub(end, start);
+    let v2 = sub(point, start);
+    let d00 = dot(v0, v0);
+    let d01 = dot(v0, v1);
+    let d11 = dot(v1, v1);
+    let d20 = dot(v2, v0);
+    let d21 = dot(v2, v1);
+    let denominator = d00 * d11 - d01 * d01;
+    let scale = (d00 * d11).max(1.0);
+    if !denominator.is_finite() || denominator.abs() <= EPS_BARY_DET * scale {
+        return Err(ConicNetError::InvalidThroughPoint);
+    }
+    let lb = (d11 * d20 - d01 * d21) / denominator;
+    let lc = (d00 * d21 - d01 * d20) / denominator;
+    let la = 1.0 - lb - lc;
+    if !la.is_finite() || !lb.is_finite() || !lc.is_finite() {
+        return Err(ConicNetError::InvalidThroughPoint);
+    }
+    let reconstructed = [
+        la * start[0] + lb * apex[0] + lc * end[0],
+        la * start[1] + lb * apex[1] + lc * end[1],
+        la * start[2] + lb * apex[2] + lc * end[2],
+    ];
+    let plane_scale = 1.0_f64.max(dist(start, apex)).max(dist(start, end));
+    if !is_finite_vec(reconstructed) || dist(reconstructed, point) > EPS_PLANE_TOL * plane_scale {
+        return Err(ConicNetError::InvalidThroughPoint);
+    }
+    if la <= 0.0 || lb <= 0.0 || lc <= 0.0 {
+        return Err(ConicNetError::InvalidThroughPoint);
+    }
+    let weight = lb / (2.0 * (la * lc).sqrt());
+    let rho = weight / (1.0 + weight);
+    if !(weight.is_finite() && weight > 0.0 && rho.is_finite() && rho > 0.0 && rho < 1.0) {
+        return Err(ConicNetError::InvalidThroughPoint);
+    }
+    let homogeneous = homogeneous_quadratic(start, apex, end, weight);
+    if !all_finite(&homogeneous) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    Ok(ConicNetSolution {
+        homogeneous,
+        knots: [0.0, 0.0, 1.0, 1.0],
+        meta: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, rho, 0.0, 0.0],
+        is_rational: true,
+    })
+}
+
+/// Build one exact rational quadratic conic control net from `start`, `end`, `apex`, and `rho`.
+pub fn conic_from_rho(
+    start: [f64; 3],
+    end: [f64; 3],
+    apex: [f64; 3],
+    rho: f64,
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !(is_finite_vec(start)
+        && is_finite_vec(end)
+        && is_finite_vec(apex)
+        && rho.is_finite()
+        && rho > 0.0
+        && rho < 1.0)
+    {
+        return Err(ConicNetError::InvalidInput);
+    }
+    if dist(start, end) <= EPS_LEN {
+        return Err(ConicNetError::CoincidentEnds);
+    }
+    let weight = rho / (1.0 - rho);
+    if !weight.is_finite() || weight <= 0.0 {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let homogeneous = homogeneous_quadratic(start, apex, end, weight);
+    if !all_finite(&homogeneous) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    Ok(ConicNetSolution {
+        homogeneous,
+        knots: [0.0, 0.0, 1.0, 1.0],
+        meta: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, rho, 0.0, 0.0],
+        is_rational: true,
+    })
+}
+
+/// Exact finite polynomial quadratic parabola control net from vertex, focus, and one end.
+pub fn parabola_from_vertex_net(
+    vertex: [f64; 3],
+    focus: [f64; 3],
+    end: [f64; 3],
+    half: bool,
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !is_finite_vec(vertex) || !is_finite_vec(focus) || !is_finite_vec(end) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let axis = normalize(sub(focus, vertex)).ok_or(ConicNetError::InvalidInput)?;
+    let a = dist(vertex, focus);
+    let delta = sub(end, vertex);
+    let mut axial = dot(delta, axis);
+    let side_vector = sub(delta, scale(axis, axial));
+    let side = normalize(side_vector).ok_or(ConicNetError::InvalidInput)?;
+    let transverse = dot(delta, side);
+    if !axial.is_finite() || !transverse.is_finite() || axial <= 0.0 || transverse.abs() <= EPS_LEN
+    {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let expected = transverse * transverse / (4.0 * a);
+    let mut end_pt = end;
+    if (axial - expected).abs() > 1e-7 * 1.0_f64.max(axial).max(expected) {
+        axial = expected;
+        end_pt = [
+            vertex[0] + axial * axis[0] + transverse * side[0],
+            vertex[1] + axial * axis[1] + transverse * side[1],
+            vertex[2] + axial * axis[2] + transverse * side[2],
+        ];
+    }
+    let u = transverse / (2.0 * a);
+    let (p0, p1, p2) = if half {
+        let control = [
+            vertex[0] + a * u * side[0],
+            vertex[1] + a * u * side[1],
+            vertex[2] + a * u * side[2],
+        ];
+        (vertex, control, end_pt)
+    } else {
+        let other = [
+            vertex[0] + axial * axis[0] - transverse * side[0],
+            vertex[1] + axial * axis[1] - transverse * side[1],
+            vertex[2] + axial * axis[2] - transverse * side[2],
+        ];
+        let middle = [
+            vertex[0] - axial * axis[0],
+            vertex[1] - axial * axis[1],
+            vertex[2] - axial * axis[2],
+        ];
+        (other, middle, end_pt)
+    };
+    let homogeneous = homogeneous_quadratic(p0, p1, p2, 1.0);
+    let meta = [
+        vertex[0], vertex[1], vertex[2], focus[0], focus[1], focus[2], 0.5, 0.0, 0.0,
+    ];
+    if !all_finite(&homogeneous) || !all_finite(&meta) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    Ok(ConicNetSolution {
+        homogeneous,
+        knots: [0.0, 0.0, 1.0, 1.0],
+        meta,
+        is_rational: false,
+    })
+}
+
+/// Exact finite polynomial quadratic parabola control net from focus, opening direction, and end.
+pub fn parabola_from_focus_net(
+    focus: [f64; 3],
+    direction: [f64; 3],
+    end: [f64; 3],
+    half: bool,
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !is_finite_vec(focus) || !is_finite_vec(direction) || !is_finite_vec(end) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let axis = normalize(sub(direction, focus)).ok_or(ConicNetError::InvalidInput)?;
+    let delta = sub(end, focus);
+    let x = dot(delta, axis);
+    let transverse_vector = sub(delta, scale(axis, x));
+    let y = norm(transverse_vector);
+    if !y.is_finite() || y <= EPS_LEN {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let a = (-x + (x * x + y * y).sqrt()) / 2.0;
+    if !a.is_finite() || a <= EPS_LEN {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let vertex = [
+        focus[0] - a * axis[0],
+        focus[1] - a * axis[1],
+        focus[2] - a * axis[2],
+    ];
+    let axial = y * y / (4.0 * a);
+    let projected_end = [
+        vertex[0] + axial * axis[0] + transverse_vector[0],
+        vertex[1] + axial * axis[1] + transverse_vector[1],
+        vertex[2] + axial * axis[2] + transverse_vector[2],
+    ];
+    parabola_from_vertex_net(vertex, focus, projected_end, half)
+}
+
+/// Exact symmetric polynomial quadratic parabola control net through two endpoints and a vertex.
+pub fn parabola_from_three_net(
+    start: [f64; 3],
+    end: [f64; 3],
+    vertex: [f64; 3],
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !is_finite_vec(start) || !is_finite_vec(end) || !is_finite_vec(vertex) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let midpoint = [
+        (start[0] + end[0]) * 0.5,
+        (start[1] + end[1]) * 0.5,
+        (start[2] + end[2]) * 0.5,
+    ];
+    let axis_vector = sub(midpoint, vertex);
+    let axis = normalize(axis_vector).ok_or(ConicNetError::InvalidInput)?;
+    let axial = dot(axis_vector, axis);
+    let half_chord = sub(end, midpoint);
+    let transverse = norm(half_chord);
+    if !transverse.is_finite() || !axial.is_finite() || transverse <= EPS_LEN || axial <= EPS_LEN {
+        return Err(ConicNetError::InvalidInput);
+    }
+    if dot(half_chord, axis).abs() > EPS_PLANE_TOL * 1.0_f64.max(transverse) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let a = transverse * transverse / (4.0 * axial);
+    let focus = [
+        vertex[0] + a * axis[0],
+        vertex[1] + a * axis[1],
+        vertex[2] + a * axis[2],
+    ];
+    let mut sol = parabola_from_vertex_net(vertex, focus, end, false)?;
+    let p0 = [sol.homogeneous[0], sol.homogeneous[1], sol.homogeneous[2]];
+    if dist(p0, start) > EPS_PLANE_TOL {
+        for i in 0..4 {
+            sol.homogeneous.swap(i, 8 + i);
+        }
+    }
+    Ok(sol)
+}
+
+/// Exact polynomial quadratic parabola control net through `start`, `through`, and `end`
+/// whose axis is parallel to `end -> direction`.
+pub fn parabola_through_direction_net(
+    start: [f64; 3],
+    through: [f64; 3],
+    end: [f64; 3],
+    direction: [f64; 3],
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !is_finite_vec(start)
+        || !is_finite_vec(through)
+        || !is_finite_vec(end)
+        || !is_finite_vec(direction)
+    {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let p0 = start;
+    let p1 = through;
+    let p2 = end;
+    let d = sub(p2, p0);
+    let w = sub(p1, p0);
+    let normal = cross(d, w);
+    let nn = dot(normal, normal);
+    if !nn.is_finite() || nn <= 1e-24 * 1.0_f64.max(dot(d, d) * dot(w, w)) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let u_raw = sub(direction, p2);
+    let proj = dot(u_raw, normal) / nn;
+    let u_proj = sub(u_raw, scale(normal, proj));
+    let u = normalize(u_proj).ok_or(ConicNetError::InvalidInput)?;
+    let e1 = normalize(d).ok_or(ConicNetError::InvalidInput)?;
+    let e2 = normalize(cross(normal, d)).ok_or(ConicNetError::InvalidInput)?;
+    let a11 = dot(d, e1);
+    let a12 = -dot(u, e1);
+    let a21 = dot(d, e2);
+    let a22 = -dot(u, e2);
+    let r1 = dot(w, e1);
+    let r2 = dot(w, e2);
+    let det = a11 * a22 - a12 * a21;
+    if !det.is_finite() || det.abs() <= EPS_LEN * dot(d, d).sqrt() {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let t = (r1 * a22 - a12 * r2) / det;
+    let k = (a11 * r2 - a21 * r1) / det;
+    if !(t.is_finite() && k.is_finite() && t > 0.0 && t < 1.0 && k.abs() > EPS_LEN) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let s = k / (t * (1.0 - t));
+    let m = [
+        (p0[0] + p2[0]) / 2.0,
+        (p0[1] + p2[1]) / 2.0,
+        (p0[2] + p2[2]) / 2.0,
+    ];
+    let c = [
+        m[0] - 0.5 * s * u[0],
+        m[1] - 0.5 * s * u[1],
+        m[2] - 0.5 * s * u[2],
+    ];
+    let a_vec = [
+        p0[0] - 2.0 * c[0] + p2[0],
+        p0[1] - 2.0 * c[1] + p2[1],
+        p0[2] - 2.0 * c[2] + p2[2],
+    ];
+    let aa = dot(a_vec, a_vec);
+    if !aa.is_finite() || aa <= 0.0 {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let tv = -dot(sub(c, p0), a_vec) / aa;
+    let om = 1.0 - tv;
+    let vertex = [
+        om * om * p0[0] + 2.0 * tv * om * c[0] + tv * tv * p2[0],
+        om * om * p0[1] + 2.0 * tv * om * c[1] + tv * tv * p2[1],
+        om * om * p0[2] + 2.0 * tv * om * c[2] + tv * tv * p2[2],
+    ];
+    let half_velocity = [
+        c[0] - p0[0] + tv * a_vec[0],
+        c[1] - p0[1] + tv * a_vec[1],
+        c[2] - p0[2] + tv * a_vec[2],
+    ];
+    let speed2 = 4.0 * dot(half_velocity, half_velocity);
+    let focal = speed2 / (4.0 * aa.sqrt());
+    let ua = normalize(a_vec).ok_or(ConicNetError::InvalidInput)?;
+    let focus = [
+        vertex[0] + focal * ua[0],
+        vertex[1] + focal * ua[1],
+        vertex[2] + focal * ua[2],
+    ];
+    let homogeneous = homogeneous_quadratic(p0, c, p2, 1.0);
+    let meta = [
+        vertex[0], vertex[1], vertex[2], focus[0], focus[1], focus[2], 0.5, 0.0, 0.0,
+    ];
+    if !all_finite(&homogeneous) || !all_finite(&meta) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    Ok(ConicNetSolution {
+        homogeneous,
+        knots: [0.0, 0.0, 1.0, 1.0],
+        meta,
+        is_rational: false,
+    })
+}
+
+/// Exact rational-quadratic hyperbola branch control net, symmetric about the transverse axis.
+pub fn hyperbola_from_center_net(
+    center: [f64; 3],
+    focus: [f64; 3],
+    end: [f64; 3],
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !is_finite_vec(center) || !is_finite_vec(focus) || !is_finite_vec(end) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let axis = normalize(sub(focus, center)).ok_or(ConicNetError::InvalidInput)?;
+    let c = dist(center, focus);
+    let delta = sub(end, center);
+    let x = dot(delta, axis);
+    let side_vector = sub(delta, scale(axis, x));
+    let y = norm(side_vector);
+    if !y.is_finite() || y <= EPS_LEN {
+        return Err(ConicNetError::HyperbolaEndOnAxis);
+    }
+    if x <= 0.0 {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let total = x * x + y * y + c * c;
+    let discriminant = total * total - 4.0 * x * x * c * c;
+    if !discriminant.is_finite() || discriminant <= 0.0 {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let a2 = (total - discriminant.sqrt()) / 2.0;
+    let b2 = c * c - a2;
+    if !a2.is_finite() || !b2.is_finite() || a2 <= 0.0 || b2 <= 0.0 {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let a = a2.sqrt();
+    let b = b2.sqrt();
+    if x <= a * (1.0 + EPS_LEN) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let mirrored = [
+        end[0] - 2.0 * side_vector[0],
+        end[1] - 2.0 * side_vector[1],
+        end[2] - 2.0 * side_vector[2],
+    ];
+    let apex_scale = a2 / x;
+    let apex = [
+        center[0] + apex_scale * axis[0],
+        center[1] + apex_scale * axis[1],
+        center[2] + apex_scale * axis[2],
+    ];
+    let weight = x / a;
+    if !weight.is_finite() || weight <= 1.0 {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let vertex = [
+        center[0] + a * axis[0],
+        center[1] + a * axis[1],
+        center[2] + a * axis[2],
+    ];
+    let rho = weight / (1.0 + weight);
+    let homogeneous = homogeneous_quadratic(mirrored, apex, end, weight);
+    let meta = [
+        vertex[0], vertex[1], vertex[2], focus[0], focus[1], focus[2], rho, a, b,
+    ];
+    if !all_finite(&homogeneous) || !all_finite(&meta) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    Ok(ConicNetSolution {
+        homogeneous,
+        knots: [0.0, 0.0, 1.0, 1.0],
+        meta,
+        is_rational: true,
+    })
+}
+
+/// Compute an exact rational-quadratic control net and derived analytic metadata
+/// for `Conic`, `Parabola`, `Parabola3Pt`, or `Hyperbola` across the C ABI.
+///
+/// Returns:
+/// - `0` (`OK`): success; writes 12 `f64` homogeneous control points (`x*w, y*w, z*w, w`
+///   for 3 points) to `out_homogeneous`, 4 `f64` knots (`0, 0, 1, 1`) to `out_knots`,
+///   9 `f64` metadata values (`vertex[3], focus[3], rho, a, b`) to `out_meta`, and
+///   `0` or `1` to `out_is_rational`.
+/// - `-1` (`ERR_INVALID`): null/misaligned/overlapping buffers, invalid kind or flags,
+///   non-finite inputs, or degenerate geometry.
+/// - `-4` (`ERR_INVALID_THROUGH_POINT`): through-point not in conic plane or outside triangle.
+/// - `-5` (`ERR_HYPERBOLA_END_ON_AXIS`): hyperbola end lies on the center-focus axis.
+/// - `-6` (`ERR_SHORT`): one or more output buffer capacities are smaller than required
+///   (`12`, `4`, `9`); no output buffer is modified.
+///
+/// # Safety
+/// - `p0`, `p1`, and `p2` must each reference 3 initialized `f64` values.
+/// - For `CONIC_KIND_RHO_FROM_POINT` (`1`) and `CONIC_KIND_PARABOLA_THROUGH_DIR` (`5`),
+///   `p3` must reference 3 initialized `f64` values; otherwise `p3` may be null.
+/// - `out_homogeneous`, `out_knots`, `out_meta`, and `out_is_rational` must be valid,
+///   aligned, non-null, mutually disjoint, and disjoint from all input buffers.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_conic_net_v1(
+    kind: u32,
+    flags: u32,
+    p0: *const f64,
+    p1: *const f64,
+    p2: *const f64,
+    p3: *const f64,
+    scalar_in: f64,
+    out_homogeneous: *mut f64,
+    out_homogeneous_cap: usize,
+    out_knots: *mut f64,
+    out_knots_cap: usize,
+    out_meta: *mut f64,
+    out_meta_cap: usize,
+    out_is_rational: *mut u32,
+) -> i32 {
+    if out_homogeneous.is_null()
+        || !raw_span_is_valid(out_homogeneous.cast_const(), out_homogeneous_cap)
+        || out_knots.is_null()
+        || !raw_span_is_valid(out_knots.cast_const(), out_knots_cap)
+        || out_meta.is_null()
+        || !raw_span_is_valid(out_meta.cast_const(), out_meta_cap)
+        || out_is_rational.is_null()
+        || !raw_span_is_valid(out_is_rational.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+
+    if p0.is_null()
+        || !raw_span_is_valid(p0, 3)
+        || p1.is_null()
+        || !raw_span_is_valid(p1, 3)
+        || p2.is_null()
+        || !raw_span_is_valid(p2, 3)
+    {
+        return ERR_INVALID;
+    }
+
+    let needs_p3 = kind == CONIC_KIND_RHO_FROM_POINT || kind == CONIC_KIND_PARABOLA_THROUGH_DIR;
+    let p3_len = if needs_p3 {
+        if p3.is_null() || !raw_span_is_valid(p3, 3) {
+            return ERR_INVALID;
+        }
+        3
+    } else if !p3.is_null() {
+        if !raw_span_is_valid(p3, 3) {
+            return ERR_INVALID;
+        }
+        3
+    } else {
+        0
+    };
+
+    let inputs: [(*const f64, usize); 4] = [(p0, 3), (p1, 3), (p2, 3), (p3, p3_len)];
+    let f64_outputs: [(*const f64, usize); 3] = [
+        (out_homogeneous.cast_const(), out_homogeneous_cap),
+        (out_knots.cast_const(), out_knots_cap),
+        (out_meta.cast_const(), out_meta_cap),
+    ];
+
+    // Check all pairwise input-vs-output and output-vs-output overlaps before any read or write.
+    for &(in_ptr, in_len) in &inputs {
+        for &(out_ptr, out_len) in &f64_outputs {
+            if ranges_overlap(in_ptr, in_len, out_ptr, out_len) {
+                return ERR_INVALID;
+            }
+        }
+        if ranges_overlap(in_ptr, in_len, out_is_rational.cast_const(), 1) {
+            return ERR_INVALID;
+        }
+    }
+    for i in 0..f64_outputs.len() {
+        if ranges_overlap(
+            f64_outputs[i].0,
+            f64_outputs[i].1,
+            out_is_rational.cast_const(),
+            1,
+        ) {
+            return ERR_INVALID;
+        }
+        for j in (i + 1)..f64_outputs.len() {
+            if ranges_overlap(
+                f64_outputs[i].0,
+                f64_outputs[i].1,
+                f64_outputs[j].0,
+                f64_outputs[j].1,
+            ) {
+                return ERR_INVALID;
+            }
+        }
+    }
+
+    if out_homogeneous_cap < CONIC_NET_HOMOGENEOUS_LEN
+        || out_knots_cap < CONIC_NET_KNOTS_LEN
+        || out_meta_cap < CONIC_NET_META_LEN
+    {
+        return ERR_SHORT;
+    }
+
+    let allows_half = kind == CONIC_KIND_PARABOLA_VERTEX || kind == CONIC_KIND_PARABOLA_FOCUS;
+    if (allows_half && (flags & !CONIC_FLAG_HALF) != 0) || (!allows_half && flags != 0) {
+        return ERR_INVALID;
+    }
+    let half = (flags & CONIC_FLAG_HALF) != 0;
+
+    let Some(s0) = (unsafe { checked_slice(p0, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(s1) = (unsafe { checked_slice(p1, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(s2) = (unsafe { checked_slice(p2, 3) }) else {
+        return ERR_INVALID;
+    };
+    let v0 = [s0[0], s0[1], s0[2]];
+    let v1 = [s1[0], s1[1], s1[2]];
+    let v2 = [s2[0], s2[1], s2[2]];
+
+    let sol = match kind {
+        CONIC_KIND_CONIC => conic_from_rho(v0, v1, v2, scalar_in),
+        CONIC_KIND_RHO_FROM_POINT => {
+            let Some(s3) = (unsafe { checked_slice(p3, 3) }) else {
+                return ERR_INVALID;
+            };
+            conic_rho_from_point(v0, v1, v2, [s3[0], s3[1], s3[2]])
+        }
+        CONIC_KIND_PARABOLA_VERTEX => parabola_from_vertex_net(v0, v1, v2, half),
+        CONIC_KIND_PARABOLA_FOCUS => parabola_from_focus_net(v0, v1, v2, half),
+        CONIC_KIND_PARABOLA_THREE => parabola_from_three_net(v0, v1, v2),
+        CONIC_KIND_PARABOLA_THROUGH_DIR => {
+            let Some(s3) = (unsafe { checked_slice(p3, 3) }) else {
+                return ERR_INVALID;
+            };
+            parabola_through_direction_net(v0, v1, v2, [s3[0], s3[1], s3[2]])
+        }
+        CONIC_KIND_HYPERBOLA_CENTER => hyperbola_from_center_net(v0, v1, v2),
+        _ => Err(ConicNetError::InvalidInput),
+    };
+
+    let sol = match sol {
+        Ok(s) => s,
+        Err(err) => return err.code(),
+    };
+
+    unsafe {
+        ptr::copy_nonoverlapping(
+            sol.homogeneous.as_ptr(),
+            out_homogeneous,
+            CONIC_NET_HOMOGENEOUS_LEN,
+        );
+        ptr::copy_nonoverlapping(sol.knots.as_ptr(), out_knots, CONIC_NET_KNOTS_LEN);
+        ptr::copy_nonoverlapping(sol.meta.as_ptr(), out_meta, CONIC_NET_META_LEN);
+        ptr::write(out_is_rational, u32::from(sol.is_rational));
     }
     OK
 }

@@ -21,6 +21,9 @@ _ERR_INVALID = -1
 _ERR_DEGENERATE_TANGENT = -2
 _ERR_NO_APEX = -3
 _ERR_INVALID_THROUGH_POINT = -4
+_ERR_HYPERBOLA_END_ON_AXIS = -5
+_ERR_SHORT = -6
+_ERR_COINCIDENT_ENDS = -7
 
 CONSTRAINT_TANGENT = 0
 CONSTRAINT_PERPENDICULAR = 1
@@ -31,17 +34,43 @@ END_END = 1
 SHAPE_RHO = 0
 SHAPE_THROUGH_POINT = 1
 
+CONIC_KIND_CONIC = 0
+CONIC_KIND_RHO_FROM_POINT = 1
+CONIC_KIND_PARABOLA_VERTEX = 2
+CONIC_KIND_PARABOLA_FOCUS = 3
+CONIC_KIND_PARABOLA_THREE = 4
+CONIC_KIND_PARABOLA_THROUGH_DIR = 5
+CONIC_KIND_HYPERBOLA_CENTER = 6
+
+_VALID_CONIC_KINDS = frozenset({
+    CONIC_KIND_CONIC,
+    CONIC_KIND_RHO_FROM_POINT,
+    CONIC_KIND_PARABOLA_VERTEX,
+    CONIC_KIND_PARABOLA_FOCUS,
+    CONIC_KIND_PARABOLA_THREE,
+    CONIC_KIND_PARABOLA_THROUGH_DIR,
+    CONIC_KIND_HYPERBOLA_CENTER,
+})
+
+CONIC_FLAG_HALF = 1
+
 _F64P = ctypes.POINTER(ctypes.c_double)
+_U32P = ctypes.POINTER(ctypes.c_uint32)
 _SENTINEL = float("nan")
 
 _lock = threading.Lock()
 _cache = None
 _native_calls = 0
 _native_sample_calls = 0
+_native_net_calls = 0
 
 
 class NativeConicModesError(RuntimeError):
     """Required native Conic Tangent/Perpendicular support is missing, stale, or invalid."""
+
+
+class HyperbolaEndOnAxis(ValueError):
+    """The end lies on the center-focus axis; HyperbolaCmd returns silently."""
 
 
 def _library_name():
@@ -108,13 +137,31 @@ def _binding():
                 ctypes.c_size_t,
             ]
             sample_fn.restype = ctypes.c_int32
+            net_fn = lib.narwhal_pure_core_conic_net_v1
+            net_fn.argtypes = [
+                ctypes.c_uint32,
+                ctypes.c_uint32,
+                _F64P,
+                _F64P,
+                _F64P,
+                _F64P,
+                ctypes.c_double,
+                _F64P,
+                ctypes.c_size_t,
+                _F64P,
+                ctypes.c_size_t,
+                _F64P,
+                ctypes.c_size_t,
+                _U32P,
+            ]
+            net_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeConicModesError(
                 f"required Conic modes native library missing or stale: {path}: {exc}"
             ) from exc
-        pair = (fn, sample_fn)
-        _cache = (signature, pair, lib)
-        return pair
+        triple = (fn, sample_fn, net_fn)
+        _cache = (signature, triple, lib)
+        return triple
 
 
 def _vec3(value, label):
@@ -192,7 +239,7 @@ def solve_conic_mode(
     out_w = (ctypes.c_double * 3)(*([_SENTINEL] * 3))
     out_rho = ctypes.c_double(_SENTINEL)
 
-    fn, _sample_fn = _binding()
+    fn, _sample_fn, _net_fn = _binding()
     status = fn(
         mode_code,
         end_code,
@@ -255,7 +302,7 @@ def sample_conic(p0, p1, p2, weight, segments=64):
     count = segments + 1
     cap = count * 3
     out_buf = (ctypes.c_double * cap)(*([_SENTINEL] * cap))
-    _solve_fn, sample_fn = _binding()
+    _solve_fn, sample_fn, _net_fn = _binding()
     status = sample_fn(ctrl, w_val, segments, out_buf, cap)
     _native_sample_calls += 1
     if status == _OK:
@@ -271,6 +318,79 @@ def sample_conic(p0, p1, p2, weight, segments=64):
     raise NativeConicModesError(f"Conic modes native sampler returned unexpected status {status}")
 
 
+def conic_net(kind, p0, p1, p2, *, p3=None, scalar=0.0, half=False):
+    """Compute an exact rational-quadratic control net and metadata via ``narwhal_pure_core``.
+
+    Returns ``(homogeneous, knots, is_rational, vertex, focus, rho, a, b)``.
+    """
+    global _native_net_calls
+    if not isinstance(kind, int) or isinstance(kind, bool) or kind not in _VALID_CONIC_KINDS:
+        raise ValueError(f"unsupported conic net kind: {kind!r}")
+    v0 = _vec3(p0, "p0")
+    v1 = _vec3(p1, "p1")
+    v2 = _vec3(p2, "p2")
+    v3 = _vec3(p3, "p3") if p3 is not None else None
+    try:
+        scalar_val = float(scalar)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("scalar parameter must be a finite number") from exc
+    if not math.isfinite(scalar_val):
+        raise ValueError("scalar parameter must be a finite number")
+
+    flags = CONIC_FLAG_HALF if half else 0
+    out_h = (ctypes.c_double * 12)(*([_SENTINEL] * 12))
+    out_k = (ctypes.c_double * 4)(*([_SENTINEL] * 4))
+    out_m = (ctypes.c_double * 9)(*([_SENTINEL] * 9))
+    out_r = ctypes.c_uint32(0)
+
+    _solve_fn, _sample_fn, net_fn = _binding()
+    status = net_fn(
+        int(kind),
+        flags,
+        v0,
+        v1,
+        v2,
+        v3,
+        scalar_val,
+        out_h,
+        12,
+        out_k,
+        4,
+        out_m,
+        9,
+        ctypes.byref(out_r),
+    )
+    _native_net_calls += 1
+
+    if status == _OK:
+        homog = tuple(float(out_h[i]) for i in range(12))
+        knots = tuple(float(out_k[i]) for i in range(4))
+        meta = tuple(float(out_m[i]) for i in range(9))
+        if not (
+            all(math.isfinite(v) for v in homog)
+            and all(math.isfinite(v) for v in knots)
+            and all(math.isfinite(v) for v in meta)
+            and homog[3] > 0.0
+            and homog[7] > 0.0
+            and homog[11] > 0.0
+        ):
+            raise NativeConicModesError("Conic net native solver returned non-finite output")
+        is_rational = bool(out_r.value)
+        vertex = (meta[0], meta[1], meta[2])
+        focus = (meta[3], meta[4], meta[5])
+        return homog, knots, is_rational, vertex, focus, meta[6], meta[7], meta[8]
+
+    if status == _ERR_HYPERBOLA_END_ON_AXIS:
+        raise HyperbolaEndOnAxis("end must lie off the center-focus axis")
+    if status == _ERR_COINCIDENT_ENDS:
+        raise ValueError("start and end must be different")
+    if status == _ERR_INVALID_THROUGH_POINT:
+        raise ValueError("the through point must lie in the conic plane inside the control triangle")
+    if status == _ERR_INVALID:
+        raise ValueError("invalid conic, parabola, or hyperbola inputs")
+    raise NativeConicModesError(f"Conic net native solver returned unexpected status {status}")
+
+
 def native_calls():
     """Return the number of native ``narwhal_pure_core_conic_mode_solve_v1`` calls."""
     return _native_calls
@@ -279,6 +399,11 @@ def native_calls():
 def native_sample_calls():
     """Return the number of native ``narwhal_pure_core_conic_sample_v1`` calls."""
     return _native_sample_calls
+
+
+def native_net_calls():
+    """Return the number of native ``narwhal_pure_core_conic_net_v1`` calls."""
+    return _native_net_calls
 
 
 def reset_cache():

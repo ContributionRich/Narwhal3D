@@ -1164,6 +1164,7 @@
       "native/pure_core/tests/options29_prompt.rs",
       "native/pure_core/tests/options29_prompt_ffi.rs",
       "native/pure_core/tests/options29_registration.rs",
+      "native/pure_core/tests/conics_net.rs",
       "native/library_core/Cargo.toml",
       "native/library_core/Cargo.lock",
       "native/library_core/.gitignore",
