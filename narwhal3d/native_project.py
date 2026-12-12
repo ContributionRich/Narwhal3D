@@ -30,6 +30,7 @@ _ERR_INVALID = -1
 _ERR_NO_VIEW_CAMERA = -2
 _ERR_PARALLEL_TO_PLANE = -3
 _ERR_MISS = -4
+_ERR_PERSPECTIVE_VIEW = -6
 
 TRIM_STATUS_MISS = 0
 TRIM_STATUS_HIT = 1
@@ -39,7 +40,9 @@ _MAX_LAYER_NAME_BYTES = 1024 * 1024
 
 _REQUIRED_MSG = (
     "Project native operations require narwhal_pure_core exports "
-    "(narwhal_pure_core_project_direction_v1 / "
+    "(narwhal_pure_core_project_direction_v2 / "
+    "narwhal_pure_core_project_plane_matrix_v1 / "
+    "narwhal_pure_core_project_point_plane_v1 / "
     "narwhal_pure_core_project_output_layer_v2 / "
     "narwhal_pure_core_project_points_nurbs_surface_v1 / "
     "narwhal_pure_core_project_points_brep_faces_v1 / "
@@ -59,16 +62,38 @@ def _load(path: str):
         if abi() != 1:
             return None
 
-        fn_dir = lib.narwhal_pure_core_project_direction_v1
+        fn_dir = lib.narwhal_pure_core_project_direction_v2
         fn_dir.argtypes = [
             ctypes.c_uint8,
             ctypes.POINTER(ctypes.c_double),
             ctypes.c_uint8,
             ctypes.POINTER(ctypes.c_double),
             ctypes.c_uint8,
+            ctypes.c_uint8,
             ctypes.POINTER(ctypes.c_double),
         ]
         fn_dir.restype = ctypes.c_int32
+
+        fn_mat = lib.narwhal_pure_core_project_plane_matrix_v1
+        fn_mat.argtypes = [
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint8,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn_mat.restype = ctypes.c_int32
+
+        fn_pt = lib.narwhal_pure_core_project_point_plane_v1
+        fn_pt.argtypes = [
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint8,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn_pt.restype = ctypes.c_int32
 
         fn_layer = lib.narwhal_pure_core_project_output_layer_v2
         fn_layer.argtypes = [
@@ -170,7 +195,7 @@ def _load(path: str):
         ]
         fn_dev.restype = ctypes.c_int32
 
-        return lib, fn_dir, fn_layer, fn_srf, fn_brep, fn_dev
+        return lib, fn_dir, fn_layer, fn_srf, fn_brep, fn_dev, fn_mat, fn_pt
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -188,13 +213,20 @@ def _reset_for_tests():
     _load.cache_clear()
 
 
-def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_angle=True):
+def resolve_direction(
+    mode,
+    cplane_normal,
+    view_direction=None,
+    *,
+    check_plane_angle=True,
+    is_perspective=False,
+):
     """Resolve and normalize the projection direction via Rust pure_core.
 
     Returns a unit ``(dx, dy, dz)`` tuple. Raises ``ValueError`` for invalid
-    modes, missing viewport camera (`Direction=View`), or a view direction
-    parallel to the target CPlane. Raises ``RuntimeError`` if native core is
-    unavailable.
+    modes, perspective viewports under ``Direction=View`` (`OURS:`), missing
+    viewport camera (`Direction=View`), or a view direction parallel to the
+    target CPlane. Raises ``RuntimeError`` if native core is unavailable.
     """
     global _native_calls
     if mode == "CPlaneZ":
@@ -224,7 +256,7 @@ def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_a
         has_view = 1
         v_ptr = v_arr
 
-    _, fn_dir, _, _, _, _ = _bindings()
+    _, fn_dir, _, _, _, _, _, _ = _bindings()
     out = (ctypes.c_double * 3)()
     code = fn_dir(
         mode_code,
@@ -232,11 +264,17 @@ def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_a
         has_view,
         v_ptr,
         1 if check_plane_angle else 0,
+        1 if is_perspective else 0,
         out,
     )
     _native_calls += 1
     if code == _OK:
         return (float(out[0]), float(out[1]), float(out[2]))
+    if code == _ERR_PERSPECTIVE_VIEW:
+        raise ValueError(
+            "Project: Direction=View in a perspective viewport is not implemented yet "
+            "(switch to a parallel viewport or use Direction=CPlaneZ)"
+        )
     if code == _ERR_NO_VIEW_CAMERA:
         raise ValueError(
             "Project: Direction=View requires an active viewport camera, "
@@ -249,6 +287,103 @@ def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_a
         )
     if code == _ERR_INVALID:
         raise ValueError("Project: projection direction or plane normal is invalid")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def plane_projection_matrix(plane_origin, plane_normal, direction=None):
+    """Compute the exact row-major 4x4 affine plane-projection matrix in Rust.
+
+    Returns a 16-tuple of floats ``(M00..M33)``. Raises ``ValueError`` when the
+    plane/direction is invalid or parallel to the plane, and ``RuntimeError``
+    when the required native export is unavailable.
+    """
+    global _native_calls
+    try:
+        o_arr = (ctypes.c_double * 3)(
+            float(plane_origin[0]), float(plane_origin[1]), float(plane_origin[2])
+        )
+        n_arr = (ctypes.c_double * 3)(
+            float(plane_normal[0]), float(plane_normal[1]), float(plane_normal[2])
+        )
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("Project: invalid plane origin or normal") from exc
+    if direction is None:
+        has_dir = 0
+        d_ptr = None
+    else:
+        try:
+            d_arr = (ctypes.c_double * 3)(
+                float(direction[0]), float(direction[1]), float(direction[2])
+            )
+        except (TypeError, ValueError, IndexError) as exc:
+            raise ValueError("Project: invalid projection direction") from exc
+        has_dir = 1
+        d_ptr = d_arr
+
+    _, _, _, _, _, _, fn_mat, _ = _bindings()
+    out = (ctypes.c_double * 16)()
+    code = fn_mat(o_arr, n_arr, has_dir, d_ptr, out)
+    _native_calls += 1
+    if code == _OK:
+        return tuple(float(out[i]) for i in range(16))
+    if code == _ERR_PARALLEL_TO_PLANE:
+        raise ValueError(
+            "Project: the projection direction lies in the plane; "
+            "nothing projects along it"
+        )
+    if code == _ERR_INVALID:
+        raise ValueError(
+            "Project: the plane origin, normal, or projection direction is invalid"
+        )
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def project_point_onto_plane(point, plane_origin, plane_normal, direction=None):
+    """Project a single 3-D point onto a plane along ``direction`` in Rust.
+
+    Returns an ``(x, y, z)`` float tuple. Raises ``ValueError`` when the plane
+    or direction is invalid or parallel to the plane, and ``RuntimeError`` when
+    the required native export is unavailable.
+    """
+    global _native_calls
+    try:
+        p_arr = (ctypes.c_double * 3)(float(point[0]), float(point[1]), float(point[2]))
+        o_arr = (ctypes.c_double * 3)(
+            float(plane_origin[0]), float(plane_origin[1]), float(plane_origin[2])
+        )
+        n_arr = (ctypes.c_double * 3)(
+            float(plane_normal[0]), float(plane_normal[1]), float(plane_normal[2])
+        )
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("Project: invalid point or plane") from exc
+    if direction is None:
+        has_dir = 0
+        d_ptr = None
+    else:
+        try:
+            d_arr = (ctypes.c_double * 3)(
+                float(direction[0]), float(direction[1]), float(direction[2])
+            )
+        except (TypeError, ValueError, IndexError) as exc:
+            raise ValueError("Project: invalid projection direction") from exc
+        has_dir = 1
+        d_ptr = d_arr
+
+    _, _, _, _, _, _, _, fn_pt = _bindings()
+    out = (ctypes.c_double * 3)()
+    code = fn_pt(p_arr, o_arr, n_arr, has_dir, d_ptr, out)
+    _native_calls += 1
+    if code == _OK:
+        return (float(out[0]), float(out[1]), float(out[2]))
+    if code == _ERR_PARALLEL_TO_PLANE:
+        raise ValueError(
+            "Project: the projection direction lies in the plane; "
+            "nothing projects along it"
+        )
+    if code == _ERR_INVALID:
+        raise ValueError(
+            "Project: the point, plane origin/normal, or projection direction is invalid"
+        )
     raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
 
 
@@ -288,7 +423,7 @@ def resolve_output_layer(mode, input_layer=None, target_layer=None, layer_names=
     if len(names_bytes) > _MAX_LAYER_NAME_BYTES:
         raise ValueError("Project: layer table exceeds maximum size")
 
-    _, _, fn_layer, _, _, _ = _bindings()
+    _, _, fn_layer, _, _, _, _, _ = _bindings()
     out_layer = ctypes.c_int32(-999)
     code = fn_layer(
         mode_bytes,
@@ -360,7 +495,7 @@ def project_points_onto_nurbs_surface(
     out_arr = (ctypes.c_double * len(pts_flat))()
     miss_idx = ctypes.c_size_t(0)
 
-    _, _, _, fn_srf, _, _ = _bindings()
+    _, _, _, fn_srf, _, _, _, _ = _bindings()
     code = fn_srf(
         int(degree_u),
         int(degree_v),
@@ -465,7 +600,7 @@ def project_points_onto_brep_faces(faces, points, direction, tolerance):
     status_arr = (ctypes.c_uint8 * len(pts_list))()
     face_arr = (ctypes.c_int32 * len(pts_list))()
 
-    _, _, _, _, fn_brep, _ = _bindings()
+    _, _, _, _, fn_brep, _, _, _ = _bindings()
     code = fn_brep(
         len(faces_list),
         _arr(ctypes.c_size_t, f_deg_u),
@@ -549,7 +684,7 @@ def measure_loose_deviation(
     dir_arr = (ctypes.c_double * 3)(float(direction[0]), float(direction[1]), float(direction[2]))
     out_dev = ctypes.c_double(0.0)
 
-    _, _, _, _, _, fn_dev = _bindings()
+    _, _, _, _, _, fn_dev, _, _ = _bindings()
     code = fn_dev(
         int(curve_degree),
         ck_arr,

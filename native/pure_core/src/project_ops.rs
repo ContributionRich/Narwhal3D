@@ -33,6 +33,7 @@ pub const ERR_NO_VIEW_CAMERA: i32 = -2;
 pub const ERR_PARALLEL_TO_PLANE: i32 = -3;
 pub const ERR_MISS: i32 = -4;
 pub const ERR_DEGENERATE: i32 = -5;
+pub const ERR_PERSPECTIVE_VIEW: i32 = -6;
 
 /// OURS: Conservative admission caps to bound pure-core allocations against
 /// malformed or hostile inputs.
@@ -64,6 +65,7 @@ pub enum DirectionError {
     InvalidInput,
     NoViewCamera,
     ParallelToPlane,
+    PerspectiveView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +134,24 @@ fn unit3(v: [f64; 3]) -> Option<[f64; 3]> {
     Some([v[0] / len, v[1] / len, v[2] / len])
 }
 
+/// Scale-safe unit vector normalization for arbitrary nonzero finite vectors
+/// (including very small or very large scales where `norm3` would underflow/overflow).
+fn unit3_scaled(v: [f64; 3]) -> Option<[f64; 3]> {
+    if !v.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    let max_abs = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if !max_abs.is_finite() || max_abs == 0.0 {
+        return None;
+    }
+    let s = [v[0] / max_abs, v[1] / max_abs, v[2] / max_abs];
+    let len = norm3(s);
+    if !len.is_finite() || len == 0.0 {
+        return None;
+    }
+    Some([s[0] / len, s[1] / len, s[2] / len])
+}
+
 /// Build an orthonormal basis `(e1, e2)` perpendicular to unit vector `d`.
 fn ortho_basis(d: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let ref_axis = if d[0].abs() < 0.9 {
@@ -146,19 +166,28 @@ fn ortho_basis(d: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 
 /// Resolve and validate the projection direction for `Project`.
 ///
-/// - `DirectionMode::CPlaneZ` returns the unit `cplane_normal`.
-/// - `DirectionMode::View` requires `view_dir = Some(...)`, normalizes it, and
-///   when `check_plane_angle` is true verifies `|d · n| >= MIN_DIRECTION_COSINE`.
+/// - `DirectionMode::CPlaneZ` returns the unit `cplane_normal` (permitted in
+///   both parallel and perspective viewports).
+/// - `DirectionMode::View` refuses perspective viewports (`OURS:` the reference
+///   command documentation does not define `Direction=View` in a perspective
+///   viewport, so perspective viewports are refused explicitly by name rather
+///   than silently substituting an affine parallel projection), requires
+///   `view_dir = Some(...)`, normalizes it, and when `check_plane_angle` is
+///   true verifies `|d · n| >= MIN_DIRECTION_COSINE`.
 pub fn resolve_project_direction(
     mode: DirectionMode,
     cplane_normal: [f64; 3],
     view_dir: Option<[f64; 3]>,
     check_plane_angle: bool,
+    is_perspective: bool,
 ) -> Result<[f64; 3], DirectionError> {
     let n = unit3(cplane_normal).ok_or(DirectionError::InvalidInput)?;
     match mode {
         DirectionMode::CPlaneZ => Ok(n),
         DirectionMode::View => {
+            if is_perspective {
+                return Err(DirectionError::PerspectiveView);
+            }
             let raw = view_dir.ok_or(DirectionError::NoViewCamera)?;
             let d = unit3(raw).ok_or(DirectionError::InvalidInput)?;
             if check_plane_angle && dot3(d, n).abs() < MIN_DIRECTION_COSINE {
@@ -167,6 +196,88 @@ pub fn resolve_project_direction(
             Ok(d)
         }
     }
+}
+
+/// Compute the exact row-major 4x4 affine projection matrix onto `(plane_origin,
+/// plane_normal)` along `direction` (or `plane_normal` when `direction` is `None`).
+///
+/// For unit normal `n`, plane origin `o`, and unit direction `d` with `k = d · n`:
+/// `P(x) = x - ((x - o) · n / k) d = A x + b`, where `A = I - (1 / k) d n^T`
+/// and `b = ((o · n) / k) d`.
+pub fn affine_plane_projection_matrix(
+    plane_origin: [f64; 3],
+    plane_normal: [f64; 3],
+    direction: Option<[f64; 3]>,
+) -> Result<[f64; 16], DirectionError> {
+    if !plane_origin.iter().all(|c| c.is_finite()) {
+        return Err(DirectionError::InvalidInput);
+    }
+    let n = unit3_scaled(plane_normal).ok_or(DirectionError::InvalidInput)?;
+    let d = match direction {
+        None => n,
+        Some(raw) => unit3_scaled(raw).ok_or(DirectionError::InvalidInput)?,
+    };
+    let k = dot3(d, n);
+    if !k.is_finite() || k.abs() < MIN_DIRECTION_COSINE {
+        return Err(DirectionError::ParallelToPlane);
+    }
+    let on = dot3(plane_origin, n);
+    let inv_k = 1.0 / k;
+    let on_over_k = on * inv_k;
+    let mat = [
+        1.0 - d[0] * n[0] * inv_k,
+        -d[0] * n[1] * inv_k,
+        -d[0] * n[2] * inv_k,
+        on_over_k * d[0],
+        -d[1] * n[0] * inv_k,
+        1.0 - d[1] * n[1] * inv_k,
+        -d[1] * n[2] * inv_k,
+        on_over_k * d[1],
+        -d[2] * n[0] * inv_k,
+        -d[2] * n[1] * inv_k,
+        1.0 - d[2] * n[2] * inv_k,
+        on_over_k * d[2],
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ];
+    if !mat.iter().all(|c| c.is_finite()) {
+        return Err(DirectionError::InvalidInput);
+    }
+    Ok(mat)
+}
+
+/// Project a single 3-D point onto `(plane_origin, plane_normal)` along
+/// `direction` (or `plane_normal` when `direction` is `None`).
+pub fn project_point_onto_plane(
+    point: [f64; 3],
+    plane_origin: [f64; 3],
+    plane_normal: [f64; 3],
+    direction: Option<[f64; 3]>,
+) -> Result<[f64; 3], DirectionError> {
+    if !point.iter().all(|c| c.is_finite()) || !plane_origin.iter().all(|c| c.is_finite()) {
+        return Err(DirectionError::InvalidInput);
+    }
+    let n = unit3_scaled(plane_normal).ok_or(DirectionError::InvalidInput)?;
+    let d = match direction {
+        None => n,
+        Some(raw) => unit3_scaled(raw).ok_or(DirectionError::InvalidInput)?,
+    };
+    let k = dot3(d, n);
+    if !k.is_finite() || k.abs() < MIN_DIRECTION_COSINE {
+        return Err(DirectionError::ParallelToPlane);
+    }
+    let s = dot3(sub3(point, plane_origin), n) / k;
+    let out = [
+        point[0] - s * d[0],
+        point[1] - s * d[1],
+        point[2] - s * d[2],
+    ];
+    if !out.iter().all(|c| c.is_finite()) {
+        return Err(DirectionError::InvalidInput);
+    }
+    Ok(out)
 }
 
 /// Resolve `Project` `OutputLayer` across `Current`, `Input`, `TargetObject`,
@@ -1356,22 +1467,24 @@ pub fn measure_nurbs_curve_surface_deviation(
 /// Resolve `Project` direction (`CPlaneZ` or `View`) across the C ABI.
 ///
 /// Returns `0` on success, `-1` on invalid input, `-2` when `View` has no
-/// camera direction, `-3` when `View` direction is parallel to the CPlane.
+/// camera direction, `-3` when `View` direction is parallel to the CPlane,
+/// `-6` when `View` is requested in a perspective viewport (`OURS:`).
 ///
 /// # Safety
 /// `cplane_normal` must reference 3 `f64` values; `view_dir` must reference 3
 /// `f64` values when `has_view_dir != 0`; `out_dir` must reference 3 writable
 /// `f64` values disjoint from all inputs.
 #[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
+pub unsafe extern "C" fn narwhal_pure_core_project_direction_v2(
     mode: u8,
     cplane_normal: *const f64,
     has_view_dir: u8,
     view_dir: *const f64,
     check_plane_angle: u8,
+    is_perspective: u8,
     out_dir: *mut f64,
 ) -> i32 {
-    if has_view_dir > 1 || check_plane_angle > 1 {
+    if has_view_dir > 1 || check_plane_angle > 1 || is_perspective > 1 {
         return ERR_INVALID;
     }
     let dir_mode = match mode {
@@ -1401,7 +1514,13 @@ pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
     };
 
     let n = [normal_slice[0], normal_slice[1], normal_slice[2]];
-    match resolve_project_direction(dir_mode, n, view_opt, check_plane_angle == 1) {
+    match resolve_project_direction(
+        dir_mode,
+        n,
+        view_opt,
+        check_plane_angle == 1,
+        is_perspective == 1,
+    ) {
         Ok(d) => {
             unsafe {
                 std::ptr::copy_nonoverlapping(d.as_ptr(), out_dir, 3);
@@ -1411,6 +1530,131 @@ pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
         Err(DirectionError::InvalidInput) => ERR_INVALID,
         Err(DirectionError::NoViewCamera) => ERR_NO_VIEW_CAMERA,
         Err(DirectionError::ParallelToPlane) => ERR_PARALLEL_TO_PLANE,
+        Err(DirectionError::PerspectiveView) => ERR_PERSPECTIVE_VIEW,
+    }
+}
+
+/// Compute the exact row-major 4x4 affine plane-projection matrix across the C ABI.
+///
+/// Returns `0` on success, `-1` on invalid input/buffers, `-3` when the
+/// direction lies in the target plane.
+///
+/// # Safety
+/// `plane_origin` and `plane_normal` must reference 3 `f64` values each;
+/// `direction` must reference 3 `f64` values when `has_direction != 0`;
+/// `out_matrix16` must reference 16 writable `f64` values disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_project_plane_matrix_v1(
+    plane_origin: *const f64,
+    plane_normal: *const f64,
+    has_direction: u8,
+    direction: *const f64,
+    out_matrix16: *mut f64,
+) -> i32 {
+    if has_direction > 1 {
+        return ERR_INVALID;
+    }
+    if out_matrix16.is_null()
+        || !raw_span_is_valid(out_matrix16.cast_const(), 16)
+        || ranges_overlap(plane_origin, 3, out_matrix16.cast_const(), 16)
+        || ranges_overlap(plane_normal, 3, out_matrix16.cast_const(), 16)
+    {
+        return ERR_INVALID;
+    }
+    if has_direction == 1 && ranges_overlap(direction, 3, out_matrix16.cast_const(), 16) {
+        return ERR_INVALID;
+    }
+    let Some(origin_slice) = (unsafe { checked_slice(plane_origin, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(normal_slice) = (unsafe { checked_slice(plane_normal, 3) }) else {
+        return ERR_INVALID;
+    };
+    let dir_opt = if has_direction == 1 {
+        let Some(ds) = (unsafe { checked_slice(direction, 3) }) else {
+            return ERR_INVALID;
+        };
+        Some([ds[0], ds[1], ds[2]])
+    } else {
+        None
+    };
+
+    let o = [origin_slice[0], origin_slice[1], origin_slice[2]];
+    let n = [normal_slice[0], normal_slice[1], normal_slice[2]];
+    match affine_plane_projection_matrix(o, n, dir_opt) {
+        Ok(mat) => {
+            unsafe {
+                std::ptr::copy_nonoverlapping(mat.as_ptr(), out_matrix16, 16);
+            }
+            OK
+        }
+        Err(DirectionError::ParallelToPlane) => ERR_PARALLEL_TO_PLANE,
+        Err(_) => ERR_INVALID,
+    }
+}
+
+/// Project a single 3-D point onto a plane along a direction across the C ABI.
+///
+/// Returns `0` on success, `-1` on invalid input/buffers, `-3` when the
+/// direction lies in the target plane.
+///
+/// # Safety
+/// `point`, `plane_origin`, and `plane_normal` must reference 3 `f64` values each;
+/// `direction` must reference 3 `f64` values when `has_direction != 0`;
+/// `out_point` must reference 3 writable `f64` values disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_project_point_plane_v1(
+    point: *const f64,
+    plane_origin: *const f64,
+    plane_normal: *const f64,
+    has_direction: u8,
+    direction: *const f64,
+    out_point: *mut f64,
+) -> i32 {
+    if has_direction > 1 {
+        return ERR_INVALID;
+    }
+    if out_point.is_null()
+        || !raw_span_is_valid(out_point.cast_const(), 3)
+        || ranges_overlap(point, 3, out_point.cast_const(), 3)
+        || ranges_overlap(plane_origin, 3, out_point.cast_const(), 3)
+        || ranges_overlap(plane_normal, 3, out_point.cast_const(), 3)
+    {
+        return ERR_INVALID;
+    }
+    if has_direction == 1 && ranges_overlap(direction, 3, out_point.cast_const(), 3) {
+        return ERR_INVALID;
+    }
+    let Some(pt_slice) = (unsafe { checked_slice(point, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(origin_slice) = (unsafe { checked_slice(plane_origin, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(normal_slice) = (unsafe { checked_slice(plane_normal, 3) }) else {
+        return ERR_INVALID;
+    };
+    let dir_opt = if has_direction == 1 {
+        let Some(ds) = (unsafe { checked_slice(direction, 3) }) else {
+            return ERR_INVALID;
+        };
+        Some([ds[0], ds[1], ds[2]])
+    } else {
+        None
+    };
+
+    let p = [pt_slice[0], pt_slice[1], pt_slice[2]];
+    let o = [origin_slice[0], origin_slice[1], origin_slice[2]];
+    let n = [normal_slice[0], normal_slice[1], normal_slice[2]];
+    match project_point_onto_plane(p, o, n, dir_opt) {
+        Ok(out) => {
+            unsafe {
+                std::ptr::copy_nonoverlapping(out.as_ptr(), out_point, 3);
+            }
+            OK
+        }
+        Err(DirectionError::ParallelToPlane) => ERR_PARALLEL_TO_PLANE,
+        Err(_) => ERR_INVALID,
     }
 }
 
@@ -2086,12 +2330,35 @@ mod tests {
 
     #[test]
     fn direction_cplane_z_normalizes_and_view_validates() {
-        let d = resolve_project_direction(DirectionMode::CPlaneZ, [0.0, 0.0, 5.0], None, true)
-            .expect("CPlaneZ should normalize");
+        let d =
+            resolve_project_direction(DirectionMode::CPlaneZ, [0.0, 0.0, 5.0], None, true, false)
+                .expect("CPlaneZ should normalize");
         assert!((d[2] - 1.0).abs() < 1e-12);
 
+        // CPlaneZ remains valid in a perspective viewport.
+        let d_persp = resolve_project_direction(
+            DirectionMode::CPlaneZ,
+            [0.0, 0.0, 5.0],
+            Some([1.0, 1.0, -1.0]),
+            true,
+            true,
+        )
+        .expect("CPlaneZ should succeed in perspective viewport");
+        assert!((d_persp[2] - 1.0).abs() < 1e-12);
+
+        // OURS: Direction=View refuses perspective viewports explicitly by name.
         assert_eq!(
-            resolve_project_direction(DirectionMode::View, [0.0, 0.0, 1.0], None, true),
+            resolve_project_direction(
+                DirectionMode::View,
+                [0.0, 0.0, 1.0],
+                Some([0.0, 0.0, -1.0]),
+                true,
+                true,
+            ),
+            Err(DirectionError::PerspectiveView)
+        );
+        assert_eq!(
+            resolve_project_direction(DirectionMode::View, [0.0, 0.0, 1.0], None, true, false,),
             Err(DirectionError::NoViewCamera)
         );
         assert_eq!(
@@ -2099,7 +2366,8 @@ mod tests {
                 DirectionMode::View,
                 [0.0, 0.0, 1.0],
                 Some([1.0, 0.0, 0.0]),
-                true
+                true,
+                false,
             ),
             Err(DirectionError::ParallelToPlane)
         );
@@ -2109,9 +2377,153 @@ mod tests {
             [0.0, 0.0, 1.0],
             Some([3.0, 4.0, 0.0]),
             false,
+            false,
         )
         .expect("horizontal view allowed for surface target");
         assert!((horiz[0] - 0.6).abs() < 1e-12 && (horiz[1] - 0.8).abs() < 1e-12);
+    }
+
+    #[test]
+    fn affine_plane_projection_front_view_circle_and_rotated_parallel_view() {
+        fn apply_mat4(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
+            [
+                m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+                m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+                m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+            ]
+        }
+
+        // 1. Front view (direction (0, 1, 0)): exact 9-CV rational NURBS circle
+        // of radius 3 centered at (1.5, -5.0, 2.0) in the XZ plane (y = -5),
+        // projected onto plane y = 0. Every control point moves by (0, 5, 0)
+        // within 1e-12 and weights stay identical.
+        let r = 3.0_f64;
+        let cx = 1.5_f64;
+        let cy = -5.0_f64;
+        let cz = 2.0_f64;
+        let w_corner = std::f64::consts::FRAC_1_SQRT_2;
+        let circle_cvs: [[f64; 4]; 9] = [
+            [cx + r, cy, cz, 1.0],
+            [cx + r, cy, cz + r, w_corner],
+            [cx, cy, cz + r, 1.0],
+            [cx - r, cy, cz + r, w_corner],
+            [cx - r, cy, cz, 1.0],
+            [cx - r, cy, cz - r, w_corner],
+            [cx, cy, cz - r, 1.0],
+            [cx + r, cy, cz - r, w_corner],
+            [cx + r, cy, cz, 1.0],
+        ];
+        let front_mat =
+            affine_plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], Some([0.0, 1.0, 0.0]))
+                .expect("Front view onto y=0 plane");
+        let mut proj_cvs_flat = Vec::with_capacity(9 * 4);
+        for cv in &circle_cvs {
+            let p = [cv[0], cv[1], cv[2]];
+            let q_mat = apply_mat4(&front_mat, p);
+            let q_pt = project_point_onto_plane(
+                p,
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                Some([0.0, 1.0, 0.0]),
+            )
+            .expect("Front view point projection");
+            for axis in 0..3 {
+                let want = p[axis] + if axis == 1 { 5.0 } else { 0.0 };
+                assert!((q_mat[axis] - want).abs() < 1e-12);
+                assert!((q_pt[axis] - want).abs() < 1e-12);
+            }
+            proj_cvs_flat.extend_from_slice(&[q_mat[0], q_mat[1], q_mat[2], cv[3]]);
+        }
+        // Verify rational NURBS evaluation of the projected circle stays exact
+        // (same degree=2, same openNURBS knots, same weights) at 17 parameters.
+        let full_knots = expand_opennurbs_knots(
+            &[0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0],
+            9,
+            2,
+        )
+        .expect("valid circle knots");
+        for k in 0..=16 {
+            let u = (k as f64) / 16.0;
+            let pt = eval_nurbs_curve(2, &full_knots, &proj_cvs_flat, u);
+            assert!(pt[1].abs() < 1e-12, "projected circle must lie on y=0");
+            let rad = ((pt[0] - cx).powi(2) + (pt[2] - cz).powi(2)).sqrt();
+            assert!((rad - r).abs() < 1e-12, "projected radius {rad} != {r}");
+        }
+
+        // 2. Rotated parallel view (unnormalized direction (3, -4, -5)) onto
+        // World XY plane (z = 0): match independent closed-form affine formula
+        // P(x, y, z) = (x - (z / dz) * dx, y - (z / dz) * dy, 0) within 1e-12.
+        let view_dir = [3.0_f64, -4.0, -5.0];
+        let rot_mat =
+            affine_plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some(view_dir))
+                .expect("rotated parallel view onto World XY");
+        let sample_pts = [
+            [1.0, 2.0, 5.0],
+            [-3.5, 4.25, 10.0],
+            [0.0, -1.0, -2.5],
+            [7.0, 0.5, 3.0],
+        ];
+        for p in sample_pts {
+            let want = [
+                p[0] - (p[2] / view_dir[2]) * view_dir[0],
+                p[1] - (p[2] / view_dir[2]) * view_dir[1],
+                0.0,
+            ];
+            let q_mat = apply_mat4(&rot_mat, p);
+            let q_pt =
+                project_point_onto_plane(p, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some(view_dir))
+                    .expect("rotated parallel point projection");
+            for axis in 0..3 {
+                assert!((q_mat[axis] - want[axis]).abs() < 1e-12);
+                assert!((q_pt[axis] - want[axis]).abs() < 1e-12);
+            }
+            // Confirm rotated view differs materially from CPlaneZ (x, y, 0).
+            assert!((q_mat[0] - p[0]).abs() > 1.0);
+        }
+
+        // 3. Offset plane y = 4 with oblique direction (1, 2, -1):
+        // point (0, 0, 3) -> s = ((0 - 4) * 1) / 2 = -2 -> (2, 4, 1).
+        let off_mat = affine_plane_projection_matrix(
+            [0.0, 4.0, 0.0],
+            [0.0, 1.0, 0.0],
+            Some([1.0, 2.0, -1.0]),
+        )
+        .expect("offset plane projection");
+        let q_off = apply_mat4(&off_mat, [0.0, 0.0, 3.0]);
+        assert!((q_off[0] - 2.0).abs() < 1e-12);
+        assert!((q_off[1] - 4.0).abs() < 1e-12);
+        assert!((q_off[2] - 1.0).abs() < 1e-12);
+
+        // 3b. Scaled nonzero direction/normal (e.g. 1e-16) stays valid via scale-safe normalization.
+        let tiny_pt = project_point_onto_plane(
+            [1.0, 2.0, 3.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1e-16],
+            Some([0.0, 0.0, 1e-16]),
+        )
+        .expect("scaled nonzero vector should normalize");
+        assert!((tiny_pt[0] - 1.0).abs() < 1e-12);
+        assert!((tiny_pt[1] - 2.0).abs() < 1e-12);
+        assert!(tiny_pt[2].abs() < 1e-12);
+
+        // 4. Parallel direction and invalid inputs refuse cleanly.
+        assert_eq!(
+            affine_plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some([1.0, 2.0, 0.0])),
+            Err(DirectionError::ParallelToPlane)
+        );
+        assert_eq!(
+            project_point_onto_plane(
+                [1.0, 2.0, 3.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                Some([1.0, 2.0, 0.0]),
+            ),
+            Err(DirectionError::ParallelToPlane)
+        );
+        assert_eq!(
+            affine_plane_projection_matrix([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], None),
+            Err(DirectionError::InvalidInput)
+        );
     }
 
     #[test]
@@ -2217,28 +2629,68 @@ mod tests {
     #[test]
     fn ffi_guards_reject_null_short_buffer_and_overlap() {
         let n = [0.0, 0.0, 1.0];
+        let o = [0.0, 0.0, 0.0];
         let mut out = [0.0; 3];
+        let mut out_mat = [0.0; 16];
         unsafe {
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_VIEW,
                     n.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     out.as_mut_ptr()
                 ),
                 ERR_NO_VIEW_CAMERA
             );
+            // Perspective view refused by name for Direction=View.
+            assert_eq!(
+                narwhal_pure_core_project_direction_v2(
+                    DIR_MODE_VIEW,
+                    n.as_ptr(),
+                    1,
+                    n.as_ptr(),
+                    1,
+                    1,
+                    out.as_mut_ptr()
+                ),
+                ERR_PERSPECTIVE_VIEW
+            );
             // Overlap between cplane_normal and out_dir
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_CPLANE_Z,
                     out.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     out.as_mut_ptr()
+                ),
+                ERR_INVALID
+            );
+            // Overlap between plane_origin and out_matrix16
+            assert_eq!(
+                narwhal_pure_core_project_plane_matrix_v1(
+                    out_mat.as_ptr(),
+                    n.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    out_mat.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
+            // Overlap between point and out_point
+            assert_eq!(
+                narwhal_pure_core_project_point_plane_v1(
+                    out.as_ptr(),
+                    o.as_ptr(),
+                    n.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    out.as_mut_ptr(),
                 ),
                 ERR_INVALID
             );
@@ -2587,17 +3039,18 @@ mod tests {
     fn ffi_maybe_uninit_outputs_ok_and_error_paths() {
         use std::mem::MaybeUninit;
 
-        // 1. narwhal_pure_core_project_direction_v1: OK and error paths with uninit output.
+        // 1. narwhal_pure_core_project_direction_v2: OK and error paths with uninit output.
         let normal = [0.0, 0.0, 2.0];
         let mut out_dir = MaybeUninit::<[f64; 3]>::uninit();
         unsafe {
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_CPLANE_Z,
                     normal.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     out_dir.as_mut_ptr().cast::<f64>(),
                 ),
                 OK
@@ -2606,16 +3059,68 @@ mod tests {
 
             let mut err_dir = MaybeUninit::<[f64; 3]>::uninit();
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_VIEW,
                     normal.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     err_dir.as_mut_ptr().cast::<f64>(),
                 ),
                 ERR_NO_VIEW_CAMERA
             );
+            assert_eq!(
+                narwhal_pure_core_project_direction_v2(
+                    DIR_MODE_VIEW,
+                    normal.as_ptr(),
+                    1,
+                    normal.as_ptr(),
+                    1,
+                    1,
+                    err_dir.as_mut_ptr().cast::<f64>(),
+                ),
+                ERR_PERSPECTIVE_VIEW
+            );
+        }
+
+        // 1b. narwhal_pure_core_project_plane_matrix_v1 and point_plane_v1 with uninit outputs.
+        let plane_o = [0.0, 0.0, 0.0];
+        let plane_n = [0.0, 0.0, 1.0];
+        let obl_dir = [1.0, 0.0, -1.0];
+        let pt_in = [0.0, 2.0, 5.0];
+        let mut out_mat = MaybeUninit::<[f64; 16]>::uninit();
+        let mut out_pt = MaybeUninit::<[f64; 3]>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_project_plane_matrix_v1(
+                    plane_o.as_ptr(),
+                    plane_n.as_ptr(),
+                    1,
+                    obl_dir.as_ptr(),
+                    out_mat.as_mut_ptr().cast::<f64>(),
+                ),
+                OK
+            );
+            let m = out_mat.assume_init();
+            assert!((m[2] - 1.0).abs() < 1e-12);
+            assert!((m[10]).abs() < 1e-12);
+
+            assert_eq!(
+                narwhal_pure_core_project_point_plane_v1(
+                    pt_in.as_ptr(),
+                    plane_o.as_ptr(),
+                    plane_n.as_ptr(),
+                    1,
+                    obl_dir.as_ptr(),
+                    out_pt.as_mut_ptr().cast::<f64>(),
+                ),
+                OK
+            );
+            let q = out_pt.assume_init();
+            assert!((q[0] - 5.0).abs() < 1e-12);
+            assert!((q[1] - 2.0).abs() < 1e-12);
+            assert!(q[2].abs() < 1e-12);
         }
 
         // 2. narwhal_pure_core_project_output_layer_v2: OK and error paths with uninit output.
