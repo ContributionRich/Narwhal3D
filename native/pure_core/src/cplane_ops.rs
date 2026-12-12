@@ -1324,4 +1324,406 @@ mod tests {
         };
         assert_eq!(rc_null, ERR_ABI);
     }
+
+    const TEST_10_TOL: f64 = 1e-12;
+
+    fn test_10_vec_close(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+        (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol && (a[2] - b[2]).abs() <= tol
+    }
+
+    fn test_10_check_frame(
+        label: &str,
+        actual: CPlaneFrame,
+        expected_origin: [f64; 3],
+        expected_x: [f64; 3],
+        expected_y: [f64; 3],
+        expected_z: [f64; 3],
+        tol: f64,
+    ) -> Result<(), String> {
+        let xlen = dot(actual.xaxis, actual.xaxis).sqrt();
+        let ylen = dot(actual.yaxis, actual.yaxis).sqrt();
+        let actual_z = cross(actual.xaxis, actual.yaxis);
+        let zlen = dot(actual_z, actual_z).sqrt();
+        if (xlen - 1.0).abs() > tol
+            || (ylen - 1.0).abs() > tol
+            || (zlen - 1.0).abs() > tol
+            || dot(actual.xaxis, actual.yaxis).abs() > tol
+        {
+            return Err(format!("{label}: frame is not orthonormal"));
+        }
+        if !test_10_vec_close(actual.origin, expected_origin, tol) {
+            return Err(format!(
+                "{label}: origin mismatch: got {:?}, expected {:?}",
+                actual.origin, expected_origin
+            ));
+        }
+        if !test_10_vec_close(actual.xaxis, expected_x, tol) {
+            return Err(format!(
+                "{label}: xaxis mismatch: got {:?}, expected {:?}",
+                actual.xaxis, expected_x
+            ));
+        }
+        if !test_10_vec_close(actual.yaxis, expected_y, tol) {
+            return Err(format!(
+                "{label}: yaxis mismatch: got {:?}, expected {:?}",
+                actual.yaxis, expected_y
+            ));
+        }
+        if !test_10_vec_close(actual_z, expected_z, tol) {
+            return Err(format!(
+                "{label}: zaxis mismatch: got {:?}, expected {:?}",
+                actual_z, expected_z
+            ));
+        }
+        Ok(())
+    }
+
+    #[derive(Clone, Copy)]
+    enum Test10RotateKind {
+        Angle {
+            axis_start: [f64; 3],
+            axis_end: [f64; 3],
+            angle_deg: f64,
+        },
+        RefPoints {
+            axis_start: [f64; 3],
+            axis_end: [f64; 3],
+            ref1: [f64; 3],
+            ref2: [f64; 3],
+        },
+    }
+
+    #[derive(Clone, Copy)]
+    struct Test10RotateRow {
+        label: &'static str,
+        frame: [f64; 9],
+        op: Test10RotateKind,
+        expected_origin: [f64; 3],
+        expected_x: [f64; 3],
+        expected_y: [f64; 3],
+        expected_z: [f64; 3],
+    }
+
+    fn test_10_verify_rotation_table(
+        rows: &[Test10RotateRow],
+        expected_count: usize,
+    ) -> Result<(), String> {
+        if rows.len() != expected_count {
+            return Err(format!(
+                "row count mismatch: got {}, expected {expected_count}",
+                rows.len()
+            ));
+        }
+        for row in rows {
+            let actual = match row.op {
+                Test10RotateKind::Angle {
+                    axis_start,
+                    axis_end,
+                    angle_deg,
+                } => cplane_rotate_axis(&row.frame, axis_start, axis_end, angle_deg),
+                Test10RotateKind::RefPoints {
+                    axis_start,
+                    axis_end,
+                    ref1,
+                    ref2,
+                } => cplane_rotate_axis_ref(&row.frame, axis_start, axis_end, ref1, ref2),
+            }
+            .map_err(|code| format!("{}: unexpected error code {code}", row.label))?;
+            test_10_check_frame(
+                row.label,
+                actual,
+                row.expected_origin,
+                row.expected_x,
+                row.expected_y,
+                row.expected_z,
+                TEST_10_TOL,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_10_three_point_axis_aligned_and_tilted_calibrated_fixtures() {
+        // Independent closed-form calibration for tilted plane (2,1,0), (5,5,0), (3,1,4):
+        // p2 - p1 = (3, 4, 0), |p2 - p1| = 5 => X = (0.6, 0.8, 0.0).
+        // p3 - p1 = (1, 0, 4); u3 = dot(p3 - p1, X) = 0.6.
+        // y_perp = (1 - 0.36, 0 - 0.48, 4) = (0.64, -0.48, 4.0); |y_perp|^2 = 16.64.
+        // Y = (0.64, -0.48, 4.0) / sqrt(16.64); Z = X x Y = (3.2, -2.4, -0.8) / sqrt(16.64).
+        let tilted_v3 = 16.64_f64.sqrt();
+        let rows = [
+            (
+                "axis_aligned_3point",
+                [1.0, 2.0, 3.0],
+                [4.0, 2.0, 3.0],
+                [1.0, 2.0, 8.0],
+                [1.0, 2.0, 3.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 5.0, 0.0],
+            ),
+            (
+                "tilted_3point",
+                [2.0, 1.0, 0.0],
+                [5.0, 5.0, 0.0],
+                [3.0, 1.0, 4.0],
+                [2.0, 1.0, 0.0],
+                [0.6, 0.8, 0.0],
+                [0.64 / tilted_v3, -0.48 / tilted_v3, 4.0 / tilted_v3],
+                [3.2 / tilted_v3, -2.4 / tilted_v3, -0.8 / tilted_v3],
+                [0.6, tilted_v3, 0.0],
+            ),
+        ];
+        assert_eq!(rows.len(), 2);
+
+        for (label, p1, p2, p3, exp_o, exp_x, exp_y, exp_z, exp_p3_local) in rows {
+            let frame = cplane_3point(p1, p2, p3).expect(label);
+            test_10_check_frame(label, frame, exp_o, exp_x, exp_y, exp_z, TEST_10_TOL)
+                .unwrap_or_else(|err| panic!("{err}"));
+
+            let rel = sub(p3, frame.origin);
+            let z = cross(frame.xaxis, frame.yaxis);
+            let local = [dot(rel, frame.xaxis), dot(rel, frame.yaxis), dot(rel, z)];
+            assert!(
+                test_10_vec_close(local, exp_p3_local, TEST_10_TOL),
+                "{label}: local p3 mismatch: got {local:?}, expected {exp_p3_local:?}"
+            );
+            assert!(local[1] > 0.0, "{label}: expected p3 on +Y half-plane");
+            assert!(local[2].abs() < TEST_10_TOL, "{label}: expected w == 0");
+        }
+    }
+
+    #[test]
+    fn test_10_three_point_refuses_coincident_collinear_and_non_finite() {
+        let cases = [
+            (
+                "coincident_p1_p2",
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+            (
+                "coincident_p1_p3",
+                [1.0, 2.0, 3.0],
+                [4.0, 2.0, 3.0],
+                [1.0, 2.0, 3.0],
+            ),
+            (
+                "coincident_p2_p3",
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ),
+            (
+                "collinear_p1_p2_p3",
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [4.0, 0.0, 0.0],
+            ),
+            (
+                "non_finite_nan_p3",
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, f64::NAN, 0.0],
+            ),
+            (
+                "non_finite_inf_p1",
+                [f64::INFINITY, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+            (
+                "non_finite_neg_inf_p2",
+                [0.0, 0.0, 0.0],
+                [1.0, f64::NEG_INFINITY, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+        ];
+        assert_eq!(cases.len(), 7);
+        for (label, p1, p2, p3) in cases {
+            assert_eq!(
+                cplane_3point(p1, p2, p3),
+                Err(ERR_DEGENERATE),
+                "{label}: expected ERR_DEGENERATE"
+            );
+        }
+    }
+
+    #[test]
+    fn test_10_rotate_axis_and_ref_calibrated_fixtures() {
+        let world_top = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let rows = [
+            Test10RotateRow {
+                label: "z_axis_origin_plus_90",
+                frame: world_top,
+                op: Test10RotateKind::Angle {
+                    axis_start: [0.0, 0.0, 0.0],
+                    axis_end: [0.0, 0.0, 5.0],
+                    angle_deg: 90.0,
+                },
+                expected_origin: [0.0, 0.0, 0.0],
+                expected_x: [0.0, 1.0, 0.0],
+                expected_y: [-1.0, 0.0, 0.0],
+                expected_z: [0.0, 0.0, 1.0],
+            },
+            Test10RotateRow {
+                label: "offset_z_axis_plus_90_rigid_origin",
+                frame: world_top,
+                op: Test10RotateKind::Angle {
+                    axis_start: [10.0, 0.0, 0.0],
+                    axis_end: [10.0, 0.0, 1.0],
+                    angle_deg: 90.0,
+                },
+                expected_origin: [10.0, -10.0, 0.0],
+                expected_x: [0.0, 1.0, 0.0],
+                expected_y: [-1.0, 0.0, 0.0],
+                expected_z: [0.0, 0.0, 1.0],
+            },
+            Test10RotateRow {
+                label: "x_axis_ref_points_world_front",
+                frame: world_top,
+                op: Test10RotateKind::RefPoints {
+                    axis_start: [0.0, 0.0, 0.0],
+                    axis_end: [2.0, 0.0, 0.0],
+                    ref1: [0.0, 1.0, 0.0],
+                    ref2: [0.0, 0.0, 1.0],
+                },
+                expected_origin: [0.0, 0.0, 0.0],
+                expected_x: [1.0, 0.0, 0.0],
+                expected_y: [0.0, 0.0, 1.0],
+                expected_z: [0.0, -1.0, 0.0],
+            },
+            Test10RotateRow {
+                label: "offset_z_axis_ref_points_rigid_origin",
+                frame: world_top,
+                op: Test10RotateKind::RefPoints {
+                    axis_start: [10.0, 0.0, 0.0],
+                    axis_end: [10.0, 0.0, 1.0],
+                    ref1: [11.0, 0.0, 0.0],
+                    ref2: [10.0, 1.0, 0.0],
+                },
+                expected_origin: [10.0, -10.0, 0.0],
+                expected_x: [0.0, 1.0, 0.0],
+                expected_y: [-1.0, 0.0, 0.0],
+                expected_z: [0.0, 0.0, 1.0],
+            },
+        ];
+        test_10_verify_rotation_table(&rows, 4).unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    #[test]
+    fn test_10_rotate_axis_and_ref_refusals_and_calibration_guard() {
+        let world_top = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let refusals = [
+            (
+                "coincident_axis_angle",
+                Test10RotateKind::Angle {
+                    axis_start: [1.0, 2.0, 3.0],
+                    axis_end: [1.0, 2.0, 3.0],
+                    angle_deg: 45.0,
+                },
+            ),
+            (
+                "non_finite_angle",
+                Test10RotateKind::Angle {
+                    axis_start: [0.0, 0.0, 0.0],
+                    axis_end: [0.0, 0.0, 1.0],
+                    angle_deg: f64::NAN,
+                },
+            ),
+            (
+                "non_finite_axis_end",
+                Test10RotateKind::Angle {
+                    axis_start: [0.0, 0.0, 0.0],
+                    axis_end: [0.0, 0.0, f64::INFINITY],
+                    angle_deg: 90.0,
+                },
+            ),
+            (
+                "coincident_axis_ref",
+                Test10RotateKind::RefPoints {
+                    axis_start: [1.0, 2.0, 3.0],
+                    axis_end: [1.0, 2.0, 3.0],
+                    ref1: [2.0, 2.0, 3.0],
+                    ref2: [1.0, 3.0, 3.0],
+                },
+            ),
+            (
+                "ref1_on_rotation_axis",
+                Test10RotateKind::RefPoints {
+                    axis_start: [0.0, 0.0, 0.0],
+                    axis_end: [0.0, 0.0, 1.0],
+                    ref1: [0.0, 0.0, 5.0],
+                    ref2: [1.0, 0.0, 0.0],
+                },
+            ),
+            (
+                "ref2_on_rotation_axis",
+                Test10RotateKind::RefPoints {
+                    axis_start: [0.0, 0.0, 0.0],
+                    axis_end: [0.0, 0.0, 1.0],
+                    ref1: [1.0, 0.0, 0.0],
+                    ref2: [0.0, 0.0, -3.0],
+                },
+            ),
+        ];
+        assert_eq!(refusals.len(), 6);
+        for (label, op) in refusals {
+            let res = match op {
+                Test10RotateKind::Angle {
+                    axis_start,
+                    axis_end,
+                    angle_deg,
+                } => cplane_rotate_axis(&world_top, axis_start, axis_end, angle_deg),
+                Test10RotateKind::RefPoints {
+                    axis_start,
+                    axis_end,
+                    ref1,
+                    ref2,
+                } => cplane_rotate_axis_ref(&world_top, axis_start, axis_end, ref1, ref2),
+            };
+            assert_eq!(res, Err(ERR_DEGENERATE), "{label}: expected ERR_DEGENERATE");
+        }
+
+        // Calibration guard: prove both a truncated table and an edited expected coordinate fail.
+        let mut guard_rows = [
+            Test10RotateRow {
+                label: "guard_offset_z",
+                frame: world_top,
+                op: Test10RotateKind::Angle {
+                    axis_start: [10.0, 0.0, 0.0],
+                    axis_end: [10.0, 0.0, 1.0],
+                    angle_deg: 90.0,
+                },
+                expected_origin: [10.0, -10.0, 0.0],
+                expected_x: [0.0, 1.0, 0.0],
+                expected_y: [-1.0, 0.0, 0.0],
+                expected_z: [0.0, 0.0, 1.0],
+            },
+            Test10RotateRow {
+                label: "guard_world_front",
+                frame: world_top,
+                op: Test10RotateKind::RefPoints {
+                    axis_start: [0.0, 0.0, 0.0],
+                    axis_end: [2.0, 0.0, 0.0],
+                    ref1: [0.0, 1.0, 0.0],
+                    ref2: [0.0, 0.0, 1.0],
+                },
+                expected_origin: [0.0, 0.0, 0.0],
+                expected_x: [1.0, 0.0, 0.0],
+                expected_y: [0.0, 0.0, 1.0],
+                expected_z: [0.0, -1.0, 0.0],
+            },
+        ];
+        assert!(test_10_verify_rotation_table(&guard_rows, 2).is_ok());
+
+        let trunc_err = test_10_verify_rotation_table(&guard_rows[..1], 2)
+            .expect_err("truncated fixture table must fail calibration");
+        assert!(trunc_err.contains("row count mismatch"));
+
+        guard_rows[0].expected_origin[1] = -9.5;
+        let edit_err = test_10_verify_rotation_table(&guard_rows, 2)
+            .expect_err("edited expected coordinate must fail calibration");
+        assert!(edit_err.contains("origin mismatch"));
+    }
 }
