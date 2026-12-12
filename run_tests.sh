@@ -728,6 +728,7 @@ PURE_SUITES=(
     spike/test_edge_length.py
     spike/test_run_suite.py
     spike/test_transform_cmds.py
+    spike/test_distribute.py
     spike/test_transform_normal_options.py
     spike/test_array_linear_spacing.py
     spike/test_array_polar_partial_fill.py

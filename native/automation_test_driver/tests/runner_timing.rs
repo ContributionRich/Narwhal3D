@@ -332,8 +332,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "920868a8443583c794e4c9f6fd68e19bec24a5e7959559a19b13dc3f3c524660";
-const REVIEWED_ADDITIONS: [&str; 89] = [
+    "0cb6c9f5a12953d04d6a847725d2b1d944504dbbfe791284659124a974de497f";
+const REVIEWED_ADDITIONS: [&str; 90] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -478,6 +478,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offset_shell.py
 "#,
     r#"    spike/test_transform_normal_options.py
+"#,
+    r#"    spike/test_distribute.py
 "#,
     r#"    spike/test_array_linear_spacing.py
 "#,

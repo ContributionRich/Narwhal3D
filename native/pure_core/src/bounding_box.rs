@@ -21,7 +21,12 @@ const CV_STRIDE: usize = 4;
 const CURVE_SAMPLES_PER_SPAN: usize = 32;
 const CURVE_BISECT_ITERS: usize = 80;
 
-fn ranges_overlap_mixed<A, B>(a: *const A, a_len: usize, b: *const B, b_len: usize) -> bool {
+pub(crate) fn ranges_overlap_mixed<A, B>(
+    a: *const A,
+    a_len: usize,
+    b: *const B,
+    b_len: usize,
+) -> bool {
     if a_len == 0 || b_len == 0 {
         return false;
     }
@@ -87,7 +92,7 @@ pub struct Frame {
     pub zaxis: [f64; 3],
 }
 
-fn decode_frame(frame: &[f64], has_zaxis: u32) -> Option<Frame> {
+pub(crate) fn decode_frame(frame: &[f64], has_zaxis: u32) -> Option<Frame> {
     if has_zaxis > 1 || !all_finite(frame) {
         return None;
     }

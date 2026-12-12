@@ -48,6 +48,7 @@ orient	Orient	OrientCmd	commands
 orient3pt	Orient3Pt	Orient3PtCmd	commands
 arraypolar	ArrayPolar	ArrayPolarCmd	commands
 mirror	Mirror	MirrorCmd	commands
+distribute	Distribute	DistributeCmd	commands
 delete	Delete	DeleteCmd	commands
 join	Join	JoinCmd	commands
 joincopy	JoinCopy	JoinCopyCmd	commands

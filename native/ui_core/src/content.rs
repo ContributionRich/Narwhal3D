@@ -419,6 +419,14 @@ impl Content {
                     }
                 }
             }
+            if menu == "Transform" && registered.contains("distribute") {
+                rows.push(tup(vec![
+                    json!("item"),
+                    json!("Distribute"),
+                    json!(""),
+                    json!("distribute"),
+                ]));
+            }
             let mut additions = match field(self.menu("_SERVICE_GROUPS")?, menu) {
                 Ok(v) => tuple(v)?.clone(),
                 Err(_) => Vec::new(),

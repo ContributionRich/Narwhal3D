@@ -342,12 +342,12 @@ fn the_reported_registration_order_is_the_listing_order() {
     // spike/test_export_cmd.py's measured order: Export first, then the rest.
     assert_eq!(configure(0, &[6, 1, 2, 3, 4, 5, 7, 8]), OK);
     let mut out = Out::new(64);
-    assert_eq!(unsafe { nc_catalog_entry(171, &mut out.record) }, OK);
+    assert_eq!(unsafe { nc_catalog_entry(172, &mut out.record) }, OK);
     assert_eq!(
         (out.key(), out.record.provider),
         ("export", PROVIDER_EXPORT)
     );
-    assert_eq!(unsafe { nc_catalog_entry(172, &mut out.record) }, OK);
+    assert_eq!(unsafe { nc_catalog_entry(173, &mut out.record) }, OK);
     assert_eq!(out.key(), "import");
     assert_eq!(nc_catalog_count(), 195);
     assert_eq!(configure(0, &ALL), OK);
