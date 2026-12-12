@@ -595,44 +595,60 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
 const REVIEWED_REPLACEMENTS: [(&str, &str); 26] = [
-    (r#"    spike/test_preferences.py
+    (
+        r#"    spike/test_preferences.py
     spike/test_grid_render.py
-"#, r#"    spike/test_preferences.py
+"#,
+        r#"    spike/test_preferences.py
     spike/test_user_settings.py
     spike/test_grid_render.py
-"#),
-    (r#"    spike/test_document_clipboard.py
+"#,
+    ),
+    (
+        r#"    spike/test_document_clipboard.py
     spike/test_set_document_user_text.py
-"#, r#"    spike/test_document_clipboard.py
+"#,
+        r#"    spike/test_document_clipboard.py
     spike/test_document_user_text.py
     spike/test_set_document_user_text.py
-"#),
-    (r#"    spike/test_set_user_text_object.py
+"#,
+    ),
+    (
+        r#"    spike/test_set_user_text_object.py
     spike/test_sessionlog.py
-"#, r#"    spike/test_set_user_text_object.py
+"#,
+        r#"    spike/test_set_user_text_object.py
     spike/review_v4/test_document_import.py
     spike/test_sessionlog.py
-"#),
-    (r#"    spike/test_native_macro_plan.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_macro_plan.py
     spike/test_native_svgpath.py
     spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_native_vector_export.py
-"#, r#"    spike/test_native_macro_plan.py
+"#,
+        r#"    spike/test_native_macro_plan.py
     spike/test_svgpath.py
     spike/test_native_svgpath.py
     spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_vector_export.py
     spike/test_native_vector_export.py
-"#),
-    (r#"    spike/test_automation_windows_transport.py
+"#,
+    ),
+    (
+        r#"    spike/test_automation_windows_transport.py
     spike/test_printdialog.py
-"#, r#"    spike/test_automation_windows_transport.py
+"#,
+        r#"    spike/test_automation_windows_transport.py
     spike/test_open_arg.py
     spike/test_printdialog.py
-"#),
-    (r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+"#,
+    ),
+    (
+        r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
     PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
     --python-exit-code 1 --python spike/test_native_document_mirror_host.py
@@ -649,7 +665,8 @@ for fault in after_insert compensation; do
         PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
         --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
-"#, r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+"#,
+        r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
@@ -660,32 +677,50 @@ for fault in after_insert compensation; do
         NARWHAL_MIRROR_HOST_FAULT="$fault" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
-"#),
-    (r#"    spike/test_native_joinchain.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_vector_export.py
-"#, r#"    spike/test_native_joinchain.py
+"#,
+        r#"    spike/test_native_joinchain.py
     spike/test_pure_core_gate.py
     spike/test_vector_export.py
-"#),
-    (r#"    spike/test_kernel.py
+"#,
+    ),
+    (
+        r#"    spike/test_kernel.py
     spike/test_native_local_brep_replay.py
     spike/test_local_brep_move_oracle.py
-"#, r#"    spike/test_kernel.py
+"#,
+        r#"    spike/test_kernel.py
     spike/test_local_brep_move.py
     spike/test_native_local_brep_replay.py
-"#),
-    (r#"run "overlap pick candidates (native selection core)""#, r#"run "overlap pick candidates (native/fallback)""#),
-    (r#"run "Gumball handle picking (native selection core)""#, r#"run "Gumball handle picking (native/Python parity)""#),
-    (r#"run "object snaps (native selection core vs retired-Python capture)""#, r#"run "object snaps (native/Python parity)""#),
-    (r#"    spike/test_import_dialog.py
+"#,
+    ),
+    (
+        r#"run "overlap pick candidates (native selection core)""#,
+        r#"run "overlap pick candidates (native/fallback)""#,
+    ),
+    (
+        r#"run "Gumball handle picking (native selection core)""#,
+        r#"run "Gumball handle picking (native/Python parity)""#,
+    ),
+    (
+        r#"run "object snaps (native selection core vs retired-Python capture)""#,
+        r#"run "object snaps (native/Python parity)""#,
+    ),
+    (
+        r#"    spike/test_import_dialog.py
     spike/test_dxf_reader24_boundaries.py
     spike/test_dxf_writer_owned.py
     spike/test_native_dxf.py
     spike/test_native_obj.py
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
-"#, r#"    spike/test_import_dialog.py
+"#,
+        r#"    spike/test_import_dialog.py
     spike/test_dxf_reader.py
     spike/test_dxf_reader24_boundaries.py
     spike/test_dxf_writer.py
@@ -697,65 +732,89 @@ done
     spike/test_stl_writer.py
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
-"#),
-    (r#"    spike/test_macro.py
+"#,
+    ),
+    (
+        r#"    spike/test_macro.py
     spike/test_native_macro_plan.py
-"#, r#"    spike/test_macro.py
+"#,
+        r#"    spike/test_macro.py
     spike/test_native_macro.py
     spike/test_macro_plan.py
     spike/test_native_macro_plan.py
-"#),
-    (r#"    spike/test_native_search02_adapter.py
-"#, r#"    spike/test_native_command_search.py
-"#),
-    (r#"    spike/test_native_command_search.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_search02_adapter.py
+"#,
+        r#"    spike/test_native_command_search.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_command_search.py
     spike/test_coil_owned.py
-"#, r#"    spike/test_native_command_search.py
+"#,
+        r#"    spike/test_native_command_search.py
     spike/test_native_coil.py
     spike/test_coil_owned.py
-"#),
-    (r#"    spike/test_rebuild_performance.py
+"#,
+    ),
+    (
+        r#"    spike/test_rebuild_performance.py
     spike/test_native_tween.py
-"#, r#"    spike/test_rebuild_performance.py
+"#,
+        r#"    spike/test_rebuild_performance.py
     spike/test_native_interpolate.py
     spike/test_interpolate_owned_boundary.py
     spike/test_native_tween.py
-"#),
-    (r#"    spike/test_native_intersect.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_intersect.py
     spike/test_pure_core_line_samples_gate.py
     spike/test_pure_core_polyline_samples_gate.py
     spike/test_pure_core_polycurve_samples_gate.py
     spike/test_native_coil_preview.py
-"#, r#"    spike/test_native_intersect.py
+"#,
+        r#"    spike/test_native_intersect.py
     spike/test_pure_core_nurbs_record_gate.py
     spike/test_pure_core_line_samples_gate.py
     spike/test_pure_core_polyline_samples_gate.py
     spike/test_pure_core_polycurve_samples_gate.py
     spike/test_native_coil_preview.py
-"#),
-    (r#"    spike/test_native_intersect.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_intersect.py
     spike/test_pure_core_nurbs_record_gate.py
-"#, r#"    spike/test_native_intersect.py
+"#,
+        r#"    spike/test_native_intersect.py
     spike/test_pure_core_curve_hits_gate.py
     spike/test_pure_core_curve_record_hits_gate.py
     spike/test_polyline_curve_hits.py
     spike/test_pure_core_polyline_nearest_gate.py
     spike/test_polyline_nearest.py
     spike/test_pure_core_nurbs_record_gate.py
-"#),
-    (r#"    spike/test_native_nearest.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_nearest.py
     spike/test_native_curve_samples.py
-"#, r#"    spike/test_native_nearest.py
+"#,
+        r#"    spike/test_native_nearest.py
     spike/test_pure_core_nearest_batch_gate.py
     spike/test_native_curve_samples.py
-"#),
-    (r#"    spike/test_stl_import_boundary.py
+"#,
+    ),
+    (
+        r#"    spike/test_stl_import_boundary.py
     spike/test_numparse_owned.py
     spike/test_native_calc.py
     spike/test_native_bearing.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
-"#, r#"    spike/test_stl_import_boundary.py
+"#,
+        r#"    spike/test_stl_import_boundary.py
     spike/test_numparse.py
     spike/test_native_numparse.py
     spike/test_calc.py
@@ -766,22 +825,30 @@ done
     spike/test_coords.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
-"#),
-    (r#"    spike/test_pure_core_polycurve_samples_gate.py
+"#,
+    ),
+    (
+        r#"    spike/test_pure_core_polycurve_samples_gate.py
     spike/test_native_coil_preview.py
-"#, r#"    spike/test_pure_core_polycurve_samples_gate.py
+"#,
+        r#"    spike/test_pure_core_polycurve_samples_gate.py
     spike/test_pure_core_offset_fit_gate.py
     spike/test_pure_core_surface_offset_gate.py
     spike/test_native_coil_preview.py
-"#),
-    (r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
+"#,
+    ),
+    (
+        r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" scripts/test_release_ui_core.py
-run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#, r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
+run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#,
+        r#"run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" scripts/test_release_ui_core.py
 run "application-core source/provenance contracts" "$PYTHON" spike/test_application_core_source.py
 run "application-core build gate contracts" "$PYTHON" spike/test_application_core_gate.py
-run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#),
-    (r#"gate_group app-core --after packaging --uses heavy
+run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \"#,
+    ),
+    (
+        r#"gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" scripts/source_tools.sh app-gate --stage-dev
 # Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
 # must not delay it. Each mutation mode builds in its own target, so the slices overlap.
@@ -791,7 +858,8 @@ run "Rust observation decoder mutations" scripts/source_tools.sh registry-mutati
 gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
 run "Rust witnessed-registry mutations" scripts/source_tools.sh registry-mutations --witness
 run "Rust live-registry mutations" scripts/source_tools.sh registry-mutations --live
-run "Rust shared-witness mutations" scripts/source_tools.sh registry-mutations --sharing"#, r#"gate_group app-core --after packaging --uses heavy
+run "Rust shared-witness mutations" scripts/source_tools.sh registry-mutations --sharing"#,
+        r#"gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" "$PYTHON" scripts/check_application_core.py --stage-dev
 # Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
 # must not delay it. Each mutation mode builds in its own target, so the slices overlap.
@@ -801,26 +869,36 @@ run "Rust observation decoder mutations" "$PYTHON" -B spike/test_document_regist
 gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
 run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
 run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --live
-run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing"#),
-    (r#"run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
-"#, r#"run "packaging: fetch lock" "$PYTHON" scripts/fetch_locked.py --self-check
-"#),
-    (r#"    for suite in editor popup_failure; do
+run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing"#,
+    ),
+    (
+        r#"run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
+"#,
+        r#"run "packaging: fetch lock" "$PYTHON" scripts/fetch_locked.py --self-check
+"#,
+    ),
+    (
+        r#"    for suite in editor popup_failure; do
         run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
             "$PYTHON" -B "spike/test_ui_core_$suite.py"
     done
-"#, r#"    for suite in editor popup popup_failure callers layout; do
+"#,
+        r#"    for suite in editor popup popup_failure callers layout; do
         run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
             "$PYTHON" -B "spike/test_ui_core_$suite.py"
     done
-"#),
-    (r#"    spike/test_deferred_present_patch.py
+"#,
+    ),
+    (
+        r#"    spike/test_deferred_present_patch.py
     spike/test_native_runtime_provenance.py
-"#, r#"    spike/test_deferred_present_patch.py
+"#,
+        r#"    spike/test_deferred_present_patch.py
     spike/test_statusbar_height_patch.py
     spike/test_window_overlay_patch.py
     spike/test_native_runtime_provenance.py
-"#),
+"#,
+    ),
 ];
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
