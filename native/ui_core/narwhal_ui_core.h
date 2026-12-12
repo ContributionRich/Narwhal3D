@@ -442,6 +442,44 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Preview Pass ABI 1 (#824): ordered world-space stroke geometry (E, D, S) and
+ * layer-colour decision. ColorInput=64 bytes, PolylineSpan=16 bytes,
+ * StrokeOut=56 bytes on 64-bit targets. All buffers are caller-owned, aligned,
+ * and pairwise non-overlapping.
+ * Status: 0 OK, 1 ERR_ARG (zero writes), 3 ERR_SHORT (when output capacity is
+ * too small, writes needed counts to *out_stroke_count/*out_endpoint_count and
+ * leaves out_strokes/out_endpoints untouched). */
+typedef struct NarwhalPreviewColorInput {
+    double theme_wire[3];
+    double operation_color[4];
+    uint8_t layer_rgb[3];
+    uint8_t has_layer_rgb;
+    uint32_t reserved;
+} NarwhalPreviewColorInput;
+typedef struct NarwhalPreviewPolylineSpan {
+    uint32_t kind, point_start, point_count, reserved;
+} NarwhalPreviewPolylineSpan;
+typedef struct NarwhalPreviewStrokeOut {
+    uint32_t kind, endpoint_start, endpoint_count, reserved;
+    double color[4];
+    uint64_t revision;
+} NarwhalPreviewStrokeOut;
+uint32_t narwhal_ui_preview_pass_abi(void);
+uint32_t narwhal_ui_preview_pass_color(
+    const uint8_t *command_kind, size_t command_kind_len,
+    const NarwhalPreviewColorInput *input, size_t input_bytes,
+    double *out_rgba, size_t out_len);
+uint32_t narwhal_ui_preview_pass_build(
+    const uint8_t *command_kind, size_t command_kind_len,
+    const NarwhalPreviewColorInput *color_input, size_t color_input_bytes,
+    uint64_t revision,
+    const NarwhalPreviewPolylineSpan *spans, size_t span_count,
+    const double *points, size_t point_count,
+    NarwhalPreviewStrokeOut *out_strokes, size_t stroke_capacity,
+    size_t *out_stroke_count,
+    double *out_endpoints, size_t endpoint_capacity,
+    size_t *out_endpoint_count);
+
 #ifdef __cplusplus
 }
 #endif
