@@ -207,7 +207,7 @@ ACTUAL_COMMIT="$(git --no-pager -C "$SOURCE_DIR" rev-parse HEAD)"
 PRECLOSE_TOOL_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$PRECLOSE_TOOL_DIR"' EXIT
 rustc --edition 2024 "$PRECLOSE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_preclose"
-rustc --edition 2024 "$BRANDING_RUST_PATCH" -o "$PRECLOSE_TOOL_DIR/branding_patcher"
+cargo build --manifest-path "$PATCH_DIR/branding_patcher/Cargo.toml" -o "$PRECLOSE_TOOL_DIR/branding_patcher"
 export NARWHAL3D_BRANDING_PATCHER="$PRECLOSE_TOOL_DIR/branding_patcher"
 rustc +1.95.0 --edition 2024 "$HOST_CORE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_host_core"
 rustc +1.95.0 --edition 2024 "$NATIVE_STARTUP_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_startup"
