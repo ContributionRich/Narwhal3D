@@ -9,6 +9,7 @@ pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
 pub mod engine;
+pub mod other_commands;
 pub mod protocol;
 pub mod selection;
 pub mod text;
