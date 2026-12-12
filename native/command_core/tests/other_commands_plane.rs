@@ -1131,3 +1131,320 @@ fn begin_operands_are_carried_into_the_plan_as_expected() {
     assert_eq!(plan.expected_operands, vec![operand()]);
     plan.validate().unwrap();
 }
+
+/// A valid emitted plan used as the control for the mutation tests
+/// below: each mutation changes exactly one field of this plan.
+fn completed_default_plan(session_id: u64) -> PlanV1 {
+    let (mut d, _) = Driver::begin(session_id, ConstructionMode::Default);
+    d.point([0.0, 0.0, 0.0]);
+    d.point([2.0, 3.0, 0.0]);
+    let plan = plan_of(&d.reply(resolved(RECT_2X3)));
+    plan.validate().unwrap();
+    assert!(plan.consume_ids.is_empty());
+    assert_eq!(
+        plan.history_intent,
+        HistoryIntentV1::ExistingSingleRecordOnApply
+    );
+    plan
+}
+
+#[test]
+fn destructive_consume_ids_mutations_are_rejected() {
+    let plan = completed_default_plan(71);
+
+    // Whatever the IDs contain, Plane creation deletes nothing: a
+    // single nonnil ID, a single nil ID, and several IDs are all
+    // outside the non-destructive contract (the pre-fix code accepted
+    // the nonnil cases).
+    for consume_ids in [vec![[42; 16]], vec![[0; 16]], vec![[42; 16], [43; 16]]] {
+        let mut consuming = plan.clone();
+        consuming.consume_ids = consume_ids;
+        let err = consuming.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCodeV1::UnsupportedRoute);
+        assert_eq!(err.field, FamilyFieldV1::Operands);
+        assert_eq!(
+            err.diagnostic,
+            "Plane creation is non-destructive: consume_ids must be empty"
+        );
+        assert_eq!(err.correlation, Some(plan.correlation));
+        assert_eq!(err.schema_version, 1);
+        assert!(!err.retryable);
+    }
+
+    // Control: the unmutated plan still validates.
+    plan.validate().unwrap();
+}
+
+#[test]
+fn history_intent_mutation_is_rejected() {
+    let plan = completed_default_plan(72);
+
+    // The only other history intent claims the creation needs no Undo
+    // history at all; the emitted plan applies inside the host's
+    // existing single Undo record instead.
+    let mut no_history = plan.clone();
+    no_history.history_intent = HistoryIntentV1::NoNewRecord;
+    let err = no_history.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::UnsupportedRoute);
+    assert_eq!(err.field, FamilyFieldV1::General);
+    assert_eq!(
+        err.diagnostic,
+        "Plane creation applies within the existing single Undo record"
+    );
+    assert_eq!(err.correlation, Some(plan.correlation));
+    assert_eq!(err.schema_version, 1);
+    assert!(!err.retryable);
+
+    // Control: the unmutated plan still validates.
+    plan.validate().unwrap();
+}
+
+#[test]
+fn stale_service_replies_are_rejected_without_advancing() {
+    let (mut d, _) = Driver::begin(61, ConstructionMode::Default);
+    d.point([0.0, 0.0, 0.0]);
+    d.point([2.0, 3.0, 0.0]);
+    let first = d.session.pending_service_request().unwrap().correlation;
+    assert_eq!(first.service_request_id, 1);
+    let before = d.session.clone();
+
+    // Stale service reply: a base revision from the future is still
+    // not the session's revision.
+    let err = d
+        .session
+        .feed(EventV1 {
+            schema_version: 1,
+            correlation: corr(61, d.next),
+            value: EventValueV1::ServiceReply(ServiceReplyV1 {
+                schema_version: 1,
+                correlation: ServiceCorrelationV1 {
+                    base_revision: 8,
+                    ..first
+                },
+                result: resolved(RECT_2X3),
+            }),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::StaleRevision);
+    assert_eq!(d.session, before);
+
+    // A named refusal whose own correlation is stale (revision 6, not
+    // the session's 7) is a reply mismatch, pending request intact.
+    let stale_refusal = match refusal("try again", true) {
+        FamilyServiceResultV1::NamedRefusal { error } => ErrorV1 {
+            correlation: Some(CorrelationV1 {
+                document_revision: 6,
+                ..corr(61, 3)
+            }),
+            ..error
+        },
+        other => panic!("expected NamedRefusal, got {other:?}"),
+    };
+    let err = d
+        .session
+        .feed(EventV1 {
+            schema_version: 1,
+            correlation: corr(61, d.next),
+            value: EventValueV1::ServiceReply(ServiceReplyV1 {
+                schema_version: 1,
+                correlation: first,
+                result: FamilyServiceResultV1::NamedRefusal {
+                    error: stale_refusal,
+                },
+            }),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::ReplyMismatch);
+    assert_eq!(d.session, before);
+
+    // The well-formed retryable refusal is accepted exactly once and
+    // returns to the final prompt with nothing outstanding.
+    let step = d.reply_with(first, refusal("try again", true));
+    assert!(matches!(
+        step.outcome,
+        StepOutcomeV1::Refused {
+            terminal: false,
+            ..
+        }
+    ));
+    assert!(d.session.pending_service_request().is_none());
+    assert!(!d.session.is_closed());
+
+    // Replaying that accepted reply while nothing is outstanding is
+    // stale: rejected, watermark and state unchanged.
+    let before = d.session.clone();
+    let err = d
+        .session
+        .feed(EventV1 {
+            schema_version: 1,
+            correlation: corr(61, d.next),
+            value: EventValueV1::ServiceReply(ServiceReplyV1 {
+                schema_version: 1,
+                correlation: first,
+                result: refusal("try again", true),
+            }),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::UnexpectedService);
+    assert_eq!(d.session, before);
+
+    // The corrected answer issues a fresh request (id 2); the stale
+    // id-1 reply no longer matches the outstanding request.
+    let step = d.point([2.0, 4.0, 0.0]);
+    let second = request_of(&step).correlation;
+    assert_eq!(second.service_request_id, 2);
+    let before = d.session.clone();
+    let err = d
+        .session
+        .feed(EventV1 {
+            schema_version: 1,
+            correlation: corr(61, d.next),
+            value: EventValueV1::ServiceReply(ServiceReplyV1 {
+                schema_version: 1,
+                correlation: first,
+                result: resolved(RECT_2X3),
+            }),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::ReplyMismatch);
+    assert_eq!(d.session, before);
+
+    // A correct service correlation wrapped in a stale event
+    // correlation (document_revision 8, not the session's 7) is
+    // rejected before the reply is even considered.
+    let err = d
+        .session
+        .feed(EventV1 {
+            schema_version: 1,
+            correlation: CorrelationV1 {
+                document_revision: 8,
+                ..corr(61, d.next)
+            },
+            value: EventValueV1::ServiceReply(ServiceReplyV1 {
+                schema_version: 1,
+                correlation: second,
+                result: resolved(RECT_2X3),
+            }),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::StaleRevision);
+    assert_eq!(d.session, before);
+
+    // The corrected reply succeeds exactly once; replaying it after
+    // Ready hits the closed session.
+    let plan = plan_of(&d.reply_with(second, resolved(RECT_2X3)));
+    plan.validate().unwrap();
+    assert_eq!(plan.correlation.session_id, 61);
+    assert!(d.session.is_closed());
+    let err = d
+        .session
+        .feed(EventV1 {
+            schema_version: 1,
+            correlation: corr(61, d.next),
+            value: EventValueV1::ServiceReply(ServiceReplyV1 {
+                schema_version: 1,
+                correlation: second,
+                result: resolved(RECT_2X3),
+            }),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::AlreadyComplete);
+}
+
+fn assert_surface_plan(plan: &PlanV1, session_id: u64, corners: [Point3; 4]) {
+    plan.validate().unwrap();
+    assert_eq!(plan.correlation.session_id, session_id);
+    assert_eq!(plan.correlation.document_id, DOC);
+    assert_eq!(plan.correlation.document_revision, 7);
+    assert!(plan.expected_operands.is_empty());
+    assert!(plan.consume_ids.is_empty());
+    assert_eq!(
+        plan.history_intent,
+        HistoryIntentV1::ExistingSingleRecordOnApply
+    );
+    let FamilyPlanV1::PlaneSurface {
+        corners: got,
+        producer,
+    } = &plan.family;
+    assert_eq!(*got, corners);
+    assert_eq!(*producer, PlaneProducerV1::ExactPlanarFace);
+    assert_ne!(*producer, PlaneProducerV1::RectangleCurve);
+}
+
+#[test]
+fn independent_plane_sessions_emit_distinct_valid_surface_plans() {
+    // Default branch, two corners: a 5x3 plane at z=0 (area 15).
+    let (mut d, _) = Driver::begin(51, ConstructionMode::Default);
+    d.point([1.0, 1.0, 0.0]);
+    d.point([6.0, 4.0, 0.0]);
+    let default_corners = [
+        [1.0, 1.0, 0.0],
+        [6.0, 1.0, 0.0],
+        [6.0, 4.0, 0.0],
+        [1.0, 4.0, 0.0],
+    ];
+    let default_plan = plan_of(&d.reply(resolved(default_corners)));
+    assert_surface_plan(&default_plan, 51, default_corners);
+    assert!(d.session.is_closed());
+
+    // Typed-length branch, Width Enter: a 4x4 square (area 16).
+    let (mut d, _) = Driver::begin(52, ConstructionMode::Default);
+    d.point([10.0, 10.0, 0.0]);
+    d.parsed(ParsedInputV1::Scalar(4.0));
+    d.parsed(ParsedInputV1::Enter);
+    let typed_corners = [
+        [10.0, 10.0, 0.0],
+        [14.0, 10.0, 0.0],
+        [14.0, 14.0, 0.0],
+        [10.0, 14.0, 0.0],
+    ];
+    let typed_plan = plan_of(&d.reply(resolved(typed_corners)));
+    assert_surface_plan(&typed_plan, 52, typed_corners);
+    assert!(d.session.is_closed());
+
+    // Three-point branch: a 3x2 plane at z=5 (area 6).
+    let (mut d, _) = Driver::begin(53, ConstructionMode::ThreePoint);
+    d.point([0.0, 0.0, 5.0]);
+    d.point([3.0, 0.0, 5.0]);
+    d.point([3.0, 2.0, 5.0]);
+    let three_point_corners = [
+        [0.0, 0.0, 5.0],
+        [3.0, 0.0, 5.0],
+        [3.0, 2.0, 5.0],
+        [0.0, 2.0, 5.0],
+    ];
+    let three_point_plan = plan_of(&d.reply(resolved(three_point_corners)));
+    assert_surface_plan(&three_point_plan, 53, three_point_corners);
+    assert!(d.session.is_closed());
+
+    // Vertical branch, typed height 2 over a 7-long edge (area 14).
+    let (mut d, _) = Driver::begin(54, ConstructionMode::Vertical);
+    d.point([0.0, 0.0, 0.0]);
+    d.point([7.0, 0.0, 0.0]);
+    d.parsed(ParsedInputV1::Scalar(2.0));
+    d.point([0.0, 0.0, -1.0]);
+    let vertical_corners = [
+        [0.0, 0.0, 0.0],
+        [7.0, 0.0, 0.0],
+        [7.0, 0.0, 2.0],
+        [0.0, 0.0, 2.0],
+    ];
+    let vertical_plan = plan_of(&d.reply(resolved(vertical_corners)));
+    assert_surface_plan(&vertical_plan, 54, vertical_corners);
+    assert!(d.session.is_closed());
+
+    // The four results are independent: distinct sessions and
+    // corners, so no session's answer leaked into another's plan.
+    let plans = [
+        &default_plan,
+        &typed_plan,
+        &three_point_plan,
+        &vertical_plan,
+    ];
+    for (i, a) in plans.iter().enumerate() {
+        for b in &plans[i + 1..] {
+            assert_ne!(a.correlation.session_id, b.correlation.session_id);
+            assert_ne!(a.family, b.family);
+        }
+    }
+}
