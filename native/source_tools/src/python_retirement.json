@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "display-mesh-spec-polygons-and-face-count",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "DisplayMeshSpec.polygons",
+        "DisplayMeshSpec.face_count"
+      ],
+      "bytes": 965,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_mesh_record.rs narwhal_pure_core_preview_mesh_record_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: DisplayMeshSpec.polygons and DisplayMeshSpec.face_count route fail-closed to narwhal_pure_core_preview_mesh_record_v1 via narwhal3d/native_preview.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_mesh_record.rs",
+          "spike/test_async_display_host.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_mesh_record.rs canonical_tri omits sort_unstable (counting reversed duplicates as distinct ordered tuples): literal_control_raw_faces_preserve_order_and_count_unique_valid and literal_control_bulk_triangles_two_give_offsets_0_3_6 RED"
+        ]
+      },
+      "issue": 759,
+      "note": "Inline retirement: deleted the Python/NumPy polygon offset accumulation (np.fromiter/np.cumsum/itertools.chain/np.arange) and Python frozenset face-counting loop from DisplayMeshSpec.polygons and DisplayMeshSpec.face_count; thin wrappers remain to adapt DisplayMeshSpec to narwhal3d/native_preview.py."
     }
   ]
 }
