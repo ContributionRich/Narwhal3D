@@ -15656,7 +15656,8 @@ class LengthCmd(Command):
     def _format(ctx, items):
         unit = ""
         try:
-            unit = " " + ctx.model.unit_system().lower()
+            label = _model_unit_label(ctx.model)
+            unit = f" {label}" if label else ""
         except Exception:  # noqa: BLE001
             unit = ""
         if len(items) == 1:
@@ -15669,6 +15670,16 @@ class LengthCmd(Command):
         return f"Cumulative length = {total:.10g}{unit} for {len(items)} curves"
 
 
+def _model_unit_label(model):
+    """Display label for the model's current unit system (custom name or lowercase unit)."""
+    if model is None:
+        return ""
+    display_getter = getattr(model, "unit_display_name", None)
+    if callable(display_getter):
+        return display_getter()
+    return model.unit_system().lower()
+
+
 def _report_unit(ctx, choice):
     """``(factor, plural unit name)`` from model length to the `Units` choice (Area's names)."""
     from . import units as _units
@@ -15678,7 +15689,15 @@ def _report_unit(ctx, choice):
         model_unit = None
     chosen = AreaCmd._UNIT_KEYS.get(choice)
     if chosen is None or model_unit is None:
-        return 1.0, (model_unit or "").lower()
+        try:
+            label = _model_unit_label(getattr(ctx, "model", None))
+        except Exception:  # noqa: BLE001
+            label = (model_unit or "").lower()
+        return 1.0, label
+    upm_getter = getattr(ctx.model, "custom_units_per_meter", None)
+    upm = upm_getter() if callable(upm_getter) else None
+    if upm is not None:
+        return _units.scale_factor(model_unit, chosen, units_per_meter=upm), chosen.lower()
     custom_getter = getattr(ctx.model, "custom_unit_scale", None)
     custom_scale = custom_getter() if callable(custom_getter) else None
     return _units.scale_factor(model_unit, chosen, meters_per_custom=custom_scale), chosen.lower()
@@ -15859,7 +15878,8 @@ class DistanceCmd(Command):
         xy = _math.degrees(_math.atan2(dy, dx)) if (dx or dy) else 0.0
         elevation = _math.degrees(_math.atan2(dz, _math.hypot(dx, dy))) if d else 0.0
         try:
-            unit = " " + ctx.model.unit_system().lower()
+            label = _model_unit_label(ctx.model)
+            unit = f" {label}" if label else ""
         except Exception:  # noqa: BLE001
             unit = ""
 
@@ -17582,7 +17602,8 @@ class RadiusCmd(_CurvatureRadiusCmd):
                     circle = None
             if circle is not None:
                 try:
-                    unit = " " + ctx.model.unit_system().lower()
+                    label = _model_unit_label(ctx.model)
+                    unit = f" {label}" if label else ""
                 except Exception:  # noqa: BLE001
                     unit = ""
                 r = float(circle.Radius)
@@ -20005,18 +20026,19 @@ class UnitsCmd(Command):
     When a non-empty model changes unit systems (or custom scale), the command asks
     whether geometry should be scaled by the conversion factor. Units may be entered
     through common abbreviations such as ``mm``, ``in``, and ``ft``, ``Custom`` /
-    ``CustomUnits`` (which prompts for positive finite metres per custom unit), or
-    through names accepted by ``units.parse_unit``.
+    ``CustomUnits`` (which prompts for positive finite units per meter, matching
+    ``documentproperties/units.htm``), or through names accepted by ``units.parse_unit``.
 
     Enter at the unit prompt keeps the current unit, allowing an
-    ``AbsoluteTolerance``-only change. Enter at the scaling question accepts scaling.
-    Both settings are stored in the .3dm document and undo as one operation.
+    ``AbsoluteTolerance``-only or custom-unit ``Name`` change. Enter at the scaling
+    question accepts scaling. Settings are stored in the .3dm document and undo as
+    one operation.
 
-    Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
-    into the `.3dm` unit system header, so Narwhal 3D persists the scale in
-    ``Narwhal3D:CustomUnitScale`` document metadata; other applications reopening the
-    file will see ``CustomUnits`` with their own default scale. The custom unit
-    ``Name`` option is refused explicitly as not implemented yet.
+    Note (#68, #484): ``rhino3dm`` cannot write a custom unit's scale or name directly
+    into the `.3dm` unit system header, so Narwhal 3D persists them in
+    ``Narwhal3D:CustomUnitsPerMeter`` and ``Narwhal3D:CustomUnitName`` document
+    metadata; other applications reopening the file will see ``CustomUnits`` with
+    their own default scale.
     """
 
     name = "Units"
@@ -20027,31 +20049,41 @@ class UnitsCmd(Command):
                     help="Tolerance in model units used when creating new geometry "
                          "that cannot be absolutely accurate."),
         opts.Option("Name", opts.VALUE, value_kind="text",
-                    help="Custom unit display name (not implemented yet; tracked in #68)."),
+                    help="Custom unit display name (used with CustomUnits)."),
     )
 
     def __init__(self):
         super().__init__()
         self._current = None
-        self._current_custom = None
+        self._current_custom_upm = None
+        self._current_custom_name = None
         self._corrupt_custom_error = None
         self._new = None
         self._custom_scale = None
+        self._custom_name = None
         self._tolerance = None
 
     def begin(self, ctx):
         model = getattr(ctx, "model", None)
         if model is not None and hasattr(model, "unit_system"):
             self._current = model.unit_system()
-            custom_getter = getattr(model, "custom_unit_scale", None)
-            if callable(custom_getter):
+            upm_getter = getattr(model, "custom_units_per_meter", None)
+            if callable(upm_getter):
                 try:
-                    self._current_custom = custom_getter()
+                    self._current_custom_upm = upm_getter()
                 except ValueError as exc:
-                    self._current_custom = None
+                    self._current_custom_upm = None
                     self._corrupt_custom_error = str(exc)
-            self.steps[0] = (f"Model units <{self._current}>:", TEXT)
+            name_getter = getattr(model, "custom_unit_name", None)
+            if callable(name_getter):
+                try:
+                    self._current_custom_name = name_getter()
+                except ValueError:
+                    self._current_custom_name = None
+            display = self._current_custom_name or self._current
+            self.steps[0] = (f"Model units <{display}>:", TEXT)
             self.opt["AbsoluteTolerance"] = model.absolute_tolerance()
+            self.opt["Name"] = self._current_custom_name or ""
         return super().begin(ctx)
 
     def on_option_set(self, option, value, ctx):
@@ -20061,17 +20093,26 @@ class UnitsCmd(Command):
                 return "Units: the absolute tolerance must be greater than zero", False
             self._tolerance = float(value)
         elif option.name == "Name":
-            self.opt["Name"] = ""
-            return "Units: custom unit Name is not implemented yet (tracked in #68)", False
+            if self._new is not None and self._new != "CustomUnits":
+                self.opt["Name"] = ""
+                return "Units: custom unit Name is only valid with CustomUnits", False
+            from . import units
+            try:
+                validated = units.validate_custom_unit_name(str(value))
+            except ValueError as exc:
+                self.opt["Name"] = self._custom_name or self._current_custom_name or ""
+                return f"Units: {exc}", False
+            self._custom_name = validated
+            self.opt["Name"] = validated
         return None
 
     def _enter_default(self, ctx):
         if self.step_index == 0:
             return self._current or ""          # keep the unit
         if (self.step_index < len(self.steps)
-                and self.steps[self.step_index][0].startswith("Meters per custom unit")):
-            if self._current == "CustomUnits" and self._current_custom is not None:
-                return repr(self._current_custom)
+                and self.steps[self.step_index][0].startswith("Units per meter")):
+            if self._current == "CustomUnits" and self._current_custom_upm is not None:
+                return repr(self._current_custom_upm)
             return None
         return "Yes"                            # the scale question
 
@@ -20085,7 +20126,7 @@ class UnitsCmd(Command):
                 value = parse_number(raw)
             except ValueError as exc:
                 raise ValueError(f"invalid custom unit scale {raw!r}") from exc
-        return units_mod.validate_custom_scale(value)
+        return units_mod.validate_custom_units_per_meter(value)
 
     def execute(self, ctx: NarwhalContext):
         from . import units
@@ -20098,12 +20139,16 @@ class UnitsCmd(Command):
                 self.args.pop()
                 self.step_index = 0
                 return f"Units: {e}", False
+            if new != "CustomUnits" and self._custom_name is not None:
+                self.args.pop()
+                self.step_index = 0
+                return "Units: custom unit Name is only valid with CustomUnits", False
             self._new = new
             if new == "CustomUnits":
-                if self._current == "CustomUnits" and self._current_custom is not None:
-                    prompt = f"Meters per custom unit <{_num(self._current_custom)}>:"
+                if self._current == "CustomUnits" and self._current_custom_upm is not None:
+                    prompt = f"Units per meter <{_num(self._current_custom_upm)}>:"
                 else:
-                    prompt = "Meters per custom unit:"
+                    prompt = "Units per meter:"
                 self.steps.append((prompt, TEXT))
                 return None, False
         elif self._new == "CustomUnits" and self._custom_scale is None:
@@ -20117,27 +20162,27 @@ class UnitsCmd(Command):
         scale_step_index = 2 if self._new == "CustomUnits" else 1
         if len(self.steps) == scale_step_index:
             old = model.unit_system()
-            custom_getter = getattr(model, "custom_unit_scale", None)
-            old_custom = None
+            upm_getter = getattr(model, "custom_units_per_meter", None)
+            old_upm = None
             corrupt_err = None
-            if callable(custom_getter):
+            if callable(upm_getter):
                 try:
-                    old_custom = custom_getter()
+                    old_upm = upm_getter()
                 except ValueError as exc:
                     corrupt_err = str(exc)
-            unit_changed = (self._new != old) or (
+            scale_changed = (self._new != old) or (
                 self._new == "CustomUnits"
-                and (corrupt_err is not None or self._custom_scale != old_custom)
+                and (corrupt_err is not None or self._custom_scale != old_upm)
             )
             old_has_scale = (old in units.UNIT_SCALE_MM) or (
-                old == "CustomUnits" and old_custom is not None
+                old == "CustomUnits" and old_upm is not None
             )
-            if unit_changed and model.object_count() > 0 and old_has_scale:
+            if scale_changed and model.object_count() > 0 and old_has_scale:
                 factor = units.conversion_scale(
                     old,
                     self._new,
-                    from_meters_per_custom=old_custom,
-                    to_meters_per_custom=self._custom_scale,
+                    from_units_per_meter=old_upm,
+                    to_units_per_meter=self._custom_scale,
                 )
                 self.steps.append((
                     f"Model units change from {old} to {self._new}, scale model "
@@ -20157,22 +20202,40 @@ class UnitsCmd(Command):
     def _apply(self, ctx, scale):
         model = ctx.model
         old = model.unit_system()
-        custom_getter = getattr(model, "custom_unit_scale", None)
-        old_custom = None
+        upm_getter = getattr(model, "custom_units_per_meter", None)
+        old_upm = None
         corrupt_err = None
-        if callable(custom_getter):
+        if callable(upm_getter):
             try:
-                old_custom = custom_getter()
+                old_upm = upm_getter()
             except ValueError as exc:
                 corrupt_err = str(exc)
-        unit_changed = (self._new != old) or (
+        name_getter = getattr(model, "custom_unit_name", None)
+        old_name = None
+        if callable(name_getter):
+            try:
+                old_name = name_getter()
+            except ValueError:
+                old_name = None
+        scale_changed = (self._new != old) or (
             self._new == "CustomUnits"
-            and (corrupt_err is not None or self._custom_scale != old_custom)
+            and (corrupt_err is not None or self._custom_scale != old_upm)
         )
-        if not unit_changed and self._tolerance is None:
+        name_changed = (
+            self._new == "CustomUnits"
+            and self._custom_name is not None
+            and self._custom_name != old_name
+        )
+        effective_name = (
+            self._custom_name
+            if self._custom_name is not None
+            else (old_name if old == "CustomUnits" else None)
+        )
+        if not scale_changed and not name_changed and self._tolerance is None:
             if self._new == "CustomUnits":
+                label = effective_name or self._new
                 return (
-                    f"Model Units = {self._new} ({_num(self._custom_scale)} m/unit) "
+                    f"Model Units = {label} ({_num(self._custom_scale)} units/m) "
                     f"(unchanged)",
                     True,
                 )
@@ -20181,7 +20244,10 @@ class UnitsCmd(Command):
         try:
             if self._new == "CustomUnits":
                 factor = model.set_unit_system(
-                    self._new, scale=scale, meters_per_custom=self._custom_scale
+                    self._new,
+                    scale=scale,
+                    units_per_meter=self._custom_scale,
+                    custom_name=self._custom_name,
                 )
             else:
                 factor = model.set_unit_system(self._new, scale=scale)
@@ -20194,7 +20260,7 @@ class UnitsCmd(Command):
             if callable(rebuild):
                 rebuild()
         unit_label = (
-            f"{self._new} ({_num(self._custom_scale)} m/unit)"
+            f"{effective_name or self._new} ({_num(self._custom_scale)} units/m)"
             if self._new == "CustomUnits"
             else self._new
         )
@@ -20202,17 +20268,17 @@ class UnitsCmd(Command):
                f"absolute tolerance {_num(model.absolute_tolerance())}")
         if factor != 1.0:
             msg += f" (model scaled by {_num(factor)})"
-        elif unit_changed and model.object_count() > 0:
+        elif scale_changed and model.object_count() > 0:
             if corrupt_err is not None:
                 msg += f" (model NOT scaled -- {corrupt_err})"
             else:
                 msg += " (model NOT scaled -- the numbers are unchanged)"
         if self._new == "CustomUnits":
             msg += (
-                " [custom scale stored in Narwhal3D:CustomUnitScale metadata; "
-                "rhino3dm cannot write custom meters-per-unit to the .3dm unit "
-                "header, so other applications will see CustomUnits with their "
-                "own default scale; tracked in #68]"
+                " [custom unit scale/name stored in Narwhal3D:CustomUnitsPerMeter / "
+                "Narwhal3D:CustomUnitName metadata; rhino3dm cannot write custom units "
+                "to the .3dm unit header, so other applications will see CustomUnits "
+                "with their own default scale; tracked in #68]"
             )
         return msg, True
 

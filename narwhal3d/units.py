@@ -154,26 +154,37 @@ def _resolve(name, meters_per_custom=None):
     raise ValueError(f"unknown unit system {name!r}; valid: {valid}")
 
 
-def unit_scale_mm(name, meters_per_custom=None):
+def unit_scale_mm(name, meters_per_custom=None, *, units_per_meter=None):
     """How many millimetres one `name` is, or raise ValueError.
 
     See the module docstring for where each factor comes from. ``CustomUnits``
-    requires `meters_per_custom`.
+    requires `units_per_meter` or `meters_per_custom`.
     """
+    if units_per_meter is not None:
+        if meters_per_custom is not None:
+            raise ValueError("pass either units_per_meter or meters_per_custom, not both")
+        return _unit_mm_scale(name, units_per_meter=units_per_meter)
     return _resolve(name, meters_per_custom)
 
 
-def convert(value, from_unit, to_unit, meters_per_custom=None):
+def convert(value, from_unit, to_unit, meters_per_custom=None, *, units_per_meter=None):
     """A length in `from_unit` expressed in `to_unit`.
 
     Goes through millimetres, so any pair of fixed-scale units is exact up to
     floating point: ``mm = value * scale(from)`` then ``value = mm / scale(to)``.
-    ``CustomUnits`` may be either side, provided `meters_per_custom` is given.
+    ``CustomUnits`` may be either side, provided `units_per_meter` or
+    `meters_per_custom` is given.
     Raises ValueError for unknown units, non-unit placeholders, or a
     CustomUnits side without its scale.
     """
-    sf = _resolve(from_unit, meters_per_custom)
-    st = _resolve(to_unit, meters_per_custom)
+    if units_per_meter is not None:
+        if meters_per_custom is not None:
+            raise ValueError("pass either units_per_meter or meters_per_custom, not both")
+        sf = _unit_mm_scale(from_unit, units_per_meter=units_per_meter)
+        st = _unit_mm_scale(to_unit, units_per_meter=units_per_meter)
+    else:
+        sf = _resolve(from_unit, meters_per_custom)
+        st = _resolve(to_unit, meters_per_custom)
     return _unit_adapter("native_unit_ops").scale(float(value), sf, st)
 
 
@@ -240,14 +251,33 @@ def validate_custom_scale(meters_per_custom):
     return validated
 
 
-def _unit_mm_scale(name, meters_per_custom=None):
+def validate_custom_units_per_meter(units_per_meter):
+    """Validate `units_per_meter` in Rust and return it as a positive finite float."""
+    validated, _scale_mm = _unit_adapter(
+        "native_units_layer_states"
+    ).validate_custom_units_per_meter(units_per_meter)
+    return validated
+
+
+def validate_custom_unit_name(name):
+    """Validate and normalize a custom unit display name in Rust."""
+    return _unit_adapter("native_units_layer_states").validate_custom_unit_name(name)
+
+
+def _unit_mm_scale(name, meters_per_custom=None, units_per_meter=None):
     if name in UNIT_SCALE_MM:
         return UNIT_SCALE_MM[name]
     if name == "CustomUnits":
+        if meters_per_custom is not None and units_per_meter is not None:
+            raise ValueError("pass either units_per_meter or meters_per_custom, not both")
+        if units_per_meter is not None:
+            return _unit_adapter("native_units_layer_states").custom_units_per_meter_mm(
+                units_per_meter
+            )
         if meters_per_custom is None:
             raise ValueError(
-                "CustomUnits has no fixed scale; pass meters_per_custom "
-                "(the user's 'meters per custom unit')"
+                "CustomUnits has no fixed scale; pass units_per_meter "
+                "or meters_per_custom"
             )
         return _unit_adapter("native_units_layer_states").custom_unit_scale_mm(meters_per_custom)
     if name in NON_UNITS:
@@ -256,26 +286,50 @@ def _unit_mm_scale(name, meters_per_custom=None):
     raise ValueError(f"unknown unit system {name!r}; valid: {valid}")
 
 
-def conversion_scale(from_unit, to_unit, *, from_meters_per_custom=None, to_meters_per_custom=None):
+def conversion_scale(
+    from_unit,
+    to_unit,
+    *,
+    from_meters_per_custom=None,
+    to_meters_per_custom=None,
+    from_units_per_meter=None,
+    to_units_per_meter=None,
+):
     """Exact Rust-validated scale factor from `from_unit` to `to_unit`, supporting CustomUnits."""
-    sf = _unit_mm_scale(from_unit, from_meters_per_custom)
-    st = _unit_mm_scale(to_unit, to_meters_per_custom)
+    sf = _unit_mm_scale(from_unit, from_meters_per_custom, from_units_per_meter)
+    st = _unit_mm_scale(to_unit, to_meters_per_custom, to_units_per_meter)
     return _unit_adapter("native_units_layer_states").custom_unit_conversion_factor(sf, st)
 
 
-def scale_factor(from_unit, to_unit, meters_per_custom=None, to_meters_per_custom=None):
+def scale_factor(
+    from_unit,
+    to_unit,
+    meters_per_custom=None,
+    to_meters_per_custom=None,
+    *,
+    units_per_meter=None,
+    to_units_per_meter=None,
+):
     """The factor that keeps a model's PHYSICAL size when its unit changes: a length of 1
     `from_unit` becomes this many `to_unit` (mm -> in: 1/25.4). This is the `{2}` of
     the reference CAD application's "Model units change from {0} to {1}, scale model by {2}?"."""
-    if meters_per_custom is None and to_meters_per_custom is None:
+    if (
+        meters_per_custom is None
+        and to_meters_per_custom is None
+        and units_per_meter is None
+        and to_units_per_meter is None
+    ):
         return convert(1.0, from_unit, to_unit)
+    if to_meters_per_custom is None and to_units_per_meter is None:
+        to_meters_per_custom = meters_per_custom
+        to_units_per_meter = units_per_meter
     return conversion_scale(
         from_unit,
         to_unit,
         from_meters_per_custom=meters_per_custom,
-        to_meters_per_custom=(
-            to_meters_per_custom if to_meters_per_custom is not None else meters_per_custom
-        ),
+        to_meters_per_custom=to_meters_per_custom,
+        from_units_per_meter=units_per_meter,
+        to_units_per_meter=to_units_per_meter,
     )
 
 

@@ -36,6 +36,9 @@ LAYER_UNMAPPED = 0xFFFF_FFFF
 
 MIN_CUSTOM_UNIT_SCALE_M = 1e-9
 MAX_CUSTOM_UNIT_SCALE_M = 1e9
+MIN_CUSTOM_UNITS_PER_METER = 1e-9
+MAX_CUSTOM_UNITS_PER_METER = 1e9
+MAX_CUSTOM_UNIT_NAME_BYTES = 256
 
 _SENTINEL_U8 = 0xA5
 _SENTINEL_U32 = 0xCAFE_BABE
@@ -96,6 +99,20 @@ def _binding():
             validate_scale.argtypes = [ctypes.c_double, _F64P]
             validate_scale.restype = ctypes.c_int32
 
+            validate_upm = lib.narwhal_pure_core_validate_custom_units_per_meter_v1
+            validate_upm.argtypes = [ctypes.c_double, _F64P]
+            validate_upm.restype = ctypes.c_int32
+
+            validate_name = lib.narwhal_pure_core_validate_custom_unit_name_v1
+            validate_name.argtypes = [
+                _U8P,
+                ctypes.c_size_t,
+                _U8P,
+                ctypes.c_size_t,
+                _SIZEP,
+            ]
+            validate_name.restype = ctypes.c_int32
+
             conversion_factor = lib.narwhal_pure_core_custom_unit_conversion_factor_v1
             conversion_factor.argtypes = [ctypes.c_double, ctypes.c_double, _F64P]
             conversion_factor.restype = ctypes.c_int32
@@ -147,7 +164,15 @@ def _binding():
             raise NativeUnitsLayerStatesError(
                 f"required pure_core units/layer-states native library missing or stale: {path}: {exc}"
             ) from exc
-        exports = (validate_scale, conversion_factor, plan_import, remap_targets, remap_hierarchy)
+        exports = (
+            validate_scale,
+            conversion_factor,
+            plan_import,
+            remap_targets,
+            remap_hierarchy,
+            validate_upm,
+            validate_name,
+        )
         _cache = (signature, exports, lib)
         return exports
 
@@ -210,6 +235,119 @@ def validate_custom_unit_scale(meters_per_custom):
     """Validate `meters_per_custom` via Rust and return `(float_scale, scale_mm)`."""
     scale_mm = custom_unit_scale_mm(meters_per_custom)
     return float(meters_per_custom), scale_mm
+
+
+def custom_units_per_meter_mm(units_per_meter):
+    """Validate `units_per_meter` in Rust and return its millimetre scale (`1000 / units_per_meter`)."""
+    global _native_calls
+    value = _coerce_float(units_per_meter, "custom units per meter")
+    validate_upm = _binding()[5]
+    out_mm = _sentinel_f64()
+    _native_calls += 1
+    try:
+        rc = validate_upm(value, ctypes.byref(out_mm))
+    except (OSError, ctypes.ArgumentError) as exc:
+        raise NativeUnitsLayerStatesError(
+            f"native custom units-per-meter validation failed: {exc}"
+        ) from exc
+    if rc == _RC_REJECTED:
+        if not _untouched_f64(out_mm):
+            raise NativeUnitsLayerStatesError("native validation wrote output on refusal")
+        raise ValueError(
+            f"custom units per meter must be positive and finite (got {units_per_meter!r})"
+        )
+    if rc == _RC_OUT_OF_RANGE:
+        if not _untouched_f64(out_mm):
+            raise NativeUnitsLayerStatesError("native validation wrote output on range refusal")
+        raise ValueError(
+            f"custom units per meter out of supported range [{MIN_CUSTOM_UNITS_PER_METER:g}, "
+            f"{MAX_CUSTOM_UNITS_PER_METER:g}] units/meter (got {units_per_meter!r})"
+        )
+    if rc != _RC_OK:
+        if not _untouched_f64(out_mm):
+            raise NativeUnitsLayerStatesError("native validation wrote output on ABI error")
+        raise NativeUnitsLayerStatesError(
+            f"native custom units-per-meter validation error status {rc}"
+        )
+    scale_mm = out_mm.value
+    if not math.isfinite(scale_mm) or scale_mm <= 0.0:
+        raise NativeUnitsLayerStatesError(
+            "native validation returned non-positive/non-finite mm scale"
+        )
+    return scale_mm
+
+
+def validate_custom_units_per_meter(units_per_meter):
+    """Validate `units_per_meter` via Rust and return `(float_scale, scale_mm)`."""
+    scale_mm = custom_units_per_meter_mm(units_per_meter)
+    return float(units_per_meter), scale_mm
+
+
+def validate_custom_unit_name(name):
+    """Validate and normalize a custom unit display name in Rust."""
+    global _native_calls
+    if not isinstance(name, str):
+        raise ValueError(f"custom unit name must be a non-empty string (got {name!r})")
+    try:
+        raw = name.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"custom unit name must be valid UTF-8: {exc}") from exc
+    if len(raw) > _MAX_STATE_NAME_BYTES:
+        raise ValueError(
+            f"custom unit name exceeds maximum length of {MAX_CUSTOM_UNIT_NAME_BYTES} bytes"
+        )
+    validate_name = _binding()[6]
+    raw_buf = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw) if raw else None
+    raw_ptr = ctypes.cast(raw_buf, _U8P) if raw_buf is not None else ctypes.cast(0, _U8P)
+    out_len = ctypes.c_size_t(_SENTINEL_LEN)
+    _native_calls += 1
+    try:
+        rc = validate_name(raw_ptr, len(raw), ctypes.cast(0, _U8P), 0, ctypes.byref(out_len))
+    except (OSError, ctypes.ArgumentError) as exc:
+        raise NativeUnitsLayerStatesError(
+            f"native custom unit name validation failed: {exc}"
+        ) from exc
+    if rc == _RC_REJECTED:
+        if out_len.value != _SENTINEL_LEN:
+            raise NativeUnitsLayerStatesError("native name validation wrote output on refusal")
+        raise ValueError("custom unit name must not be empty")
+    if rc == _RC_INVALID_INCOMING:
+        if out_len.value != _SENTINEL_LEN:
+            raise NativeUnitsLayerStatesError("native name validation wrote output on refusal")
+        raise ValueError(f"custom unit name must not contain control characters (got {name!r})")
+    if rc == _RC_OUT_OF_RANGE:
+        if out_len.value != _SENTINEL_LEN:
+            raise NativeUnitsLayerStatesError("native name validation wrote output on refusal")
+        raise ValueError(
+            f"custom unit name exceeds maximum length of {MAX_CUSTOM_UNIT_NAME_BYTES} bytes"
+        )
+    if rc != _RC_SHORT:
+        if out_len.value != _SENTINEL_LEN:
+            raise NativeUnitsLayerStatesError("native name validation wrote output on ABI error")
+        raise NativeUnitsLayerStatesError(
+            f"native custom unit name validation error status {rc}"
+        )
+    needed = int(out_len.value)
+    if needed <= 0 or needed > MAX_CUSTOM_UNIT_NAME_BYTES:
+        raise NativeUnitsLayerStatesError(
+            f"native custom unit name returned out-of-range length {needed}"
+        )
+    out_buf = (ctypes.c_uint8 * needed)(*([_SENTINEL_U8] * needed))
+    out_len2 = ctypes.c_size_t(_SENTINEL_LEN)
+    _native_calls += 1
+    try:
+        rc2 = validate_name(
+            raw_ptr, len(raw), ctypes.cast(out_buf, _U8P), needed, ctypes.byref(out_len2)
+        )
+    except (OSError, ctypes.ArgumentError) as exc:
+        raise NativeUnitsLayerStatesError(
+            f"native custom unit name validation failed: {exc}"
+        ) from exc
+    if rc2 != _RC_OK or int(out_len2.value) != needed:
+        raise NativeUnitsLayerStatesError(
+            f"native custom unit name write pass failed (rc={rc2}, len={out_len2.value})"
+        )
+    return bytes(out_buf).decode("utf-8")
 
 
 def custom_unit_conversion_factor(from_mm, to_mm):
