@@ -13498,7 +13498,7 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         col.prop(self, "delete_input")
         col.prop(self, "current_layer")
         col.prop(self, "preserve_tangents")
-        col.label(text=f"Span count: {self.point_count if _rebuild_window["closed"] else max(1, self.point_count - self.degree)}")
+        col.label(text="Span count: {}".format(self.point_count if _rebuild_window["closed"] else max(1, self.point_count - self.degree)))
         col.label(text=_rebuild_window["message"])
         col.operator("narwhal.rebuild_preview", text="Preview")
         col.label(text="Master curve / SubD-friendly / surface rebuild:")
