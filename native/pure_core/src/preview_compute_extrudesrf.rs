@@ -9,7 +9,7 @@
 //! or manufacturing geometry.
 
 use std::mem::{align_of, size_of};
-use std::slice;
+use std::ptr;
 
 /// Maximum number of input edge polylines accepted in one preview packet.
 pub const MAX_INPUT_EDGES: usize = 100_000;
@@ -268,24 +268,17 @@ pub fn compute_extrudesrf_preview(
     compute_extrudesrf_packet(&edge_coords, &edge_offsets, &corner_coords, &params, flags)
 }
 
-fn nonnull_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
-        return None;
-    }
-    let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
-    let start = ptr as usize;
-    let end = start.checked_add(bytes)?;
-    Some((start, end))
-}
-
-fn optional_range<T>(ptr: *const T, len: usize) -> Result<Option<(usize, usize)>, i32> {
+fn byte_range<T>(ptr: *const T, len: usize) -> Result<Option<(usize, usize)>, i32> {
     if len == 0 {
         return Ok(None);
     }
-    nonnull_range(ptr, len).map(Some).ok_or(-1)
+    if !crate::raw_span_is_valid(ptr, len) {
+        return Err(-1);
+    }
+    let start = ptr as usize;
+    let bytes = len.checked_mul(size_of::<T>()).ok_or(-1)?;
+    let end = start.checked_add(bytes).ok_or(-1)?;
+    Ok(Some((start, end)))
 }
 
 fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
@@ -327,7 +320,10 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_extrudesrf_v1(
     out_row_offsets_cap: usize,
     metadata: *mut ExtrudeSrfPacketMetadata,
 ) -> i32 {
-    let Some(meta_range) = nonnull_range(metadata.cast_const(), 1) else {
+    let Some(meta_range) = (match byte_range(metadata.cast_const(), 1) {
+        Ok(r) => r,
+        Err(e) => return e,
+    }) else {
         return -1;
     };
     if params.is_null() || !(params as usize).is_multiple_of(align_of::<f64>()) {
@@ -361,27 +357,29 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_extrudesrf_v1(
         return -2;
     }
 
-    let Some(params_range) = nonnull_range(params, params_len) else {
+    let Some(params_range) = (match byte_range(params, params_len) {
+        Ok(r) => r,
+        Err(e) => return e,
+    }) else {
         return -1;
     };
-    let edge_coords_range = match optional_range(edge_coords, edge_coords_len) {
+    let edge_coords_range = match byte_range(edge_coords, edge_coords_len) {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let edge_offsets_range = match optional_range(edge_offsets, edge_offsets_len) {
+    let edge_offsets_range = match byte_range(edge_offsets, edge_offsets_len) {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let corner_coords_range = match optional_range(corner_coords, corner_coords_len) {
+    let corner_coords_range = match byte_range(corner_coords, corner_coords_len) {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let out_coords_range = match optional_range(out_coords.cast_const(), out_coords_cap) {
+    let out_coords_range = match byte_range(out_coords.cast_const(), out_coords_cap) {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let out_offsets_range = match optional_range(out_row_offsets.cast_const(), out_row_offsets_cap)
-    {
+    let out_offsets_range = match byte_range(out_row_offsets.cast_const(), out_row_offsets_cap) {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -414,21 +412,22 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_extrudesrf_v1(
         }
     }
 
-    let params_slice = unsafe { slice::from_raw_parts(params, params_len) };
-    let edge_coords_slice = if edge_coords_len == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(edge_coords, edge_coords_len) }
+    let Some(params_slice) = (unsafe { crate::checked_slice(params, params_len) }) else {
+        return -1;
     };
-    let edge_offsets_slice = if edge_offsets_len == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(edge_offsets, edge_offsets_len) }
+    let Some(edge_coords_slice) = (unsafe { crate::checked_slice(edge_coords, edge_coords_len) })
+    else {
+        return -1;
     };
-    let corner_coords_slice = if corner_coords_len == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(corner_coords, corner_coords_len) }
+    let Some(edge_offsets_slice) =
+        (unsafe { crate::checked_slice(edge_offsets, edge_offsets_len) })
+    else {
+        return -1;
+    };
+    let Some(corner_coords_slice) =
+        (unsafe { crate::checked_slice(corner_coords, corner_coords_len) })
+    else {
+        return -1;
     };
 
     let rows = match compute_extrudesrf_packet(
@@ -467,31 +466,44 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_extrudesrf_v1(
 
     if out_coords_cap < meta.values || out_row_offsets_cap < needed_offsets {
         unsafe {
-            *metadata = meta;
+            ptr::write(metadata, meta);
         }
         return -3;
     }
 
     if meta.values != 0 {
-        let out_c = unsafe { slice::from_raw_parts_mut(out_coords, meta.values) };
-        for (dst, value) in out_c.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *value;
+        let mut idx = 0usize;
+        for row in &rows {
+            for p in row {
+                // SAFETY: `out_coords` was validated with `raw_span_is_valid` for
+                // `out_coords_cap >= meta.values`, is disjoint from all other buffers,
+                // and `idx + 3 <= meta.values`. Raw writes avoid forming `&mut [f64]`
+                // over uninitialized (`MaybeUninit`) caller storage.
+                unsafe {
+                    ptr::copy_nonoverlapping(p.as_ptr(), out_coords.add(idx), 3);
+                }
+                idx += 3;
+            }
         }
     }
     if needed_offsets != 0 {
-        let out_o = unsafe { slice::from_raw_parts_mut(out_row_offsets, needed_offsets) };
-        if let Some(first) = out_o.first_mut() {
-            *first = 0;
+        // SAFETY: `out_row_offsets` was validated with `raw_span_is_valid` for
+        // `out_row_offsets_cap >= needed_offsets`, is disjoint from all other buffers,
+        // and `ptr::write` avoids forming `&mut [usize]` over uninitialized storage.
+        unsafe {
+            ptr::write(out_row_offsets, 0);
         }
         let mut acc = 0usize;
-        for (dst, row) in out_o.iter_mut().skip(1).zip(rows.iter()) {
+        for (i, row) in rows.iter().enumerate() {
             acc += row.len();
-            *dst = acc;
+            unsafe {
+                ptr::write(out_row_offsets.add(i + 1), acc);
+            }
         }
     }
 
     unsafe {
-        *metadata = meta;
+        ptr::write(metadata, meta);
     }
     0
 }

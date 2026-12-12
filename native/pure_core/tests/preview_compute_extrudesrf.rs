@@ -3,6 +3,8 @@
 //! Independent literal controls, refusal/error cases, and transactional C ABI
 //! tests for `preview_compute_extrudesrf`.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_extrudesrf::{
     compute_extrudesrf_packet, compute_extrudesrf_preview, narwhal_pure_core_preview_extrudesrf_v1,
     ExtrudeSrfPacketMetadata, Point, FLAG_BOTH_SIDES, MAX_INPUT_CORNERS, MAX_INPUT_EDGES,
@@ -721,5 +723,201 @@ fn c_abi_two_pass_transactional_and_pointer_safety() {
             ),
             -2
         );
+    }
+}
+
+#[test]
+fn c_abi_accepts_uninit_outputs_and_preserves_short_and_error_sentinels() {
+    let (edges, corners) = planar_square_fixture();
+    let (edge_coords, edge_offsets) = flatten_edges(&edges);
+    let corner_coords = flatten_points(&corners);
+    let params = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 9.0, 8.0, -3.0];
+
+    unsafe {
+        // 1. Uninitialized metadata on pass-1 capacity query (-3).
+        let mut meta_uninit = MaybeUninit::<ExtrudeSrfPacketMetadata>::uninit();
+        let code = narwhal_pure_core_preview_extrudesrf_v1(
+            edge_coords.as_ptr(),
+            edge_coords.len(),
+            edge_offsets.as_ptr(),
+            edge_offsets.len(),
+            corner_coords.as_ptr(),
+            corner_coords.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            meta_uninit.as_mut_ptr(),
+        );
+        assert_eq!(code, -3);
+        let queried = meta_uninit.assume_init();
+        assert_eq!(
+            queried,
+            ExtrudeSrfPacketMetadata {
+                values: 72,
+                rows: 12
+            }
+        );
+
+        // 2. Uninitialized output storage (MaybeUninit::uninit) on pass-2 succeeds (0).
+        // Trailing spare capacity holds distinct sentinels to verify no out-of-range writes.
+        let mut out_coords = vec![MaybeUninit::<f64>::uninit(); 76];
+        for (i, slot) in out_coords.iter_mut().enumerate().skip(72) {
+            slot.write(900.0 + i as f64);
+        }
+        let mut out_offsets = vec![MaybeUninit::<usize>::uninit(); 15];
+        for (i, slot) in out_offsets.iter_mut().enumerate().skip(13) {
+            slot.write(8000 + i);
+        }
+        let mut meta2_uninit = MaybeUninit::<ExtrudeSrfPacketMetadata>::uninit();
+        let code = narwhal_pure_core_preview_extrudesrf_v1(
+            edge_coords.as_ptr(),
+            edge_coords.len(),
+            edge_offsets.as_ptr(),
+            edge_offsets.len(),
+            corner_coords.as_ptr(),
+            corner_coords.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            out_coords.as_mut_ptr().cast::<f64>(),
+            out_coords.len(),
+            out_offsets.as_mut_ptr().cast::<usize>(),
+            out_offsets.len(),
+            meta2_uninit.as_mut_ptr(),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(meta2_uninit.assume_init(), queried);
+
+        let coords_init: Vec<f64> = out_coords[..72].iter().map(|v| v.assume_init()).collect();
+        let offsets_init: Vec<usize> = out_offsets[..13].iter().map(|v| v.assume_init()).collect();
+        assert_eq!(
+            offsets_init,
+            vec![0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]
+        );
+        assert_eq!(&coords_init[0..6], &[0.0, 0.0, 3.0, 2.0, 0.0, 3.0]);
+        assert_eq!(
+            &coords_init[16 * 3..18 * 3],
+            &[0.0, 0.0, 3.0, 0.0, 0.0, -3.0]
+        );
+        for (i, slot) in out_coords.iter().enumerate().skip(72) {
+            assert_eq!(slot.assume_init(), 900.0 + i as f64);
+        }
+        for (i, slot) in out_offsets.iter().enumerate().skip(13) {
+            assert_eq!(slot.assume_init(), 8000 + i);
+        }
+
+        // 3. Short-buffer (-3) and error (-1, -2) sentinel controls.
+        let mut sent_coords: Vec<f64> = (0..72).map(|i| 1000.0 + i as f64).collect();
+        let mut sent_offsets: Vec<usize> = (0..13).map(|i| 5000 + i).collect();
+        let sentinel_meta = ExtrudeSrfPacketMetadata {
+            values: 0xDEAD,
+            rows: 0xBEEF,
+        };
+
+        // Short coords cap -> -3: uninit metadata is initialized, output sentinels untouched.
+        let mut short_meta = MaybeUninit::<ExtrudeSrfPacketMetadata>::uninit();
+        let code = narwhal_pure_core_preview_extrudesrf_v1(
+            edge_coords.as_ptr(),
+            edge_coords.len(),
+            edge_offsets.as_ptr(),
+            edge_offsets.len(),
+            corner_coords.as_ptr(),
+            corner_coords.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            sent_coords.as_mut_ptr(),
+            71,
+            sent_offsets.as_mut_ptr(),
+            13,
+            short_meta.as_mut_ptr(),
+        );
+        assert_eq!(code, -3);
+        assert_eq!(short_meta.assume_init(), queried);
+        assert!(sent_coords
+            .iter()
+            .enumerate()
+            .all(|(i, &v)| v == 1000.0 + i as f64));
+        assert!(sent_offsets.iter().enumerate().all(|(i, &v)| v == 5000 + i));
+
+        // Short offsets cap -> -3: metadata written, output sentinels untouched.
+        let mut short_meta2 = MaybeUninit::<ExtrudeSrfPacketMetadata>::uninit();
+        let code = narwhal_pure_core_preview_extrudesrf_v1(
+            edge_coords.as_ptr(),
+            edge_coords.len(),
+            edge_offsets.as_ptr(),
+            edge_offsets.len(),
+            corner_coords.as_ptr(),
+            corner_coords.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            sent_coords.as_mut_ptr(),
+            72,
+            sent_offsets.as_mut_ptr(),
+            12,
+            short_meta2.as_mut_ptr(),
+        );
+        assert_eq!(code, -3);
+        assert_eq!(short_meta2.assume_init(), queried);
+        assert!(sent_coords
+            .iter()
+            .enumerate()
+            .all(|(i, &v)| v == 1000.0 + i as f64));
+        assert!(sent_offsets.iter().enumerate().all(|(i, &v)| v == 5000 + i));
+
+        // Error -1 (overlap) -> zero writes to metadata or output sentinels.
+        let mut err_meta = sentinel_meta;
+        let code = narwhal_pure_core_preview_extrudesrf_v1(
+            edge_coords.as_ptr(),
+            edge_coords.len(),
+            edge_offsets.as_ptr(),
+            edge_offsets.len(),
+            corner_coords.as_ptr(),
+            corner_coords.len(),
+            params.as_ptr(),
+            params.len(),
+            FLAG_BOTH_SIDES,
+            sent_coords.as_mut_ptr(),
+            72,
+            sent_coords.as_mut_ptr() as *mut usize,
+            13,
+            &mut err_meta,
+        );
+        assert_eq!(code, -1);
+        assert_eq!(err_meta, sentinel_meta);
+        assert!(sent_coords
+            .iter()
+            .enumerate()
+            .all(|(i, &v)| v == 1000.0 + i as f64));
+
+        // Error -2 (unknown flag) -> zero writes to metadata or output sentinels.
+        let code = narwhal_pure_core_preview_extrudesrf_v1(
+            edge_coords.as_ptr(),
+            edge_coords.len(),
+            edge_offsets.as_ptr(),
+            edge_offsets.len(),
+            corner_coords.as_ptr(),
+            corner_coords.len(),
+            params.as_ptr(),
+            params.len(),
+            0x40,
+            sent_coords.as_mut_ptr(),
+            72,
+            sent_offsets.as_mut_ptr(),
+            13,
+            &mut err_meta,
+        );
+        assert_eq!(code, -2);
+        assert_eq!(err_meta, sentinel_meta);
+        assert!(sent_coords
+            .iter()
+            .enumerate()
+            .all(|(i, &v)| v == 1000.0 + i as f64));
+        assert!(sent_offsets.iter().enumerate().all(|(i, &v)| v == 5000 + i));
     }
 }

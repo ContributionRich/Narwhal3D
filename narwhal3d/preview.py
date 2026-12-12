@@ -37,6 +37,7 @@ Nothing else needs to change because `ui.py` dispatches through that table.
 """
 from __future__ import annotations
 
+import logging
 import math
 
 #: how many segments a previewed full circle is drawn with. Enough to read as a
@@ -1958,6 +1959,14 @@ PREVIEWS_WITH_DOC = {
 }
 
 
+_preview_refusal = None
+
+
+def last_preview_refusal():
+    """Named refusal from the last `segments()` call when a required native preview failed, or None."""
+    return _preview_refusal
+
+
 def segments(name, args, cursor, plane, resolve=None, cmd=None):
     """The wireframe to draw for command `name`. Always returns a list.
 
@@ -1966,8 +1975,13 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
 
     Unknown commands, a missing cursor, or a command with no preview all yield
     ``[]`` -- "draw nothing" -- so adding previews can never break a command that
-    does not have one.
+    does not have one. Required-native failures (``NativePreviewError``) still
+    return ``[]`` for command safety, while logging a warning to
+    ``narwhal3d.preview`` and recording the named refusal in
+    :func:`last_preview_refusal` (reset on every call).
     """
+    global _preview_refusal
+    _preview_refusal = None
     if not name or cursor is None or plane is None:
         return []
     key = str(name).lower()
@@ -1976,6 +1990,10 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
     doc_fn = PREVIEWS_WITH_DOC.get(key)
     if fn is None and cmd_fn is None and doc_fn is None:
         return []
+    try:
+        from .native_preview import NativePreviewError
+    except ImportError:          # loaded standalone (tests / probes)
+        from native_preview import NativePreviewError
     try:
         variant = (_variant_preview(key, list(args or []), cursor, plane, cmd, resolve=resolve)
                    if cmd is not None else None)
@@ -1991,6 +2009,10 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
             out = doc_fn(args or [], tuple(cursor), plane, resolve, cmd=cmd)
         else:
             out = fn(args or [], tuple(cursor), plane)
+    except NativePreviewError as exc:
+        _preview_refusal = f"{key}: {exc}"
+        logging.getLogger("narwhal3d.preview").warning("preview %s refused: %s", key, exc)
+        return []
     except Exception:  # noqa: BLE001
         # A preview is cosmetic: never let it break the command it is previewing.
         return []
