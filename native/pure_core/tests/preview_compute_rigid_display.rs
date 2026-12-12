@@ -222,6 +222,43 @@ fn composition_order_and_trig_rotation_accuracy() {
     assert!(admit_and_compose_rigid(&tx5, Some(&REFLECTION_X))
         .expect("finite")
         .is_none());
+
+    // Two borderline-rigid matrices (each within 1e-9 orthogonality tolerance) whose
+    // product drifts past ORTHOGONALITY_TOL must refuse rigid reuse as a clean cache miss
+    // so downstream vertex application never sees a non-rigid cached matrix.
+    let mut borderline = IDENTITY;
+    borderline[0] = 1.0 + 3e-10; // (1 + 3e-10)^2 - 1 ~= 6e-10 <= 1e-9 (individually admitted)
+    assert!(admit_and_compose_rigid(&borderline, None)
+        .expect("finite")
+        .is_some());
+    // Composing two copies gives m[0] ~= 1 + 6e-10 => (m[0])^2 - 1 ~= 1.2e-9 > 1e-9 (cache miss)
+    assert!(admit_and_compose_rigid(&borderline, Some(&borderline))
+        .expect("finite")
+        .is_none());
+    let mut out_mat = [55.0_f64; 16];
+    let mut meta = RigidDisplayMeta {
+        admitted: 9,
+        vertex_count: 9,
+        coord_values: 9,
+    };
+    let st_drift = unsafe {
+        narwhal_pure_core_rigid_display_reuse_v1(
+            borderline.as_ptr(),
+            16,
+            borderline.as_ptr(),
+            16,
+            ptr::null(),
+            0,
+            out_mat.as_mut_ptr(),
+            16,
+            ptr::null_mut(),
+            0,
+            &mut meta,
+        )
+    };
+    assert_eq!(st_drift, STATUS_NOT_RIGID);
+    assert_eq!(meta.admitted, 0);
+    assert_eq!(out_mat, [55.0; 16]);
 }
 
 #[test]

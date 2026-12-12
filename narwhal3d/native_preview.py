@@ -235,7 +235,9 @@ def _flat_xyz(verts):
         if mv.ndim == 2:
             if mv.shape[1] != 3:
                 raise PreviewInputError("display vertices must have shape (N, 3)")
-            flat = mv.cast("d")
+            if mv.shape[0] == 0:
+                return array.array("d"), 0
+            flat = mv.cast("B").cast("d")
         elif mv.ndim == 1:
             if len(mv) % 3 != 0:
                 raise PreviewInputError("flat display vertices length must be a multiple of 3")

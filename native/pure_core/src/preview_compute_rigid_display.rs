@@ -137,7 +137,11 @@ pub fn admit_and_compose_rigid(
             if !is_proper_rigid(&p)? {
                 return Ok(None);
             }
-            Ok(Some(compose_mat4(&step, &p)?))
+            let composed = compose_mat4(&step, &p)?;
+            if !is_proper_rigid(&composed)? {
+                return Ok(None);
+            }
+            Ok(Some(composed))
         }
         None => Ok(Some(step)),
     }
