@@ -1445,7 +1445,11 @@
       "evidence": {
         "tests": [
           "spike/test_native_stl.py",
-          "native/pure_core/tests/stl_host_cases.rs"
+          "native/pure_core/tests/stl_host_cases.rs",
+          "native/pure_core/tests/stl_host_cases.rs::test_21_independent_ascii_and_binary_literal_decode_and_encode",
+          "native/pure_core/tests/stl_host_cases.rs::test_21_facet_normal_outward_and_zero_area_literal_contract",
+          "native/pure_core/tests/stl_name_prefix.rs::test_21_empty_name_tab_mixed_case_solid_and_latin1_truncation",
+          "native/pure_core/tests/stl_owned.rs::test_21_finite_f32_overflow_and_import_mesh_nonfinite_refusal"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
