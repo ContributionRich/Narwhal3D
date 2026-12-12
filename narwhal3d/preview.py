@@ -187,15 +187,9 @@ def preview_polyline(args, cursor, plane):
 
 
 def preview_srfpt(args, cursor, plane):
-    """`SrfPt` -- MEASURED (research_preview_14 P56): at corner 2 a rubber line from corner 1
-    to the cursor; at corner 3 the triangle 1-2-cursor; at corner 4 the outline 1-2-3-cursor
-    closed back to corner 1."""
-    pts = points_only(args)[:3]
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], cursor]]
-    return [pts + [cursor, pts[0]]]
+    """`SrfPt` -- display-only staged boundary; required Rust owns stage closure."""
+    from .native_preview import srfpt
+    return srfpt(points_only(args), cursor)
 
 
 #: How many straight segments to draw per control-point SPAN when previewing a

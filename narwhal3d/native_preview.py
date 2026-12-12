@@ -164,3 +164,73 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class SrfPtMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("offsets_len", C.c_size_t)]
+
+
+_srfpt_cache = None
+
+
+def _srfpt_binding():
+    global _srfpt_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _srfpt_cache is not None and _srfpt_cache[0] == key:
+        return _srfpt_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _srfpt_cache is not None and _srfpt_cache[0] == key:
+            return _srfpt_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_srfpt_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_double), C.POINTER(C.c_double),
+                           C.c_size_t, C.POINTER(C.c_size_t), C.c_size_t,
+                           C.POINTER(SrfPtMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required srfpt preview library missing or stale: {path}: {exc}") from exc
+        _srfpt_cache = key, fn
+        return fn
+
+
+def srfpt(points, cursor):
+    """Display-only SrfPt staged boundary packet; required Rust owns stage closure."""
+    global _native_calls
+    fn = _srfpt_binding()
+    pts = list(points or ())
+    if len(pts) > 1024:
+        raise PreviewInputError("srfpt preview pick count exceeds bound")
+    cur = _point(cursor)
+    flat = array.array("d", (c for p in pts for c in _point(p)))
+    cur_buf = (C.c_double * 3)(*cur)
+    picks_ptr = (C.c_double * len(flat)).from_buffer(flat) if flat else None
+    pos = (C.c_double * 15)()
+    offsets = (C.c_size_t * 2)()
+    meta = SrfPtMetadata()
+    code = fn(picks_ptr, len(pts), cur_buf, pos, 15, offsets, 2, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native srfpt preview refused nonfinite, malformed or excessive input")
+    if code != 0:
+        raise NativePreviewError(f"native srfpt preview protocol status {code}")
+    if meta.rows == 0:
+        if meta.values != 0 or meta.offsets_len != 0:
+            raise NativePreviewError("native srfpt preview returned invalid empty metadata")
+        _native_calls += 1
+        return []
+    if (meta.rows != 1 or meta.offsets_len != 2 or meta.values > 15 or
+            offsets[0] != 0 or offsets[1] * 3 != meta.values):
+        raise NativePreviewError("native srfpt preview returned invalid output metadata")
+    row = [(pos[i], pos[i + 1], pos[i + 2]) for i in range(0, meta.values, 3)]
+    _native_calls += 1
+    return [row]
