@@ -6,10 +6,29 @@
 //!
 //! The meridian defines a rational cubic profile profile(r, height) that is
 //! revolved around a specified axis to produce a vessel surface or solid.
-//! Caller-specified open/solid intent is honoured; closed-volume profiles that
-//! cannot prove solidity are refused by name rather than given invented caps.
+//! Caller-specified open/solid intent is honoured. An open profile requested as
+//! a solid is refused by name; a closed profile only carries solid intent, and
+//! the exact kernel must still prove airtightness/volume. This compiler never
+//! infers a closed volume from endpoint radii alone.
 
 use crate::modeling::{Action, Batch, Step};
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalized(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if length <= 1e-12 {
+        None
+    } else {
+        Some(v.map(|x| x / length))
+    }
+}
 
 /// A single meridian control point in radius/height coordinates with a weight.
 type MeridianControl = ([f64; 2], f64); // ((radius, height), weight)
@@ -34,8 +53,10 @@ type MeridianControl = ([f64; 2], f64); // ((radius, height), weight)
 /// - Knots must be non-decreasing with valid domain boundaries
 /// - No negative radius values in meridian controls
 /// - Axis must not be zero-length (start != end)
-/// - If `solid=true` and the profile start/end radii differ, refuse by name
-///   (open profile cannot form a solid without caps that cannot be proven)
+/// - If `solid=true` and the meridian endpoints do not coincide, refuse as an
+///   open profile. Matching endpoint radii alone do not prove a closed volume;
+///   even a closed profile only forwards solid intent, which the exact kernel
+///   must validate as an airtight solid.
 /// - Nonunit weights are passed through to the NURBS homogeneous controls
 pub fn compile_meridian_design(
     degree: usize,
@@ -83,9 +104,11 @@ pub fn compile_meridian_design(
     }
 
     // Axis must not be zero-length: direction check (non-zero vector)
-    let axis_dir: [f64; 3] = [axis_end[0] - axis_start[0],
-                               axis_end[1] - axis_start[1],
-                               axis_end[2] - axis_start[2]];
+    let axis_dir: [f64; 3] = [
+        axis_end[0] - axis_start[0],
+        axis_end[1] - axis_start[1],
+        axis_end[2] - axis_start[2],
+    ];
     let axis_nonzero = axis_dir.iter().map(|x| x * x).sum::<f64>() > 1e-18;
     if !axis_nonzero {
         return Err("zero_axis");
@@ -97,29 +120,50 @@ pub fn compile_meridian_design(
         return Err("zero_axis");
     }
 
-    // If solid=true and start/end radii differ, open profile cannot form solid
-    // without unproven caps - refuse by name
+    // Build a deterministic radial/axial frame around the supplied axis so the
+    // meridian is positioned relative to that axis rather than the world XZ
+    // plane. The axial direction is the normalized axis; the radial direction
+    // is perpendicular to it and chosen deterministically:
+    // - prefer world Y as the reference, giving world X radial for a +Z axis
+    //   (preserving the common origin-Z behaviour),
+    // - fall back to world X when the axis is parallel to Y.
+    let axial = normalized(axis_dir).ok_or("zero_axis")?;
+    let reference = if axial[1].abs() < 1.0 - 1e-9 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let radial = normalized(cross(reference, axial)).ok_or("zero_axis")?;
+
+    // If solid=true and the meridian endpoints do not coincide, the profile is
+    // open and cannot prove a closed volume. Equal endpoint radii alone are not
+    // sufficient (an open tube has equal radii), so compare both radius and
+    // height. A closed profile still only forwards solid intent; the exact
+    // kernel remains responsible for airtightness and volume validation.
     if solid {
-        let start_radius = controls[0].0[0];
-        let end_radius = controls[point_count - 1].0[0];
-        if (start_radius - end_radius).abs() > 1e-9 {
+        let start = controls[0].0;
+        let end = controls[point_count - 1].0;
+        let closed = (start[0] - end[0]).abs() <= 1e-9 && (start[1] - end[1]).abs() <= 1e-9;
+        if !closed {
             return Err("open_profile_refuses_solid");
         }
     }
 
-    // Convert meridian (radius, height) controls to 3D homogeneous NURBS controls.
-    // For a revolution around the specified axis, we place the meridian in the plane
-    // containing the axis and the radial direction. The simplest and most common case
-    // is a Z-axis revolution where the meridian lies in the XZ plane (y=0).
-    // Each (r, h) control with weight w maps to homogeneous [r*w, 0, h*w, w],
-    // so that nonunit weights scale the Cartesian components as specified:
-    //   nonunit weight 2 must produce [2*x, 2*y, 2*z, 2] for that control.
+    // Convert meridian (radius, height) controls to world Cartesian points in
+    // the axis frame, then to homogeneous NURBS controls. A control (r, h) is
+    // placed radius r from the axis and height h along it starting at
+    // axis_start:
+    //   world = axis_start + r * radial + h * axial
+    // Each control with weight w maps to homogeneous [x*w, y*w, z*w, w].
     let points: Vec<[f64; 4]> = controls
         .iter()
         .map(|ctrl| {
             let (coord_pair, weight) = *ctrl;
             let [r, h] = coord_pair;
-            [r * weight, 0.0, h * weight, weight]
+            let x = axis_start[0] + r * radial[0] + h * axial[0];
+            let y = axis_start[1] + r * radial[1] + h * axial[1];
+            let z = axis_start[2] + r * radial[2] + h * axial[2];
+            [x * weight, y * weight, z * weight, weight]
         })
         .collect();
 

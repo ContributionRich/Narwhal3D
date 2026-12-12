@@ -1,6 +1,6 @@
 //! `wave_expanded_revolved_profile_design` — tests for the meridian-to-NURBS/revolve design compiler.
 
-use narwhal_automation::modeling::{Action, Batch};
+use narwhal_automation::modeling::Action;
 
 // === Helper: build a Vec<([f64;2], f64)> from parallel arrays ===
 fn make_controls(radii_heights: &[[f64; 2]], weight: f64) -> Vec<([f64; 2], f64)> {
@@ -12,9 +12,17 @@ fn cubic_controls() -> Vec<([f64; 2], f64)> {
     make_controls(&[[2.0, 0.0], [3.0, 1.0], [1.0, 3.0], [2.0, 4.0]], 1.0)
 }
 
-// === Helper: quadratic controls [(2,0),(3,1),(1,3)] ===
-fn quadratic_controls() -> Vec<([f64; 2], f64)> {
-    make_controls(&[[2.0, 0.0], [3.0, 1.0], [1.0, 3.0]], 1.0)
+// === Helper: midpoint of a uniform cubic Bezier at t=0.5 ===
+fn cubic_midpoint(points: &[[f64; 2]]) -> [f64; 2] {
+    std::array::from_fn(|i| {
+        (points[0][i] + 3.0 * points[1][i] + 3.0 * points[2][i] + points[3][i]) / 8.0
+    })
+}
+
+fn cubic_midpoint3(points: &[[f64; 3]]) -> [f64; 3] {
+    std::array::from_fn(|i| {
+        (points[0][i] + 3.0 * points[1][i] + 3.0 * points[2][i] + points[3][i]) / 8.0
+    })
 }
 
 #[test]
@@ -23,9 +31,14 @@ fn test_basic_meridian_compile_and_validate() {
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
 
     let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, false,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     )
     .unwrap();
 
@@ -46,7 +59,7 @@ fn test_basic_meridian_compile_and_validate() {
     let nurbs_action = &nurbs_step.action;
     assert!(nurbs_step.publish);
     let refs = nurbs_action.references();
-assert!(!refs.iter().any(|r| *r == "revolved_vessel"));
+    assert!(!refs.iter().any(|r| *r == "revolved_vessel"));
 
     // Check Revolve step references the Nurbs step
     let revolve_step = &batch.steps[1];
@@ -65,11 +78,20 @@ fn test_negative_radius_refused() {
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
 
     let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, false,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     );
-    assert_eq!(result, Err("negative_radius"), "Negative radius should be refused");
+    assert_eq!(
+        result,
+        Err("negative_radius"),
+        "Negative radius should be refused"
+    );
 }
 
 #[test]
@@ -79,9 +101,14 @@ fn test_zero_axis_refused() {
 
     // Axis start == end = zero-length axis
     let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 0.0],
-        0.0, 360.0, false,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        0.0,
+        360.0,
+        false,
     );
     assert_eq!(result, Err("zero_axis"), "Zero axis should be refused");
 }
@@ -93,9 +120,14 @@ fn test_open_profile_solid_refused() {
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
 
     let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, true,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        true,
     );
     assert_eq!(
         result,
@@ -105,22 +137,172 @@ fn test_open_profile_solid_refused() {
 }
 
 #[test]
-fn test_solid_with_same_radii_allowed() {
-    // Same start and end radius (2.0) should allow solid=true
-    let controls = cubic_controls();
+fn test_translated_axis_frame_places_controls_relative_to_axis() {
+    // Axis translated to x=10. Radius 2 at height 0 must be world x=12, not x=2,
+    // and the independently computed cube midpoint must be (12, 0, 2).
+    let raw = [[2.0, 0.0], [3.0, 1.0], [1.0, 3.0], [2.0, 4.0]];
+    let controls = make_controls(&raw, 1.0);
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
 
     let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, true,
+        3,
+        &controls,
+        &knots,
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     )
     .unwrap();
 
-    assert_eq!(batch.validate(0.001), Ok(()), "Solid with same radii should validate");
-    // solid field should be true
+    let points = match &batch.steps[0].action {
+        Action::Nurbs { points, .. } => points.clone(),
+        _ => panic!("First step is not Nurbs"),
+    };
+    let expected: Vec<[f64; 4]> = raw.iter().map(|&[r, h]| [10.0 + r, 0.0, h, 1.0]).collect();
+    assert_eq!(
+        points, expected,
+        "translated axis must position controls from x=10"
+    );
+
+    let cartesian: Vec<[f64; 3]> = points.iter().map(|p| [p[0], p[1], p[2]]).collect();
+    let midpoint = cubic_midpoint3(&cartesian);
+    let expected_control_midpoint = cubic_midpoint(&raw);
+    let expected_world_midpoint = [
+        10.0 + expected_control_midpoint[0],
+        0.0,
+        expected_control_midpoint[1],
+    ];
+    assert!((midpoint[0] - expected_world_midpoint[0]).abs() < 1e-12);
+    assert!((midpoint[1] - expected_world_midpoint[1]).abs() < 1e-12);
+    assert!((midpoint[2] - expected_world_midpoint[2]).abs() < 1e-12);
+    assert!(
+        (midpoint[0] - 12.0).abs() < 1e-12,
+        "expected midpoint x=12, got {:?}",
+        midpoint
+    );
+    assert!(
+        (midpoint[2] - 2.0).abs() < 1e-12,
+        "expected midpoint z=2, got {:?}",
+        midpoint
+    );
+}
+
+#[test]
+fn test_tilted_axis_frame_respects_radius_and_height() {
+    // Axis along (0,1,1) from the origin. Every control must sit at its specified
+    // radial distance from the axis and its specified axial height above the start.
+    let raw = [[2.0, 0.0], [3.0, 1.0], [1.0, 3.0], [2.0, 4.0]];
+    let controls = make_controls(&raw, 1.0);
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 1.0],
+        0.0,
+        360.0,
+        false,
+    )
+    .unwrap();
+
+    let points = match &batch.steps[0].action {
+        Action::Nurbs { points, .. } => points.clone(),
+        _ => panic!("First step is not Nurbs"),
+    };
+
+    let inv_sqrt2 = 1.0 / 2.0_f64.sqrt();
+    let axis = [0.0, inv_sqrt2, inv_sqrt2];
+    for (ctrl, p) in controls.iter().zip(&points) {
+        let [r, h] = ctrl.0;
+        assert_eq!(p[3], 1.0);
+        let world = [p[0], p[1], p[2]];
+        let axial: f64 = (0..3).map(|i| world[i] * axis[i]).sum();
+        let radial_vec = std::array::from_fn::<f64, 3, _>(|i| world[i] - axial * axis[i]);
+        let radial = radial_vec.iter().map(|v| v * v).sum::<f64>().sqrt();
+        assert!((axial - h).abs() < 1e-12, "height {h} mismatch: {axial}");
+        assert!((radial - r).abs() < 1e-12, "radius {r} mismatch: {radial}");
+    }
+
+    // This deterministic frame puts the radial direction along +X, so the first
+    // control is (2,0,0) and the midpoint is (2, sqrt(2), sqrt(2)).
+    assert_eq!(points[0], [2.0, 0.0, 0.0, 1.0]);
+    let cartesian: Vec<[f64; 3]> = points.iter().map(|p| [p[0], p[1], p[2]]).collect();
+    let midpoint = cubic_midpoint3(&cartesian);
+    assert!(
+        (midpoint[0] - 2.0).abs() < 1e-12,
+        "midpoint x mismatch: {:?}",
+        midpoint
+    );
+    assert!(
+        (midpoint[1] - 2.0 * inv_sqrt2).abs() < 1e-12,
+        "midpoint y mismatch: {:?}",
+        midpoint
+    );
+    assert!(
+        (midpoint[2] - 2.0 * inv_sqrt2).abs() < 1e-12,
+        "midpoint z mismatch: {:?}",
+        midpoint
+    );
+}
+
+#[test]
+fn test_open_same_radii_solid_refused() {
+    // Same start/end radius but different heights: still an open profile. Equal
+    // endpoint radii alone are not a proof of a closed volume.
+    let controls = cubic_controls();
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        true,
+    );
+    assert_eq!(
+        result,
+        Err("open_profile_refuses_solid"),
+        "Equal endpoint radii alone must not qualify an open profile as solid"
+    );
+}
+
+#[test]
+fn test_closed_profile_solid_intent_forwarded_for_kernel_validation() {
+    // A genuinely closed meridian (first and last controls coincide). This only
+    // forwards solid intent; exact-kernel airtightness/volume validation is a
+    // separate downstream responsibility, not a claim made here.
+    let controls = make_controls(&[[2.0, 0.0], [4.0, 1.0], [0.0, 3.0], [2.0, 0.0]], 1.0);
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        true,
+    )
+    .unwrap();
+
+    assert_eq!(
+        batch.validate(0.001),
+        Ok(()),
+        "Closed profile batch should validate"
+    );
     if let Action::Revolve { solid, .. } = &batch.steps[1].action {
-        assert!(*solid, "solid should be true");
+        assert!(
+            *solid,
+            "solid intent should be forwarded to the exact kernel"
+        );
     } else {
         panic!("Second step is not Revolve");
     }
@@ -133,22 +315,34 @@ fn test_nonunit_weight() {
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
 
     let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, false,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     )
     .unwrap();
 
     // First control should have weight 2: homogeneous [2*2, 0, 0, 2] = [4, 0, 0, 2]
     if let Action::Nurbs { points, .. } = &batch.steps[0].action {
-        assert_eq!(points[0], [4.0, 0.0, 0.0, 2.0],
-            "Nonunit weight 2 should produce [2*x, 2*y, 2*z, 2] = [4, 0, 0, 2]");
+        assert_eq!(
+            points[0],
+            [4.0, 0.0, 0.0, 2.0],
+            "Nonunit weight 2 should produce [2*x, 2*y, 2*z, 2] = [4, 0, 0, 2]"
+        );
     } else {
         panic!("First step is not Nurbs");
     }
 
     // Validation should still pass
-    assert_eq!(batch.validate(0.001), Ok(()), "Batch with nonunit weight should validate");
+    assert_eq!(
+        batch.validate(0.001),
+        Ok(()),
+        "Batch with nonunit weight should validate"
+    );
 }
 
 #[test]
@@ -157,11 +351,20 @@ fn test_invalid_knot_vector_length() {
     let knots = [0.0, 0.0, 0.0]; // too short: length 3, expected 6
 
     let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, false,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     );
-    assert_eq!(result, Err("invalid_knot_vector_length"), "Invalid knot length should be refused");
+    assert_eq!(
+        result,
+        Err("invalid_knot_vector_length"),
+        "Invalid knot length should be refused"
+    );
 }
 
 #[test]
@@ -170,11 +373,20 @@ fn test_unsupported_degree() {
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
 
     let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        2, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, false,
+        2,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     );
-    assert_eq!(result, Err("unsupported_degree"), "Unsupported degree should be refused");
+    assert_eq!(
+        result,
+        Err("unsupported_degree"),
+        "Unsupported degree should be refused"
+    );
 }
 
 #[test]
@@ -184,11 +396,20 @@ fn test_knots_not_non_decreasing() {
     let knots = [1.0, 0.0, 0.0, 1.0, 1.0, 1.];
 
     let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, false,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     );
-    assert_eq!(result, Err("knots_not_non_decreasing"), "Non-decreasing knots should be refused");
+    assert_eq!(
+        result,
+        Err("knots_not_non_decreasing"),
+        "Non-decreasing knots should be refused"
+    );
 }
 
 #[test]
@@ -198,9 +419,18 @@ fn test_invalid_knot_domain_boundary() {
     let knots = [0.0, 0.0, 1.0, 1.0, 1.0, 1.]; // knots[2]=1 >= knots[3]=1
 
     let result = narwhal_automation::revolved_profile_design::compile_meridian_design(
-        3, &controls, &knots,
-        [0.0, 0.0, 0.0], [0.0, 0.0, 1.0],
-        0.0, 360.0, false,
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
     );
-    assert_eq!(result, Err("invalid_knot_domain_boundary"), "Invalid knot domain boundary should be refused");
+    assert_eq!(
+        result,
+        Err("invalid_knot_domain_boundary"),
+        "Invalid knot domain boundary should be refused"
+    );
 }
