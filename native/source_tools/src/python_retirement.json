@@ -2952,6 +2952,32 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "ui-grip-visibility-model-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "effective_points_on",
+        "_cp_rows",
+        "draw_point_markers"
+      ],
+      "bytes": 1150,
+      "native_adapter": "narwhal3d/native_grip_visibility.py",
+      "native_replacement": "native/ui_core/src/ui_grip_visibility_model.rs GripVisibilityState::update + narwhal_ui_grip_visibility_update (ABI 1)",
+      "status": "retired",
+      "reachable": "none: owned hunks in effective_points_on, _cp_rows visible-grip pruning, and draw_point_markers pane suppression + marker job classification delegate fail-closed to narwhal_ui_core via narwhal3d/native_grip_visibility.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_grip_visibility_model.rs",
+          "spike/test_ui_grip_visibility.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_grip_visibility_model.rs replaced sel_set.len() == 1 with !sel_set.is_empty(): single_selection_auto_grip_and_multi_or_empty_selection_controls RED (selection={B,C} returned {A,B,C} instead of {A}), restored byte-for-byte GREEN"
+        ]
+      },
+      "issue": 825,
+      "inline": true,
+      "note": "Inline retirement: deleted Python auto-grip selection-count/suppression-reset logic in effective_points_on, visible-grip pruning loop in _cp_rows, and print-pane suppression check + ordinary/active/default marker classification loops in draw_point_markers; host functions remain as thin adapters for Blender selection/document reads, drag display rides, and GPU draw dispatch."
     }
   ]
 }

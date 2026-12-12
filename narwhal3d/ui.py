@@ -64,6 +64,7 @@ from . import grid_render
 from . import theme_bindings
 from . import preferences
 from . import native_curve_pass
+from . import native_grip_visibility
 from . import edge_handles
 from . import extrude_preview
 from . import sessionlog
@@ -16577,6 +16578,7 @@ def clear_points_on():
     _points_on.clear()
     _auto_points_off.clear()
     _auto_points_selection[0] = frozenset()
+    native_grip_visibility.reset_default_model()
     if n:
         _cp_cache["key"] = None
         _tag_redraw_viewports()
@@ -16797,17 +16799,13 @@ def effective_points_on():
     `PointsOn` still enables points for any number of selected objects.
     """
     selected = selected_display_names()
-    stamp = frozenset(selected)
-    if stamp != _auto_points_selection[0]:
-        # `PointsOff` is an action on the current selection, not a permanent opt-out.
-        # Clicking away or selecting anything else resets the normal auto-grip behavior.
-        _auto_points_off.clear()
-        _auto_points_selection[0] = stamp
-    if len(selected) != 1:
-        selected = set()
-    else:
-        selected -= _auto_points_off
-    return set(_points_on) | selected
+    shown, suppressed = native_grip_visibility.effective_points_on(
+        selected, _points_on, _auto_points_off, _auto_points_selection[0],
+    )
+    _auto_points_selection[0] = frozenset(selected)
+    _auto_points_off.clear()
+    _auto_points_off.update(suppressed)
+    return shown
 
 
 def _control_point_locations():
@@ -16843,8 +16841,10 @@ def _cp_rows():
     # all. Without it, clicking away from a curve whose control point was grabbed
     # would hide the point while leaving the gumball attached to it -- acting on
     # something invisible.
-    for key in [k for k in _selected_cps if k[0] not in showing]:
-        _selected_cps.discard(key)
+    if _selected_cps:
+        retained = native_grip_visibility.prune_selected_grips(showing, _selected_cps)
+        _selected_cps.clear()
+        _selected_cps.update(retained)
     if not showing:
         return out
     model = getattr(app_state, "model", None)
@@ -17875,8 +17875,9 @@ def draw_point_markers():
     # This handler is registered after the Print dialog in POST_PIXEL order. Without
     # this guard, selecting a curve paints its control points and polygon over the
     # already-drawn white preview sheet, even though the page itself is unchanged.
-    if (_print_dialog is not None
-            and _pane_key(area) == _print_dialog.get("pane")):
+    pane_key = _pane_key(area)
+    print_pane = _print_dialog.get("pane") if _print_dialog is not None else None
+    if native_grip_visibility.is_print_pane_suppressed(pane_key, print_pane):
         return
 
     space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
@@ -17913,20 +17914,15 @@ def draw_point_markers():
     batched = not _CP_FORCE_PYTHON[0] and _cp_gpu_shader() is not None
     jobs, polygons = [], {}
     if not batched:
-        pts = [world for _name, world in doc_pts]
-        if pts:
-            jobs.append((pts, pointdisplay.DEFAULT_POINT_STYLE, POINT_OBJECT_COLOR))
-        # Control points, split by selection: a SELECTED one is drawn with the reference CAD application's
-        # ActivePoint style, which is "like a control point but includes vertical/
-        # horizontal crosshair lines" (the reference CAD application.Display.PointStyle). That is how you can
-        # see which grips a drag will move.
-        plain, active = [], []
         # during a Gumball drag the objects move on screen before the
         # document does (#31), so their grips and polygon must ride the same display
         # transform (the batch path does the same in `_cp_apply_ride`)
         ride = _drag_display_point
-        for name, index, world in rows:
-            (active if (name, index) in _selected_cps else plain).append(ride(name, world))
+        pts, plain, active = native_grip_visibility.classify_marker_rows(
+            doc_pts, rows, _selected_cps, ride, pane=pane_key, print_pane=print_pane,
+        )
+        if pts:
+            jobs.append((pts, pointdisplay.DEFAULT_POINT_STYLE, POINT_OBJECT_COLOR))
         if plain:
             jobs.append((plain, pointdisplay.CONTROL_POINT_STYLE, CONTROL_POINT_COLOR))
         if active:
@@ -25075,6 +25071,7 @@ def unregister():
     from . import rebuild_popup
     rebuild_popup.close(sys.modules[__name__])
     selection_menu.close()
+    native_grip_visibility.reset_default_model()
     pick_candidates.clear()
     edge_handles._drop_drag()
     if _window_chrome_handle is not None:

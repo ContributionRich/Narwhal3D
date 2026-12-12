@@ -442,6 +442,71 @@ uint32_t narwhal_ui_grid_render_parameters(
     NarwhalGridRenderParams *output, size_t output_bytes,
     uint32_t *out_visible);
 
+/* Grip Visibility ABI 1 (#825): automatic single-selection control-point display,
+ * PointsOff suppression reset, visible-grip pruning, print-pane suppression, and
+ * per-row marker classification. Object/pane IDs are opaque u64 values independent
+ * of display labels. Buffers must be caller-owned, aligned, and output buffers
+ * pairwise non-overlapping with every other buffer.
+ * flags: bit 0=has_pane, bit 1=has_print_pane, bit 2=seed_prev_selection.
+ * row kind: 0=DocumentPoint (DefaultPoint), 1=ControlPoint.
+ * out_row_classes bytes: 0=DefaultPoint (RoundControlPoint), 1=ControlPoint,
+ * 2=ActiveControlPoint (ActivePoint).
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE (handle/revision), 3 ERR_SHORT (writes
+ * required lengths to *output, leaves all output arrays untouched and state
+ * unmutated), 4 ERR_BOUND, 5 ERR_POISON. */
+typedef struct NarwhalGripKey {
+    uint64_t object_id;
+    uint32_t grip_index;
+    uint32_t reserved;
+} NarwhalGripKey;
+typedef struct NarwhalPointRowInput {
+    uint32_t kind;
+    uint32_t grip_index;
+    uint64_t object_id;
+} NarwhalPointRowInput;
+typedef struct NarwhalGripVisibilityRequest {
+    uint64_t revision;
+    uint64_t pane;
+    uint64_t print_pane;
+    uint32_t flags;
+    uint32_t reserved;
+    const uint64_t *prev_selection_ptr;
+    size_t prev_selection_len;
+    const uint64_t *selection_ptr;
+    size_t selection_len;
+    const uint64_t *explicit_ptr;
+    size_t explicit_len;
+    const uint64_t *suppressed_ptr;
+    size_t suppressed_len;
+    const NarwhalGripKey *selected_grips_ptr;
+    size_t selected_grips_len;
+    const NarwhalPointRowInput *rows_ptr;
+    size_t rows_len;
+    uint64_t *out_shown_ptr;
+    size_t out_shown_cap;
+    uint64_t *out_suppressed_ptr;
+    size_t out_suppressed_cap;
+    NarwhalGripKey *out_retained_grips_ptr;
+    size_t out_retained_grips_cap;
+    uint8_t *out_row_classes_ptr;
+    size_t out_row_classes_cap;
+} NarwhalGripVisibilityRequest;
+typedef struct NarwhalGripVisibilityReply {
+    uint64_t revision;
+    size_t shown_len;
+    size_t suppressed_len;
+    size_t retained_grips_len;
+    size_t row_classes_len;
+    uint32_t print_pane_suppressed;
+    uint32_t reserved;
+} NarwhalGripVisibilityReply;
+uint32_t narwhal_ui_grip_visibility_abi(void);
+uint32_t narwhal_ui_grip_visibility_create(uint64_t *out_handle);
+uint32_t narwhal_ui_grip_visibility_destroy(uint64_t handle);
+uint32_t narwhal_ui_grip_visibility_update(uint64_t handle,
+    const NarwhalGripVisibilityRequest *request, size_t request_bytes,
+    NarwhalGripVisibilityReply *output, size_t output_bytes);
+
 #ifdef __cplusplus
 }
 #endif
