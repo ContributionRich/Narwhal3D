@@ -37,8 +37,14 @@ fn frozen_differential_corpus_v1_and_event_packets() {
         5700,
         "expected 5700 frozen pickconstraint rows"
     );
-    // Pin exact fixture digest to detect accidental edits.
-    assert_eq!(fnv1a_64(raw.as_bytes()), 0x9e49e6aeef65b40b_u64);
+    // Pin exact canonical LF fixture digest to detect accidental edits (CRLF-safe on Windows).
+    let lf_bytes: Vec<u8> = raw
+        .as_bytes()
+        .iter()
+        .copied()
+        .filter(|&b| b != b'\r')
+        .collect();
+    assert_eq!(fnv1a_64(&lf_bytes), 0x9e49e6aeef65b40b_u64);
 
     let mut counts = [0_usize; 5];
     for (idx, line) in lines.iter().enumerate() {
@@ -369,4 +375,146 @@ fn ffi_alias_alignment_and_event_packet() {
         unsafe { narwhal_pure_core_pickconstraint_event_v1(misaligned_event) },
         -1
     );
+}
+
+#[test]
+fn test_24_independent_axis_aligned_fixed_length_and_event_packet_statuses() {
+    let run_event = |op: u32, input: [f64; 32]| -> (i32, [f64; 4]) {
+        let mut event = PickEventV1 {
+            byte_size: std::mem::size_of::<PickEventV1>() as u32,
+            operation: op,
+            input,
+            output: [12345.0_f64; 4],
+        };
+        let status = unsafe { narwhal_pure_core_pickconstraint_event_v1(&mut event) };
+        (status, event.output)
+    };
+    let set_world_top = |a: &mut [f64; 32]| {
+        a[9] = 1.0;
+        a[13] = 1.0;
+        a[17] = 1.0;
+    };
+    let set_world_front = |a: &mut [f64; 32]| {
+        a[9] = 1.0;
+        a[14] = 1.0;
+        a[16] = -1.0;
+    };
+
+    // Independent axis-aligned displacement (+Y):
+    // base = (10.0, -4.0, 2.5), cursor = (10.0, 16.0, 2.5) -> delta = (0, 20, 0), unit = (0, 1, 0).
+    // Fixed length 7.5 (non-incremental, no angle/lock) -> literal endpoint (10.0, 3.5, 2.5).
+    let mut a = [0.0_f64; 32];
+    set_world_top(&mut a);
+    a[0..3].copy_from_slice(&[10.0, -4.0, 2.5]);
+    a[3..6].copy_from_slice(&[10.0, 16.0, 2.5]);
+    a[23] = 7.5;
+    a[24] = 1.0;
+    let mut out_v1 = [12345.0_f64; 4];
+    let rc_v1 =
+        unsafe { narwhal_pure_core_pickconstraint_v1(0, a.as_ptr(), 32, out_v1.as_mut_ptr(), 4) };
+    assert_eq!(rc_v1, 0);
+    let (rc_ev, out_ev) = run_event(0, a);
+    assert_eq!(rc_ev, 0);
+    assert_eq!(out_v1.map(f64::to_bits), out_ev.map(f64::to_bits));
+    for (got, want) in out_ev[..3].iter().zip([10.0, 3.5, 2.5]) {
+        assert!(
+            is_close(*got, want),
+            "got {out_ev:?} expected [10.0, 3.5, 2.5]"
+        );
+    }
+    assert_eq!(out_ev[3], 0.0);
+
+    // Independent axis-aligned displacement (-X):
+    // base = (3.0, 5.0, -1.0), cursor = (-12.0, 5.0, -1.0) -> delta = (-15, 0, 0), unit = (-1, 0, 0).
+    // Fixed length 4.0 -> literal endpoint (-1.0, 5.0, -1.0).
+    let mut a = [0.0_f64; 32];
+    set_world_top(&mut a);
+    a[0..3].copy_from_slice(&[3.0, 5.0, -1.0]);
+    a[3..6].copy_from_slice(&[-12.0, 5.0, -1.0]);
+    a[23] = 4.0;
+    a[24] = 1.0;
+    let (rc_ev, out_ev) = run_event(0, a);
+    assert_eq!(rc_ev, 0);
+    for (got, want) in out_ev[..3].iter().zip([-1.0, 5.0, -1.0]) {
+        assert!(
+            is_close(*got, want),
+            "got {out_ev:?} expected [-1.0, 5.0, -1.0]"
+        );
+    }
+
+    // Event packet: fixed angle 90 + distance 4 on WORLD_FRONT from (1,2,3) -> (1,2,7).
+    let mut a = [0.0_f64; 32];
+    set_world_front(&mut a);
+    a[0..3].copy_from_slice(&[1.0, 2.0, 3.0]);
+    a[3..6].copy_from_slice(&[-80.0, 50.0, -9.0]);
+    a[23] = 4.0;
+    a[24] = 1.0;
+    a[25] = 90.0;
+    a[26] = 1.0;
+    for op in [1_u32, 0_u32] {
+        let (rc, out) = run_event(op, a);
+        assert_eq!(rc, 0, "op={op}");
+        for (got, want) in out[..3].iter().zip([1.0, 2.0, 7.0]) {
+            assert!(is_close(*got, want), "op={op} got {out:?}");
+        }
+    }
+
+    // Event packet: 45-degree ortho on WORLD_TOP preserves exact diagonal (1,1,0).
+    let mut a = [0.0_f64; 32];
+    set_world_top(&mut a);
+    a[3..6].copy_from_slice(&[1.0, 1.0, 0.0]);
+    a[30] = 45.0;
+    let (rc, out) = run_event(4, a);
+    assert_eq!(rc, 0);
+    for (got, want) in out[..3].iter().zip([1.0, 1.0, 0.0]) {
+        assert!(is_close(*got, want), "45-deg ortho got {out:?}");
+    }
+
+    // Event packet status 1 (no fixed point / no unit / no radius) leaves output untouched.
+    let mut dist_only = [0.0_f64; 32];
+    set_world_top(&mut dist_only);
+    dist_only[23] = 5.0;
+    dist_only[24] = 1.0;
+    let (rc, out) = run_event(1, dist_only);
+    assert_eq!(rc, 1);
+    assert_eq!(out, [12345.0; 4]);
+
+    let zero_delta = [0.0_f64; 32];
+    for op in [2_u32, 3_u32] {
+        let (rc, out) = run_event(op, zero_delta);
+        assert_eq!(rc, 1, "coincident op={op}");
+        assert_eq!(out, [12345.0; 4]);
+    }
+
+    // Event packet status -2 (invalid domain) leaves output untouched.
+    let mut neg_dist = [0.0_f64; 32];
+    neg_dist[23] = -1.0;
+    neg_dist[24] = 1.0;
+    let (rc, out) = run_event(0, neg_dist);
+    assert_eq!(rc, -2);
+    assert_eq!(out, [12345.0; 4]);
+
+    let mut zero_inc = [0.0_f64; 32];
+    zero_inc[3] = 5.0;
+    zero_inc[23] = 0.0;
+    zero_inc[24] = 1.0;
+    zero_inc[27] = 1.0;
+    let (rc, out) = run_event(0, zero_inc);
+    assert_eq!(rc, -2);
+    assert_eq!(out, [12345.0; 4]);
+
+    // Event packet status -3 (non-finite output overflow) leaves output untouched.
+    let mut overflow_fixed = [0.0_f64; 32];
+    overflow_fixed[23] = 1e308;
+    overflow_fixed[24] = 1.0;
+    overflow_fixed[28] = 1.0;
+    overflow_fixed[18] = 1e308;
+    let (rc, out) = run_event(1, overflow_fixed);
+    assert_eq!(rc, -3);
+    assert_eq!(out, [12345.0; 4]);
+
+    // Event packet status -1 (bad operation) leaves output untouched.
+    let (rc, out) = run_event(5, [0.0; 32]);
+    assert_eq!(rc, -1);
+    assert_eq!(out, [12345.0; 4]);
 }
