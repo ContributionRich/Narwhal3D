@@ -946,7 +946,10 @@
       "evidence": {
         "tests": [
           "spike/test_native_macro_plan.py",
-          "native/pure_core/tests/macro_golden.rs"
+          "native/pure_core/tests/macro_golden.rs",
+          "native/pure_core/tests/macro_golden.rs::test_11_fixture_pins_counts_schema_hashes_and_rejects_edits",
+          "native/pure_core/tests/macro_golden.rs::test_11_string_planner_literal_prefixes_empty_and_long_rows",
+          "native/pure_core/tests/macro_golden.rs::test_11_checked_planner_four_source_error_order_controls"
         ],
         "mutants": [
           "native/pure_core/src/macro_plan.rs nestable allow-list cplane -> cplanex: macro_golden RED",
