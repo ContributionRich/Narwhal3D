@@ -806,6 +806,7 @@ enum State {
 struct Record {
     ticket: Ticket,
     batch: Batch,
+    constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     context: Context,
     deadline: Instant,
     state: State,
@@ -911,8 +912,21 @@ impl Gate {
         batch: Batch,
         context: Context,
     ) -> Result<Value, &'static str> {
+        self.stage_with_constraints(owner, call_id, batch, context, None)
+    }
+    pub fn stage_with_constraints(
+        &mut self,
+        owner: Token,
+        call_id: String,
+        batch: Batch,
+        context: Context,
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
+    ) -> Result<Value, &'static str> {
         context.validate()?;
         batch.validate(context.tolerance)?;
+        if let Some(ref envelope) = constraints {
+            envelope.validate(&batch, context.tolerance)?;
+        }
         if matches!(batch.steps[0].action, Action::Undo { .. })
             && (!self.undo_requested
                 || self.last_undo_serial != Some(context.undo_top_serial)
@@ -938,12 +952,13 @@ impl Gate {
             State::Awaiting
         };
         let result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
-            "ticket":ticket,"batch":batch,"context":context,"mode":self.mode,"require_planar":self.require_planar});
+            "ticket":ticket,"batch":batch,"constraints":constraints,"context":context,"mode":self.mode,"require_planar":self.require_planar});
         self.records.insert(
             call_id,
             Record {
                 ticket,
                 batch,
+                constraints,
                 context,
                 deadline: Instant::now() + Duration::from_secs(300),
                 state,
@@ -984,7 +999,21 @@ impl Gate {
         current: &Context,
         allow: bool,
     ) -> Result<Value, &'static str> {
+        self.decide_with_constraints(ticket, current, allow, None)
+    }
+    pub fn decide_with_constraints(
+        &mut self,
+        ticket: &Ticket,
+        current: &Context,
+        allow: bool,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
         let record = self.checked(ticket, current)?;
+        if let Some(expected) = expected_constraints
+            && expected != &record.constraints
+        {
+            return Err("constraint_envelope_changed");
+        }
         if record.state != State::Awaiting {
             return Err("modeling_decision_spent");
         }
@@ -1001,13 +1030,26 @@ impl Gate {
         Ok(json!({"status":if allow{"modeling_approved"}else{"modeling_rejected"}}))
     }
     pub fn consume(&mut self, ticket: &Ticket, current: &Context) -> Result<Value, &'static str> {
+        self.consume_with_constraints(ticket, current, None)
+    }
+    pub fn consume_with_constraints(
+        &mut self,
+        ticket: &Ticket,
+        current: &Context,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
         let record = self.checked(ticket, current)?;
+        if let Some(expected) = expected_constraints
+            && expected != &record.constraints
+        {
+            return Err("constraint_envelope_changed");
+        }
         if record.state != State::Approved {
             return Err("modeling_approval_required");
         }
         record.state = State::Consumed;
         Ok(
-            json!({"status":"modeling_consumed","batch":record.batch,"context":record.context,"ticket":record.ticket,"require_planar":record.require_planar}),
+            json!({"status":"modeling_consumed","batch":record.batch,"constraints":record.constraints,"context":record.context,"ticket":record.ticket,"require_planar":record.require_planar}),
         )
     }
     pub fn publication(
@@ -1030,6 +1072,7 @@ impl Gate {
         {
             return Err("modeling_receipt_budget");
         }
+        let mut constraint_report = None;
         if !is_error {
             r.batch.check_output(&output, r.context.tolerance)?;
             if r.require_planar {
@@ -1055,7 +1098,7 @@ impl Gate {
             if objects.len() != published.len() || output["applied"] != true {
                 return Err("modeling_receipt_invalid");
             }
-            for (fact, step) in objects.iter().zip(published) {
+            for (fact, step) in objects.iter().zip(&published) {
                 if fact["step"] != step.id
                     || !fact["object_id"].as_str().is_some_and(catalog::uuid)
                     || fact["valid"] != true
@@ -1071,6 +1114,12 @@ impl Gate {
                         return Err("modeling_receipt_invalid");
                     }
                 }
+            }
+            if let Some(ref envelope) = r.constraints {
+                constraint_report =
+                    Some(envelope.evaluate(&r.batch, &output, r.context.tolerance)?);
+            }
+            for (fact, step) in objects.iter().zip(published) {
                 if matches!(
                     step.action,
                     Action::Box { .. }
@@ -1115,7 +1164,11 @@ impl Gate {
             output,
             is_error,
         });
-        Ok(json!({"status":"modeling_recorded"}))
+        if let Some(report) = constraint_report {
+            Ok(json!({"status":"modeling_recorded","constraints":report}))
+        } else {
+            Ok(json!({"status":"modeling_recorded"}))
+        }
     }
     pub fn result(&self, ticket: &Ticket) -> Result<ToolResult, &'static str> {
         let r = self
@@ -1320,12 +1373,26 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
             Err("invalid_arguments")
         };
     }
-    if args.len() != 2 {
+    let allowed_len = if args.contains_key("constraints") {
+        3
+    } else {
+        2
+    };
+    if args.len() != allowed_len || !args.contains_key("batch") {
         return Err("invalid_arguments");
     }
     let batch: Batch =
         serde_json::from_value(args["batch"].clone()).map_err(|_| "invalid_modeling_batch")?;
-    batch.validate(0.)
+    batch.validate(0.)?;
+    if let Some(raw_constraints) = args.get("constraints")
+        && !raw_constraints.is_null()
+    {
+        let envelope: crate::modeling_constraints::ConstraintEnvelope =
+            serde_json::from_value(raw_constraints.clone())
+                .map_err(|_| "invalid_constraint_spec")?;
+        envelope.validate(&batch, 1e-6)?;
+    }
+    Ok(())
 }
 fn obj(properties: Value, required: Vec<&str>) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})

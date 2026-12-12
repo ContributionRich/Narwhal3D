@@ -15,6 +15,7 @@ pub mod host_service;
 pub mod http_transport;
 pub mod json;
 pub mod modeling;
+pub mod modeling_constraints;
 pub mod modeling_quality;
 pub mod plan;
 pub mod plan_review;
@@ -60,6 +61,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         output,
         tolerance,
         require_planar,
+        constraints,
     } = request
     {
         if !tolerance.is_finite() || tolerance <= 0. {
@@ -69,6 +71,14 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         batch.check_output(&output, tolerance)?;
         if require_planar {
             modeling::check_planar_output(&output)?;
+        }
+        if let Some(ref envelope) = constraints {
+            envelope.validate(&batch, tolerance)?;
+            let report = envelope.evaluate(&batch, &output, tolerance)?;
+            return Ok(json!({
+                "status": "modeling_geometry_checked",
+                "constraints": report,
+            }));
         }
         return Ok(json!({"status":"modeling_geometry_checked"}));
     }
@@ -312,7 +322,14 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             request_id,
             batch,
             context,
-        } => conversation.external_modeling(binding, request_id, batch, context),
+            constraints,
+        } => conversation.external_modeling_with_constraints(
+            binding,
+            request_id,
+            batch,
+            context,
+            constraints,
+        ),
         Input::ExternalModelingResult {
             binding,
             request_id,
@@ -400,18 +417,38 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             call_id,
             context,
-        } => conversation.stage_modeling(owner, binding, call_id, context),
+            constraints,
+        } => conversation.stage_modeling_with_constraints(
+            owner,
+            binding,
+            call_id,
+            context,
+            constraints,
+        ),
         Input::DecideModeling {
             ticket,
             binding,
             current,
             allow,
-        } => conversation.decide_modeling(ticket, binding, current, allow),
+            constraints,
+        } => conversation.decide_modeling_with_constraints(
+            ticket,
+            binding,
+            current,
+            allow,
+            constraints.as_ref(),
+        ),
         Input::ConsumeModeling {
             ticket,
             binding,
             current,
-        } => conversation.consume_modeling(ticket, binding, current),
+            constraints,
+        } => conversation.consume_modeling_with_constraints(
+            ticket,
+            binding,
+            current,
+            constraints.as_ref(),
+        ),
         Input::ModelingPublication {
             ticket,
             binding,
