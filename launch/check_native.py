@@ -196,12 +196,32 @@ def check_pure_consumers():
                 ('3Point', '3Point'), (' ):', None)]:
             raise RuntimeError('option prompt lost native text or clickable labels')
 
+    def sweep_frames():
+        import math
+        from narwhal3d import native_sweep_frames
+        params, up = native_sweep_frames.rail_stations_raw(
+            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True, stations=3)
+        if len(params) != 3 or up != (0.0, 0.0, 1.0):
+            raise RuntimeError('sweep_frames rail_stations returned invalid startup result')
+        _p1, f1 = native_sweep_frames.sweep1_frames_raw(
+            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True,
+            style='Freeform', stations=2)
+        if len(f1) != 2:
+            raise RuntimeError('sweep_frames sweep1 returned invalid startup frame count')
+        _bf, f2, s2 = native_sweep_frames.sweep2_frames_raw(
+            (2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True),
+            (2, False, [0., 1.], [0., 2., 0., 1., 10., 4., 0., 1.], True),
+            (0., 0., 0.), (0., 2., 0.), stations=2)
+        if len(f2) != 2 or len(s2) != 2 or not math.isfinite(s2[1]) or abs(s2[1] - 2.0) > 1e-12:
+            raise RuntimeError('sweep_frames sweep2 returned invalid startup scales')
+
     for owner, probe in (('interpolation', interpolation), ('coil', coil),
                          ('catenary', catenary), ('STL', stl), ('OBJ', obj),
                          ('vector', vector), ('DXF', dxf), ('Tween', tween),
                          ('earclip', earclip), ('control preview', control_preview),
                          ('preview', preview), ('DXF reader', dxf_reader),
-                         ('joint', joint), ('nearest', nearest), ('options', option_framework)):
+                         ('joint', joint), ('nearest', nearest), ('options', option_framework),
+                         ('sweep_frames', sweep_frames)):
         try:
             probe()
         except Exception as error:
