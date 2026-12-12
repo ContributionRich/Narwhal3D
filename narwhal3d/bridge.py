@@ -3659,8 +3659,15 @@ def curve_recipe(crv):
         segs = _polycurve_segment_recipes(crv)
         if segs is not None:
             return segs[0] if len(segs) == 1 else {"ctype": "polycurve", "segments": segs}
+    return _nurbs_curve_recipe(crv)
+
+
+def _nurbs_curve_recipe(crv):
+    """Serialize any curve as an exact rational NURBS recipe dict, or None."""
     try:
         nc = crv if isinstance(crv, r3.NurbsCurve) else crv.ToNurbsCurve()
+        if nc is None:
+            return None
         poles, weights = [], []
         for i in range(len(nc.Points)):
             cp = nc.Points[i]
@@ -3677,15 +3684,8 @@ def curve_recipe(crv):
         return None
 
 
-def _polycurve_segment_recipes(crv):
-    """Serialize a joined curve one segment at a time in head-to-tail order.
-
-    Nested polycurves are flattened. Converting the whole curve to one NURBS can create
-    internal C0 joints that OCCT handles poorly during extrusion, producing incorrect
-    volume and folded display faces. Preserving one edge per segment retains the polycurve
-    structure and produces an airtight result without folds. Returns ``None`` if any
-    segment cannot be represented.
-    """
+def _ordered_polycurve_leaves(crv):
+    """Flatten nested PolyCurves and orient leaf segments head-to-tail."""
     leaves = []
 
     def walk(pc):
@@ -3708,12 +3708,92 @@ def _polycurve_segment_recipes(crv):
             seg = seg.Duplicate()
             seg.Reverse()
             a, b = b, a
+        out.append(seg)
+        prev_end = b
+    return out
+
+
+def _polycurve_segment_recipes(crv):
+    """Serialize a joined curve one segment at a time in head-to-tail order.
+
+    Nested polycurves are flattened. Converting the whole curve to one NURBS can create
+    internal C0 joints that OCCT handles poorly during extrusion, producing incorrect
+    volume and folded display faces. Preserving one edge per segment retains the polycurve
+    structure and produces an airtight result without folds. Returns ``None`` if any
+    segment cannot be represented.
+    """
+    leaves = _ordered_polycurve_leaves(crv)
+    if leaves is None:
+        return None
+    out = []
+    for seg in leaves:
         d = curve_recipe(seg)
         if d is None:
             return None
         out.append(d)
-        prev_end = b
     return out
+
+
+def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_rad=None):
+    """Serialize a Revolve profile according to ``SplitAtTangents``.
+
+    Tangent-join classification and merge-run decisions run in Rust
+    (``native_revolve.plan_tangent_merges``). For ``SplitAtTangents=No``,
+    tangent-joined runs are merged into a single exact rational NURBS curve so
+    revolving produces one face across the tangent join; for
+    ``SplitAtTangents=Yes``, every segment keeps its analytic type so tangent
+    joins become joined edges between analytic surfaces. Non-tangent (kinked)
+    joins always remain separate edges in both modes.
+    """
+    import math
+    from . import native_revolve
+
+    tol = math.pi / 180.0 if angle_tolerance_rad is None else float(angle_tolerance_rad)
+    if isinstance(curve, r3.PolyCurve):
+        leaves = _ordered_polycurve_leaves(curve)
+        if leaves is None:
+            return None
+        if len(leaves) == 1:
+            d = curve_recipe(leaves[0])
+            return _version_extrusion_profiles(d, version=2) if (split_at_tangents and d) else d
+        join_tangents = []
+        for idx in range(len(leaves) - 1):
+            t0 = leaves[idx].TangentAtEnd
+            t1 = leaves[idx + 1].TangentAtStart
+            join_tangents.append(((t0.X, t0.Y, t0.Z), (t1.X, t1.Y, t1.Z)))
+        merge_flags = native_revolve.plan_tangent_merges(
+            join_tangents,
+            angle_tolerance_rad=tol,
+            split_at_tangents=bool(split_at_tangents),
+        )
+        runs = [[leaves[0]]]
+        for idx, merge in enumerate(merge_flags):
+            if merge:
+                runs[-1].append(leaves[idx + 1])
+            else:
+                runs.append([leaves[idx + 1]])
+        out = []
+        for run in runs:
+            if len(run) == 1:
+                d = curve_recipe(run[0])
+                if d is None:
+                    return None
+                if split_at_tangents:
+                    d = _version_extrusion_profiles(d, version=2)
+                out.append(d)
+            else:
+                sub = r3.PolyCurve()
+                for seg in run:
+                    sub.Append(seg)
+                d = _nurbs_curve_recipe(sub)
+                if d is None:
+                    return None
+                out.append(d)
+        return out[0] if len(out) == 1 else {"ctype": "polycurve", "segments": out}
+    d = curve_recipe(curve)
+    if split_at_tangents and d is not None:
+        return _version_extrusion_profiles(d, version=2)
+    return d
 
 
 def _version_extrusion_profiles(record, version=1):
@@ -3852,13 +3932,17 @@ def extrude_curve_to_boundary(curve, boundary_geom, direction=None, both=False, 
     return occt_backed(shape, recipe)
 
 
-def make_revolve(profile_curve, axis_p1, axis_p2, start_deg=0.0, end_deg=360.0):
+def make_revolve(profile_curve, axis_p1, axis_p2, start_deg=0.0, end_deg=360.0, *,
+                 split_at_tangents=False, angle_tolerance_rad=None):
     """Revolve a curve about the axis through two points -- EXACT via OCCT, with a
     `revolve` recipe so it can be booleaned, edited part-by-part and reloaded.
 
     MEASURED (movability matrix): the old rhino3dm-only route produced a brep with no
     kernel shape at all, so a revolved object could not be moved, booleaned or exported
     exactly. `start_deg` rotates the profile first, so the sweep covers start..end.
+    `split_at_tangents` controls whether tangent-continuous polycurve joins become
+    joined edges (`True`, preserving analytic segment types) or merge into one exact
+    rational NURBS surface (`False`, default).
     Falls back to the rhino3dm surface only when OCCT is not installed."""
     import math
 
@@ -3878,7 +3962,11 @@ def make_revolve(profile_curve, axis_p1, axis_p2, start_deg=0.0, end_deg=360.0):
         curve = profile_curve.Duplicate()
         curve.Transform(r3.Transform.Rotation(
             math.radians(start_deg), r3.Vector3d(*direction), r3.Point3d(*axis_from)))
-    profile = curve_recipe(curve)
+    profile = _revolve_profile_recipe(
+        curve,
+        split_at_tangents=bool(split_at_tangents),
+        angle_tolerance_rad=angle_tolerance_rad,
+    )
     if profile is None:
         raise ValueError("Revolve: the curve could not be carried to the kernel")
     recipe = {"kind": "revolve", "profile": profile, "origin": axis_from,

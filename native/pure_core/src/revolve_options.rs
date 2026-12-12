@@ -7,8 +7,13 @@
 //!   `make_revolve`) and refuses `"SubD"` explicitly by name because SubD
 //!   geometry creation is not implemented yet.
 //! - `SplitAtTangents` defaults to `false` (matching `ExtrudeCrv` / `ExtrudeSrf`)
-//!   and refuses `true` explicitly by name because splitting across tangent
-//!   joins is not implemented yet.
+//!   and is supported for `Output=Surface`: `false` merges tangent-continuous
+//!   polycurve joins into one exact NURBS profile surface (no edge at tangent
+//!   joins), while `true` keeps each segment separate so tangent joins become
+//!   joined edges with analytic surfaces. Non-tangent (kinked) joins always
+//!   keep an edge in both modes.
+//!   `OURS:` a tangent join is a polycurve segment join whose outgoing and
+//!   incoming unit tangents agree within the document angle tolerance.
 //! - `Deformable` defaults to `false` (exact surface of revolution) and refuses
 //!   `true` explicitly by name rather than silently building an unparameterized
 //!   approximation.
@@ -32,7 +37,15 @@ const OPT_INVALID_OUTPUT_MODE: i32 = 4;
 
 const MAX_OUTPUT_MODE_LEN: usize = 4096;
 const MAX_OUT_ANGLES_CAP: usize = 1024;
+const MAX_REVOLVE_JOINS: usize = 20_000;
 const REQUIRED_ANGLE_COUNT: usize = 3;
+const MIN_TANGENT_NORM: f64 = 1e-12;
+
+/// Tangent-join planning errors for `Revolve`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevolveTangentError {
+    InvalidAngleTolerance,
+}
 
 /// Supported/refused option policy errors for `Revolve`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +93,7 @@ fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) ->
 /// Validate `Revolve` `Output`, `SplitAtTangents`, and `Deformable` options.
 pub fn validate_revolve_options(
     output_mode: &str,
-    split_at_tangents: bool,
+    _split_at_tangents: bool,
     deformable: bool,
 ) -> Result<(), RevolveOptionError> {
     match output_mode {
@@ -88,13 +101,65 @@ pub fn validate_revolve_options(
         "SubD" => return Err(RevolveOptionError::OutputSubDUnsupported),
         _ => return Err(RevolveOptionError::InvalidOutputMode),
     }
-    if split_at_tangents {
-        return Err(RevolveOptionError::SplitAtTangentsUnsupported);
-    }
     if deformable {
         return Err(RevolveOptionError::DeformableUnsupported);
     }
     Ok(())
+}
+
+/// Classify whether two adjacent polycurve segment tangents meet tangentially
+/// (G1 continuous) within `angle_tol_rad`.
+///
+/// `OURS:` Degenerate (near-zero) or non-finite tangents, or invalid negative /
+/// non-finite tolerances, are conservatively classified as non-tangent (kinks)
+/// so they are never merged.
+pub fn is_tangent_join(t_prev: [f64; 3], t_next: [f64; 3], angle_tol_rad: f64) -> bool {
+    if !angle_tol_rad.is_finite() || angle_tol_rad < 0.0 {
+        return false;
+    }
+    if !t_prev.iter().all(|v| v.is_finite()) || !t_next.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let n0 = (t_prev[0] * t_prev[0] + t_prev[1] * t_prev[1] + t_prev[2] * t_prev[2]).sqrt();
+    let n1 = (t_next[0] * t_next[0] + t_next[1] * t_next[1] + t_next[2] * t_next[2]).sqrt();
+    if n0 <= MIN_TANGENT_NORM || n1 <= MIN_TANGENT_NORM {
+        return false;
+    }
+    let u = [t_prev[0] / n0, t_prev[1] / n0, t_prev[2] / n0];
+    let v = [t_next[0] / n1, t_next[1] / n1, t_next[2] / n1];
+    let cx = u[1] * v[2] - u[2] * v[1];
+    let cy = u[2] * v[0] - u[0] * v[2];
+    let cz = u[0] * v[1] - u[1] * v[0];
+    let cross_norm = (cx * cx + cy * cy + cz * cz).sqrt();
+    let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let angle = cross_norm.atan2(dot);
+    angle <= angle_tol_rad
+}
+
+/// Decide for each polycurve segment join whether the two adjacent segments
+/// should be merged into one exact NURBS profile curve (`true`) or kept as
+/// separate edges (`false`).
+///
+/// - When `split_at_tangents == true`: every join returns `false` so tangent
+///   joins become joined edges and segments keep their analytic types.
+/// - When `split_at_tangents == false`: tangent joins return `true` (merge into
+///   one surface with no edge at the tangent join) and kinked joins return
+///   `false` (keep an edge at the kink).
+pub fn plan_revolve_tangent_merges(
+    join_tangents: &[([f64; 3], [f64; 3])],
+    angle_tol_rad: f64,
+    split_at_tangents: bool,
+) -> Result<Vec<bool>, RevolveTangentError> {
+    if !angle_tol_rad.is_finite() || !(0.0..=std::f64::consts::PI).contains(&angle_tol_rad) {
+        return Err(RevolveTangentError::InvalidAngleTolerance);
+    }
+    if split_at_tangents {
+        return Ok(vec![false; join_tangents.len()]);
+    }
+    Ok(join_tangents
+        .iter()
+        .map(|&(t_prev, t_next)| is_tangent_join(t_prev, t_next, angle_tol_rad))
+        .collect())
 }
 
 /// Normalize and validate `Revolve` start, end, and revolution sweep angles.
@@ -141,9 +206,9 @@ pub extern "C" fn narwhal_pure_core_revolve_options_abi() -> u32 {
 /// Validate `Revolve` options across the C ABI.
 ///
 /// Returns:
-/// - `0`: accepted (`Output=Surface`, `SplitAtTangents=No`, `Deformable=No`)
+/// - `0`: accepted (`Output=Surface`, `SplitAtTangents=No|Yes`, `Deformable=No`)
 /// - `1`: `Output=SubD` is unsupported
-/// - `2`: `SplitAtTangents=Yes` is unsupported
+/// - `2`: reserved (`SplitAtTangents` was previously refused here)
 /// - `3`: `Deformable=Yes` is unsupported
 /// - `4`: unrecognized `Output` mode
 /// - `-1`: malformed ABI input (null/misaligned/oversized/non-UTF-8 or flag > 1)
@@ -248,6 +313,94 @@ pub unsafe extern "C" fn narwhal_pure_core_revolve_resolve_angles(
     OK
 }
 
+/// Plan polycurve tangent-join merges for `Revolve` across the C ABI.
+///
+/// `tangents` holds `join_count * 6` `f64` values: for each join `j`,
+/// `[t_prev_x, t_prev_y, t_prev_z, t_next_x, t_next_y, t_next_z]`.
+///
+/// Returns:
+/// - `0`: success; `*out_len` is `join_count` and `out_merge[0..join_count]`
+///   receives `1` (merge across join) or `0` (keep separate edge).
+/// - `1`: `out_capacity < join_count`; `*out_len` receives `join_count` and
+///   `out_merge` is untouched.
+/// - `2`: invalid `angle_tol_rad` (non-finite or outside `[0, PI]`); neither
+///   `out_merge` nor `out_len` is written.
+/// - `-1`: malformed ABI input (null/misaligned/overlapping buffers, flag > 1,
+///   or count/capacity > `MAX_REVOLVE_JOINS`); neither `out_merge` nor
+///   `out_len` is written.
+///
+/// # Safety
+/// For non-zero `join_count`, `tangents` must reference `join_count * 6`
+/// readable `f64` values. `out_len` must reference one writable `usize`,
+/// `out_merge` must reference `out_capacity` writable `u8` slots (or be null
+/// when `out_capacity == 0`), and `tangents`, `out_merge`, and `out_len` must
+/// not overlap.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_revolve_plan_tangent_merges(
+    tangents: *const f64,
+    join_count: usize,
+    angle_tol_rad: f64,
+    split_at_tangents: u8,
+    out_merge: *mut u8,
+    out_capacity: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if split_at_tangents > 1 || join_count > MAX_REVOLVE_JOINS || out_capacity > MAX_REVOLVE_JOINS {
+        return ERR_INVALID;
+    }
+    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if !raw_span_is_valid(out_merge.cast_const(), out_capacity) {
+        return ERR_INVALID;
+    }
+    let Some(tangent_floats) = join_count.checked_mul(6) else {
+        return ERR_INVALID;
+    };
+    let Some(raw_tangents) = (unsafe { checked_slice(tangents, tangent_floats) }) else {
+        return ERR_INVALID;
+    };
+    if ranges_overlap(
+        out_merge.cast_const(),
+        out_capacity,
+        out_len.cast_const(),
+        1,
+    ) || ranges_overlap(
+        tangents,
+        tangent_floats,
+        out_merge.cast_const(),
+        out_capacity,
+    ) || ranges_overlap(tangents, tangent_floats, out_len.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+
+    let mut pairs = Vec::with_capacity(join_count);
+    for chunk in raw_tangents.chunks_exact(6) {
+        pairs.push((
+            [chunk[0], chunk[1], chunk[2]],
+            [chunk[3], chunk[4], chunk[5]],
+        ));
+    }
+    let plan = match plan_revolve_tangent_merges(&pairs, angle_tol_rad, split_at_tangents != 0) {
+        Ok(flags) => flags,
+        Err(RevolveTangentError::InvalidAngleTolerance) => return ERR_BAD_ANGLE,
+    };
+
+    unsafe {
+        out_len.write(plan.len());
+    }
+    if out_capacity < plan.len() {
+        return ERR_SHORT;
+    }
+    for (idx, merge) in plan.iter().enumerate() {
+        unsafe {
+            out_merge.add(idx).write(u8::from(*merge));
+        }
+    }
+    OK
+}
+
 // Allow direct uninitialized-buffer verification via `MaybeUninit`.
 #[allow(dead_code)]
 fn _maybe_uninit_marker(_: MaybeUninit<f64>) {}
@@ -259,21 +412,88 @@ mod tests {
     #[test]
     fn validate_options_accepts_surface_defaults_and_refuses_unsupported() {
         assert_eq!(validate_revolve_options("Surface", false, false), Ok(()));
+        assert_eq!(validate_revolve_options("Surface", true, false), Ok(()));
         assert_eq!(
             validate_revolve_options("SubD", false, false),
             Err(RevolveOptionError::OutputSubDUnsupported)
         );
         assert_eq!(
-            validate_revolve_options("Surface", true, false),
-            Err(RevolveOptionError::SplitAtTangentsUnsupported)
+            validate_revolve_options("SubD", true, false),
+            Err(RevolveOptionError::OutputSubDUnsupported)
         );
         assert_eq!(
             validate_revolve_options("Surface", false, true),
             Err(RevolveOptionError::DeformableUnsupported)
         );
         assert_eq!(
+            validate_revolve_options("Surface", true, true),
+            Err(RevolveOptionError::DeformableUnsupported)
+        );
+        assert_eq!(
             validate_revolve_options("Mesh", false, false),
             Err(RevolveOptionError::InvalidOutputMode)
+        );
+    }
+
+    #[test]
+    fn classify_tangent_joins_respects_tolerance_kinks_cusps_and_degenerate_inputs() {
+        let tol = 1.0_f64.to_radians();
+        // Exact tangent (line +Z to quarter arc +Z at (5,0,4)).
+        assert!(is_tangent_join([0.0, 0.0, 1.0], [0.0, 0.0, 4.0], tol));
+        // Within tolerance (0.5 deg < 1 deg).
+        let half_deg = 0.5_f64.to_radians();
+        assert!(is_tangent_join(
+            [0.0, 0.0, 1.0],
+            [half_deg.sin(), 0.0, half_deg.cos()],
+            tol
+        ));
+        // Outside tolerance (2 deg > 1 deg).
+        let two_deg = 2.0_f64.to_radians();
+        assert!(!is_tangent_join(
+            [0.0, 0.0, 1.0],
+            [two_deg.sin(), 0.0, two_deg.cos()],
+            tol
+        ));
+        // 90-degree kink.
+        assert!(!is_tangent_join([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], tol));
+        // 180-degree reversal (cusp) is NOT tangent.
+        assert!(!is_tangent_join([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], tol));
+        // Zero / degenerate / non-finite tangents never merge.
+        assert!(!is_tangent_join([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], tol));
+        assert!(!is_tangent_join([f64::NAN, 0.0, 1.0], [0.0, 0.0, 1.0], tol));
+        assert!(!is_tangent_join([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], -0.1));
+    }
+
+    #[test]
+    fn plan_tangent_merges_distinguishes_split_yes_vs_no_and_kinks() {
+        let tol = 1.0_f64.to_radians();
+        let joins = [
+            ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), // tangent join
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), // 90 deg kink
+            ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]), // tangent join
+        ];
+        // SplitAtTangents=No merges tangent joins and preserves kinks.
+        assert_eq!(
+            plan_revolve_tangent_merges(&joins, tol, false),
+            Ok(vec![true, false, true])
+        );
+        // SplitAtTangents=Yes keeps every segment separate.
+        assert_eq!(
+            plan_revolve_tangent_merges(&joins, tol, true),
+            Ok(vec![false, false, false])
+        );
+        // Invalid tolerance is refused.
+        assert_eq!(
+            plan_revolve_tangent_merges(&joins, -0.01, false),
+            Err(RevolveTangentError::InvalidAngleTolerance)
+        );
+        assert_eq!(
+            plan_revolve_tangent_merges(&joins, f64::NAN, false),
+            Err(RevolveTangentError::InvalidAngleTolerance)
+        );
+        assert_eq!(
+            plan_revolve_tangent_merges(&joins, 4.0, false),
+            Err(RevolveTangentError::InvalidAngleTolerance)
         );
     }
 
@@ -355,7 +575,7 @@ mod tests {
             );
             assert_eq!(
                 narwhal_pure_core_revolve_validate_option(surface.as_ptr(), surface.len(), 1, 0),
-                OPT_REFUSE_SPLIT_AT_TANGENTS
+                OPT_OK
             );
             assert_eq!(
                 narwhal_pure_core_revolve_validate_option(surface.as_ptr(), surface.len(), 0, 1),
@@ -491,5 +711,238 @@ mod tests {
         };
         assert_eq!(bad_flag_rc, ERR_INVALID);
         assert_eq!(ok_len, 77);
+    }
+
+    #[test]
+    fn ffi_plan_tangent_merges_handles_ok_short_zero_and_errors() {
+        let tol = 1.0_f64.to_radians();
+        let tangents: [f64; 12] = [
+            0.0, 0.0, 1.0, 0.0, 0.0, 1.0, // tangent
+            0.0, 0.0, 1.0, 1.0, 0.0, 0.0, // kink
+        ];
+        let mut out = [9_u8; 2];
+        let mut out_len = 99_usize;
+        let rc = unsafe {
+            narwhal_pure_core_revolve_plan_tangent_merges(
+                tangents.as_ptr(),
+                2,
+                tol,
+                0,
+                out.as_mut_ptr(),
+                2,
+                &mut out_len,
+            )
+        };
+        assert_eq!(rc, OK);
+        assert_eq!(out_len, 2);
+        assert_eq!(out, [1, 0]);
+
+        let rc_yes = unsafe {
+            narwhal_pure_core_revolve_plan_tangent_merges(
+                tangents.as_ptr(),
+                2,
+                tol,
+                1,
+                out.as_mut_ptr(),
+                2,
+                &mut out_len,
+            )
+        };
+        assert_eq!(rc_yes, OK);
+        assert_eq!(out_len, 2);
+        assert_eq!(out, [0, 0]);
+
+        // Zero joins succeeds with null pointers.
+        let mut zero_len = 77_usize;
+        let rc_zero = unsafe {
+            narwhal_pure_core_revolve_plan_tangent_merges(
+                std::ptr::null(),
+                0,
+                tol,
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut zero_len,
+            )
+        };
+        assert_eq!(rc_zero, OK);
+        assert_eq!(zero_len, 0);
+
+        // Short buffer returns ERR_SHORT and writes required length without touching out.
+        let mut short_out = [55_u8; 1];
+        let mut short_len = 99_usize;
+        let rc_short = unsafe {
+            narwhal_pure_core_revolve_plan_tangent_merges(
+                tangents.as_ptr(),
+                2,
+                tol,
+                0,
+                short_out.as_mut_ptr(),
+                1,
+                &mut short_len,
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT);
+        assert_eq!(short_len, 2);
+        assert_eq!(short_out, [55]);
+
+        // Invalid tolerance returns ERR_BAD_ANGLE without touching outputs.
+        let mut untouched = [44_u8; 2];
+        let mut untouched_len = 88_usize;
+        let rc_bad = unsafe {
+            narwhal_pure_core_revolve_plan_tangent_merges(
+                tangents.as_ptr(),
+                2,
+                -1.0,
+                0,
+                untouched.as_mut_ptr(),
+                2,
+                &mut untouched_len,
+            )
+        };
+        assert_eq!(rc_bad, ERR_BAD_ANGLE);
+        assert_eq!(untouched, [44, 44]);
+        assert_eq!(untouched_len, 88);
+
+        // Invalid flag returns ERR_INVALID without touching outputs.
+        let rc_flag = unsafe {
+            narwhal_pure_core_revolve_plan_tangent_merges(
+                tangents.as_ptr(),
+                2,
+                tol,
+                2,
+                untouched.as_mut_ptr(),
+                2,
+                &mut untouched_len,
+            )
+        };
+        assert_eq!(rc_flag, ERR_INVALID);
+        assert_eq!(untouched, [44, 44]);
+        assert_eq!(untouched_len, 88);
+    }
+
+    fn eval_rational_bspline(
+        degree: usize,
+        poles: &[[f64; 3]],
+        weights: &[f64],
+        knots: &[f64],
+        u: f64,
+    ) -> [f64; 3] {
+        // Exact Cox-de Boor evaluation in homogeneous coordinates (x*w, y*w, z*w, w).
+        let n = poles.len();
+        assert_eq!(weights.len(), n);
+        assert_eq!(knots.len(), n + degree + 1);
+        let u_max = knots[n];
+        let span = if u >= u_max {
+            n - 1
+        } else {
+            let mut s = degree;
+            while s + 1 < n && u >= knots[s + 1] {
+                s += 1;
+            }
+            s
+        };
+        let mut d = Vec::with_capacity(degree + 1);
+        for j in 0..=degree {
+            let idx = span - degree + j;
+            let w = weights[idx];
+            d.push([poles[idx][0] * w, poles[idx][1] * w, poles[idx][2] * w, w]);
+        }
+        for r in 1..=degree {
+            for j in (r..=degree).rev() {
+                let i = span - degree + j;
+                let denom = knots[i + degree + 1 - r] - knots[i];
+                let alpha = if denom.abs() > 0.0 {
+                    (u - knots[i]) / denom
+                } else {
+                    0.0
+                };
+                for c in 0..4 {
+                    d[j][c] = (1.0 - alpha) * d[j - 1][c] + alpha * d[j][c];
+                }
+            }
+        }
+        let h = d[degree];
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    }
+
+    #[test]
+    fn merged_rational_nurbs_profile_matches_line_and_quarter_arc_exactly() {
+        // Tangent fixture (#344): line (5,0,0)->(5,0,4) joined G1 at (5,0,4) to
+        // quarter arc center (4,0,4), radius 1, from (5,0,4) to (4,0,5).
+        let tol = 1.0_f64.to_radians();
+        assert_eq!(
+            plan_revolve_tangent_merges(&[([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])], tol, false),
+            Ok(vec![true])
+        );
+        assert_eq!(
+            plan_revolve_tangent_merges(&[([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])], tol, true),
+            Ok(vec![false])
+        );
+
+        let u_join = 4.0_f64;
+        let u_end = 4.0_f64 + std::f64::consts::FRAC_PI_2;
+        let poles = [
+            [5.0, 0.0, 0.0],
+            [5.0, 0.0, 2.0],
+            [5.0, 0.0, 4.0],
+            [5.0, 0.0, 5.0],
+            [4.0, 0.0, 5.0],
+        ];
+        let weights = [1.0, 1.0, 1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let knots = [0.0, 0.0, 0.0, u_join, u_join, u_end, u_end, u_end];
+
+        // Sample 65 points along the line span [0, 4], including both endpoints.
+        for k in 0..=64 {
+            let u = u_join * (k as f64) / 64.0;
+            let p = eval_rational_bspline(2, &poles, &weights, &knots, u);
+            let err = ((p[0] - 5.0).powi(2) + p[1].powi(2) + (p[2] - u).powi(2)).sqrt();
+            assert!(
+                err < 1e-12,
+                "line span mismatch at u={u}: p={p:?}, err={err:e}"
+            );
+        }
+
+        // Exact tangent join point (5, 0, 4).
+        let p_join = eval_rational_bspline(2, &poles, &weights, &knots, u_join);
+        assert!((p_join[0] - 5.0).abs() < 1e-12);
+        assert!(p_join[1].abs() < 1e-12);
+        assert!((p_join[2] - 4.0).abs() < 1e-12);
+
+        // One-sided unit tangents at the join agree with +Z and are G1 continuous.
+        let eps = 1e-7;
+        let p_left = eval_rational_bspline(2, &poles, &weights, &knots, u_join - eps);
+        let p_right = eval_rational_bspline(2, &poles, &weights, &knots, u_join + eps);
+        let t_left = [
+            p_join[0] - p_left[0],
+            p_join[1] - p_left[1],
+            p_join[2] - p_left[2],
+        ];
+        let t_right = [
+            p_right[0] - p_join[0],
+            p_right[1] - p_join[1],
+            p_right[2] - p_join[2],
+        ];
+        assert!(is_tangent_join(t_left, t_right, 1e-6));
+
+        // Sample 65 points along the quarter-arc span [4, 4 + pi/2], including endpoints.
+        for k in 0..=64 {
+            let frac = (k as f64) / 64.0;
+            let u = u_join + (u_end - u_join) * frac;
+            let p = eval_rational_bspline(2, &poles, &weights, &knots, u);
+            let radial_err = ((p[0] - 4.0).hypot(p[2] - 4.0) - 1.0).abs();
+            assert!(
+                radial_err < 1e-12 && p[1].abs() < 1e-12,
+                "arc span mismatch at u={u}: p={p:?}, radial_err={radial_err:e}"
+            );
+            assert!(p[0] >= 4.0 - 1e-12 && p[0] <= 5.0 + 1e-12);
+            assert!(p[2] >= 4.0 - 1e-12 && p[2] <= 5.0 + 1e-12);
+        }
+
+        // Exact final endpoint (4, 0, 5).
+        let p_end = eval_rational_bspline(2, &poles, &weights, &knots, u_end);
+        assert!((p_end[0] - 4.0).abs() < 1e-12);
+        assert!(p_end[1].abs() < 1e-12);
+        assert!((p_end[2] - 5.0).abs() < 1e-12);
     }
 }
