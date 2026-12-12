@@ -583,7 +583,7 @@ fn resolve_call_stale_token_refuses() {
     };
     let outcome = c.resolve_call(&stale, binding().clone(), "cp1");
     assert_eq!(outcome.unwrap_err(), "stale");
-    drop(token);
+    let _ = token;
 }
 
 /// Pending regression `context_pack_both_consumers_return_bounded_native_pack`
@@ -637,7 +637,9 @@ fn context_pack_both_consumers_return_bounded_native_pack() {
     let forged = json!({"object_ids": ids, "budget_bytes": 2048,
         "scalar_facts": {"name": "forged"}});
     let forged_args = forged.as_object().unwrap();
-    assert!(narwhal_automation::modeling::validate_mcp("narwhal.context_pack", forged_args).is_err());
+    assert!(
+        narwhal_automation::modeling::validate_mcp("narwhal.context_pack", forged_args).is_err()
+    );
     assert!(catalog::validate_read("narwhal.context_pack", forged_args).is_err());
     let forged_call = ToolCall {
         id: "cp-forge".into(),
