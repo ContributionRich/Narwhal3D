@@ -86,9 +86,22 @@ class ModelingReader:
                 pending = ui._ai.get('modeling_pending')
                 if (pending is not None and pending.get('external')
                         and pending.get('workflow') is workflow
-                        and pending.get('job') is None
                         and pending.get('descriptor', {}).get('ticket', {}).get('call_id') == arguments['request_id']):
+                    # Rust reports cancelled only before consume (consumed is
+                    # too_late), so an approved-but-unpolled job has not run
+                    # consume yet; closing it cannot interrupt publication,
+                    # and detaching it prevents the poll timer from failing
+                    # consume and invalidating unrelated chat state.
+                    job = pending.get('job')
+                    if job is not None:
+                        try:
+                            job.close()
+                        except Exception:
+                            pass
                     ui._ai.pop('modeling_pending', None)
+                    state = ui._ai.get('state')
+                    if state is not None and getattr(state, 'status', None) == 'sending':
+                        state.status = 'connected'
             return outcome
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':

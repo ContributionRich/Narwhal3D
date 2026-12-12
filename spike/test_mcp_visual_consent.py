@@ -79,7 +79,16 @@ class FakeUIHarness:
             self.op_calls += 1
             return self.op_return
 
-        narwhal_ops = types.SimpleNamespace(ai_visual_consent=invoke_visual_consent)
+        self.modeling_op_calls = 0
+
+        def invoke_modeling_approval(_mode="INVOKE_DEFAULT"):
+            self.modeling_op_calls += 1
+            return self.op_return
+
+        narwhal_ops = types.SimpleNamespace(
+            ai_visual_consent=invoke_visual_consent,
+            ai_modeling_approval=invoke_modeling_approval,
+        )
         self.module.bpy = types.SimpleNamespace(
             ops=types.SimpleNamespace(narwhal=narwhal_ops),
             app=types.SimpleNamespace(timers=self.timers),
@@ -88,9 +97,16 @@ class FakeUIHarness:
         # Only Blender scheduling/capture boundaries are stubbed in this offline test.
         tree = ast.parse((ROOT / "narwhal3d/ui.py").read_text())
         hooks = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef)
-            and node.name in {"_ai_decide_visual", "_ai_finish_visual_capture"}], type_ignores=[])
+            and node.name in {"_ai_decide_visual", "_ai_finish_visual_capture",
+                              "_ai_apply_modeling", "_ai_poll_modeling",
+                              "_ai_finish_modeling", "_ai_invalidate"}], type_ignores=[])
         self.module.__package__ = "narwhal3d"
         self.module.app_state = types.SimpleNamespace()
+        self.module.ai_assistant = ai
+        self.module._tag_redraw_bands = lambda: None
+        self.module._tag_redraw_viewports = lambda: None
+        self.module._ai_check_review_batch = lambda batch: (None, None)
+        self.module._ai_resume_review_batch = lambda batch: None
         exec(compile(hooks, str(ROOT / "narwhal3d/ui.py"), "exec"), self.module.__dict__)
         self.finish_capture = self.module._ai_finish_visual_capture
 
@@ -99,6 +115,12 @@ class FakeUIHarness:
 
     def decide(self, allow):
         return self.module._ai_decide_visual(allow, self.module._ai.get("visual_pending"))
+
+    def apply_modeling(self, accepted, pending):
+        return self.module._ai_apply_modeling(accepted, pending)
+
+    def poll_modeling(self):
+        return self.module._ai_poll_modeling()
 
 
 class McpVisualConsentTests(unittest.TestCase):
@@ -298,6 +320,104 @@ class McpVisualConsentTests(unittest.TestCase):
             self.assertIsNone(harness.module._ai.get("visual_pending"))
             harness.finish_capture()
             self.assertFalse(capture_mock.called)
+
+    # Issue #642: pending modeling cancellation through ModelingReader and the
+    # real extracted UI approval glue (same offline harness as above).
+    def _stage_model(self, harness, request_id):
+        batch = {"label": "Cancel exact sphere", "steps": [{
+            "id": "cancel_sphere", "name": "CancelSphere", "publish": True,
+            "replace": None,
+            "action": {"op": "sphere", "center": [0, 50, 0], "radius": 5},
+        }]}
+        staged = self._reader_under_test.read(
+            "narwhal.model", {"request_id": request_id, "batch": batch})
+        self.assertEqual(staged["status"], "awaiting_local_review")
+        pending = harness.module._ai.get("modeling_pending")
+        self.assertIsNotNone(pending)
+        self.assertEqual(
+            pending["descriptor"]["ticket"]["call_id"], request_id)
+        return pending
+
+    def test_model_cancel_detaches_pending_and_late_dialog_approve_cannot_publish(self):
+        harness = FakeUIHarness()
+        with patch.dict(sys.modules, {"narwhal3d.ui": harness.module}), patch.object(
+            pkg, "ui", harness.module, create=True
+        ), patch.object(ai_modeling, "context", return_value=make_context()):
+            self._reader_under_test = self._make_reader(harness)
+            reader = self._reader_under_test
+            pending = self._stage_model(harness, "cancel_awaiting")
+            self.assertEqual(harness.modeling_op_calls, 1)
+            dialog_pending = pending  # the approval operator holds this reference
+
+            # Wrong request id refuses and leaves the pending review untouched.
+            with self.assertRaises(automation_tools.ReadError):
+                reader.read("narwhal.model_cancel", {"request_id": "someone_else"})
+            self.assertIs(harness.module._ai.get("modeling_pending"), pending)
+
+            cancelled = reader.read(
+                "narwhal.model_cancel", {"request_id": "cancel_awaiting"})
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertEqual(cancelled["code"], "modeling_cancelled")
+            self.assertFalse(cancelled["already_cancelled"])
+            self.assertFalse(cancelled["applied"])
+            self.assertIsNone(harness.module._ai.get("modeling_pending"))
+
+            # A dialog opened before cancellation cannot later publish (or
+            # re-decide) through its held pending reference.
+            self.assertFalse(harness.apply_modeling(True, dialog_pending))
+            self.assertFalse(harness.apply_modeling(False, dialog_pending))
+            self.assertIsNone(dialog_pending.get("job"))
+
+            polled = reader.read(
+                "narwhal.model_result", {"request_id": "cancel_awaiting"})
+            self.assertEqual(polled["status"], "finished")
+            self.assertTrue(polled["result"]["is_error"])
+            self.assertEqual(polled["result"]["output"]["code"], "modeling_cancelled")
+            self.assertFalse(polled["result"]["output"]["applied"])
+
+            again = reader.read(
+                "narwhal.model_cancel", {"request_id": "cancel_awaiting"})
+            self.assertEqual(again["status"], "cancelled")
+            self.assertTrue(again["already_cancelled"])
+
+    def test_model_cancel_after_dialog_approve_before_poll_detaches_job(self):
+        import inspect
+        harness = FakeUIHarness()
+        with patch.dict(sys.modules, {"narwhal3d.ui": harness.module}), patch.object(
+            pkg, "ui", harness.module, create=True
+        ), patch.object(ai_modeling, "context", return_value=make_context()):
+            self._reader_under_test = self._make_reader(harness)
+            reader = self._reader_under_test
+            pending = self._stage_model(harness, "cancel_approved")
+
+            # Dialog approves: Rust ticket is Approved, publish generator is
+            # created but not yet polled, so consume has not happened.
+            self.assertTrue(harness.apply_modeling(True, pending))
+            job = pending.get("job")
+            self.assertIsNotNone(job)
+            self.assertEqual(inspect.getgeneratorstate(job), "GEN_CREATED")
+            self.assertEqual(harness.module._ai["state"].status, "sending")
+
+            cancelled = reader.read(
+                "narwhal.model_cancel", {"request_id": "cancel_approved"})
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertFalse(cancelled["already_cancelled"])
+            # Detached immediately, unstarted job closed, state restored.
+            self.assertIsNone(harness.module._ai.get("modeling_pending"))
+            self.assertEqual(inspect.getgeneratorstate(job), "GEN_CLOSED")
+            self.assertEqual(harness.module._ai["state"].status, "connected")
+
+            # The poll timer now has nothing to fail: no consume, no publish,
+            # no invalidation of unrelated state.
+            self.assertIsNone(harness.poll_modeling())
+            self.assertEqual(harness.module._ai["state"].status, "connected")
+            self.assertEqual(harness.module._ai["state"].error, "")
+
+            polled = reader.read(
+                "narwhal.model_result", {"request_id": "cancel_approved"})
+            self.assertEqual(polled["status"], "finished")
+            self.assertEqual(polled["result"]["output"]["code"], "modeling_cancelled")
+            self.assertFalse(polled["result"]["output"]["applied"])
 
 
 if __name__ == "__main__":
