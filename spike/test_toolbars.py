@@ -94,7 +94,13 @@ check(sum(len(tab["buttons"]) for tab in data.TABS) == 582,
 
 implemented = live_command_names()
 rows = [button for name in names for button in toolbars.tab_rows(name, implemented)]
-check(len(implemented) == 195, "the app-equivalent registry has 195 commands", len(implemented))
+catalog_path = Path(ROOT) / "native/command_core/tests/data/command_registry_final.tsv"
+catalog_keys = [line.split("\t", 1)[0] for line in catalog_path.read_text().splitlines()
+                if line and not line.startswith("#")]
+check(len(catalog_keys) == len(set(catalog_keys)) and implemented == set(catalog_keys),
+      "the app-equivalent registry exactly matches the reviewed native catalog",
+      {"missing": sorted(set(catalog_keys) - implemented),
+       "unexpected": sorted(implemented - set(catalog_keys))})
 check(len(rows) == 582, "every top slot reaches the stable Button API")
 check(sum(button.is_separator for button in rows) == 57,
       "57 intentional top-toolbar spacers remain real separators")
