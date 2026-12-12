@@ -330,6 +330,90 @@ class RevolveNativeTests(unittest.TestCase):
             with self.assertRaises(native_revolve.NativeRevolveError):
                 native_revolve.resolve_angles()
 
+    def test_preview_revolve_native_ctypes_route_and_protocol_guards(self):
+        cplane = _load_pkg_module("cplane", "narwhal3d/cplane.py")
+        native_preview = _load_pkg_module("native_preview", "narwhal3d/native_preview.py")
+        preview = _load_pkg_module("preview", "narwhal3d/preview.py")
+        o, e, axis, cursor = (1.0, 2.0, 3.0), (1.0, 4.0, 3.0), (0.0, 1.0, 0.0), (4.0, 9.0, 7.0)
+        q, opp = (4.0, 2.0, 7.0), (-2.0, 2.0, -1.0)
+        cmd = types.SimpleNamespace(angle_frame=lambda _r, _p: (o, axis, (1.0, 0.0, 0.0)))
+        ctx = _StubCtx(cplane.WORLD_TOP)
+        ctx.model.add_object(types.SimpleNamespace(pts=[q, (4.0, 4.0, 7.0)]), "Prof")
+        before_calls = native_preview._native_calls
+        rows = preview.segments(
+            "revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd
+        )
+        self.assertEqual(native_preview._native_calls, before_calls + 1)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0], [o, e])
+        self.assertEqual(len(rows[1]), 65)
+        for a, b in zip(rows[1][0], q):
+            self.assertLessEqual(abs(a - b), 1e-12)
+        for a, b in zip(rows[1][32], opp):
+            self.assertLessEqual(abs(a - b), 1e-12)
+        self.assertEqual(rows[2], [o, q])
+        # No-frame, cursor-on-axis, stage 1, and empty stage.
+        self.assertEqual(
+            preview.segments("revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP, resolve=ctx.geom_by_name),
+            [[o, e]],
+        )
+        self.assertEqual(
+            preview.segments("revolve", ["Prof", o, e], (1.0, 9.0, 3.0), cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd),
+            [[o, e]],
+        )
+        self.assertEqual(
+            preview.segments("revolve", ["Prof", o], cursor, cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd),
+            [[o, cursor]],
+        )
+        self.assertEqual(
+            preview.segments("revolve", ["Prof"], cursor, cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd),
+            [],
+        )
+        # Missing library fails closed without Python fallback.
+        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(ROOT / "missing_revolve_preview.dll")}):
+            with patch.object(native_preview, "_revolve_cache", None):
+                with self.assertRaises(native_preview.NativePreviewError):
+                    preview.preview_revolve(["Prof", o, e], cursor, cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd)
+        # Protocol guards: pass-2 metadata mismatch, non-monotonic offsets, rows==0 with nonzero values.
+        def bad_zero_rows(*args):
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            meta.rows, meta.values = 0, 6
+            return 0
+        with patch.object(native_preview, "_revolve_binding", return_value=bad_zero_rows):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.revolve([], cursor)
+
+        calls = []
+        def bad_pass2_meta(*args):
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            calls.append(1)
+            if len(calls) == 1:
+                meta.rows, meta.values = 1, 6
+                return -3
+            meta.rows, meta.values = 1, 9
+            return 0
+        with patch.object(native_preview, "_revolve_binding", return_value=bad_pass2_meta):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.revolve([o], cursor)
+
+        calls2 = []
+        def bad_offsets(*args):
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            calls2.append(1)
+            if len(calls2) == 1:
+                meta.rows, meta.values = 2, 6
+                return -3
+            meta.rows, meta.values = 2, 6
+            offs = ctypes.cast(args[7], ctypes.POINTER(ctypes.c_size_t))
+            offs[0], offs[1], offs[2] = 0, 2, 1
+            return 0
+        with patch.object(native_preview, "_revolve_binding", return_value=bad_offsets):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.revolve([o], cursor)
+        # Preview motion and cancel leave document and Undo depth unchanged.
+        self.assertEqual(len(ctx.model.objects), 1)
+        self.assertEqual(ctx.undo.undo_names(), [])
+
 
 class RevolveCommandMockTests(unittest.TestCase):
     """Command-level tests for Revolve options, FullCircle, DeleteInput, and Undo."""

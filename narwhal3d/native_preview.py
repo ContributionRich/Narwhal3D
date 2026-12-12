@@ -164,3 +164,113 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class RevolveMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_revolve_cache = None
+
+
+def _revolve_binding():
+    global _revolve_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _revolve_cache is not None and _revolve_cache[0] == key:
+        return _revolve_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _revolve_cache is not None and _revolve_cache[0] == key:
+            return _revolve_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_revolve_v1
+            fn.argtypes = [C.c_uint32, C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                           C.c_size_t, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(RevolveMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _revolve_cache = key, fn
+        return fn
+
+
+def revolve(points, cursor, frame=None, segments=64):
+    """Display-only Revolve axis and angle-circle packet via required Rust ABI."""
+    global _native_calls
+    fn = _revolve_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    pts = list(points)
+    if len(pts) == 0:
+        stage, has_frame, data = 0, 0, ()
+    elif len(pts) == 1:
+        stage, has_frame, data = 1, 0, _point(pts[0]) + _point(cursor)
+    elif len(pts) == 2:
+        if frame is None:
+            stage, has_frame, data = 2, 0, _point(pts[0]) + _point(pts[1]) + _point(cursor)
+        else:
+            try:
+                frame_items = tuple(frame)
+            except TypeError as exc:
+                raise PreviewInputError("revolve preview frame must supply origin and axis") from exc
+            if len(frame_items) not in (2, 3):
+                raise PreviewInputError("revolve preview frame must supply origin and axis")
+            stage, has_frame = 2, 1
+            data = (_point(pts[0]) + _point(pts[1]) +
+                    _point(frame_items[0]) + _point(frame_items[1]) + _point(cursor))
+    else:
+        raise PreviewInputError("revolve preview accepts at most two axis points")
+    values = array.array("d", data)
+    in_ptr = (C.c_double * len(values)).from_buffer(values) if values else None
+    meta1 = RevolveMetadata()
+    code1 = fn(stage, has_frame, in_ptr, len(values), n, None, 0, None, 0, C.byref(meta1))
+    if code1 == -2:
+        raise PreviewInputError("native revolve preview refused nonfinite, malformed or excessive input/output")
+    if code1 == 0:
+        if meta1.rows != 0 or meta1.values != 0:
+            raise NativePreviewError("native revolve preview returned non-empty packet on zero-capacity query")
+        _native_calls += 1
+        return []
+    if code1 != -3:
+        raise NativePreviewError(f"native revolve preview protocol status {code1}")
+    max_values = (n + 5) * 3
+    if (meta1.rows == 0 or meta1.rows > 3 or meta1.values == 0 or
+            meta1.values > max_values or meta1.values % 3 != 0):
+        raise NativePreviewError("native revolve preview returned invalid output metadata")
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None:
+        raise NativePreviewError("native revolve preview failed to allocate positions buffer")
+    pos_buf = (C.c_double * meta1.values).from_buffer(positions)
+    offsets = (C.c_size_t * (meta1.rows + 1))()
+    meta2 = RevolveMetadata()
+    code2 = fn(stage, has_frame, in_ptr, len(values), n,
+               pos_buf, meta1.values, offsets, meta1.rows + 1, C.byref(meta2))
+    if code2 == -2:
+        raise PreviewInputError("native revolve preview refused nonfinite, malformed or excessive input/output")
+    if code2 != 0:
+        raise NativePreviewError(f"native revolve preview protocol status {code2}")
+    if meta2.rows != meta1.rows or meta2.values != meta1.values:
+        raise NativePreviewError("native revolve preview pass-2 metadata mismatch")
+    off_list = [offsets[i] for i in range(meta2.rows + 1)]
+    if (off_list[0] != 0 or off_list[-1] * 3 != meta2.values or
+            any(off_list[i] > off_list[i + 1] for i in range(meta2.rows))):
+        raise NativePreviewError("native revolve preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start = off_list[i] * 3
+        stop = off_list[i + 1] * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows

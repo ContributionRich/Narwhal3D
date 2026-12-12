@@ -120,6 +120,7 @@
       "encoder_legacy_abi",
       "earclip24_golden",
       "preview24_golden",
+      "preview_compute_revolve",
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
@@ -211,6 +212,7 @@
       "native/pure_core/tests/fixtures/earclip24_safety.json",
       "native/pure_core/tests/preview24_api.h",
       "native/pure_core/tests/preview24_golden.rs",
+      "native/pure_core/tests/preview_compute_revolve.rs",
       "native/pure_core/tests/dxf_owned.h",
       "native/pure_core/tests/dxf_owned.rs",
       "native/pure_core/tests/encoder_legacy_abi.rs",
@@ -421,6 +423,7 @@
     "$tuple": [
       "native/pure_core/src/remove_join_cv.rs",
       "native/pure_core/src/preview_primitives.rs",
+      "native/pure_core/src/preview_compute_revolve.rs",
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
       "native/pure_core/src/options_prompt.rs",
