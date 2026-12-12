@@ -1101,6 +1101,20 @@ impl Gate {
                     return Err("modeling_curve_unverified");
                 }
             }
+        } else {
+            let validated = crate::step_feedback::validate_error_receipt(&r.batch, output)?;
+            r.state = State::Finished;
+            r.result = Some(ToolResult {
+                call_id: ticket.call_id.clone(),
+                output: validated.output,
+                is_error: true,
+            });
+            return Ok(json!({
+                "status": "modeling_recorded",
+                "phase": validated.phase,
+                "rollback_state": validated.rollback_state,
+                "step_report": validated.step_report,
+            }));
         }
         if !is_error {
             self.last_undo_serial = if output["undo_performed"] == true {
