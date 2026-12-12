@@ -151,6 +151,16 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_picture_defining_corners_ctypes_route(self):
+        frame = cplane.CPlane((10, 20, 30), (0, 1, 0), (0, 0, 1))
+        expected = [[(12.0, 21.0, 31.0), (12.0, 24.0, 31.0), (12.0, 24.0, 35.0),
+                     (12.0, 21.0, 35.0), (12.0, 21.0, 31.0)]]
+        before = native._native_calls
+        self.assertEqual(preview.segments("picture", ["photo.png"], (99, 24, 35), frame), [])
+        self.assertEqual(preview.segments("picture", ["photo.png", (12, 21, 31)], (99, 24, 35), frame), expected)
+        self.assertEqual(preview.segments("picture", ["photo.png", (12, 21, 31), (99, 24, 35)], (500, -400, 900), frame), expected)
+        self.assertEqual(native._native_calls, before + 3)
+
 
 if __name__ == "__main__":
     unittest.main()

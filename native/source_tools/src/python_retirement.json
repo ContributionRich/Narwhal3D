@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "picture-defining-corner-preview",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_picture"
+      ],
+      "bytes": 743,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_picture.rs narwhal_pure_core_preview_picture_v1",
+      "status": "retired",
+      "reachable": "none: preview_picture delegates defining-corner selection and frame projection/elevation/world reconstruction directly to narwhal_pure_core_preview_picture_v1 via narwhal3d/native_preview.py with fail-closed error handling and no Python math fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_picture.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_picture.rs taking elevation from the second point (w2 instead of w1): literal_control_defining_corners_from_cursor and fixed_second_corner_overrides_cursor fail all corner x=12 assertions RED"
+        ]
+      },
+      "issue": 744,
+      "note": "Inline retirement: deleted the Python opposite-corner selection and per-frame rectangle_polyline/from_world/to_world callback assembly inside preview_picture; thin wrapper remains to pass points_only(args), cursor, and plane frame to narwhal3d/native_preview.py::picture_defining_corners.",
+      "inline": true
     }
   ]
 }
