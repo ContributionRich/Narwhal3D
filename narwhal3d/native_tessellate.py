@@ -8,6 +8,7 @@ from __future__ import annotations
 import array
 import ctypes
 import itertools
+import math
 import os
 from pathlib import Path
 import sys
@@ -17,8 +18,11 @@ _MAX_POINTS = 1 << 20
 _UNWRITTEN = (1 << 64) - 1
 _lock = threading.Lock()
 _cache = None
+_plane_cache = None
 _native_calls = 0
 _native_area_calls = 0
+_native_plane_basis_calls = 0
+_native_project_calls = 0
 
 
 class NativeTessellateError(RuntimeError):
@@ -129,7 +133,102 @@ def signed_area(poly):
     return output.value
 
 
-def _reset_for_tests():
-    global _cache, _native_calls, _native_area_calls
+def _plane_loop_binding():
+    global _plane_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _plane_cache is not None and _plane_cache[0] == key:
+        return _plane_cache[1]
     with _lock:
-        _cache, _native_calls, _native_area_calls = None, 0, 0
+        if _plane_cache is not None and _plane_cache[0] == key:
+            return _plane_cache[1]
+        path = (Path(key).expanduser() if key != "<packaged>" else
+                Path(__file__).resolve().parent / "native" / _library_name())
+        try:
+            library = ctypes.CDLL(str(path))
+            version = library.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != 1:
+                raise NativeTessellateError(f"required plane loop core ABI mismatch: {path}")
+            dp, up = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint64)
+            basis = library.narwhal_pure_core_display_plane_basis_v1
+            basis.argtypes, basis.restype = [dp, dp, up], ctypes.c_int32
+            project = library.narwhal_pure_core_display_project_to_plane_v1
+            project.argtypes = [dp, ctypes.c_size_t, dp, dp, dp, dp, ctypes.c_size_t, up]
+            project.restype = ctypes.c_int32
+        except (OSError, AttributeError) as error:
+            raise NativeTessellateError(
+                f"required plane loop native library missing or stale: {path}: {error}"
+            ) from error
+        binding = library, basis, project
+        _plane_cache = key, binding
+        return binding
+
+
+def _pack_vec3(vec, label):
+    try:
+        x, y, z = vec
+        return (ctypes.c_double * 3)(float(x), float(y), float(z))
+    except (TypeError, ValueError, OverflowError) as error:
+        raise TessellationInputError(f"{label} needs binary64 xyz triple: {error}") from error
+
+
+def _pack_points3d(points3d):
+    try:
+        n = len(points3d)
+    except TypeError as error:
+        raise TessellationInputError(f"project_to_plane needs sized xyz sequence: {error}") from error
+    if n > _MAX_POINTS:
+        raise TessellationInputError("project_to_plane point count exceeds 1048576")
+    try:
+        values = array.array(
+            "d",
+            [v for x, y, z in itertools.islice(points3d, n + 1) for v in (x, y, z)],
+        )
+    except (TypeError, ValueError, OverflowError) as error:
+        raise TessellationInputError(f"project_to_plane needs binary64 xyz triples: {error}") from error
+    if len(values) != 3 * n:
+        raise TessellationInputError("project_to_plane point count changed during packing")
+    view = (ctypes.c_double * len(values)).from_buffer(values)
+    return n, values, view
+
+
+def plane_basis(normal):
+    """Display-only orthonormal basis (u, v) from required Rust support."""
+    global _native_plane_basis_calls
+    _library, basis, _project = _plane_loop_binding()
+    n_vec = _pack_vec3(normal, "plane_basis normal")
+    out = (ctypes.c_double * 6)()
+    count = ctypes.c_uint64(_UNWRITTEN)
+    _call(basis, n_vec, out, ctypes.byref(count))
+    if count.value != 6 or not all(math.isfinite(out[i]) for i in range(6)):
+        raise NativeTessellateError("required plane_basis returned an unwritten/invalid basis")
+    _native_plane_basis_calls += 1
+    return (out[0], out[1], out[2]), (out[3], out[4], out[5])
+
+
+def project_to_plane(points3d, origin, u_axis, v_axis):
+    """Bulk 3-D to in-plane (u, v) display projection from required Rust support."""
+    global _native_project_calls
+    _library, _basis, project = _plane_loop_binding()
+    o_vec = _pack_vec3(origin, "project_to_plane origin")
+    u_vec = _pack_vec3(u_axis, "project_to_plane u_axis")
+    v_vec = _pack_vec3(v_axis, "project_to_plane v_axis")
+    n, owned, pts_view = _pack_points3d(points3d)
+    capacity = 2 * n
+    output = array.array("d", [math.nan]) * capacity
+    out_view = (ctypes.c_double * capacity).from_buffer(output)
+    count = ctypes.c_uint64(_UNWRITTEN)
+    _call(project, pts_view, n, o_vec, u_vec, v_vec, out_view, capacity, ctypes.byref(count))
+    if count.value != n or not all(math.isfinite(v) for v in output):
+        raise NativeTessellateError("required project_to_plane returned an unwritten/invalid result")
+    _native_project_calls += 1
+    return list(zip(output[0::2], output[1::2]))
+
+
+def _reset_for_tests():
+    global _cache, _plane_cache, _native_calls, _native_area_calls
+    global _native_plane_basis_calls, _native_project_calls
+    with _lock:
+        _cache, _plane_cache = None, None
+        _native_calls, _native_area_calls = 0, 0
+        _native_plane_basis_calls, _native_project_calls = 0, 0

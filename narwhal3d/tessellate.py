@@ -49,38 +49,18 @@ def ear_clip(poly):
 
 
 def plane_basis(normal):
-    """Two orthonormal in-plane axes (u, v) for a plane with the given `normal`.
+    """Two orthonormal in-plane axes (u, v) from required Rust support.
 
-    `normal` and both returned axes are (x, y, z) tuples. A reference axis that
-    is not parallel to the normal is chosen, so the basis never degenerates.
+    OURS: zero or sub-1e-15 normals retain the compatibility basis
+    ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)). Missing/stale support and malformed
+    inputs raise, never replay Python.
     """
-    nx, ny, nz = normal
-    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
-    if ln < 1e-15:
-        return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
-    nx, ny, nz = nx / ln, ny / ln, nz / ln
-    ref = (1.0, 0.0, 0.0) if abs(nx) < 0.9 else (0.0, 1.0, 0.0)
-    ux = ref[1] * nz - ref[2] * ny
-    uy = ref[2] * nx - ref[0] * nz
-    uz = ref[0] * ny - ref[1] * nx
-    lu = math.sqrt(ux * ux + uy * uy + uz * uz)
-    ux, uy, uz = ux / lu, uy / lu, uz / lu
-    vx = ny * uz - nz * uy
-    vy = nz * ux - nx * uz
-    vz = nx * uy - ny * ux
-    return (ux, uy, uz), (vx, vy, vz)
+    return _triangulation_native().plane_basis(normal)
 
 
 def project_to_plane(points3d, origin, u_axis, v_axis):
-    """Project 3-D points to in-plane (u, v) coordinates relative to `origin`."""
-    ox, oy, oz = origin
-    ux, uy, uz = u_axis
-    vx, vy, vz = v_axis
-    out = []
-    for (x, y, z) in points3d:
-        dx, dy, dz = x - ox, y - oy, z - oz
-        out.append((dx * ux + dy * uy + dz * uz, dx * vx + dy * vy + dz * vz))
-    return out
+    """Project 3-D points to in-plane (u, v) coordinates via required Rust support."""
+    return _triangulation_native().project_to_plane(points3d, origin, u_axis, v_axis)
 
 
 #: Largest turn allowed between adjacent display chords, in degrees. Five degrees gives

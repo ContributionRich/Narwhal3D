@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "display-loops-plane-basis-projection",
+      "python_file": "narwhal3d/tessellate.py",
+      "symbols": [
+        "plane_basis",
+        "project_to_plane"
+      ],
+      "bytes": 1152,
+      "native_adapter": "narwhal3d/native_tessellate.py",
+      "native_replacement": "native/pure_core/src/preview_compute_plane_loop_projection.rs narwhal_pure_core_display_plane_basis_v1 and narwhal_pure_core_display_project_to_plane_v1",
+      "status": "retired",
+      "reachable": "none: plane_basis and project_to_plane in narwhal3d/tessellate.py delegate directly to required Rust support in narwhal3d/native_tessellate.py and raise NativeTessellateError/TessellationInputError on missing/stale libraries or malformed inputs with no Python numeric replay",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_plane_loop_projection.rs",
+          "spike/test_native_tessellate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_plane_loop_projection.rs reversed cross-product order (n x ref instead of ref x n) in plane_basis: independent_literal_controls_normal_basis_and_projection RED on (-2.0, 1.0) assertion"
+        ]
+      },
+      "issue": 752,
+      "note": "Inline retirement: deleted the Python plane-basis normalization/cross-product body and bulk loop projection body from narwhal3d/tessellate.py::plane_basis and project_to_plane; thin calls remain to route callers through narwhal3d/native_tessellate.py, preserving the OURS zero-normal compatibility basis ((1,0,0),(0,1,0)) in Rust.",
+      "inline": true
     }
   ]
 }
