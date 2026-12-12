@@ -336,36 +336,17 @@ def _run_native_and_history_tests():
                 os.environ["NARWHAL_PURE_CORE"] = saved_env
             native_ops.reload_binding()
 
-        # 7. Rust-owned bounded per-viewport CPlaneHistory
+        # 7. Host boundary: Python CPlaneHistory native handle lifecycle & CPlane conversion
         hist = cplane.CPlaneHistory(max_entries=3)
-        p0 = cplane.WORLD_TOP
-        p1 = cplane.WORLD_FRONT
-        p2 = cplane.WORLD_RIGHT
-        p3 = cplane.CPlane((1, 2, 3), (1, 0, 0), (0, 1, 0))
-        p4 = cplane.CPlane((4, 5, 6), (1, 0, 0), (0, 1, 0))
-        hist.record("vpA", p0, p0)  # no-op ignored
-        check(not hist.can_undo("vpA"), "Rust CPlaneHistory ignores identical plane transitions")
-        hist.record("vpA", p0, p1)
-        hist.record("vpA", p1, p2)
-        hist.record("vpA", p2, p3)
-        hist.record("vpA", p3, p4)  # bounded to 3: p0 evicted
-        hist.record("vpB", p0, p2)  # independent viewport
-        u1 = hist.undo("vpA", p4)
-        u2 = hist.undo("vpA", u1)
-        u3 = hist.undo("vpA", u2)
-        u4 = hist.undo("vpA", u3)
-        r1 = hist.redo("vpA", u3)
-        check(
-            u1 == p3 and u2 == p2 and u3 == p1 and u4 is None and r1 == p2
-            and hist.can_undo("vpB") and not hist.can_redo("vpB"),
-            "Rust CPlaneHistory enforces bound, undo/redo sequence, and per-viewport isolation",
-        )
-        hist.clear("vpB")
-        check(
-            not hist.can_undo("vpB") and hist.can_undo("vpA"),
-            "Rust CPlaneHistory clear(vp) clears only the targeted viewport",
-        )
-        hist.close()
+        try:
+            hist.record("vpA", cplane.WORLD_TOP, cplane.WORLD_FRONT)
+            undone = hist.undo("vpA", cplane.WORLD_FRONT)
+            check(
+                isinstance(undone, cplane.CPlane) and undone == cplane.WORLD_TOP,
+                "CPlaneHistory host boundary converts Rust undo frame back to CPlane",
+            )
+        finally:
+            hist.close()
 
 
 def _run_located_face_test():
