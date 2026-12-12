@@ -1,15 +1,35 @@
 //! Deterministic context pack builder over explicitly requested object UUIDs
 //! and read kinds.
 //!
+//! Trust boundary: the provider-facing [`ContextPackSelection`] carries only
+//! requested object IDs, read kinds, the byte budget and opt-in flags. It
+//! carries no facts and no revision tags. Scalar/detail facts enter only
+//! through [`ContextPackRequest`], which the host builds from SDK reads it
+//! gathered itself (see `narwhal3d/ai_modeling.py` and the
+//! `build_context_pack` native op) — never by deserializing provider tool
+//! arguments. [`build`] must therefore only be called with host-trusted reads.
+//!
 //! Mandatory identity (object id + scalar facts) is retained before optional
 //! detail. Ordering follows the requested UUID sequence; hash-map iteration is
-//! never used, so output ordering is stable across builds. Stale or mixed
-//! revision tags refuse rather than producing an authoritative composite. The
-//! byte budget bounds the pack; optional detail is evicted first and its
-//! omission is recorded explicitly, never silently truncated.
+//! never used, so output ordering is stable across builds. The byte budget
+//! bounds the *exact serialized* [`ContextPack`]: optional detail is evicted
+//! first and its omission is recorded explicitly, never silently truncated,
+//! and a pack whose mandatory identity alone exceeds the budget is refused
+//! rather than returned oversized.
+//!
+//! Per-object `revision_tag` values are opaque observations of individual
+//! objects (host `document_revision_token` witnesses are distinct per
+//! object); they are preserved verbatim and never compared for equality
+//! across objects. Consistency of the whole read set is instead guarded by a
+//! separate trusted local bracket: the host hashes the encoded document
+//! before and after gathering reads and passes both local fingerprints
+//! (`document_fingerprint_before`/`_after`, never exposed in the pack). A
+//! mismatch refuses the pack as stale rather than producing an authoritative
+//! composite from mixed observations.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// Hard ceiling on the number of objects a single pack may reference.
 pub const MAX_OBJECTS: usize = 64;
@@ -17,10 +37,6 @@ pub const MAX_OBJECTS: usize = 64;
 pub const MAX_READ_KINDS: usize = 8;
 /// Smallest budget that can hold one mandatory identity record.
 const MIN_BUDGET: usize = 64;
-/// Fixed structural JSON overhead of the pack envelope (keys and empty
-/// containers), excluding per-object payload bytes. Conservative: a few bytes
-/// slack are reserved for the consumed_bytes field's digit width.
-const SHELL_OVERHEAD: usize = 220;
 
 /// Read kinds a context pack may include. Scalar facts are mandatory identity;
 /// everything else is optional detail subject to the byte budget.
@@ -33,7 +49,59 @@ pub enum ReadKind {
     Layer,
 }
 
+/// Provider-facing selection: requested IDs/read kinds/budget only.
+///
+/// This is the sole shape the `narwhal_context_pack` tool accepts from a
+/// provider or MCP caller. There is deliberately no `reads`, `scalar_facts`,
+/// `detail_facts` or revision field here, so a provider cannot forge host
+/// evidence; the host gathers trusted observations for exactly these IDs
+/// before native assembly.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextPackSelection {
+    /// Explicitly requested object UUIDs, in the requested order.
+    pub object_ids: Vec<String>,
+    #[serde(default)]
+    pub read_kinds: Vec<ReadKind>,
+    pub budget_bytes: usize,
+    #[serde(default)]
+    pub include_selection: bool,
+    #[serde(default)]
+    pub include_layer: bool,
+}
+
+impl ContextPackSelection {
+    pub fn validate(&self) -> Result<(), PackError> {
+        if self.object_ids.is_empty() || self.object_ids.len() > MAX_OBJECTS {
+            return Err(PackError::InvalidArguments);
+        }
+        if self.read_kinds.len() > MAX_READ_KINDS {
+            return Err(PackError::InvalidArguments);
+        }
+        let mut seen_ids: HashSet<&str> = HashSet::new();
+        for id in &self.object_ids {
+            if !is_uuid(id) || !seen_ids.insert(id.as_str()) {
+                return Err(PackError::InvalidArguments);
+            }
+        }
+        let mut seen_kinds: Vec<ReadKind> = Vec::new();
+        for kind in &self.read_kinds {
+            if seen_kinds.contains(kind) {
+                return Err(PackError::InvalidArguments);
+            }
+            seen_kinds.push(*kind);
+        }
+        if self.budget_bytes < MIN_BUDGET {
+            return Err(PackError::BudgetTooSmall);
+        }
+        Ok(())
+    }
+}
+
 /// One explicitly requested object's raw read result from the host/reader.
+///
+/// Host-trusted only: constructed by Python host glue from SDK reads, never
+/// deserialized from provider tool arguments.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectRead {
@@ -45,7 +113,8 @@ pub struct ObjectRead {
     /// first under budget; omission is recorded explicitly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_facts: Option<Value>,
-    /// Host/content revision tag observed when read. Mixed or stale tags refuse.
+    /// Per-object host revision observation. Opaque and distinct per object;
+    /// preserved verbatim, never equality-compared across objects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_tag: Option<String>,
     /// Why this object could not be read, if unavailable.
@@ -53,7 +122,8 @@ pub struct ObjectRead {
     pub unavailable: Option<String>,
 }
 
-/// Bounded context pack assembly request.
+/// Bounded context pack assembly request. Host-trusted: `reads` and the
+/// document fingerprint bracket come from local SDK reads, not the provider.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextPackRequest {
@@ -66,9 +136,20 @@ pub struct ContextPackRequest {
     pub include_selection: bool,
     #[serde(default)]
     pub include_layer: bool,
-    /// Expected document/content revision tag. Mixed or stale tags refuse.
+    /// Host-only local document fingerprint captured before gathering reads.
+    /// Never serialized into the pack. Must be paired with the after value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision_tag: Option<String>,
+    pub document_fingerprint_before: Option<String>,
+    /// Host-only local document fingerprint captured after gathering reads.
+    /// A mismatch with `before` refuses the pack as stale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_fingerprint_after: Option<String>,
+    /// Host-gathered selection summary, used only when selection is opted in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_facts: Option<Value>,
+    /// Host-gathered layer summary, used only when layer is opted in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_facts: Option<Value>,
 }
 
 /// Detail availability after budget eviction.
@@ -99,7 +180,9 @@ pub struct PackedUnavailable {
     pub reason: String,
 }
 
-/// Bounded context pack assembly result.
+/// Bounded context pack assembly result. `consumed_bytes` is the exact
+/// serialized length of this value (serde_json compact), always
+/// `<= budget_bytes` on success.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ContextPack {
@@ -122,29 +205,6 @@ pub enum PackError {
     MixedRevisions,
 }
 
-fn value_len(value: &Value) -> usize {
-    serde_json::to_vec(value).map_or(0, |b| b.len())
-}
-
-fn entry_len(
-    object_id: &str,
-    scalar_facts: &Value,
-    revision_tag: Option<&str>,
-    detail: Option<&Value>,
-) -> usize {
-    let mut size = 2usize; // { }
-    size += value_len(&json!(object_id)) + 13; // "object_id":<v>,
-    size += value_len(scalar_facts) + 17; // "scalar_facts":<v>,
-    if let Some(tag) = revision_tag {
-        size += value_len(&json!(tag)) + 16; // "revision_tag":<v>,
-    }
-    match detail {
-        Some(v) => size += value_len(v) + 12, // "detail":<v>,
-        None => size += 33, // "detail":{"status":"unavailable","reason":"budget_exceeded"},
-    }
-    size
-}
-
 fn is_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
@@ -156,7 +216,34 @@ fn is_uuid(id: &str) -> bool {
         })
 }
 
-/// Assemble a bounded, deterministic context pack from explicit object reads.
+/// Exact serialized size of `pack`, fixing `consumed_bytes` to that size.
+/// The digit width of `consumed_bytes` feeds its own serialized length, so
+/// iterate to the fixed point (monotone, converges within a few rounds).
+fn measured_len(pack: &mut ContextPack) -> usize {
+    for _ in 0..16 {
+        let len = serde_json::to_vec(pack).map_or(0, |b| b.len());
+        if pack.consumed_bytes == len {
+            return len;
+        }
+        pack.consumed_bytes = len;
+    }
+    pack.consumed_bytes
+}
+
+fn unavailable_detail(reason: &str) -> Detail {
+    Detail::Unavailable {
+        reason: reason.to_string(),
+    }
+}
+
+/// Assemble a bounded, deterministic context pack from explicit host reads.
+///
+/// Exact-budget contract: every candidate is measured as its real serialized
+/// form (see [`measured_len`]), so `consumed_bytes <= budget_bytes` holds for
+/// the returned pack, mandatory identity that cannot fit is refused with
+/// [`PackError::BudgetTooSmall`] (never an oversized pack), and a tiny detail
+/// that serializes smaller than the unavailable placeholder is kept when it
+/// fits instead of being evicted by estimate arithmetic.
 pub fn build(request: &ContextPackRequest) -> Result<ContextPack, PackError> {
     if request.reads.is_empty() || request.reads.len() > MAX_OBJECTS {
         return Err(PackError::InvalidArguments);
@@ -167,14 +254,49 @@ pub fn build(request: &ContextPackRequest) -> Result<ContextPack, PackError> {
     if request.budget_bytes < MIN_BUDGET {
         return Err(PackError::BudgetTooSmall);
     }
-    for read in &request.reads {
-        if !is_uuid(&read.object_id) {
-            return Err(PackError::InvalidArguments);
+    {
+        let mut seen_ids: HashSet<&str> = HashSet::new();
+        let mut seen_kinds: Vec<ReadKind> = Vec::new();
+        for kind in &request.read_kinds {
+            if seen_kinds.contains(kind) {
+                return Err(PackError::InvalidArguments);
+            }
+            seen_kinds.push(*kind);
         }
-        if read.unavailable.is_none() && read.scalar_facts.is_null() {
-            return Err(PackError::InvalidArguments);
+        for read in &request.reads {
+            if !is_uuid(&read.object_id) || !seen_ids.insert(read.object_id.as_str()) {
+                return Err(PackError::InvalidArguments);
+            }
+            if read.unavailable.is_none() && read.scalar_facts.is_null() {
+                return Err(PackError::InvalidArguments);
+            }
+            if read.unavailable.as_deref().is_some_and(str::is_empty) {
+                return Err(PackError::InvalidArguments);
+            }
         }
     }
+
+    // Trusted local equality guard: distinct per-object revision tokens are
+    // NOT compared (they legitimately differ per object). The host brackets
+    // the whole gathering with encoded-document fingerprints; a change
+    // between them means the reads may span a document edit, so refuse
+    // rather than build an authoritative composite.
+    match (
+        &request.document_fingerprint_before,
+        &request.document_fingerprint_after,
+    ) {
+        (Some(before), Some(after)) => {
+            if before.is_empty() || after.is_empty() {
+                return Err(PackError::InvalidArguments);
+            }
+            if before != after {
+                return Err(PackError::StaleDocument);
+            }
+        }
+        (None, None) => {}
+        _ => return Err(PackError::InvalidArguments),
+    }
+
     let want_curve_detail = request
         .read_kinds
         .iter()
@@ -188,99 +310,53 @@ pub fn build(request: &ContextPackRequest) -> Result<ContextPack, PackError> {
         .iter()
         .any(|k| matches!(k, ReadKind::Layer));
 
-    // Stale / mixed revision refusal: never build an authoritative composite
-    // from disagreeing revisions.
-    let mut seen_tag: Option<&str> = None;
-    for read in &request.reads {
-        if read.unavailable.is_some() {
-            continue;
-        }
-        let tag = read.revision_tag.as_deref();
-        if let Some(expected) = request.revision_tag.as_deref() {
-            match tag {
-                None => return Err(PackError::StaleDocument),
-                Some(t) if t != expected => return Err(PackError::MixedRevisions),
-                Some(_) => {}
-            }
-        } else if let Some(tag) = tag {
-            match seen_tag {
-                None => seen_tag = Some(tag),
-                Some(prev) if prev != tag => return Err(PackError::MixedRevisions),
-                Some(_) => {}
-            }
-        }
-    }
-
     let object_ids: Vec<String> = request.reads.iter().map(|r| r.object_id.clone()).collect();
-
-    // Mandatory identity first: every available object's object_id + scalar
-    // facts (+ revision tag) must fit, or the pack is refused. No silent
-    // truncation of required constraints.
-    let mut mandatory_total = 0usize;
-    for read in &request.reads {
-        if read.unavailable.is_some() {
-            continue;
-        }
-        mandatory_total += entry_len(
-            &read.object_id,
-            &read.scalar_facts,
-            read.revision_tag.as_deref(),
-            None,
-        );
-    }
-    if mandatory_total > request.budget_bytes {
-        return Err(PackError::BudgetTooSmall);
-    }
-
-    let mut consumed = SHELL_OVERHEAD + value_len(&json!(object_ids)) + mandatory_total;
-    let mut objects: Vec<PackedObject> = Vec::with_capacity(request.reads.len());
-    let mut unavailable: Vec<PackedUnavailable> = Vec::new();
-    let mut omitted_detail: Vec<String> = Vec::new();
-    let mut truncated = false;
-
-    for read in &request.reads {
-        if let Some(reason) = &read.unavailable {
-            unavailable.push(PackedUnavailable {
-                object_id: read.object_id.clone(),
+    let unavailable: Vec<PackedUnavailable> = request
+        .reads
+        .iter()
+        .filter_map(|r| {
+            r.unavailable.as_ref().map(|reason| PackedUnavailable {
+                object_id: r.object_id.clone(),
                 reason: reason.clone(),
-            });
-            continue;
-        }
-        // Scalar facts (mandatory identity) are already budgeted.
-        let detail = if want_curve_detail {
+            })
+        })
+        .collect();
+
+    // Mandatory pack first: identities + scalar facts (+ per-object tags and
+    // the unavailable list). Each present detail starts at whichever final
+    // representation is smaller — available, or the explicit-unavailable
+    // placeholder *including its omitted_detail entry* — because a tiny
+    // detail can serialize smaller than the placeholder. The baseline is
+    // therefore the smallest achievable pack; measured exactly, refusal
+    // here is BudgetTooSmall, never an oversized/truncated return.
+    let mut omitted_detail: Vec<String> = Vec::new();
+    let mut objects: Vec<PackedObject> = Vec::new();
+    // Indices (into `objects`) whose detail is present but placeholder-based
+    // and may still be upgraded to available if the exact budget allows.
+    let mut upgradeable: Vec<usize> = Vec::new();
+    for read in request.reads.iter().filter(|r| r.unavailable.is_none()) {
+        let detail = if !want_curve_detail {
+            unavailable_detail("detail_not_requested")
+        } else {
             match &read.detail_facts {
+                None => unavailable_detail("detail_not_available"),
                 Some(detail_facts) => {
-                    let detail_value = json!({"status":"available","value":detail_facts});
-                    let candidate = entry_len(
-                        &read.object_id,
-                        &read.scalar_facts,
-                        read.revision_tag.as_deref(),
-                        Some(&detail_value),
-                    ) - entry_len(
-                        &read.object_id,
-                        &read.scalar_facts,
-                        read.revision_tag.as_deref(),
-                        None,
-                    );
-                    if consumed + candidate <= request.budget_bytes {
-                        consumed += candidate;
-                        Detail::Available {
-                            value: detail_facts.clone(),
-                        }
+                    let available = Detail::Available {
+                        value: detail_facts.clone(),
+                    };
+                    let placeholder = unavailable_detail("budget_exceeded");
+                    let available_len = serde_json::to_vec(&available).map_or(0, |b| b.len());
+                    let placeholder_len = serde_json::to_vec(&placeholder).map_or(0, |b| b.len())
+                        + serde_json::to_vec(&read.object_id).map_or(0, |b| b.len())
+                        + 1; // omitted_detail entry + comma
+                    if available_len <= placeholder_len {
+                        available
                     } else {
+                        upgradeable.push(objects.len());
                         omitted_detail.push(read.object_id.clone());
-                        Detail::Unavailable {
-                            reason: "budget_exceeded".to_string(),
-                        }
+                        placeholder
                     }
                 }
-                None => Detail::Unavailable {
-                    reason: "detail_not_available".to_string(),
-                },
-            }
-        } else {
-            Detail::Unavailable {
-                reason: "detail_not_requested".to_string(),
             }
         };
         objects.push(PackedObject {
@@ -290,56 +366,77 @@ pub fn build(request: &ContextPackRequest) -> Result<ContextPack, PackError> {
             detail,
         });
     }
-
-    // Selection/layer context appears only when opted in.
-    let mut context: Option<Value> = None;
-    if (include_opted(want_selection, request.include_selection)
-        || include_opted(want_layer, request.include_layer))
-        && consumed < request.budget_bytes
-    {
-        let mut ctx = serde_json::Map::new();
-        if include_opted(want_selection, request.include_selection) {
-            ctx.insert(
-                "selection".to_string(),
-                json!({"available": true, "provenance": "context_pack_opt_in"}),
-            );
-        }
-        if include_opted(want_layer, request.include_layer) {
-            ctx.insert(
-                "layer".to_string(),
-                json!({"available": true, "provenance": "context_pack_opt_in"}),
-            );
-        }
-        if !ctx.is_empty() {
-            let context_value = Value::Object(ctx);
-            let candidate = value_len(&context_value) + 14; // "context":<v>,
-            if consumed + candidate <= request.budget_bytes {
-                consumed += candidate;
-                context = Some(context_value);
-            } else {
-                truncated = true;
-            }
-        }
-    }
-
-    if consumed > request.budget_bytes {
-        truncated = true;
-    }
-
-    Ok(ContextPack {
-        object_ids,
+    let mut pack = ContextPack {
+        object_ids: object_ids.clone(),
         objects,
         unavailable,
         omitted_detail,
         budget_bytes: request.budget_bytes,
-        consumed_bytes: consumed,
-        truncated,
-        context,
-    })
-}
+        consumed_bytes: 0,
+        truncated: false,
+        context: None,
+    };
+    if measured_len(&mut pack) > request.budget_bytes {
+        return Err(PackError::BudgetTooSmall);
+    }
 
-fn include_opted(want_kind: bool, opted_in: bool) -> bool {
-    want_kind && opted_in
+    // Optional detail upgrades next, in requested order, measured exactly
+    // per candidate (including removal from omitted_detail): keep only if
+    // the whole serialized pack still fits.
+    for index in upgradeable {
+        let object_id = pack.objects[index].object_id.clone();
+        let read = request
+            .reads
+            .iter()
+            .find(|r| r.object_id == object_id)
+            .expect("packed object originates from reads");
+        let detail_facts = read.detail_facts.clone().expect("upgradeable has detail");
+        let mut candidate = pack.clone();
+        candidate.objects[index].detail = Detail::Available {
+            value: detail_facts,
+        };
+        candidate.omitted_detail.retain(|id| id != &object_id);
+        if measured_len(&mut candidate) <= request.budget_bytes {
+            pack = candidate;
+        }
+    }
+
+    // Selection/layer context appears only when opted in (read kind requested
+    // AND include flag set). Host-gathered facts are used when supplied;
+    // otherwise the omission is explicit and unavailable, never fabricated.
+    let include_selection = want_selection && request.include_selection;
+    let include_layer = want_layer && request.include_layer;
+    if include_selection || include_layer {
+        let mut ctx = serde_json::Map::new();
+        if include_selection {
+            ctx.insert(
+                "selection".to_string(),
+                request.selection_facts.clone().unwrap_or_else(
+                    || json!({"available": false, "reason": "detail_not_available"}),
+                ),
+            );
+        }
+        if include_layer {
+            ctx.insert(
+                "layer".to_string(),
+                request.layer_facts.clone().unwrap_or_else(
+                    || json!({"available": false, "reason": "detail_not_available"}),
+                ),
+            );
+        }
+        let mut candidate = pack.clone();
+        candidate.context = Some(Value::Object(ctx));
+        if measured_len(&mut candidate) <= request.budget_bytes {
+            pack = candidate;
+        } else {
+            pack.truncated = true;
+        }
+    }
+
+    // Final exact measurement with the real consumed_bytes value in place.
+    let len = measured_len(&mut pack);
+    debug_assert!(len <= pack.budget_bytes);
+    Ok(pack)
 }
 
 #[cfg(test)]
@@ -349,17 +446,20 @@ mod tests {
     fn scalar_facts(name: &str) -> Value {
         json!({"name": name, "layer": "00000000-0000-0000-0000-000000000001",
             "color": [255, 0, 0], "visible": true, "storage_type": "Curve",
-            "description": "a longer descriptive identity string to consume bytes",
+            "description": "a descriptive identity string",
             "created_by": "user", "modified": false, "tags": ["a", "b", "c"]})
     }
 
     fn detail_facts() -> Value {
+        // >=1024-byte optional detail, per the #640 fixture shape: a 2048-byte
+        // budget retains the four mandatory identities but no such detail.
         json!({"nurbs": {"degree": 3, "closed": true,
             "points": [[0.,0.,0.,1.],[10.,0.,0.,1.],[20.,0.,0.,1.],[30.,0.,0.,1.],
                        [40.,0.,0.,1.],[50.,0.,0.,1.],[60.,0.,0.,1.],[70.,0.,0.,1.]],
             "knots": [0.,0.,0.,0.,1.,1.,1.,1.]},
             "bounds": [[-10.,-10.,-10.],[10.,10.,10.]],
-            "profile_usable": true, "curvature_max": 0.5, "curve_length": 70.710678})
+            "profile_usable": true, "curvature_max": 0.5, "curve_length": 70.710678,
+            "summary": "d".repeat(1024)})
     }
 
     fn read(object_id: &str, name: &str) -> ObjectRead {
@@ -379,7 +479,10 @@ mod tests {
             budget_bytes: budget,
             include_selection: false,
             include_layer: false,
-            revision_tag: Some("rev-1".to_string()),
+            document_fingerprint_before: None,
+            document_fingerprint_after: None,
+            selection_facts: None,
+            layer_facts: None,
         }
     }
 
@@ -396,7 +499,6 @@ mod tests {
         let pack = build(&request(reads, 2048)).unwrap();
         assert_eq!(pack.object_ids.len(), 4);
         assert_eq!(pack.objects.len(), 4);
-        // Ordering follows requested sequence, never hash-map iteration.
         for (i, obj) in pack.objects.iter().enumerate() {
             assert_eq!(
                 obj.object_id,
@@ -412,14 +514,17 @@ mod tests {
         }
         assert_eq!(pack.omitted_detail.len(), 4);
         assert!(!pack.truncated);
+        assert_eq!(
+            serde_json::to_vec(&pack).unwrap().len(),
+            pack.consumed_bytes
+        );
         assert!(pack.consumed_bytes <= pack.budget_bytes);
     }
 
     #[test]
     fn budget_too_small_for_mandatory_identity_refuses() {
         let reads = vec![read("00000000-0000-0000-0000-000000000001", "obj1")];
-        let pack = build(&request(reads, 10));
-        assert_eq!(pack, Err(PackError::BudgetTooSmall));
+        assert_eq!(build(&request(reads, 10)), Err(PackError::BudgetTooSmall));
     }
 
     #[test]
@@ -432,7 +537,7 @@ mod tests {
                 )
             })
             .collect();
-        reads.reverse(); // requested order is reverse numeric
+        reads.reverse();
         let pack = build(&request(reads, 2048)).unwrap();
         let ids: Vec<_> = pack.objects.iter().map(|o| o.object_id.clone()).collect();
         assert_eq!(
@@ -449,13 +554,11 @@ mod tests {
     #[test]
     fn selection_and_layer_context_only_when_opted_in() {
         let reads = vec![read("00000000-0000-0000-0000-000000000001", "obj1")];
-        // Not opted in: no context block.
         let mut req = request(reads.clone(), 2048);
         req.include_selection = false;
         req.include_layer = false;
         assert!(build(&req).unwrap().context.is_none());
 
-        // Opted in to selection only.
         let mut req = request(reads.clone(), 2048);
         req.read_kinds = vec![ReadKind::Scalar, ReadKind::Selection];
         req.include_selection = true;
@@ -464,42 +567,20 @@ mod tests {
         let ctx = pack.context.as_ref().unwrap();
         assert!(ctx.as_object().unwrap().contains_key("selection"));
         assert!(!ctx.as_object().unwrap().contains_key("layer"));
+        // No host-gathered facts supplied: explicit unavailable, not fabricated.
+        assert_eq!(ctx["selection"]["available"], false);
+        assert_eq!(ctx["selection"]["reason"], "detail_not_available");
 
-        // Opted in but read kind not requested: no context block.
         let mut req = request(reads, 2048);
         req.include_selection = true;
         assert!(build(&req).unwrap().context.is_none());
     }
 
     #[test]
-    fn stale_revision_refuses() {
-        // A read missing its revision tag when one is expected is stale.
-        let mut reads = vec![read("00000000-0000-0000-0000-000000000001", "obj1")];
-        reads[0].revision_tag = None;
-        let req = request(reads, 2048);
-        assert_eq!(build(&req), Err(PackError::StaleDocument));
-    }
-
-    #[test]
-    fn mixed_revisions_refuse() {
-        let mut reads: Vec<ObjectRead> = (0..2)
-            .map(|i| {
-                read(
-                    &format!("00000000-0000-0000-0000-00000000000{i}"),
-                    &format!("obj{i}"),
-                )
-            })
-            .collect();
-        reads[1].revision_tag = Some("rev-9".to_string()); // mixed with rev-1
-        let req = request(reads, 2048);
-        assert_eq!(build(&req), Err(PackError::MixedRevisions));
-    }
-
-    #[test]
     fn unavailable_object_preserves_reason() {
         let mut reads = vec![read("00000000-0000-0000-0000-000000000001", "obj1")];
         reads[0].unavailable = Some("object_not_found".to_string());
-        reads[0].scalar_facts = Value::Null; // unavailable reads carry no facts
+        reads[0].scalar_facts = Value::Null;
         let pack = build(&request(reads, 2048)).unwrap();
         assert_eq!(pack.objects.len(), 0);
         assert_eq!(pack.unavailable.len(), 1);
@@ -514,6 +595,10 @@ mod tests {
         assert_eq!(pack.objects.len(), 1);
         assert!(matches!(pack.objects[0].detail, Detail::Available { .. }));
         assert!(pack.omitted_detail.is_empty());
+        assert_eq!(
+            serde_json::to_vec(&pack).unwrap().len(),
+            pack.consumed_bytes
+        );
     }
 
     #[test]
@@ -521,8 +606,10 @@ mod tests {
         let raw: Value =
             serde_json::from_str(r#"{"reads":[],"budget_bytes":2048,"bogus":true}"#).unwrap();
         assert!(serde_json::from_value::<ContextPackRequest>(raw).is_err());
-        // serde deny_unknown_fields rejects unknown keys at deserialization.
         let raw: Value = serde_json::from_str(r#"{"reads":[{"object_id":"00000000-0000-0000-0000-000000000001","scalar_facts":{"name":"x"}}],"budget_bytes":2048,"nope":1}"#).unwrap();
         assert!(serde_json::from_value::<ContextPackRequest>(raw).is_err());
+        // Provider selection rejects forged fact/revision fields outright.
+        let raw: Value = serde_json::from_str(r#"{"object_ids":["00000000-0000-0000-0000-000000000001"],"budget_bytes":2048,"scalar_facts":{"name":"forged"}}"#).unwrap();
+        assert!(serde_json::from_value::<ContextPackSelection>(raw).is_err());
     }
 }

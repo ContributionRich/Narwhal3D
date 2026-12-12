@@ -62,6 +62,56 @@ class ModelingHost(unittest.TestCase):
             reader.validate('narwhal.objects',{'offset':0,'limit':32,'shell':'forbidden'})
         self.assertEqual(reader.read('narwhal.objects',{'offset':0,'limit':32})['total_count'],0)
 
+    def test_context_pack_both_consumers_return_bounded_native_pack(self):
+        # #640 consumer wiring: the in-app read_tool_result route and the MCP
+        # ModelingReader both gather trusted SDK reads for a selection-only
+        # request and return the Rust builder's exact bounded pack. Provider
+        # facts are rejected; no pack is built from caller-supplied facts.
+        import json
+        from narwhal3d.automation_tools import ReadError
+        ids = []
+        for i in range(4):
+            rows = self.apply([step(f'cp{i}', dict(op='circle', center=[i * 10, 0, 0], radius=5))])
+            ids.append(rows[0]['object_id'])
+        selection = dict(object_ids=ids, read_kinds=['scalar'], budget_bytes=2048)
+
+        def assert_exact_pack(pack, budget):
+            self.assertEqual(pack['object_ids'], ids)
+            self.assertEqual(len(pack['objects']), 4)
+            self.assertEqual([o['object_id'] for o in pack['objects']], ids)
+            encoded = json.dumps(pack, ensure_ascii=True, allow_nan=False,
+                                 separators=(",", ":")).encode('ascii')
+            self.assertEqual(len(encoded), pack['consumed_bytes'])
+            self.assertLessEqual(len(encoded), budget)
+            self.assertEqual(pack['budget_bytes'], budget)
+
+        # In-app consumer: resolve_call yields the selection, gather+build
+        # happens host-side in read_tool_result.
+        assert_exact_pack(self.read_call('narwhal_context_pack', selection), 2048)
+
+        # MCP consumer: ModelingReader returns the same bounded native pack.
+        reader = ai_modeling.ModelingReader(self.app, 'test', DOC, lambda: None)
+        self.addCleanup(reader.close)
+        assert_exact_pack(reader.read('narwhal.context_pack', selection), 2048)
+
+        # Forged provider facts never reach the builder on either surface.
+        forged = dict(selection, scalar_facts={'name': 'forged'})
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', forged)
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', dict(selection, reads=[
+                {'object_id': ids[0], 'scalar_facts': {'name': 'forged'}}]))
+
+        # Curve detail is explicit (available or unavailable), never silent,
+        # and the exact budget still holds at a larger budget.
+        detail_pack = reader.read('narwhal.context_pack', dict(
+            object_ids=ids[:1], read_kinds=['scalar', 'curve_detail'], budget_bytes=20000))
+        self.assertIn(detail_pack['objects'][0]['detail']['status'], ('available', 'unavailable'))
+        encoded = json.dumps(detail_pack, ensure_ascii=True, allow_nan=False,
+                             separators=(",", ":")).encode('ascii')
+        self.assertEqual(len(encoded), detail_pack['consumed_bytes'])
+        self.assertLessEqual(len(encoded), 20000)
+
     def stage(self, steps, continuation=False):
         self.call += 1
         prepared = self.w.prepare(DOC, user_text=None if continuation else getattr(self, 'prompt', 'Build the fixture'), continuation=continuation)

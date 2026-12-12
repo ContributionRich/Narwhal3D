@@ -54,7 +54,7 @@ pub const READS: [(&str, &str, &str); 11] = [
     (
         "narwhal.context_pack",
         "narwhal_context_pack",
-        "Build a bounded, deterministic context pack over explicitly requested object UUIDs and read kinds; mandatory identity first, optional detail evicted and marked explicitly.",
+        "Build a bounded, deterministic context pack over explicitly requested object UUIDs and read kinds; arguments are a selection only (object_ids/read_kinds/budget_bytes), never facts. The host gathers current trusted reads for those IDs; mandatory identity first, optional detail evicted and marked explicitly.",
     ),
     (
         "narwhal.operations",
@@ -225,7 +225,10 @@ pub fn schema(name: &str) -> Value {
             json!({"type":"object","properties":{"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":32}},"required":["offset","limit"],"additionalProperties":false})
         }
         "narwhal.context_pack" => {
-            json!({"type":"object","properties":{"reads":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"object_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"scalar_facts":{},"detail_facts":{}},"required":["object_id","scalar_facts"],"additionalProperties":false}},"read_kinds":{"type":"array","maxItems":8,"items":{"type":"string","enum":["scalar","curve_detail","selection","layer"]}},"budget_bytes":{"type":"integer","minimum":64},"include_selection":{"type":"boolean"},"include_layer":{"type":"boolean"},"revision_tag":{"type":"string"}},"required":["reads","budget_bytes"],"additionalProperties":false})
+            // Selection only: requested IDs/read kinds/budget. No facts or
+            // revision tags may be provider-supplied; the host gathers
+            // trusted observations for exactly these IDs before assembly.
+            json!({"type":"object","properties":{"object_ids":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"read_kinds":{"type":"array","maxItems":8,"items":{"type":"string","enum":["scalar","curve_detail","selection","layer"]}},"budget_bytes":{"type":"integer","minimum":64},"include_selection":{"type":"boolean"},"include_layer":{"type":"boolean"}},"required":["object_ids","budget_bytes"],"additionalProperties":false})
         }
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
     }
@@ -264,8 +267,12 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
                     .is_some_and(|n| (1..=32).contains(&n))
         }
         "narwhal.context_pack" => {
-            args.get("reads").and_then(Value::as_array).is_some()
-                && args.get("budget_bytes").and_then(Value::as_u64).is_some()
+            args.get("budget_bytes").and_then(Value::as_u64).is_some()
+                && serde_json::from_value::<crate::context_pack::ContextPackSelection>(
+                    Value::Object(args.clone()),
+                )
+                .map(|selection| selection.validate().is_ok())
+                .unwrap_or(false)
         }
         _ => args.is_empty(),
     };

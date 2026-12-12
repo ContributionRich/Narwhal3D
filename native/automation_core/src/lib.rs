@@ -160,6 +160,19 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
     }
+    if let Input::BuildContextPack { request } = request {
+        // Host-only op: both Python consumers (MCP ModelingReader and the
+        // in-app WorkflowSession.read_tool_result) call this with reads they
+        // gathered from trusted SDK readers plus a local document
+        // fingerprint bracket. Provider tool arguments never reach here.
+        let pack = context_pack::build(&request).map_err(|code| match code {
+            context_pack::PackError::InvalidArguments => "invalid_context_pack_arguments",
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            context_pack::PackError::StaleDocument => "context_pack_stale_document",
+            context_pack::PackError::MixedRevisions => "context_pack_mixed_revisions",
+        })?;
+        return Ok(json!({"status":"context_pack_built","pack":pack}));
+    }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
     }

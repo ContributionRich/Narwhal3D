@@ -1151,18 +1151,22 @@ impl Conversation {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
         }
         if call.name == "narwhal_context_pack" {
-            let request: crate::context_pack::ContextPackRequest =
+            // Provider-facing route accepts ONLY a selection (object IDs,
+            // read kinds, budget, opt-ins). Facts/revision tags in provider
+            // arguments are rejected by the strict selection schema and are
+            // never built into a pack here: the host consumer gathers
+            // trusted SDK reads for these IDs and calls the host-only
+            // `build_context_pack` op (context_pack::build) itself.
+            let selection: crate::context_pack::ContextPackSelection =
                 serde_json::from_value(Value::Object(call.arguments.clone()))
                     .map_err(|_| "invalid_context_pack_arguments")?;
-            let pack = crate::context_pack::build(&request).map_err(|code| match code {
-                crate::context_pack::PackError::InvalidArguments => {
-                    "invalid_context_pack_arguments"
-                }
+            selection.validate().map_err(|code| match code {
                 crate::context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
-                crate::context_pack::PackError::StaleDocument => "context_pack_stale_document",
-                crate::context_pack::PackError::MixedRevisions => "context_pack_mixed_revisions",
+                _ => "invalid_context_pack_arguments",
             })?;
-            return Ok(json!({"kind":"context_pack","pack":pack}));
+            let arguments =
+                serde_json::to_value(&selection).map_err(|_| "invalid_context_pack_arguments")?;
+            return Ok(json!({"kind":"context_pack_request","arguments":arguments}));
         }
         if call.name == "narwhal_create_box" {
             return Ok(json!({"kind":"box_proposal","arguments":call.arguments}));
@@ -1938,6 +1942,11 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    /// Host-only trusted assembly: `request` reads/fingerprints are gathered
+    /// by local Python host glue from SDK reads, never from provider data.
+    BuildContextPack {
+        request: crate::context_pack::ContextPackRequest,
     },
     Activity {
         status: String,

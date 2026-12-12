@@ -990,6 +990,31 @@ class WorkflowSession:
                 output = {'available': False, 'code': 'exact_measurement_unavailable'}
             return {'call_id': call_id, 'output': output,
                     'is_error': not output.get('valid', output.get('available', False))}
+        if plan['kind'] == 'context_pack_request':
+            # Selection-only provider route: gather trusted SDK reads for the
+            # requested IDs here and deliver the Rust builder's exact bounded
+            # pack. Provider-supplied facts never reach assembly.
+            from .ai_modeling import ContextPackRefused, build_context_pack_with_workflow
+            app = getattr(reader, '_app', None)
+            try:
+                pack = build_context_pack_with_workflow(self, reader, app, plan['arguments'])
+            except ContextPackRefused as exc:
+                return {'call_id': call_id, 'output': {'code': exc.code, 'available': False},
+                        'is_error': True}
+            except ReadError as exc:
+                code = exc.args[0] if exc.args else 'read_failed'
+                return {'call_id': call_id,
+                        'output': {'code': code if code in SAFE_ERRORS else 'read_failed'},
+                        'is_error': True}
+            except Exception:
+                return {'call_id': call_id, 'output': {'code': 'context_pack_unavailable', 'available': False},
+                        'is_error': True}
+            encoded = json.dumps(pack, ensure_ascii=True, allow_nan=False,
+                                 separators=(",", ":")).encode('ascii')
+            if len(encoded) != pack.get('consumed_bytes') or len(encoded) > pack.get('budget_bytes', 0):
+                return {'call_id': call_id, 'output': {'code': 'context_pack_unavailable', 'available': False},
+                        'is_error': True}
+            return {'call_id': call_id, 'output': pack, 'is_error': False}
         if plan['kind'] == 'modeling_batch':
             raise WorkflowUnavailable('modeling_requires_review')
         if plan["kind"] == "proposal_only":
