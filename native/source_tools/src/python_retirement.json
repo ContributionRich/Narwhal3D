@@ -2952,6 +2952,32 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "bridge-affine-coordination",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_invert_affine16",
+        "_mat_mul",
+        "_occt_is_similarity"
+      ],
+      "bytes": 1033,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_affine_coordination.rs narwhal_pure_core_affine_invert_v1, narwhal_pure_core_affine_compose_v1, narwhal_pure_core_affine_is_similarity_v1",
+      "status": "retired",
+      "reachable": "none: bridge._invert_affine16, bridge._mat_mul, and the non-OCCT branch of bridge._occt_is_similarity delegate fail-closed through narwhal3d/native_preview.py to narwhal_pure_core; missing/stale library raises NativePreviewError and non-finite/non-affine inputs raise PreviewInputError",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_affine_coordination.rs",
+          "spike/test_brep_picker_source_cache.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_affine_coordination.rs invert_affine16 inverse translation mutated from -(A_inv * t) to -t: literal_diagonal_translation_inverse_and_point_roundtrip and c_abi_pointer_validation_aliasing_and_transactional_outputs RED (literal -5, 2, -2 failed)"
+        ]
+      },
+      "issue": 758,
+      "note": "Inline retirement: deleted the Python 3x3 cofactor/determinant affine inverse body in _invert_affine16, the 4x4 nested multiply loop in _mat_mul, and the non-OCCT Gram-matrix similarity loop in _occt_is_similarity; thin wrappers remain in narwhal3d/bridge.py to preserve exact caller/OCCT dispatch and route fail-closed to narwhal3d/native_preview.py.",
+      "inline": true
     }
   ]
 }

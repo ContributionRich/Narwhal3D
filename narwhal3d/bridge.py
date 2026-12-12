@@ -4826,23 +4826,17 @@ def _remember_subobject_replay(raw, shape):
         _SUBOBJECT_REPLAYS.pop(next(iter(_SUBOBJECT_REPLAYS)))
 
 
+def _native_preview():
+    try:
+        from . import native_preview
+    except ImportError:
+        import native_preview
+    return native_preview
+
+
 def _invert_affine16(m):
     """Inverse of a row-major affine 4x4 (16 floats), or None when singular."""
-    a = [[float(m[r * 4 + c]) for c in range(3)] for r in range(3)]
-    t = [float(m[3]), float(m[7]), float(m[11])]
-    det = (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-           - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-           + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
-    if abs(det) < 1e-300:
-        return None
-    inv = [[(a[(c + 1) % 3][(r + 1) % 3] * a[(c + 2) % 3][(r + 2) % 3]
-             - a[(c + 1) % 3][(r + 2) % 3] * a[(c + 2) % 3][(r + 1) % 3]) / det
-            for c in range(3)] for r in range(3)]
-    it = [-sum(inv[r][c] * t[c] for c in range(3)) for r in range(3)]
-    return [inv[0][0], inv[0][1], inv[0][2], it[0],
-            inv[1][0], inv[1][1], inv[1][2], it[1],
-            inv[2][0], inv[2][1], inv[2][2], it[2],
-            0.0, 0.0, 0.0, 1.0]
+    return _native_preview().invert_affine16(m)
 
 
 def subobject_parts_moved(geom, old_raw):
@@ -7238,11 +7232,7 @@ _IDENTITY16 = [1.0, 0.0, 0.0, 0.0,
 
 def _mat_mul(a, b):
     """Row-major 4x4 ``a @ b`` as a flat 16-list."""
-    out = [0.0] * 16
-    for i in range(4):
-        for j in range(4):
-            out[i * 4 + j] = sum(a[i * 4 + k] * b[k * 4 + j] for k in range(4))
-    return out
+    return _native_preview().compose_affine16(a, b)
 
 
 class NonUniformTransformError(ValueError):
@@ -7254,12 +7244,7 @@ def _occt_is_similarity(matrix):
     occt = _occt()
     if occt is not None:
         return occt.is_similarity(matrix)
-    m = matrix
-    cols = [(m[0], m[4], m[8]), (m[1], m[5], m[9]), (m[2], m[6], m[10])]
-    g = [[sum(a * b for a, b in zip(cols[i], cols[j])) for j in range(3)] for i in range(3)]
-    s2 = (g[0][0] + g[1][1] + g[2][2]) / 3.0
-    return s2 > 0 and all(abs(g[i][j] - (s2 if i == j else 0.0)) <= 1e-12 * s2
-                          for i in range(3) for j in range(3))
+    return _native_preview().is_similarity_affine16(matrix)
 
 
 #: user strings that describe the OLD representation and must not ride onto the new one

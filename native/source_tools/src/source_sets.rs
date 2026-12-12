@@ -389,6 +389,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/curve_direction.rs",
             "native/pure_core/src/curve_extend.rs",
             "native/pure_core/src/offset_shell.rs",
+            "native/pure_core/src/preview_compute_affine_coordination.rs",
             "native/pure_core/src/revolve_options.rs",
             "native/pure_core/src/solid_constraints.rs",
             "native/pure_core/src/edgepick.rs",

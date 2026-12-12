@@ -5,6 +5,7 @@ and nonfinite computed coordinates are explicitly refused. No Python math replay
 """
 import array
 import ctypes as C
+import math
 import operator
 import os
 from pathlib import Path
@@ -164,3 +165,112 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+_affine_cache = None
+_affine_native_calls = 0
+_F64P = C.POINTER(C.c_double)
+
+
+def _affine_bindings():
+    global _affine_cache
+    explicit = os.environ.get("NARWHAL_PURE_CORE")
+    if explicit == "":
+        raise NativePreviewError("NARWHAL_PURE_CORE is empty; refusing packaged fallback")
+    key = explicit if explicit is not None else "<packaged>"
+    if _affine_cache is not None and _affine_cache[0] == key:
+        return _affine_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _affine_cache is not None and _affine_cache[0] == key:
+            return _affine_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required affine coordination ABI version mismatch")
+            inv_fn = lib.narwhal_pure_core_affine_invert_v1
+            inv_fn.argtypes, inv_fn.restype = [_F64P, _F64P], C.c_int32
+            mul_fn = lib.narwhal_pure_core_affine_compose_v1
+            mul_fn.argtypes, mul_fn.restype = [_F64P, _F64P, _F64P], C.c_int32
+            sim_fn = lib.narwhal_pure_core_affine_is_similarity_v1
+            sim_fn.argtypes, sim_fn.restype = [_F64P, C.POINTER(C.c_uint8)], C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required affine coordination library missing or stale: {path}: {exc}") from exc
+        fns = (inv_fn, mul_fn, sim_fn)
+        _affine_cache = (key, fns, lib)
+        return fns
+
+
+def _mat16(matrix):
+    try:
+        vals = tuple(float(v) for v in matrix)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("affine matrix must contain 16 real entries") from exc
+    if len(vals) != 16:
+        raise PreviewInputError("affine matrix must contain exactly 16 entries")
+    return (C.c_double * 16)(*vals)
+
+
+def _unpack_mat16(buf, label):
+    vals = [float(buf[i]) for i in range(16)]
+    if not all(math.isfinite(v) for v in vals):
+        raise NativePreviewError(f"native {label} returned nonfinite entries")
+    return vals
+
+
+def invert_affine16(matrix):
+    global _native_calls, _affine_native_calls
+    inv_fn, _, _ = _affine_bindings()
+    buf = _mat16(matrix)
+    out = (C.c_double * 16)()
+    code = inv_fn(buf, out)
+    if code == 1:
+        _native_calls += 1
+        _affine_native_calls += 1
+        return None
+    if code == -2:
+        raise PreviewInputError("native affine inverse refused nonfinite or non-affine matrix")
+    if code != 0:
+        raise NativePreviewError(f"native affine inverse protocol status {code}")
+    result = _unpack_mat16(out, "affine inverse")
+    _native_calls += 1
+    _affine_native_calls += 1
+    return result
+
+
+def compose_affine16(lhs, rhs):
+    global _native_calls, _affine_native_calls
+    _, mul_fn, _ = _affine_bindings()
+    a_buf, b_buf = _mat16(lhs), _mat16(rhs)
+    out = (C.c_double * 16)()
+    code = mul_fn(a_buf, b_buf, out)
+    if code == -2:
+        raise PreviewInputError("native affine composition refused nonfinite or non-affine matrix")
+    if code != 0:
+        raise NativePreviewError(f"native affine composition protocol status {code}")
+    result = _unpack_mat16(out, "affine composition")
+    _native_calls += 1
+    _affine_native_calls += 1
+    return result
+
+
+def is_similarity_affine16(matrix):
+    global _native_calls, _affine_native_calls
+    _, _, sim_fn = _affine_bindings()
+    buf = _mat16(matrix)
+    flag = C.c_uint8(0)
+    code = sim_fn(buf, C.byref(flag))
+    if code == -2:
+        raise PreviewInputError("native affine similarity refused nonfinite or non-affine matrix")
+    if code != 0:
+        raise NativePreviewError(f"native affine similarity protocol status {code}")
+    if flag.value not in (0, 1):
+        raise NativePreviewError(f"native affine similarity returned invalid flag {flag.value}")
+    _native_calls += 1
+    _affine_native_calls += 1
+    return bool(flag.value)
