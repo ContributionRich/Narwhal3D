@@ -87,13 +87,22 @@ def _rust(op, **arguments):
         raise ValueError(str(error)) from error
 
 
+def _malformed(op):
+    return ValueError(f"malformed source_tools result for {op}")
+
+
 def safe_name(name):
-    _rust("safe_name", name=name)
+    result = _rust("safe_name", name=name)
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise _malformed("safe_name")
     return name
 
 
 def read_input(root, rel):
-    return _rust("read_input", root=str(root), rel=rel)
+    result = _rust("read_input", root=str(root), rel=rel)
+    if not isinstance(result, (bytes, bytearray)):
+        raise _malformed("read_input")
+    return bytes(result)
 
 
 def module_path(root, dotted):
@@ -179,11 +188,23 @@ def source_inventory(root=ROOT):
 
 
 def asset_inventory(root=ROOT):
-    return _rust("asset_inventory", root=str(root))["assets"]
+    result = _rust("asset_inventory", root=str(root))
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("assets"), dict):
+        raise _malformed("asset_inventory")
+    assets = result["assets"]
+    if any(not isinstance(rel, str) or not isinstance(data, (bytes, bytearray))
+           for rel, data in assets.items()):
+        raise _malformed("asset_inventory")
+    return {rel: bytes(data) for rel, data in assets.items()}
 
 
 def asset_destination(rel):
-    return _rust("asset_destination", rel=rel)["destination"]
+    result = _rust("asset_destination", rel=rel)
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("destination"), str) or not result["destination"]:
+        raise _malformed("asset_destination")
+    return result["destination"]
 
 
 def clean_env(home):

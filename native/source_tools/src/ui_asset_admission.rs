@@ -236,16 +236,29 @@ pub fn asset_destination(rel: &str) -> String {
 
 /// JSON request/reply boundary for the UI asset admission engine.
 pub fn dispatch(request: &Value) -> Result<Value, String> {
-    let root = PathBuf::from(request["root"].as_str().unwrap_or("."));
-    let kind = request["kind"].as_str().ok_or("kind missing")?;
+    if !request.is_object() {
+        return Err("ui_asset_admission request must be an object".to_string());
+    }
+    let root = match request.get("root") {
+        None => PathBuf::from("."),
+        Some(Value::String(s)) => PathBuf::from(s),
+        Some(_) => return Err("root must be a string".to_string()),
+    };
+    let kind = request["kind"]
+        .as_str()
+        .ok_or("kind missing or not a string")?;
     Ok(match kind {
         "safe_name" => {
-            let name = request["name"].as_str().ok_or("name missing")?;
+            let name = request["name"]
+                .as_str()
+                .ok_or("name missing or not a string")?;
             safe_name(name)?;
             json!({"ok": true})
         }
         "read_input" => {
-            let rel = request["rel"].as_str().ok_or("rel missing")?;
+            let rel = request["rel"]
+                .as_str()
+                .ok_or("rel missing or not a string")?;
             let data = read_input(&root, rel)?;
             json!({"ok": true, "$bytes": STANDARD.encode(&data)})
         }
@@ -258,7 +271,9 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             json!({"ok": true, "assets": Value::Object(out)})
         }
         "asset_destination" => {
-            let rel = request["rel"].as_str().ok_or("rel missing")?;
+            let rel = request["rel"]
+                .as_str()
+                .ok_or("rel missing or not a string")?;
             json!({"ok": true, "destination": asset_destination(rel)})
         }
         _ => return Err(format!("unknown ui_asset_admission kind: {kind}")),

@@ -88,6 +88,65 @@ fn asset_destination_maps_roots_exactly() {
 }
 #[cfg(unix)]
 #[test]
+fn read_input_refuses_symlink_ancestors_above_and_within_root() {
+    let base = scratch();
+    let real = base.join("real");
+    let repo = real.join("repo");
+    let actual = repo.join("actual");
+    fs::create_dir_all(&actual).unwrap();
+    fs::write(repo.join("safe.png"), b"asset bytes").unwrap();
+    fs::write(actual.join("nested.png"), b"nested").unwrap();
+    // Baseline through the real path succeeds.
+    assert_eq!(read_input(&repo, "safe.png").unwrap(), b"asset bytes");
+    // A symlinked intermediate directory inside the root is refused.
+    std::os::unix::fs::symlink(&actual, repo.join("linkdir")).unwrap();
+    let err = read_input(&repo, "linkdir/nested.png").unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+    // A symlinked ancestor above the root is refused too: the complete
+    // ancestry is walked, not just leaf..root. The repo directory reached
+    // through the link is itself an ordinary directory (not a symlink).
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let linked_root = link.join("repo");
+    assert!(!linked_root.is_symlink());
+    let err = read_input(&linked_root, "safe.png").unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+    let err = dispatch(
+        &json!({"kind": "read_input", "root": linked_root.to_string_lossy(), "rel": "safe.png"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+    let _ = fs::remove_file(repo.join("linkdir"));
+    let _ = fs::remove_file(&link);
+    let _ = fs::remove_dir_all(&base);
+}
+#[test]
+fn dispatch_refuses_malformed_requests() {
+    let malformed: Vec<Value> = vec![
+        json!(null),
+        json!([]),
+        json!("read_input"),
+        json!({}),
+        json!({"kind": 123}),
+        json!({"kind": "nope"}),
+        json!({"kind": "safe_name"}),
+        json!({"kind": "safe_name", "name": 123}),
+        json!({"kind": "safe_name", "name": null}),
+        json!({"kind": "read_input", "rel": 123}),
+        json!({"kind": "read_input", "root": 123, "rel": "safe.png"}),
+        json!({"kind": "read_input", "root": null, "rel": "safe.png"}),
+        json!({"kind": "asset_destination"}),
+        json!({"kind": "asset_destination", "rel": ["x"]}),
+    ];
+    for request in &malformed {
+        assert!(
+            dispatch(request).is_err(),
+            "malformed request must be refused: {request}"
+        );
+    }
+}
+#[cfg(unix)]
+#[test]
 fn read_input_reads_and_refuses_symlink_missing_unsafe() {
     let dir = scratch();
     let safe = dir.join("safe.png");
