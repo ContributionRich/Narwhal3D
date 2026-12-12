@@ -403,6 +403,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/user_text_policy.rs",
             "native/pure_core/src/vector_export.rs",
             "native/pure_core/src/print2d.rs",
+            "native/pure_core/src/preview_compute_cone.rs",
+            "native/pure_core/tests/preview_compute_cone.rs",
             "scripts/check_pure_core.py",
             "scripts/capture_nearest_fixtures.py",
             "spike/test_cage_controllers.py",

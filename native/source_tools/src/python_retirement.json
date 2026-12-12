@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-cone-compute",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_cone"
+      ],
+      "bytes": 823,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_cone.rs narwhal_pure_core_preview_cone_v1",
+      "status": "retired",
+      "reachable": "none: preview_cone delegates base radius/stage inference, Euclidean height, apex lift, and cardinal slant spokes to pure_core via narwhal3d/native_preview.py::cone with no Python math fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_cone.rs",
+          "spike/test_solid_previews.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_cone.rs height replaced with normal projection instead of Euclidean distance: literal_control_world_xy_off_axis_apex_height_5 RED (apex z=4 instead of 5)"
+        ]
+      },
+      "issue": 741,
+      "note": "Inline retirement: deleted Python stage inference, Euclidean height, apex lift, and cardinal spoke loop inside preview_cone; thin host pick-filtering wrapper remains to call narwhal3d/native_preview.py::cone.",
+      "inline": true
     }
   ]
 }

@@ -829,38 +829,20 @@ def preview_cylinder(args, cursor, plane):
 
 
 def preview_cone(args, cursor, plane):
-    """`Cone`: the base disc while picking, then base + apex + slant edges.
-
-    `args` is [center, base_radius, height]. While the base radius is picked,
-    show the base circle (sized by the cursor) and the radius line. Once the
-    radius is set and the height is being picked, show the base circle, the apex
-    (lifted by the height along the plane normal, as bridge.make_cone builds it),
-    and the four slant edges from the base's cardinal points to the apex.
-    """
+    """Display-only cone; host pick filtering and native computation."""
     pts = points_only(args)
     if not pts:
         return []
-    center = pts[0]
-    normal = plane.zaxis
-    if len(args) >= 2 and not _is_point(args[1]):
-        radius = args[1]
-    else:
-        radius = _length(_sub(cursor, center))
-    base = circle_polyline(plane, center, radius)
-    if not base:
-        return []
-    if len(args) == 1:
-        return [base, [center, cursor]]
-    height = _length(_sub(cursor, center))
-    if height <= 0:
-        return [base]
-    apex = (center[0] + normal[0] * height,
-            center[1] + normal[1] * height,
-            center[2] + normal[2] * height)
-    sides = []
-    for i in (0, CIRCLE_SEGMENTS // 4, CIRCLE_SEGMENTS // 2, 3 * CIRCLE_SEGMENTS // 4):
-        sides.append([base[i], apex])
-    return [base] + sides
+    from .native_preview import cone
+    has_radius = len(args) >= 2 and not _is_point(args[1])
+    return cone(
+        pts[0],
+        cursor,
+        plane,
+        CIRCLE_SEGMENTS,
+        stage=1 if len(args) == 1 else 2,
+        explicit_radius=args[1] if has_radius else None,
+    )
 
 
 def _arc_polyline(start, end, through, segments=CIRCLE_SEGMENTS):
