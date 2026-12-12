@@ -939,7 +939,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=False)
         except Exception:
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket,
-                output=dict(code='undo_outcome_unknown', applied=None, retry_safe=False), is_error=True)
+                output=dict(code='undo_outcome_unknown', phase='undo', applied=None,
+                            rollback_confirmed=False, retry_safe=False), is_error=True)
         return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
     if batch['steps'][0]['action']['op'] == 'create_layer':
         return (yield from _publish_create_layer(
@@ -1166,16 +1167,22 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
-            reason = str(failure).split(':', 1)[0]
+            candidate = str(failure).split(':', 1)[0]
+            reason = (candidate if candidate and len(candidate) <= 96
+                      and all(c.isascii() and (c.isalnum() or c in '_-') for c in candidate)
+                      else 'display_preparation_failed')
         unchanged = False
         if code == 'modeling_display_preparation_failed' and not serial:
             # No publication has begun. In particular, never run tag-based rollback
             # against historical objects whose persisted ticket tags may coincide.
             unchanged = (ctx._same_publication_document(baseline, model.snapshot())
                          if model.file is file else file.Encode() == baseline_encoded)
-            output = dict(code=code, reason=reason, failed_step=active_step,
+            guidance = ('Display preparation stopped before publication; inspect current objects. Never replay this ticket.'
+                        if unchanged else
+                        'Rollback is unconfirmed and document state is unknown; inspect current objects before taking any action. Never replay this ticket.')
+            output = dict(code=code, reason=reason, phase='display_preparing', failed_step=active_step,
                           applied=False if unchanged else None, rollback_confirmed=unchanged,
-                          retry_safe=False, guidance='Display preparation stopped before publication; inspect current objects. Never replay this ticket.')
+                          retry_safe=False, guidance=guidance)
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
             return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
         try:
@@ -1229,9 +1236,15 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 ctx.undo.abandon()
             else:
                 ctx.undo.end()
-        output = dict(code=code, reason=reason, failed_step=active_step, applied=False if unchanged else None,
-                      rollback_confirmed=unchanged, retry_safe=False,
-                      guidance='Inspect current objects, then submit a corrected new batch with new call IDs. Never replay this ticket.')
+        phase = ('preparing' if code == 'modeling_preparation_failed'
+                 else 'display_preparing' if code == 'modeling_display_preparation_failed'
+                 else 'publishing')
+        guidance = ('Inspect current objects, then submit a corrected new batch with new call IDs. Never replay this ticket.'
+                    if unchanged else
+                    'Rollback is unconfirmed and document state is unknown; inspect current objects before taking any action. Never replay this ticket.')
+        output = dict(code=code, reason=reason, phase=phase, failed_step=active_step,
+                      applied=False if unchanged else None, rollback_confirmed=unchanged,
+                      retry_safe=False, guidance=guidance)
         workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
     finally:
         if ctx._make_display_object is tracked_display:

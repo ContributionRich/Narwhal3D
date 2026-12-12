@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod step_feedback;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -71,6 +72,14 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             modeling::check_planar_output(&output)?;
         }
         return Ok(json!({"status":"modeling_geometry_checked"}));
+    }
+    if let Input::ValidateModelingError {
+        batch,
+        output,
+        tolerance,
+    } = request
+    {
+        return step_feedback::validate_error_receipt_for_batch(&batch, tolerance, output);
     }
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
