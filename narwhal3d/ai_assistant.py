@@ -965,6 +965,13 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='curve_inspection_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'loft_input_report':
+            from .ai_modeling import loft_input_report
+            try:
+                output = loft_input_report(reader._app, self, document_context, **plan['arguments'])
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='loft_input_report_unavailable', available=False), is_error=True)
         if plan['kind'] == 'frame_objects':
             from .ai_modeling import frame_objects
             try:

@@ -148,6 +148,7 @@ pub struct Conversation {
     retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
+    loft_input_reports: crate::loft_input_report::ReportPinStore,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -193,6 +194,7 @@ impl Conversation {
             retained_unresolved_work: Vec::new(),
 
             verified_outputs: std::collections::BTreeMap::new(),
+            loft_input_reports: crate::loft_input_report::ReportPinStore::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -210,6 +212,7 @@ impl Conversation {
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.loft_input_reports.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -308,6 +311,7 @@ impl Conversation {
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.loft_input_reports.clear();
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -703,6 +707,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_loft_input_report"
                 ) {
                     return Err(code);
                 }
@@ -1133,6 +1138,9 @@ impl Conversation {
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
         }
+        if call.name == "narwhal_loft_input_report" {
+            return Ok(json!({"kind":"loft_input_report","arguments":call.arguments}));
+        }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
         }
@@ -1158,6 +1166,51 @@ impl Conversation {
             return Ok(json!({"kind":"result","output":crate::actions::agent_operations()}));
         }
         Ok(json!({"kind":"application_read","tool":tool,"arguments":call.arguments}))
+    }
+    pub fn build_loft_input_report(
+        &mut self,
+        token: &Token,
+        binding: Binding,
+        call_id: &str,
+        before: &crate::modeling::Context,
+        after: &crate::modeling::Context,
+        observations: &[crate::loft_input_report::SectionObservation],
+    ) -> Result<Value, &'static str> {
+        let resolved = self.resolve_call(token, binding, call_id)?;
+        if resolved["kind"] != "loft_input_report" {
+            return Err("not_a_loft_input_report_call");
+        }
+        let args = resolved["arguments"]
+            .as_object()
+            .ok_or("invalid_loft_input_report_arguments")?;
+        let (sections, sample_count) = crate::loft_input_report::parse_args(args)?;
+        let pinned = crate::loft_input_report::build_report(
+            &sections,
+            sample_count,
+            before,
+            after,
+            observations,
+        )?;
+        let report_id = self.loft_input_reports.record(pinned.pin().clone());
+        let mut output = pinned.report;
+        if let Some(obj) = output.as_object_mut() {
+            obj.insert("report_id".into(), json!(report_id));
+        }
+        Ok(output)
+    }
+    pub(crate) fn record_loft_input_report_pin(
+        &mut self,
+        pin: crate::loft_input_report::LocalDocumentPin,
+    ) -> String {
+        self.loft_input_reports.record(pin)
+    }
+    pub fn verify_loft_input_report_freshness(
+        &self,
+        report_id: &str,
+        current: &crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        self.loft_input_reports.verify_fresh(report_id, current)?;
+        Ok(json!({"fresh": true, "report_id": report_id}))
     }
     pub fn verify_geometry(
         &mut self,
@@ -1924,6 +1977,17 @@ pub enum Input {
     CurveComparisonSummary {
         forward: Vec<f64>,
         reverse: Vec<f64>,
+    },
+    LoftInputReport {
+        sections: Vec<String>,
+        sample_count: Option<usize>,
+        before: crate::modeling::Context,
+        after: crate::modeling::Context,
+        observations: Vec<crate::loft_input_report::SectionObservation>,
+    },
+    VerifyLoftInputReportFreshness {
+        report_id: String,
+        current: crate::modeling::Context,
     },
     Activity {
         status: String,
@@ -3038,7 +3102,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

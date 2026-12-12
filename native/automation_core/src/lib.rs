@@ -14,6 +14,7 @@ pub mod groups;
 pub mod host_service;
 pub mod http_transport;
 pub mod json;
+pub mod loft_input_report;
 pub mod modeling;
 pub mod modeling_quality;
 pub mod plan;
@@ -158,6 +159,37 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::LoftInputReport {
+        sections,
+        sample_count,
+        before,
+        after,
+        observations,
+    } = request
+    {
+        let count = sample_count.unwrap_or(loft_input_report::DEFAULT_SAMPLE_COUNT);
+        let pinned =
+            loft_input_report::build_report(&sections, count, &before, &after, &observations)?;
+        let pin = pinned.pin().clone();
+        let mut output = pinned.report;
+        if handle != 0 {
+            let mut sessions = SESSIONS
+                .get_or_init(|| {
+                    Mutex::new(Sessions {
+                        next: 1,
+                        items: HashMap::new(),
+                    })
+                })
+                .lock()
+                .map_err(|_| "backend_unavailable")?;
+            let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
+            let report_id = conversation.record_loft_input_report_pin(pin);
+            if let Some(obj) = output.as_object_mut() {
+                obj.insert("report_id".into(), json!(report_id));
+            }
+        }
+        return Ok(output);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -306,6 +338,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         Input::ProviderLimitRecovery { enabled } => conversation.provider_limit_recovery(enabled),
         Input::CompatibleShortReasoning { enabled } => {
             conversation.compatible_short_reasoning(enabled)
+        }
+        Input::VerifyLoftInputReportFreshness { report_id, current } => {
+            conversation.verify_loft_input_report_freshness(&report_id, &current)
         }
         Input::ExternalModeling {
             binding,
@@ -905,8 +940,9 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // 19-tool agent catalog across 3 begin calls (~101.5 KB); keep tight ceiling.
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,
