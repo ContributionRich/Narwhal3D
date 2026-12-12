@@ -250,6 +250,145 @@ fn test_tilted_axis_frame_respects_radius_and_height() {
 }
 
 #[test]
+fn test_translated_and_tilted_axis_frame() {
+    // Combined case: axis from (10,-3,5) toward (10,-2,6). The axial unit
+    // vector is (0, 1/sqrt(2), 1/sqrt(2)) regardless of the axis segment
+    // length, and the deterministic radial unit vector is +X, so a control
+    // (r,h) lands at (10+r, -3+h/sqrt(2), 5+h/sqrt(2)).
+    let raw = [[2.0, 0.0], [3.0, 1.0], [1.0, 3.0], [2.0, 4.0]];
+    let controls = make_controls(&raw, 1.0);
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [10.0, -3.0, 5.0],
+        [10.0, -2.0, 6.0],
+        0.0,
+        360.0,
+        false,
+    )
+    .unwrap();
+
+    let points = match &batch.steps[0].action {
+        Action::Nurbs { points, .. } => points.clone(),
+        _ => panic!("First step is not Nurbs"),
+    };
+    let s = 1.0 / 2.0_f64.sqrt();
+    let expected: Vec<[f64; 4]> = raw
+        .iter()
+        .map(|&[r, h]| [10.0 + r, -3.0 + h * s, 5.0 + h * s, 1.0])
+        .collect();
+    for (actual, expected) in points.iter().zip(&expected) {
+        for i in 0..4 {
+            assert!(
+                (actual[i] - expected[i]).abs() < 1e-12,
+                "translated+tilted point mismatch: actual={actual:?} expected={expected:?}"
+            );
+        }
+    }
+
+    // Distance from the axis line and axial height are the specified r/h.
+    let axis = [0.0, s, s];
+    for (ctrl, p) in controls.iter().zip(&points) {
+        let [r, h] = ctrl.0;
+        let rel = [p[0] - 10.0, p[1] + 3.0, p[2] - 5.0];
+        let axial: f64 = (0..3).map(|i| rel[i] * axis[i]).sum();
+        let radial_vec = std::array::from_fn::<f64, 3, _>(|i| rel[i] - axial * axis[i]);
+        let radial = radial_vec.iter().map(|v| v * v).sum::<f64>().sqrt();
+        assert!((axial - h).abs() < 1e-12, "height {h} mismatch: {axial}");
+        assert!((radial - r).abs() < 1e-12, "radius {r} mismatch: {radial}");
+    }
+
+    // Independently computed cubic midpoint of the raw controls is (r=2,h=2),
+    // so the world midpoint is (12, -3+sqrt(2), 5+sqrt(2)).
+    let cartesian: Vec<[f64; 3]> = points.iter().map(|p| [p[0], p[1], p[2]]).collect();
+    let midpoint = cubic_midpoint3(&cartesian);
+    let expected_midpoint = [12.0, -3.0 + 2.0 * s, 5.0 + 2.0 * s];
+    for i in 0..3 {
+        assert!(
+            (midpoint[i] - expected_midpoint[i]).abs() < 1e-12,
+            "midpoint[{i}] mismatch: {:?} vs {:?}",
+            midpoint,
+            expected_midpoint
+        );
+    }
+}
+
+#[test]
+fn test_y_parallel_axis_fallback_frame() {
+    // Axis along +Y is parallel to the preferred Y reference, so the frame
+    // falls back to world X as reference: radial = X x Y = +Z, axial = +Y.
+    // A control (r,h) therefore lands at (0, h, r).
+    let controls = cubic_controls();
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        0.0,
+        360.0,
+        false,
+    )
+    .unwrap();
+
+    assert_eq!(batch.validate(0.001), Ok(()), "Batch validation failed");
+    let points = match &batch.steps[0].action {
+        Action::Nurbs { points, .. } => points.clone(),
+        _ => panic!("First step is not Nurbs"),
+    };
+    assert_eq!(
+        points,
+        [
+            [0.0, 0.0, 2.0, 1.0],
+            [0.0, 1.0, 3.0, 1.0],
+            [0.0, 3.0, 1.0, 1.0],
+            [0.0, 4.0, 2.0, 1.0],
+        ],
+        "Y-parallel axis must use the fallback radial frame"
+    );
+}
+
+#[test]
+fn test_nonunit_weight_on_translated_axis() {
+    // World transform happens before weighting: with the axis at x=10 and
+    // weight 2, control (2,0) is world (12,0,0), hence homogeneous
+    // [24, 0, 0, 2] -- not [4, 0, 0, 2] as an untranslated transform gives.
+    let raw = [[2.0, 0.0], [3.0, 1.0], [1.0, 3.0], [2.0, 4.0]];
+    let controls = make_controls(&raw, 2.0);
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.];
+
+    let batch = narwhal_automation::revolved_profile_design::compile_meridian_design(
+        3,
+        &controls,
+        &knots,
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 1.0],
+        0.0,
+        360.0,
+        false,
+    )
+    .unwrap();
+
+    let points = match &batch.steps[0].action {
+        Action::Nurbs { points, .. } => points.clone(),
+        _ => panic!("First step is not Nurbs"),
+    };
+    let expected: Vec<[f64; 4]> = raw
+        .iter()
+        .map(|&[r, h]| [(10.0 + r) * 2.0, 0.0, h * 2.0, 2.0])
+        .collect();
+    assert_eq!(
+        points, expected,
+        "nonunit weight must scale the translated world point"
+    );
+}
+
+#[test]
 fn test_open_same_radii_solid_refused() {
     // Same start/end radius but different heights: still an open profile. Equal
     // endpoint radii alone are not a proof of a closed volume.
