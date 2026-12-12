@@ -18,8 +18,12 @@
 pub mod admission;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
+pub mod pe;
 pub mod recent_files;
 pub mod request;
+pub mod windows_packaging;
+#[cfg(test)]
+mod windows_qualification;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};

@@ -217,6 +217,9 @@ pub fn candidates(
 
 /// Load one library and check its ABI version and exports.
 pub fn admit_path(core: &Core, path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    crate::pe::validate_windows_x64_dll(path)
+        .map_err(|error| format!("{}: load failed: {error}", path.display()))?;
     let library =
         Library::open(path).map_err(|error| format!("{}: load failed: {error}", path.display()))?;
     let version = library.symbol(core.abi_symbol).ok_or_else(|| {
@@ -353,7 +356,12 @@ impl Library {
     #[cfg(windows)]
     fn open(path: &Path) -> Result<Self, String> {
         use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR requires a fully-qualified non-verbatim path;
+        // std::path::absolute avoids the \\?\ prefix that can break sibling DLL lookup
+        // while ensuring Windows never falls back to CWD or PATH search order.
+        let resolved = std::path::absolute(path)
+            .map_err(|error| format!("cannot resolve DLL path: {error}"))?;
+        let wide: Vec<u16> = resolved.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: a NUL-terminated wide string; the handle is released in Drop.
         let handle = unsafe {
             platform::LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), platform::SEARCH_FLAGS)
@@ -483,7 +491,7 @@ mod tests {
         let name = |core: &Core| library_file(core.stem);
         assert_eq!(
             candidates(&PURE, root, None, None),
-            vec![root.join("narwhal3d/native").join(name(&PURE))]
+            vec![root.join("narwhal3d").join("native").join(name(&PURE))]
         );
         assert_eq!(
             candidates(&SELECTION, root, Some(OsStr::new("")), None).len(),
@@ -497,12 +505,13 @@ mod tests {
         assert_eq!(
             candidates(&CDR, root, None, None),
             vec![
-                root.join("narwhal3d/native").join(name(&CDR)),
+                root.join("narwhal3d").join("native").join(name(&CDR)),
                 root.join("runtime")
                     .join(platform)
                     .join("bin")
                     .join(name(&CDR)),
-                root.join("artifacts/cdr-core")
+                root.join("artifacts")
+                    .join("cdr-core")
                     .join(platform)
                     .join(name(&CDR)),
             ]
@@ -524,7 +533,7 @@ mod tests {
         let dir = scratch("admission");
         for core in REQUIRED {
             let root = dir.join(core.owner);
-            let native = root.join("narwhal3d/native");
+            let native = root.join("narwhal3d").join("native");
             fs::create_dir_all(&native).unwrap();
             let packaged = native.join(library_file(core.stem));
 
@@ -591,13 +600,17 @@ mod tests {
     fn cdr_admission_skips_an_inadmissible_slot_like_its_loader() {
         let dir = scratch("cdr-slots");
         let name = library_file(CDR.stem);
-        let packaged = dir.join("narwhal3d/native").join(&name);
+        let packaged = dir.join("narwhal3d").join("native").join(&name);
         let platform = if cfg!(windows) {
             "windows-x86_64"
         } else {
             "linux-x86_64"
         };
-        let development = dir.join("artifacts/cdr-core").join(platform).join(&name);
+        let development = dir
+            .join("artifacts")
+            .join("cdr-core")
+            .join(platform)
+            .join(&name);
         let mut stale = Stub::complete(&CDR);
         stale.abi = 2;
         build_stub(&packaged, &stale);

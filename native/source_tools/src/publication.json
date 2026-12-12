@@ -101,7 +101,10 @@
       "native/startup/src/admission.rs",
       "native/startup/src/recent_files.rs",
       "native/startup/src/request.rs",
-      "native/startup/src/fixtures.rs"
+      "native/startup/src/fixtures.rs",
+      "native/startup/src/pe.rs",
+      "native/startup/src/windows_packaging.rs",
+      "native/startup/src/windows_qualification.rs"
     ]
   },
   "PATCH_FILES": {
@@ -163,6 +166,7 @@
       "scripts/build_windows_preview.ps1",
       "scripts/build_brep_writer_source.sh",
       "scripts/build_brep_writer_windows.ps1",
+      "scripts/build_windows_host_bridge.ps1",
       "scripts/verify_brep_writer.py",
       "scripts/build_document_core.py",
       "scripts/verify_document_core.py",
