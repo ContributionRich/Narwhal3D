@@ -148,6 +148,75 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
             places=12,
         )
 
+    def test_custom_units_per_meter_furlongs_name_and_refusals(self):
+        # Issue #484 acceptance: furlongs at 0.004970969538 units per meter.
+        # 1 furlong = 201.168 m = 201168 mm.
+        furlongs_per_m = 0.004970969538
+        before = native_uls._native_calls
+        validated, furlong_mm = native_uls.validate_custom_units_per_meter(furlongs_per_m)
+        self.assertEqual(native_uls._native_calls, before + 1)
+        self.assertEqual(validated, furlongs_per_m)
+        self.assertAlmostEqual(furlong_mm, 1000.0 / furlongs_per_m, places=9)
+        self.assertEqual(units.validate_custom_units_per_meter(furlongs_per_m), furlongs_per_m)
+
+        # 201.168 m line converts to 1.0 furlong within 1e-9 (from Meters and Millimeters)
+        m_to_furlong = units.conversion_scale(
+            "Meters", "CustomUnits", to_units_per_meter=furlongs_per_m
+        )
+        self.assertAlmostEqual(201.168 * m_to_furlong, 1.0, delta=1e-9)
+        mm_to_furlong = units.conversion_scale(
+            "Millimeters", "CustomUnits", to_units_per_meter=furlongs_per_m
+        )
+        self.assertAlmostEqual(201_168.0 * mm_to_furlong, 1.0, delta=1e-9)
+        self.assertAlmostEqual(
+            units.convert(201.168, "Meters", "CustomUnits", units_per_meter=furlongs_per_m),
+            1.0,
+            delta=1e-9,
+        )
+        # Box 10 m x 20 m x 30 m keeps its physical world size when scaled to furlongs
+        furlong_to_m = units.scale_factor(
+            "CustomUnits", "Meters", units_per_meter=furlongs_per_m
+        )
+        for dim_m in (10.0, 20.0, 30.0):
+            scaled = dim_m * m_to_furlong
+            self.assertAlmostEqual(scaled * furlong_to_m, dim_m, places=12)
+
+        # Non-positive, non-finite, and out-of-range units_per_meter are refused by name
+        for bad in (
+            0, 0.0, -0.0, -1.5, math.nan, math.inf, -math.inf,
+            1e309, "1e309", 1e308, 1e10, 1e-10, True, False, "bad", None,
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    native_uls.validate_custom_units_per_meter(bad)
+                with self.assertRaises(ValueError):
+                    units.validate_custom_units_per_meter(bad)
+        with self.assertRaisesRegex(ValueError, "not both"):
+            units.unit_scale_mm("CustomUnits", meters_per_custom=1.0, units_per_meter=1.0)
+        # Cross-representation scale_factor (units_per_meter -> meters_per_custom and vice versa)
+        self.assertAlmostEqual(
+            units.scale_factor(
+                "CustomUnits", "CustomUnits", units_per_meter=2.0, to_meters_per_custom=0.25
+            ),
+            2.0,
+            places=12,
+        )
+        self.assertAlmostEqual(
+            units.scale_factor(
+                "CustomUnits", "CustomUnits", meters_per_custom=0.5, to_units_per_meter=4.0
+            ),
+            2.0,
+            places=12,
+        )
+
+        # Custom unit name validation in Rust
+        self.assertEqual(units.validate_custom_unit_name("  furlongs  "), "furlongs")
+        self.assertEqual(units.validate_custom_unit_name("ångströms"), "ångströms")
+        for bad_name in ("", "   \t ", "fur\nlongs", "fur\0longs", "a" * 257, 123, None):
+            with self.subTest(bad_name=bad_name):
+                with self.assertRaises(ValueError):
+                    units.validate_custom_unit_name(bad_name)
+
     def test_custom_unit_scale_refuses_invalid_and_out_of_range_values(self):
         for bad in (
             0, 0.0, -0.0, -1.5, math.nan, math.inf, -math.inf,
@@ -562,79 +631,103 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
 
     def test_units_custom_scale_geometry_scaling_undo_redo_and_save_reload(self):
         ctx = self._make_ctx()
-        ctx.model.add_object(self.bridge.make_line((0, 0, 0), (10, 0, 0)), "L1")
+        # Start in Meters with a 201.168 m line (1 furlong) and a 10 x 20 x 30 m box.
+        ctx.model.set_unit_system("Meters", scale=False)
+        ctx.model.add_object(self.bridge.make_line((0, 0, 0), (201.168, 0, 0)), "L1")
+        ctx.model.add_object(self.bridge.make_box((0, 0, 0), (10, 20, 30)), "B1")
         ctx.undo.clear()
 
-        # Invalid custom scales refuse explicitly without mutating the document or recording undo
+        # Invalid custom scales and names refuse explicitly without mutating the document or undo
         cmd = type(self.commands.COMMANDS["units"])()
         cmd.begin(ctx)
+        msg_bad_name, done_bad_name = cmd.feed("Name=   ", ctx)
+        self.assertFalse(done_bad_name)
+        self.assertIn("Units:", msg_bad_name)
+        _msg, done = cmd.feed("Name=furlongs", ctx)
+        self.assertFalse(done)
+        # Name option cannot be combined with a fixed unit system
+        msg_fixed, done_fixed = cmd.feed("Millimeters", ctx)
+        self.assertFalse(done_fixed)
+        self.assertIn("CustomUnits", msg_fixed)
+
         _msg, done = cmd.feed("Custom", ctx)
         self.assertFalse(done)
         for bad in ("0", "-2", "nan", "inf", "1e309", "1e300", "1e-10", "not-a-number"):
             msg, done = cmd.feed(bad, ctx)
             self.assertFalse(done)
             self.assertIn("Units:", msg)
-        self.assertEqual(ctx.model.unit_system(), "Millimeters")
+        self.assertEqual(ctx.model.unit_system(), "Meters")
+        self.assertIsNone(ctx.model.custom_unit_name())
         self.assertEqual(ctx.undo.undo_names(), [])
 
-        # Accept valid custom scale (0.5 m/unit = 500 mm/unit) and scale model (10 mm -> 0.02 custom units)
-        _msg, done = cmd.feed("0.5", ctx)
+        # Accept furlongs at 0.004970969538 units/meter and scale objects
+        furlongs_per_m = 0.004970969538
+        _msg, done = cmd.feed(repr(furlongs_per_m), ctx)
         self.assertFalse(done)
         msg, done = cmd.feed("Yes", ctx)
         self.assertTrue(done)
-        self.assertIn("CustomUnits", msg)
-        self.assertIn("Narwhal3D:CustomUnitScale", msg)
-        self.assertIn("#68", msg)
+        self.assertIn("furlongs", msg)
+        self.assertIn("Narwhal3D:CustomUnitsPerMeter", msg)
         self.assertEqual(ctx.model.unit_system(), "CustomUnits")
-        self.assertAlmostEqual(ctx.model.custom_unit_scale(), 0.5, places=12)
-        self.assertAlmostEqual(ctx.model.absolute_tolerance(), 0.01 * (1.0 / 500.0), places=12)
-        line = list(ctx.model.file.Objects)[0].Geometry
-        self.assertAlmostEqual(line.PointAtEnd.X, 0.02, places=9)
+        self.assertEqual(ctx.model.custom_unit_name(), "furlongs")
+        self.assertEqual(ctx.model.unit_display_name(), "furlongs")
+        self.assertAlmostEqual(ctx.model.custom_units_per_meter(), furlongs_per_m, places=12)
+        self.assertAlmostEqual(
+            ctx.model.absolute_tolerance(), 0.01 * furlongs_per_m, places=12
+        )
+        objs = list(ctx.model.file.Objects)
+        line = objs[0].Geometry
+        self.assertAlmostEqual(line.PointAtEnd.X, 1.0, delta=1e-9)
+        box_bb = objs[1].Geometry.GetBoundingBox()
+        # Box world size preserved (dimensions in furlongs * meters/furlong == 10, 20, 30 m)
+        m_per_furlong = 1.0 / furlongs_per_m
+        self.assertAlmostEqual((box_bb.Max.X - box_bb.Min.X) * m_per_furlong, 10.0, places=9)
+        self.assertAlmostEqual((box_bb.Max.Y - box_bb.Min.Y) * m_per_furlong, 20.0, places=9)
+        self.assertAlmostEqual((box_bb.Max.Z - box_bb.Min.Z) * m_per_furlong, 30.0, places=9)
         self.assertEqual(ctx.undo.undo_names(), ["Units"])
 
-        # Custom unit Name option is refused cleanly by name with zero document change or undo step
-        cmd_name = type(self.commands.COMMANDS["units"])()
-        cmd_name.begin(ctx)
-        msg_name, done_name = cmd_name.feed("Name=Furlong", ctx)
-        self.assertFalse(done_name)
-        self.assertIn("Name", msg_name)
-        self.assertIn("not implemented yet", msg_name)
-        self.assertEqual(ctx.undo.undo_names(), ["Units"])
-        self.assertEqual(ctx.model.unit_system(), "CustomUnits")
-        self.assertAlmostEqual(ctx.model.custom_unit_scale(), 0.5, places=12)
+        # Unit formatting honours custom unit name ("furlongs")
+        fmt_len = self.commands.LengthCmd._format(ctx, [("L1", line.GetLength(), False)])
+        self.assertIn("furlongs", fmt_len)
+        self.assertIn("Length = 1 ", fmt_len)
+        factor_model, label_model = self.commands._report_unit(ctx, "ModelUnits")
+        self.assertEqual((factor_model, label_model), (1.0, "furlongs"))
+        factor_m, label_m = self.commands._report_unit(ctx, "Meter")
+        self.assertEqual(label_m, "meters")
+        self.assertAlmostEqual(factor_m, m_per_furlong, places=9)
 
-        # Length conversion helper on CustomUnits model
-        factor, unit_label = self.commands._report_unit(ctx, "Millimeter")
-        self.assertEqual(unit_label, "millimeters")
-        self.assertAlmostEqual(factor, 500.0, places=12)
-
-        # Save and reload preserves CustomUnits and custom scale
+        # Save and reload preserves CustomUnits, custom name, and units-per-meter scale
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "custom_units.3dm")
             self.assertTrue(ctx.model.save(path))
             reloaded = self.model.NarwhalModel.load(path)
             self.assertEqual(reloaded.unit_system(), "CustomUnits")
-            self.assertAlmostEqual(reloaded.custom_unit_scale(), 0.5, places=12)
-            self.assertAlmostEqual(list(reloaded.file.Objects)[0].Geometry.PointAtEnd.X, 0.02, places=9)
+            self.assertEqual(reloaded.custom_unit_name(), "furlongs")
+            self.assertAlmostEqual(reloaded.custom_units_per_meter(), furlongs_per_m, places=12)
+            self.assertAlmostEqual(
+                list(reloaded.file.Objects)[0].Geometry.PointAtEnd.X, 1.0, delta=1e-9
+            )
 
-        # One Undo step reverts unit system, custom scale, tolerance, and geometry
+        # One Undo step reverts unit system, custom name/scale, tolerance, and geometry
         self.assertEqual(ctx.undo_last(), "Units")
-        self.assertEqual(ctx.model.unit_system(), "Millimeters")
-        self.assertIsNone(ctx.model.custom_unit_scale())
+        self.assertEqual(ctx.model.unit_system(), "Meters")
+        self.assertIsNone(ctx.model.custom_unit_name())
+        self.assertIsNone(ctx.model.custom_units_per_meter())
         self.assertAlmostEqual(ctx.model.absolute_tolerance(), 0.01, places=12)
-        self.assertAlmostEqual(list(ctx.model.file.Objects)[0].Geometry.PointAtEnd.X, 10.0, places=9)
+        self.assertAlmostEqual(list(ctx.model.file.Objects)[0].Geometry.PointAtEnd.X, 201.168, places=9)
 
-        # Redo restores CustomUnits, custom scale, and scaled geometry
+        # Redo restores CustomUnits, custom name/scale, and scaled geometry
         self.assertEqual(ctx.redo_last(), "Units")
         self.assertEqual(ctx.model.unit_system(), "CustomUnits")
-        self.assertAlmostEqual(ctx.model.custom_unit_scale(), 0.5, places=12)
-        self.assertAlmostEqual(list(ctx.model.file.Objects)[0].Geometry.PointAtEnd.X, 0.02, places=9)
+        self.assertEqual(ctx.model.custom_unit_name(), "furlongs")
+        self.assertAlmostEqual(ctx.model.custom_units_per_meter(), furlongs_per_m, places=12)
+        self.assertAlmostEqual(list(ctx.model.file.Objects)[0].Geometry.PointAtEnd.X, 1.0, delta=1e-9)
 
-        # Corrupt Narwhal3D:CustomUnitScale metadata surfaces a named corrupt-metadata error
+        # Corrupt Narwhal3D:CustomUnitsPerMeter metadata surfaces a named corrupt-metadata error
         # instead of "no fixed size", while scale=False still allows recovery.
-        ctx.model.set_document_user_text(self.model.CUSTOM_UNIT_SCALE_KEY, "corrupt-value")
+        ctx.model.set_document_user_text(self.model.CUSTOM_UNITS_PER_METER_KEY, "corrupt-value")
         with self.assertRaisesRegex(ValueError, "corrupt custom unit scale metadata"):
-            ctx.model.custom_unit_scale()
+            ctx.model.custom_units_per_meter()
         with self.assertRaisesRegex(ValueError, "corrupt custom unit scale metadata"):
             ctx.model.set_unit_system("Millimeters", scale=True)
         # UnitsCmd surfaces the corrupt-metadata warning and repairs without scaling
@@ -642,7 +735,8 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         self.assertTrue(done_fix)
         self.assertIn("corrupt custom unit scale metadata", msg_fix)
         self.assertEqual(ctx.model.unit_system(), "Millimeters")
-        self.assertIsNone(ctx.model.custom_unit_scale())
+        self.assertIsNone(ctx.model.custom_units_per_meter())
+        self.assertIsNone(ctx.model.custom_unit_name())
 
     def test_layer_state_import_merge_collision_refusal_undo_redo_and_save_reload(self):
         # Build source .3dm containing two saved layer states ("Base", "Draft")

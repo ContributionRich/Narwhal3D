@@ -15,6 +15,8 @@ import rhino3dm as r3
 #: "Default", keeping the model, status bar, and live LayerTree consistent.
 STARTING_LAYER = "Default"
 CUSTOM_UNIT_SCALE_KEY = "Narwhal3D:CustomUnitScale"
+CUSTOM_UNITS_PER_METER_KEY = "Narwhal3D:CustomUnitsPerMeter"
+CUSTOM_UNIT_NAME_KEY = "Narwhal3D:CustomUnitName"
 LAYER_STATES_KEY = "Narwhal3D:LayerStates"
 
 
@@ -1131,15 +1133,63 @@ class NarwhalModel:
         self.file.Settings.ModelAbsoluteTolerance = v
         return v
 
+    def custom_units_per_meter(self) -> float | None:
+        """Validated units-per-metre scale when ``unit_system() == 'CustomUnits'``.
+
+        Reads ``Narwhal3D:CustomUnitsPerMeter`` (and falls back to legacy
+        ``Narwhal3D:CustomUnitScale`` metres-per-unit metadata when present).
+        Raises ``ValueError`` with a named corrupt-metadata message when
+        metadata is present on a ``CustomUnits`` document but fails validation.
+        """
+        if self.unit_system() != "CustomUnits":
+            return None
+        raw_upm = self.document_user_text(CUSTOM_UNITS_PER_METER_KEY)
+        if raw_upm is not None:
+            try:
+                validated, _scale_mm = _units_layer_states_api().validate_custom_units_per_meter(
+                    raw_upm
+                )
+                return validated
+            except (ValueError, TypeError) as exc:
+                raise ValueError(
+                    f"corrupt custom unit scale metadata in {CUSTOM_UNITS_PER_METER_KEY} "
+                    f"({raw_upm!r}): {exc}"
+                ) from exc
+        raw_mpc = self.document_user_text(CUSTOM_UNIT_SCALE_KEY)
+        if raw_mpc is None:
+            return None
+        try:
+            validated_mpc, _scale_mm = _units_layer_states_api().validate_custom_unit_scale(
+                raw_mpc
+            )
+            return 1.0 / validated_mpc
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"corrupt custom unit scale metadata in {CUSTOM_UNIT_SCALE_KEY} "
+                f"({raw_mpc!r}): {exc}"
+            ) from exc
+
     def custom_unit_scale(self) -> float | None:
         """Validated metres-per-custom-unit scale when ``unit_system() == 'CustomUnits'``.
 
         Raises ``ValueError`` with a named corrupt-metadata message when
-        ``Narwhal3D:CustomUnitScale`` is present on a ``CustomUnits`` document
+        custom unit scale metadata is present on a ``CustomUnits`` document
         but fails validation.
         """
         if self.unit_system() != "CustomUnits":
             return None
+        raw_upm = self.document_user_text(CUSTOM_UNITS_PER_METER_KEY)
+        if raw_upm is not None:
+            try:
+                _validated, scale_mm = _units_layer_states_api().validate_custom_units_per_meter(
+                    raw_upm
+                )
+                return scale_mm / 1000.0
+            except (ValueError, TypeError) as exc:
+                raise ValueError(
+                    f"corrupt custom unit scale metadata in {CUSTOM_UNITS_PER_METER_KEY} "
+                    f"({raw_upm!r}): {exc}"
+                ) from exc
         raw = self.document_user_text(CUSTOM_UNIT_SCALE_KEY)
         if raw is None:
             return None
@@ -1151,9 +1201,47 @@ class NarwhalModel:
                 f"corrupt custom unit scale metadata in {CUSTOM_UNIT_SCALE_KEY} ({raw!r}): {exc}"
             ) from exc
 
-    def set_unit_system(self, name, scale=False, meters_per_custom=None) -> float:
+    def custom_unit_name(self) -> str | None:
+        """Validated custom unit display name when ``unit_system() == 'CustomUnits'``.
+
+        Returns ``None`` when no custom unit name is stored or the document uses a
+        fixed unit system. Raises ``ValueError`` if stored metadata is corrupt.
+        """
+        if self.unit_system() != "CustomUnits":
+            return None
+        raw = self.document_user_text(CUSTOM_UNIT_NAME_KEY)
+        if raw is None:
+            return None
+        try:
+            return _units_layer_states_api().validate_custom_unit_name(raw)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"corrupt custom unit name metadata in {CUSTOM_UNIT_NAME_KEY} ({raw!r}): {exc}"
+            ) from exc
+
+    def unit_display_name(self) -> str:
+        """Human-readable unit label for measurement formatting (custom name or lowercase unit)."""
+        unit = self.unit_system()
+        if unit == "CustomUnits":
+            try:
+                name = self.custom_unit_name()
+            except ValueError:
+                name = None
+            if name:
+                return name
+        return unit.lower()
+
+    def set_unit_system(
+        self,
+        name,
+        scale=False,
+        meters_per_custom=None,
+        *,
+        units_per_meter=None,
+        custom_name=None,
+    ) -> float:
         """Change the model unit system. Returns the factor the geometry was scaled by
-        (1.0 when `scale` is False or the unit did not change).
+        (1.0 when `scale` is False or the unit scale did not change).
 
         MEASURED (documentproperties/units.htm): "When you change from one units system to
         another, the reference CAD application asks if you want to have the geometry automatically scaled to match
@@ -1166,52 +1254,83 @@ class NarwhalModel:
         The absolute tolerance is scaled too, so it keeps its physical
         size; with `scale=False` every number -- geometry and tolerance -- stays as it
         was and only its unit changes. Raises ValueError for a name that is not a unit
-        or when CustomUnits lacks a positive finite `meters_per_custom`.
+        or when CustomUnits lacks a positive finite `units_per_meter` (or `meters_per_custom`).
 
-        Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
-        into the `.3dm` unit system header, so Narwhal 3D stores `meters_per_custom` in
-        the ``Narwhal3D:CustomUnitScale`` document metadata string; other applications
-        reopening the file will see ``CustomUnits`` with their own default scale.
+        Note (#68, #484): ``rhino3dm`` cannot write a custom unit's scale or name directly
+        into the `.3dm` unit system header, so Narwhal 3D stores them in
+        ``Narwhal3D:CustomUnitsPerMeter`` and ``Narwhal3D:CustomUnitName`` document
+        metadata strings; other applications reopening the file will see ``CustomUnits``
+        with their own default scale.
         """
         u = _units()
         new = u.parse_unit(name)
         native = _units_layer_states_api()
-        validated_custom = None
+        validated_upm = None
+        validated_mpc = None
+        validated_name = None
         new_mm = None
         if new == "CustomUnits":
-            if meters_per_custom is None:
+            if units_per_meter is not None and meters_per_custom is not None:
                 raise ValueError(
-                    "CustomUnits requires a positive finite meters_per_custom scale")
-            validated_custom, new_mm = native.validate_custom_unit_scale(meters_per_custom)
+                    "CustomUnits accepts either units_per_meter or meters_per_custom, not both"
+                )
+            if units_per_meter is not None:
+                validated_upm, new_mm = native.validate_custom_units_per_meter(units_per_meter)
+            elif meters_per_custom is not None:
+                validated_mpc, new_mm = native.validate_custom_unit_scale(meters_per_custom)
+            else:
+                raise ValueError(
+                    "CustomUnits requires a positive finite units_per_meter scale"
+                )
+            if custom_name is not None:
+                validated_name = native.validate_custom_unit_name(custom_name)
         elif new in u.UNIT_SCALE_MM:
-            if meters_per_custom is not None:
+            if meters_per_custom is not None or units_per_meter is not None:
                 raise ValueError(
-                    f"{new} has a fixed scale and does not accept meters_per_custom")
+                    f"{new} has a fixed scale and does not accept a custom scale"
+                )
+            if custom_name is not None:
+                raise ValueError(
+                    f"{new} has a fixed name and does not accept a custom unit Name"
+                )
             new_mm = u.UNIT_SCALE_MM[new]
         else:
             raise ValueError(f"{new} is not a supported unit system")
         old = self.unit_system()
         corrupt_custom_err = None
-        try:
-            old_custom = self.custom_unit_scale()
-        except ValueError as exc:
-            old_custom = None
-            corrupt_custom_err = exc
-        changed = (new != old) or (
+        old_mm = None
+        if old in u.UNIT_SCALE_MM:
+            old_mm = u.UNIT_SCALE_MM[old]
+        elif old == "CustomUnits":
+            raw_upm = self.document_user_text(CUSTOM_UNITS_PER_METER_KEY)
+            raw_mpc = self.document_user_text(CUSTOM_UNIT_SCALE_KEY)
+            if raw_upm is not None:
+                try:
+                    _, old_mm = native.validate_custom_units_per_meter(raw_upm)
+                except (ValueError, TypeError) as exc:
+                    corrupt_custom_err = ValueError(
+                        f"corrupt custom unit scale metadata in {CUSTOM_UNITS_PER_METER_KEY} "
+                        f"({raw_upm!r}): {exc}"
+                    )
+            elif raw_mpc is not None:
+                try:
+                    _, old_mm = native.validate_custom_unit_scale(raw_mpc)
+                except (ValueError, TypeError) as exc:
+                    corrupt_custom_err = ValueError(
+                        f"corrupt custom unit scale metadata in {CUSTOM_UNIT_SCALE_KEY} "
+                        f"({raw_mpc!r}): {exc}"
+                    )
+        scale_changed = (new != old) or (
             new == "CustomUnits"
-            and (corrupt_custom_err is not None or validated_custom != old_custom)
+            and (corrupt_custom_err is not None or old_mm != new_mm)
         )
         factor = 1.0
-        if scale and changed:
-            if old in u.UNIT_SCALE_MM:
-                old_mm = u.UNIT_SCALE_MM[old]
-            elif old == "CustomUnits" and corrupt_custom_err is not None:
+        if scale and scale_changed:
+            if old == "CustomUnits" and corrupt_custom_err is not None:
                 raise ValueError(
                     f"{corrupt_custom_err} -- change units without scaling to overwrite it"
                 ) from corrupt_custom_err
-            elif old == "CustomUnits" and old_custom is not None:
-                _, old_mm = native.validate_custom_unit_scale(old_custom)
-            else:
+            if old_mm is None:
                 raise ValueError(
                     f"the current unit system ({old}) has no fixed size, so the "
                     f"model cannot be scaled to {new} -- change it without scaling")
@@ -1227,9 +1346,20 @@ class NarwhalModel:
             self.file.Settings.ModelAbsoluteTolerance = self.absolute_tolerance() * factor
         self.file.Settings.ModelUnitSystem = getattr(r3.UnitSystem, new)
         if new == "CustomUnits":
-            self.set_document_user_text(CUSTOM_UNIT_SCALE_KEY, repr(validated_custom))
+            if validated_upm is not None:
+                self.set_document_user_text(CUSTOM_UNITS_PER_METER_KEY, repr(validated_upm))
+                self.set_document_user_text(CUSTOM_UNIT_SCALE_KEY, None)
+            else:
+                self.set_document_user_text(CUSTOM_UNIT_SCALE_KEY, repr(validated_mpc))
+                self.set_document_user_text(CUSTOM_UNITS_PER_METER_KEY, None)
+            if validated_name is not None:
+                self.set_document_user_text(CUSTOM_UNIT_NAME_KEY, validated_name)
+            elif old != "CustomUnits":
+                self.set_document_user_text(CUSTOM_UNIT_NAME_KEY, None)
         else:
             self.set_document_user_text(CUSTOM_UNIT_SCALE_KEY, None)
+            self.set_document_user_text(CUSTOM_UNITS_PER_METER_KEY, None)
+            self.set_document_user_text(CUSTOM_UNIT_NAME_KEY, None)
         return factor
 
     def get_layer_state_manager(self):

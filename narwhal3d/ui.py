@@ -12767,6 +12767,15 @@ def statusbar_state():
 
         model = getattr(app_state, "model", None)
         doc_unit = model.unit_system() if model is not None else None
+        if doc_unit == "CustomUnits":
+            name_getter = getattr(model, "custom_unit_name", None)
+            if callable(name_getter):
+                try:
+                    custom_name = name_getter()
+                except ValueError:
+                    custom_name = None
+                if custom_name:
+                    doc_unit = custom_name
         state["units"] = doc_unit or units.default_tolerances()["unit"]
     except Exception:  # noqa: BLE001
         pass
