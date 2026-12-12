@@ -2316,6 +2316,7 @@
       "native/source_tools/src/pure_gate.rs",
       "native/source_tools/src/python_retirement.rs",
       "native/source_tools/src/python_retirement.json",
+      "native/source_tools/src/ui_export_orchestrator.rs",
       "native/source_tools/src/pure_gate_config.json",
       "native/source_tools/tests/gate_runner.rs",
       "native/source_tools/tests/pure_gate.rs",

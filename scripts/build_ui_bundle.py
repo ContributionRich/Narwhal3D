@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 import ast
-import datetime
+import base64
 import hashlib
 import json
 import os
@@ -217,31 +217,21 @@ def asset_destination(rel):
     return "assets/branding/" + Path(rel).name
 
 
+def _native():
+    # Narrow transport adapter: the orchestration/serialization engine is Rust.
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import source_tools
+    return source_tools
+
+
 def clean_env(home):
-    # Do NOT inherit provider keys, Python hooks, model paths or preference roots.
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8",
-           "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data"),
-           "XDG_CACHE_HOME": str(home / "cache"), "PYTHONDONTWRITEBYTECODE": "1",
-           "NARWHAL3D_NO_DIALOGS": "1", "NARWHAL3D_THEME": "light"}
-    return env
-
-
-def export_data(out, root=ROOT):
-    out.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(prefix="narwhal-ui-home-") as home:
-        result = subprocess.run(
-            [str(BLENDER), "-b", "--factory-startup", "--python-exit-code", "1",
-             "--python", str(root / "scripts/ui_bundle_export.py"), "--", str(out)],
-            cwd=root, env=clean_env(Path(home)), capture_output=True, text=True, timeout=240)
-        if result.returncode or "UI DATA EXPORTED:" not in result.stdout:
-            raise RuntimeError("UI export failed (no fallback data):\n" + result.stdout[-2500:] + result.stderr[-1500:])
-        print(next(line for line in result.stdout.splitlines() if line.startswith("UI DATA EXPORTED:")))
-    return json.loads((out / "ui_data.json").read_text())
+    # Host boundary for existing fixtures; the allowlist itself lives in Rust.
+    return _native().rpc('ui_clean_env', home=str(home))
 
 
 def write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    # Host boundary for existing fixtures; Rust owns the frozen JSON shape.
+    _native().rpc('ui_write_json', path=str(path), value=value)
 
 
 def icon_names(value):
@@ -344,65 +334,39 @@ def make_zip(path, stage):
     validate_zip(path, stage)
 
 
-def prepare(stage, root=ROOT):
-    sources, assets = source_inventory(root), asset_inventory(root)
-    inputs = {}
-    for collection, destination in ((sources, lambda rel: "source/" + rel), (assets, asset_destination)):
-        for rel, data in sorted(collection.items()):
-            dst = destination(rel)
-            target = stage / dst
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            inputs[rel] = {"bundle_path": dst, "sha256": digest(data), "bytes": len(data)}
-    preview_files = [("scripts/ui_bundle/index.html", "index.html"),
-                     ("docs/UI_DESIGNER_BUNDLE.md", "README.md")]
-    preview_files += [("scripts/ui_bundle/" + name, "playground/" + name)
-                      for name in PLAYGROUND_FILES]
-    for src, dst in preview_files:
-        data = read_input(root, src)
-        target = stage / dst
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        inputs[src] = {"bundle_path": dst, "sha256": digest(data), "bytes": len(data)}
-    data = export_data(stage / "data", root)
+def source_symbols(sources):
+    # UI source-closure job ownership: retained verbatim as a probe payload.
     symbols = {}
     for rel, content in sources.items():
         if rel.endswith(".py"):
             symbols[rel] = [{"name": n.name, "line": n.lineno, "end_line": n.end_lineno,
                              "kind": type(n).__name__} for n in ast.walk(ast.parse(content))
                             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
-    write_json(stage / "data/source_symbols.json", symbols)
-    write_json(stage / "data/coverage.json", {
-        "surfaces": {k: ["source/narwhal3d/" + n for n in v] for k, v in SURFACES.items()},
-        "native_ui_sources": list(NATIVE_ROOTS),
-        "source_count": len(sources), "asset_count": len(assets),
-        "source_rule": "UI entry points + recursive local Python imports + reviewed public sources of named native UI crates; source only, not runnable app",
-        "package_modules_outside_closure": sorted(p.relative_to(root).as_posix() for p in (root / "narwhal3d").rglob("*.py")
-                                                  if "__pycache__" not in p.parts and p.relative_to(root).as_posix() not in sources),
-        "screenshots": {"status": "reference included", "files": ["playground/references/workspace-light.png"], "reason": "Inspected blank application UI-report capture; no user document or VM imagery"},
-        "fonts": {"actual": "Blender blf font_id 0; runtime-supplied UI font", "source": "source/narwhal3d/ui.py:_DEFAULT_FONT_ID",
-                  "packaged": "Inter.woff2 from Blender source (OFL-1.1) and Ubuntu-Light.ttf from egui default fonts (UFL), original files and license notices included",
-                  "playground": "Matching font files; browser and BLF/egui rasterization can differ"},
-        "mocks": ["browser interactions", "sample document/layers/properties", "AI transcript/status/model discovery", "bug draft", "viewport grid"],
-        "editable_preview": ["all authored menus and submenus", "all category tools and flyouts", "five inspector panels", "AI settings", "welcome New/Recent/Open/About/loading", "Print Setup", "overlap picker", "units and tolerance", "Fillet Radius", "Gumball and all three context menus", "viewport tab menus", "View preferences", "file/color/save prompts as OS-layout approximations"],
-                "browser_validation": "Run source/scripts/ui_bundle/test_preview.cjs against an extracted package; receipts are separate from source-backed layout coverage",
-                        "source_only": ["CAD geometry and command execution", "unmodeled command-specific dialogs/operators: inspect source_symbols.json"],
-        "excluded": ["credentials and environment values", "preferences and recent files", "user models", "bug report content", "VM captures", "More_Data", "vendor/runtime", "compiled artifacts", "old design packs"],
-        "categories": len(data["categories"]), "menus": len(data["menus"]),
-        "inspector_tabs": [t["name"] for t in data["inspector_tabs"]],
-    })
-    # Refuse a mixed snapshot when Main changes source/assets during export.
-    now_sources, now_assets = source_inventory(root), asset_inventory(root)
-    if sources != now_sources or assets != now_assets:
-        raise ValueError("working source/assets changed during export; wait for Main and retry")
-    for rel, record in inputs.items():
-        if digest(read_input(root, rel)) != record["sha256"]:
-            raise ValueError(f"input changed during export: {rel}")
-    files = {p.relative_to(stage).as_posix(): {"sha256": digest(p.read_bytes()), "bytes": p.stat().st_size}
-             for p in sorted(stage.rglob("*")) if p.is_file()}
-    write_json(stage / "MANIFEST.json", {"schema": 1, "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                                        "provenance": "Exact working-tree bytes, NOT a commit snapshot. Inputs rechecked after export.",
-                                        "files": files, "inputs": inputs})
+    return symbols
+
+
+def inventory_packet(root=ROOT):
+    # Narrow compatibility adapter: dependency/asset helpers remain Python hosts.
+    sources, assets = source_inventory(root), asset_inventory(root)
+    preview = {"scripts/ui_bundle/index.html": read_input(root, "scripts/ui_bundle/index.html"),
+               "docs/UI_DESIGNER_BUNDLE.md": read_input(root, "docs/UI_DESIGNER_BUNDLE.md")}
+    for name in PLAYGROUND_FILES:
+        rel = "scripts/ui_bundle/" + name
+        preview[rel] = read_input(root, rel)
+
+    def packet(collection):
+        return {rel: base64.b64encode(data).decode('ascii') for rel, data in collection.items()}
+
+    return {"sources": packet(sources), "assets": packet(assets),
+            "preview": packet(preview), "symbols": source_symbols(sources)}
+
+
+def _native_prepare(stage, root=ROOT):
+    reply = _native().rpc('ui_export_prepare', root=str(root), stage=str(stage), python=sys.executable)
+    marker = reply.pop('export_marker', None)
+    if marker:
+        print(marker)
+    inputs = reply['inputs']
     validate_stage(stage, inputs)
     return inputs
 
@@ -413,7 +377,11 @@ def main():
     parser.add_argument("--no-shots", action="store_true", help="compatibility flag; GUI capture is always disabled")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--under-cap", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--emit-inventory", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.emit_inventory:
+        print(json.dumps(inventory_packet()))
+        return
     if not args.under_cap:
         command = [*memory_bound.prefix("3G", scope=False, properties=(
                        "TasksMax=128", "RuntimeMaxSec=330", "TimeoutStopSec=3",
@@ -423,7 +391,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="narwhal-ui-bundle-") as tmp:
         stage = Path(tmp) / NAME
         stage.mkdir()
-        inputs = prepare(stage)
+        inputs = _native_prepare(stage)
         archive = Path(tmp) / (NAME + ".zip")
         make_zip(archive, stage)
         print(f"Validated {len(inputs)} real source/asset inputs; ZIP {archive.stat().st_size / 1e6:.2f} MB")
