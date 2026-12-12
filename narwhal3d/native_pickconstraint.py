@@ -41,6 +41,28 @@ class PickParseReplyV1(ctypes.Structure):
                 ("value", ctypes.c_double), ("coords_reply", CoordsReply)]
 
 
+class PolylineHelpersPacketV1(ctypes.Structure):
+    _fields_ = [
+        ("byte_size", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("prev", ctypes.c_double * 3),
+        ("last", ctypes.c_double * 3),
+        ("cursor", ctypes.c_double * 3),
+        ("plane_x", ctypes.c_double * 3),
+        ("plane_y", ctypes.c_double * 3),
+        ("plane_z", ctypes.c_double * 3),
+        ("aperture", ctypes.c_double),
+        ("min_extent", ctypes.c_double),
+        ("snapped_point", ctypes.c_double * 3),
+        ("tangent_start", ctypes.c_double * 3),
+        ("tangent_end", ctypes.c_double * 3),
+        ("perp_start", ctypes.c_double * 3),
+        ("perp_end", ctypes.c_double * 3),
+        ("snap_kind", ctypes.c_uint32),
+        ("segment_count", ctypes.c_uint32),
+    ]
+
+
 _binding = None
 _load_error = None
 _loaded = False
@@ -133,6 +155,14 @@ def _load_binding():
         policy_fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_size_t]
         policy_fn.restype = ctypes.c_uint32
 
+        helpers_cap = lib.narwhal_pure_core_polyline_helpers_v1_capability
+        helpers_cap.argtypes, helpers_cap.restype = [], ctypes.c_uint32
+        if helpers_cap() != ctypes.sizeof(PolylineHelpersPacketV1):
+            raise PickConstraintCoreUnavailable(f"polyline_helpers v1 size mismatch at {path}")
+        helpers_fn = lib.narwhal_pure_core_polyline_helpers_v1
+        helpers_fn.argtypes = [ctypes.POINTER(PolylineHelpersPacketV1)]
+        helpers_fn.restype = ctypes.c_int32
+
         fn._lib = lib
         fn.event = event
         fn.parse_fn = parse_fn
@@ -140,6 +170,7 @@ def _load_binding():
         fn.size_cursor_fn = size_fn
         fn.ortho_effective_fn = ortho_eff
         fn.prompt_policy_fn = policy_fn
+        fn.polyline_helpers_fn = helpers_fn
         return fn
     except PickConstraintCoreUnavailable:
         raise
@@ -395,3 +426,34 @@ def size_cursor_radial(base, cursor, plane, value):
 def prompt_policy(kind, flags, step_index=0, step_count=0):
     fn = binding()
     return bool(fn.prompt_policy_fn(int(kind), int(flags), int(step_index), int(step_count)))
+
+
+def polyline_helpers(prev, last, cursor, plane, aperture=0.0, min_extent=0.0):
+    """Thin ctypes boundary for Rust `polyline_helpers` tracking lines and snap."""
+    fn = binding()
+    _origin, xaxis, yaxis, zaxis = _frame(plane)
+    pkt = PolylineHelpersPacketV1()
+    pkt.byte_size = ctypes.sizeof(PolylineHelpersPacketV1)
+    pkt.flags = 0
+    for i in range(3):
+        pkt.prev[i] = float(prev[i])
+        pkt.last[i] = float(last[i])
+        pkt.cursor[i] = float(cursor[i])
+        pkt.plane_x[i] = float(xaxis[i])
+        pkt.plane_y[i] = float(yaxis[i])
+        pkt.plane_z[i] = float(zaxis[i])
+    pkt.aperture = float(aperture)
+    pkt.min_extent = float(min_extent)
+    rc = fn.polyline_helpers_fn(ctypes.byref(pkt))
+    if rc == 1:
+        return None
+    if rc != 0:
+        _failure("polyline_helpers", f"status {rc}")
+    snapped = (pkt.snapped_point[0], pkt.snapped_point[1], pkt.snapped_point[2])
+    segments = (
+        ((pkt.tangent_start[0], pkt.tangent_start[1], pkt.tangent_start[2]),
+         (pkt.tangent_end[0], pkt.tangent_end[1], pkt.tangent_end[2])),
+        ((pkt.perp_start[0], pkt.perp_start[1], pkt.perp_start[2]),
+         (pkt.perp_end[0], pkt.perp_end[1], pkt.perp_end[2])),
+    )
+    return snapped, int(pkt.snap_kind), segments

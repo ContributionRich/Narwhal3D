@@ -28,7 +28,7 @@ fn allocate(r: &mut Registry, h: SessionHandle, value: HostObject) -> Result<Obj
         return Err(CAPACITY);
     }
     let generation = r.generation().ok_or(CAPACITY)?;
-    let s = r.session(h).unwrap();
+    let s = r.session(h).ok_or(STALE)?;
     let slot = insert(&mut s.objects, OBJECTS, generation, value).ok_or(CAPACITY)?;
     Ok(ObjectHandle { slot, generation })
 }

@@ -201,7 +201,7 @@ ON_DimStyle* override_style(ON_Annotation& annotation) {
 // the exact archive comparison still refuses them; nothing is zeroed or skipped.
 void restore_userdata_order(const ON_Object& source, ON_Object& target);
 void restore_goo(const ON_Object& source, ON_Object& target);
-// A NESTED object (written by its owner's Write through WriteObject, so with its own
+// A NESTED object (written by its holder's Write through WriteObject, so with its own
 // userdata): provenance as above and, MEASURED (ReadObjectUserData prepends), the order the
 // read reversed. Pointers come from the same position in source and copy.
 void restore_nested(const ON_Object* from, const ON_Object* to) {
