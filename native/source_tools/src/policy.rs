@@ -483,7 +483,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let s = source(root, files, "native/ui_core/README.md")?;
             for p in [
                 "Editor, popup and transcript require native support",
-                "all 58 editor/popup/transcript/content/route/modal/glyph/grid-render/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports",
+                "all 62 editor/popup/transcript/content/route/modal/glyph/grid-render/grip-visibility/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports",
                 "invalidates an older source-pinned receipt",
             ] {
                 check(s.contains(p), p)

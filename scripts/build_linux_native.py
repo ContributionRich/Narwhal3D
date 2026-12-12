@@ -130,6 +130,8 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_draw_list_tris", "narwhal_ui_draw_list_validate",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_grid_render_abi", "narwhal_ui_grid_render_parameters",
+    "narwhal_ui_grip_visibility_abi", "narwhal_ui_grip_visibility_create",
+    "narwhal_ui_grip_visibility_destroy", "narwhal_ui_grip_visibility_update",
     "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
     "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
@@ -156,6 +158,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
     'src/grid_render.rs', 'src/grid_render_ffi.rs', 'src/grid_render_tests.rs',
+    'src/ui_grip_visibility_model.rs', 'tests/ui_grip_visibility_model.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
@@ -340,6 +343,10 @@ lib.narwhal_ui_grid_render_abi.argtypes = []
 lib.narwhal_ui_grid_render_abi.restype = c.c_uint32
 if lib.narwhal_ui_grid_render_abi() != 1:
     raise RuntimeError("ui-core grid_render ABI mismatch")
+lib.narwhal_ui_grip_visibility_abi.argtypes = []
+lib.narwhal_ui_grip_visibility_abi.restype = c.c_uint32
+if lib.narwhal_ui_grip_visibility_abi() != 1:
+    raise RuntimeError("ui-core grip_visibility ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:
