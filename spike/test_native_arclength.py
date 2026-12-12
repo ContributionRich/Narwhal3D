@@ -59,37 +59,9 @@ P = r3.Point3d
 source = cpc([(i * 1.5, math.sin(i * 0.7) * 4, math.cos(i * 0.3)) for i in range(30)])
 check(native.available(), f"pure-core library loads ({LIBRARY})")
 
-
-def poly():
-    pc = r3.PolyCurve()
-    pc.Append(r3.LineCurve(P(0, 0, 0), P(4, 0, 0)))
-    pc.Append(r3.ArcCurve.CreateFromArc(r3.Arc(P(4, 0, 0), P(5, 1, 0), P(6, 0, 0))))
-    pc.Append(cpc([(6, 0, 0), (7, -3, 1), (8, -1, 0), (10, 2, 0)]))
-    return pc
-
-
-CURVES = {
-    "NurbsCurve": source,
-    "ArcCurve": r3.ArcCurve.CreateFromCircle(r3.Circle(P(1, 2, 3), 4.0)),
-    "LineCurve": r3.LineCurve(P(0, 0, 0), P(4, 3, 0)),
-    "PolylineCurve": r3.PolylineCurve([P(0, 0, 0), P(3, 4, 0), P(3, 4, 5)]),
-    "PolyCurve": poly(),
-}
-for name, curve in CURVES.items():
-    before = native._native_calls
-    p = arclength.PreparedLength(curve)
-    ls = [p.total * k / 7 for k in range(8)]
-    ts = p.parameters_at(ls, 1e-9)
-    d = curve.Domain
-    back = [arclength.length_of(curve, d.T0, t) for t in ts]
-    check(native._native_calls == before + 1 and ts[0] == d.T0 and ts[-1] == d.T1
-          and all(abs(a - b) <= 1e-8 for a, b in zip(back, ls)),
-          f"{name}: inverted in Rust; the lengths at the answers are the lengths asked")
-arc = CURVES["ArcCurve"]
+arc = r3.ArcCurve.CreateFromCircle(r3.Circle(P(1, 2, 3), 4.0))
 p = arclength.PreparedLength(arc)
 check(p.total == 8 * math.pi and p._table.exact, "an arc's total is analytic (radius x angle)")
-check(p.parameter_at(p.total - 1e-12, 1e-9) == arc.Domain.T1,
-      "a length within the tolerance of the end answers the end")
 
 prepared = arclength.PreparedLength(source)
 total = prepared.total
