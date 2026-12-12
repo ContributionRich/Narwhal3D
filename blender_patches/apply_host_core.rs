@@ -14,6 +14,9 @@ const SCENE_SYMBOLS_ANCHOR: &str = "\nlocal:\n  *;\n};";
 const SCENE_SYMBOLS_EXPORT: &str = "\n  /* NARWHAL_SCENE_PUBLICATION_V1: native scene-publication entry points. */\n  nh_scene_*;\nlocal:\n  *;\n};";
 const CMAKE: &str = r#"
 # NARWHAL_HOST_CORE_PILOT_V1: required static Rust archive, never a Python module.
+if(NOT DEFINED NARWHAL_HOST_CORE_ARCHIVE AND DEFINED ENV{NARWHAL_HOST_CORE_ARCHIVE})
+  set(NARWHAL_HOST_CORE_ARCHIVE "$ENV{NARWHAL_HOST_CORE_ARCHIVE}")
+endif()
 if(NOT IS_ABSOLUTE "${NARWHAL_HOST_CORE_ARCHIVE}" OR
    NOT EXISTS "${NARWHAL_HOST_CORE_ARCHIVE}")
   message(FATAL_ERROR "NARWHAL_HOST_CORE_ARCHIVE must name a built host_core static archive")
@@ -22,6 +25,8 @@ find_package(Threads REQUIRED)
 target_link_libraries(bf_windowmanager PUBLIC "${NARWHAL_HOST_CORE_ARCHIVE}" Threads::Threads ${CMAKE_DL_LIBS})
 if(UNIX AND NOT APPLE)
   target_link_libraries(bf_windowmanager PUBLIC m)
+elseif(MSVC)
+  target_link_libraries(bf_windowmanager PUBLIC ntdll userenv ws2_32 dbghelp)
 endif()
 # Blender may disable exceptions globally; only this boundary shim needs catch(...).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -321,7 +326,7 @@ mod tests {
             // version script cannot name it.
             let definition = format!("extern \"C\" NARWHAL_HOST_CORE_EXPORT int32_t {name}(");
             assert_eq!(SHIM.matches(&definition).count(), 1, "{name} definition");
-            let block = SHIM.find("extern \"C\" {\n").expect("C declaration block");
+            let block = SHIM.find("extern \"C\" {").expect("C declaration block");
             let declared = SHIM[block..].find(&format!("NARWHAL_HOST_CORE_EXPORT int32_t {name}("));
             assert!(declared.is_some_and(|d| block + d < SHIM.find(&definition).unwrap()), "{name}");
         }
