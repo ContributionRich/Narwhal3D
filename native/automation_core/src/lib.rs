@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod scoped_authority;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -312,12 +313,23 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             request_id,
             batch,
             context,
-        } => conversation.external_modeling(binding, request_id, batch, context),
+        } => match conversation.external_modeling(binding, request_id, batch, context) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.last_modeling_scope_violation() {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ExternalModelingResult {
             binding,
             request_id,
         } => conversation.external_modeling_result(binding, request_id),
         Input::ModelingMode { mode } => conversation.modeling_mode(mode),
+        Input::SetModelingScope { binding, grant } => {
+            conversation.set_modeling_scope(binding, grant)
+        }
+        Input::RevokeModelingScope { binding } => conversation.revoke_modeling_scope(binding),
+        Input::ModelingScopeState => Ok(conversation.modeling_scope_state()),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),
         Input::ExternalExport {
@@ -406,12 +418,24 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             current,
             allow,
-        } => conversation.decide_modeling(ticket, binding, current, allow),
+        } => match conversation.decide_modeling(ticket, binding, current, allow) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.last_modeling_scope_violation() {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ConsumeModeling {
             ticket,
             binding,
             current,
-        } => conversation.consume_modeling(ticket, binding, current),
+        } => match conversation.consume_modeling(ticket, binding, current) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.last_modeling_scope_violation() {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ModelingPublication {
             ticket,
             binding,
