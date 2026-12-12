@@ -218,43 +218,15 @@ def _install_isolated_commands(test_case):
     nearest_stub.closest_point_on_surface = _stub_closest_point_on_surface
     _set_mod("narwhal3d.nearest", nearest_stub)
 
-    class _Unsupported(RuntimeError):
-        pass
-
-    native_cmd_stub = types.ModuleType("narwhal3d.native_command")
-    native_cmd_stub.Unsupported = _Unsupported
-    native_cmd_stub.COMMAND_MOVE = 7
-    native_cmd_stub.COMMAND_ROTATE = 10
-    native_cmd_stub.COMMAND_SCALE = 11
-    native_cmd_stub.COMMAND_MIRROR = 12
-    native_cmd_stub.COMMAND_LINE = 8
-    native_cmd_stub.COMMAND_CIRCLE = 9
-    native_cmd_stub.COMMAND_COPY = 13
-    native_cmd_stub.COMMAND_POINT = 1
-    native_cmd_stub.COMMAND_DELETE = 2
-    native_cmd_stub.COMMAND_HIDE = 3
-    native_cmd_stub.COMMAND_LOCK = 4
-    native_cmd_stub.COMMAND_SHOW = 5
-    native_cmd_stub.COMMAND_UNLOCK = 6
-    native_cmd_stub.EFFECT_TRANSLATE_OBJECTS = 6
-    native_cmd_stub.EFFECT_TRANSFORM_OBJECTS = 8
-    native_cmd_stub.EFFECT_COPY_TRANSFORMED = 9
-    native_cmd_stub.EFFECT_CREATE_LINE = 10
-    native_cmd_stub.EFFECT_CREATE_CIRCLE = 11
-    native_cmd_stub.EFFECT_COPY_OBJECTS = 7
-    native_cmd_stub.EFFECT_CREATE_POINT = 1
-    native_cmd_stub.EFFECT_DELETE_OBJECTS = 2
-    native_cmd_stub.EFFECT_HIDE_OBJECTS = 3
-    native_cmd_stub.EFFECT_LOCK_OBJECTS = 4
-    native_cmd_stub.EFFECT_SHOW_HIDDEN = 5
-    native_cmd_stub.EFFECT_UNLOCK_LOCKED = 12
-    native_cmd_stub.INPUT_TEXT = 1
-    native_cmd_stub.INPUT_POINT = 2
-    native_cmd_stub.APPLIED = 1
-    native_cmd_stub.PROMPT = 1
-    native_cmd_stub.EFFECT = 2
-    native_cmd_stub.DONE = 3
-    _set_mod("narwhal3d.native_command", native_cmd_stub)
+    # Keep wire IDs and Unsupported behavior bound to the production adapter.
+    for module_name in ("native_document_session", "native_command"):
+        spec = importlib.util.spec_from_file_location(
+            f"narwhal3d.{module_name}", ROOT / "narwhal3d" / f"{module_name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        _set_mod(f"narwhal3d.{module_name}", module)
+        spec.loader.exec_module(module)
+    native_cmd_stub = sys.modules["narwhal3d.native_command"]
 
     nda_stub = types.ModuleType("narwhal3d.native_document_adapter")
     nda_stub.configured = lambda: False
@@ -515,6 +487,14 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
     def setUp(self):
         native_transform_normal._reset_for_tests()
         self.commands, self.r3, self.native_cmd, self.nda = _install_isolated_commands(self)
+
+    def test_native_protocol_ids_and_rigid_effects_are_current(self):
+        self.assertEqual(Path(self.native_cmd.__file__).resolve(),
+                         (ROOT / "narwhal3d/native_command.py").resolve())
+        # ABI1 values declared independently in command_core/include/command_core.h.
+        self.assertEqual((self.native_cmd.COMMAND_MOVE, self.native_cmd.COMMAND_COPY,
+                          self.native_cmd.COMMAND_CIRCLE), (7, 9, 13))
+        self.assertEqual(self.commands.ScaleCmd._native_effects, (10, 11, 13, 14))
 
     def _run(self, ctx, cmd, lines):
         cmd.begin(ctx)
