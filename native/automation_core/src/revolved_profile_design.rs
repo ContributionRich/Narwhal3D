@@ -19,7 +19,8 @@ pub const TOOL_NAME: &str = "narwhal_revolved_profile_design";
 pub const MCP_TOOL_NAME: &str = "narwhal.revolved_profile_design";
 pub const MERIDIAN_DEGREE: usize = 3;
 pub const MIN_CONTROLS: usize = MERIDIAN_DEGREE + 1;
-pub const MAX_CONTROLS: usize = 64;
+pub const MAX_CONTROLS: usize = 32;
+pub const MAX_DRAFT_BYTES: usize = 15_360;
 pub const PROFILE_STEP_ID: &str = "meridian_profile";
 pub const REVOLVE_STEP_ID: &str = "revolved_vessel";
 
@@ -355,7 +356,12 @@ impl RevolvedProfileDesign {
             return Err("degenerate_knot_domain");
         }
 
+        let first_ctrl = *self
+            .meridian_controls
+            .first()
+            .ok_or("invalid_control_count")?;
         let mut any_positive_radius = false;
+        let mut any_extent = false;
         for &[radius, height] in &self.meridian_controls {
             if !radius.is_finite() || !height.is_finite() {
                 return Err("invalid_meridian_control");
@@ -369,8 +375,13 @@ impl RevolvedProfileDesign {
             if radius > MIN_AXIS_LEN {
                 any_positive_radius = true;
             }
+            let dr = radius - first_ctrl[0];
+            let dh = height - first_ctrl[1];
+            if (dr * dr + dh * dh).sqrt() > MIN_AXIS_LEN {
+                any_extent = true;
+            }
         }
-        if !any_positive_radius {
+        if !any_positive_radius || !any_extent {
             return Err("degenerate_meridian");
         }
 
@@ -474,6 +485,16 @@ impl RevolvedProfileDesign {
             &self.knots,
             u_max,
         )?;
+        if self.closed {
+            let gap = norm3([
+                start_point[0] - end_point[0],
+                start_point[1] - end_point[1],
+                start_point[2] - end_point[2],
+            ]);
+            if !gap.is_finite() || gap > 1e-9 {
+                return Err("open_meridian_marked_closed");
+            }
+        }
         let midsection_start_point =
             rotate_point_around_axis(midpoint, frame.origin, frame.axis_unit, self.start_degrees);
         let midsection_quarter_turn_point = if sweep_degrees >= 90.0 - 1e-6 {
@@ -519,7 +540,7 @@ impl RevolvedProfileDesign {
         };
         batch.validate(tol)?;
 
-        Ok(CompiledRevolvedProfileDraft {
+        let draft = CompiledRevolvedProfileDraft {
             status: "revolved_profile_draft".into(),
             applied: false,
             staged: false,
@@ -549,7 +570,14 @@ impl RevolvedProfileDesign {
             },
             exactness_note: EXACTNESS_NOTE.into(),
             next_step: NEXT_STEP_NOTE.into(),
-        })
+        };
+        let serialized_len = serde_json::to_vec(&draft)
+            .map_err(|_| "revolved_profile_serialization_failed")?
+            .len();
+        if serialized_len > MAX_DRAFT_BYTES {
+            return Err("revolved_profile_draft_budget");
+        }
+        Ok(draft)
     }
 }
 

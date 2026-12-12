@@ -7,7 +7,8 @@ use narwhal_automation::{
     modeling::{self, Action, Batch, Context, Mode, Ticket},
     provider::{Provider, ToolResult},
     revolved_profile_design::{
-        self, MCP_TOOL_NAME, PROFILE_STEP_ID, REVOLVE_STEP_ID, RevolvedProfileDesign, TOOL_NAME,
+        self, MAX_CONTROLS, MAX_DRAFT_BYTES, MCP_TOOL_NAME, PROFILE_STEP_ID, REVOLVE_STEP_ID,
+        RevolvedProfileDesign, TOOL_NAME,
     },
 };
 use serde_json::{Map, Value, json};
@@ -361,15 +362,34 @@ fn invalid_inputs_unknown_fields_and_unprovable_solid_refuse_by_name() {
             "invalid_control_count",
         ),
         (
-            "too many controls (>64)",
+            "too many controls (>MAX_CONTROLS)",
             {
                 let mut v = base_vessel_json();
-                v["meridian_controls"] = json!(vec![[2.0, 1.0]; 65]);
-                v["weights"] = json!(vec![1.0; 65]);
-                v["knots"] = json!((0..67).map(|i| i as f64).collect::<Vec<_>>());
+                let count = MAX_CONTROLS + 1;
+                v["meridian_controls"] = json!(vec![[2.0, 1.0]; count]);
+                v["weights"] = json!(vec![1.0; count]);
+                v["knots"] = json!((0..(count + 2)).map(|i| i as f64).collect::<Vec<_>>());
                 v
             },
             "invalid_control_count",
+        ),
+        (
+            "coincident controls degenerate meridian",
+            {
+                let mut v = base_vessel_json();
+                v["meridian_controls"] = json!([[2.0, 0.0], [2.0, 0.0], [2.0, 0.0], [2.0, 0.0]]);
+                v
+            },
+            "degenerate_meridian",
+        ),
+        (
+            "unclamped knots with matching control endpoints marked closed solid",
+            {
+                let mut v = closed_torus_like_json();
+                v["knots"] = json!([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+                v
+            },
+            "open_meridian_marked_closed",
         ),
         (
             "collinear radial direction",
@@ -692,4 +712,83 @@ fn cancel_and_recoverable_error_and_external_mcp_staging_lifecycle() {
         polled["result"]["output"]["code"],
         json!("solid_validation_failed")
     );
+}
+
+#[test]
+fn max_controls_tilted_axis_draft_fits_conversation_results_budget() {
+    let controls: Vec<[f64; 2]> = (0..MAX_CONTROLS)
+        .map(|i| {
+            let t = i as f64 / (MAX_CONTROLS - 1) as f64;
+            [2.0 + 0.5 * (t * std::f64::consts::PI).sin(), 10.0 * t]
+        })
+        .collect();
+    let weights = vec![1.0; MAX_CONTROLS];
+    // Clamped openNURBS cubic knot vector of length MAX_CONTROLS + 2.
+    let mut knots = vec![0.0, 0.0, 0.0];
+    let interior = MAX_CONTROLS - 3;
+    for i in 1..interior {
+        knots.push(i as f64 / interior as f64);
+    }
+    knots.extend_from_slice(&[1.0, 1.0, 1.0]);
+    assert_eq!(knots.len(), MAX_CONTROLS + 2);
+
+    let payload = json!({
+        "label": "Max-control tilted-axis revolved vessel",
+        "name": "Tilted Vessel Max Controls",
+        "meridian_controls": controls,
+        "weights": weights,
+        "knots": knots,
+        "closed": false,
+        "axis_origin": [1.25, -2.5, 3.75],
+        "axis_direction": [1.0, 1.0, 1.0],
+        "start_degrees": 0.0,
+        "end_degrees": 360.0,
+        "solid": false
+    });
+
+    let doc = "doc-revolved-budget";
+    let b = binding(doc);
+    let mut conv = Conversation::new(4, b.clone()).unwrap();
+    let ready = conv
+        .begin(
+            b.clone(),
+            Some("Author max-control tilted vessel.".into()),
+            Value::Null,
+            60_000,
+            2048,
+        )
+        .unwrap();
+    let tok: Token = serde_json::from_value(ready["token"].clone()).unwrap();
+    let done = conv.complete(
+        tok.clone(),
+        b.clone(),
+        Some(raw_tool_call("call_tilted_max", TOOL_NAME, &payload)),
+        None,
+    );
+    assert_eq!(done["status"], "tool_calls");
+
+    let resolved = conv
+        .resolve_call(&tok, b.clone(), "call_tilted_max")
+        .unwrap();
+    assert_eq!(resolved["kind"], "result");
+    let draft = &resolved["output"];
+    assert_eq!(draft["status"], "revolved_profile_draft");
+    let draft_bytes = serde_json::to_vec(draft).unwrap().len();
+    assert!(
+        draft_bytes <= MAX_DRAFT_BYTES,
+        "draft bytes {draft_bytes} exceeded MAX_DRAFT_BYTES {MAX_DRAFT_BYTES}"
+    );
+
+    let recorded = conv
+        .results(
+            tok,
+            b,
+            vec![ToolResult {
+                call_id: "call_tilted_max".into(),
+                is_error: false,
+                output: draft.clone(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(recorded["status"], "tool_results_recorded");
 }
