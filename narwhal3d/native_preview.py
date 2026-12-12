@@ -164,3 +164,90 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class AngleMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_angle_cache = None
+
+
+def _angle_binding():
+    global _angle_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _angle_cache is not None and _angle_cache[0] == key:
+        return _angle_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _angle_cache is not None and _angle_cache[0] == key:
+            return _angle_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_angle_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_size_t),
+                           C.c_size_t, C.POINTER(AngleMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required angle preview library missing or stale: {path}: {exc}") from exc
+        _angle_cache = key, fn
+        return fn
+
+
+def angle(points, cursor):
+    global _native_calls
+    fn = _angle_binding()
+    pts = [_point(p) for p in points]
+    cur = array.array("d", _point(cursor))
+    flat = array.array("d", (c for p in pts for c in p))
+    pts_ptr = (C.c_double * len(flat)).from_buffer(flat) if flat else None
+    cur_ptr = (C.c_double * 3).from_buffer(cur)
+    meta = AngleMetadata()
+    code = fn(pts_ptr, len(pts), cur_ptr, None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native angle preview refused nonfinite, malformed or excessive input")
+    if code == 0:
+        if meta.rows != 0 or meta.values != 0:
+            raise NativePreviewError("native angle preview returned nonzero metadata for empty stage")
+        _native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native angle preview protocol status {code}")
+    if meta.rows == 0 or meta.rows > 2 or meta.values == 0 or meta.values > 12 or meta.values % 3 != 0:
+        raise NativePreviewError("native angle preview returned invalid size metadata")
+    positions = array.array("d", bytes(meta.values * 8))
+    pos_buf = (C.c_double * meta.values).from_buffer(positions)
+    if pos_buf is None:
+        raise NativePreviewError("native angle preview positions buffer is unavailable")
+    row_offsets = (C.c_size_t * (meta.rows + 1))()
+    meta2 = AngleMetadata()
+    code = fn(pts_ptr, len(pts), cur_ptr, pos_buf, meta.values, row_offsets, meta.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native angle preview refused nonfinite, malformed or excessive input")
+    if code != 0:
+        raise NativePreviewError(f"native angle preview protocol status {code}")
+    if meta2.rows != meta.rows or meta2.values != meta.values:
+        raise NativePreviewError("native angle preview pass-2 metadata mismatch")
+    if meta2.rows == 0:
+        if meta2.values != 0:
+            raise NativePreviewError("native angle preview returned nonzero values for zero rows")
+        _native_calls += 1
+        return []
+    total_points = meta2.values // 3
+    offsets = [row_offsets[i] for i in range(meta2.rows + 1)]
+    if offsets[0] != 0 or offsets[-1] != total_points or any(offsets[i] > offsets[i + 1] for i in range(meta2.rows)):
+        raise NativePreviewError("native angle preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start, stop = offsets[i] * 3, offsets[i + 1] * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
