@@ -2156,7 +2156,10 @@
           "native/pure_core/tests/nearest_record_golden.rs",
           "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
           "spike/test_native_nearest.py",
-          "native/pure_core/tests/nearest_host_cases.rs"
+          "native/pure_core/tests/nearest_host_cases.rs",
+          "native/pure_core/tests/nearest_host_cases.rs::test_12_analytic_circle_and_linear_cubic_controls",
+          "native/pure_core/tests/nearest_record_golden.rs::test_12_fixture_pin_schema_counts_hash_and_tamper_guard",
+          "native/pure_core/tests/nearest_record_golden.rs::test_12_record_batch_literal_targets_and_single_parity"
         ],
         "mutants": [
           "nearest_record.rs arc angle rate (scale *= rat -> 1.0), angle map (drop a0 term), radius field, derivative rotation sign: nearest_record_golden RED",

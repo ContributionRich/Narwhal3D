@@ -529,3 +529,208 @@ fn nurbs_nearest_refusals_and_callback_missing_derivatives() {
     // previously spike/test_nearest25_owned.py).
     assert_eq!(ctx1.deriv_calls, 7);
 }
+
+#[test]
+fn test_12_analytic_circle_and_linear_cubic_controls() {
+    // Independently calibrated controls for retired numeric checks in
+    // spike/test_native_nearest.py (circle radial projection, circle on-axis
+    // ambiguity at domain start, uneven linear cubic interior foot and clamped
+    // endpoints), verified against literals first on both scalar and batch ABI.
+    let r = 5.0_f64;
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let cx = 1.0_f64;
+    let cy = 2.0_f64;
+    let circle_knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+    let circle_pts: [(f64, f64, f64); 9] = [
+        (cx + r, cy, 1.0),
+        (cx + r, cy + r, w),
+        (cx, cy + r, 1.0),
+        (cx - r, cy + r, w),
+        (cx - r, cy, 1.0),
+        (cx - r, cy - r, w),
+        (cx, cy - r, 1.0),
+        (cx + r, cy - r, w),
+        (cx + r, cy, 1.0),
+    ];
+    let mut circle_cvs = Vec::with_capacity(36);
+    for (x, y, wt) in circle_pts {
+        circle_cvs.extend_from_slice(&[x * wt, y * wt, 0.0, wt]);
+    }
+
+    // On-axis query (1, 2, 7) is equidistant (sqrt(5^2 + 7^2) = sqrt(74)) from
+    // every point on the circle centered at (1, 2, 0) with radius 5.
+    let on_axis_target = [1.0_f64, 2.0, 7.0];
+    let expected_on_axis_dist = 74.0_f64.sqrt();
+    for cardinal in [
+        [6.0, 2.0, 0.0],
+        [1.0, 7.0, 0.0],
+        [-4.0, 2.0, 0.0],
+        [1.0, -3.0, 0.0],
+    ] {
+        assert!((dist3(cardinal, on_axis_target) - expected_on_axis_dist).abs() < 1e-12);
+    }
+
+    let circle_targets = [9.0_f64, 8.0, 3.0, 1.0, 2.0, 7.0];
+    let mut c_batch_out = [0.0_f64; 10];
+    let mut c_batch_end = [99_u8; 2];
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_nearest_on_nurbs_many(
+                3,
+                circle_knots.as_ptr(),
+                circle_knots.len(),
+                circle_cvs.as_ptr(),
+                9,
+                1,
+                1,
+                circle_targets.as_ptr(),
+                2,
+                c_batch_out.as_mut_ptr(),
+                c_batch_end.as_mut_ptr(),
+            )
+        },
+        0
+    );
+    // Literal controls first: radial projection (9,8,3) -> (5,5,0), dist sqrt(34).
+    assert!(
+        dist3(
+            [c_batch_out[1], c_batch_out[2], c_batch_out[3]],
+            [5.0, 5.0, 0.0]
+        ) < 1e-12,
+        "circle radial got {:?}",
+        &c_batch_out[0..5]
+    );
+    assert!((c_batch_out[4] - 34.0_f64.sqrt()).abs() < 1e-12);
+    assert_eq!(c_batch_end[0], 0);
+    // Literal on-axis ambiguity resolves deterministically to domain start t=0 -> (6,2,0).
+    assert_eq!(c_batch_out[5], 0.0);
+    assert_eq!(
+        [c_batch_out[6], c_batch_out[7], c_batch_out[8]],
+        [6.0, 2.0, 0.0]
+    );
+    assert!((c_batch_out[9] - expected_on_axis_dist).abs() < 1e-12);
+    assert_eq!(c_batch_end[1], 0);
+
+    // Then verify scalar/batch bit-for-bit parity on both circle targets.
+    for i in 0..2 {
+        let mut single_out = [0.0_f64; 5];
+        let mut single_end = 99_u8;
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs(
+                    3,
+                    circle_knots.as_ptr(),
+                    circle_knots.len(),
+                    circle_cvs.as_ptr(),
+                    9,
+                    1,
+                    1,
+                    circle_targets[i * 3..].as_ptr(),
+                    single_out.as_mut_ptr(),
+                    &mut single_end,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            single_out.map(f64::to_bits),
+            [
+                c_batch_out[i * 5].to_bits(),
+                c_batch_out[i * 5 + 1].to_bits(),
+                c_batch_out[i * 5 + 2].to_bits(),
+                c_batch_out[i * 5 + 3].to_bits(),
+                c_batch_out[i * 5 + 4].to_bits(),
+            ]
+        );
+        assert_eq!(single_end, c_batch_end[i]);
+    }
+
+    // Uneven linear cubic: (0,0,0), (1,0,0), (2,0,0), (10,0,0) on [0, 1].
+    let lin_knots = [0.0_f64, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let lin_cvs = [
+        0.0_f64, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0,
+    ];
+    let lin_targets = [4.0_f64, 3.0, 0.0, -5.0, 1.0, 0.0, 15.0, 2.0, 0.0];
+    let mut l_batch_out = [0.0_f64; 15];
+    let mut l_batch_end = [99_u8; 3];
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_nearest_on_nurbs_many(
+                4,
+                lin_knots.as_ptr(),
+                lin_knots.len(),
+                lin_cvs.as_ptr(),
+                4,
+                0,
+                0,
+                lin_targets.as_ptr(),
+                3,
+                l_batch_out.as_mut_ptr(),
+                l_batch_end.as_mut_ptr(),
+            )
+        },
+        0
+    );
+    // Literal interior foot (4, 0, 0), distance 3, non-affine parameter (t != 0.4).
+    assert!(
+        dist3(
+            [l_batch_out[1], l_batch_out[2], l_batch_out[3]],
+            [4.0, 0.0, 0.0]
+        ) < 1e-9,
+        "linear cubic interior got {:?}",
+        &l_batch_out[0..5]
+    );
+    assert!((l_batch_out[4] - 3.0).abs() < 1e-9);
+    assert!((l_batch_out[0] - 0.4).abs() > 0.2);
+    assert_eq!(l_batch_end[0], 0);
+    // Literal clamped start endpoint (0, 0, 0) for outside-line query (-5, 1, 0).
+    assert_eq!(l_batch_out[5], 0.0);
+    assert_eq!(
+        [l_batch_out[6], l_batch_out[7], l_batch_out[8]],
+        [0.0, 0.0, 0.0]
+    );
+    assert!((l_batch_out[9] - 26.0_f64.sqrt()).abs() < 1e-12);
+    assert_eq!(l_batch_end[1], 1);
+    // Literal clamped end endpoint (10, 0, 0) for outside-line query (15, 2, 0).
+    assert_eq!(l_batch_out[10], 1.0);
+    assert_eq!(
+        [l_batch_out[11], l_batch_out[12], l_batch_out[13]],
+        [10.0, 0.0, 0.0]
+    );
+    assert!((l_batch_out[14] - 29.0_f64.sqrt()).abs() < 1e-12);
+    assert_eq!(l_batch_end[2], 1);
+
+    // Then verify scalar/batch bit-for-bit parity on all three linear cubic targets.
+    for i in 0..3 {
+        let mut single_out = [0.0_f64; 5];
+        let mut single_end = 99_u8;
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs(
+                    4,
+                    lin_knots.as_ptr(),
+                    lin_knots.len(),
+                    lin_cvs.as_ptr(),
+                    4,
+                    0,
+                    0,
+                    lin_targets[i * 3..].as_ptr(),
+                    single_out.as_mut_ptr(),
+                    &mut single_end,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            single_out.map(f64::to_bits),
+            [
+                l_batch_out[i * 5].to_bits(),
+                l_batch_out[i * 5 + 1].to_bits(),
+                l_batch_out[i * 5 + 2].to_bits(),
+                l_batch_out[i * 5 + 3].to_bits(),
+                l_batch_out[i * 5 + 4].to_bits(),
+            ]
+        );
+        assert_eq!(single_end, l_batch_end[i]);
+    }
+}
