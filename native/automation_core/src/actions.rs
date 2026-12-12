@@ -275,7 +275,7 @@ pub fn agent_operations() -> Value {
     );
     json!({"batch_executor":batch,"read_tools":crate::catalog::READS.iter().map(|(name,alias,_)|json!({"name":name,"alias":alias})).collect::<Vec<_>>(),
         "operations":[{"command":"Circle","proposal_available":true,"execution_available":false,"scope":"legacy_individual_proposal_only_not_batch_circle"}],
-        "inspection_tools":["narwhal_inspect","narwhal_measure","narwhal_frame","narwhal_capture_view","narwhal_curve_samples","narwhal_compare_curves"],
+        "inspection_tools":["narwhal_inspect","narwhal_measure","narwhal_clearance_report","narwhal_frame","narwhal_capture_view","narwhal_curve_samples","narwhal_compare_curves"],
         "provenance":{"source":"native_current_agent_catalog","schemas":"current tool definitions; full compatibility catalog remains separate"}})
 }
 

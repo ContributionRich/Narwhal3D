@@ -980,6 +980,18 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='viewport_capture_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'clearance_report':
+            from .ai_modeling import clearance_report
+            try:
+                output = clearance_report(
+                    reader._app, self, document_context,
+                    plan['arguments']['pairs'], plan['arguments']['threshold'],
+                )
+            except Exception:  # SDK boundary; never publish raw/private exception data
+                output = {'available': False, 'complete': False, 'incomplete': False,
+                          'code': 'exact_measurement_unavailable', 'geometry_changed': False}
+            return {'call_id': call_id, 'output': output,
+                    'is_error': not output.get('available', False)}
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:

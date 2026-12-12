@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.clearance_report', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -68,6 +68,12 @@ class ModelingReader:
             return inspect_object(self._app, arguments['object_id'])
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
+        if tool == 'narwhal.clearance_report':
+            return clearance_report(
+                self._app, self._workflow, self._document_session,
+                arguments['pairs'], arguments['threshold'],
+                scope_check=self._scope_check,
+            )
         workflow = self._workflow
         doc = self._document_session
         binding = workflow._binding(doc)
@@ -519,6 +525,79 @@ def measure_objects(app, left, right):
     return dict(available=True, left=left, right=right, distance=distance,
                 units=app.model.unit_system(), within_tolerance=distance <= app.model.absolute_tolerance(),
                 method='occt_exact_shape_distance', unified_solid_verified=False)
+
+
+def clearance_report(app, workflow, document_session, pairs, threshold, *, scope_check=None):
+    """Narrow host glue composing existing measure_objects; Rust owns all policy."""
+    from . import bridge
+    import rhino3dm as r3
+    ai_assistant.WorkflowSession._main_thread()
+    if scope_check is not None:
+        scope_check()
+    before_ctx = context(app, document_session)
+    seen = set()
+    admissions = []
+    for pair in pairs:
+        for oid in (pair['left'], pair['right']):
+            key = oid.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            obj = app.model.file.Objects.FindId(oid)
+            is_mesh = bool(obj is not None and isinstance(obj.Geometry, r3.Mesh))
+            has_exact = bool(obj is not None and not is_mesh and bridge._occt_operand(obj.Geometry) is not None)
+            admissions.append(dict(
+                object_id=oid, exists=obj is not None, is_mesh=is_mesh, has_exact_shape=has_exact,
+            ))
+    try:
+        workflow._exchange(dict(
+            op='clearance_report_admit', pairs=pairs, threshold=threshold, admissions=admissions,
+        ))
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = exc.args[0] if exc.args else 'exact_measurement_unavailable'
+        return dict(available=False, complete=False, incomplete=False, code=code, geometry_changed=False)
+    measurements = []
+    for pair in pairs:
+        if scope_check is not None:
+            scope_check()
+        try:
+            row = measure_objects(app, pair['left'], pair['right'])
+        except Exception:
+            row = dict(available=False, code='exact_distance_failed')
+        if row.get('available'):
+            measurements.append(dict(
+                left=pair['left'], right=pair['right'], available=True,
+                distance=row['distance'], within_tolerance=row.get('within_tolerance'), code=None,
+            ))
+        else:
+            measurements.append(dict(
+                left=pair['left'], right=pair['right'], available=False,
+                distance=None, within_tolerance=None, code=row.get('code') or 'exact_distance_failed',
+            ))
+    if scope_check is not None:
+        scope_check()
+    after_ctx = context(app, document_session)
+    try:
+        return workflow._exchange(dict(
+            op='clearance_report',
+            pairs=pairs,
+            threshold=threshold,
+            units=before_ctx['units'],
+            admissions=admissions,
+            measurements=measurements,
+            before_context=dict(
+                document_session=before_ctx['document_session'],
+                fingerprint=before_ctx['fingerprint'],
+            ),
+            after_context=dict(
+                document_session=after_ctx['document_session'],
+                fingerprint=after_ctx['fingerprint'],
+            ),
+            cancelled=False,
+        ))
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = exc.args[0] if exc.args else 'exact_measurement_unavailable'
+        return dict(available=False, complete=False, incomplete=False, code=code, geometry_changed=False)
 
 
 def _construct(action, resolve, tolerance=1e-6):
