@@ -164,3 +164,99 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class TorusPacketMeta(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_torus_cache = None
+
+
+def _torus_binding():
+    global _torus_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _torus_cache is not None and _torus_cache[0] == key:
+        return _torus_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _torus_cache is not None and _torus_cache[0] == key:
+            return _torus_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_torus_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.c_size_t,
+                           C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t,
+                           C.POINTER(TorusPacketMeta)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required torus preview library missing or stale: {path}: {exc}") from exc
+        _torus_cache = key, fn
+        return fn
+
+
+def torus(args, cursor, plane, segments):
+    """Required native Torus wire preview packet via ctypes."""
+    global _native_calls
+    fn = _torus_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    stage = min(3, len(args))
+    center = _point(args[0]) if stage >= 1 else (0.0, 0.0, 0.0)
+    major = _scalar(args[1]) if stage >= 2 else 0.0
+    minor = _scalar(args[2]) if stage >= 3 else 0.0
+    data = array.array("d", center + _point(cursor) + _point(plane.xaxis) +
+                       _point(plane.yaxis) + _point(plane.zaxis) + (major, minor))
+    in_buf = (C.c_double * 17).from_buffer(data)
+    meta = TorusPacketMeta()
+    pos_cap = 0 if (stage == 0 or n > 1024) else (1 if stage == 1 else 9) * (n + 1) * 3
+    off_cap = 0 if pos_cap == 0 else (2 if stage == 1 else 10)
+    positions = array.array("d", bytes(pos_cap * 8)) if pos_cap else None
+    offsets = (C.c_size_t * off_cap)() if off_cap else None
+    code = fn(in_buf, 17, n, stage,
+              (C.c_double * pos_cap).from_buffer(positions) if pos_cap else None, pos_cap,
+              offsets if off_cap else None, off_cap, C.byref(meta))
+    if code == -3:
+        if meta.rows > 9 or meta.values > 9 * (n + 1) * 3 or meta.values % 3 != 0:
+            raise NativePreviewError("native torus preview returned invalid size metadata")
+        pos_cap, off_cap = meta.values, (meta.rows + 1 if meta.rows else 0)
+        positions = array.array("d", bytes(pos_cap * 8)) if pos_cap else None
+        offsets = (C.c_size_t * off_cap)() if off_cap else None
+        code = fn(in_buf, 17, n, stage,
+                  (C.c_double * pos_cap).from_buffer(positions) if pos_cap else None, pos_cap,
+                  offsets if off_cap else None, off_cap, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native torus preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native torus preview protocol status {code}")
+    if meta.rows > 9 or meta.values > pos_cap or meta.values % 3 != 0:
+        raise NativePreviewError("native torus preview returned invalid output metadata")
+    if meta.rows == 0:
+        if meta.values != 0:
+            raise NativePreviewError("native torus preview returned values with zero rows")
+        _native_calls += 1
+        return []
+    if off_cap < meta.rows + 1 or offsets[0] != 0 or offsets[meta.rows] * 3 != meta.values:
+        raise NativePreviewError("native torus preview returned invalid row offsets")
+    if positions is None:
+        raise NativePreviewError("native torus preview returned rows without position buffer")
+    rows = []
+    for r in range(meta.rows):
+        s, e = offsets[r], offsets[r + 1]
+        if s > e:
+            raise NativePreviewError("native torus preview returned non-monotonic row offsets")
+        rows.append(list(zip(positions[s * 3:e * 3:3], positions[s * 3 + 1:e * 3:3], positions[s * 3 + 2:e * 3:3])))
+    _native_calls += 1
+    return rows
