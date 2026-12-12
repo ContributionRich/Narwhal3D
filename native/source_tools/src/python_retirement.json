@@ -3202,6 +3202,35 @@
       },
       "issue": 304,
       "note": "Deleted Python plane-projection matrix/vector math, bbox-collapse math, and pull ambiguity/sampling/deviation math (_foot_ambiguity, _bbox_diagonal, _sub, _dot, _unit, MIN_DIRECTION_COSINE) from narwhal3d/project.py (-11,855 B; -3,873 B net across narwhal3d/; -1,045 B net across whole-repo *.py)."
+    },
+    {
+      "id": "object-properties-model",
+      "python_file": "narwhal3d/object_properties.py",
+      "symbols": [
+        "ObjectProperties",
+        "aggregate_values",
+        "aggregate",
+        "aggregate_capabilities"
+      ],
+      "bytes": 7897,
+      "inline": true,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/object_properties.rs + native/ui_core/src/object_properties_ffi.rs (narwhal_ui_object_properties_abi, narwhal_ui_object_properties_call)",
+      "status": "retired",
+      "reachable": "none: ObjectProperties validation, capability lookup, aggregate_values, aggregate, and aggregate_capabilities delegate directly to narwhal_ui_core with fail-closed ObjectPropertiesNativeError and no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/object_properties_tests.rs",
+          "spike/test_object_properties_native.py",
+          "spike/test_rightpanel.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/object_properties.rs unrepresentable field UNAVAILABLE -> MIXED: object_properties_tests::unrepresentable_field_gives_unavailable_never_mixed RED and spike/test_object_properties_native.py RED",
+          "native/ui_core/src/object_properties.rs aggregate_values present_count == values.len() -> present_count >= 1: object_properties_tests::partly_present_and_all_missing_aggregate_rules RED (left: Same, right: Mixed)"
+        ]
+      },
+      "issue": 524,
+      "note": "Deleted pure-Python source-enum validation, capability tables, _same(), aggregate_values(), aggregate(), and aggregate_capabilities() bodies from narwhal3d/object_properties.py; the module now retains only dataclass containers and fail-closed ctypes JSON marshaling to native/ui_core."
     }
   ]
 }

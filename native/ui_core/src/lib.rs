@@ -43,6 +43,10 @@ mod navigation;
 mod navigation_ffi;
 #[cfg(test)]
 mod navigation_tests;
+pub mod object_properties;
+mod object_properties_ffi;
+#[cfg(test)]
+mod object_properties_tests;
 mod popup;
 mod popup_ffi;
 #[cfg(test)]

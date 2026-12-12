@@ -718,6 +718,15 @@ uint32_t narwhal_ui_viewport_chrome_hit(uint64_t handle, uint64_t revision,
     NarwhalViewportChromeHit *output, size_t output_bytes);
 uint32_t narwhal_ui_viewport_chrome_cycle_tab(uint64_t handle, uint64_t revision,
     int64_t current_index, int64_t delta, int64_t *out_index);
+/* Object Properties ABI 1 (#524): stateless validation, capability lookup,
+ * and multi-selection aggregation over UTF-8 JSON buffers. Buffers are
+ * caller-owned, valid, aligned, and pairwise non-overlapping. Status 0 OK,
+ * 1 invalid argument/pointer/overlap/UTF-8/JSON/op, 3 output too short
+ * (writes required byte count to *out_len). */
+uint32_t narwhal_ui_object_properties_abi(void);
+uint32_t narwhal_ui_object_properties_call(uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *out_json,
+    size_t out_capacity, size_t *out_len);
 
 #ifdef __cplusplus
 }

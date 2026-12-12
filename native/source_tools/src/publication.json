@@ -2349,7 +2349,11 @@
       "native/ui_core/src/viewport_chrome_ffi.rs",
       "native/ui_core/src/viewport_chrome_tests.rs",
       "narwhal3d/native_viewport_chrome.py",
-      "spike/test_ui_viewport_chrome.py"
+      "spike/test_ui_viewport_chrome.py",
+      "native/ui_core/src/object_properties.rs",
+      "native/ui_core/src/object_properties_ffi.rs",
+      "native/ui_core/src/object_properties_tests.rs",
+      "spike/test_object_properties_native.py"
     ]
   },
   "RUNTIME_FILES": {

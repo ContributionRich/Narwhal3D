@@ -1,76 +1,114 @@
-"""Pure Object Properties value and multi-selection aggregate model.
-
-The Object Properties panel is a view over object attributes, layer and block-parent
-state, viewport overrides, and render settings. This module models those values
-independently of Blender and rhino3dm; callers apply supported values through their
-document adapter.
-
-The model includes type, name, layer, display-colour source, per-viewport display mode,
-linetype and scale, print colour and width, hyperlink, shadows, isocurve controls, and
-custom mesh settings. ``By Parent`` applies to block members, while display mode can be
-overridden per viewport.
-
-``rhino3dm`` cannot represent several of these panel settings in document object
-attributes. Such fields are capability-marked rather than being presented as persistent.
-"""
+"""Required ctypes adapter for Rust-owned Object Properties (#524). No Python fallback."""
 from __future__ import annotations
 
+import ctypes as C
 from dataclasses import dataclass, field, fields
+from functools import lru_cache
+import json
+import math
 from typing import Any, Mapping
 
+from . import native_textfield as _editor
 
 MIXED = "mixed"
 UNAVAILABLE = "unavailable"
+_OP_SCHEMA, _OP_VALIDATE, _OP_CAPABILITY, _OP_AGG_VALUES, _OP_AGG, _OP_AGG_CAPS = range(6)
+_SCHEMA_EXPORTS = {
+    "DISPLAY_COLOR_SOURCES": "display_color_sources",
+    "PRINT_COLOR_SOURCES": "print_color_sources",
+    "PRINT_WIDTH_SOURCES": "print_width_sources",
+    "LINETYPE_SOURCES": "linetype_sources",
+    "RHINO3DM_UNREPRESENTABLE": "rhino3dm_unrepresentable",
+}
+_bound = None
 
-# Property-source values are strings so the model is usable without importing
-# application-specific enums.
-DISPLAY_COLOR_SOURCES = frozenset({"layer", "parent", "material", "custom"})
-PRINT_COLOR_SOURCES = frozenset({"display", "layer", "parent", "custom"})
-PRINT_WIDTH_SOURCES = frozenset({"layer", "default", "parent", "custom"})
-LINETYPE_SOURCES = frozenset({"layer", "parent", "specified"})
+
+class ObjectPropertiesNativeError(RuntimeError):
+    """Raised when the required Rust narwhal_ui_core object-properties ABI is unavailable."""
+
+
+def _library():
+    global _bound
+    try:
+        lib = _editor.library()
+    except (OSError, RuntimeError) as exc:
+        raise ObjectPropertiesNativeError(f"object_properties requires narwhal_ui_core: {exc}") from exc
+    if lib is _bound:
+        return lib
+    try:
+        lib.narwhal_ui_object_properties_abi.argtypes = []
+        lib.narwhal_ui_object_properties_abi.restype = C.c_uint32
+        if lib.narwhal_ui_object_properties_abi() != 1:
+            raise ObjectPropertiesNativeError("object_properties ABI mismatch")
+        lib.narwhal_ui_object_properties_call.argtypes = [
+            C.c_uint32, C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t),
+        ]
+        lib.narwhal_ui_object_properties_call.restype = C.c_uint32
+    except (AttributeError, OSError, RuntimeError) as exc:
+        raise ObjectPropertiesNativeError(f"native object_properties ABI 1 unavailable: {exc}") from exc
+    _bound = lib
+    return lib
+
+
+def _call(op: int, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    lib = _library()
+    raw = b"" if payload is None else json.dumps(payload, allow_nan=False).encode("utf-8")
+    in_buf = (C.c_uint8 * len(raw)).from_buffer_copy(raw) if raw else None
+    in_ptr = C.cast(in_buf, C.c_void_p) if in_buf is not None else None
+    needed = C.c_size_t(0)
+    status = lib.narwhal_ui_object_properties_call(op, in_ptr, len(raw), None, 0, C.byref(needed))
+    if status not in (0, 3):
+        raise ObjectPropertiesNativeError(f"object_properties call(op={op}) probe failed: status={status}")
+    out_buf = (C.c_char * needed.value)()
+    actual = C.c_size_t(0)
+    status = lib.narwhal_ui_object_properties_call(op, in_ptr, len(raw), out_buf, needed.value, C.byref(actual))
+    if status != 0 or actual.value != needed.value:
+        raise ObjectPropertiesNativeError(f"object_properties call(op={op}) read failed: status={status}")
+    return json.loads(bytes(out_buf[: actual.value]).decode("utf-8"))
+
+
+@lru_cache(maxsize=1)
+def _schema() -> dict[str, Any]:
+    return _call(_OP_SCHEMA)
+
+
+def __getattr__(name: str):
+    if name in _SCHEMA_EXPORTS:
+        return frozenset(_schema()[_SCHEMA_EXPORTS[name]])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_SCHEMA_EXPORTS))
+
+
+def _encode(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else {"__nonfinite__": str(value)}
+    if isinstance(value, tuple):
+        return {"__tuple__": [_encode(v) for v in value]}
+    if isinstance(value, list):
+        return [_encode(v) for v in value]
+    if isinstance(value, Mapping):
+        return {"__dict__": {str(k): _encode(v) for k, v in value.items()}}
+    return {"__repr__": f"{type(value).__qualname__}:{value!r}"}
+
+
+def _encode_obj(obj: ObjectProperties) -> dict[str, Any]:
+    return {f.name: _encode(getattr(obj, f.name)) for f in fields(ObjectProperties)}
 
 
 @dataclass(frozen=True)
 class Capability:
-    """Whether a field can be represented by the rhino3dm-backed document.
-
-    ``persistent=False`` is intentionally separate from ``available``: a UI
-    value may be inspectable or editable in an adapter while rhino3dm itself
-    cannot encode it in ObjectAttributes.  The reason is surfaced to callers.
-    """
-
     available: bool = True
     persistent: bool = True
     reason: str = ""
 
 
-# These fields are not represented by rhino3dm ObjectAttributes.  In
-# particular, never treat a Python-side value as if it will survive a.3dm
-# save/reload.
-RHINO3DM_UNREPRESENTABLE = frozenset({
-    "display_mode",
-    "cast_shadows",
-    "receive_shadows",
-    "isocurve_density",
-    "show_isocurves",
-    "custom_mesh",
-    "custom_mesh_settings",
-})
-
-_UNREPRESENTABLE_REASON = (
-    "rhino3dm has no ObjectAttributes field for this object-property setting; "
-    "an adapter must persist it explicitly"
-)
-
-
 @dataclass(frozen=True)
 class ObjectProperties:
-    """Values shown by the Object Properties panel for one object.
-
-    ``None`` means the source did not provide a value, not a value of zero or false.
-    ``display_mode`` is keyed by viewport identifier because the override is per viewport.
-    """
-
     type: str | None = None
     name: str | None = None
     layer: str | None = None
@@ -94,42 +132,26 @@ class ObjectProperties:
     custom_mesh_settings: Mapping[str, Any] | None = None
 
     def __post_init__(self):
-        for field_name, allowed in (
-            ("display_color_source", DISPLAY_COLOR_SOURCES),
-            ("print_color_source", PRINT_COLOR_SOURCES),
-            ("print_width_source", PRINT_WIDTH_SOURCES),
-            ("linetype_source", LINETYPE_SOURCES),
-        ):
-            value = getattr(self, field_name)
-            if value is not None and str(value).lower() not in allowed:
-                raise ValueError(f"invalid {field_name}: {value!r}")
-        if self.isocurve_density is not None and self.isocurve_density not in range(4):
-            raise ValueError("isocurve_density must be one of the supported values 0..3")
-        if self.linetype_scale is not None and self.linetype_scale < 0:
-            raise ValueError("linetype_scale cannot be negative")
-        if self.print_width is not None and self.print_width < 0:
-            raise ValueError("print_width cannot be negative")
         object.__setattr__(self, "display_mode", dict(self.display_mode))
         if self.custom_mesh_settings is not None:
-            object.__setattr__(self, "custom_mesh_settings",
-                               dict(self.custom_mesh_settings))
+            object.__setattr__(self, "custom_mesh_settings", dict(self.custom_mesh_settings))
+        res = _call(_OP_VALIDATE, _encode_obj(self))
+        if not res.get("ok"):
+            raise ValueError(res["error"])
 
     def capability(self, field_name: str) -> Capability:
-        """Return representation capability for a field, without guessing persistence."""
-        if field_name not in {f.name for f in fields(self)}:
-            raise KeyError(field_name)
-        if field_name in RHINO3DM_UNREPRESENTABLE:
-            return Capability(False, False, _UNREPRESENTABLE_REASON)
-        return Capability()
+        res = _call(_OP_CAPABILITY, {"field": field_name})
+        if not res.get("ok"):
+            raise KeyError(res["key_error"])
+        return Capability(res["available"], res["persistent"], res["reason"])
 
     def capabilities(self) -> dict[str, Capability]:
-        return {f.name: self.capability(f.name) for f in fields(self)}
+        return {n: Capability(c["available"], c["persistent"], c["reason"])
+                for n, c in _call(_OP_CAPABILITY, {})["capabilities"].items()}
 
 
 @dataclass(frozen=True)
 class AggregateValue:
-    """One row of a multi-selection aggregate."""
-
     state: str
     value: Any = None
     available: bool = True
@@ -144,62 +166,31 @@ class AggregateValue:
 
 
 def aggregate_values(values) -> AggregateValue:
-    """Collapse values using CAD-style same/mixed/unavailable semantics.
-
-    ``None`` means unavailable.  Equality is deliberately ordinary value
-    equality; mappings are normalized to plain dictionaries so viewport maps
-    and mesh settings compare by contents rather than object identity.
-    """
     values = tuple(values)
-    present = [v for v in values if v is not None]
-    if not present:
-        return AggregateValue(UNAVAILABLE, None, False)
-    first = present[0]
-    if all(_same(first, value) for value in present[1:]) and len(present) == len(values):
-        return AggregateValue("same", first, True)
-    return AggregateValue(MIXED, None, True)
-
-
-def _same(left, right):
-    if isinstance(left, Mapping) and isinstance(right, Mapping):
-        return dict(left) == dict(right)
-    return left == right
+    res = _call(_OP_AGG_VALUES, {"values": [_encode(v) for v in values]})
+    val = values[res["first_index"]] if res["state"] == "same" else None
+    return AggregateValue(res["state"], val, bool(res["available"]))
 
 
 def aggregate(selection: list[ObjectProperties] | tuple[ObjectProperties, ...]) -> dict[str, AggregateValue]:
-    """Return one aggregate row per property for a selection.
-
-    Empty selection and fields absent from every selected object are
-    ``unavailable``.  A missing value alongside a present value is ``mixed``;
-    it is never collapsed to the first object's value.
-    """
-    if not selection:
-        return {f.name: AggregateValue(UNAVAILABLE, None, False)
-                for f in fields(ObjectProperties)}
+    selection = tuple(selection)
+    res = _call(_OP_AGG, {"selection": [_encode_obj(o) for o in selection]})
+    if not res.get("ok"):
+        raise ValueError(res["error"])
     return {
-        f.name: aggregate_values(getattr(obj, f.name) for obj in selection)
-        for f in fields(ObjectProperties)
+        n: AggregateValue(r["state"], getattr(selection[r["first_index"]], n) if r["state"] == "same" else None, bool(r["available"]))
+        for n, r in res["rows"].items()
     }
 
 
-def aggregate_capabilities(selection: list[ObjectProperties] | tuple[ObjectProperties, ...]):
-    """Aggregate capability flags without claiming unsupported fields work."""
-    names = [f.name for f in fields(ObjectProperties)]
-    result = {}
-    for name in names:
-        caps = [obj.capability(name) for obj in selection]
-        if not caps:
-            result[name] = Capability(False, False, "no selected object")
-        elif all(cap.available and cap.persistent for cap in caps):
-            result[name] = Capability()
-        else:
-            reasons = tuple(dict.fromkeys(cap.reason for cap in caps if cap.reason))
-            result[name] = Capability(False, False, "; ".join(reasons))
-    return result
+def aggregate_capabilities(selection: list[ObjectProperties] | tuple[ObjectProperties, ...]) -> dict[str, Capability]:
+    selection = tuple(selection)
+    return {n: Capability(c["available"], c["persistent"], c["reason"])
+            for n, c in _call(_OP_AGG_CAPS, {"selection_len": len(selection)})["capabilities"].items()}
 
 
 __all__ = [
-    "Capability", "ObjectProperties", "AggregateValue", "aggregate",
-    "aggregate_values", "aggregate_capabilities", "MIXED", "UNAVAILABLE",
-    "RHINO3DM_UNREPRESENTABLE",
+    "Capability", "ObjectProperties", "ObjectPropertiesNativeError",
+    "AggregateValue", "aggregate", "aggregate_values", "aggregate_capabilities",
+    "MIXED", "UNAVAILABLE", "RHINO3DM_UNREPRESENTABLE",
 ]
