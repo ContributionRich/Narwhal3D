@@ -2952,6 +2952,26 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "planarsrf-offline-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PlanarSrfCmd"
+      ],
+      "bytes": 1594,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/planarsrf.rs other_commands::planarsrf::v1::Session (offline V1 foundation only; not production-activated)",
+      "status": "twin",
+      "reachable": "production: PlanarSrfCmd in narwhal3d/commands.py is the only production route; the Rust v1 session is an offline planning foundation with no catalog ID, executor, C ABI or host dispatch, so Python remains reachable on every invocation until a separately qualified activation proves real document effects",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_planarsrf.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 715,
+      "note": "Pending foundation (#715): records the named retirement target only. This change retires 0 Python bytes; PlanarSrfCmd and bridge.make_planar_srf stay in production until equivalent real producer coverage and observed host mutations qualify activation, at which point the Python bodies are deleted and this entry is updated. bytes = the PlanarSrfCmd class block in commands.py (lines 7945-7977 at the implementation base)."
     }
   ]
 }
