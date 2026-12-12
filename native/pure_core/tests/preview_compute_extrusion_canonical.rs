@@ -5,6 +5,8 @@
 //! world<->canonical vertex relocation, mirror/non-uniform non-reuse, and C ABI
 //! capacity/alignment/aliasing/transactional refusal guarantees.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_extrusion_canonical::{
     compute_extrusion_descriptor, narwhal_pure_core_extrusion_descriptor_v1,
     narwhal_pure_core_extrusion_relocate_points_v1, relocate_points, round_to_12,
@@ -636,4 +638,318 @@ fn c_abi_two_pass_capacity_aliasing_and_error_transactionality() {
     assert_eq!(code_reloc, STATUS_OK);
     assert_eq!(out_count, 1);
     assert_eq!(out_pts, [2.0, 3.0, 4.0]);
+}
+
+#[test]
+fn c_abi_accepts_uninitialized_maybe_uninit_outputs_and_preserves_short_and_error_sentinels() {
+    let path_geom = [10.0, 20.0, 30.0, 10.0, 20.0, 35.0, 0.0, 0.0, 1.0];
+    let headers = [1u32, 0u32, 2u32, 2u32];
+    let knots = [0.0, 1.0];
+    let controls = [10.0, 20.0, 30.0, 1.0, 10.0, 22.0, 30.0, 1.0];
+    let expected_key_bytes = 24 + 16 + 2 * 8 + 2 * 32;
+
+    // 1. Two-pass zero-capacity query into MaybeUninit<ExtrusionDescriptorMeta>.
+    let mut meta_query = MaybeUninit::<ExtrusionDescriptorMeta>::uninit();
+    let code_query = unsafe {
+        narwhal_pure_core_extrusion_descriptor_v1(
+            path_geom.as_ptr(),
+            path_geom.len(),
+            2,
+            default_extrusion_flags(),
+            headers.as_ptr(),
+            1,
+            knots.as_ptr(),
+            knots.len(),
+            controls.as_ptr(),
+            controls.len(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            meta_query.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_query, ERR_CAPACITY);
+    let meta_query = unsafe { meta_query.assume_init() };
+    assert_eq!(meta_query.key_bytes, expected_key_bytes);
+    assert_eq!(meta_query.total_controls, 2);
+    assert_eq!(meta_query.total_knots, 2);
+    assert_eq!(meta_query.rounded_height, 5.0);
+
+    // 2. Short frame buffer (even with sufficient key buffer) must not touch either sentinel.
+    let frame_sentinel = f64::from_bits(0xDEAD_BEEF_CAFE_BABE);
+    let mut short_frame = [frame_sentinel; 4];
+    let mut key_sentinel_buf = vec![0xA5_u8; expected_key_bytes];
+    let mut meta_short_frame = MaybeUninit::<ExtrusionDescriptorMeta>::uninit();
+    let code_short_frame = unsafe {
+        narwhal_pure_core_extrusion_descriptor_v1(
+            path_geom.as_ptr(),
+            path_geom.len(),
+            2,
+            default_extrusion_flags(),
+            headers.as_ptr(),
+            1,
+            knots.as_ptr(),
+            knots.len(),
+            controls.as_ptr(),
+            controls.len(),
+            short_frame.as_mut_ptr(),
+            short_frame.len(),
+            key_sentinel_buf.as_mut_ptr(),
+            key_sentinel_buf.len(),
+            meta_short_frame.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_short_frame, ERR_CAPACITY);
+    assert!(short_frame
+        .iter()
+        .all(|v| v.to_bits() == frame_sentinel.to_bits()));
+    assert!(key_sentinel_buf.iter().all(|&b| b == 0xA5));
+    let meta_short_frame = unsafe { meta_short_frame.assume_init() };
+    assert_eq!(meta_short_frame.key_bytes, expected_key_bytes);
+
+    // 3. Error sentinels (ERR_INPUT and ERR_NULL_OR_ALIGN overlap) leave all outputs untouched.
+    let mut full_frame_sentinel = [frame_sentinel; FRAME_LEN];
+    let sentinel_meta = ExtrusionDescriptorMeta {
+        key_bytes: 777,
+        total_controls: 888,
+        total_knots: 999,
+        rounded_height: 123.5,
+    };
+    let mut meta_sentinel = sentinel_meta;
+    let code_bad_input = unsafe {
+        narwhal_pure_core_extrusion_descriptor_v1(
+            path_geom.as_ptr(),
+            path_geom.len(),
+            2,
+            1 << 30,
+            headers.as_ptr(),
+            1,
+            knots.as_ptr(),
+            knots.len(),
+            controls.as_ptr(),
+            controls.len(),
+            full_frame_sentinel.as_mut_ptr(),
+            full_frame_sentinel.len(),
+            key_sentinel_buf.as_mut_ptr(),
+            key_sentinel_buf.len(),
+            &mut meta_sentinel,
+        )
+    };
+    assert_eq!(code_bad_input, ERR_INPUT);
+    assert!(full_frame_sentinel
+        .iter()
+        .all(|v| v.to_bits() == frame_sentinel.to_bits()));
+    assert!(key_sentinel_buf.iter().all(|&b| b == 0xA5));
+    assert_eq!(meta_sentinel, sentinel_meta);
+
+    // Overlap between meta_out and frame_out refuses before any write.
+    let code_overlap_meta = unsafe {
+        narwhal_pure_core_extrusion_descriptor_v1(
+            path_geom.as_ptr(),
+            path_geom.len(),
+            2,
+            default_extrusion_flags(),
+            headers.as_ptr(),
+            1,
+            knots.as_ptr(),
+            knots.len(),
+            controls.as_ptr(),
+            controls.len(),
+            full_frame_sentinel.as_mut_ptr(),
+            full_frame_sentinel.len(),
+            key_sentinel_buf.as_mut_ptr(),
+            key_sentinel_buf.len(),
+            full_frame_sentinel
+                .as_mut_ptr()
+                .cast::<ExtrusionDescriptorMeta>(),
+        )
+    };
+    assert_eq!(code_overlap_meta, ERR_NULL_OR_ALIGN);
+    assert!(full_frame_sentinel
+        .iter()
+        .all(|v| v.to_bits() == frame_sentinel.to_bits()));
+    assert!(key_sentinel_buf.iter().all(|&b| b == 0xA5));
+
+    // 4. STATUS_NOT_REUSABLE writes default meta to MaybeUninit while leaving buffer sentinels untouched.
+    let collinear_controls = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 3.0, 1.0];
+    let mut meta_non_reusable = MaybeUninit::<ExtrusionDescriptorMeta>::uninit();
+    let code_not_reusable = unsafe {
+        narwhal_pure_core_extrusion_descriptor_v1(
+            path_geom.as_ptr(),
+            path_geom.len(),
+            2,
+            default_extrusion_flags(),
+            headers.as_ptr(),
+            1,
+            knots.as_ptr(),
+            knots.len(),
+            collinear_controls.as_ptr(),
+            collinear_controls.len(),
+            full_frame_sentinel.as_mut_ptr(),
+            full_frame_sentinel.len(),
+            key_sentinel_buf.as_mut_ptr(),
+            key_sentinel_buf.len(),
+            meta_non_reusable.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_not_reusable, STATUS_NOT_REUSABLE);
+    assert_eq!(
+        unsafe { meta_non_reusable.assume_init() },
+        ExtrusionDescriptorMeta::default()
+    );
+    assert!(full_frame_sentinel
+        .iter()
+        .all(|v| v.to_bits() == frame_sentinel.to_bits()));
+    assert!(key_sentinel_buf.iter().all(|&b| b == 0xA5));
+
+    // 5. STATUS_OK writing directly into completely uninitialized MaybeUninit storage.
+    let mut frame_uninit = [MaybeUninit::<f64>::uninit(); FRAME_LEN];
+    let mut key_uninit = vec![MaybeUninit::<u8>::uninit(); expected_key_bytes];
+    let mut meta_uninit = MaybeUninit::<ExtrusionDescriptorMeta>::uninit();
+    let code_ok = unsafe {
+        narwhal_pure_core_extrusion_descriptor_v1(
+            path_geom.as_ptr(),
+            path_geom.len(),
+            2,
+            default_extrusion_flags(),
+            headers.as_ptr(),
+            1,
+            knots.as_ptr(),
+            knots.len(),
+            controls.as_ptr(),
+            controls.len(),
+            frame_uninit.as_mut_ptr().cast::<f64>(),
+            frame_uninit.len(),
+            key_uninit.as_mut_ptr().cast::<u8>(),
+            key_uninit.len(),
+            meta_uninit.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_ok, STATUS_OK);
+
+    let frame_init = frame_uninit.map(|v| unsafe { v.assume_init() });
+    let key_init: Vec<u8> = key_uninit
+        .into_iter()
+        .map(|b| unsafe { b.assume_init() })
+        .collect();
+    let meta_init = unsafe { meta_uninit.assume_init() };
+
+    let DescriptorOutcome::Reusable(expected_desc) = compute_extrusion_descriptor(
+        &path_geom,
+        2,
+        default_extrusion_flags(),
+        &headers,
+        &knots,
+        &controls,
+    )
+    .expect("reference descriptor must succeed") else {
+        panic!("expected reusable reference descriptor");
+    };
+    assert_eq!(frame_init, expected_desc.frame);
+    assert_eq!(key_init, expected_desc.key_bytes);
+    assert_eq!(
+        meta_init,
+        ExtrusionDescriptorMeta {
+            key_bytes: expected_desc.key_bytes.len(),
+            total_controls: 2,
+            total_knots: 2,
+            rounded_height: 5.0,
+        }
+    );
+
+    // 6. Relocate C ABI: short capacity and error sentinels + MaybeUninit round-trip.
+    let world_pts = [7.0, 22.0, 34.0, 10.0, 20.0, 30.0];
+    let mut pts_sentinel = [-999.0_f64; 6];
+    let mut out_count_short = MaybeUninit::<usize>::uninit();
+    let code_reloc_short = unsafe {
+        narwhal_pure_core_extrusion_relocate_points_v1(
+            DIRECTION_WORLD_TO_LOCAL,
+            frame_init.as_ptr(),
+            frame_init.len(),
+            world_pts.as_ptr(),
+            2,
+            pts_sentinel.as_mut_ptr(),
+            1,
+            out_count_short.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_reloc_short, ERR_CAPACITY);
+    assert_eq!(unsafe { out_count_short.assume_init() }, 2);
+    assert_eq!(pts_sentinel, [-999.0_f64; 6]);
+
+    // Invalid direction leaves both points_out and out_point_count sentinels untouched.
+    let mut count_sentinel = 77usize;
+    let code_reloc_bad_dir = unsafe {
+        narwhal_pure_core_extrusion_relocate_points_v1(
+            99,
+            frame_init.as_ptr(),
+            frame_init.len(),
+            world_pts.as_ptr(),
+            2,
+            pts_sentinel.as_mut_ptr(),
+            2,
+            &mut count_sentinel,
+        )
+    };
+    assert_eq!(code_reloc_bad_dir, ERR_INPUT);
+    assert_eq!(pts_sentinel, [-999.0_f64; 6]);
+    assert_eq!(count_sentinel, 77);
+
+    // World -> local into uninitialized MaybeUninit buffers.
+    let mut local_uninit = [MaybeUninit::<f64>::uninit(); 6];
+    let mut out_count_uninit = MaybeUninit::<usize>::uninit();
+    let code_w2l = unsafe {
+        narwhal_pure_core_extrusion_relocate_points_v1(
+            DIRECTION_WORLD_TO_LOCAL,
+            frame_init.as_ptr(),
+            frame_init.len(),
+            world_pts.as_ptr(),
+            2,
+            local_uninit.as_mut_ptr().cast::<f64>(),
+            2,
+            out_count_uninit.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_w2l, STATUS_OK);
+    assert_eq!(unsafe { out_count_uninit.assume_init() }, 2);
+    let local_init = local_uninit.map(|v| unsafe { v.assume_init() });
+    assert_eq!(local_init, [2.0, 3.0, 4.0, 0.0, 0.0, 0.0]);
+
+    // Local -> world into uninitialized MaybeUninit buffers.
+    let mut world_uninit = [MaybeUninit::<f64>::uninit(); 6];
+    let mut out_count_back = MaybeUninit::<usize>::uninit();
+    let code_l2w = unsafe {
+        narwhal_pure_core_extrusion_relocate_points_v1(
+            DIRECTION_LOCAL_TO_WORLD,
+            frame_init.as_ptr(),
+            frame_init.len(),
+            local_init.as_ptr(),
+            2,
+            world_uninit.as_mut_ptr().cast::<f64>(),
+            2,
+            out_count_back.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_l2w, STATUS_OK);
+    assert_eq!(unsafe { out_count_back.assume_init() }, 2);
+    let world_init = world_uninit.map(|v| unsafe { v.assume_init() });
+    assert_eq!(world_init, world_pts);
+
+    // Zero points with null points_out and MaybeUninit out_point_count succeeds cleanly.
+    let mut zero_count = MaybeUninit::<usize>::uninit();
+    let code_zero = unsafe {
+        narwhal_pure_core_extrusion_relocate_points_v1(
+            DIRECTION_WORLD_TO_LOCAL,
+            frame_init.as_ptr(),
+            frame_init.len(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            zero_count.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code_zero, STATUS_OK);
+    assert_eq!(unsafe { zero_count.assume_init() }, 0);
 }

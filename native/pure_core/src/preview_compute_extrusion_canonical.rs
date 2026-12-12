@@ -12,10 +12,10 @@
 //! round-half-to-even ties.
 
 use core::fmt::{self, Write as _};
-use core::mem::{align_of, size_of};
+use core::mem::size_of;
 use core::ptr;
 
-use crate::{checked_slice, checked_slice_mut, raw_span_is_valid};
+use crate::{checked_slice, raw_span_is_valid};
 
 /// Status code: canonical rigid frame and descriptor computed.
 pub const STATUS_OK: i32 = 0;
@@ -547,10 +547,6 @@ impl ByteSpan {
     }
 }
 
-fn out_ptr_is_valid<T>(ptr: *mut T) -> bool {
-    !ptr.is_null() && (ptr as usize).is_multiple_of(align_of::<T>())
-}
-
 // ---------------------------------------------------------------------------
 // C ABI exports
 // ---------------------------------------------------------------------------
@@ -563,8 +559,11 @@ fn out_ptr_is_valid<T>(ptr: *mut T) -> bool {
 ///
 /// # Safety
 ///
-/// All non-empty caller buffers must point to valid, aligned, non-overlapping memory
-/// for the duration of the call; `meta_out` must be a valid writable pointer.
+/// All non-empty input buffers (`path_geom`, `profile_headers`, `knots`, `controls`)
+/// must point to valid, aligned, initialized memory for the duration of the call.
+/// All output pointers (`frame_out`, `key_out`, `meta_out`) must point to valid,
+/// aligned, writable, non-overlapping caller-owned storage (uninitialized output
+/// buffers such as `MaybeUninit` are supported).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_extrusion_descriptor_v1(
@@ -584,7 +583,7 @@ pub unsafe extern "C" fn narwhal_pure_core_extrusion_descriptor_v1(
     key_capacity: usize,
     meta_out: *mut ExtrusionDescriptorMeta,
 ) -> i32 {
-    if !out_ptr_is_valid(meta_out) {
+    if !raw_span_is_valid(meta_out.cast_const(), 1) {
         return ERR_NULL_OR_ALIGN;
     }
     let Some(header_len) = profile_count.checked_mul(PROFILE_HEADER_STRIDE) else {
@@ -606,32 +605,18 @@ pub unsafe extern "C" fn narwhal_pure_core_extrusion_descriptor_v1(
     let Some(meta_span) = ByteSpan::from_typed(meta_out.cast_const(), 1) else {
         return ERR_NULL_OR_ALIGN;
     };
+    let Some(frame_span) = ByteSpan::from_typed(frame_out.cast_const(), frame_capacity) else {
+        return ERR_NULL_OR_ALIGN;
+    };
+    let Some(key_span) = ByteSpan::from_typed(key_out.cast_const(), key_capacity) else {
+        return ERR_NULL_OR_ALIGN;
+    };
 
     let input_spans = [path_span, header_span, knot_span, control_span];
-    if input_spans.iter().any(|s| meta_span.overlaps(*s)) {
-        return ERR_NULL_OR_ALIGN;
-    }
-
-    let frame_span = if frame_capacity == 0 {
-        ByteSpan { start: 0, end: 0 }
-    } else {
-        let Some(s) = ByteSpan::from_typed(frame_out.cast_const(), frame_capacity) else {
-            return ERR_NULL_OR_ALIGN;
-        };
-        s
-    };
-    let key_span = if key_capacity == 0 {
-        ByteSpan { start: 0, end: 0 }
-    } else {
-        let Some(s) = ByteSpan::from_typed(key_out.cast_const(), key_capacity) else {
-            return ERR_NULL_OR_ALIGN;
-        };
-        s
-    };
-
-    if input_spans
-        .iter()
-        .any(|s| frame_span.overlaps(*s) || key_span.overlaps(*s))
+    if input_spans.iter().any(|s| meta_span.overlaps(*s))
+        || input_spans
+            .iter()
+            .any(|s| frame_span.overlaps(*s) || key_span.overlaps(*s))
         || frame_span.overlaps(key_span)
         || frame_span.overlaps(meta_span)
         || key_span.overlaps(meta_span)
@@ -684,16 +669,22 @@ pub unsafe extern "C" fn narwhal_pure_core_extrusion_descriptor_v1(
         return ERR_CAPACITY;
     }
 
-    let Some(frame_dst) = (unsafe { checked_slice_mut(frame_out, FRAME_LEN) }) else {
+    if !raw_span_is_valid(frame_out.cast_const(), FRAME_LEN)
+        || !raw_span_is_valid(key_out.cast_const(), desc.key_bytes.len())
+    {
         return ERR_NULL_OR_ALIGN;
-    };
-    let Some(key_dst) = (unsafe { checked_slice_mut(key_out, desc.key_bytes.len()) }) else {
-        return ERR_NULL_OR_ALIGN;
-    };
+    }
 
-    frame_dst.copy_from_slice(&desc.frame);
-    key_dst.copy_from_slice(&desc.key_bytes);
+    // SAFETY: `frame_out`, `key_out`, and `meta_out` have been validated for
+    // non-null, alignment, non-wrapping byte spans, sufficient capacity, and
+    // pairwise disjointness from all inputs and from each other. Writing via
+    // `ptr::copy_nonoverlapping` and `ptr::write` supports uninitialized
+    // (`MaybeUninit`) caller output storage without forming `&mut [T]`.
     unsafe {
+        ptr::copy_nonoverlapping(desc.frame.as_ptr(), frame_out, FRAME_LEN);
+        if !desc.key_bytes.is_empty() {
+            ptr::copy_nonoverlapping(desc.key_bytes.as_ptr(), key_out, desc.key_bytes.len());
+        }
         ptr::write(meta_out, meta);
     }
     STATUS_OK
@@ -706,8 +697,11 @@ pub unsafe extern "C" fn narwhal_pure_core_extrusion_descriptor_v1(
 ///
 /// # Safety
 ///
-/// All non-empty caller buffers must point to valid, aligned, non-overlapping memory
-/// for the duration of the call; `out_point_count` must be a valid writable pointer.
+/// All non-empty input buffers (`frame13`, `points_in`) must point to valid, aligned,
+/// initialized memory for the duration of the call. All output pointers (`points_out`,
+/// `out_point_count`) must point to valid, aligned, writable, non-overlapping
+/// caller-owned storage (uninitialized output buffers such as `MaybeUninit` are
+/// supported).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_extrusion_relocate_points_v1(
@@ -720,7 +714,7 @@ pub unsafe extern "C" fn narwhal_pure_core_extrusion_relocate_points_v1(
     out_point_capacity: usize,
     out_point_count: *mut usize,
 ) -> i32 {
-    if !out_ptr_is_valid(out_point_count) {
+    if !raw_span_is_valid(out_point_count.cast_const(), 1) {
         return ERR_NULL_OR_ALIGN;
     }
     let Some(in_f64_len) = point_count.checked_mul(3) else {
@@ -739,13 +733,8 @@ pub unsafe extern "C" fn narwhal_pure_core_extrusion_relocate_points_v1(
     let Some(count_span) = ByteSpan::from_typed(out_point_count.cast_const(), 1) else {
         return ERR_NULL_OR_ALIGN;
     };
-    let out_span = if out_point_capacity == 0 {
-        ByteSpan { start: 0, end: 0 }
-    } else {
-        let Some(s) = ByteSpan::from_typed(points_out.cast_const(), out_cap_f64_len) else {
-            return ERR_NULL_OR_ALIGN;
-        };
-        s
+    let Some(out_span) = ByteSpan::from_typed(points_out.cast_const(), out_cap_f64_len) else {
+        return ERR_NULL_OR_ALIGN;
     };
 
     if count_span.overlaps(frame_span)
@@ -776,11 +765,22 @@ pub unsafe extern "C" fn narwhal_pure_core_extrusion_relocate_points_v1(
         return ERR_CAPACITY;
     }
 
+    if relocated.len() != in_f64_len {
+        return ERR_INPUT;
+    }
+
     if in_f64_len > 0 {
-        let Some(out_dst) = (unsafe { checked_slice_mut(points_out, in_f64_len) }) else {
+        if !raw_span_is_valid(points_out.cast_const(), in_f64_len) {
             return ERR_NULL_OR_ALIGN;
-        };
-        out_dst.copy_from_slice(&relocated);
+        }
+        // SAFETY: `points_out` and `out_point_count` are validated for non-null,
+        // alignment, non-wrapping byte spans, sufficient capacity, and pairwise
+        // disjointness from all inputs and each other. `relocated.len() == in_f64_len`.
+        // Using `ptr::copy_nonoverlapping` and `ptr::write` supports uninitialized
+        // (`MaybeUninit`) caller output storage without forming `&mut [T]`.
+        unsafe {
+            ptr::copy_nonoverlapping(relocated.as_ptr(), points_out, in_f64_len);
+        }
     }
     unsafe {
         ptr::write(out_point_count, point_count);
