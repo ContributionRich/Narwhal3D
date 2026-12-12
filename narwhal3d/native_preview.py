@@ -434,5 +434,5 @@ def build_mesh_part_tree(spec, part_cls, group_cls):
         if getattr(meta2, field) != getattr(meta, field):
             raise NativePreviewError("native mesh-tree metadata mismatch between query and write")
     _native_calls += 1
-    keep = (parts, out_pos, out_foff, out_fidx, out_loose, out_split, out_uv, out_mat, out_prog)
+    keep = [parts, out_pos, out_foff, out_fidx, out_loose, out_split, out_uv, out_mat, out_prog]
     return parts, keep
