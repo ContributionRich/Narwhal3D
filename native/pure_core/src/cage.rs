@@ -1445,16 +1445,104 @@ mod tests {
         }
     }
 
+    const MAX_COMMAND_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+    const READER_CHUNK_BYTES: usize = 16 * 1024;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum OutputStreamKind {
+        Stdout,
+        Stderr,
+    }
+
+    impl OutputStreamKind {
+        fn label(self) -> &'static str {
+            match self {
+                Self::Stdout => "stdout",
+                Self::Stderr => "stderr",
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    enum StreamEvent {
+        StdoutEof(Vec<u8>),
+        StderrEof(Vec<u8>),
+        StdinDone,
+        OutputLimitExceeded {
+            stream: OutputStreamKind,
+            limit_bytes: usize,
+        },
+        IoError(String),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum BoundedCommandError {
+        OutputLimitExceeded {
+            stream: OutputStreamKind,
+            limit_bytes: usize,
+        },
+        TimedOut {
+            timeout_secs: u64,
+        },
+        Io(String),
+    }
+
+    impl std::fmt::Display for BoundedCommandError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::OutputLimitExceeded {
+                    stream,
+                    limit_bytes,
+                } => write!(
+                    f,
+                    "process {} output exceeded limit of {limit_bytes} bytes",
+                    stream.label()
+                ),
+                Self::TimedOut { timeout_secs } => {
+                    write!(f, "process timed out after {timeout_secs}s")
+                }
+                Self::Io(msg) => f.write_str(msg),
+            }
+        }
+    }
+
     #[derive(Debug)]
     enum IsolatedRunError {
         CompileFailed(String),
+        OutputLimitExceeded {
+            phase: &'static str,
+            stream: OutputStreamKind,
+            limit_bytes: usize,
+        },
         Infra(String),
     }
 
     impl IsolatedRunError {
-        fn detail(&self) -> &str {
+        fn detail(&self) -> String {
             match self {
-                Self::CompileFailed(msg) | Self::Infra(msg) => msg,
+                Self::CompileFailed(msg) | Self::Infra(msg) => msg.clone(),
+                Self::OutputLimitExceeded {
+                    phase,
+                    stream,
+                    limit_bytes,
+                } => format!(
+                    "{phase} {} output exceeded limit of {limit_bytes} bytes",
+                    stream.label()
+                ),
+            }
+        }
+
+        fn from_bounded(phase: &'static str, err: BoundedCommandError) -> Self {
+            match err {
+                BoundedCommandError::OutputLimitExceeded {
+                    stream,
+                    limit_bytes,
+                } => Self::OutputLimitExceeded {
+                    phase,
+                    stream,
+                    limit_bytes,
+                },
+                other => Self::Infra(other.to_string()),
             }
         }
     }
@@ -1469,19 +1557,103 @@ mod tests {
         },
     }
 
+    fn spawn_bounded_reader<R: std::io::Read + Send + 'static>(
+        mut pipe: R,
+        stream: OutputStreamKind,
+        max_output_bytes: usize,
+        tx: std::sync::mpsc::Sender<StreamEvent>,
+    ) {
+        std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            let mut chunk = [0u8; READER_CHUNK_BYTES];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => {
+                        let event = match stream {
+                            OutputStreamKind::Stdout => StreamEvent::StdoutEof(captured),
+                            OutputStreamKind::Stderr => StreamEvent::StderrEof(captured),
+                        };
+                        let _ = tx.send(event);
+                        return;
+                    }
+                    Ok(n) => {
+                        if captured.len().saturating_add(n) > max_output_bytes {
+                            drop(captured);
+                            drop(pipe);
+                            let _ = tx.send(StreamEvent::OutputLimitExceeded {
+                                stream,
+                                limit_bytes: max_output_bytes,
+                            });
+                            return;
+                        }
+                        captured.extend_from_slice(&chunk[..n]);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        let _ = tx.send(StreamEvent::IoError(format!(
+                            "{} read failed: {err}",
+                            stream.label()
+                        )));
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    fn kill_and_reap(child: &mut std::process::Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn handle_stream_event(
+        event: StreamEvent,
+        child: &mut std::process::Child,
+        stdout_bytes: &mut Option<Vec<u8>>,
+        stderr_bytes: &mut Option<Vec<u8>>,
+        stdin_done: &mut bool,
+    ) -> Result<(), BoundedCommandError> {
+        match event {
+            StreamEvent::StdoutEof(bytes) => {
+                *stdout_bytes = Some(bytes);
+                Ok(())
+            }
+            StreamEvent::StderrEof(bytes) => {
+                *stderr_bytes = Some(bytes);
+                Ok(())
+            }
+            StreamEvent::StdinDone => {
+                *stdin_done = true;
+                Ok(())
+            }
+            StreamEvent::OutputLimitExceeded {
+                stream,
+                limit_bytes,
+            } => {
+                kill_and_reap(child);
+                Err(BoundedCommandError::OutputLimitExceeded {
+                    stream,
+                    limit_bytes,
+                })
+            }
+            StreamEvent::IoError(err) => {
+                kill_and_reap(child);
+                Err(BoundedCommandError::Io(err))
+            }
+        }
+    }
+
     fn run_command_bounded(
         program: &std::ffi::OsStr,
         args: &[&std::ffi::OsStr],
         stdin_bytes: Option<&[u8]>,
         timeout_secs: u64,
-    ) -> Result<(i32, String, String), String> {
-        use std::io::{Read, Write};
+    ) -> Result<(i32, String, String), BoundedCommandError> {
+        use std::io::Write;
         use std::process::{Command, Stdio};
         use std::sync::mpsc;
         use std::thread;
         use std::time::{Duration, Instant};
-
-        const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
         let mut cmd = Command::new(program);
         cmd.args(args)
@@ -1494,100 +1666,122 @@ mod tests {
             });
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("failed to spawn {:?}: {e}", program))?;
+            .map_err(|e| BoundedCommandError::Io(format!("failed to spawn {:?}: {e}", program)))?;
 
-        let mut stdout_pipe = child
-            .stdout
-            .take()
-            .ok_or_else(|| "missing child stdout pipe".to_string())?;
-        let mut stderr_pipe = child
-            .stderr
-            .take()
-            .ok_or_else(|| "missing child stderr pipe".to_string())?;
+        let Some(stdout_pipe) = child.stdout.take() else {
+            kill_and_reap(&mut child);
+            return Err(BoundedCommandError::Io(
+                "missing child stdout pipe".to_string(),
+            ));
+        };
+        let Some(stderr_pipe) = child.stderr.take() else {
+            kill_and_reap(&mut child);
+            return Err(BoundedCommandError::Io(
+                "missing child stderr pipe".to_string(),
+            ));
+        };
 
-        let (tx, rx) = mpsc::channel::<(usize, Vec<u8>, Result<(), String>)>();
-
-        let tx_out = tx.clone();
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = stdout_pipe
-                .read_to_end(&mut buf)
-                .map(|_| ())
-                .map_err(|e| format!("stdout read failed: {e}"));
-            let _ = tx_out.send((0, buf, res));
-        });
-
-        let tx_err = tx.clone();
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = stderr_pipe
-                .read_to_end(&mut buf)
-                .map(|_| ())
-                .map_err(|e| format!("stderr read failed: {e}"));
-            let _ = tx_err.send((1, buf, res));
-        });
+        let (tx, rx) = mpsc::channel::<StreamEvent>();
+        spawn_bounded_reader(
+            stdout_pipe,
+            OutputStreamKind::Stdout,
+            MAX_COMMAND_OUTPUT_BYTES,
+            tx.clone(),
+        );
+        spawn_bounded_reader(
+            stderr_pipe,
+            OutputStreamKind::Stderr,
+            MAX_COMMAND_OUTPUT_BYTES,
+            tx.clone(),
+        );
 
         let expect_stdin = stdin_bytes.is_some();
         if let Some(data) = stdin_bytes {
-            let mut stdin_pipe = child
-                .stdin
-                .take()
-                .ok_or_else(|| "missing child stdin pipe".to_string())?;
+            let Some(mut stdin_pipe) = child.stdin.take() else {
+                kill_and_reap(&mut child);
+                return Err(BoundedCommandError::Io(
+                    "missing child stdin pipe".to_string(),
+                ));
+            };
             let owned = data.to_vec();
             let tx_in = tx.clone();
             thread::spawn(move || {
-                let res = stdin_pipe
-                    .write_all(&owned)
-                    .map_err(|e| format!("stdin write failed: {e}"));
+                let event = match stdin_pipe.write_all(&owned) {
+                    Ok(()) => StreamEvent::StdinDone,
+                    Err(e) => StreamEvent::IoError(format!("stdin write failed: {e}")),
+                };
                 drop(stdin_pipe);
-                let _ = tx_in.send((2, Vec::new(), res));
+                let _ = tx_in.send(event);
             });
         }
         drop(tx);
 
         let begin = Instant::now();
         let mut status = None;
-        let mut streams: [Option<Vec<u8>>; 3] = [
-            None,
-            None,
-            if expect_stdin { None } else { Some(Vec::new()) },
-        ];
+        let mut stdout_bytes: Option<Vec<u8>> = None;
+        let mut stderr_bytes: Option<Vec<u8>> = None;
+        let mut stdin_done = !expect_stdin;
+        let mut channel_open = true;
+
         loop {
-            while let Ok((kind, bytes, res)) = rx.try_recv() {
-                if let Err(err) = res {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(err);
-                }
-                if bytes.len() > MAX_OUTPUT_BYTES {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("process output limit exceeded".to_string());
-                }
-                streams[kind] = Some(bytes);
+            while let Ok(event) = rx.try_recv() {
+                handle_stream_event(
+                    event,
+                    &mut child,
+                    &mut stdout_bytes,
+                    &mut stderr_bytes,
+                    &mut stdin_done,
+                )?;
             }
+
             if status.is_none() {
                 status = child
                     .try_wait()
-                    .map_err(|e| format!("try_wait failed: {e}"))?;
+                    .map_err(|e| BoundedCommandError::Io(format!("try_wait failed: {e}")))?;
             }
-            if status.is_some() && streams.iter().all(Option::is_some) {
+            let all_streams_done = stdout_bytes.is_some() && stderr_bytes.is_some() && stdin_done;
+            if status.is_some() && all_streams_done {
                 break;
             }
             if begin.elapsed() > Duration::from_secs(timeout_secs) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("process timed out after {timeout_secs}s"));
+                kill_and_reap(&mut child);
+                return Err(BoundedCommandError::TimedOut { timeout_secs });
             }
-            thread::sleep(Duration::from_millis(10));
+
+            if channel_open && !all_streams_done {
+                let remaining = Duration::from_secs(timeout_secs).saturating_sub(begin.elapsed());
+                match rx.recv_timeout(remaining.min(Duration::from_millis(10))) {
+                    Ok(event) => {
+                        handle_stream_event(
+                            event,
+                            &mut child,
+                            &mut stdout_bytes,
+                            &mut stderr_bytes,
+                            &mut stdin_done,
+                        )?;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        channel_open = false;
+                        if stdout_bytes.is_none() || stderr_bytes.is_none() || !stdin_done {
+                            kill_and_reap(&mut child);
+                            return Err(BoundedCommandError::Io(
+                                "stream worker terminated unexpectedly".to_string(),
+                            ));
+                        }
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
         }
 
         let code = status
             .expect("loop exited with status")
             .code()
             .unwrap_or(-1);
-        let stdout = String::from_utf8_lossy(streams[0].as_deref().unwrap_or(&[])).into_owned();
-        let stderr = String::from_utf8_lossy(streams[1].as_deref().unwrap_or(&[])).into_owned();
+        let stdout = String::from_utf8_lossy(stdout_bytes.as_deref().unwrap_or(&[])).into_owned();
+        let stderr = String::from_utf8_lossy(stderr_bytes.as_deref().unwrap_or(&[])).into_owned();
         Ok((code, stdout, stderr))
     }
 
@@ -1626,22 +1820,24 @@ mod tests {
             Some(wrapper.as_bytes()),
             30,
         )
-        .map_err(IsolatedRunError::Infra)?;
+        .map_err(|err| IsolatedRunError::from_bounded("compile", err))?;
         if compile_code != 0 {
             return Err(IsolatedRunError::CompileFailed(compile_err));
         }
 
-        let test_args: [&OsStr; 6] = [
+        let test_args: [&OsStr; 8] = [
             OsStr::new("cage::tests"),
             OsStr::new("--skip"),
             OsStr::new("test_25_isolated_rust_mutation_driver"),
             OsStr::new("--skip"),
             OsStr::new("test_25_compiler_failure_is_driver_error_not_killed_mutant"),
+            OsStr::new("--skip"),
+            OsStr::new("test_25_output_limit_exceeded_is_driver_error_not_killed_mutant"),
             OsStr::new("--test-threads=1"),
         ];
         let (test_code, test_out, test_err) =
             run_command_bounded(binary_path.as_os_str(), &test_args, None, 10)
-                .map_err(IsolatedRunError::Infra)?;
+                .map_err(|err| IsolatedRunError::from_bounded("test", err))?;
         match test_code {
             0 => Ok(IsolatedRunOutcome::Passed(test_out)),
             101 => Ok(IsolatedRunOutcome::Failed {
@@ -1846,6 +2042,67 @@ mod tests {
                 panic!(
                     "compiler failure must be reported as IsolatedRunError::CompileFailed, got {other:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn test_25_output_limit_exceeded_is_driver_error_not_killed_mutant() {
+        let make_noisy_wrapper = |target: &str| -> String {
+            format!(
+                r#"
+mod cage {{
+    #[cfg(test)]
+    mod tests {{
+        #[test]
+        fn noisy_stream_exceeds_cap() {{
+            use std::io::Write;
+            let mut stream = std::io::{target}().lock();
+            let chunk = [b'x'; 65_536];
+            // Write past 8 MiB directly to the OS pipe, then block past the 10s
+            // test timeout so only streaming enforcement (not post-EOF) triggers.
+            for _ in 0..136 {{
+                if stream.write_all(&chunk).is_err() {{
+                    return;
+                }}
+            }}
+            let _ = stream.flush();
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }}
+    }}
+}}
+"#
+            )
+        };
+
+        for (slug, target, expected_stream) in [
+            (
+                "output-limit-stdout-control",
+                "stdout",
+                OutputStreamKind::Stdout,
+            ),
+            (
+                "output-limit-stderr-control",
+                "stderr",
+                OutputStreamKind::Stderr,
+            ),
+        ] {
+            let wrapper = make_noisy_wrapper(target);
+            let result = compile_and_run_isolated_cage(slug, &wrapper);
+            match result {
+                Err(IsolatedRunError::OutputLimitExceeded {
+                    phase: "test",
+                    stream,
+                    limit_bytes,
+                }) => {
+                    assert_eq!(stream, expected_stream);
+                    assert_eq!(limit_bytes, MAX_COMMAND_OUTPUT_BYTES);
+                }
+                other => {
+                    panic!(
+                        "over-limit {target} must be reported as IsolatedRunError::OutputLimitExceeded, got {other:?}"
+                    );
+                }
             }
         }
     }
