@@ -7,7 +7,8 @@
 //! Height uses the source-compatible Euclidean cursor distance from the base
 //! center (`OURS:` preserves `narwhal3d/preview.py::preview_cone` behavior).
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 use crate::preview_primitives;
 
@@ -150,21 +151,21 @@ pub fn compute_cone(
     Ok(rows)
 }
 
-fn checked_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
-    let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
+    if len == 0 {
+        return Some((0, 0));
     }
     let start = ptr as usize;
+    let bytes = len.checked_mul(size_of::<T>())?;
     let end = start.checked_add(bytes)?;
     Some((start, end))
 }
 
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 /// Two-pass size-query / write C ABI for `Cone` display preview packets.
@@ -177,8 +178,9 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 ///   written to `metadata`, and neither `positions` nor `row_offsets` is written.
 ///
 /// # Safety
-/// All non-empty caller spans must reference live readable/writable memory of the
-/// specified lengths, and `metadata` must be writable for one `ConePacketMeta`.
+/// All non-empty input spans must reference live readable initialized memory,
+/// all non-empty output spans and `metadata` must reference writable, non-overlapping
+/// caller-owned memory (uninitialized `MaybeUninit` output buffers are supported).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_cone_v1(
     data: *const f64,
@@ -192,50 +194,41 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_cone_v1(
     row_offsets_cap: usize,
     metadata: *mut ConePacketMeta,
 ) -> i32 {
-    let Some(meta_range) = checked_range(metadata, 1) else {
+    let Some(meta_range) = byte_range(metadata.cast_const(), 1) else {
         return -1;
     };
-    let Some(data_range) = checked_range(data, data_len) else {
+    let Some(data_range) = byte_range(data, data_len) else {
         return -1;
     };
-    if overlaps(meta_range, data_range) {
+    if ranges_overlap(meta_range, data_range) {
         return -1;
     }
     if positions_cap > MAX_CONE_POSITIONS || row_offsets_cap > MAX_CONE_ROW_OFFSETS {
         return -2;
     }
 
-    let pos_range = if positions_cap != 0 {
-        let Some(range) = checked_range(positions, positions_cap) else {
-            return -1;
-        };
-        if overlaps(range, meta_range) || overlaps(range, data_range) {
-            return -1;
-        }
-        Some(range)
-    } else {
-        None
+    let Some(pos_range) = byte_range(positions.cast_const(), positions_cap) else {
+        return -1;
     };
-
-    if row_offsets_cap != 0 {
-        let Some(off_range) = checked_range(row_offsets, row_offsets_cap) else {
-            return -1;
-        };
-        if overlaps(off_range, meta_range) || overlaps(off_range, data_range) {
-            return -1;
-        }
-        if let Some(pr) = pos_range {
-            if overlaps(off_range, pr) {
-                return -1;
-            }
-        }
+    let Some(off_range) = byte_range(row_offsets.cast_const(), row_offsets_cap) else {
+        return -1;
+    };
+    if ranges_overlap(pos_range, meta_range)
+        || ranges_overlap(pos_range, data_range)
+        || ranges_overlap(off_range, meta_range)
+        || ranges_overlap(off_range, data_range)
+        || ranges_overlap(off_range, pos_range)
+    {
+        return -1;
     }
 
     if data_len != CONE_INPUT_LEN {
         return -2;
     }
 
-    let input = std::slice::from_raw_parts(data, data_len);
+    let Some(input) = (unsafe { crate::checked_slice(data, data_len) }) else {
+        return -1;
+    };
     let rows = match compute_cone(input, segments, stage, flags) {
         Ok(v) => v,
         Err(code) => return code,
@@ -272,28 +265,45 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_cone_v1(
         rows: rows.len(),
     };
     if positions_cap < meta.positions_len || row_offsets_cap < meta.row_offsets_len {
-        *metadata = meta;
+        // SAFETY: `metadata` was validated via `raw_span_is_valid(metadata, 1)` and is
+        // disjoint from all other buffers; `ptr::write` supports uninitialized storage.
+        unsafe {
+            ptr::write(metadata, meta);
+        }
         return -3;
     }
 
     if meta.positions_len != 0 {
-        let out_pos = std::slice::from_raw_parts_mut(positions, meta.positions_len);
-        for (dst, val) in out_pos.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *val;
+        let mut idx: usize = 0;
+        for row in &rows {
+            for pt in row {
+                // SAFETY: `positions` was validated via `raw_span_is_valid`, is disjoint
+                // from all inputs and other outputs, and `positions_cap >= meta.positions_len`.
+                // `copy_nonoverlapping` avoids forming `&mut [f64]` over uninitialized storage.
+                unsafe {
+                    ptr::copy_nonoverlapping(pt.as_ptr(), positions.add(idx), 3);
+                }
+                idx += 3;
+            }
         }
     }
     if meta.row_offsets_len != 0 {
-        let out_off = std::slice::from_raw_parts_mut(row_offsets, meta.row_offsets_len);
-        let mut cursor_pts: usize = 0;
-        if let Some(first) = out_off.first_mut() {
-            *first = 0;
-        }
-        for (dst, row) in out_off.iter_mut().skip(1).zip(&rows) {
-            cursor_pts += row.len();
-            *dst = cursor_pts;
+        // SAFETY: `row_offsets` was validated via `raw_span_is_valid`, is disjoint
+        // from all inputs and other outputs, and `row_offsets_cap >= meta.row_offsets_len`.
+        // `ptr::write` avoids forming `&mut [usize]` over uninitialized storage.
+        unsafe {
+            ptr::write(row_offsets, 0);
+            let mut cursor_pts: usize = 0;
+            for (i, row) in rows.iter().enumerate() {
+                cursor_pts += row.len();
+                ptr::write(row_offsets.add(i + 1), cursor_pts);
+            }
         }
     }
 
-    *metadata = meta;
+    // SAFETY: `metadata` is valid and disjoint; `ptr::write` supports uninitialized storage.
+    unsafe {
+        ptr::write(metadata, meta);
+    }
     0
 }

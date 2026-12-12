@@ -509,3 +509,152 @@ fn c_abi_pointer_alignment_aliasing_and_error_transactionality() {
         assert!(off.iter().all(|&v| v == 555));
     }
 }
+
+#[test]
+fn c_abi_uninitialized_maybe_uninit_outputs_and_short_error_sentinels() {
+    use std::mem::MaybeUninit;
+
+    let data = world_xy_input([0.0, 0.0, 0.0], [3.0, 0.0, 4.0], 2.0);
+    unsafe {
+        // Pass 1 into uninitialized metadata.
+        let mut meta_uninit = MaybeUninit::<ConePacketMeta>::uninit();
+        let code = narwhal_pure_core_preview_cone_v1(
+            data.as_ptr(),
+            CONE_INPUT_LEN,
+            64,
+            STAGE_APEX_HEIGHT,
+            FLAG_EXPLICIT_RADIUS,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            meta_uninit.as_mut_ptr(),
+        );
+        assert_eq!(code, -3);
+        let meta = meta_uninit.assume_init();
+        assert_eq!(
+            meta,
+            ConePacketMeta {
+                positions_len: 219,
+                row_offsets_len: 6,
+                rows: 5,
+            }
+        );
+
+        // Pass 2 into completely uninitialized MaybeUninit arrays and metadata.
+        let mut pos_uninit = [MaybeUninit::<f64>::uninit(); 219];
+        let mut off_uninit = [MaybeUninit::<usize>::uninit(); 6];
+        let mut meta2_uninit = MaybeUninit::<ConePacketMeta>::uninit();
+        let code2 = narwhal_pure_core_preview_cone_v1(
+            data.as_ptr(),
+            CONE_INPUT_LEN,
+            64,
+            STAGE_APEX_HEIGHT,
+            FLAG_EXPLICIT_RADIUS,
+            pos_uninit.as_mut_ptr().cast::<f64>(),
+            pos_uninit.len(),
+            off_uninit.as_mut_ptr().cast::<usize>(),
+            off_uninit.len(),
+            meta2_uninit.as_mut_ptr(),
+        );
+        assert_eq!(code2, 0);
+        assert_eq!(meta2_uninit.assume_init(), meta);
+
+        let off_init: Vec<usize> = off_uninit.iter().map(|slot| slot.assume_init()).collect();
+        assert_eq!(off_init, vec![0, 65, 67, 69, 71, 73]);
+        let pos_init: Vec<f64> = pos_uninit.iter().map(|slot| slot.assume_init()).collect();
+        // First spoke: points 65..67 => [(2,0,0), (0,0,5)]
+        assert_eq!(&pos_init[65 * 3..67 * 3], &[2.0, 0.0, 0.0, 0.0, 0.0, 5.0]);
+        assert_point_close(
+            [pos_init[0], pos_init[1], pos_init[2]],
+            [2.0, 0.0, 0.0],
+            1e-12,
+            "uninit base i=0",
+        );
+
+        // Empty stage into uninitialized metadata.
+        let mut meta_empty = MaybeUninit::<ConePacketMeta>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_cone_v1(
+                data.as_ptr(),
+                CONE_INPUT_LEN,
+                64,
+                STAGE_EMPTY,
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                meta_empty.as_mut_ptr(),
+            ),
+            0
+        );
+        assert_eq!(meta_empty.assume_init(), ConePacketMeta::default());
+
+        // Short-buffer sentinel controls: buffers remain untouched on -3.
+        let mut short_pos = [-777.0_f64; 219];
+        let mut short_off = [999_usize; 6];
+        let mut short_meta = MaybeUninit::<ConePacketMeta>::uninit();
+        assert_eq!(
+            narwhal_pure_core_preview_cone_v1(
+                data.as_ptr(),
+                CONE_INPUT_LEN,
+                64,
+                STAGE_APEX_HEIGHT,
+                FLAG_EXPLICIT_RADIUS,
+                short_pos.as_mut_ptr(),
+                218,
+                short_off.as_mut_ptr(),
+                6,
+                short_meta.as_mut_ptr(),
+            ),
+            -3
+        );
+        assert_eq!(short_meta.assume_init(), meta);
+        assert!(short_pos.iter().all(|&v| v == -777.0));
+        assert!(short_off.iter().all(|&v| v == 999));
+
+        // Domain error (-2) sentinel controls: buffers AND metadata remain untouched.
+        let sentinel_meta = ConePacketMeta {
+            positions_len: 11,
+            row_offsets_len: 13,
+            rows: 17,
+        };
+        let mut err_meta = sentinel_meta;
+        let mut bad_data = data;
+        bad_data[0] = f64::NAN;
+        assert_eq!(
+            narwhal_pure_core_preview_cone_v1(
+                bad_data.as_ptr(),
+                CONE_INPUT_LEN,
+                64,
+                STAGE_APEX_HEIGHT,
+                FLAG_EXPLICIT_RADIUS,
+                short_pos.as_mut_ptr(),
+                short_pos.len(),
+                short_off.as_mut_ptr(),
+                short_off.len(),
+                &mut err_meta,
+            ),
+            -2
+        );
+        assert_eq!(
+            narwhal_pure_core_preview_cone_v1(
+                data.as_ptr(),
+                CONE_INPUT_LEN,
+                64,
+                STAGE_BASE_RADIUS,
+                FLAG_EXPLICIT_RADIUS,
+                short_pos.as_mut_ptr(),
+                short_pos.len(),
+                short_off.as_mut_ptr(),
+                short_off.len(),
+                &mut err_meta,
+            ),
+            -2
+        );
+        assert_eq!(err_meta, sentinel_meta);
+        assert!(short_pos.iter().all(|&v| v == -777.0));
+        assert!(short_off.iter().all(|&v| v == 999));
+    }
+}
