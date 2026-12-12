@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "ui-preview-pass-consumer-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "command_preview_color",
+        "draw_command_preview"
+      ],
+      "bytes": 980,
+      "native_adapter": "narwhal3d/native_preview_pass.py",
+      "native_replacement": "native/ui_core/src/ui_preview_pass_consumer.rs preview_pass + preview_command_color + narwhal_ui_preview_pass_color + narwhal_ui_preview_pass_build (ABI 1)",
+      "status": "retired",
+      "reachable": "none: command_preview_color and draw_command_preview delegate fail-closed to narwhal_ui_core via narwhal3d/native_preview_pass.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_preview_pass_consumer.rs",
+          "spike/test_preview_layer_color.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_preview_pass_consumer.rs append_group_strokes loop append after first segment removed: three_point_polyline_yields_exact_four_endpoints and c_abi_build_short_capacity_leaves_outputs_untouched_and_round_trips_ordered_eds RED (baseline/restored SHA-256 786BD992B55CB7A061436FFC448951B25B683D4791F7F18A419206B5563E531D)"
+        ]
+      },
+      "issue": 824,
+      "inline": true,
+      "note": "Deleted inline Python polyline adjacent-endpoint flattening loops and layer/black/operation colour classification in command_preview_color and draw_command_preview; host functions keep only live layer SDK reads and Blender gpu uniform/batch draws and delegate computation fail-closed to narwhal_ui_core."
     }
   ]
 }

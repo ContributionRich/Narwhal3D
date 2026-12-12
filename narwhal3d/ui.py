@@ -19412,17 +19412,26 @@ def command_preview_color(cmd):
     Black layers use the theme wire; operation highlights retain their distinct preview
     colour. Read the live layer so changing it mid-command updates the preview as well.
     """
-    if str(getattr(cmd, "name", "")).lower() not in _LAYER_COLOR_PREVIEW_COMMANDS:
-        return PREVIEW_COLOR
+    import importlib.util
+    from pathlib import Path
+    import sys
+
+    _npp = sys.modules.get("narwhal3d.native_preview_pass") or sys.modules.get("_narwhal_native_preview_pass")
+    if _npp is None:
+        _path = Path(command_preview_color.__code__.co_filename).with_name("native_preview_pass.py")
+        _spec = importlib.util.spec_from_file_location("_narwhal_native_preview_pass", _path)
+        _npp = importlib.util.module_from_spec(_spec)
+        sys.modules["_narwhal_native_preview_pass"] = _npp
+        _spec.loader.exec_module(_npp)
+    # Host SDK read: live active-layer RGB from app_state.model (cannot be read in Rust).
+    layer_rgb = None
     model = getattr(app_state, "model", None)
-    if model is None:
-        return WIRE_COLOR + (1.0,)
-    for layer in model.layers():
-        if layer["index"] == model.current_layer_index:
-            rgb = tuple(layer["color"][:3])
-            return (tuple(c / 255.0 for c in rgb) + (1.0,)
-                    if rgb != (0, 0, 0) else WIRE_COLOR + (1.0,))
-    return WIRE_COLOR + (1.0,)
+    if model is not None:
+        for layer in model.layers():
+            if layer["index"] == model.current_layer_index:
+                layer_rgb = tuple(layer["color"][:3])
+                break
+    return _npp.preview_color(getattr(cmd, "name", ""), layer_rgb, WIRE_COLOR, PREVIEW_COLOR)
 
 
 def draw_command_preview():
@@ -19492,10 +19501,11 @@ def draw_command_preview():
     polylines = preview.segments(getattr(cmd, "name", None), cmd.args,
                                 _preview_cursor, plane,
                                 resolve=_resolve_preview_geom, cmd=cmd)
-    polylines = list(polylines or ()) + list(section_lines)
+    dynamic_polylines = list(polylines or ())
+    section_polylines = list(section_lines)
     exact_polylines = ghost_polylines(exact_preview) if exact_preview is not None else []
     ghost = live_transform(cmd, _preview_cursor) is not None
-    if not polylines and not exact_polylines and not ghost:
+    if not dynamic_polylines and not section_polylines and not exact_polylines and not ghost:
         return
 
     try:
@@ -19519,21 +19529,25 @@ def draw_command_preview():
             return
         _line_begin(shader, aa)
         _line_width(shader, aa, CURVE_WIRE_WIDTH)
-        if exact_polylines:
-            shader.uniform_float("color", (0.92, 0.92, 0.92, 1.0))
-            for poly in exact_polylines:
-                coords = [point for pair in zip(poly, poly[1:]) for point in pair]
-                if coords:
-                    _line_batch(shader, aa, coords).draw(shader)
-        shader.uniform_float("color", command_preview_color(cmd))
-        for poly in polylines or ():
-            # Feed endpoint pairs to the same AA stroke builder as completed curves.
-            coords = []
-            for a, b in zip(poly, poly[1:]):
-                coords.append(a)
-                coords.append(b)
-            if not coords:
-                continue
+        from . import native_preview_pass as _npp
+        # Host SDK read: live active-layer RGB from app_state.model (cannot be read in Rust).
+        _layer_rgb = None
+        _model = getattr(app_state, "model", None)
+        if _model is not None:
+            for _layer in _model.layers():
+                if _layer["index"] == _model.current_layer_index:
+                    _layer_rgb = tuple(_layer["color"][:3])
+                    break
+        strokes = _npp.build_preview_pass(
+            exact_polylines, dynamic_polylines, section_polylines,
+            getattr(cmd, "name", ""), _layer_rgb, WIRE_COLOR, PREVIEW_COLOR,
+        )
+        for _kind, _rgba, coords in strokes:
+            # Host GPU paint: uniform upload and AA stroke draw require Blender gpu API.
+            if _kind == _npp.STROKE_EXACT:
+                shader.uniform_float("color", _rgba)
+            else:
+                shader.uniform_float("color", command_preview_color(cmd))
             _line_batch(shader, aa, coords).draw(shader)
     except Exception as e:  # noqa: BLE001
         # A preview is cosmetic; never let it break the viewport draw.
