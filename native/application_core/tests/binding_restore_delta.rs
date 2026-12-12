@@ -467,6 +467,109 @@ fn malformed_prepare_refuses_with_no_delta() {
     assert_eq!(narwhal_master_store_clear_v1(), OK);
 }
 
+#[repr(align(8))]
+struct AlignedBytes([u8; 64]);
+
+/// The C boundary admits request/token alignment, active-domain span and
+/// input/output aliasing before it reads state or publishes a token.
+#[test]
+fn malformed_pointer_admission_refuses_before_token_write() {
+    let _serial = serial();
+    let active_ab: Vec<u8> = [A, B].iter().flat_map(|id| *id).collect();
+    let request = |active_domain: *const u8, active_count: u64, active_byte_len: u64| {
+        BindingRestoreDeltaPrepareV1 {
+            abi_version: 1,
+            record_size: 48,
+            history: 1,
+            payload: 1,
+            active_domain,
+            active_count,
+            active_byte_len,
+        }
+    };
+
+    // Misaligned request pointer: refused before any typed reference is formed.
+    let mut storage = AlignedBytes([0u8; 64]);
+    // SAFETY: storage holds a whole request at byte offset 1.
+    unsafe {
+        std::ptr::write_unaligned(
+            storage
+                .0
+                .as_mut_ptr()
+                .add(1)
+                .cast::<BindingRestoreDeltaPrepareV1>(),
+            request(active_ab.as_ptr(), 2, 32),
+        );
+    }
+    let mut token = SENTINEL;
+    // SAFETY: the request pointer is deliberately misaligned; the boundary must
+    // reject it without dereferencing through an aligned reference.
+    let status = unsafe {
+        narwhal_binding_restore_delta_prepare_v1(
+            storage
+                .0
+                .as_ptr()
+                .add(1)
+                .cast::<BindingRestoreDeltaPrepareV1>(),
+            &mut token,
+        )
+    };
+    assert_eq!(status, INVALID);
+    assert_eq!(token, SENTINEL);
+
+    // Misaligned token output: refused with no write.
+    let mut output = AlignedBytes([0u8; 64]);
+    // SAFETY: sentinel bytes live inside the aligned buffer.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            SENTINEL.to_le_bytes().as_ptr(),
+            output.0.as_mut_ptr().add(1),
+            8,
+        );
+    }
+    let aligned_request = request(active_ab.as_ptr(), 2, 32);
+    // SAFETY: output pointer is deliberately misaligned; no write may occur.
+    let status = unsafe {
+        narwhal_binding_restore_delta_prepare_v1(
+            &aligned_request,
+            output.0.as_mut_ptr().add(1).cast::<u64>(),
+        )
+    };
+    assert_eq!(status, INVALID);
+    // SAFETY: the sentinel slot is readable even though it is unaligned.
+    assert_eq!(
+        unsafe { std::ptr::read_unaligned(output.0.as_ptr().add(1).cast::<u64>()) },
+        SENTINEL
+    );
+
+    // Token output aliasing the request metadata: refused before publication.
+    let mut aliased_request = request(active_ab.as_ptr(), 2, 32);
+    let request_token = &mut aliased_request as *mut _ as *mut u64;
+    // SAFETY: both pointers are aligned; rejection must leave the request intact.
+    let status =
+        unsafe { narwhal_binding_restore_delta_prepare_v1(&aliased_request, request_token) };
+    assert_eq!(status, INVALID);
+    assert_eq!(aliased_request.abi_version, 1);
+    assert_eq!(aliased_request.active_byte_len, 32);
+
+    // Token output aliasing the active-domain span: refused before publication.
+    let mut aliased_domain = [1u64, 2, 3, 4];
+    let domain_request = request(aliased_domain.as_ptr().cast(), 2, 32);
+    let domain_token = aliased_domain.as_mut_ptr();
+    // SAFETY: both pointers are aligned; rejection must leave the domain intact.
+    let status = unsafe { narwhal_binding_restore_delta_prepare_v1(&domain_request, domain_token) };
+    assert_eq!(status, INVALID);
+    assert_eq!(aliased_domain, [1, 2, 3, 4]);
+
+    // A nonempty domain whose span wraps the address space is refused.
+    let overflow = request(usize::MAX as *const u8, 1, 16);
+    let mut token = SENTINEL;
+    // SAFETY: the wrapping span is rejected without being dereferenced.
+    let status = unsafe { narwhal_binding_restore_delta_prepare_v1(&overflow, &mut token) };
+    assert_eq!(status, INVALID);
+    assert_eq!(token, SENTINEL);
+}
+
 #[test]
 fn empty_active_domain_yields_binds_only() {
     let _serial = serial();

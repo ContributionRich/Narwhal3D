@@ -169,10 +169,31 @@ fn serialize(
     Ok(out)
 }
 
-fn prepare(request: &BindingRestoreDeltaPrepareV1) -> Result<u64, i32> {
-    if request.abi_version != ABI_VERSION || request.record_size != PREPARE_SIZE {
-        return Err(master_store::INVALID);
+/// A nonempty span must be non-null, aligned for `T`, and fit in memory without
+/// wrapping past `isize::MAX`.
+fn span_is_valid<T>(pointer: *const T, count: usize) -> bool {
+    if count == 0 {
+        return true;
     }
+    if pointer.is_null() || !(pointer as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return false;
+    }
+    let Some(bytes) = count.checked_mul(std::mem::size_of::<T>()) else {
+        return false;
+    };
+    bytes <= isize::MAX as usize && (pointer as usize).checked_add(bytes).is_some()
+}
+
+fn ranges_overlap(first: usize, first_len: usize, second: usize, second_len: usize) -> bool {
+    first_len != 0
+        && second_len != 0
+        && first < second.saturating_add(second_len)
+        && second < first.saturating_add(first_len)
+}
+
+/// Validate the frozen active-domain count/length and its readable span before
+/// any pointer arithmetic or state access.
+fn active_domain_len(request: &BindingRestoreDeltaPrepareV1) -> Result<usize, i32> {
     let Some(byte_len) = request.active_count.checked_mul(16) else {
         return Err(master_store::LIMIT);
     };
@@ -182,9 +203,20 @@ fn prepare(request: &BindingRestoreDeltaPrepareV1) -> Result<u64, i32> {
     if request.active_count > MAX_ACTIVE {
         return Err(master_store::LIMIT);
     }
-    if request.active_domain.is_null() && request.active_count != 0 {
+    let Ok(len) = usize::try_from(byte_len) else {
+        return Err(master_store::LIMIT);
+    };
+    if !span_is_valid(request.active_domain, len) {
         return Err(master_store::INVALID);
     }
+    Ok(len)
+}
+
+fn prepare(request: &BindingRestoreDeltaPrepareV1) -> Result<u64, i32> {
+    if request.abi_version != ABI_VERSION || request.record_size != PREPARE_SIZE {
+        return Err(master_store::INVALID);
+    }
+    let _ = active_domain_len(request)?;
     let mut active: Vec<master_store::ObjectId> = Vec::new();
     let mut seen: HashSet<master_store::ObjectId> = HashSet::new();
     for i in 0..request.active_count as usize {
@@ -238,10 +270,11 @@ pub extern "C" fn narwhal_binding_restore_delta_abi() -> u32 {
 /// 12 payload owns no masters.
 ///
 /// # Safety
-/// `request` addresses one `BindingRestoreDeltaPrepareV1`; when
+/// `request` addresses one aligned `BindingRestoreDeltaPrepareV1`; when
 /// `active_count > 0`, `active_domain` addresses `active_count * 16` readable
-/// bytes for this call. `token` addresses one writable u64. No pointer is
-/// retained; the active domain is copied before returning.
+/// bytes for this call. `token` addresses one aligned, writable u64 that does
+/// not overlap `request` or the active domain. No pointer is retained; the
+/// active domain is copied before returning.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn narwhal_binding_restore_delta_prepare_v1(
     request: *const BindingRestoreDeltaPrepareV1,
@@ -250,12 +283,52 @@ pub unsafe extern "C" fn narwhal_binding_restore_delta_prepare_v1(
     if request.is_null() || token.is_null() {
         return master_store::INVALID;
     }
-    // SAFETY: caller contract; copies the plain-data request (the pointer
-    // field is copied, then dereferenced only inside `prepare`).
-    let request = unsafe { &*request };
-    match catch_unwind(AssertUnwindSafe(|| prepare(request))) {
+    if !(request as usize).is_multiple_of(std::mem::align_of::<BindingRestoreDeltaPrepareV1>())
+        || !(token as usize).is_multiple_of(std::mem::align_of::<u64>())
+    {
+        return master_store::INVALID;
+    }
+    let request_address = request as usize;
+    // Read the ABI metadata before trusting the caller's declared layout. The
+    // unaligned reads form no typed reference even when the pointer is later
+    // rejected for another reason.
+    // SAFETY: non-null, and `read_unaligned` accepts any alignment.
+    let (abi_version, record_size) = unsafe {
+        (
+            std::ptr::read_unaligned(request.cast::<u32>()),
+            std::ptr::read_unaligned(request.cast::<u32>().add(1)),
+        )
+    };
+    if abi_version != ABI_VERSION || record_size != PREPARE_SIZE {
+        return master_store::INVALID;
+    }
+    // SAFETY: non-null, aligned, and the accepted record layout covers the
+    // whole struct; copying avoids forming a typed reference to caller memory.
+    let request = unsafe { std::ptr::read(request) };
+    let active_len = match active_domain_len(&request) {
+        Ok(len) => len,
+        Err(status) => return status,
+    };
+    // Reject write/read aliasing before any state change or token publication.
+    let token_address = token as usize;
+    let token_len = std::mem::size_of::<u64>();
+    if ranges_overlap(
+        token_address,
+        token_len,
+        request_address,
+        PREPARE_SIZE as usize,
+    ) || ranges_overlap(
+        token_address,
+        token_len,
+        request.active_domain as usize,
+        active_len,
+    ) {
+        return master_store::INVALID;
+    }
+    match catch_unwind(AssertUnwindSafe(|| prepare(&request))) {
         Ok(Ok(value)) => {
-            // SAFETY: caller provided one exclusive u64.
+            // SAFETY: caller provided one aligned, exclusive u64 outside every
+            // input span.
             unsafe { *token = value };
             master_store::OK
         }
