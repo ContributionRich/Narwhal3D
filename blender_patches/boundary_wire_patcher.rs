@@ -105,6 +105,28 @@ fn ensure_safe_source_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
             root.display()
         ));
     }
+    // Validate complete root ancestry: check that no prefix of the root path is a symlink.
+    // We build up prefixes from the root's components and check each one with symlink_metadata,
+    // which reports metadata for the final component without following it, allowing us to
+    // detect symlinks at any level of the path hierarchy.
+    let mut ancestry_path = PathBuf::new();
+    for component in root.components() {
+        ancestry_path = ancestry_path.join(component);
+        let meta = fs::symlink_metadata(&ancestry_path)
+            .map_err(|e| format!("PATCH FAILED: root ancestry {}: {e}", ancestry_path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "PATCH FAILED: {rel}: symlinked root ancestor: {}",
+                ancestry_path.display()
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(format!(
+                "PATCH FAILED: {rel}: root ancestor is not a directory: {}",
+                ancestry_path.display()
+            ));
+        }
+    }
     let mut cur = root.to_path_buf();
     let rel_path = Path::new(rel);
     let components: Vec<_> = rel_path.components().collect();
