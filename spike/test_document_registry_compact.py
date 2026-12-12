@@ -154,16 +154,23 @@ class CompactIntegration(unittest.TestCase):
         second = m.add_object(r3.Point(r3.Point3d(9,0,0)), 'second')[0]
         current = m.snapshot()
         original = self.observer._module.observe_compact
-        calls = []
+        applied = []
         def fail_confirm(file, capsule):
-            calls.append(None)
-            if len(calls) == 3:  # current capture/confirm, then post-apply restore scan
+            registry = m._object_registry
+            first_object = file.Objects.FindId(first)
+            second_missing = file.Objects.FindId(second) is None
+            # Snapshot scans precede restore. Fail only after the actual target
+            # geometry and membership are applied inside the restore transaction.
+            if (file is m.file and registry.suspended and first_object is not None
+                    and first_object.Geometry.Location.X == 1 and second_missing):
+                applied.append((registry.native.info()['pending'],
+                                first_object.Geometry.Location.X, second_missing))
                 raise RuntimeError('final compact scan failed')
             return original(file, capsule)
         with patch.object(self.observer._module, 'observe_compact', fail_confirm):
             with self.assertRaisesRegex(RuntimeError, 'final compact scan failed'):
                 m.restore(before)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(applied, [(True, 1, True)])
         self.assertEqual(m.file.Objects.FindId(first).Geometry.Location.X, 8)
         self.assertIsNotNone(m.file.Objects.FindId(second))
         self.assertEqual(current.by_id[first]['geometry'].Location.X, 8)
