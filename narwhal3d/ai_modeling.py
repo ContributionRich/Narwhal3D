@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.capabilities'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -26,7 +26,9 @@ class ModelingReader:
             return validate_arguments(tool,arguments)
         try:
             self._workflow._exchange(dict(op='validate_modeling_mcp', name=tool, arguments=arguments))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            if str(exc) == 'capability_manifest_unsupported_version':
+                raise ReadError('capability_manifest_unsupported_version') from None
             raise ReadError('invalid_arguments') from None
 
     def read(self, tool, arguments):
@@ -35,6 +37,15 @@ class ModelingReader:
         if tool not in self.modeling_tools:
             return self._reader.read(tool, arguments)
         self.validate(tool, arguments)
+        if tool == 'narwhal.capabilities':
+            try:
+                result = self._workflow._exchange(dict(
+                    op='capability_manifest', scope='modeling',
+                    **{key: value for key, value in arguments.items()
+                       if key == 'expected_version'}))
+                return result['manifest']
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.capture_view_result':
             try:
                 return self._workflow._exchange(dict(op='external_visual_result',binding=self._workflow._binding(self._document_session),**arguments))

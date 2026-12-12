@@ -1124,6 +1124,24 @@ impl Conversation {
         if call.name == "narwhal_propose_circle" {
             return Ok(json!({"kind":"proposal_only","arguments":call.arguments}));
         }
+        if call.name == "narwhal_capabilities" {
+            let expected_version = match call.arguments.get("expected_version") {
+                None => None,
+                Some(version) => Some(
+                    u32::try_from(version.as_u64().ok_or("invalid_arguments")?)
+                        .map_err(|_| "invalid_arguments")?,
+                ),
+            };
+            let request = crate::capability_manifest::ManifestRequest {
+                scope: crate::capability_manifest::ReaderScope::Modeling,
+                hooks: crate::capability_manifest::HostHooks::present(),
+                local_review_required: self.modeling.mode() == crate::modeling::Mode::Review,
+                expected_version,
+            };
+            return Ok(
+                json!({"kind":"result","output":crate::capability_manifest::manifest(&request)?}),
+            );
+        }
         if call.name == "narwhal_model" {
             return Ok(json!({"kind":"modeling_batch","arguments":call.arguments}));
         }
@@ -2186,6 +2204,15 @@ pub enum Input {
         parent_id: Option<String>,
     },
     Catalog,
+    CapabilityManifest {
+        scope: crate::capability_manifest::ReaderScope,
+        #[serde(default)]
+        expected_version: Option<u32>,
+        #[serde(default)]
+        hooks: Option<crate::capability_manifest::HostHooks>,
+        #[serde(default)]
+        local_review_required: Option<bool>,
+    },
     Poll,
     ResolveCall {
         token: Token,
@@ -3038,7 +3065,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

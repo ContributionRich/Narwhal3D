@@ -1,0 +1,500 @@
+//! Truthful, versioned current-session capability manifest.
+//!
+//! The manifest is a bounded READ projection of the live catalog. Action
+//! variants, their fields and schema descriptions are generated from
+//! [`crate::modeling::schema`] at call time; this module never maintains a
+//! second hand-authored feature list. Catalog availability is reported
+//! separately from host admission for the actual reader scope, and schema
+//! admission is never presented as kernel acceptance of a particular input.
+//!
+//! The manifest carries no authority, credential, endpoint, document digest
+//! or file destination. Its only digest is the public SHA-256 of the modeling
+//! schema JSON itself.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+
+pub const SCHEMA: &str = "narwhal.ai.capability_manifest.v1";
+pub const VERSION: u32 = 1;
+pub const TOOL_NAME: &str = "narwhal_capabilities";
+pub const MCP_TOOL_NAME: &str = "narwhal.capabilities";
+pub const UNSUPPORTED_VERSION: &str = "capability_manifest_unsupported_version";
+
+/// Which host reader is asking. `MetadataOnly` is the opt-in-free
+/// metadata reader; `Modeling` is the explicitly opted-in modeling reader
+/// (external MCP) or the in-app assistant surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderScope {
+    #[default]
+    MetadataOnly,
+    Modeling,
+}
+
+/// Host hooks a modeling-admitted session relies on. A missing hook is a
+/// named blocker for the affected entries, never an optimistic default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostHooks {
+    pub modeling_review: bool,
+    pub export_destination: bool,
+    pub viewport_capture: bool,
+    pub frame_view: bool,
+}
+impl HostHooks {
+    /// Hooks the reviewed modeling host attaches.
+    pub fn present() -> Self {
+        Self {
+            modeling_review: true,
+            export_destination: true,
+            viewport_capture: true,
+            frame_view: true,
+        }
+    }
+    /// No modeling hooks: the metadata-only reader attaches none of them.
+    pub fn metadata_only() -> Self {
+        Self {
+            modeling_review: false,
+            export_destination: false,
+            viewport_capture: false,
+            frame_view: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManifestRequest {
+    pub scope: ReaderScope,
+    pub hooks: HostHooks,
+    /// Whether a modeling batch needs a separate local review decision in
+    /// this session (Review mode) as opposed to a prior user-enabled Build
+    /// authorization. Export destination choice and image-sharing consent
+    /// stay independently required regardless of this flag.
+    pub local_review_required: bool,
+    pub expected_version: Option<u32>,
+}
+impl ManifestRequest {
+    pub fn metadata_only() -> Self {
+        Self {
+            scope: ReaderScope::MetadataOnly,
+            hooks: HostHooks::metadata_only(),
+            local_review_required: false,
+            expected_version: None,
+        }
+    }
+    /// External MCP modeling: always locally reviewed per batch.
+    pub fn modeling_review() -> Self {
+        Self {
+            scope: ReaderScope::Modeling,
+            hooks: HostHooks::present(),
+            local_review_required: true,
+            expected_version: None,
+        }
+    }
+    /// In-app assistant with user-enabled Build mode.
+    pub fn modeling_build() -> Self {
+        Self {
+            scope: ReaderScope::Modeling,
+            hooks: HostHooks::present(),
+            local_review_required: false,
+            expected_version: None,
+        }
+    }
+}
+
+/// Tool parameter schema for the capability read itself.
+pub fn schema() -> Value {
+    json!({"type":"object","properties":{"expected_version":{"type":"integer","minimum":1}},"required":[],"additionalProperties":false})
+}
+
+/// Validate capability-read arguments. Unknown argument shapes refuse with
+/// `invalid_arguments`; a version other than the current one refuses with
+/// [`UNSUPPORTED_VERSION`] so version skew never silently downgrades.
+pub fn validate_args(args: &Map<String, Value>) -> Result<(), &'static str> {
+    if args.keys().any(|key| key != "expected_version") {
+        return Err("invalid_arguments");
+    }
+    if let Some(version) = args.get("expected_version") {
+        let version = version.as_u64().ok_or("invalid_arguments")?;
+        if version != u64::from(VERSION) {
+            return Err(UNSUPPORTED_VERSION);
+        }
+    }
+    Ok(())
+}
+
+fn modeling_variants(modeling_schema: &Value) -> Vec<Value> {
+    modeling_schema["properties"]["steps"]["items"]["properties"]["action"]["oneOf"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn variant_by_op<'a>(variants: &'a [Value], op: &str) -> Option<&'a Value> {
+    variants
+        .iter()
+        .find(|v| v["properties"]["op"]["const"] == op)
+}
+
+fn property<'a>(variant: &'a Value, name: &str) -> &'a Value {
+    &variant["properties"][name]
+}
+
+/// Action variants generated from `modeling::schema`: op discriminator,
+/// generated field/required lists, the verbatim variant schema, and the
+/// separate-batch restriction the batch validator enforces for undo,
+/// create_layer and create_group.
+fn action_variants(modeling_schema: &Value) -> Vec<Value> {
+    modeling_variants(modeling_schema)
+        .iter()
+        .map(|variant| {
+            let op = variant["properties"]["op"]["const"]
+                .as_str()
+                .unwrap_or_default();
+            let mut fields: Vec<&str> = variant["properties"]
+                .as_object()
+                .map(|props| {
+                    props
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|name| *name != "op")
+                        .collect()
+                })
+                .unwrap_or_default();
+            fields.sort_unstable();
+            let required: Vec<&str> = variant["required"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|name| *name != "op")
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut entry = json!({
+                "op": op,
+                "fields": fields,
+                "required": required,
+                "separate_batch_only": matches!(op, "undo" | "create_layer" | "create_group"),
+                "schema": variant,
+            });
+            if let Some(description) = variant.get("description") {
+                entry["description"] = description.clone();
+            }
+            entry
+        })
+        .collect()
+}
+
+/// Resource limits read out of the live modeling schema (never re-typed).
+fn resource_limits(modeling_schema: &Value) -> Value {
+    let variants = modeling_variants(modeling_schema);
+    let bound = |variant: &Value, field: &str, key: &str| property(variant, field)[key].clone();
+    let steps = modeling_schema["properties"]["steps"].clone();
+    let loft = variant_by_op(&variants, "loft")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let join = variant_by_op(&variants, "join")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let curve = variant_by_op(&variants, "curve")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let nurbs = variant_by_op(&variants, "nurbs")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let surface = variant_by_op(&variants, "nurbs_surface")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let group = variant_by_op(&variants, "create_group")
+        .cloned()
+        .unwrap_or(Value::Null);
+    json!({
+        "steps_per_batch": steps["maxItems"],
+        "loft_sections": {"minItems": bound(&loft, "sections", "minItems"), "maxItems": bound(&loft, "sections", "maxItems")},
+        "join_sources": {"minItems": bound(&join, "sources", "minItems"), "maxItems": bound(&join, "sources", "maxItems")},
+        "interpolated_curve_points_max": bound(&curve, "points", "maxItems"),
+        "nurbs_curve_points_max": bound(&nurbs, "points", "maxItems"),
+        "nurbs_surface_rows_max": bound(&surface, "points", "maxItems"),
+        "nurbs_surface_columns_max": property(&surface, "points")["items"]["maxItems"],
+        "group_members_max": bound(&group, "object_ids", "maxItems"),
+    })
+}
+
+/// Both NURBS knot conventions, taken verbatim from the schema descriptions
+/// so the pinned wording cannot drift from the enforced validator.
+fn knot_conventions(modeling_schema: &Value) -> Value {
+    let variants = modeling_variants(modeling_schema);
+    let description = |op: &str, field: &str| {
+        variant_by_op(&variants, op)
+            .map(|v| property(v, field)["description"].clone())
+            .unwrap_or(Value::Null)
+    };
+    json!({
+        "nurbs_curve_knots": description("nurbs", "knots"),
+        "nurbs_curve_points": description("nurbs", "points"),
+        "nurbs_surface_knots_u": description("nurbs_surface", "knots_u"),
+        "nurbs_surface_knots_v": description("nurbs_surface", "knots_v"),
+        "nurbs_surface_points": description("nurbs_surface", "points"),
+        "homogeneous_coordinates": "homogeneous [x*w,y*w,z*w,w] with positive weights",
+    })
+}
+
+const SCOPE_BLOCKER: &str = "modeling_reader_not_opted_in";
+
+/// Build the manifest for one actual reader session. Unknown
+/// `expected_version` refuses instead of returning a downgraded manifest.
+pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
+    if request.expected_version.is_some_and(|v| v != VERSION) {
+        return Err(UNSUPPORTED_VERSION);
+    }
+    let modeling_scope = request.scope == ReaderScope::Modeling;
+    let local_review_required = request.local_review_required && modeling_scope;
+    let modeling_schema = crate::modeling::schema();
+    let scope_blocker = || vec![SCOPE_BLOCKER.to_string()];
+
+    let mut blockers: BTreeSet<String> = BTreeSet::new();
+    let mut modeling_available = false;
+    let mut entries = Vec::new();
+    for tool in crate::catalog::agent_definitions() {
+        // (host_admitted, entry blockers, requires_local_review, kernel_refusal_possible)
+        let (admitted, tool_blockers, requires_review, kernel_refusal_possible) =
+            match tool.name.as_str() {
+                "narwhal_model" => {
+                    let tool_blockers = if !modeling_scope {
+                        scope_blocker()
+                    } else if !request.hooks.modeling_review {
+                        vec!["host_modeling_review_hook_unavailable".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    (
+                        tool_blockers.is_empty(),
+                        tool_blockers,
+                        local_review_required,
+                        true,
+                    )
+                }
+                "narwhal_export" => {
+                    let tool_blockers = if !modeling_scope {
+                        scope_blocker()
+                    } else if !request.hooks.export_destination {
+                        vec!["host_export_destination_hook_unavailable".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    // A NEW local destination choice is required on every
+                    // export call, independent of modeling review mode.
+                    (
+                        tool_blockers.is_empty(),
+                        tool_blockers,
+                        modeling_scope,
+                        false,
+                    )
+                }
+                "narwhal_capture_view" => {
+                    let tool_blockers = if !modeling_scope {
+                        scope_blocker()
+                    } else if !request.hooks.viewport_capture {
+                        vec!["host_viewport_capture_hook_unavailable".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    // Separate one-use local image-sharing consent per call.
+                    (
+                        tool_blockers.is_empty(),
+                        tool_blockers,
+                        modeling_scope,
+                        false,
+                    )
+                }
+                "narwhal_frame" => {
+                    let tool_blockers = if !modeling_scope {
+                        scope_blocker()
+                    } else if !request.hooks.frame_view {
+                        vec!["host_frame_view_hook_unavailable".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    (tool_blockers.is_empty(), tool_blockers, false, false)
+                }
+                "narwhal_inspect"
+                | "narwhal_measure"
+                | "narwhal_curve_samples"
+                | "narwhal_compare_curves" => {
+                    let tool_blockers = if modeling_scope {
+                        Vec::new()
+                    } else {
+                        scope_blocker()
+                    };
+                    let kernel =
+                        matches!(tool.name.as_str(), "narwhal_inspect" | "narwhal_measure");
+                    (tool_blockers.is_empty(), tool_blockers, false, kernel)
+                }
+                // Metadata reads (including operations and this manifest):
+                // admitted in both reader scopes.
+                _ => (true, Vec::new(), false, false),
+            };
+        for blocker in &tool_blockers {
+            blockers.insert(blocker.clone());
+        }
+        let executable = admitted && tool_blockers.is_empty();
+        if tool.name == "narwhal_model" {
+            modeling_available = executable;
+        }
+        let mut entry = json!({
+            "name": tool.name,
+            "catalog_available": true,
+            "host_admitted": admitted,
+            "executable": executable,
+            "requires_local_review": requires_review,
+            "kernel_refusal_possible": kernel_refusal_possible,
+            "blockers": tool_blockers,
+            "schema": tool.parameters,
+        });
+        if tool.name == "narwhal_model" {
+            entry["action_variants"] = json!(action_variants(&modeling_schema));
+        }
+        entries.push(entry);
+    }
+
+    let canonical_modeling =
+        serde_json::to_string(&modeling_schema).map_err(|_| "capability_manifest_unavailable")?;
+    Ok(json!({
+        "schema": SCHEMA,
+        "version": VERSION,
+        "reader_scope": if modeling_scope { "modeling" } else { "metadata_only" },
+        "read_only": !modeling_scope,
+        "modeling_available": modeling_available,
+        "arbitrary_command_support": false,
+        "authority_carried": false,
+        "schema_admission_is_not_kernel_acceptance": true,
+        "schema_digest_algorithm": "sha256",
+        "schema_digest": sha256_hex(canonical_modeling.as_bytes()),
+        "local_review_required_for_modeling": local_review_required,
+        "blockers": blockers.into_iter().collect::<Vec<_>>(),
+        "resource_limits": resource_limits(&modeling_schema),
+        "knot_conventions": knot_conventions(&modeling_schema),
+        "entries": entries,
+    }))
+}
+
+/// SHA-256 (FIPS 180-4) over bytes, hex-encoded. Local implementation: the
+/// crate carries no digest dependency, and the manifest digest covers only
+/// the public modeling schema JSON. Pinned against published vectors in the
+/// wave30 tests.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (state, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *state = state.wrapping_add(value);
+        }
+    }
+    h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_published_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn metadata_only_manifest_never_marks_modeling_executable() {
+        let value = manifest(&ManifestRequest::metadata_only()).unwrap();
+        assert_eq!(value["read_only"], true);
+        assert_eq!(value["modeling_available"], false);
+        assert_eq!(value["reader_scope"], "metadata_only");
+        for entry in value["entries"].as_array().unwrap() {
+            assert_eq!(entry["catalog_available"], true);
+            if entry["name"] == "narwhal_model" {
+                assert_eq!(entry["host_admitted"], false);
+                assert_eq!(entry["executable"], false, "{entry}");
+                assert!(
+                    entry["blockers"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|b| b == SCOPE_BLOCKER)
+                );
+            }
+        }
+    }
+}

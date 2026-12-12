@@ -1257,6 +1257,7 @@ pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
 }
 pub fn mcp_schema(name: &str) -> Value {
     match name {
+        "narwhal.capabilities" => crate::capability_manifest::schema(),
         "narwhal.capture_view" => crate::visual::mcp_schema(false),
         "narwhal.capture_view_result" => crate::visual::mcp_schema(true),
         "narwhal.export" => crate::export_action::mcp_schema(false),
@@ -1277,6 +1278,9 @@ pub fn mcp_schema(name: &str) -> Value {
     }
 }
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if name == "narwhal.capabilities" {
+        return crate::capability_manifest::validate_args(args);
+    }
     if matches!(name, "narwhal.capture_view" | "narwhal.capture_view_result") {
         return crate::visual::validate_mcp(args);
     }
