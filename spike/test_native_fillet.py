@@ -248,13 +248,13 @@ check(
     "fillet arc is tangent to smooth extension and to line",
 )
 
-# Smooth chamfer on the same input
+# Smooth chamfer on the same input (first verify Line entry point refuses empty hits)
 msg = raises(
     ValueError,
-    nf.chamfer_general_nurbs_smooth,
+    nf.chamfer_general_nurbs,
     4, cubic_knots, cubic_a, False, False,
     2, vline_knots, vline_b, False, False,
-    [], False, False, 1.0, 1.0,
+    [], 1.0, 1.0,
 )
 check(msg is not None and "do not meet" in msg, f"chamfer Line behaviour unchanged ({msg!r})")
 
@@ -327,32 +327,66 @@ if _HAVE_R3:
           f"fillet_curves refuses ExtendOtherCurvesBy='Arc' ({msg_arc!r})")
 
     # Verify FilletCmd and ChamferCmd forward ExtendOtherCurvesBy=Smooth through execute()
+    class _MiniUndo:
+        def __init__(self, owner):
+            self._owner = owner
+
+        def abandon(self):
+            self._owner._depth = 0
+            self._owner._open_name = None
+            self._owner._dirty = False
+
     class _MiniCtx:
         def __init__(self, geoms):
             self.geoms = dict(geoms)
-            self.undo_events = []
+            self.undo = _MiniUndo(self)
+            self.undo_records = []
+            self._depth = 0
+            self._open_name = None
+            self._dirty = False
 
         def geom_by_name(self, name):
             return self.geoms.get(name)
 
+        def note_change(self):
+            if self._depth > 0:
+                self._dirty = True
+
         def add_geometry(self, geom, name, layer=0):
             key = f"{name}_{len(self.geoms)}"
             self.geoms[key] = geom
+            self.note_change()
             return None, key
 
         def begin_undo(self, name):
-            self.undo_events.append(("begin", name))
+            if self._depth == 0:
+                self._open_name = name
+                self._dirty = False
+            self._depth += 1
 
         def end_undo(self):
-            self.undo_events.append(("end",))
+            if self._depth <= 0:
+                return
+            self._depth -= 1
+            if self._depth == 0:
+                if self._dirty and self._open_name is not None:
+                    self.undo_records.append(self._open_name)
+                self._open_name = None
+                self._dirty = False
 
     orig_replace = _cmds._replace_curve
     orig_layer = _cmds._layer_index_of
     try:
-        _cmds._replace_curve = lambda ctx, name, pieces: (
-            ctx.geoms.__setitem__(name, pieces[0]) if pieces else ctx.geoms.pop(name, None),
-            (name,) if pieces else (),
-        )[1]
+        def _fake_replace(ctx, name, pieces):
+            if pieces:
+                ctx.geoms[name] = pieces[0]
+                ctx.note_change()
+                return (name,)
+            ctx.geoms.pop(name, None)
+            ctx.note_change()
+            return ()
+
+        _cmds._replace_curve = _fake_replace
         _cmds._layer_index_of = lambda ctx, name: 0
 
         fctx = _MiniCtx({"A": crv_a, "B": crv_b})
@@ -363,8 +397,8 @@ if _HAVE_R3:
         check(
             fdone and isinstance(fctx.geoms.get("A"), r3.PolyCurve)
             and fctx.geoms["A"].SegmentCount == 2
-            and fctx.undo_events == [("begin", "Fillet"), ("end",)],
-            f"FilletCmd forwards ExtendOtherCurvesBy=Smooth with One Undo ({fmsg!r})",
+            and fctx.undo_records == ["Fillet"],
+            f"FilletCmd forwards ExtendOtherCurvesBy=Smooth with One Undo ({fmsg!r}, undo={fctx.undo_records!r})",
         )
 
         cctx = _MiniCtx({"A": crv_a, "B": crv_b})
@@ -375,8 +409,8 @@ if _HAVE_R3:
         check(
             cdone and isinstance(cctx.geoms.get("A"), r3.PolyCurve)
             and cctx.geoms["A"].SegmentCount == 2
-            and cctx.undo_events == [("begin", "Chamfer"), ("end",)],
-            f"ChamferCmd forwards ExtendOtherCurvesBy=Smooth with One Undo ({cmsg!r})",
+            and cctx.undo_records == ["Chamfer"],
+            f"ChamferCmd forwards ExtendOtherCurvesBy=Smooth with One Undo ({cmsg!r}, undo={cctx.undo_records!r})",
         )
     finally:
         _cmds._replace_curve = orig_replace
