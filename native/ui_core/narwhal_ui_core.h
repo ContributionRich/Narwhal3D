@@ -776,6 +776,20 @@ uint32_t narwhal_ui_orbit_pivot_resolve(
 uint32_t narwhal_ui_orbit_pivot_step(
     const NarwhalOrbitPivotStepInput *input, size_t input_bytes,
     NarwhalOrbitPivotStepOutput *output, size_t output_bytes);
+/* Curve Rebuild Popup ABI 1 (#376): curve Rebuild popup model, layout, hit-testing,
+ * focus ring, and input state machine. Buffers are caller-owned, valid, aligned, and
+ * pairwise non-overlapping. Status: 0 OK, 1 ERR_ARG, 2 ERR_HANDLE, 3 ERR_SHORT
+ * (writes needed bytes to *required_out, no mutation), 4 ERR_POISON. */
+typedef uint32_t (*NarwhalRebuildPopupMeasureFn)(
+    const uint8_t *text_ptr, size_t text_len, double size_px, void *ctx, double *width_out);
+uint32_t narwhal_ui_rebuild_popup_abi(void);
+uint32_t narwhal_ui_rebuild_popup_create(
+    const uint8_t *input, size_t input_len, uint64_t *handle_out);
+uint32_t narwhal_ui_rebuild_popup_destroy(uint64_t handle);
+uint32_t narwhal_ui_rebuild_popup_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len,
+    NarwhalRebuildPopupMeasureFn measure_cb, void *measure_ctx,
+    uint8_t *output, size_t capacity, size_t *required_out);
 
 #ifdef __cplusplus
 }

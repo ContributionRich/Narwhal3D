@@ -1,51 +1,26 @@
 """App-styled curve Rebuild popup, drawn in the viewport it opened over.
 
-OURS: presentation follows the approved Rebuild dialog design: no backdrop blur and no
-Light/Dark control. Every colour is a `design` token read at draw time, so the popup
-follows the app's active theme and nothing else. Nothing here writes global theme,
-layout or viewport state.
-
-Behaviour is NOT here. OK and Cancel call the existing operators in `ui.py`
-(`NARWHAL_OT_rebuild_dialog.execute` and `.cancel`) against this module's draft, an
-object that carries the operator's settings and a `report(level, text)` method. Count
-coupling is `ui._rebuild_counts_changed`. Drawing (`paint_popup`) only reads state.
-Events (`handle_event`) edit the draft and call those callbacks. Editing never computes
-a fit or changes geometry: the rebuild runs once, when OK is accepted, as a single Undo
-step. The existing internal Preview operator stays in `ui.py` but is not part of this popup.
-
-Lifetime: `open(ui)` attaches one POST_PIXEL draw handler to the 3D viewport that is
-active at that moment; `handle_event(ui, event, context)` consumes input while open;
-`close(ui)` removes the handler and forgets the draft.
-
-Editing uses `textfield.TextField`, the native-backed editor. Point count and degree are
-whole numbers, checked on commit (Enter, Tab, a click elsewhere, or OK). A bad value is
-shown in the feedback line and blocks OK until it is fixed.
-
-Keys: Tab / Shift+Tab / Up / Down move focus; Space or Enter activates a button or
-toggles a checkbox; Enter in a count commits that count only; Enter on OK applies the
-rebuild; Esc cancels.
-
-Coordinates: workspace-local pixels, origin bottom-left. Layout is written in CSS pixels and
-multiplied by the interface scale (`ui._ui_scale()`).
-
-The design's min labels are illustrative: keep the existing rebuild engine's supported
-point count >= 2 and degree >= 1 (up to 11), with count >= degree + 1 coupling. Styling
-must not silently remove valid reconstruction settings.
-OURS: the error ink matches `ai_settings_popup`'s error token, because the design tokens
-have no error colour.
+All popup model, parsing, layout, hit-testing, scroll, focus, and state-machine logic
+lives in `native/ui_core` (`rebuild_popup.rs`, ABI 1). This module is thin host glue:
+- fail-closed ctypes bridge to `narwhal_ui_core` (no Python fallback engine);
+- `bpy` area/region/window lookup, draw-handler registration, clipboard access, and
+  invoking `NARWHAL_OT_rebuild_dialog` / `ui._rebuild_counts_changed`;
+- GPU/BLF painting (`_paint_*`, `paint_popup`, `_GpuPainter`, `_draw`).
 """
 from __future__ import annotations
 
-import math
+import ctypes as C
 from dataclasses import dataclass
+import json
+import math
+import weakref
 
-from . import design, glyphs, printdialog, rebuild, textfield, workspace_overlay
+from . import design, glyphs, native_textfield as _editor, rebuild, workspace_overlay
 
 POINT_MIN, POINT_MAX = 2, 10000
 DEGREE_MIN, DEGREE_MAX = 1, rebuild.MAX_DEGREE
 MAX_FIELD_CHARS = 12
 
-#: Tab order. "close" and the footer buttons are focusable; the advanced row is not.
 FOCUS_ORDER = ("close", "point", "degree", "delete", "create", "tangent",
                "cancel", "ok")
 SURFACE_FOCUS_ORDER = ("close", "point_u", "degree_u", "point_v", "degree_v",
@@ -81,12 +56,8 @@ SURFACE_SUBTITLE = "Refine the selected surface's U/V structure."
 
 UNIMPLEMENTED = "Master curve / SubD-friendly / trimmed surface rebuild"
 UNIMPLEMENTED_STATE = "Not implemented yet"
-
-
-#: OURS: the AI settings popup's error tokens, light and dark (design has none).
 ERROR_INK = {"light": (0xAC, 0x57, 0x1E), "dark": (0xF1, 0xB8, 0x78)}
 
-# Sizes in CSS pixels from the dialog design.
 DIALOG_W = 454.0
 EDGE_X, EDGE_Y = 14.0, 12.0
 RADIUS = 11.0
@@ -101,39 +72,121 @@ OPTION_GAP = 10.0
 CHECK = 15.0
 BUTTON_H = 31.0
 LINE = 1.45
-TEXT_BASE = 0.36          # baseline offset below a text line's centre, in font sizes
+TEXT_BASE = 0.36
 SCROLL_STEP = 40.0
 FS = {"title": 15.0, "sub": 10.5, "mini": 10.0, "label": 11.5, "hint": 10.0,
       "field": 12.0, "feedback": 10.5, "adv_title": 11.0,
       "adv_state": 10.5, "button": 11.5}
 
-MOUSE_TYPES = frozenset(("MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "LEFTMOUSE", "RIGHTMOUSE",
-                         "MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE"))
-KEY_KINDS = {"ESC": "esc", "RET": "enter", "NUMPAD_ENTER": "enter", "TAB": "tab",
-             "BACK_SPACE": "back", "DEL": "delete", "LEFT_ARROW": "left",
-             "RIGHT_ARROW": "right", "UP_ARROW": "up", "DOWN_ARROW": "down",
-             "HOME": "home", "END": "end", "SPACE": "space"}
-CTRL_KINDS = {"A": "select_all", "C": "copy", "X": "cut", "V": "paste"}
-MODIFIER_TYPES = frozenset(("LEFT_SHIFT", "RIGHT_SHIFT", "LEFT_CTRL", "RIGHT_CTRL",
-                            "LEFT_ALT", "RIGHT_ALT", "OSKEY", "NONE"))
+_STATUS_OK = 0
+_STATUS_SHORT = 3
+_OP_PARSE_COUNT = 0
+_OP_CURRENT_LABELS = 1
+_OP_LAYOUT = 2
+_OP_HIT = 3
+_OP_SCROLL_FOR = 4
+_OP_FIT = 5
+_OP_CLASSIFY_EVENT = 6
+_OP_SYNC_STATE = 11
+_OP_HANDLE_KEY = 12
+_OP_HANDLE_POINTER = 13
+_OP_POST_OK_RESULT = 14
+_OP_SCROLL_FEEDBACK = 15
+_OP_SIGNATURE = 17
 
-#: The open popup's state, or None. Only `open` / `close` / `handle_event` write it.
+_MEASURE_CB = C.CFUNCTYPE(
+    C.c_uint32, C.POINTER(C.c_uint8), C.c_size_t, C.c_double, C.c_void_p, C.POINTER(C.c_double),
+)
+
+_bound = None
 _popup = None
-#: Set when a click closed the popup, so the matching release is not passed on.
 _release_pending = [False]
 
 
 # ---------------------------------------------------------------------------
-# model: the draft and the numbers (pure)
+# fail-closed ctypes bridge to native/ui_core (ABI 1)
+# ---------------------------------------------------------------------------
+
+def _library():
+    """Return the bound `narwhal_ui_core` library or fail closed with RuntimeError."""
+    global _bound
+    lib = _editor.library()
+    if lib is None:
+        raise RuntimeError("Rebuild popup requires the native UI core")
+    if lib is _bound:
+        return lib
+    try:
+        lib.narwhal_ui_rebuild_popup_abi.argtypes = []
+        lib.narwhal_ui_rebuild_popup_abi.restype = C.c_uint32
+        if lib.narwhal_ui_rebuild_popup_abi() != 1:
+            raise RuntimeError("Rebuild popup ABI mismatch")
+        lib.narwhal_ui_rebuild_popup_create.argtypes = [C.c_void_p, C.c_size_t, C.POINTER(C.c_uint64)]
+        lib.narwhal_ui_rebuild_popup_create.restype = C.c_uint32
+        lib.narwhal_ui_rebuild_popup_destroy.argtypes = [C.c_uint64]
+        lib.narwhal_ui_rebuild_popup_destroy.restype = C.c_uint32
+        lib.narwhal_ui_rebuild_popup_call.argtypes = [
+            C.c_uint64, C.c_uint32, C.c_void_p, C.c_size_t,
+            C.c_void_p, C.c_void_p, C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t),
+        ]
+        lib.narwhal_ui_rebuild_popup_call.restype = C.c_uint32
+    except (AttributeError, OSError, RuntimeError) as exc:
+        raise RuntimeError(f"native Rebuild popup ABI 1 unavailable: {exc}") from exc
+    _bound = lib
+    return lib
+
+
+def _make_measure_cb(measure_fn):
+    if measure_fn is None:
+        return None, None
+
+    @_MEASURE_CB
+    def _cb(ptr, length, size_px, _ctx, width_out):
+        try:
+            text = C.string_at(ptr, length).decode("utf-8") if length else ""
+            w = float(measure_fn(text, size_px))
+            if not math.isfinite(w):
+                return 1
+            width_out[0] = w
+            return 0
+        except Exception:  # noqa: BLE001
+            return 1
+
+    return _cb, C.cast(_cb, C.c_void_p)
+
+
+def _call(handle, op, payload, measure_fn=None):
+    lib = _library()
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    in_buf = C.create_string_buffer(raw, len(raw)) if raw else None
+    _keep_cb, cb_ptr = _make_measure_cb(measure_fn)
+    cap = 4096
+    for _ in range(2):
+        out_buf = (C.c_uint8 * cap)()
+        needed = C.c_size_t(0)
+        status = lib.narwhal_ui_rebuild_popup_call(
+            handle, op, in_buf, len(raw), cb_ptr, None, out_buf, cap, C.byref(needed),
+        )
+        if status == _STATUS_OK:
+            return json.loads(bytes(out_buf[: needed.value]).decode("utf-8"))
+        if status == _STATUS_SHORT and needed.value > cap:
+            cap = needed.value
+            continue
+        raise RuntimeError(f"narwhal_ui_rebuild_popup_call(op={op}) failed: status={status}")
+    raise RuntimeError(f"narwhal_ui_rebuild_popup_call(op={op}) buffer negotiation failed")
+
+
+def _destroy_handle(lib, handle):
+    if handle:
+        lib.narwhal_ui_rebuild_popup_destroy(handle)
+
+
+# ---------------------------------------------------------------------------
+# thin data carriers & pure delegations to Rust
 # ---------------------------------------------------------------------------
 
 class Draft:
-    """The settings the Rebuild operator reads, as this popup edits them.
-
-    `report` is the operator's error channel (``self.report(level, text)``); the last
-    text is shown in the feedback line."""
-
     def __init__(self, last, surface=False):
+        self.surface = bool(surface)
         self.point_count = int(last["PointCount"])
         self.degree = int(last["Degree"])
         self.point_count_u = int(last.get("PointCountU", 10))
@@ -143,7 +196,6 @@ class Draft:
         self.delete_input = bool(last["DeleteInput"])
         self.current_layer = bool(last["CurrentLayer"])
         self.preserve_tangents = bool(last["PreserveTangents"])
-        self.surface = bool(surface)
         self.last_report = ""
 
     def report(self, level, text):
@@ -151,49 +203,21 @@ class Draft:
 
 
 def parse_count(text, lo, hi, label):
-    """``(value, None)`` for a whole number in ``[lo, hi]``, else ``(None, message)``.
-
-    Surrounding spaces are ignored. Anything else -- a sign, a decimal point, a letter,
-    an empty field, a Unicode digit -- is refused rather than truncated."""
-    t = (text or "").strip()
-    message = f"{label} must be a whole number from {lo} to {hi}."
-    if not (t and t.isascii() and t.isdigit()):
-        return None, message
-    value = int(t)
-    if not lo <= value <= hi:
-        return None, message
-    return value, None
-
+    res = _call(0, _OP_PARSE_COUNT, {
+        "text": None if text is None else str(text),
+        "lo": int(lo), "hi": int(hi), "label": str(label),
+    })
+    return res["value"], res["error"]
 
 
 def current_labels(counts, surface=False):
-    """The "Current:" readouts for the queued selection (2-tuple for curves, 4-tuple for surfaces)."""
-    indices = (0, 1, 2, 3) if surface else (0, 1)
-    labels = []
-    for index in indices:
-        values = {c[index] for c in counts or () if len(c) > index}
-        if len(values) == 1:
-            value = str(values.pop())
-        elif values:
-            value = "varies"
-        else:
-            value = ""
-        labels.append(f"Current: {value}" if value else "")
-    return tuple(labels)
+    payload = None if counts is None else [[int(v) for v in row] for row in counts]
+    return tuple(_call(0, _OP_CURRENT_LABELS, {"counts": payload, "surface": bool(surface)})["labels"])
 
 
 def feedback(st):
-    """``(text, is_error)`` for the feedback line: an error only, never a status. Read-only."""
-    if st.field_error is not None:
-        return st.field_error[1], True
-    if st.error:
-        return st.error, True
-    return "", False
+    return st._feedback_text, st._feedback_is_error
 
-
-# ---------------------------------------------------------------------------
-# layout (pure arithmetic; no bpy)
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Rect:
@@ -214,6 +238,14 @@ class Rect:
         return self.x <= px < self.right and self.y <= py < self.top
 
 
+def _rect(d):
+    return Rect(d["x"], d["y"], d["w"], d["h"])
+
+
+def _rect_dict(r):
+    return {"x": r.x, "y": r.y, "w": r.w, "h": r.h}
+
+
 @dataclass
 class Layout:
     scale: float
@@ -221,181 +253,152 @@ class Layout:
     header: Rect
     body: Rect
     footer: Rect
-    rects: dict       # name -> Rect (region pixels, scroll applied)
-    targets: dict     # hit target id -> Rect
-    spans: dict       # body target id -> (top, bottom) in content pixels, unscrolled
+    rects: dict
+    targets: dict
+    spans: dict
     body_h: float
     content_h: float
     max_scroll: float
     scroll: float
-    feedback: list    # word-wrapped feedback lines; empty when there is no error
-    current: tuple    # the "Current:" label under the point count and under the degree
+    feedback: list
+    current: tuple
 
 
 def layout(region_w, region_h, scale, measure, feedback_text="", scroll=0.0,
            current=("", ""), surface=False):
-    """Where everything goes in a region of this size, at this interface scale.
-
-    `measure(text, px) -> width` is the drawing font's width. The dialog is centred and
-    clamped to the region with a margin, so it never sits off the edge. Its body scrolls
-    when the region is too short (``overflow-y: auto``). Content is laid
-    out top-down in content pixels and then placed with the scroll offset applied.
-    """
     s = float(scale)
     if not s > 0:
         raise ValueError("interface scale must be positive")
-    width = max(1.0, min(DIALOG_W * s, region_w - 2 * EDGE_X * s))
-    inner = width - 2 * PAD_X * s
-    col = (inner - COL_GAP * s) / 2
-    col_x = (PAD_X * s, PAD_X * s + col + COL_GAP * s)
-    x_in = PAD_X * s
-
-    def lh(key):
-        return FS[key] * LINE * s
-
-    field_rows = (("point_u", "degree_u"), ("point_v", "degree_v")) if surface else (("point", "degree"),)
-    checks = SURFACE_CHECKS if surface else CHECKS
-    body_targets = SURFACE_BODY_TARGETS if surface else BODY_TARGETS
-    items = {}              # name -> (x within dialog, top in content, width, height)
-    y = 15 * s
-    items["mini"] = (x_in, y, inner, lh("mini"))
-    y += lh("mini") + 9 * s
-    for row_ids in field_rows:
-        for rid, cx in zip(row_ids, col_x):
-            title_h = lh("label")
-            box_top = y + title_h + 6 * s
-            items[rid + "_title"] = (cx, y, col, title_h)
-            items[rid + "_box"] = (cx, box_top, col, FIELD_H * s)
-            items[rid] = (cx, y, col, title_h + 6 * s + FIELD_H * s)
-            items[rid + "_current"] = (cx, box_top + FIELD_H * s + CURRENT_GAP * s, col,
-                                       lh("hint"))
-        y += lh("label") + 6 * s + FIELD_H * s + CURRENT_GAP * s + lh("hint") + 17 * s
-    for rid in checks:
-        items[rid] = (x_in, y, inner, OPTION_H * s)
-        y += OPTION_H * s + OPTION_GAP * s
-    y += 17 * s - OPTION_GAP * s
-    lines = printdialog.wrap(feedback_text, inner - 20 * s,
-                             lambda t: measure(t, FS["feedback"] * s))
-    if lines:
-        fb_h = len(lines) * lh("feedback") + 18 * s
-        items["feedback"] = (x_in, y, inner, fb_h)
-        y += fb_h + 15 * s
-    adv_h = 2 * s + 20 * s + lh("adv_title") + 5 * s + lh("adv_state")
-    items["advanced"] = (x_in, y, inner, adv_h)
-    content_h = y + adv_h + 13 * s
-
-    header_h, footer_h = HEADER_H * s, FOOTER_H * s
-    height = max(1.0, min(content_h + header_h + footer_h, region_h - 2 * EDGE_Y * s))
-    available = height - header_h - footer_h
-    # Float drift from the height arithmetic must not create a phantom scroll range.
-    body_h = content_h if available >= content_h - 1e-6 else max(0.0, available)
-    max_scroll = max(0.0, content_h - body_h)
-    scroll = min(max(0.0, float(scroll)), max_scroll)
-
-    left = (region_w - width) / 2.0
-    bottom = (region_h - height) / 2.0
-    dialog = Rect(left, bottom, width, height)
-    header = Rect(left, bottom + height - header_h, width, header_h)
-    footer = Rect(left, bottom, width, footer_h)
-    body = Rect(left, bottom + footer_h, width, body_h)
-
-    def place(name):
-        xl, top, w, h = items[name]
-        return Rect(left + xl, body.top - top + scroll - h, w, h)
-
-    rects = {name: place(name) for name in items}
-    spans = {}
-    targets = {}
-    for name in body_targets:
-        if name in items:
-            targets[name] = rects[name]
-            spans[name] = (items[name][1], items[name][1] + items[name][3])
-    if "feedback" in items:
-        spans["feedback"] = (items["feedback"][1],
-                             items["feedback"][1] + items["feedback"][3])
-    title_top = header.top - 15 * s
-    icon = Rect(left + PAD_X * s, title_top - 34 * s, 34 * s, 34 * s)
-    text_x = icon.right + 10 * s
-    text_w = width - (text_x - left) - PAD_X * s - 25 * s
-    title = Rect(text_x, title_top - lh("title"), text_w, lh("title"))
-    rects.update(icon=icon, title=title,
-                 subtitle=Rect(text_x, title.y - 2 * s - lh("sub"), text_w, lh("sub")),
-                 close=Rect(left + width - PAD_X * s + 2 * s - 25 * s,
-                            header.top - 14 * s - 25 * s, 25 * s, 25 * s))
-    targets["close"] = rects["close"]
-    ok_w, cancel_w, gap = 110 * s, 92 * s, 8 * s
-    # A narrow dialog shrinks both buttons together rather than pushing one out of it.
-    room = max(0.0, width - 2 * PAD_X * s - gap)
-    shrink = min(1.0, room / (ok_w + cancel_w))
-    ok_w, cancel_w = ok_w * shrink, cancel_w * shrink
-    button_y = footer.y + (footer_h - BUTTON_H * s) / 2
-    rects["ok"] = Rect(left + width - PAD_X * s - ok_w, button_y, ok_w, BUTTON_H * s)
-    rects["cancel"] = Rect(rects["ok"].x - gap - cancel_w, button_y, cancel_w,
-                           BUTTON_H * s)
-    targets["ok"], targets["cancel"] = rects["ok"], rects["cancel"]
-    return Layout(s, dialog, header, body, footer, rects, targets, spans, body_h,
-                  content_h, max_scroll, scroll, lines, tuple(current))
+    res = _call(0, _OP_LAYOUT, {
+        "region_w": float(region_w), "region_h": float(region_h), "scale": s,
+        "feedback_text": feedback_text or "", "scroll": float(scroll),
+        "current": [str(v) for v in current], "surface": bool(surface),
+    }, measure_fn=measure)
+    return Layout(
+        res["scale"], _rect(res["dialog"]), _rect(res["header"]), _rect(res["body"]),
+        _rect(res["footer"]),
+        {k: _rect(v) for k, v in res["rects"].items()},
+        {k: _rect(v) for k, v in res["targets"].items()},
+        {k: (v[0], v[1]) for k, v in res["spans"].items()},
+        res["body_h"], res["content_h"], res["max_scroll"], res["scroll"],
+        list(res["feedback"]), tuple(res["current"]),
+    )
 
 
 def hit(lay, x, y):
-    """What is under (x, y): a target id, ``"panel"`` (inside, no control), ``"scrim"``
-    (outside the dialog), or None when the point is outside the region."""
-    for name in ("close", "cancel", "ok"):
-        if lay.targets[name].contains(x, y):
-            return name
-    if lay.body.contains(x, y):
-        for name, rect in lay.targets.items():
-            if name not in ("close", "cancel", "ok") and rect.contains(x, y):
-                return name
-        return "panel"
-    if lay.dialog.contains(x, y):
-        return "panel"
-    return "scrim"
+    return _call(0, _OP_HIT, {
+        "targets": {k: _rect_dict(v) for k, v in lay.targets.items()},
+        "body": _rect_dict(lay.body), "dialog": _rect_dict(lay.dialog),
+        "x": float(x), "y": float(y),
+    })["target"]
 
 
 def scroll_for(lay, target):
-    """The scroll offset that brings body target `target` fully into the body."""
-    top, bottom = lay.spans[target]
-    scroll = lay.scroll
-    if top < scroll:
-        scroll = top
-    elif bottom > scroll + lay.body_h:
-        scroll = bottom - lay.body_h
-    return min(max(0.0, scroll), lay.max_scroll)
+    return _call(0, _OP_SCROLL_FOR, {
+        "spans": {k: [v[0], v[1]] for k, v in lay.spans.items()},
+        "scroll": lay.scroll, "body_h": lay.body_h, "max_scroll": lay.max_scroll,
+        "target": target,
+    })["scroll"]
 
 
 def fit(text, width, size, measure):
-    """`text`, ellipsised so that it is no wider than `width`."""
-    if width <= 0:
-        return ""
-    if measure(text, size) <= width:
-        return text
-    while text and measure(text + "…", size) > width:
-        text = text[:-1]
-    return text + "…" if text else ""
+    return _call(0, _OP_FIT, {
+        "text": str(text), "width": float(width), "size": float(size),
+    }, measure_fn=measure)["text"]
 
 
 # ---------------------------------------------------------------------------
-# state and interaction (events only; drawing never calls these)
+# host lifecycle & event glue (state owned by Rust handle)
 # ---------------------------------------------------------------------------
+
+class _FieldView:
+    """Read-only view of a Rust-owned TextField inside RebuildPopup."""
+
+    def __init__(self, snap):
+        self.text = snap["text"]
+        self.caret = snap["caret"]
+        sel = snap["selection"]
+        self._sel = (sel[0], sel[1]) if sel is not None else None
+
+    def selection(self):
+        return self._sel
+
 
 class _Popup:
     def __init__(self, pane_key, draft, handler):
+        lib = _library()
+        raw = json.dumps({
+            "point_count": draft.point_count, "degree": draft.degree,
+            "surface": draft.surface,
+            "point_count_u": draft.point_count_u, "degree_u": draft.degree_u,
+            "point_count_v": draft.point_count_v, "degree_v": draft.degree_v,
+            "delete_input": draft.delete_input, "current_layer": draft.current_layer,
+            "preserve_tangents": draft.preserve_tangents, "last_report": draft.last_report,
+        }, separators=(",", ":")).encode("utf-8")
+        in_buf = C.create_string_buffer(raw, len(raw))
+        handle = C.c_uint64(0)
+        status = lib.narwhal_ui_rebuild_popup_create(in_buf, len(raw), C.byref(handle))
+        if status != _STATUS_OK or not handle.value:
+            raise RuntimeError(f"narwhal_ui_rebuild_popup_create failed: status={status}")
+        self._handle = handle.value
+        self._finalizer = weakref.finalize(self, _destroy_handle, lib, handle.value)
         self.pane_key = pane_key
         self.window_key = workspace_overlay.window_key()
         self.draft = draft
         self.handler = handler
         self.surface = bool(getattr(draft, "surface", False))
-        field_specs = SURFACE_FIELDS if self.surface else FIELDS
-        self.fields = {rid: textfield.TextField(str(getattr(draft, spec[0])),
-                                                multiline=False, max_chars=MAX_FIELD_CHARS)
-                       for rid, spec in field_specs.items()}
-        self.focus = "point_u" if self.surface else "point"
-        self.hover = None
-        self.drag = False
-        self.scroll = 0.0
-        self.field_error = None     # (rid, message) for a value that did not commit
-        self.error = ""             # the last OK failure
+        self._apply_snapshot(_call(self._handle, _OP_SYNC_STATE, {}))
+
+    def _apply_snapshot(self, snap):
+        d = snap["draft"]
+        for attr in ("point_count_u", "degree_u", "point_count_v", "degree_v"):
+            setattr(self.draft, attr, d[attr])
+        self.draft.point_count = d["point_count"]
+        self.draft.degree = d["degree"]
+        self.draft.delete_input = d["delete_input"]
+        self.draft.current_layer = d["current_layer"]
+        self.draft.preserve_tangents = d["preserve_tangents"]
+        self.draft.last_report = d["last_report"]
+        self.focus = snap["focus"]
+        self.hover = snap["hover"]
+        self.drag = snap["drag"]
+        self._scroll = snap["scroll"]
+        fe = snap["field_error"]
+        self._field_error = (fe[0], fe[1]) if fe is not None else None
+        self._error = snap["error"]
+        self._feedback_text = snap["feedback_text"]
+        self._feedback_is_error = snap["feedback_is_error"]
+        self.fields = {rid: _FieldView(snap[rid]) for rid in _field_specs(self)}
+
+    @property
+    def field_error(self):
+        return self._field_error
+
+    @field_error.setter
+    def field_error(self, value):
+        payload = None if value is None else [str(value[0]), str(value[1])]
+        self._apply_snapshot(_call(self._handle, _OP_SYNC_STATE, {"field_error": payload}))
+
+    @property
+    def error(self):
+        return self._error
+
+    @error.setter
+    def error(self, value):
+        self._apply_snapshot(_call(self._handle, _OP_SYNC_STATE, {"error": str(value)}))
+
+    @property
+    def scroll(self):
+        return self._scroll
+
+    @scroll.setter
+    def scroll(self, value):
+        self._apply_snapshot(_call(self._handle, _OP_SYNC_STATE, {"scroll": float(value)}))
+
+    def destroy(self):
+        if self._finalizer.alive:
+            self._finalizer()
+        self._handle = 0
 
 
 def is_open():
@@ -423,10 +426,7 @@ def _pane_region(ui, key):
 
 
 def open(ui):
-    """Open the popup over the modeling workspace, for the Rebuild window `ui` has queued.
-
-    Returns True when it opened. The window must be current (same document); a stale
-    window is cleared and reported as False. Nothing in the document changes."""
+    """Open the popup over the modeling workspace for the queued Rebuild window."""
     global _popup
     import bpy
 
@@ -453,12 +453,13 @@ def open(ui):
 
 
 def close(ui):
-    """Remove this popup's draw handler and forget its draft. No document change."""
+    """Remove this popup's draw handler, release its Rust handle, and forget its draft."""
     global _popup
     st = _popup
     if st is None:
         return
     _popup = None
+    st.destroy()
     import bpy
 
     bpy.types.Window.draw_handler_remove(st.handler)
@@ -466,6 +467,11 @@ def close(ui):
     if window is not None and window.get("operator") is st.draft:
         window["operator"] = None
     ui._tag_redraw_viewports()
+
+
+def _counts_payload(ui):
+    counts = (ui._rebuild_window or {}).get("counts")
+    return None if counts is None else [[int(v) for v in row] for row in counts]
 
 
 def _layout(st, ui, region_w, region_h, scroll=None):
@@ -482,229 +488,72 @@ def _measure(ui, size):
     return lambda t: (ui._text_width(t + "|", size) - guard) if t else 0.0
 
 
-def _caret_index(st, ui, lay, rid, x):
-    box = lay.rects[rid + "_box"]
-    field = st.fields[rid]
-    text = field.text
-    return textfield.index_at([(0, len(text))], text, x - (box.x + 9 * lay.scale), 0,
-                              _measure(ui, FS["field"] * lay.scale))
-
-
 def _signature(st, ui):
     window = ui._rebuild_window or {}
-    d = st.draft
-    field_texts = tuple(st.fields[rid].text for rid in st.fields)
-    return (st.focus, st.hover, st.scroll, st.drag, st.field_error, st.error,
-            field_texts, d.point_count, d.degree, d.point_count_u, d.degree_u,
-            d.point_count_v, d.degree_v, d.delete_input, d.current_layer,
-            d.preserve_tangents, window.get("message"), len(window.get("preview") or ()))
+    return _call(st._handle, _OP_SIGNATURE, {
+        "window_message": window.get("message"),
+        "preview_len": len(window.get("preview") or ()),
+    })["signature"]
 
 
 def _field_specs(st):
     return SURFACE_FIELDS if st.surface else FIELDS
 
-
 def _check_specs(st):
     return SURFACE_CHECKS if st.surface else CHECKS
-
 
 def _focus_order(st):
     return SURFACE_FOCUS_ORDER if st.surface else FOCUS_ORDER
 
-
-def _sync(st):
-    """Show the committed draft values, except in a field that holds a bad entry."""
-    for rid, spec in _field_specs(st).items():
-        if st.field_error is not None and st.field_error[0] == rid:
-            continue
-        want = str(getattr(st.draft, spec[0]))
-        if st.fields[rid].text != want:
-            st.fields[rid].set_text(want)
-
-
-def _commit(st, ui, rid):
-    """Validate and apply the text of count field `rid`. Returns True when it is valid."""
-    attr, label, lo, hi, last = _field_specs(st)[rid]
-    value, problem = parse_count(st.fields[rid].text, lo, hi, label)
-    if problem is not None:
-        st.field_error = (rid, problem)
-        return False
-    if st.field_error is not None and st.field_error[0] == rid:
-        st.field_error = None
-    if value != getattr(st.draft, attr):
-        setattr(st.draft, attr, value)
-        st.error = ""
-        # The operator's own coupling: Point count = Degree + 1, last set wins. It also
-        # clears the preview, which no longer matches the settings.
-        ui._rebuild_counts_changed(st.draft, None, last)
-    _sync(st)
-    return True
-
-
-def _leave(st, ui):
-    if st.focus in _field_specs(st):
-        _commit(st, ui, st.focus)
-
-
-def _toggle(st, ui, rid):
-    attr = _check_specs(st)[rid][0]
-    setattr(st.draft, attr, not getattr(st.draft, attr))
-    st.error = ""
-    if rid == "tangent" and ui._rebuild_window is not None:
-        # The preserved tangents change the fit, so the shown preview is stale.
-        ui._rebuild_window["preview"] = ()
-        ui._rebuild_window["message"] = "Settings changed"
-
-
-
-def _ok(st, ui, context):
-    _leave(st, ui)
-    if st.field_error is not None:
-        return
-    st.draft.last_report = ""
-    ui._rebuild_window["operator"] = st.draft
-    # The operator commits one Undo step, or refuses with the document changed; either
-    # way it clears the window, and only then does the popup close.
-    result = ui.NARWHAL_OT_rebuild_dialog.execute(st.draft, context)
-    if result == {"FINISHED"} or ui._rebuild_window is None:
-        close(ui)
-    else:
-        st.error = st.draft.last_report or "Rebuild was cancelled."
-
-
-def _cancel(st, ui):
-    ui.NARWHAL_OT_rebuild_dialog.cancel(st.draft, None)
-    close(ui)
-
-
-def _activate(st, ui, context, rid):
-    if rid in ("close", "cancel"):
-        _cancel(st, ui)
-    elif rid == "ok":
-        _ok(st, ui, context)
-    elif rid in _check_specs(st):
-        _toggle(st, ui, rid)
-
-
-def _focus(st, ui, rid):
-    """Make `rid` the focused control, committing the field that had focus."""
-    if rid != st.focus:
-        _leave(st, ui)
-        st.focus = rid
-
-
-def _click(st, ui, context, lay, x, y, shift):
-    target = hit(lay, x, y)
-    if target in _field_specs(st):
-        was_focused = st.focus == target
-        _focus(st, ui, target)
-        st.fields[target].set_caret(_caret_index(st, ui, lay, target, x),
-                                    select=shift and was_focused)
-        st.drag = True
-    elif target in _check_specs(st) or target == "ok":
-        _focus(st, ui, target)
-        _activate(st, ui, context, target)
-    elif target in ("close", "cancel", "scrim"):
-        _cancel(st, ui)
-
-
-def _step_focus(st, ui, region_w, region_h, step):
-    _leave(st, ui)
-    order = _focus_order(st)
-    st.focus = order[(order.index(st.focus) + step) % len(order)]
-    lay = _layout(st, ui, region_w, region_h)
-    if st.focus in lay.spans:
-        st.scroll = scroll_for(lay, st.focus)
-    if st.focus in _field_specs(st):
-        st.fields[st.focus].select_all()
-
-
-def _edited(st, rid):
-    if st.field_error is not None and st.field_error[0] == rid:
-        st.field_error = None
-
-
-def _set_clipboard(context, text):
-    if text and context is not None:
-        context.window_manager.clipboard = text
-
-
-def _field_key(st, ui, context, rid, kind, ch, shift):
-    field = st.fields[rid]
-    if kind == "enter":
-        _commit(st, ui, rid)
-    elif kind in ("char", "paste", "space"):
-        text = " " if kind == "space" else "".join(c for c in ch if c.isprintable())
-        if text:
-            field.insert(text)
-            _edited(st, rid)
-    elif kind in ("back", "delete", "cut"):
-        if kind == "cut":
-            _set_clipboard(context, field.cut())
-        elif kind == "back":
-            field.backspace()
-        else:
-            field.delete()
-        _edited(st, rid)
-    elif kind in ("left", "right"):
-        field.move(-1 if kind == "left" else 1, select=shift)
-    elif kind == "home":
-        field.home(select=shift)
-    elif kind == "end":
-        field.end(select=shift)
-    elif kind == "select_all":
-        field.select_all()
-    elif kind == "copy":
-        _set_clipboard(context, field.selected_text())
-
-
-def _key(st, ui, context, region_w, region_h, kind, ch, shift):
-    if kind == "esc":
-        _cancel(st, ui)
-    elif kind in ("tab", "down", "up"):
-        backward = kind == "up" or (kind == "tab" and shift)
-        _step_focus(st, ui, region_w, region_h, -1 if backward else 1)
-    elif st.focus in _field_specs(st):
-        _field_key(st, ui, context, st.focus, kind, ch, shift)
-    elif kind in ("enter", "space"):
-        _activate(st, ui, context, st.focus)
-
-
-def _pointer(st, ui, context, region, event, etype, value):
-    x = event.mouse_x - region.x
-    y = event.mouse_y - region.y
-    inside = 0 <= x < region.width and 0 <= y < region.height
-    lay = _layout(st, ui, region.width, region.height)
-    st.scroll = lay.scroll
-    hoverable = SURFACE_HOVERABLE if st.surface else HOVERABLE
-    if etype in ("MOUSEMOVE", "INBETWEEN_MOUSEMOVE"):
-        target = hit(lay, x, y) if inside else None
-        st.hover = target if target in hoverable else None
-        if st.drag and st.focus in _field_specs(st):
-            st.fields[st.focus].set_caret(_caret_index(st, ui, lay, st.focus, x),
-                                          select=True)
-    elif etype == "LEFTMOUSE":
-        if value == "RELEASE":
-            st.drag = False
-        elif value in ("PRESS", "DOUBLE_CLICK") and inside:
-            _click(st, ui, context, lay, x, y, bool(getattr(event, "shift", False)))
-    elif etype in ("WHEELUPMOUSE", "WHEELDOWNMOUSE") and inside and lay.body.contains(x, y):
-        step = -SCROLL_STEP if etype == "WHEELUPMOUSE" else SCROLL_STEP
-        st.scroll = _layout(st, ui, region.width, region.height,
-                            scroll=st.scroll + step * lay.scale).scroll
+def _dispatch_actions(st, ui, context, actions):
+    for act in actions:
+        kind = act["kind"]
+        if kind == "counts_changed":
+            ui._rebuild_counts_changed(st.draft, None, act["last_set"])
+        elif kind == "clear_preview":
+            if ui._rebuild_window is not None:
+                ui._rebuild_window["preview"] = ()
+                ui._rebuild_window["message"] = "Settings changed"
+        elif kind == "set_clipboard":
+            if act["text"] and context is not None:
+                context.window_manager.clipboard = act["text"]
+        elif kind == "execute_cancel":
+            ui.NARWHAL_OT_rebuild_dialog.cancel(st.draft, None)
+            close(ui)
+            return
+        elif kind == "execute_ok":
+            st.draft.last_report = ""
+            ui._rebuild_window["operator"] = st.draft
+            result = ui.NARWHAL_OT_rebuild_dialog.execute(st.draft, context)
+            if not st._handle or _popup is not st:
+                return
+            post = _call(st._handle, _OP_POST_OK_RESULT, {
+                "finished": result == {"FINISHED"},
+                "window_cleared": ui._rebuild_window is None,
+                "last_report": st.draft.last_report,
+            })
+            st._apply_snapshot(post["state"])
+            if any(a["kind"] == "close" for a in post["actions"]):
+                close(ui)
+                return
 
 
 def handle_event(ui, event, context=None):
-    """Consume an input event while the popup is open. Returns True when it was consumed.
-
-    Timers, window events and bare modifier keys pass through. Everything else is
-    consumed while the popup is open, so the viewport beneath cannot act on it. A window
-    that is no longer current closes the popup and lets the event pass."""
+    """Consume an input event while the popup is open via Rust state machine."""
     st = _popup
     etype = getattr(event, "type", "")
     value = getattr(event, "value", "")
+    ctrl = bool(getattr(event, "ctrl", False))
+    alt = bool(getattr(event, "alt", False))
+    shift = bool(getattr(event, "shift", False))
+    ch = getattr(event, "ascii", "") or ""
+    route_info = _call(0, _OP_CLASSIFY_EVENT, {
+        "is_open": st is not None, "release_pending": _release_pending[0],
+        "etype": etype, "value": value, "ctrl": ctrl, "alt": alt, "ascii": ch,
+    })
+    route = route_info["route"]
     if st is None:
-        if _release_pending[0] and etype == "LEFTMOUSE" and value == "RELEASE":
+        if route == "consume_release":
             _release_pending[0] = False
             return True
         return False
@@ -713,7 +562,7 @@ def handle_event(ui, event, context=None):
         return False
     if not workspace_overlay.belongs_to(st.window_key):
         return False
-    if etype.startswith(("TIMER", "WINDOW_", "FILE_")) or etype in MODIFIER_TYPES:
+    if route == "passthrough":
         return False
     region = _pane_region(ui, st.pane_key)
     if region is None:
@@ -725,36 +574,43 @@ def handle_event(ui, event, context=None):
         context = bpy.context
     before = _signature(st, ui)
     errors_before = (st.field_error, st.error)
-    if etype in MOUSE_TYPES:
-        _pointer(st, ui, context, region, event, etype, value)
-    elif value != "RELEASE":
-        ctrl = bool(getattr(event, "ctrl", False))
-        alt = bool(getattr(event, "alt", False))
-        shift = bool(getattr(event, "shift", False))
-        ch = getattr(event, "ascii", "") or ""
-        kind = KEY_KINDS.get(etype)
-        if kind is None and ctrl and etype in CTRL_KINDS:
-            kind = CTRL_KINDS[etype]
-        if kind is None and ch and ch.isprintable() and not ctrl and not alt:
-            kind = "char"
-        if kind == "paste":
-            ch = getattr(getattr(context, "window_manager", None), "clipboard", "") or ""
-        if kind is not None:
-            _key(st, ui, context, region.width, region.height, kind, ch, shift)
+    if route == "mouse":
+        res = _call(st._handle, _OP_HANDLE_POINTER, {
+            "region_w": float(region.width), "region_h": float(region.height),
+            "scale": float(ui._ui_scale()), "counts": _counts_payload(ui),
+            "etype": etype, "value": value,
+            "x": float(event.mouse_x - region.x), "y": float(event.mouse_y - region.y),
+            "shift": shift,
+        }, measure_fn=ui._text_width)
+        st._apply_snapshot(res["state"])
+        _dispatch_actions(st, ui, context, res["actions"])
+    elif route == "key":
+        key_ch = (getattr(getattr(context, "window_manager", None), "clipboard", "") or ""
+                  if route_info["needs_clipboard"] else route_info["ch"])
+        res = _call(st._handle, _OP_HANDLE_KEY, {
+            "region_w": float(region.width), "region_h": float(region.height),
+            "scale": float(ui._ui_scale()), "counts": _counts_payload(ui),
+            "kind": route_info["kind"], "ch": key_ch, "shift": shift,
+        }, measure_fn=ui._text_width)
+        st._apply_snapshot(res["state"])
+        _dispatch_actions(st, ui, context, res["actions"])
     if _popup is None:
         if etype == "LEFTMOUSE" and value in ("PRESS", "DOUBLE_CLICK"):
             _release_pending[0] = True
         return True
     if (st.field_error, st.error) != errors_before and (st.field_error or st.error):
-        # A new error must be readable even in a short viewport, where the body scrolls.
-        st.scroll = scroll_for(_layout(st, ui, region.width, region.height), "feedback")
+        res = _call(st._handle, _OP_SCROLL_FEEDBACK, {
+            "region_w": float(region.width), "region_h": float(region.height),
+            "scale": float(ui._ui_scale()), "counts": _counts_payload(ui),
+        }, measure_fn=ui._text_width)
+        st._apply_snapshot(res["state"])
     if _signature(st, ui) != before:
         ui._tag_redraw_viewports()
     return True
 
 
 # ---------------------------------------------------------------------------
-# drawing (reads state only)
+# drawing (reads state only; GPU/BLF host glue)
 # ---------------------------------------------------------------------------
 
 def _palette():
@@ -853,15 +709,14 @@ def _paint_header(lay, st, pal, p):
     for x, y in ((3, 17.7), (12.8, 13.6), (20.4, 5.3)):
         p.glyph(glyphs.disc(*f(x, y), 1.2 * s, segments=10), pal["accent"])
     _label(p, lay.rects["title"], "Rebuild", FS["title"] * s, pal["text_strong"])
-    _label(p, lay.rects["subtitle"], SURFACE_SUBTITLE if st.surface else SUBTITLE,
-           FS["sub"] * s, pal["text_muted"])
-    close = lay.rects["close"]
+    _label(p, lay.rects["subtitle"], SURFACE_SUBTITLE if st.surface else SUBTITLE, FS["sub"] * s, pal["text_muted"])
+    close_r = lay.rects["close"]
     if st.focus == "close":
-        _ring(p, close, 5 * s, pal["header"], pal["accent"], s)
+        _ring(p, close_r, 5 * s, pal["header"], pal["accent"], s)
     hovered = st.hover == "close"
     if hovered:
-        p.round(close.x, close.y, close.right, close.top, 5 * s, pal["chip"])
-    cx, cy, d = close.x + close.w / 2, close.y + close.h / 2, 4.5 * s
+        p.round(close_r.x, close_r.y, close_r.right, close_r.top, 5 * s, pal["chip"])
+    cx, cy, d = close_r.x + close_r.w / 2, close_r.y + close_r.h / 2, 4.5 * s
     p.glyph(glyphs.segment(cx - d, cy - d, cx + d, cy + d, 1.6 * s) +
             glyphs.segment(cx - d, cy + d, cx + d, cy - d, 1.6 * s),
             pal["text_strong"] if hovered else pal["text_muted"])
@@ -911,7 +766,6 @@ def _paint_check(lay, st, pal, p, rid):
     colour = pal["text_strong"] if st.hover == rid else pal["text"]
     _label(p, Rect(row.x + 24 * s, row.y, row.w - 24 * s, row.h), label, FS["label"] * s,
            colour)
-
 
 
 def _paint_body(lay, st, pal, p, ui):
@@ -1046,7 +900,7 @@ class _GpuPainter:
     def rect(self, x0, y0, x1, y1, colour):
         self.shader.bind()
         self.ui._draw_rect(self.shader, x0 + self.x, y0 + self.y,
-                                   x1 + self.x, y1 + self.y, colour)
+                           x1 + self.x, y1 + self.y, colour)
 
     def round(self, x0, y0, x1, y1, radius, fill, border=None, border_width=1.0):
         self.shader.bind()
@@ -1059,14 +913,15 @@ class _GpuPainter:
 
     def text(self, x, y, text, size, colour):
         self.ui._draw_text(x + self.x, y + self.y, text, size, colour)
-        self.gpu.state.blend_set("ALPHA")   # blf.draw switches blending off
+        self.gpu.state.blend_set("ALPHA")
 
     def text_width(self, text, size):
         return self.ui._text_width(text, size)
 
     def clip(self, x0, y0, x1, y1):
         self.gpu.state.scissor_test_set(True)
-        self.gpu.state.scissor_set(int(x0 + self.x), int(y0 + self.y), max(0, int(math.ceil(x1 - x0))),
+        self.gpu.state.scissor_set(int(x0 + self.x), int(y0 + self.y),
+                                   max(0, int(math.ceil(x1 - x0))),
                                    max(0, int(math.ceil(y1 - y0))))
 
     def unclip(self):
@@ -1078,8 +933,6 @@ def _draw(ui):
     st = _popup
     if st is None:
         return
-    import bpy
-
     if not workspace_overlay.belongs_to(st.window_key):
         return
     region = _pane_region(ui, st.pane_key)
