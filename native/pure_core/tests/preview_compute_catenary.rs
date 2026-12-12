@@ -504,3 +504,269 @@ fn c_abi_pointer_alignment_overflow_aliasing_and_refusal_transaction() {
     assert!(pos.iter().all(|&v| v == 99.0));
     assert!(off.iter().all(|&v| v == 88));
 }
+
+#[test]
+fn c_abi_maybe_uninit_outputs_succeed_on_query_and_packet_write() {
+    use std::mem::MaybeUninit;
+
+    let points = [-1.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0];
+    let cursor = [0.0_f64, -0.543_080_634_815_243_7, 0.0];
+
+    // Pass 1: genuinely uninitialized metadata for size query.
+    let mut meta_query = MaybeUninit::<PreviewCatenaryMeta>::uninit();
+    let status_query = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            points.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            meta_query.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_query, -3);
+    let queried = unsafe { meta_query.assume_init() };
+    assert_eq!(
+        queried,
+        PreviewCatenaryMeta {
+            values: 65 * 3,
+            rows: 1
+        }
+    );
+
+    // Pass 2: genuinely uninitialized MaybeUninit output arrays & metadata -> OK (0).
+    let mut uninit_pos = [MaybeUninit::<f64>::uninit(); 195];
+    let mut uninit_off = [MaybeUninit::<usize>::uninit(); 2];
+    let mut uninit_meta = MaybeUninit::<PreviewCatenaryMeta>::uninit();
+    let status_ok = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            points.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            uninit_pos.as_mut_ptr().cast::<f64>(),
+            uninit_pos.len(),
+            uninit_off.as_mut_ptr().cast::<usize>(),
+            uninit_off.len(),
+            uninit_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_ok, 0);
+
+    let meta = unsafe { uninit_meta.assume_init() };
+    assert_eq!(meta, queried);
+    let offsets = [unsafe { uninit_off[0].assume_init() }, unsafe {
+        uninit_off[1].assume_init()
+    }];
+    assert_eq!(offsets, [0, 65]);
+
+    let positions: Vec<f64> = uninit_pos
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert!(positions.iter().all(|v| v.is_finite()));
+    assert_eq!([positions[0], positions[1], positions[2]], [-1.0, 0.0, 0.0]);
+    assert_eq!(
+        [
+            positions[64 * 3],
+            positions[64 * 3 + 1],
+            positions[64 * 3 + 2]
+        ],
+        [1.0, 0.0, 0.0]
+    );
+    assert_point_close(
+        [
+            positions[32 * 3],
+            positions[32 * 3 + 1],
+            positions[32 * 3 + 2],
+        ],
+        [0.0, -0.543_080_634_815_243_7, 0.0],
+        1.0e-12,
+        "maybe_uninit midpoint",
+    );
+
+    // Stage 2 (2 points) into uninitialized buffers -> OK (0).
+    let mut stage2_pos = [MaybeUninit::<f64>::uninit(); 9];
+    let mut stage2_off = [MaybeUninit::<usize>::uninit(); 2];
+    let mut stage2_meta = MaybeUninit::<PreviewCatenaryMeta>::uninit();
+    let status_stage2 = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            points.as_ptr(),
+            2,
+            cursor.as_ptr(),
+            stage2_pos.as_mut_ptr().cast::<f64>(),
+            stage2_pos.len(),
+            stage2_off.as_mut_ptr().cast::<usize>(),
+            stage2_off.len(),
+            stage2_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_stage2, 0);
+    assert_eq!(
+        unsafe { stage2_meta.assume_init() },
+        PreviewCatenaryMeta { values: 9, rows: 1 }
+    );
+    assert_eq!(
+        [unsafe { stage2_off[0].assume_init() }, unsafe {
+            stage2_off[1].assume_init()
+        }],
+        [0, 3]
+    );
+    let stage2_vals: Vec<f64> = stage2_pos
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(
+        stage2_vals,
+        vec![
+            -1.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            -0.543_080_634_815_243_7,
+            0.0
+        ]
+    );
+
+    // Stage 0 (empty) into uninitialized metadata -> OK (0).
+    let mut empty_meta = MaybeUninit::<PreviewCatenaryMeta>::uninit();
+    let status_empty = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            std::ptr::null(),
+            0,
+            cursor.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            empty_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_empty, 0);
+    assert_eq!(
+        unsafe { empty_meta.assume_init() },
+        PreviewCatenaryMeta { values: 0, rows: 0 }
+    );
+}
+
+#[test]
+fn c_abi_maybe_uninit_short_and_error_sentinel_controls() {
+    use std::mem::MaybeUninit;
+
+    const POS_SENTINEL_BITS: u64 = 0x5A5A_5A5A_5A5A_5A5A;
+    const OFF_SENTINEL: usize = 0xDEAD_BEEF;
+    const META_SENTINEL: PreviewCatenaryMeta = PreviewCatenaryMeta {
+        values: 321,
+        rows: 123,
+    };
+
+    let points = [-1.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0];
+    let cursor = [0.0_f64, -0.543_080_634_815_243_7, 0.0];
+
+    // Short positions capacity (-3) publishes metadata and preserves sentinel bytes.
+    let mut short_pos = [MaybeUninit::new(f64::from_bits(POS_SENTINEL_BITS)); 194];
+    let mut short_off = [MaybeUninit::new(OFF_SENTINEL); 2];
+    let mut short_meta = MaybeUninit::<PreviewCatenaryMeta>::uninit();
+    let status_short_pos = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            points.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            short_pos.as_mut_ptr().cast::<f64>(),
+            short_pos.len(),
+            short_off.as_mut_ptr().cast::<usize>(),
+            short_off.len(),
+            short_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_short_pos, -3);
+    assert_eq!(
+        unsafe { short_meta.assume_init() },
+        PreviewCatenaryMeta {
+            values: 195,
+            rows: 1
+        }
+    );
+    assert!(short_pos
+        .iter()
+        .all(|s| unsafe { s.assume_init() }.to_bits() == POS_SENTINEL_BITS));
+    assert!(short_off
+        .iter()
+        .all(|s| unsafe { s.assume_init() } == OFF_SENTINEL));
+
+    // Short row_offsets capacity (-3) publishes metadata and preserves sentinel bytes.
+    let mut full_pos = [MaybeUninit::new(f64::from_bits(POS_SENTINEL_BITS)); 195];
+    let mut tiny_off = [MaybeUninit::new(OFF_SENTINEL); 1];
+    let mut tiny_meta = MaybeUninit::<PreviewCatenaryMeta>::uninit();
+    let status_short_off = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            points.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            full_pos.as_mut_ptr().cast::<f64>(),
+            full_pos.len(),
+            tiny_off.as_mut_ptr().cast::<usize>(),
+            tiny_off.len(),
+            tiny_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_short_off, -3);
+    assert_eq!(
+        unsafe { tiny_meta.assume_init() },
+        PreviewCatenaryMeta {
+            values: 195,
+            rows: 1
+        }
+    );
+    assert!(full_pos
+        .iter()
+        .all(|s| unsafe { s.assume_init() }.to_bits() == POS_SENTINEL_BITS));
+    assert_eq!(unsafe { tiny_off[0].assume_init() }, OFF_SENTINEL);
+
+    // Input error (-2) leaves all sentinel outputs including metadata untouched.
+    let bad_cursor = [0.0_f64, f64::NAN, 0.0];
+    let mut err_off = [MaybeUninit::new(OFF_SENTINEL); 2];
+    let mut err_meta = MaybeUninit::new(META_SENTINEL);
+    let status_err_input = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            points.as_ptr(),
+            3,
+            bad_cursor.as_ptr(),
+            full_pos.as_mut_ptr().cast::<f64>(),
+            full_pos.len(),
+            err_off.as_mut_ptr().cast::<usize>(),
+            err_off.len(),
+            err_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_err_input, -2);
+    assert_eq!(unsafe { err_meta.assume_init() }, META_SENTINEL);
+    assert!(full_pos
+        .iter()
+        .all(|s| unsafe { s.assume_init() }.to_bits() == POS_SENTINEL_BITS));
+    assert!(err_off
+        .iter()
+        .all(|s| unsafe { s.assume_init() } == OFF_SENTINEL));
+
+    // Output-vs-output overlap (-1) leaves all sentinel outputs untouched.
+    let mut shared = [MaybeUninit::new(0usize); 64];
+    let status_overlap = unsafe {
+        narwhal_pure_core_preview_catenary_v1(
+            points.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            shared.as_mut_ptr().cast::<f64>(),
+            16,
+            shared.as_mut_ptr().cast::<usize>(),
+            2,
+            err_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status_overlap, -1);
+    assert_eq!(unsafe { err_meta.assume_init() }, META_SENTINEL);
+    assert!(shared.iter().all(|s| unsafe { s.assume_init() } == 0));
+}

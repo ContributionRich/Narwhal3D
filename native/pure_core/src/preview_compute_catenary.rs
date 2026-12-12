@@ -6,7 +6,8 @@
 //! and preserves explicit guide outcomes for degenerate gravity, unequal-height
 //! endpoints, off-midspan cursors, and non-positive sag.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 use crate::coil::solve_symmetric_catenary_parameter;
 
@@ -169,14 +170,14 @@ pub fn preview_catenary_rows(points: &[Point], cursor: Point) -> Result<Vec<Vec<
     }
 }
 
-fn span_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
+    }
+    if len == 0 {
+        return Some((0, 0));
     }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
     Some((start, end))
@@ -192,16 +193,19 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 /// - Status `-1`: null, misaligned, overflowing, or overlapping pointer/span. No outputs written.
 /// - Status `-2`: invalid point count, nonfinite coordinate, or arithmetic failure. No outputs written.
 /// - Status `-3`: `positions_capacity` or `row_offsets_capacity` is smaller than required;
-///   publishes required `PreviewCatenaryMeta` into `*metadata` without writing `positions` or `row_offsets`.
+///   publishes required `PreviewCatenaryMeta` into `metadata` without writing `positions` or `row_offsets`.
 ///
 /// When `rows > 0`, `row_offsets` receives `rows + 1` monotonically non-decreasing point offsets
 /// starting at `0` and ending at `values / 3`. When `rows == 0`, required capacities are `0`.
 ///
 /// # Safety
 ///
-/// All non-empty input and output spans must reference live, aligned, disjoint caller-owned
-/// allocations for their declared lengths. `cursor` must reference 3 readable `f64` values and
-/// `metadata` must reference 1 writable `PreviewCatenaryMeta`.
+/// All non-empty input spans (`points` when `point_count > 0`, and `cursor`) must reference live,
+/// aligned, readable, initialized caller-owned `f64` allocations for their declared lengths.
+/// All non-empty output spans (`positions` when `positions_capacity > 0`, `row_offsets` when
+/// `row_offsets_capacity > 0`, and `metadata` for 1 `PreviewCatenaryMeta`) must reference live,
+/// aligned, writable, pairwise-disjoint caller-owned allocations (including disjoint from all
+/// input spans); uninitialized (`MaybeUninit`) output storage is supported.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_catenary_v1(
@@ -214,85 +218,61 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_catenary_v1(
     row_offsets_capacity: usize,
     metadata: *mut PreviewCatenaryMeta,
 ) -> i32 {
-    let Some(meta_range) = span_range(metadata, 1) else {
+    let Some(meta_range) = byte_range(metadata.cast_const(), 1) else {
         return ERR_POINTER;
     };
-    let Some(cursor_range) = span_range(cursor, 3) else {
+    let Some(cursor_range) = byte_range(cursor, 3) else {
         return ERR_POINTER;
     };
-    if overlaps(meta_range, cursor_range) {
+    let Some(points_values) = point_count.checked_mul(3) else {
         return ERR_POINTER;
+    };
+    let Some(points_range) = byte_range(points, points_values) else {
+        return ERR_POINTER;
+    };
+    let Some(positions_range) = byte_range(positions.cast_const(), positions_capacity) else {
+        return ERR_POINTER;
+    };
+    let Some(offsets_range) = byte_range(row_offsets.cast_const(), row_offsets_capacity) else {
+        return ERR_POINTER;
+    };
+
+    let input_ranges = [cursor_range, points_range];
+    let output_ranges = [meta_range, positions_range, offsets_range];
+    for (i, &out_i) in output_ranges.iter().enumerate() {
+        for &out_j in output_ranges.iter().skip(i + 1) {
+            if overlaps(out_i, out_j) {
+                return ERR_POINTER;
+            }
+        }
+        for &in_k in &input_ranges {
+            if overlaps(out_i, in_k) {
+                return ERR_POINTER;
+            }
+        }
     }
-
-    let points_values = match point_count.checked_mul(3) {
-        Some(v) => v,
-        None => return ERR_POINTER,
-    };
-    let points_range = if point_count > 0 {
-        let Some(r) = span_range(points, points_values) else {
-            return ERR_POINTER;
-        };
-        if overlaps(meta_range, r) {
-            return ERR_POINTER;
-        }
-        Some(r)
-    } else {
-        None
-    };
-
-    let positions_range = if positions_capacity > 0 {
-        let Some(r) = span_range(positions.cast_const(), positions_capacity) else {
-            return ERR_POINTER;
-        };
-        if overlaps(r, meta_range) || overlaps(r, cursor_range) {
-            return ERR_POINTER;
-        }
-        if let Some(pr) = points_range {
-            if overlaps(r, pr) {
-                return ERR_POINTER;
-            }
-        }
-        Some(r)
-    } else {
-        None
-    };
-
-    let offsets_range = if row_offsets_capacity > 0 {
-        let Some(r) = span_range(row_offsets.cast_const(), row_offsets_capacity) else {
-            return ERR_POINTER;
-        };
-        if overlaps(r, meta_range) || overlaps(r, cursor_range) {
-            return ERR_POINTER;
-        }
-        if let Some(pr) = points_range {
-            if overlaps(r, pr) {
-                return ERR_POINTER;
-            }
-        }
-        if let Some(pos_r) = positions_range {
-            if overlaps(r, pos_r) {
-                return ERR_POINTER;
-            }
-        }
-        Some(r)
-    } else {
-        None
-    };
-    let _ = offsets_range;
 
     if point_count > MAX_CATENARY_PREVIEW_INPUT_POINTS {
         return ERR_INPUT;
     }
 
-    let cursor_slice = unsafe { std::slice::from_raw_parts(cursor, 3) };
-    let cursor_pt = [cursor_slice[0], cursor_slice[1], cursor_slice[2]];
+    let Some(cursor_slice) = (unsafe { crate::checked_slice(cursor, 3) }) else {
+        return ERR_POINTER;
+    };
+    let &[cx, cy, cz] = cursor_slice else {
+        return ERR_POINTER;
+    };
+    let cursor_pt = [cx, cy, cz];
 
+    let Some(pts_slice) = (unsafe { crate::checked_slice(points, points_values) }) else {
+        return ERR_POINTER;
+    };
     let mut picked = Vec::with_capacity(point_count);
-    if point_count > 0 {
-        let pts_slice = unsafe { std::slice::from_raw_parts(points, points_values) };
-        for chunk in pts_slice.chunks_exact(3) {
-            picked.push([chunk[0], chunk[1], chunk[2]]);
-        }
+    for chunk in pts_slice.chunks_exact(3) {
+        let &[px, py, pz] = chunk else {
+            return ERR_INPUT;
+        };
+        picked.push([px, py, pz]);
     }
 
     let rows = match preview_catenary_rows(&picked, cursor_pt) {
@@ -329,45 +309,54 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_catenary_v1(
     };
 
     if positions_capacity < total_values || row_offsets_capacity < required_offsets {
+        // SAFETY: `metadata` was validated via `raw_span_is_valid` / `byte_range` and is
+        // disjoint from all inputs and other outputs. `ptr::write` initializes potentially
+        // uninitialized caller storage without forming `&mut PreviewCatenaryMeta`.
         unsafe {
-            *metadata = meta;
+            ptr::write(metadata, meta);
         }
         return ERR_CAPACITY;
     }
 
-    if total_values > 0 {
-        let out_pos = unsafe { std::slice::from_raw_parts_mut(positions, total_values) };
-        let mut cursor_idx = 0usize;
-        for row in &rows {
-            for pt in row {
-                if let Some(slot) = out_pos.get_mut(cursor_idx..cursor_idx + 3) {
-                    slot[0] = pt[0];
-                    slot[1] = pt[1];
-                    slot[2] = pt[2];
-                } else {
-                    return ERR_INPUT;
-                }
-                cursor_idx += 3;
-            }
+    let mut flat_positions = Vec::with_capacity(total_values);
+    for row in &rows {
+        for pt in row {
+            flat_positions.extend_from_slice(pt);
         }
     }
+    if flat_positions.len() != total_values {
+        return ERR_INPUT;
+    }
 
+    let mut offsets_vec = Vec::with_capacity(required_offsets);
     if required_offsets > 0 {
-        let out_off = unsafe { std::slice::from_raw_parts_mut(row_offsets, required_offsets) };
-        let mut running_points = 0usize;
-        if let Some(first) = out_off.first_mut() {
-            *first = 0;
+        let mut running_points: usize = 0;
+        offsets_vec.push(0);
+        for row in &rows {
+            let Some(next) = running_points.checked_add(row.len()) else {
+                return ERR_INPUT;
+            };
+            running_points = next;
+            offsets_vec.push(running_points);
         }
-        for (idx, row) in rows.iter().enumerate() {
-            running_points += row.len();
-            if let Some(slot) = out_off.get_mut(idx + 1) {
-                *slot = running_points;
-            }
+        if offsets_vec.len() != required_offsets {
+            return ERR_INPUT;
         }
     }
 
+    // SAFETY: All output spans (`positions`, `row_offsets`, `metadata`) were validated via
+    // `raw_span_is_valid` / `byte_range`, have sufficient capacity, and are pairwise disjoint
+    // from each other and from all inputs. Publishing via `ptr::copy_nonoverlapping` and
+    // `ptr::write` supports uninitialized (`MaybeUninit`) caller-owned output storage without
+    // forming `&mut [T]` or `&mut PreviewCatenaryMeta`.
     unsafe {
-        *metadata = meta;
+        if total_values > 0 {
+            ptr::copy_nonoverlapping(flat_positions.as_ptr(), positions, total_values);
+        }
+        if required_offsets > 0 {
+            ptr::copy_nonoverlapping(offsets_vec.as_ptr(), row_offsets, required_offsets);
+        }
+        ptr::write(metadata, meta);
     }
     0
 }
