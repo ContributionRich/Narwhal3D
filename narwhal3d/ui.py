@@ -2494,6 +2494,27 @@ def reset_cplanes():
     _tag_redraw_viewports()
 
 
+def all_viewport_cplanes():
+    """`[(pane_key, CPlane), ...]` for every live VIEW_3D viewport."""
+    return [(_pane_key(area), get_cplane(area)) for area in _view3d_areas()]
+
+
+def set_all_cplanes(planes):
+    """Apply `{pane_key: CPlane}` to live VIEW_3D viewports.
+
+    Returns the list of pane keys that were actually updated (empty when none).
+    """
+    live = {_pane_key(area) for area in _view3d_areas()}
+    applied = []
+    for key, plane in planes.items():
+        if key in live and plane is not None:
+            _cplane_overrides[key] = plane
+            applied.append(key)
+    if applied:
+        _tag_redraw_viewports()
+    return applied
+
+
 def print_view_spec(area=None):
     """The active (or given) viewport as a `print2d.View`, for Print / 2-D export.
 

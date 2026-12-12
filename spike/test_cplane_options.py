@@ -306,6 +306,28 @@ def _run_native_and_history_tests():
             th_ovf = True
         check(th_ovf, "DLL Through refuses overflowing coordinate offsets cleanly")
 
+        # 5b. Move origin (All=Yes / Origin) preserves orientation to 1e-12 & rejects non-finite
+        for label, base_pl in (
+            ("Top", cplane.WORLD_TOP),
+            ("Front", cplane.WORLD_FRONT),
+            ("Right", cplane.WORLD_RIGHT),
+        ):
+            mv = native_ops.cplane_move_origin(base_pl, (3.0, 4.0, 5.0))
+            check(
+                _is_orthonormal(mv, tol=1e-12)
+                and _vec_close(mv.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                and _vec_close(mv.xaxis, base_pl.xaxis, tol=1e-12)
+                and _vec_close(mv.yaxis, base_pl.yaxis, tol=1e-12)
+                and _vec_close(mv.zaxis, base_pl.zaxis, tol=1e-12),
+                f"DLL move_origin moves {label} origin to (3,4,5) keeping axes to 1e-12",
+            )
+        mv_nan = False
+        try:
+            native_ops.cplane_move_origin(cplane.WORLD_TOP, (3.0, float("nan"), 5.0))
+        except ValueError:
+            mv_nan = True
+        check(mv_nan, "DLL move_origin refuses non-finite target origin")
+
         # 6. Missing library refuses explicitly with no Python fallback (frame ops & history)
         saved_env = os.environ.get("NARWHAL_PURE_CORE")
         try:
@@ -1037,6 +1059,23 @@ def _run_command_tests():
                 self.planes[self.vp] = plane
                 return True
 
+            def all_viewport_cplanes(self):
+                if self.reject_set:
+                    return []
+                return list(self.planes.items())
+
+            def set_all_cplane_origins(self, origin):
+                if self.reject_set or not self.planes:
+                    return []
+                ops = commands.CPlaneCmd._native_cplane_ops()
+                updates = [
+                    (key, prev, ops.cplane_move_origin(prev, origin))
+                    for key, prev in self.planes.items()
+                ]
+                for key, _prev, nxt in updates:
+                    self.planes[key] = nxt
+                return updates
+
             def active_view_frame(self):
                 return self.view_frame
 
@@ -1053,7 +1092,7 @@ def _run_command_tests():
                 msg, done = cmd.feed(line, ctx)
             return cmd, msg, done
 
-        # 1. Exact prompt & World identity & All=Yes refusal preserved
+        # 1. Exact prompt & World identity & All=Yes toggle acceptance
         ctx = _MockCtx(cplane.WORLD_TOP)
         cmd, msg, done = drive([], ctx)
         p0 = cmd.prompt
@@ -1065,10 +1104,11 @@ def _run_command_tests():
                 "Undo  Redo ):"
             )
             and not d_all
-            and "All=Yes" in (m_all or "")
-            and not cmd.opt["All"]
+            and m_all == "All=Yes"
+            and cmd.opt["All"] is True
+            and "All=Yes" in cmd.prompt
             and ctx.active_cplane() == cplane.WORLD_TOP,
-            "CPlane prompt matches measured contract and All=Yes explicitly refuses",
+            "CPlane prompt matches measured contract and All=Yes toggles on without premature change",
         )
 
         # 2. 3Point + Undo + Redo sequence
@@ -1423,6 +1463,230 @@ def _run_command_tests():
             and d_nredo and ctx_ncp.active_cplane() == cplane.WORLD_TOP,
             "NamedCPlane Restore records in shared Rust CPlaneHistory, clears stale Redo, and Undo restores Front",
         )
+
+        # 12. Issue #509: CPlane All=Yes moves origin across all 4 standard viewports
+        std_frames = {
+            "Top": cplane.WORLD_TOP,
+            "Front": cplane.WORLD_FRONT,
+            "Right": cplane.WORLD_RIGHT,
+            "Perspective": cplane.WORLD_TOP,
+        }
+        ctx_all = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_all.planes = dict(std_frames)
+        _, m_all_yes, d_all_yes = drive(["All=Yes", "3,4,5"], ctx_all)
+        all_ok = d_all_yes and m_all_yes is None
+        for vp_name, orig_frame in std_frames.items():
+            got = ctx_all.planes[vp_name]
+            all_ok = (
+                all_ok
+                and _is_orthonormal(got, tol=1e-12)
+                and _vec_close(got.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                and _vec_close(got.xaxis, orig_frame.xaxis, tol=1e-12)
+                and _vec_close(got.yaxis, orig_frame.yaxis, tol=1e-12)
+                and _vec_close(got.zaxis, orig_frame.zaxis, tol=1e-12)
+            )
+        check(
+            all_ok,
+            "CPlane All=Yes moves all 4 standard viewports' origins to (3,4,5) preserving axes to 1e-12",
+        )
+
+        # Per-viewport Undo after All=Yes restores that viewport without altering others
+        ctx_all.vp = "Front"
+        _, m_all_undo, d_all_undo = drive(["Undo"], ctx_all)
+        check(
+            d_all_undo
+            and _vec_close(ctx_all.planes["Front"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Front"].xaxis, cplane.WORLD_FRONT.xaxis, tol=1e-12)
+            and _vec_close(ctx_all.planes["Front"].yaxis, cplane.WORLD_FRONT.yaxis, tol=1e-12)
+            and _vec_close(ctx_all.planes["Top"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Right"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Perspective"].origin, (3.0, 4.0, 5.0), tol=1e-12),
+            "CPlane Undo in Front after All=Yes restores Front only while other viewports keep (3,4,5)",
+        )
+
+        # All=No moves ONLY the active viewport
+        ctx_single = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_single.planes = dict(std_frames)
+        _, m_no, d_no = drive(["All=No", "3,4,5"], ctx_single)
+        check(
+            d_no and m_no is None
+            and _vec_close(ctx_single.planes["Perspective"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Top"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Front"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Right"].origin, (0.0, 0.0, 0.0), tol=1e-12),
+            "CPlane All=No moves only the active viewport origin",
+        )
+
+        # Headless (no viewport) with All=Yes reports no viewport and claims nothing
+        ctx_headless = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_headless.planes = dict(std_frames)
+        ctx_headless.reject_set = True
+        _, m_hl, d_hl = drive(["All=Yes", "3,4,5"], ctx_headless)
+        check(
+            d_hl and "no active viewport" in (m_hl or "")
+            and all(ctx_headless.planes[k] == v for k, v in std_frames.items()),
+            "CPlane All=Yes headless refuses with no active viewport and changes nothing",
+        )
+
+        # All=Yes combined with unimplemented modes (Rotate, Through, Object) refuses by name
+        ctx_modes = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_modes.planes = dict(std_frames)
+        for mode_name in ("Rotate", "Through", "Object"):
+            _, m_mode, d_mode = drive(["All=Yes", mode_name], ctx_modes)
+            check(
+                d_mode
+                and "All=Yes" in (m_mode or "")
+                and mode_name in (m_mode or "")
+                and all(ctx_modes.planes[k] == v for k, v in std_frames.items()),
+                f"CPlane All=Yes combined with {mode_name} refuses by name and changes nothing",
+            )
+
+        # 13. Real NarwhalContext.all_viewport_cplanes / set_all_cplane_origins
+        # with stubbed narwhal3d.ui (2+ panes, live-pane filtering, error propagation, headless)
+        pkg = sys.modules["narwhal3d"]
+        had_ui_mod = "narwhal3d.ui" in sys.modules
+        saved_ui_mod = sys.modules.get("narwhal3d.ui")
+        had_ui_attr = hasattr(pkg, "ui")
+        saved_ui_attr = getattr(pkg, "ui", None)
+        try:
+            panes = {
+                "Top": cplane.WORLD_TOP,
+                "Front": cplane.WORLD_FRONT,
+                "Right": cplane.WORLD_RIGHT,
+            }
+            live_keys = {"Top", "Front", "Right"}
+            ui_stub = types.ModuleType("narwhal3d.ui")
+            ui_stub.active_cplane = lambda: panes["Top"]
+            ui_stub.active_pane_key = lambda: "Top"
+            ui_stub.all_viewport_cplanes = lambda: list(panes.items())
+
+            def _stub_set_all(new_planes):
+                applied = []
+                for k, pl in new_planes.items():
+                    if k in live_keys and pl is not None:
+                        panes[k] = pl
+                        applied.append(k)
+                return applied
+
+            ui_stub.set_all_cplanes = _stub_set_all
+            sys.modules["narwhal3d.ui"] = ui_stub
+            pkg.ui = ui_stub
+
+            def _new_real_ctx():
+                obj = commands.NarwhalContext.__new__(commands.NarwhalContext)
+                obj.model = types.SimpleNamespace(_mirror_event=lambda *_a, **_k: None)
+                obj.counters = {}
+                obj.undo = types.SimpleNamespace(
+                    begin=lambda *_a, **_k: None,
+                    end=lambda *_a, **_k: None,
+                )
+                return obj
+
+            real_ctx = _new_real_ctx()
+            _, m_real, d_real = drive(["All=Yes", "3,4,5"], real_ctx)
+            hist_real = commands.CPlaneCmd._history(real_ctx)
+            real_ok = d_real and m_real is None
+            for k, orig in (("Top", cplane.WORLD_TOP), ("Front", cplane.WORLD_FRONT), ("Right", cplane.WORLD_RIGHT)):
+                got = panes[k]
+                real_ok = (
+                    real_ok
+                    and _vec_close(got.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                    and _vec_close(got.xaxis, orig.xaxis, tol=1e-12)
+                    and _vec_close(got.yaxis, orig.yaxis, tol=1e-12)
+                    and hist_real.peek_undo(k) is not None
+                )
+            check(
+                real_ok,
+                "Real NarwhalContext.set_all_cplane_origins updates all 3 stubbed ui panes and records history",
+            )
+
+            # Non-live pane skipped by ui.set_all_cplanes is excluded from updates and history
+            panes["Closed"] = cplane.WORLD_TOP
+            real_ctx2 = _new_real_ctx()
+            updates_live = real_ctx2.set_all_cplane_origins((7.0, 8.0, 9.0))
+            updated_keys = [k for k, _p, _n in updates_live]
+            _, m_live, d_live = drive(["All=Yes", "10,11,12"], real_ctx2)
+            hist_live = commands.CPlaneCmd._history(real_ctx2)
+            check(
+                updated_keys == ["Top", "Front", "Right"]
+                and "Closed" not in updated_keys
+                and d_live and m_live is None
+                and _vec_close(panes["Closed"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+                and hist_live.peek_undo("Closed") is None
+                and hist_live.peek_undo("Front") is not None,
+                "Non-live pane skipped by ui.set_all_cplanes is excluded from updates and history",
+            )
+            panes.pop("Closed", None)
+
+            # Real Rust error propagates (never swallowed as [] / 'no active viewport')
+            rust_err_raised = False
+            try:
+                real_ctx.set_all_cplane_origins((float("nan"), 0.0, 0.0))
+            except ValueError:
+                rust_err_raised = True
+            check(
+                rust_err_raised,
+                "Real NarwhalContext.set_all_cplane_origins propagates Rust ValueError instead of returning []",
+            )
+
+            # Real ui errors propagate (never swallowed as [] / 'no active viewport')
+            def _boom_query():
+                raise RuntimeError("ui query boom")
+
+            def _boom_apply(_planes):
+                raise RuntimeError("ui apply boom")
+
+            ui_stub.all_viewport_cplanes = _boom_query
+            query_err_ok = False
+            try:
+                real_ctx.all_viewport_cplanes()
+            except RuntimeError as exc:
+                query_err_ok = "ui query boom" in str(exc)
+            _, m_qerr, d_qerr = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                query_err_ok
+                and d_qerr
+                and "ui query boom" in (m_qerr or "")
+                and "no active viewport" not in (m_qerr or ""),
+                "Real ui.all_viewport_cplanes error propagates and is not reported as no active viewport",
+            )
+
+            ui_stub.all_viewport_cplanes = lambda: list(panes.items())
+            ui_stub.set_all_cplanes = _boom_apply
+            apply_err_ok = False
+            try:
+                real_ctx.set_all_cplane_origins((1.0, 2.0, 3.0))
+            except RuntimeError as exc:
+                apply_err_ok = "ui apply boom" in str(exc)
+            _, m_aerr, d_aerr = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                apply_err_ok
+                and d_aerr
+                and "ui apply boom" in (m_aerr or "")
+                and "no active viewport" not in (m_aerr or ""),
+                "Real ui.set_all_cplanes error propagates and is not reported as no active viewport",
+            )
+
+            # True headless case: ui reports no viewports -> [] and 'no active viewport'
+            ui_stub.all_viewport_cplanes = lambda: []
+            ui_stub.set_all_cplanes = _stub_set_all
+            _, m_empty, d_empty = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                real_ctx.all_viewport_cplanes() == []
+                and real_ctx.set_all_cplane_origins((1.0, 2.0, 3.0)) == []
+                and d_empty
+                and "no active viewport" in (m_empty or ""),
+                "True headless case (no live viewports) returns [] and reports no active viewport",
+            )
+        finally:
+            if had_ui_mod:
+                sys.modules["narwhal3d.ui"] = saved_ui_mod
+            else:
+                sys.modules.pop("narwhal3d.ui", None)
+            if had_ui_attr:
+                pkg.ui = saved_ui_attr
+            elif hasattr(pkg, "ui"):
+                delattr(pkg, "ui")
 
 
 def main():

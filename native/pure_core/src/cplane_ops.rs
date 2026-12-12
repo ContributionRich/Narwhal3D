@@ -292,6 +292,19 @@ pub fn cplane_surface_tangent(
         .ok_or(ERR_DEGENERATE)
 }
 
+/// `Origin` / `All=Yes`: replace `frame.origin` with `new_origin`, preserving orientation.
+pub fn cplane_move_origin(frame: &[f64; 9], new_origin: [f64; 3]) -> Result<CPlaneFrame, i32> {
+    if !finite3(new_origin) {
+        return Err(ERR_DEGENERATE);
+    }
+    let f = validate_frame(frame)?;
+    Ok(CPlaneFrame {
+        origin: new_origin,
+        xaxis: f.xaxis,
+        yaxis: f.yaxis,
+    })
+}
+
 /// `Through`: translate `frame.origin` along `zaxis` so the plane passes through `point`.
 pub fn cplane_through(frame: &[f64; 9], point: [f64; 3]) -> Result<CPlaneFrame, i32> {
     if !finite3(point) {
@@ -628,6 +641,27 @@ pub unsafe extern "C" fn narwhal_pure_core_cplane_surface_tangent(
                 cplane_surface_tangent(p, u, v, n)
             },
         )
+    }
+}
+
+/// Replace `frame`'s origin with `new_origin` while preserving its orientation.
+///
+/// # Safety
+/// `frame` must point to 9 readable `f64`s and `new_origin` to 3 readable `f64`s; `out_frame`
+/// must point to `out_len` writable `f64`s without overlapping inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_move_origin(
+    frame: *const f64,
+    new_origin: *const f64,
+    out_frame: *mut f64,
+    out_len: usize,
+) -> i32 {
+    unsafe {
+        write_frame_out(out_frame, out_len, &[(frame, 9), (new_origin, 3)], || {
+            let f = read_f64_array::<9>(frame).ok_or(ERR_ABI)?;
+            let o = read_f64_array::<3>(new_origin).ok_or(ERR_ABI)?;
+            cplane_move_origin(&f, o)
+        })
     }
 }
 
@@ -1323,5 +1357,168 @@ mod tests {
             )
         };
         assert_eq!(rc_null, ERR_ABI);
+    }
+
+    #[test]
+    fn move_origin_preserves_axes_and_rejects_invalid() {
+        let target = [3.0, 4.0, 5.0];
+        let standard = [
+            // Top / Perspective
+            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            // Front
+            [1.0, -2.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            // Right
+            [-4.0, 7.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        ];
+        for frame in standard {
+            let orig_z = cross(
+                [frame[3], frame[4], frame[5]],
+                [frame[6], frame[7], frame[8]],
+            );
+            let moved = cplane_move_origin(&frame, target).unwrap();
+            assert_orthonormal(moved);
+            assert_eq!(moved.origin, target);
+            let new_z = cross(moved.xaxis, moved.yaxis);
+            for i in 0..3 {
+                assert!((moved.xaxis[i] - frame[3 + i]).abs() < 1e-12);
+                assert!((moved.yaxis[i] - frame[6 + i]).abs() < 1e-12);
+                assert!((new_z[i] - orig_z[i]).abs() < 1e-12);
+            }
+        }
+
+        // Non-finite target origins are rejected.
+        let top = standard[0];
+        assert_eq!(
+            cplane_move_origin(&top, [f64::NAN, 0.0, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_move_origin(&top, [0.0, f64::INFINITY, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_move_origin(&top, [0.0, 0.0, f64::NEG_INFINITY]),
+            Err(ERR_DEGENERATE)
+        );
+
+        // Degenerate or non-finite input frames are rejected.
+        let bad_non_ortho = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        assert_eq!(
+            cplane_move_origin(&bad_non_ortho, target),
+            Err(ERR_DEGENERATE)
+        );
+        let bad_nan = [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        assert_eq!(cplane_move_origin(&bad_nan, target), Err(ERR_DEGENERATE));
+    }
+
+    #[test]
+    fn move_origin_ffi_maybe_uninit_overlap_null_and_non_finite() {
+        let front = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let target = [3.0, 4.0, 5.0];
+
+        // Short MaybeUninit buffer returns ERR_SHORT without writing.
+        let mut short_buf = [MaybeUninit::<f64>::uninit(); 4];
+        let rc_short = unsafe {
+            narwhal_pure_core_cplane_move_origin(
+                front.as_ptr(),
+                target.as_ptr(),
+                short_buf.as_mut_ptr().cast::<f64>(),
+                short_buf.len(),
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT);
+
+        // Full MaybeUninit buffer returns OK and initializes all 9 doubles.
+        let mut ok_buf = [MaybeUninit::<f64>::uninit(); 9];
+        let rc_ok = unsafe {
+            narwhal_pure_core_cplane_move_origin(
+                front.as_ptr(),
+                target.as_ptr(),
+                ok_buf.as_mut_ptr().cast::<f64>(),
+                ok_buf.len(),
+            )
+        };
+        assert_eq!(rc_ok, OK);
+        let init: [f64; 9] = unsafe { std::mem::transmute(ok_buf) };
+        assert_eq!(&init[0..3], &[3.0, 4.0, 5.0]);
+        assert_eq!(&init[3..6], &[1.0, 0.0, 0.0]);
+        assert_eq!(&init[6..9], &[0.0, 0.0, 1.0]);
+
+        // Overlapping frame/out buffer is refused before any read/write.
+        let mut overlap = front;
+        let before = overlap;
+        let rc_overlap = unsafe {
+            narwhal_pure_core_cplane_move_origin(
+                overlap.as_ptr(),
+                target.as_ptr(),
+                overlap.as_mut_ptr(),
+                overlap.len(),
+            )
+        };
+        assert_eq!(rc_overlap, ERR_ABI);
+        assert_eq!(overlap, before);
+
+        // Overlapping new_origin/out buffer is refused before any read/write.
+        let mut overlap_origin = [3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let before_origin = overlap_origin;
+        let rc_overlap_origin = unsafe {
+            narwhal_pure_core_cplane_move_origin(
+                front.as_ptr(),
+                overlap_origin.as_ptr(),
+                overlap_origin.as_mut_ptr(),
+                overlap_origin.len(),
+            )
+        };
+        assert_eq!(rc_overlap_origin, ERR_ABI);
+        assert_eq!(overlap_origin, before_origin);
+
+        // Null pointers are rejected cleanly.
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_cplane_move_origin(
+                    std::ptr::null(),
+                    target.as_ptr(),
+                    ok_buf.as_mut_ptr().cast::<f64>(),
+                    9,
+                )
+            },
+            ERR_ABI
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_cplane_move_origin(
+                    front.as_ptr(),
+                    std::ptr::null(),
+                    ok_buf.as_mut_ptr().cast::<f64>(),
+                    9,
+                )
+            },
+            ERR_ABI
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_cplane_move_origin(
+                    front.as_ptr(),
+                    target.as_ptr(),
+                    std::ptr::null_mut(),
+                    9,
+                )
+            },
+            ERR_ABI
+        );
+
+        // Non-finite origin is rejected cleanly through FFI.
+        let nan_target = [3.0, f64::NAN, 5.0];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_cplane_move_origin(
+                    front.as_ptr(),
+                    nan_target.as_ptr(),
+                    ok_buf.as_mut_ptr().cast::<f64>(),
+                    9,
+                )
+            },
+            ERR_DEGENERATE
+        );
     }
 }
