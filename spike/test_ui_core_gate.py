@@ -69,6 +69,9 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_ui_view_math', 'narwhal_ui_view_scene_extent')
            'narwhal_ui_toolbar_abi', 'narwhal_ui_toolbar_apply',
            'narwhal_ui_toolbar_hit', 'narwhal_ui_toolbar_query', 'narwhal_ui_toolbar_read')
+           'narwhal_ui_viewport_chrome_abi', 'narwhal_ui_viewport_chrome_apply',
+           'narwhal_ui_viewport_chrome_cycle_tab', 'narwhal_ui_viewport_chrome_hit',
+           'narwhal_ui_viewport_chrome_read')
 
 
 def load(source=SOURCE):
@@ -111,6 +114,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_ai_panel_abi = lambda: 1
     lib.narwhal_ui_nav_abi = lambda: 1
     lib.narwhal_ui_toolbar_abi = lambda: 1
+    lib.narwhal_ui_viewport_chrome_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -261,7 +265,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 100)
+            self.assertEqual(len(before), 103)
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)

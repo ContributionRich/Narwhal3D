@@ -154,6 +154,9 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_view_math", "narwhal_ui_view_scene_extent",
     "narwhal_ui_toolbar_abi", "narwhal_ui_toolbar_apply",
     "narwhal_ui_toolbar_hit", "narwhal_ui_toolbar_query", "narwhal_ui_toolbar_read",
+    "narwhal_ui_viewport_chrome_abi", "narwhal_ui_viewport_chrome_apply",
+    "narwhal_ui_viewport_chrome_cycle_tab", "narwhal_ui_viewport_chrome_hit",
+    "narwhal_ui_viewport_chrome_read",
 )
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
@@ -185,6 +188,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/navigation.rs', 'src/navigation_ffi.rs', 'src/navigation_tests.rs',
     'src/view_math.rs',
     'src/toolbar.rs', 'src/toolbar_ffi.rs', 'src/toolbar_tests.rs',
+    'src/viewport_chrome.rs', 'src/viewport_chrome_ffi.rs', 'src/viewport_chrome_tests.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -412,6 +416,10 @@ lib.narwhal_ui_toolbar_abi.argtypes = []
 lib.narwhal_ui_toolbar_abi.restype = c.c_uint32
 if lib.narwhal_ui_toolbar_abi() != 1:
     raise RuntimeError("ui-core toolbar ABI mismatch")
+lib.narwhal_ui_viewport_chrome_abi.argtypes = []
+lib.narwhal_ui_viewport_chrome_abi.restype = c.c_uint32
+if lib.narwhal_ui_viewport_chrome_abi() != 1:
+    raise RuntimeError("ui-core viewport chrome ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

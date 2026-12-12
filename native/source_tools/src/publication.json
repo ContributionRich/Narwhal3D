@@ -2346,7 +2346,12 @@
       "native/ui_core/src/toolbar_ffi.rs",
       "native/ui_core/src/toolbar_tests.rs",
       "narwhal3d/native_toolbars.py",
-      "spike/test_ui_toolbars.py"
+      "spike/test_ui_toolbars.py",
+      "native/ui_core/src/viewport_chrome.rs",
+      "native/ui_core/src/viewport_chrome_ffi.rs",
+      "native/ui_core/src/viewport_chrome_tests.rs",
+      "narwhal3d/native_viewport_chrome.py",
+      "spike/test_ui_viewport_chrome.py"
     ]
   },
   "RUNTIME_FILES": {

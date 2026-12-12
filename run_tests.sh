@@ -411,6 +411,8 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         "$PYTHON" -B spike/test_ui_navigate_views.py
     run "Rust UI-core toolbar layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_toolbars.py
+    run "Rust UI-core viewport chrome" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_viewport_chrome.py
     run "Rust UI-core text metrics" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_core_text_metrics.py
     run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \

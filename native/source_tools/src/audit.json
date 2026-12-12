@@ -1776,7 +1776,12 @@
       "native/ui_core/src/navigation_tests.rs",
       "native/ui_core/src/view_math.rs",
       "spike/test_ui_navigate_views.py",
-      "spike/test_ui_navigate_views_gui.py"
+      "spike/test_ui_navigate_views_gui.py",
+      "narwhal3d/native_viewport_chrome.py",
+      "native/ui_core/src/viewport_chrome.rs",
+      "native/ui_core/src/viewport_chrome_ffi.rs",
+      "native/ui_core/src/viewport_chrome_tests.rs",
+      "spike/test_ui_viewport_chrome.py"
     ]
   },
   "FORBIDDEN_EXACT": {

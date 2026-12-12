@@ -662,6 +662,62 @@ uint32_t narwhal_ui_toolbar_hit(uint64_t handle, uint64_t revision,
     NarwhalToolbarHit *output, size_t output_bytes);
 uint32_t narwhal_ui_toolbar_query(uint32_t op, const uint8_t *input,
     size_t input_len, uint8_t *output, size_t capacity, size_t *required);
+/* Viewport chrome geometry ABI 1 (#369, #212): immutable revisioned draw/hit
+ * snapshots for title chip, title arrow, corner button, tab strip & wheel
+ * cycling, and Osnap panel rows.
+ * TabInput=32, OsnapInput=40, Request=272, Reply=496, Item=80, Hit=56 bytes.
+ * apply op: 0=create+publish (handle==0), 1=publish (handle!=0), 2=destroy.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/size/aliasing/argument,
+ * 2 stale handle/revision, 3 bound/range, 4 poisoned registry. */
+typedef struct NarwhalViewportChromeTabInput {
+    double text_width, explicit_x0, explicit_x1;
+    uint32_t flags, reserved;
+} NarwhalViewportChromeTabInput;
+typedef struct NarwhalViewportChromeOsnapInput {
+    double explicit_rect[4];
+    uint32_t flags, reserved;
+} NarwhalViewportChromeOsnapInput;
+typedef struct NarwhalViewportChromeRequest {
+    uint32_t op, flags;
+    double region_w, region_h, text_w, text_h, label_pad, chip_pad_x, chip_pad_y;
+    double arrow_w, arrow_half, arrow_h, corner_size, corner_inset;
+    double explicit_title_rect[4], explicit_corner_rect[4];
+    double tab_strip_x0, tab_strip_y, tab_h, tab_pad_x, tab_gap;
+    double osnap_x0, osnap_y_bottom, osnap_width, osnap_row_h, osnap_title_h;
+    double osnap_pad, osnap_box;
+    uint64_t osnap_row_count_override;
+} NarwhalViewportChromeRequest;
+typedef struct NarwhalViewportChromeReply {
+    uint64_t handle, revision, item_count, tab_count, osnap_row_count;
+    uint32_t corner_glyph_count, present_mask;
+    double baseline_y, title_rect[4], arrow_rect[4], menu_rect[4];
+    double arrow_triangle[3][2], corner_rect[4], corner_glyph_segments[6][4];
+    double osnap_panel_rect[4], osnap_header_rect[4], osnap_total_height;
+} NarwhalViewportChromeReply;
+typedef struct NarwhalViewportChromeItem {
+    uint32_t kind, flags;
+    int64_t index;
+    double rect[4], aux_rect[4];
+} NarwhalViewportChromeItem;
+typedef struct NarwhalViewportChromeHit {
+    uint32_t kind, flags;
+    int64_t index;
+    uint64_t item_index;
+    double rect[4];
+} NarwhalViewportChromeHit;
+uint32_t narwhal_ui_viewport_chrome_abi(void);
+uint32_t narwhal_ui_viewport_chrome_apply(uint64_t handle,
+    const NarwhalViewportChromeRequest *request, size_t request_bytes,
+    const NarwhalViewportChromeTabInput *tabs, size_t tab_count,
+    const NarwhalViewportChromeOsnapInput *osnap_rows, size_t osnap_count,
+    NarwhalViewportChromeReply *output, size_t output_bytes);
+uint32_t narwhal_ui_viewport_chrome_read(uint64_t handle, uint64_t revision,
+    size_t start, NarwhalViewportChromeItem *output, size_t capacity, size_t *total);
+uint32_t narwhal_ui_viewport_chrome_hit(uint64_t handle, uint64_t revision,
+    uint32_t target_mask, double x, double y,
+    NarwhalViewportChromeHit *output, size_t output_bytes);
+uint32_t narwhal_ui_viewport_chrome_cycle_tab(uint64_t handle, uint64_t revision,
+    int64_t current_index, int64_t delta, int64_t *out_index);
 
 #ifdef __cplusplus
 }

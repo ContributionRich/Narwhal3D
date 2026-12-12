@@ -81,6 +81,7 @@ from . import select
 from . import native_selection
 from . import native_pure
 from . import native_keymap_policy as _keymap_policy
+from . import native_viewport_chrome as _vchrome
 # SUB-OBJECT selection (Ctrl+Shift+click). A different chord and a different rule
 # from object selection -- the same chord both selects and deselects, so it
 # TOGGLES -- which is why it is not folded into `select.py`.
@@ -2602,22 +2603,19 @@ def draw_viewport_label(context=None):
             text_w = LABEL_FONT_SIZE * 0.6 * len(label)
             text_h = LABEL_FONT_SIZE
 
-        # `_draw_text` takes the BASELINE, and glyphs grow upward from it, so the
-        # baseline must sit a full text height below the top or the label is
-        # clipped by the top of the region. It was previously `h - LABEL_PAD`,
-        # which cut the top off every pane label.
-        baseline_y = h - LABEL_PAD - text_h
-
-        rect = views.title_rect(text_w, text_h, h, label_pad=LABEL_PAD)
-        arrow_box = views.title_arrow_rect(rect)
-        # Design reference: every title is a rounded chip holding the label and its
-        # chevron; the active pane's chip is accent blue.
-        chip = views.title_menu_rect(rect)
-        if chip is not None and fill_rgba is not None:
+        # Publish ONE Rust snapshot for this pane's title chip, title arrow, and
+        # corner button so drawing and hit testing read the exact same geometry.
+        snap = _publish_pane_chrome_snapshot(area, region, label, text_w, text_h)
+        # `_draw_text` takes the BASELINE, and glyphs grow upward from it, so
+        # `snap.baseline_y` sits a full text height below the top (`h - LABEL_PAD - text_h`)
+        # rather than `h - LABEL_PAD`, avoiding top-edge clipping.
+        baseline_y = snap.baseline_y
+        arrow_box = snap.arrow_rect
+        chip = snap.menu_rect
+        if fill_rgba is not None:
             _draw_round_rect(shader, *chip, _fpx(design.CHIP_RADIUS), fill_rgba)
         # UI design: a maximize/restore button in the top-right corner.
-        corner = views.corner_button_rect(w, h, _fpx(views.CORNER_BUTTON),
-                                          _fpx(views.CORNER_INSET))
+        corner = snap.corner_rect
         _draw_round_rect(shader, *corner, _fpx(design.CHIP_RADIUS),
                          design.rgb01(design.TITLE_CHIP_BG))
         try:
@@ -2633,17 +2631,12 @@ def draw_viewport_label(context=None):
         _draw_rects(shader, [(0, 0, w, bw), (0, h - bw, w, h), (0, 0, bw, h), (w - bw, 0, w, h)],
                     frame)
         _draw_text(LABEL_PAD, baseline_y, label, LABEL_FONT_SIZE, text_rgba)
-        # Draw the drop-down arrow for every pane, active or not:
-        # it advertises the viewport title menu, which every pane has. Same
-        # `views.title_rect` that the chip and the hit-test share, so the arrow, the
-        # chip and the clickable box cannot drift apart.
-        tri = views.title_arrow_triangle(rect)
-        if tri is not None:
-            _alpha_blend()
-            shader.bind()
-            if _pane_key(area) == _title_arrow_hover_key:
-                _draw_round_rect(shader, *arrow_box, _fpx(design.CHIP_RADIUS), (1, 1, 1, .16))
-            _draw_tri(shader, tri, text_rgba)
+        tri = snap.arrow_triangle
+        _alpha_blend()
+        shader.bind()
+        if _pane_key(area) == _title_arrow_hover_key:
+            _draw_round_rect(shader, *arrow_box, _fpx(design.CHIP_RADIUS), (1, 1, 1, .16))
+        _draw_tri(shader, tri, text_rgba)
     finally:
         # never leak blend state back into Blender's own drawing
         gpu.state.blend_set(prev_blend)
@@ -2687,11 +2680,11 @@ def _view3d_areas():
 # repeatedly gone wrong.
 # ---------------------------------------------------------------------------
 
-#: Cached strip geometry, rebuilt every draw: (x0_window, y_window, [(label,x0,x1)]).
-#: The click and wheel handlers read it, so what is hit is exactly what was drawn --
-#: the same one-source rule `views.title_rect` exists for.
+#: Cached strip geometry and shared Rust snapshot, rebuilt every draw.
 _tab_boxes = []
 _tab_strip = None
+_tab_strip_layout = None
+_tab_strip_snapshot = None
 _tabs_visible = True
 
 
@@ -2774,7 +2767,7 @@ def draw_viewport_tabs():
         return
     import bpy
 
-    global _tab_boxes, _tab_strip
+    global _tab_boxes, _tab_strip, _tab_strip_layout, _tab_strip_snapshot
 
     if not _tabs_visible:
         return
@@ -2790,7 +2783,34 @@ def draw_viewport_tabs():
     # only the bottom row draws it, and only the region that owns that bottom edge
     if abs(region.y - sy) > 2:
         return
-    boxes = views.tab_boxes(labels, _measure_tab, x0=sx0, h=views.TAB_H)
+    active = pane_label(active_pane_area())
+    if _tab_strip_layout is None:
+        _tab_strip_layout = _vchrome.ViewportChromeLayout()
+    tab_inputs = [
+        _vchrome.ViewportChromeTabInput(
+            text_width=float(_measure_tab(lbl)),
+            flags=(
+                (_vchrome.TAB_FLAG_ADD if lbl == views.TAB_ADD else 0)
+                | (_vchrome.TAB_FLAG_ACTIVE if (lbl == active and lbl != views.TAB_ADD) else 0)
+            ),
+        )
+        for lbl in labels
+    ]
+    req = _vchrome.ViewportChromeRequest(
+        flags=_vchrome.REQ_HAS_TAB_STRIP,
+        tab_strip_x0=float(sx0),
+        tab_strip_y=float(sy),
+        tab_h=float(views.TAB_H),
+        tab_pad_x=float(views.TAB_PAD_X),
+        tab_gap=float(views.TAB_GAP),
+    )
+    snap = _tab_strip_layout.publish(req, tabs=tab_inputs, tab_labels=labels)
+    boxes = [
+        (labels[it["index"]], it["rect"][0], it["rect"][2])
+        for it in snap.read_items()
+        if it["kind"] == _vchrome.ITEM_TAB
+    ]
+    _tab_strip_snapshot = snap
     _tab_strip = geom
     _tab_boxes = boxes
 
@@ -2798,7 +2818,6 @@ def draw_viewport_tabs():
     shader = _paint_shader()
     if shader is None:
         return
-    active = pane_label(active_pane_area())
     band = views.gpu_rgba(views.TAB_BAND_BG)
     act_bg = views.gpu_rgba(views.TAB_ACTIVE_BG)
     border = views.gpu_rgba(views.TAB_BORDER)
@@ -2841,17 +2860,10 @@ def get_viewport_tab_boxes():
 
 
 def viewport_tab_at(win_x, win_y):
-    """The tab label at a WINDOW-space point, or None.
-
-    Reads the boxes the draw handler recorded, so a click can only ever land on a
-    tab that was actually drawn.
-    """
-    if not _tabs_visible or _tab_strip is None or not _tab_boxes:
+    """The tab label at a WINDOW-space point, or None (reads shared Rust snapshot)."""
+    if not _tabs_visible or _tab_strip_snapshot is None:
         return None
-    _sx0, _sx1, sy, _labels = _tab_strip
-    if not (sy <= win_y < sy + views.TAB_H):
-        return None
-    return views.hit_tab(win_x, _tab_boxes)
+    return _tab_strip_snapshot.hit_tab(win_x, win_y)
 
 
 def _pane_by_label(label):
@@ -2888,16 +2900,10 @@ def viewport_tab_click(label):
 
 
 def viewport_tab_wheel(delta):
-    """Wheel over the strip. Returns the line to log, or None.
-
-    Verified: "Scroll the mouse wheel when it is over the tabs to cycle through the
-    tabs." The Add tab is skipped -- `views.cycle_tab` does that, because scrolling
-    onto a button would switch you to no viewport at all.
-    """
-    if _tab_strip is None:
+    """Wheel over the strip. Returns the line to log, or None (reads shared Rust snapshot)."""
+    if _tab_strip_snapshot is None:
         return None
-    _sx0, _sx1, _sy, labels = _tab_strip
-    want = views.cycle_tab(labels, pane_label(active_pane_area()), delta)
+    want = _tab_strip_snapshot.cycle_tab(pane_label(active_pane_area()), delta)
     if want is None:
         return None
     return viewport_tab_click(want)
@@ -2924,9 +2930,11 @@ def viewport_tab_wheel(delta):
 #: OSnap dock bar in the reference layout description, and it is in both screenshots).
 _osnap_panel_visible = True
 
-#: Geometry the panel last DREW: (x0, y_bottom, [(label, x0,y0,x1,y1)]).
+#: Geometry the panel last DREW and shared Rust snapshot.
 _osnap_panel_boxes = []
 _osnap_panel_origin = None
+_osnap_panel_layout = None
+_osnap_panel_snapshot = None
 
 
 def osnap_panel_visible():
@@ -9051,11 +9059,12 @@ def draw_osnap_panel():
     origin moves -- which is what made this a rehousing rather than a rewrite, and why
     the thirteen measured rows, their order and the colours all come through untouched.
     """
-    global _osnap_panel_boxes, _osnap_panel_origin
+    global _osnap_panel_boxes, _osnap_panel_origin, _osnap_panel_layout, _osnap_panel_snapshot
 
     if not _osnap_panel_visible:
         _osnap_panel_boxes = []
         _osnap_panel_origin = None
+        _osnap_panel_snapshot = None
         return
     context = bpy.context
     area = getattr(context, "area", None)
@@ -9075,8 +9084,35 @@ def draw_osnap_panel():
     # The Osnap panel uses the dock's live width.
     # The previous hard-coded 117 px left a dead strip whenever the divider widened.
     panel_w = max(0, region.width)
-    boxes = views.osnap_panel_boxes([r[0] for r in rows], x0, y_bottom,
-                                    width=panel_w)
+    if _osnap_panel_layout is None:
+        _osnap_panel_layout = _vchrome.ViewportChromeLayout()
+    row_labels = tuple(r[0] for r in rows)
+    osnap_inputs = [
+        _vchrome.ViewportChromeOsnapInput(
+            flags=(
+                (_vchrome.OSNAP_FLAG_ON if on else 0)
+                | (_vchrome.OSNAP_FLAG_IMPLEMENTED if implemented else 0)
+            )
+        )
+        for _lbl, on, implemented in rows
+    ]
+    req = _vchrome.ViewportChromeRequest(
+        flags=_vchrome.REQ_HAS_OSNAP_PANEL,
+        osnap_x0=float(x0),
+        osnap_y_bottom=float(y_bottom),
+        osnap_width=float(panel_w),
+        osnap_row_h=float(views.OSNAP_ROW_H),
+        osnap_title_h=float(views.OSNAP_TITLE_H),
+        osnap_pad=float(views.OSNAP_PAD),
+        osnap_box=float(views.OSNAP_BOX),
+    )
+    snap = _osnap_panel_layout.publish(req, osnap_rows=osnap_inputs, osnap_labels=row_labels)
+    row_items = [it for it in snap.read_items() if it["kind"] == _vchrome.ITEM_OSNAP_ROW]
+    boxes = [
+        (row_labels[it["index"]], it["rect"][0], it["rect"][1], it["rect"][2], it["rect"][3])
+        for it in row_items
+    ]
+    _osnap_panel_snapshot = snap
     _osnap_panel_origin = (x0, y_bottom)
     _osnap_panel_boxes = boxes
 
@@ -9087,7 +9123,7 @@ def draw_osnap_panel():
     shader = _uniform_color_shader()
     if shader is None:
         return
-    total = views.osnap_panel_height(len(rows))
+    total = snap.osnap_total_height
     bg = design.rgb01(design.OSNAP_BG)
     border = views.gpu_rgba(views.OSNAP_PANEL_BORDER)
     text_c = views.gpu_rgba(views.OSNAP_PANEL_TEXT)
@@ -9116,21 +9152,20 @@ def draw_osnap_panel():
         tick_c = design.rgb01(design.BAR_TEXT_STRONG)
         radius = max(1.0, views.OSNAP_BOX * 0.2)
         tick_specs = []
-        for (label, on, implemented), (_l, bx0, by0, bx1, _by1) in zip(rows, boxes):
-            cy = by0 - region.y + (views.OSNAP_ROW_H - views.OSNAP_BOX) // 2
-            cx = bx0 - region.x + views.OSNAP_PAD
+        for (label, on, implemented), item in zip(rows, row_items):
+            cbx0, cby0, cbx1, cby1 = item["aux_rect"]
+            cx = cbx0 - region.x
+            cy = cby0 - region.y
             shader.bind()
-            # a real checkbox: white with a strong outline when off, accent-filled
-            # with a white tick when on
-            _draw_round_rect(shader, cx, cy, cx + views.OSNAP_BOX, cy + views.OSNAP_BOX,
+            _draw_round_rect(shader, cx, cy, cbx1 - region.x, cby1 - region.y,
                              radius, box_on if on else box_off,
                              border=box_on if on else box_line)
             if on:
                 tick_specs.append(("tick", cx + views.OSNAP_BOX / 2.0,
                                    cy + views.OSNAP_BOX / 2.0,
                                    views.OSNAP_BOX * 0.62))
-            # a snap the reference CAD application offers that we do not COMPUTE keeps its row and is marked,
-            # rather than being hidden -- the same rule the menus follow
+            # A snap the reference CAD application offers that we do not compute
+            # keeps its row and is marked rather than hidden -- same rule as menus.
             name = label if implemented else f"{label} *"
             _draw_text(cx + views.OSNAP_BOX + 6,
                        cy + views.OSNAP_BOX / 2.0 - views.OSNAP_FONT_SIZE * 0.35,
@@ -9145,13 +9180,10 @@ def draw_osnap_panel():
 
 
 def osnap_panel_at(win_x, win_y):
-    """The panel row at a WINDOW-space point, or None.
-
-    Reads the boxes the draw recorded, so a click can only hit a row that was drawn.
-    """
-    if not _osnap_panel_visible or not _osnap_panel_boxes:
+    """The panel row at a WINDOW-space point, or None (reads shared Rust snapshot)."""
+    if not _osnap_panel_visible or _osnap_panel_snapshot is None:
         return None
-    return views.hit_osnap_panel_row(win_x, win_y, _osnap_panel_boxes)
+    return _osnap_panel_snapshot.hit_osnap_row(win_x, win_y)
 
 
 def _remember_snap_preferences():
@@ -20723,13 +20755,76 @@ def gumball_frame():
 # (house rule 4).
 # ---------------------------------------------------------------------------
 
-def _title_hit_rect(area, region=None):
-    """The title chip's rect in region pixels for `area`, or None.
+_pane_chrome_layouts = {}
+_pane_chrome_snapshots = {}
 
-    Measured with the same font the label is drawn with, then handed to
-    `views.title_rect` -- the SAME function the draw uses, so the box cannot drift
-    from the chip on screen.
-    """
+
+def _pane_chrome_sig(region, label):
+    return (
+        int(region.width),
+        int(region.height),
+        label,
+        float(LABEL_PAD),
+        float(views.TITLE_CHIP_PAD_X),
+        float(views.TITLE_CHIP_PAD_Y),
+        float(views.TITLE_ARROW_W),
+        float(_fpx(views.CORNER_BUTTON)),
+        bool(is_maximized()),
+    )
+
+
+def _prune_stale_pane_chrome(keep_key=None):
+    """Evict closed/split panes from `_pane_chrome_layouts` and `_pane_chrome_snapshots`."""
+    try:
+        areas = _view3d_areas()
+    except Exception:  # noqa: BLE001
+        return
+    if not areas:
+        return
+    live_keys = {_pane_key(a) for a in areas}
+    if keep_key is not None:
+        live_keys.add(keep_key)
+    stale = (set(_pane_chrome_layouts) | set(_pane_chrome_snapshots)) - live_keys
+    for k in stale:
+        _pane_chrome_snapshots.pop(k, None)
+        layout = _pane_chrome_layouts.pop(k, None)
+        if layout is not None:
+            layout.close()
+
+
+def _publish_pane_chrome_snapshot(area, region, label, text_w, text_h):
+    """Publish one immutable Rust viewport-chrome snapshot for `area`."""
+    key = _pane_key(area)
+    _prune_stale_pane_chrome(keep_key=key)
+    layout = _pane_chrome_layouts.get(key)
+    if layout is None:
+        layout = _vchrome.ViewportChromeLayout()
+        _pane_chrome_layouts[key] = layout
+    flags = _vchrome.REQ_HAS_TITLE | _vchrome.REQ_HAS_CORNER
+    if is_maximized():
+        flags |= _vchrome.REQ_MAXIMIZED
+    req = _vchrome.ViewportChromeRequest(
+        flags=flags,
+        region_w=float(region.width),
+        region_h=float(region.height),
+        text_w=float(text_w),
+        text_h=float(text_h),
+        label_pad=float(LABEL_PAD),
+        chip_pad_x=float(views.TITLE_CHIP_PAD_X),
+        chip_pad_y=float(views.TITLE_CHIP_PAD_Y),
+        arrow_w=float(views.TITLE_ARROW_W),
+        arrow_half=float(views.TITLE_ARROW_HALF),
+        arrow_h=float(views.TITLE_ARROW_H),
+        corner_size=float(_fpx(views.CORNER_BUTTON)),
+        corner_inset=float(_fpx(views.CORNER_INSET)),
+    )
+    snap = layout.publish(req)
+    _pane_chrome_snapshots[key] = (_pane_chrome_sig(region, label), snap)
+    return snap
+
+
+def _pane_chrome_snapshot(area, region=None):
+    """Return the pane's current Rust chrome snapshot, refreshing if size/label changed."""
     if area is None:
         return None
     if region is None:
@@ -20741,6 +20836,11 @@ def _title_hit_rect(area, region=None):
     if rv3d is None:
         return None
     label = quat_to_label(tuple(rv3d.view_rotation), rv3d.view_perspective)
+    key = _pane_key(area)
+    cached = _pane_chrome_snapshots.get(key)
+    sig = _pane_chrome_sig(region, label)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
     try:
         import blf
 
@@ -20749,7 +20849,13 @@ def _title_hit_rect(area, region=None):
     except Exception:  # noqa: BLE001
         text_w = LABEL_FONT_SIZE * 0.6 * len(label)
         text_h = LABEL_FONT_SIZE
-    return views.title_rect(text_w, text_h, region.height, label_pad=LABEL_PAD)
+    return _publish_pane_chrome_snapshot(area, region, label, text_w, text_h)
+
+
+def _title_hit_rect(area, region=None):
+    """The title chip's rect in region pixels for `area`, from its shared Rust snapshot."""
+    snap = _pane_chrome_snapshot(area, region)
+    return snap.title_rect if snap is not None else None
 
 
 def pane_title_at(mouse_x, mouse_y):
@@ -20757,21 +20863,19 @@ def pane_title_at(mouse_x, mouse_y):
     area, space, region = _view3d_under_mouse(mouse_x, mouse_y)
     if region is None:
         return None
-    rect = _title_hit_rect(area, region)
-    if views.hit_title(mouse_x - region.x, mouse_y - region.y, rect):
+    snap = _pane_chrome_snapshot(area, region)
+    if snap is not None and snap.hit_title_chip(mouse_x - region.x, mouse_y - region.y):
         return area, space, region
     return None
 
 
 def pane_corner_button_at(mouse_x, mouse_y):
-    """``(area, space, region)`` when the cursor is on a viewport's corner
-    maximize/restore button (UI design), else None."""
+    """``(area, space, region)`` when the cursor is on a viewport's corner button, else None."""
     area, space, region = _view3d_under_mouse(mouse_x, mouse_y)
     if region is None:
         return None
-    if views.hit_corner_button(mouse_x - region.x, mouse_y - region.y, region.width,
-                               region.height, _fpx(views.CORNER_BUTTON),
-                               _fpx(views.CORNER_INSET)):
+    snap = _pane_chrome_snapshot(area, region)
+    if snap is not None and snap.hit_corner_button(mouse_x - region.x, mouse_y - region.y):
         return area, space, region
     return None
 
@@ -20789,20 +20893,12 @@ def _title_arrow_hover_update(x, y):
 
 
 def pane_title_arrow_at(mouse_x, mouse_y):
-    """``(area, space, region)`` when the cursor is on a title's DROP-DOWN ARROW.
-
-    The title arrow exposes the existing viewport menu on left-click without changing
-    route, not a second menu.
-
-    Uses `_point_in_view3d`-style ownership through `_view3d_under_mouse` exactly as
-    `pane_title_at` does. Note the hit rect is the ARROW's, which sits just outside
-    the title chip, so a click can never be both.
-    """
+    """``(area, space, region)`` when the cursor is on a title's DROP-DOWN ARROW, else None."""
     area, space, region = _view3d_under_mouse(mouse_x, mouse_y)
     if region is None:
         return None
-    rect = _title_hit_rect(area, region)
-    if views.hit_title_arrow(mouse_x - region.x, mouse_y - region.y, rect):
+    snap = _pane_chrome_snapshot(area, region)
+    if snap is not None and snap.hit_title_arrow(mouse_x - region.x, mouse_y - region.y):
         return area, space, region
     return None
 

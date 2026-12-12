@@ -14,6 +14,7 @@ try:
     from . import design
     from . import native_display_modes
     from . import native_navigation as _native_nav
+    from . import native_viewport_chrome as _chrome
 except ImportError:  # loaded by file path (pure tests): sibling modules
     import importlib.util as _ilu
     import os as _os
@@ -36,6 +37,12 @@ except ImportError:  # loaded by file path (pure tests): sibling modules
     _native_nav = _ilu.module_from_spec(_nav_spec)
     _sys.modules.setdefault("_narwhal_native_navigation", _native_nav)
     _nav_spec.loader.exec_module(_native_nav)
+    _nvc_spec = _ilu.spec_from_file_location(
+        "narwhal_native_viewport_chrome",
+        _os.path.join(_here, "native_viewport_chrome.py"))
+    _chrome = _ilu.module_from_spec(_nvc_spec)
+    _sys.modules.setdefault("narwhal_native_viewport_chrome", _chrome)
+    _nvc_spec.loader.exec_module(_chrome)
 
 # View quaternions used for `region_3d.view_rotation`.
 VIEW_TOP = (1.0, 0.0, 0.0, 0.0)
@@ -184,50 +191,19 @@ TITLE_LABEL_PAD = design.TITLE_CHIP_INSET + TITLE_CHIP_PAD_X
 
 def title_rect(text_w, text_h, region_h,
                label_pad=None, pad_x=None, pad_y=None):
-    """The viewport title's box, as ``(x0, y0, x1, y1)`` in region pixels.
-
-    ONE function for two jobs, deliberately: it is both the chip that
-    `ui.draw_viewport_label` fills and the rect `ui.pane_title_at` hit-tests. They
-    were separate arithmetic at first, which is a drift waiting to happen -- the
-    visible title and the clickable title have to be the same rectangle or the
-    user is aiming at something that is not there.
-
-    `text_w`/`text_h` come from a real glyph measurement (`blf.dimensions`), which
-    is why they are arguments rather than computed here: this module has no fonts.
-
-    The y arithmetic follows the draw: glyphs grow UP from the baseline, so the
-    baseline sits a full text height below the top of the region.
-    """
-    # uiscale updates these globals; defaults bound at import kept padding at
-    # 1x while the text moved/scaled, producing inconsistent HiDPI title chips.
-    label_pad = TITLE_LABEL_PAD if label_pad is None else label_pad
-    pad_x = TITLE_CHIP_PAD_X if pad_x is None else pad_x
-    pad_y = TITLE_CHIP_PAD_Y if pad_y is None else pad_y
-    baseline_y = region_h - label_pad - text_h
-    return (label_pad - pad_x, baseline_y - pad_y,
-            label_pad + text_w + pad_x, baseline_y + text_h + pad_y)
+    """The viewport title's box ``(x0, y0, x1, y1)`` in region pixels (Rust-backed)."""
+    return _chrome.compute_title_rect(
+        text_w, text_h, region_h,
+        TITLE_LABEL_PAD if label_pad is None else label_pad,
+        TITLE_CHIP_PAD_X if pad_x is None else pad_x,
+        TITLE_CHIP_PAD_Y if pad_y is None else pad_y,
+    )
 
 
 def hit_title(x, y, rect):
-    """True when region pixel ``(x, y)`` is inside a :func:`title_rect` box.
+    """True when region pixel ``(x, y)`` is inside a title box (Rust-backed, inclusive)."""
+    return _chrome.hit_title(x, y, rect)
 
-    Inclusive on both edges: a click exactly on the chip's border is on the chip.
-    the reference CAD application gives no sub-pixel rule here and excluding the edge only ever loses a
-    click the user meant.
-    """
-    if rect is None:
-        return False
-    x0, y0, x1, y1 = rect
-    return x0 <= x <= x1 and y0 <= y <= y1
-
-
-# ---------------------------------------------------------------------------
-# THE TITLE'S DROP-DOWN ARROW
-#
-# The title is a first-class menu host. A small arrow exposes the same menu on a
-# left-click while right-click remains supported. Its box and triangle dimensions
-# are project UI values.
-# ---------------------------------------------------------------------------
 
 #: Arrow box width, and the triangle's half-width and height, in pixels. OURS.
 TITLE_ARROW_W = 20.0
@@ -238,92 +214,58 @@ TITLE_ARROW_BORDER = design.BORDER_STRONG
 
 
 def title_arrow_rect(rect, width=None):
-    """The arrow's own clickable box, just right of the title chip.
-
-    Returned SEPARATELY from :func:`title_rect` rather than by widening it, because
-    the two do different things on a left-click: the chip's own left-click is already
-    taken (a double-click there maximizes the pane), so the arrow needs a rect of its
-    own to be distinguishable. Right-click keeps working on both.
-    """
-    width = TITLE_ARROW_W if width is None else width   # read now: uiscale may have rescaled it
-    if rect is None:
-        return None
-    x0, y0, x1, y1 = rect
-    return (x1, y0, x1 + width, y1)
+    """The arrow's clickable box just right of the title chip (Rust-backed)."""
+    return _chrome.compute_title_arrow_rect(
+        rect, TITLE_ARROW_W if width is None else width
+    )
 
 
 def title_menu_rect(rect):
-    """Visual union of the title chip and its adjacent arrow button."""
-    arrow = title_arrow_rect(rect)
-    if rect is None or arrow is None:
-        return None
-    return (rect[0], rect[1], arrow[2], rect[3])
+    """Visual union of the title chip and its adjacent arrow button (Rust-backed)."""
+    return _chrome.compute_title_menu_rect(rect, TITLE_ARROW_W)
 
 
 def title_arrow_triangle(rect, half=None, height=None):
-    """The down-pointing triangle to draw, as three ``(x, y)`` points, or None.
-
-    Centred in :func:`title_arrow_rect`. Points DOWN, the near-universal convention
-    for "a menu drops from here" -- and the direction the reference CAD application's own draws.
-    """
-    half = TITLE_ARROW_HALF if half is None else half   # read now: uiscale may have rescaled it
-    height = TITLE_ARROW_H if height is None else height   # read now: uiscale may have rescaled it
-    box = title_arrow_rect(rect)
-    if box is None:
-        return None
-    x0, y0, x1, y1 = box
-    cx = (x0 + x1) / 2.0
-    cy = (y0 + y1) / 2.0
-    return ((cx - half, cy + height / 2.0),
-            (cx + half, cy + height / 2.0),
-            (cx, cy - height / 2.0))
+    """Down-pointing triangle centred in the arrow box (Rust-backed)."""
+    return _chrome.compute_title_arrow_triangle(
+        rect,
+        TITLE_ARROW_W,
+        TITLE_ARROW_HALF if half is None else half,
+        TITLE_ARROW_H if height is None else height,
+    )
 
 
 def hit_title_arrow(x, y, rect):
-    """True when region pixel ``(x, y)`` is on the title's drop-down arrow.
-
-    Tested against the arrow's BOX, not the triangle: a triangle is a fiddly target
-    and the reference CAD application's own arrow is clickable across its whole cell. Same inclusive-edge
-    rule as :func:`hit_title`.
-    """
-    return hit_title(x, y, title_arrow_rect(rect))
+    """True when region pixel ``(x, y)`` is on the title's drop-down arrow (Rust-backed)."""
+    return _chrome.hit_title_arrow(x, y, rect, TITLE_ARROW_W)
 
 
-#: The viewport's corner control (UI design): a maximize/restore button at the
-#: top-right, the same size and inset as the title chip so the two read as a pair.
+#: The viewport's corner control (UI design): maximize/restore button at top-right.
 CORNER_BUTTON = 20.0
 CORNER_INSET = 6.0
 
 
 def corner_button_rect(region_w, region_h, size=None, inset=None):
-    """The maximize/restore button's box in region pixels (top-right corner)."""
-    size = CORNER_BUTTON if size is None else size
-    inset = CORNER_INSET if inset is None else inset
-    x1 = float(region_w) - inset
-    y1 = float(region_h) - inset
-    return (x1 - size, y1 - size, x1, y1)
+    """The maximize/restore button's box in region pixels (Rust-backed)."""
+    return _chrome.compute_corner_button_rect(
+        region_w, region_h,
+        CORNER_BUTTON if size is None else size,
+        CORNER_INSET if inset is None else inset,
+    )
 
 
 def hit_corner_button(x, y, region_w, region_h, size=None, inset=None):
-    """True when region pixel ``(x, y)`` is on the corner maximize/restore button."""
-    return hit_title(x, y, corner_button_rect(region_w, region_h, size, inset))
+    """True when region pixel ``(x, y)`` is on the corner button (Rust-backed)."""
+    return _chrome.hit_corner_button(
+        x, y, region_w, region_h,
+        CORNER_BUTTON if size is None else size,
+        CORNER_INSET if inset is None else inset,
+    )
 
 
 def corner_glyph(rect, maximized):
-    """Outline segments ``[(p, q), ...]`` for the button's glyph: one square to
-    maximize, two offset squares to restore."""
-    x0, y0, x1, y1 = rect
-    m = (x1 - x0) * 0.28
-
-    def square(a0, b0, a1, b1):
-        return [((a0, b0), (a1, b0)), ((a1, b0), (a1, b1)),
-                ((a1, b1), (a0, b1)), ((a0, b1), (a0, b0))]
-    if not maximized:
-        return square(x0 + m, y0 + m, x1 - m, y1 - m)
-    d = (x1 - x0) * 0.12
-    return square(x0 + m - d, y0 + m - d, x1 - m - d, y1 - m - d) + [
-        ((x0 + m, y1 - m + d * 0.0 + d), (x1 - m + d, y1 - m + d)),
-        ((x1 - m + d, y1 - m + d), (x1 - m + d, y0 + m))]
+    """Outline segments for the corner maximize/restore glyph (Rust-backed)."""
+    return _chrome.compute_corner_glyph(rect, bool(maximized))
 
 
 def title_style(is_active):
@@ -415,58 +357,23 @@ def tab_labels(present=None, order=TAB_ORDER):
 
 
 def tab_boxes(labels, measure, x0=0, h=None, pad_x=None, gap=None):
-    """Lay the tabs out left to right: ``[(label, x0, x1), ...]``.
-
-    `measure(label) -> text width in pixels` is injected for the same reason
-    `cmdbar`'s option hit-testing injects one: only Blender's `blf` can measure
-    glyphs, and keeping it out of here is what makes the layout unit-testable.
-
-    Widths follow the text, so `Perspective` is wider than `Top`.
-    """
-    h = TAB_H if h is None else h   # read now: uiscale may have rescaled it
-    pad_x = TAB_PAD_X if pad_x is None else pad_x   # read now: uiscale may have rescaled it
-    gap = TAB_GAP if gap is None else gap   # read now: uiscale may have rescaled it
-    out = []
-    x = x0
-    for label in labels or ():
-        w = max(0.0, float(measure(label))) + 2 * pad_x
-        out.append((label, x, x + w))
-        x += w + gap
-    return out
+    """Lay the tabs out left to right: ``[(label, x0, x1), ...]`` (Rust-backed)."""
+    return _chrome.compute_tab_boxes(
+        labels, measure, x0,
+        TAB_H if h is None else h,
+        TAB_PAD_X if pad_x is None else pad_x,
+        TAB_GAP if gap is None else gap,
+    )
 
 
 def hit_tab(x, boxes):
-    """Which tab contains strip-x `x`, or None.
-
-    Half-open on the right so two abutting tabs cannot both claim one pixel --
-    with `gap` 0 that is a real possibility, and a click belonging to two tabs is
-    a bug that only shows up once someone sets the gap to zero.
-    """
-    for label, a, b in boxes or ():
-        if a <= x < b:
-            return label
-    return None
+    """Which tab contains strip-x `x`, or None (Rust-backed, half-open right)."""
+    return _chrome.hit_tab(x, boxes)
 
 
 def cycle_tab(labels, current, delta):
-    """The tab `delta` steps from `current`, wrapping. None when there is none.
-
-    MEASURED (commands/new_viewport_arrangements.htm, ViewportTabs): "Scroll the
-    mouse wheel when it is over the tabs to cycle through the tabs."
-
-    The Add tab is skipped: it is a button, not a viewport, and landing on it while
-    scrolling would switch you to nothing. Wrapping is OURS -- "cycle" implies it
-    and clamping would make the gesture dead at both ends.
-    """
-    real = [l for l in (labels or ()) if l != TAB_ADD]
-    if not real:
-        return None
-    if current in real:
-        i = real.index(current)
-    else:
-        i = 0 if delta > 0 else len(real) - 1
-        return real[i]
-    return real[(i + int(delta)) % len(real)]
+    """The tab `delta` steps from `current`, wrapping and skipping `+` (Rust-backed)."""
+    return _chrome.cycle_tab(labels, current, delta, add_label=TAB_ADD)
 
 
 #: The tab RIGHT-CLICK menu. MEASURED verbatim from
@@ -680,46 +587,31 @@ LAYER_DIM = (0x9A, 0x9A, 0x9A)
 
 def osnap_panel_height(n_rows=len(OSNAP_PANEL_ORDER), row_h=None,
                        title_h=None, pad=None):
-    """Total pixel height of the panel for `n_rows` rows."""
-    row_h = OSNAP_ROW_H if row_h is None else row_h   # read now: uiscale may have rescaled it
-    title_h = OSNAP_TITLE_H if title_h is None else title_h   # read now: uiscale may have rescaled it
-    pad = OSNAP_PAD if pad is None else pad   # read now: uiscale may have rescaled it
-    return title_h + pad + max(0, int(n_rows)) * row_h + pad
+    """Total pixel height of the Osnap panel for `n_rows` rows (Rust-backed)."""
+    return _chrome.compute_osnap_panel_height(
+        n_rows,
+        OSNAP_ROW_H if row_h is None else row_h,
+        OSNAP_TITLE_H if title_h is None else title_h,
+        OSNAP_PAD if pad is None else pad,
+    )
 
 
 def osnap_panel_boxes(labels, x0, y_bottom, width=None,
                       row_h=None, title_h=None, pad=None):
-    """``[(label, x0, y0, x1, y1)]`` for each row, TOP row first.
-
-    `y_bottom` is the bottom edge of the whole panel. Rows are laid out downward from
-    just under the title, so the first label in `labels` is the topmost -- which is
-    what makes the measured order visible rather than reversed.
-
-    Returned in the same order as `labels`, so a caller can zip them together.
-    """
-    width = OSNAP_PANEL_W if width is None else width   # read now: uiscale may have rescaled it
-    row_h = OSNAP_ROW_H if row_h is None else row_h   # read now: uiscale may have rescaled it
-    title_h = OSNAP_TITLE_H if title_h is None else title_h   # read now: uiscale may have rescaled it
-    pad = OSNAP_PAD if pad is None else pad   # read now: uiscale may have rescaled it
-    labels = list(labels or ())
-    total = osnap_panel_height(len(labels), row_h, title_h, pad)
-    y_top = y_bottom + total
-    out = []
-    for i, label in enumerate(labels):
-        top = y_top - title_h - pad - i * row_h
-        out.append((label, x0, top - row_h, x0 + width, top))
-    return out
+    """``[(label, x0, y0, x1, y1)]`` for each row, top row first (Rust-backed)."""
+    return _chrome.compute_osnap_panel_boxes(
+        labels, x0, y_bottom,
+        OSNAP_PANEL_W if width is None else width,
+        OSNAP_ROW_H if row_h is None else row_h,
+        OSNAP_TITLE_H if title_h is None else title_h,
+        OSNAP_PAD if pad is None else pad,
+        box_size=OSNAP_BOX,
+    )
 
 
 def hit_osnap_panel_row(x, y, boxes):
-    """Which panel row contains `(x, y)`, or None.
-
-    Half-open on the top edge so two stacked rows cannot both claim one pixel.
-    """
-    for label, x0, y0, x1, y1 in boxes or ():
-        if x0 <= x < x1 and y0 <= y < y1:
-            return label
-    return None
+    """Which panel row contains `(x, y)`, or None (Rust-backed, half-open right/top)."""
+    return _chrome.hit_osnap_panel_row(x, y, boxes)
 
 
 # ---------------------------------------------------------------------------

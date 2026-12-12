@@ -74,6 +74,10 @@ mod transcript_ffi;
 mod transcript_tests;
 mod unicode16;
 mod view_math;
+mod viewport_chrome;
+mod viewport_chrome_ffi;
+#[cfg(test)]
+mod viewport_chrome_tests;
 use editor::TextField;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
