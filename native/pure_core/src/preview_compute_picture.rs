@@ -6,9 +6,10 @@
 //! corners, live cursor, and an explicit construction-plane frame. Never produces
 //! authoritative document curves, faces, recipes, or aspect-fitted image geometry.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
-use crate::preview_primitives;
+use crate::{checked_slice, preview_primitives, raw_span_is_valid};
 
 const ERR_POINTER_OR_LAYOUT: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -178,29 +179,21 @@ pub fn compute_picture_packet(
     })
 }
 
-fn checked_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
-        return None;
-    }
-    let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if len == 0 {
         return None;
     }
     let start = ptr as usize;
+    let bytes = len.checked_mul(size_of::<T>())?;
     let end = start.checked_add(bytes)?;
     Some((start, end))
 }
 
 #[inline]
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
-}
-
-#[inline]
-fn overlaps_opt(a: (usize, usize), b: Option<(usize, usize)>) -> bool {
-    match b {
-        Some(br) => overlaps(a, br),
-        None => false,
+fn ranges_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
+    match (a, b) {
+        (Some((a0, a1)), Some((b0, b1))) => a0 < b1 && b0 < a1,
+        _ => false,
     }
 }
 
@@ -232,8 +225,11 @@ fn parse_point3(slice: &[f64]) -> Option<Point3> {
 /// - Returns `0` on success, writing `positions`, `row_offsets`, and `*metadata`.
 ///
 /// # Safety
-/// All non-empty caller-owned spans must reference valid, live readable/writable memory for
-/// the duration of the call, and writable buffers must not alias each other or any input.
+/// - All non-empty input spans (`frame`, `points`, `cursor`) must reference valid, live,
+///   initialized readable memory for the duration of the call.
+/// - `metadata` and all non-empty output spans (`positions`, `row_offsets`) must reference
+///   valid, live writable memory (may be uninitialized, e.g. `MaybeUninit`), and writable
+///   buffers must not alias each other or any input.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_picture_v1(
@@ -249,16 +245,13 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_picture_v1(
     row_offsets_capacity: usize,
     metadata: *mut PacketMetadata,
 ) -> i32 {
-    let Some(mr) = checked_range(metadata, 1) else {
+    if !raw_span_is_valid(metadata.cast_const(), 1) {
         return ERR_POINTER_OR_LAYOUT;
-    };
-    let Some(fr) = checked_range(frame, frame_len) else {
+    }
+    if frame.is_null() || !raw_span_is_valid(frame, frame_len) {
         return ERR_POINTER_OR_LAYOUT;
-    };
-    let Some(cr) = checked_range(cursor, cursor_len) else {
-        return ERR_POINTER_OR_LAYOUT;
-    };
-    if overlaps(mr, fr) || overlaps(mr, cr) {
+    }
+    if cursor.is_null() || !raw_span_is_valid(cursor, cursor_len) {
         return ERR_POINTER_OR_LAYOUT;
     }
 
@@ -271,17 +264,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_picture_v1(
     let Some(points_len) = point_count.checked_mul(3) else {
         return ERR_INPUT;
     };
-    let pr = if points_len > 0 {
-        let Some(r) = checked_range(points, points_len) else {
-            return ERR_POINTER_OR_LAYOUT;
-        };
-        if overlaps(mr, r) {
-            return ERR_POINTER_OR_LAYOUT;
-        }
-        Some(r)
-    } else {
-        None
-    };
+    if !raw_span_is_valid(points, points_len) {
+        return ERR_POINTER_OR_LAYOUT;
+    }
 
     if positions_capacity > 0 && positions.is_null() {
         return ERR_POINTER_OR_LAYOUT;
@@ -289,17 +274,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_picture_v1(
     if positions_capacity > MAX_OUTPUT_CAPACITY {
         return ERR_INPUT;
     }
-    let pos_r = if positions_capacity > 0 {
-        let Some(r) = checked_range(positions.cast_const(), positions_capacity) else {
-            return ERR_POINTER_OR_LAYOUT;
-        };
-        if overlaps(r, mr) || overlaps(r, fr) || overlaps(r, cr) || overlaps_opt(r, pr) {
-            return ERR_POINTER_OR_LAYOUT;
-        }
-        Some(r)
-    } else {
-        None
-    };
+    if !raw_span_is_valid(positions.cast_const(), positions_capacity) {
+        return ERR_POINTER_OR_LAYOUT;
+    }
 
     if row_offsets_capacity > 0 && row_offsets.is_null() {
         return ERR_POINTER_OR_LAYOUT;
@@ -307,34 +284,44 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_picture_v1(
     if row_offsets_capacity > MAX_OUTPUT_CAPACITY {
         return ERR_INPUT;
     }
-    let off_r = if row_offsets_capacity > 0 {
-        let Some(r) = checked_range(row_offsets.cast_const(), row_offsets_capacity) else {
-            return ERR_POINTER_OR_LAYOUT;
-        };
-        if overlaps(r, mr)
-            || overlaps(r, fr)
-            || overlaps(r, cr)
-            || overlaps_opt(r, pr)
-            || overlaps_opt(r, pos_r)
-        {
-            return ERR_POINTER_OR_LAYOUT;
+    if !raw_span_is_valid(row_offsets.cast_const(), row_offsets_capacity) {
+        return ERR_POINTER_OR_LAYOUT;
+    }
+
+    let mr = byte_range(metadata.cast_const(), 1);
+    let fr = byte_range(frame, frame_len);
+    let cr = byte_range(cursor, cursor_len);
+    let pr = byte_range(points, points_len);
+    let pos_r = byte_range(positions.cast_const(), positions_capacity);
+    let off_r = byte_range(row_offsets.cast_const(), row_offsets_capacity);
+
+    let input_ranges = [fr, cr, pr];
+    let output_ranges = [mr, pos_r, off_r];
+    for (i, &out_i) in output_ranges.iter().enumerate() {
+        for &out_j in &output_ranges[i + 1..] {
+            if ranges_overlap(out_i, out_j) {
+                return ERR_POINTER_OR_LAYOUT;
+            }
         }
-        Some(r)
-    } else {
-        None
-    };
-    let _ = off_r;
+        for &in_k in &input_ranges {
+            if ranges_overlap(out_i, in_k) {
+                return ERR_POINTER_OR_LAYOUT;
+            }
+        }
+    }
 
     if frame_len != 12 || cursor_len != 3 {
         return ERR_INPUT;
     }
 
-    let frame_slice = unsafe { std::slice::from_raw_parts(frame, frame_len) };
-    let cursor_slice = unsafe { std::slice::from_raw_parts(cursor, cursor_len) };
-    let points_slice = if points_len > 0 {
-        unsafe { std::slice::from_raw_parts(points, points_len) }
-    } else {
-        &[]
+    let Some(frame_slice) = (unsafe { checked_slice(frame, frame_len) }) else {
+        return ERR_POINTER_OR_LAYOUT;
+    };
+    let Some(cursor_slice) = (unsafe { checked_slice(cursor, cursor_len) }) else {
+        return ERR_POINTER_OR_LAYOUT;
+    };
+    let Some(points_slice) = (unsafe { checked_slice(points, points_len) }) else {
+        return ERR_POINTER_OR_LAYOUT;
     };
 
     let Some(parsed_frame) = parse_frame(frame_slice) else {
@@ -372,21 +359,26 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_picture_v1(
 
     if positions_capacity < meta.values || row_offsets_capacity < required_offsets {
         unsafe {
-            *metadata = meta;
+            ptr::write(metadata, meta);
         }
         return ERR_CAPACITY;
     }
+    if packet.row_offsets.len() != required_offsets {
+        return ERR_INPUT;
+    }
 
-    if meta.values > 0 {
-        let pos_out = unsafe { std::slice::from_raw_parts_mut(positions, meta.values) };
-        pos_out.copy_from_slice(&packet.positions);
-    }
-    if required_offsets > 0 {
-        let off_out = unsafe { std::slice::from_raw_parts_mut(row_offsets, required_offsets) };
-        off_out.copy_from_slice(&packet.row_offsets);
-    }
+    // SAFETY: `positions`, `row_offsets`, and `metadata` were validated via `raw_span_is_valid`,
+    // checked for sufficient capacity, and verified disjoint from every input and output span.
+    // Publishing via `ptr::copy_nonoverlapping` and `ptr::write` avoids forming `&mut [T]`
+    // over potentially uninitialized (`MaybeUninit`) caller storage.
     unsafe {
-        *metadata = meta;
+        if meta.values > 0 {
+            ptr::copy_nonoverlapping(packet.positions.as_ptr(), positions, meta.values);
+        }
+        if required_offsets > 0 {
+            ptr::copy_nonoverlapping(packet.row_offsets.as_ptr(), row_offsets, required_offsets);
+        }
+        ptr::write(metadata, meta);
     }
     0
 }

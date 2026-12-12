@@ -621,3 +621,175 @@ fn c_abi_rejects_null_misaligned_aliasing_and_bad_lengths_transactionally() {
         assert_eq!(meta, sentinel_meta);
     }
 }
+
+#[test]
+fn c_abi_publishes_to_uninitialized_maybe_uninit_outputs_and_preserves_short_error_sentinels() {
+    use std::mem::MaybeUninit;
+
+    let frame = frame_to_array(literal_control_frame());
+    let first = [12.0, 21.0, 31.0];
+    let opposite = [99.0, 24.0, 35.0];
+
+    let sentinel_meta = PacketMetadata {
+        values: 777,
+        rows: 888,
+    };
+    let sentinel_pos = [123.5_f64; 15];
+    let sentinel_off = [999_usize; 2];
+
+    unsafe {
+        // 1. Pass-1 query with uninitialized metadata -> -3 and exact initialized metadata.
+        let mut uninit_meta1 = MaybeUninit::<PacketMetadata>::uninit();
+        let rc = picture::narwhal_pure_core_preview_picture_v1(
+            frame.as_ptr(),
+            12,
+            first.as_ptr(),
+            1,
+            opposite.as_ptr(),
+            3,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            uninit_meta1.as_mut_ptr(),
+        );
+        assert_eq!(rc, -3);
+        let meta1 = uninit_meta1.assume_init();
+        assert_eq!(
+            meta1,
+            PacketMetadata {
+                values: 15,
+                rows: 1,
+            }
+        );
+
+        // 2. Short-capacity sentinel control with uninitialized metadata -> -3,
+        //    metadata initialized with required sizes, caller output sentinels untouched.
+        let mut short_pos = sentinel_pos;
+        let mut short_off = sentinel_off;
+        let mut uninit_meta_short = MaybeUninit::<PacketMetadata>::uninit();
+        let rc = picture::narwhal_pure_core_preview_picture_v1(
+            frame.as_ptr(),
+            12,
+            first.as_ptr(),
+            1,
+            opposite.as_ptr(),
+            3,
+            short_pos.as_mut_ptr(),
+            14,
+            short_off.as_mut_ptr(),
+            2,
+            uninit_meta_short.as_mut_ptr(),
+        );
+        assert_eq!(rc, -3);
+        assert_eq!(uninit_meta_short.assume_init(), meta1);
+        assert_eq!(short_pos, sentinel_pos);
+        assert_eq!(short_off, sentinel_off);
+
+        // 3. Error (-1 overlap and -2 malformed) sentinel control -> outputs & metadata untouched.
+        let mut err_meta = sentinel_meta;
+        let rc = picture::narwhal_pure_core_preview_picture_v1(
+            frame.as_ptr(),
+            12,
+            first.as_ptr(),
+            1,
+            opposite.as_ptr(),
+            3,
+            short_pos.as_mut_ptr(),
+            15,
+            short_pos.as_mut_ptr() as *mut usize,
+            2,
+            &mut err_meta,
+        );
+        assert_eq!(rc, -1);
+        assert_eq!(err_meta, sentinel_meta);
+        assert_eq!(short_pos, sentinel_pos);
+
+        let rc = picture::narwhal_pure_core_preview_picture_v1(
+            frame.as_ptr(),
+            12,
+            first.as_ptr(),
+            1,
+            opposite.as_ptr(),
+            2,
+            short_pos.as_mut_ptr(),
+            15,
+            short_off.as_mut_ptr(),
+            2,
+            &mut err_meta,
+        );
+        assert_eq!(rc, -2);
+        assert_eq!(err_meta, sentinel_meta);
+        assert_eq!(short_pos, sentinel_pos);
+        assert_eq!(short_off, sentinel_off);
+
+        // 4. Success with uninitialized MaybeUninit arrays (plus trailing sentinel slot
+        //    to verify exact write bounds with no overrun).
+        let mut uninit_pos = [MaybeUninit::<f64>::uninit(); 16];
+        uninit_pos[15] = MaybeUninit::new(-987.25);
+        let mut uninit_off = [MaybeUninit::<usize>::uninit(); 3];
+        uninit_off[2] = MaybeUninit::new(4242);
+        let mut uninit_meta2 = MaybeUninit::<PacketMetadata>::uninit();
+
+        let rc = picture::narwhal_pure_core_preview_picture_v1(
+            frame.as_ptr(),
+            12,
+            first.as_ptr(),
+            1,
+            opposite.as_ptr(),
+            3,
+            uninit_pos.as_mut_ptr().cast::<f64>(),
+            uninit_pos.len(),
+            uninit_off.as_mut_ptr().cast::<usize>(),
+            uninit_off.len(),
+            uninit_meta2.as_mut_ptr(),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(uninit_meta2.assume_init(), meta1);
+
+        let initialized_pos: Vec<f64> = uninit_pos[..15]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(
+            packet_points(&initialized_pos),
+            vec![
+                [12.0, 21.0, 31.0],
+                [12.0, 24.0, 31.0],
+                [12.0, 24.0, 35.0],
+                [12.0, 21.0, 35.0],
+                [12.0, 21.0, 31.0],
+            ]
+        );
+        assert_eq!(uninit_pos[15].assume_init(), -987.25);
+        assert_eq!(
+            [uninit_off[0].assume_init(), uninit_off[1].assume_init()],
+            [0, 5]
+        );
+        assert_eq!(uninit_off[2].assume_init(), 4242);
+
+        // 5. Empty stage with uninitialized metadata and trailing sentinel buffers -> 0,
+        //    sentinels untouched.
+        let mut empty_meta = MaybeUninit::<PacketMetadata>::uninit();
+        let rc = picture::narwhal_pure_core_preview_picture_v1(
+            frame.as_ptr(),
+            12,
+            std::ptr::null(),
+            0,
+            opposite.as_ptr(),
+            3,
+            short_pos.as_mut_ptr(),
+            short_pos.len(),
+            short_off.as_mut_ptr(),
+            short_off.len(),
+            empty_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(
+            empty_meta.assume_init(),
+            PacketMetadata { values: 0, rows: 0 }
+        );
+        assert_eq!(short_pos, sentinel_pos);
+        assert_eq!(short_off, sentinel_off);
+    }
+}
