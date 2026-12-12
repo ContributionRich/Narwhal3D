@@ -13640,8 +13640,7 @@ class ExtendCmd(Command):
             probe = bridge.make_line(origin, tuple(origin[i] + out[i] * big for i in range(3)))
             measure = lambda x: math.dist(origin, x)  # noqa: E731
         else:
-            seg = extend._end_segment(geom, extend._normalise_end(end))
-            arc = extend._try(seg, "TryGetArc")
+            arc = extend.end_arc(geom, end)
             if arc is None:
                 raise ValueError("Type=Arc needs the end being extended to be an arc")
             c, r = arc.Center, float(arc.Radius)

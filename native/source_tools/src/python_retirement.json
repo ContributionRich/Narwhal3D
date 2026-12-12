@@ -2952,6 +2952,44 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "extend-curve-geometry-python",
+      "python_file": "narwhal3d/extend.py",
+      "symbols": [
+        "_extend_by_line",
+        "_extend_polyline",
+        "_line_extension",
+        "_extend_by_arc",
+        "_arc_geometry",
+        "_check_span",
+        "_widen_arc",
+        "_continuation_arc",
+        "_orient",
+        "_normalise_end",
+        "_normalise_style",
+        "_normalise_join",
+        "_end_point_and_outward_tangent",
+        "_sub",
+        "_dist",
+        "_unit"
+      ],
+      "bytes": 13326,
+      "native_adapter": "narwhal3d/native_extend.py",
+      "native_replacement": "native/pure_core/src/extend.rs narwhal_pure_core_extend_curve_plan_v1 / narwhal_pure_core_extend_natural_style_v1 / narwhal_pure_core_extend_check_orient_v1",
+      "status": "retired",
+      "reachable": "none: retired to native/pure_core/src/extend.rs; missing native library raises NativeExtendError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_extend_curve.py",
+          "spike/test_extend_join_modes.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/extend.rs arc_delta_checked length / radius -> length: Rust unit tests and spike/test_extend_curve.py RED"
+        ]
+      },
+      "issue": 303
     }
   ]
 }

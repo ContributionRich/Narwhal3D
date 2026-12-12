@@ -48,6 +48,7 @@ pub mod dxf_approx;
 pub mod earclip;
 pub mod edgepick;
 pub mod ellipse_around_curve;
+pub mod extend;
 pub mod extrude_plan;
 pub mod fit;
 pub mod gridsnap;
