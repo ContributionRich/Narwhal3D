@@ -3,6 +3,7 @@ pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod catalog;
+pub mod clarified_parameters;
 pub mod conversation;
 pub mod curve_inspection;
 pub mod diagnostics;
@@ -575,6 +576,30 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
         } => resume_capsule::ResumeCapsule::parse_json(&capsule_json)
             .and_then(|capsule| conversation.resume_from_capsule(binding, capsule, current)),
+        Input::ClarifiedParameterTemplate {
+            token,
+            binding,
+            call_id,
+            document_units,
+        } => conversation.clarified_parameter_template(token, binding, call_id, document_units),
+        Input::ClarifiedParameterAnswers {
+            token,
+            binding,
+            call_id,
+            document_units,
+        } => conversation.clarified_parameter_answers(token, binding, call_id, document_units),
+        Input::ExternalParameterTemplate {
+            binding,
+            request_id,
+            template,
+            document_units,
+        } => conversation.external_parameter_template(binding, request_id, template, document_units),
+        Input::ExternalParameterAnswers {
+            binding,
+            request_id,
+            answers,
+            document_units,
+        } => conversation.external_parameter_answers(binding, request_id, answers, document_units),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
@@ -589,20 +614,20 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
     1
 }
 
-/// JSON contract revision, independent of the unchanged buffer ABI. Revision 11
-/// combines group discovery/creation, layer creation, approved MCP viewport sharing,
-/// native HTTP transport with acknowledged physical TCP cancellation, and
-/// fresh authoritative input-scoped geometry verification (`verify_geometry`).
+/// JSON contract revision, independent of the unchanged buffer ABI. Revision 12
+/// adds clarified parameter draft templates and typed answer resolution
+/// (`clarified_parameter_template`, `clarified_parameter_answers`, and MCP
+/// `external_parameter_*` routes) on top of revision 11.
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
-    11
+    12
 }
 
 #[cfg(test)]
 #[test]
 fn workflow_modeling_contract_revision() {
     assert_eq!(narwhal_workflow_abi(), 1);
-    assert_eq!(narwhal_workflow_api_revision(), 11);
+    assert_eq!(narwhal_workflow_api_revision(), 12);
 }
 
 /// Caller owns valid nonoverlapping buffers. The full fixed output capacity is
@@ -905,8 +930,10 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // Baseline with 18 agent tools + 3 fixture tools was 99,855 bytes across 3 begin()
+            // calls; adding 2 clarified-parameter tool definitions adds ~3.9 KB -> 103,755 bytes.
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 110_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

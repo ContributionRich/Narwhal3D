@@ -148,6 +148,7 @@ pub struct Conversation {
     retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
+    clarified_parameters: crate::clarified_parameters::Store,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -193,6 +194,7 @@ impl Conversation {
             retained_unresolved_work: Vec::new(),
 
             verified_outputs: std::collections::BTreeMap::new(),
+            clarified_parameters: crate::clarified_parameters::Store::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -210,6 +212,7 @@ impl Conversation {
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.clarified_parameters.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -703,6 +706,8 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_parameter_template"
+                        | "narwhal_parameter_answers"
                 ) {
                     return Err(code);
                 }
@@ -1133,6 +1138,16 @@ impl Conversation {
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
         }
+        if call.name == "narwhal_parameter_template" {
+            return Ok(
+                json!({"kind":"clarified_parameter_template","call_id":call_id,"arguments":call.arguments}),
+            );
+        }
+        if call.name == "narwhal_parameter_answers" {
+            return Ok(
+                json!({"kind":"clarified_parameter_answers","call_id":call_id,"arguments":call.arguments}),
+            );
+        }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
         }
@@ -1200,6 +1215,94 @@ impl Conversation {
         }
         self.verified_outputs.insert(call_id, output.clone());
         Ok(output)
+    }
+    pub fn clarified_parameter_template(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        let resolved = self.resolve_call(&token, binding, &call_id)?;
+        if resolved["kind"] != "clarified_parameter_template" {
+            return Err("not_a_parameter_template_call");
+        }
+        let (_, reply) = self.calls.as_ref().ok_or("no_pending_tools")?;
+        let call = reply
+            .tool_calls
+            .iter()
+            .find(|c| c.id == call_id && c.name == "narwhal_parameter_template")
+            .ok_or("not_a_parameter_template_call")?;
+        let template: crate::clarified_parameters::DraftTemplate =
+            serde_json::from_value(Value::Object(call.arguments.clone()))
+                .map_err(|_| "invalid_parameter_template")?;
+        let resolution = self
+            .clarified_parameters
+            .upsert_template(template, document_units.as_deref())?;
+        serde_json::to_value(&resolution).map_err(|_| "serialization_failed")
+    }
+    pub fn clarified_parameter_answers(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        let resolved = self.resolve_call(&token, binding, &call_id)?;
+        if resolved["kind"] != "clarified_parameter_answers" {
+            return Err("not_a_parameter_answers_call");
+        }
+        let (_, reply) = self.calls.as_ref().ok_or("no_pending_tools")?;
+        let call = reply
+            .tool_calls
+            .iter()
+            .find(|c| c.id == call_id && c.name == "narwhal_parameter_answers")
+            .ok_or("not_a_parameter_answers_call")?;
+        let answers: crate::clarified_parameters::AnswersRequest =
+            serde_json::from_value(Value::Object(call.arguments.clone()))
+                .map_err(|_| "invalid_parameter_answers")?;
+        let resolution = self
+            .clarified_parameters
+            .apply_answers(answers, document_units.as_deref())?;
+        serde_json::to_value(&resolution).map_err(|_| "serialization_failed")
+    }
+    pub fn external_parameter_template(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        template: crate::clarified_parameters::DraftTemplate,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        self.clarified_parameters.external_template(
+            crate::clarified_parameters::ExternalTemplateRequest {
+                request_id,
+                template,
+            },
+            document_units.as_deref(),
+        )
+    }
+    pub fn external_parameter_answers(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        answers: crate::clarified_parameters::AnswersRequest,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        self.clarified_parameters.external_answers(
+            crate::clarified_parameters::ExternalAnswersRequest {
+                request_id,
+                answers,
+            },
+            document_units.as_deref(),
+        )
     }
     pub fn consume_export(
         &mut self,
@@ -2128,6 +2231,34 @@ pub enum Input {
         capsule_json: String,
         current: crate::resume_capsule::ResumeDocumentState,
     },
+    ClarifiedParameterTemplate {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
+    ClarifiedParameterAnswers {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
+    ExternalParameterTemplate {
+        binding: Binding,
+        request_id: String,
+        template: crate::clarified_parameters::DraftTemplate,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
+    ExternalParameterAnswers {
+        binding: Binding,
+        request_id: String,
+        answers: crate::clarified_parameters::AnswersRequest,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
     CheckPrimitiveGeometry {
         arguments: crate::primitives::Arguments,
         facts: crate::primitives::GeometryFacts,
@@ -3038,7 +3169,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 24);
         assert!(
             tools
                 .iter()
