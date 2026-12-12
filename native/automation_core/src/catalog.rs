@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 10] = [
+pub const READS: [(&str, &str, &str); 11] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -50,6 +50,11 @@ pub const READS: [(&str, &str, &str); 10] = [
         "narwhal.components",
         "narwhal_components",
         "Read bounded canonical component selections only if Main attached the snapshot API; otherwise unavailable.",
+    ),
+    (
+        "narwhal.context_pack",
+        "narwhal_context_pack",
+        "Build a bounded, deterministic context pack over explicitly requested object UUIDs and read kinds; mandatory identity first, optional detail evicted and marked explicitly.",
     ),
     (
         "narwhal.operations",
@@ -157,7 +162,8 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 19);
+    assert!(tools.iter().any(|t| t.name == "narwhal_context_pack"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
         tools
@@ -218,6 +224,9 @@ pub fn schema(name: &str) -> Value {
         "narwhal.objects" | "narwhal.layers" | "narwhal.groups" => {
             json!({"type":"object","properties":{"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":32}},"required":["offset","limit"],"additionalProperties":false})
         }
+        "narwhal.context_pack" => {
+            json!({"type":"object","properties":{"reads":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"object_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"scalar_facts":{},"detail_facts":{}},"required":["object_id","scalar_facts"],"additionalProperties":false}},"read_kinds":{"type":"array","maxItems":8,"items":{"type":"string","enum":["scalar","curve_detail","selection","layer"]}},"budget_bytes":{"type":"integer","minimum":64},"include_selection":{"type":"boolean"},"include_layer":{"type":"boolean"},"revision_tag":{"type":"string"}},"required":["reads","budget_bytes"],"additionalProperties":false})
+        }
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
     }
 }
@@ -253,6 +262,10 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
                     .get("limit")
                     .and_then(Value::as_u64)
                     .is_some_and(|n| (1..=32).contains(&n))
+        }
+        "narwhal.context_pack" => {
+            args.get("reads").and_then(Value::as_array).is_some()
+                && args.get("budget_bytes").and_then(Value::as_u64).is_some()
         }
         _ => args.is_empty(),
     };
@@ -355,8 +368,8 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 10);
-        assert_eq!(aliases.len(), 10);
+        assert_eq!(names.len(), 11);
+        assert_eq!(aliases.len(), 11);
         assert!(
             validate_read(
                 "narwhal.objects",

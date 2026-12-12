@@ -521,8 +521,9 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 18] = [
+    let expected_agent_tools: [&str; 19] = [
         "narwhal_application_info",
+        "narwhal_context_pack",
         "narwhal_document_summary",
         "narwhal_selection_summary",
         "narwhal_object_summary",

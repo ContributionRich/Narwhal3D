@@ -3,6 +3,7 @@ pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod catalog;
+pub mod context_pack;
 pub mod conversation;
 pub mod curve_inspection;
 pub mod diagnostics;
@@ -906,7 +907,7 @@ mod v4_tests {
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 140_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

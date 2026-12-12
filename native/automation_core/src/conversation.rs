@@ -1150,6 +1150,20 @@ impl Conversation {
         if call.name == "narwhal_inspect" {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
         }
+        if call.name == "narwhal_context_pack" {
+            let request: crate::context_pack::ContextPackRequest =
+                serde_json::from_value(Value::Object(call.arguments.clone()))
+                    .map_err(|_| "invalid_context_pack_arguments")?;
+            let pack = crate::context_pack::build(&request).map_err(|code| match code {
+                crate::context_pack::PackError::InvalidArguments => {
+                    "invalid_context_pack_arguments"
+                }
+                crate::context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+                crate::context_pack::PackError::StaleDocument => "context_pack_stale_document",
+                crate::context_pack::PackError::MixedRevisions => "context_pack_mixed_revisions",
+            })?;
+            return Ok(json!({"kind":"context_pack","pack":pack}));
+        }
         if call.name == "narwhal_create_box" {
             return Ok(json!({"kind":"box_proposal","arguments":call.arguments}));
         }
@@ -3038,7 +3052,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

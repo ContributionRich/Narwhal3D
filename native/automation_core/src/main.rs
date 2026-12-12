@@ -408,7 +408,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 10);
+        assert_eq!(tool_list().len(), 11);
         assert!(
             validate_arguments(
                 "narwhal.groups",

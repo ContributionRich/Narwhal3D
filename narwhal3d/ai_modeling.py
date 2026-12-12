@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.context_pack'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -68,6 +68,8 @@ class ModelingReader:
             return inspect_object(self._app, arguments['object_id'])
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
+        if tool == 'narwhal.context_pack':
+            return self._read_context_pack(arguments)
         workflow = self._workflow
         doc = self._document_session
         binding = workflow._binding(doc)
@@ -187,6 +189,48 @@ class ModelingReader:
                         ui.bpy.app.timers.unregister(finish_cb)
                 self._visual_pending=None
         self._workflow.close()
+
+    def _read_context_pack(self, arguments):
+        """Read composition for ``narwhal.context_pack``.
+
+        Delegates each object read to the existing ApplicationReader
+        (``narwhal.object_summary``), preserving scalar facts, revision tags and
+        unavailable reasons. Bounding against the byte budget is owned by the
+        native ``context_pack::build`` policy; this adapter composes reads only.
+        """
+        from .automation_tools import ReadError
+        if type(arguments) is not dict:
+            raise ReadError('invalid_arguments')
+        object_ids = arguments.get('object_ids')
+        budget = arguments.get('budget_bytes')
+        if (type(object_ids) is not list or not object_ids
+                or len(object_ids) > 64
+                or type(budget) is not int or budget < 64):
+            raise ReadError('invalid_arguments')
+        read_kinds = arguments.get('read_kinds', [])
+        include_selection = bool(arguments.get('include_selection', False))
+        include_layer = bool(arguments.get('include_layer', False))
+        revision_tag = arguments.get('revision_tag')
+        reads = []
+        for oid in object_ids:
+            if type(oid) is not str:
+                raise ReadError('invalid_arguments')
+            try:
+                summary = self._reader.read('narwhal.object_summary', {'object_id': oid})
+            except ReadError as exc:
+                code = exc.args[0] if exc.args else None
+                reads.append({'object_id': oid, 'scalar_facts': None,
+                              'detail_facts': None, 'revision_tag': None,
+                              'unavailable': code or 'read_failed'})
+                continue
+            reads.append({'object_id': oid, 'scalar_facts': summary,
+                          'detail_facts': None, 'revision_tag': summary.get('revision_token'),
+                          'unavailable': None})
+        return {'object_ids': object_ids, 'reads': reads, 'budget_bytes': budget,
+                'read_kinds': read_kinds, 'include_selection': include_selection,
+                'include_layer': include_layer, 'revision_tag': revision_tag,
+                'provenance': {'source': 'context_pack_read_composition',
+                               'geometry_measured': False}}
 
 
 def context(app, document_session):
