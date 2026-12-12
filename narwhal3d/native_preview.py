@@ -164,3 +164,125 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+_COIL_MAX_ROWS = 2
+_COIL_MAX_VALUES = 3 * (2 + 2049)
+_coil_cache = None
+_native_coil_calls = 0
+
+
+class CoilPreviewRequest(C.Structure):
+    _fields_ = [(n, C.c_double * 3) for n in ("start", "axis_end", "cursor", "plane_xaxis", "plane_yaxis", "plane_zaxis")] + [
+        (n, C.c_double) for n in ("vertical_length", "locked_radius", "arg2_scalar", "arg3_scalar", "turns_opt", "pitch_opt")
+    ] + [(n, C.c_uint32) for n in ("axis_kind", "coil_mode", "size_mode", "flags")]
+
+
+class CoilPreviewMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+def _coil_binding():
+    global _coil_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _coil_cache is not None and _coil_cache[0] == key:
+        return _coil_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _coil_cache is not None and _coil_cache[0] == key:
+            return _coil_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            ver = lib.narwhal_pure_core_abi_version
+            ver.argtypes, ver.restype = [], C.c_uint32
+            if ver() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_compute_coil_v1
+            fn.argtypes = [C.POINTER(CoilPreviewRequest), C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(CoilPreviewMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required coil preview library missing or stale: {path}: {exc}") from exc
+        _coil_cache = key, fn
+        return fn
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_pt(v):
+    return isinstance(v, (tuple, list)) and len(v) == 3 and all(_is_num(c) for c in v)
+
+
+def coil(args, cursor, plane, cmd=None, spiral=False):
+    """Required native Helix/Spiral preview packet; no Python fallback."""
+    global _native_coil_calls
+    if cmd is None or not args or not _is_pt(args[0]):
+        return []
+    fn = _coil_binding()
+    ak, ae, vl = 0, (0.0, 0.0, 0.0), 0.0
+    if len(args) >= 2:
+        if getattr(cmd, "_vertical", False) and _is_num(args[1]):
+            ak, vl = 1, _scalar(args[1])
+        elif _is_pt(args[1]):
+            ak, ae = 2, _point(args[1])
+    if plane is not None:
+        px, py, pz = _point(plane.xaxis), _point(plane.yaxis), _point(plane.zaxis)
+    elif ak == 0:
+        px, py, pz = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+    else:
+        raise PreviewInputError("coil preview requires a construction plane")
+    mode = getattr(cmd, "_coil_mode", "Turns")
+    size = getattr(cmd, "size_mode", "radius")
+    if mode not in ("Turns", "Pitch") or size not in ("radius", "diameter"):
+        raise PreviewInputError(f"unsupported coil preview mode/size: {mode!r}/{size!r}")
+    fl = (1 if spiral else 0) | (2 if getattr(cmd, "_reverse_twist", False) else 0) | (4 if getattr(cmd, "_flat", False) else 0)
+    locked = getattr(cmd, "_locked_radius", None) if len(args) == 2 else None
+    lv, a2, a3 = (0.0, 0.0, 0.0)
+    if locked is not None:
+        fl |= 8
+        lv = _scalar(locked)
+    if spiral and len(args) >= 3 and _is_num(args[2]):
+        fl |= 16
+        a2 = _scalar(args[2])
+        if len(args) >= 4:
+            fl |= 32
+            a3 = _scalar(args[3])
+    opt = getattr(cmd, "opt", None) or {}
+    req = CoilPreviewRequest(_point(args[0]), ae, _point(cursor), px, py, pz, vl, lv, a2, a3,
+                             _scalar(opt.get("Turns", 10.0)), _scalar(opt.get("Pitch", 1.0)),
+                             ak, int(mode == "Pitch"), int(size == "diameter"), fl)
+    m1 = CoilPreviewMetadata()
+    rc = fn(C.byref(req), None, 0, None, 0, C.byref(m1))
+    if rc == -2:
+        raise PreviewInputError("native coil preview refused invalid/nonfinite input")
+    if rc == 0:
+        if m1.rows != 0 or m1.values != 0:
+            raise NativePreviewError("native coil preview returned invalid empty metadata")
+        _native_coil_calls += 1
+        return []
+    if rc != -3:
+        raise NativePreviewError(f"native coil preview protocol status {rc}")
+    if (m1.rows == 0 or m1.rows > _COIL_MAX_ROWS or
+            m1.values == 0 or m1.values > _COIL_MAX_VALUES or m1.values % 3 != 0):
+        raise NativePreviewError("native coil preview metadata out of bounds")
+    pos = array.array("d", bytes(m1.values * 8))
+    off = (C.c_size_t * (m1.rows + 1))()
+    m2 = CoilPreviewMetadata()
+    rc2 = fn(C.byref(req), (C.c_double * m1.values).from_buffer(pos), m1.values, off, m1.rows + 1, C.byref(m2))
+    if rc2 == -2:
+        raise PreviewInputError("native coil preview refused invalid/nonfinite input")
+    if rc2 != 0:
+        raise NativePreviewError(f"native coil preview protocol status {rc2}")
+    if m2.rows != m1.rows or m2.values != m1.values or (m2.rows == 0) != (m2.values == 0):
+        raise NativePreviewError("native coil preview metadata mismatch")
+    offs = [int(off[i]) for i in range(m2.rows + 1)]
+    if offs[0] != 0 or offs[-1] * 3 != m2.values or any(offs[i] > offs[i + 1] for i in range(m2.rows)):
+        raise NativePreviewError("native coil preview returned invalid row offsets")
+    rows = [list(zip(pos[offs[i] * 3:offs[i + 1] * 3:3], pos[offs[i] * 3 + 1:offs[i + 1] * 3:3],
+                     pos[offs[i] * 3 + 2:offs[i + 1] * 3:3])) for i in range(m2.rows)]
+    _native_coil_calls += 1
+    return rows

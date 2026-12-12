@@ -43,7 +43,6 @@ import math
 #: circle at any practical zoom; the real geometry is built by rhino3dm later, so
 #: this only affects the preview's smoothness.
 CIRCLE_SEGMENTS = 64
-NATIVE_COIL_PREVIEW_MIN_POINTS = 241
 
 
 # ---------------------------------------------------------------------------
@@ -1336,99 +1335,10 @@ def _cross3(a, b):
             a[0] * b[1] - a[1] * b[0])
 
 
-def _coil_axis(args, cursor, plane, cmd):
-    if not args or not _is_point(args[0]):
-        return None
-    start = tuple(args[0])
-    if len(args) < 2:
-        return start, tuple(cursor), False
-    if getattr(cmd, "_vertical", False) and isinstance(args[1], (int, float)):
-        normal = tuple(plane.zaxis)
-        end = tuple(start[i] + float(args[1]) * normal[i] for i in range(3))
-    elif _is_point(args[1]):
-        end = tuple(args[1])
-    else:
-        return start, tuple(cursor), False
-    return start, end, True
-
-
 def preview_coil(args, cursor, plane, cmd=None, spiral=False):
-    """Display-only analytic sampling for Helix/Spiral command stages."""
-    if cmd is None:
-        return []
-    axis_data = _coil_axis(args, cursor, plane, cmd)
-    if axis_data is None:
-        return []
-    start, end, fixed_axis = axis_data
-    if not fixed_axis:
-        return [[start, end]] if _length(_sub(end, start)) > 1e-12 else []
-    axis_vector = _sub(end, start)
-    axis_length = _length(axis_vector)
-    axis = _unit3(axis_vector)
-    if axis is None:
-        return []
-    radial = tuple(plane.xaxis)
-    radial = tuple(radial[i] - axis[i] * dot(radial, axis) for i in range(3))
-    x = _unit3(radial)
-    if x is None:
-        radial = tuple(plane.yaxis)
-        x = _unit3(tuple(radial[i] - axis[i] * dot(radial, axis) for i in range(3)))
-    if x is None:
-        return [[start, end]]
-    y = _unit3(_cross3(axis, x))
-    if y is None:
-        return [[start, end]]
-
-    divisor = 2.0 if getattr(cmd, "size_mode", "radius") == "diameter" else 1.0
-    # MEASURED (research_preview_14 P40 Helix, P55 Spiral): a radius typed at the first radius
-    # prompt stays LOCKED -- the coil keeps that radius while the cursor still turns it.
-    locked = getattr(cmd, "_locked_radius", None) if len(args) == 2 else None
-    if spiral:
-        if len(args) < 3 or not isinstance(args[2], (int, float)):
-            radius0 = (float(locked) if locked is not None
-                       else _length(_sub(cursor, start))) / divisor
-            radius1 = radius0
-        else:
-            radius0 = float(args[2]) / divisor
-            radius1 = (_length(_sub(cursor, end)) / divisor
-                       if len(args) < 4 else float(args[3]) / divisor)
-    else:
-        radius0 = radius1 = (float(locked) if locked is not None
-                             else _length(_sub(cursor, start))) / divisor
-    if radius0 <= 0.0 or radius1 <= 0.0:
-        return [[start, end]]
-
-    mode = getattr(cmd, "_coil_mode", "Turns")
-    if mode == "Pitch" and not getattr(cmd, "_flat", False):
-        pitch = float(getattr(cmd, "opt", {}).get("Pitch", 1.0))
-        turns = axis_length / pitch if pitch > 0.0 else 0.0
-    else:
-        turns = float(getattr(cmd, "opt", {}).get("Turns", 10.0))
-    if turns <= 0.0:
-        return [[start, end]]
-    total = (-1.0 if getattr(cmd, "_reverse_twist", False) else 1.0) * 2.0 * math.pi * turns
-    count = max(16, min(2048, int(math.ceil(turns * 24.0))))
-    flat = bool(getattr(cmd, "_flat", False))
-    points = None
-    if count + 1 >= NATIVE_COIL_PREVIEW_MIN_POINTS:
-        try:
-            from . import native_coil
-            points = native_coil.preview_points(
-                start,end,x,radius0,radius1,turns,
-                getattr(cmd,"_reverse_twist",False),flat,count+1)
-        except Exception:  # noqa: BLE001 -- pure Python preview remains fallback
-            points = None
-    if points is None:
-        points = []
-        for index in range(count + 1):
-            fraction = index / count
-            theta = total * fraction
-            radius = radius0 + (radius1 - radius0) * fraction
-            axial = 0.0 if flat else axis_length * fraction
-            points.append(tuple(start[k] + radius * (math.cos(theta) * x[k]
-                                                       + math.sin(theta) * y[k])
-                                + axial * axis[k] for k in range(3)))
-    return [[start, end], points]
+    """Display-only Helix/Spiral preview; required native route, no Python fallback."""
+    from .native_preview import coil
+    return coil(args, cursor, plane, cmd=cmd, spiral=spiral)
 
 
 def preview_handlecurve(args, cursor, plane, cmd=None):
