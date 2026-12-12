@@ -570,6 +570,122 @@ fn malformed_pointer_admission_refuses_before_token_write() {
     assert_eq!(token, SENTINEL);
 }
 
+/// Failed public-ABI prepares leave observable state unchanged, and each token
+/// owns an independent pin set whose capture-owned bytes survive capture/drop
+/// mutation until that token alone is released.
+#[test]
+fn failed_prepare_is_state_neutral_and_pins_are_per_token() {
+    let _serial = serial();
+    let (history, payload, g0, _g1, _g2) = setup_captured_a();
+    let other_history = history_ok(json!({"op":"create","limit":4}))["result"]["history"]
+        .as_u64()
+        .unwrap();
+    let bare_payload =
+        history_ok(json!({"op":"register_payload","history":history}))["result"]["payload"]
+            .as_u64()
+            .unwrap();
+
+    let stats = || {
+        let (mut entries, mut snapshots, mut bytes) = (0u64, 0u64, 0u64);
+        // SAFETY: three live u64 outputs.
+        assert_eq!(
+            unsafe { narwhal_master_store_stats_v1(&mut entries, &mut snapshots, &mut bytes) },
+            OK
+        );
+        (entries, snapshots, bytes)
+    };
+    let baseline = (
+        object_of(&A),
+        object_of(&B),
+        stats(),
+        history_ok(json!({"op":"info","history":history})),
+    );
+
+    let flat_ab: Vec<u8> = [A, B].iter().flat_map(|id| *id).collect();
+    let nil = [0u8; 16];
+    let flat_nil: Vec<u8> = [A, nil].iter().flat_map(|id| *id).collect();
+    let flat_dup: Vec<u8> = [A, A].iter().flat_map(|id| *id).collect();
+    type Case = (i32, (u64, u64, *const u8, u64, u64, u32, u32));
+    let cases: Vec<Case> = vec![
+        (INVALID, (history, payload, flat_ab.as_ptr(), 2, 32, 2, 48)),
+        (INVALID, (history, payload, flat_ab.as_ptr(), 2, 32, 1, 47)),
+        (INVALID, (history, payload, flat_ab.as_ptr(), 2, 16, 1, 48)),
+        (10, (u64::MAX, payload, flat_ab.as_ptr(), 2, 32, 1, 48)),
+        (11, (other_history, payload, flat_ab.as_ptr(), 2, 32, 1, 48)),
+        (12, (history, bare_payload, flat_ab.as_ptr(), 2, 32, 1, 48)),
+        (INVALID, (history, payload, flat_nil.as_ptr(), 2, 32, 1, 48)),
+        (INVALID, (history, payload, flat_dup.as_ptr(), 2, 32, 1, 48)),
+        (INVALID, (history, payload, null(), 1, 16, 1, 48)),
+    ];
+    for (want, (h, p, ptr, count, len, abi, size)) in cases {
+        let (status, token) = prepare_raw(h, p, ptr, count, len, abi, size);
+        assert_eq!(status, want);
+        assert_eq!(token, SENTINEL, "failed prepare published a token");
+        // SAFETY: the sentinel token was never issued.
+        assert_eq!(
+            unsafe { narwhal_binding_restore_delta_read_v1(token, null_mut(), 0) },
+            -(ABSENT as i64)
+        );
+        assert_eq!(
+            (
+                object_of(&A),
+                object_of(&B),
+                stats(),
+                history_ok(json!({"op":"info","history":history})),
+            ),
+            baseline,
+            "failed prepare changed observable state"
+        );
+    }
+
+    // Two deltas from one capture; both are readable after every refusal.
+    let token_a = prepare_ok(history, payload, &[A, B]);
+    let token_b = prepare_ok(history, payload, &[A, B]);
+    assert_ne!(token_a, token_b);
+    let bytes_a = read_all(token_a);
+    let bytes_b = read_all(token_b);
+    let (removals, binds, ..) = decode(&bytes_a);
+    assert_eq!(removals, vec![B]);
+    assert_eq!(binds[0].data, M0_DATA);
+    assert_eq!(binds[0].recipe.as_deref(), Some(M0_RECIPE));
+
+    // Capture/drop mutation: retire the payload and source key, then both
+    // pinned deltas remain byte-for-byte identical.
+    history_ok(json!({"op":"drop_payload","history":history,"payload":payload}));
+    // SAFETY: m0 is not live-bound (A->m1), so it may drop.
+    assert_eq!(
+        unsafe { narwhal_master_store_drop_v1(b"m0".as_ptr(), 2, g0) },
+        OK
+    );
+    assert_eq!(read_all(token_a), bytes_a, "capture/drop mutated delta A");
+    assert_eq!(read_all(token_b), bytes_b, "capture/drop mutated delta B");
+
+    // Releasing one token drains only its pins; the other token stays intact.
+    release(token_a);
+    // SAFETY: token_a was released; token_b is still live.
+    unsafe {
+        assert_eq!(
+            narwhal_binding_restore_delta_read_v1(token_a, null_mut(), 0),
+            -(ABSENT as i64)
+        );
+    }
+    let (_, binds_b, ..) = decode(&read_all(token_b));
+    assert_eq!(binds_b[0].data, M0_DATA);
+    assert_eq!(binds_b[0].recipe.as_deref(), Some(M0_RECIPE));
+    release(token_b);
+    // SAFETY: token_b was released.
+    unsafe {
+        assert_eq!(
+            narwhal_binding_restore_delta_read_v1(token_b, null_mut(), 0),
+            -(ABSENT as i64)
+        );
+    }
+
+    history_ok(json!({"op":"close","history":other_history}));
+    history_ok(json!({"op":"close","history":history}));
+    assert_eq!(narwhal_master_store_clear_v1(), OK);
+}
+
 #[test]
 fn empty_active_domain_yields_binds_only() {
     let _serial = serial();
