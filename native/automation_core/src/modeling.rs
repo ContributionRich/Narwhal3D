@@ -1264,6 +1264,7 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.curve_samples" => crate::curve_inspection::samples_schema(),
         "narwhal.compare_curves" => crate::curve_inspection::compare_schema(),
         "narwhal.frame" => crate::catalog::frame_schema(),
+        "narwhal.select" => crate::ai_selection::schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
         "narwhal.model" => obj(
             json!({"request_id":{"type":"string","maxLength":96},"batch":schema()}),
@@ -1291,6 +1292,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.frame" {
         return crate::catalog::validate_frame(args);
+    }
+    if name == "narwhal.select" {
+        return crate::ai_selection::validate_args(args);
     }
     if name == "narwhal.measure" {
         return crate::catalog::validate_measurement(args);

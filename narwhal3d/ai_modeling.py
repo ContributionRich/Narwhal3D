@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.select', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -64,6 +64,18 @@ class ModelingReader:
                 return result
             except Exception:
                 raise ReadError('read_failed') from None
+        if tool == 'narwhal.select':
+            try:
+                result = select_objects(self._app,self._workflow,**arguments)
+                self._scope_check()
+                return result
+            except ValueError as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
+                if code in ('object_not_found', 'invalid_arguments', 'selection_unavailable'):
+                    raise ReadError(code) from None
+                raise ReadError('selection_unavailable') from None
+            except Exception:
+                raise ReadError('selection_unavailable') from None
         if tool == 'narwhal.inspect':
             return inspect_object(self._app, arguments['object_id'])
         if tool == 'narwhal.measure':
@@ -460,6 +472,97 @@ def frame_objects(app, workflow, object_ids, view_direction=None):
     area.tag_redraw()
     return dict(framed=True,object_ids=object_ids,scope='active_viewport',document_mutated=False,
                     view_direction=view_direction)
+
+
+def select_objects(app, workflow, mode, object_ids, expected_selection_ids, expected_selection_token=None):
+    """Minimal host selection-only adapter; Rust owns schema, guard and set policy.
+
+    Python is unavoidable here for Blender/rhino3dm selection and display getters.
+    Never expands groups, never moves camera/view framing, never mutates geometry or Undo.
+    """
+    import itertools
+    import bpy
+    from . import bridge, ui
+    from .automation_tools import MAX_SCAN, MAX_SELECTION, NIL_UUID
+    ai_assistant.WorkflowSession._main_thread()
+    model = app.model
+    objects_table = model.file.Objects
+    if len(objects_table) > MAX_SCAN:
+        raise ValueError('scan_limit')
+    selected = list(itertools.islice(app.ctx.selected_objects(), MAX_SELECTION + 1))
+    truncated = len(selected) > MAX_SELECTION
+    sel_names = [ob.name for ob in selected[:MAX_SELECTION]]
+    if any(type(name) is not str for name in sel_names):
+        raise ValueError('selection_unavailable')
+    wanted_names = set(sel_names)
+    found_by_name = {}
+    if wanted_names:
+        for obj in itertools.islice(objects_table, MAX_SCAN):
+            oid = str(obj.Attributes.Id).lower()
+            bname = model.blender_name_for(oid) or obj.Attributes.Name or ''
+            if bname not in wanted_names:
+                continue
+            if bname in found_by_name:
+                raise ValueError('selection_unavailable')
+            found_by_name[bname] = oid
+        if wanted_names != set(found_by_name):
+            raise ValueError('selection_unavailable')
+    current_ids = [found_by_name[n] for n in dict.fromkeys(sel_names)]
+    layers_table = model.file.Layers
+    candidates = []
+    for oid in object_ids:
+        obj = objects_table.FindId(oid)
+        layer_id = None
+        if obj is not None:
+            idx = int(obj.Attributes.LayerIndex)
+            if 0 <= idx < len(layers_table):
+                layer_id = str(layers_table[idx].Id)
+        bname = model.blender_name_for(str(obj.Attributes.Id).lower()) if obj is not None else None
+        display = bpy.data.objects.get(bname) if bname else None
+        mode_text = '' if obj is None else str(obj.Attributes.Mode)
+        candidates.append(dict(
+            requested_id=oid,
+            object_id=None if obj is None else str(obj.Attributes.Id),
+            layer_id=layer_id,
+            hidden=False if obj is None else (not bool(obj.Attributes.Visible) or mode_text.endswith('Hidden')),
+            locked=False if obj is None else mode_text.endswith('Locked'),
+            display_present=display is not None,
+            display_visible=bool(bridge.display_visible(display)) if display is not None else False,
+        ))
+    layers = []
+    for layer in layers_table:
+        parent = str(layer.ParentLayerId)
+        layers.append(dict(
+            id=str(layer.Id),
+            parent_id=None if parent == NIL_UUID else parent,
+            visible=bool(layer.Visible),
+            locked=bool(layer.Locked),
+        ))
+    try:
+        plan = workflow._exchange(dict(
+            op='plan_selection',
+            mode=mode,
+            object_ids=object_ids,
+            expected_selection_ids=expected_selection_ids,
+            expected_selection_token=expected_selection_token,
+            current_selection_ids=current_ids,
+            current_selection_truncated=truncated,
+            current_selection_token=None,
+            candidates=candidates,
+            layers=layers,
+        ))
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
+        raise ValueError(code) from None
+    target_names = [model.blender_name_for(oid.lower()) for oid in plan['selected_ids']]
+    if any(not name for name in target_names):
+        raise ValueError('display_unavailable')
+    app.ctx.select_by_names(target_names, already_expanded=True)
+    if not bpy.app.background and ui.app_state is app:
+        area = ui.active_pane_area()
+        if area is not None:
+            area.tag_redraw()
+    return plan
 
 
 def capture_view(app):

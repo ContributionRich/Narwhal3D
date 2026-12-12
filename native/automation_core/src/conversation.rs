@@ -701,6 +701,7 @@ impl Conversation {
                         | "narwhal_capture_view"
                         | "narwhal_export"
                         | "narwhal_frame"
+                        | "narwhal_select"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
                 ) {
@@ -1138,6 +1139,9 @@ impl Conversation {
         }
         if call.name == "narwhal_frame" {
             return Ok(json!({"kind":"frame_objects","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_select" {
+            return Ok(json!({"kind":"select_objects","arguments":call.arguments}));
         }
         if call.name == "narwhal_capture_view" {
             return Ok(
@@ -2185,6 +2189,20 @@ pub enum Input {
         #[serde(deserialize_with = "crate::workspace::explicit_parent")]
         parent_id: Option<String>,
     },
+    PlanSelection {
+        mode: crate::ai_selection::SelectionMode,
+        object_ids: Vec<String>,
+        expected_selection_ids: Vec<String>,
+        #[serde(default)]
+        expected_selection_token: Option<String>,
+        current_selection_ids: Vec<String>,
+        #[serde(default)]
+        current_selection_truncated: bool,
+        #[serde(default)]
+        current_selection_token: Option<String>,
+        candidates: Vec<crate::ai_selection::CandidateObject>,
+        layers: Vec<crate::workspace::LayerRow>,
+    },
     Catalog,
     Poll,
     ResolveCall {
@@ -3038,7 +3056,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(
             tools
                 .iter()

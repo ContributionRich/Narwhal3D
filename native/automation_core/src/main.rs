@@ -25,6 +25,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.inspect"
                 | "narwhal.measure"
                 | "narwhal.frame"
+                | "narwhal.select"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
                 | "narwhal.export"
@@ -86,6 +87,10 @@ fn tool_list() -> Vec<Tool> {
                 "Select and frame explicit existing UUIDs together in the active viewport. Selection/view side effects only, no document mutation. Hidden or unavailable display targets are refused.",
             ),
             (
+                "narwhal.select",
+                "Set, add to, or remove from the whole-object selection using explicit UUIDs without moving the camera or mutating document geometry. Never uses display names or expands groups. Requires expected_selection_ids as a non-authoritative locally read ordered selection snapshot guard.",
+            ),
+            (
                 "narwhal.measure",
                 "Measure exact shape distance between two analytic solid/surface UUIDs in document units; never proxy meshes. Touching does not establish a unified solid.",
             ),
@@ -117,13 +122,17 @@ fn tool_list() -> Vec<Tool> {
                             name,
                             "narwhal.model"
                                 | "narwhal.frame"
+                                | "narwhal.select"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
                         ))
                         .destructive(false)
                         .idempotent(!matches!(
                             name,
-                            "narwhal.model" | "narwhal.export" | "narwhal.capture_view"
+                            "narwhal.model"
+                                | "narwhal.select"
+                                | "narwhal.export"
+                                | "narwhal.capture_view"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

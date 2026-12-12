@@ -1,5 +1,6 @@
 //! Native CAD conversation backend. No HTTP, Blender, command or kernel access.
 pub mod actions;
+pub mod ai_selection;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod catalog;
@@ -75,6 +76,30 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
         return Ok(json!({"status":"valid_modeling_mcp"}));
+    }
+    if let Input::PlanSelection {
+        mode,
+        object_ids,
+        expected_selection_ids,
+        expected_selection_token,
+        current_selection_ids,
+        current_selection_truncated,
+        current_selection_token,
+        candidates,
+        layers,
+    } = request
+    {
+        return ai_selection::plan_selection(ai_selection::SelectionPlanInput {
+            mode,
+            object_ids,
+            expected_selection_ids,
+            expected_selection_token,
+            current_selection_ids,
+            current_selection_truncated,
+            current_selection_token,
+            candidates,
+            layers,
+        });
     }
     if let Input::ValidateCreateGroup {
         groups,
@@ -905,8 +930,10 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // Adding narwhal_select to the advertised catalog adds ~750 bytes per
+            // prepared turn (~3.7 KB across 5 turns from ~98.5 KB baseline).
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 110_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

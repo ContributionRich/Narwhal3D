@@ -971,6 +971,15 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=frame_objects(reader._app,self,**plan['arguments']),is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='view_framing_unavailable',framed=False),is_error=True)
+        if plan['kind'] == 'select_objects':
+            from .ai_modeling import select_objects
+            try:
+                return dict(call_id=call_id,output=select_objects(reader._app,self,**plan['arguments']),is_error=False)
+            except ValueError as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
+                return dict(call_id=call_id,output=dict(code=code,selected=False,camera_changed=False,document_mutated=False),is_error=True)
+            except Exception:
+                return dict(call_id=call_id,output=dict(code='selection_unavailable',selected=False,camera_changed=False,document_mutated=False),is_error=True)
         if plan['kind'] == 'viewport_capture':
             if not plan['allowed']:
                 raise WorkflowUnavailable('viewport_sharing_requires_review')
