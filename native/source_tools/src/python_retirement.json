@@ -2952,6 +2952,31 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-truncatedcone-frustum-wire",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_truncatedcone"
+      ],
+      "bytes": 788,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_truncatedcone.rs narwhal_pure_core_preview_truncatedcone_v1 (reusing preview_primitives::sample circle op)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_truncatedcone validates host pick presence and delegates all staged base/apex/frustum math to narwhal_pure_core_preview_truncatedcone_v1 via narwhal3d/native_preview.py with fail-closed NativePreviewError/PreviewInputError and no Python numeric fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_truncatedcone.rs",
+          "spike/test_solid_previews.py",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_truncatedcone.rs stage 3 top radius measured from base center instead of top_center: literal_control_stage3_signed_frustum_world_xy RED (top[0] [4.123105625617661, 0.0, -4.0] != [1.0, 0.0, -4.0]), literal_control_zero_top_radius_uses_apex_spokes_without_nans RED (6 != 5), non_xy_front_cplane_stage3_orientation RED"
+        ]
+      },
+      "issue": 739,
+      "note": "Inline retirement: deleted Python staged base/signed-height/top-radius/frustum-spoke body inside preview_truncatedcone (-788 bytes in narwhal3d/preview.py); thin host wrapper delegates to narwhal3d/native_preview.py::truncatedcone (+3865 bytes for new multi-row ctypes binding/protocol check)."
     }
   ]
 }

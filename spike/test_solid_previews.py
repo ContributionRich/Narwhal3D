@@ -132,7 +132,11 @@ ctx, c = drive("tube", ["0,0,0", "3", "1"])
 check(extent(preview.segments("tube", c.args, (0, 0, -4), TOP))[2] == -4.0,
       "Tube: a cursor below the CPlane draws the tube downward")
 ctx, c = drive("truncatedcone", ["0,0,0", "3"])
+from narwhal3d import native_preview as _native_preview  # noqa: E402
+_calls_before = _native_preview._native_calls
 segs = preview.segments("truncatedcone", c.args, (0, 0, 4), TOP)
+check(_native_preview._native_calls == _calls_before + 1,
+      "TruncatedCone: preview routed through native pure_core ctypes export")
 check(len(segs) == 5 and all(s[1] == (0.0, 0.0, 4.0) for s in segs[1:]),
       "TruncatedCone: at the top prompt, a cone wire to an apex at the cursor height")
 ctx, c = drive("ellipsoid", ["0,0,0"])

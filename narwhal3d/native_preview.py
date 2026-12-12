@@ -164,3 +164,90 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class TruncatedConeMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("offsets_len", C.c_size_t)]
+
+
+_tcone_cache = None
+
+
+def _tcone_binding():
+    global _tcone_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _tcone_cache is not None and _tcone_cache[0] == key:
+        return _tcone_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _tcone_cache is not None and _tcone_cache[0] == key:
+            return _tcone_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_truncatedcone_v1
+            fn.argtypes = [C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                           C.c_size_t, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t,
+                           C.POINTER(TruncatedConeMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _tcone_cache = key, fn
+        return fn
+
+
+def truncatedcone(args, cursor, plane, segments):
+    global _native_calls
+    fn = _tcone_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    stage = min(3, len(args))
+    if stage < 1:
+        return []
+    r1 = _scalar(args[1]) if stage >= 2 else 0.0
+    h = _scalar(args[2]) if stage >= 3 else 0.0
+    values = array.array("d", _point(args[0]) + _point(cursor) +
+                         _point(plane.xaxis) + _point(plane.yaxis) +
+                         _point(plane.zaxis) + (r1, h))
+    pos_cap = (2 * (n + 1) + 8) * 3
+    off_cap = 7
+    positions = array.array("d", bytes(pos_cap * 8))
+    offsets = (C.c_size_t * off_cap)()
+    meta = TruncatedConeMetadata()
+    code = fn(stage, (C.c_double * len(values)).from_buffer(values), len(values),
+              n, (C.c_double * pos_cap).from_buffer(positions), pos_cap,
+              offsets, off_cap, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native preview protocol status {code}")
+    want_off = 0 if meta.rows == 0 else meta.rows + 1
+    if (meta.rows > 6 or meta.values > pos_cap or meta.offsets_len != want_off
+            or (meta.rows == 0 and meta.values != 0)):
+        raise NativePreviewError("native preview returned invalid output metadata")
+    rows = []
+    if meta.rows:
+        if offsets[0] != 0 or offsets[meta.rows] * 3 != meta.values:
+            raise NativePreviewError("native preview returned invalid row offsets")
+        for i in range(meta.rows):
+            a, b = offsets[i], offsets[i + 1]
+            if b < a:
+                raise NativePreviewError("native preview returned non-monotonic row offsets")
+            start, stop = a * 3, b * 3
+            rows.append(list(zip(positions[start:stop:3],
+                                 positions[start + 1:stop:3],
+                                 positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
