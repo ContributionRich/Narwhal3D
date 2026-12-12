@@ -219,8 +219,10 @@ fn closed_rectangle_yields_one_plan_entry_keeping_its_id_and_no_consume() {
 
 #[test]
 fn two_result_response_publishes_both_in_order() {
-    // Mutant target: publishing only the first result must make the token
-    // assertion below RED (see worker report for the observed mutant run).
+    // Mutation verified: truncating the producer's `ordered_results` to only
+    // the first result makes the exact token assertion below RED; restoring
+    // `results.clone()` returns it GREEN. This locks the ordered multi-result
+    // publication guarantee (#715) without an external worker report.
     let mut session = session_at_service();
     let step = session.feed(built_reply(41, 3, 1, &["R1", "R2"])).unwrap();
     let plan = ready_plan(step);
@@ -234,6 +236,8 @@ fn two_result_response_publishes_both_in_order() {
             );
         }
     }
+    assert!(plan.consume_ids.is_empty());
+    assert_eq!(plan.validate(), Ok(()));
 }
 
 #[test]
