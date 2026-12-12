@@ -733,12 +733,16 @@
       "evidence": {
         "tests": [
           "native/selection_core/tests/osnap_retirement.rs",
+          "native/selection_core/tests/osnap_retirement.rs::test_01_compact_screen_rect_reach_explicit_six_array_fixture",
+          "native/selection_core/tests/osnap_retirement.rs::test_01_osnap_aabb_capture_hash_schema_and_full_replay",
+          "native/selection_core/tests/osnap_retirement.rs::test_01_osnap_aabb_capture_pin_rejects_truncated_or_edited_copy",
           "native/selection_core/tests/data/osnap_aabb_numpy_capture.json",
           "spike/test_selection_core_retirement.py",
           "spike/test_native_selection.py"
         ],
         "mutants": [
-          "native/selection_core/src/lib.rs narwhal_min_screen_rect_distances2_f64 ignoring points beyond points[0]: min_screen_rect_distances2_maybe_uninit_multi_point_and_errors and spike/test_selection_core_retirement.py frozen capture RED"
+          "native/selection_core/src/lib.rs narwhal_min_screen_rect_distances2_f64 ignoring points beyond points[0]: min_screen_rect_distances2_maybe_uninit_multi_point_and_errors and spike/test_selection_core_retirement.py frozen capture RED",
+          "native/selection_core/src/lib.rs screen_rect_reaches inclusive <= changed to strict <: test_01_compact_screen_rect_reach_explicit_six_array_fixture (row 0 exact boundary), test_01_osnap_aabb_capture_hash_schema_and_full_replay (boundary_case exact_3_4_5), and closed_form_straddling_and_bounded_aabb_projection_and_reach RED"
         ]
       },
       "issue": 75,

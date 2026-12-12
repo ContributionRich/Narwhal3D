@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import json
 import math
 import os
 from pathlib import Path
@@ -77,11 +76,6 @@ try:
         np.array([False, True, False, True]),
         np.array([False, False, False, True]),
     )
-    reached = native_selection.reached_screen_rect_indices(
-        rects, np.array([True, True, False, True]), (15.0, 5.0), 1.0, 4.0)
-    check(reached == (0, 1, 2),
-          "compact snap reach preserves boundary, unbounded and no-extent rows",
-          repr(reached))
     old_entries = ui._snap_index_entries
     old_entry_targets = ui._entry_targets
     old_control_targets = ui._control_point_snap_targets
@@ -429,40 +423,6 @@ try:
           "compact adapter returns only fully contained window indices", repr(window_hits))
     check(crossing_hits == (0,),
           "compact adapter preserves inclusive crossing edges", repr(crossing_hits))
-    aabb_matrix = np.array(((1.0, 0.0, 0.0, 0.0),
-                            (0.0, 1.0, 0.0, 0.0),
-                            (0.0, 0.0, 1.0, 0.0),
-                            (0.0, 0.0, 1.0, 0.0)), dtype=np.float64)
-    aabb_lower = np.array(((-1.0, -1.0, 1.0),
-                           (-1.0, -1.0, -2.0),
-                           (-1.0, -1.0, -1.0)), dtype=np.float64)
-    aabb_upper = np.array(((1.0, 1.0, 1.0),
-                           (1.0, 1.0, -1.0),
-                           (1.0, 1.0, 1.0)), dtype=np.float64)
-    aabb_capture = json.loads(
-        (ROOT / "native/selection_core/tests/data/osnap_aabb_numpy_capture.json")
-        .read_text(encoding="utf-8")
-    )["canonical_three"]
-    expected_rects = aabb_capture["rects"]
-    expected_aabbs = (
-        np.array([float(v) for v in expected_rects["x0"]], dtype=np.float64),
-        np.array([float(v) for v in expected_rects["y0"]], dtype=np.float64),
-        np.array([float(v) for v in expected_rects["x1"]], dtype=np.float64),
-        np.array([float(v) for v in expected_rects["y1"]], dtype=np.float64),
-        np.array(expected_rects["unbounded"], dtype=bool),
-        np.array(expected_rects["all_behind"], dtype=bool),
-    )
-    native_aabbs = native_selection.screen_rects_from_aabbs(
-        aabb_lower, aabb_upper, aabb_matrix, 800, 600)
-    check(native_aabbs is not None
-          and all(np.array_equal(actual, expected)
-                  for actual, expected in zip(native_aabbs, expected_aabbs)),
-          "AABB adapter exactly preserves frozen NumPy bounded, behind, and straddling rectangles")
-    native_reached_aabbs = native_selection.reached_aabb_indices(
-        aabb_lower, aabb_upper, aabb_matrix, 800, 600,
-        tuple(aabb_capture["mouse"]), aabb_capture["radius"], aabb_capture["margin"])
-    check(native_reached_aabbs == tuple(aabb_capture["reached_indices"]),
-          "fused AABB reach adapter matches frozen NumPy boxes_reach indices")
     near_polylines = (
         np.array(((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), dtype=np.float64),
         np.array(((0.25, 0.5, 0.0),), dtype=np.float64),
@@ -779,6 +739,8 @@ try:
         malformed_aabb_rects(0, 0, (2.0, 0.0, 1.0, 1.0)),
         malformed_aabb_rects(0, 1, (0.0, 0.0, 1.0, 1.0)),
     )
+    aabb_lower = np.array(((-1.0, -1.0, 1.0),), dtype=np.float64)
+    aabb_upper = np.array(((1.0, 1.0, 1.0),), dtype=np.float64)
     malformed_aabb_faulted = True
     for aabb_call in malformed_aabb_cases:
         fake_aabb_library = types.SimpleNamespace(
