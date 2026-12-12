@@ -148,6 +148,8 @@ pub struct Conversation {
     retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
+    turn_intent: crate::inspection_requests::TurnIntent,
+    active_turn_intent: crate::inspection_requests::TurnIntent,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -193,6 +195,8 @@ impl Conversation {
             retained_unresolved_work: Vec::new(),
 
             verified_outputs: std::collections::BTreeMap::new(),
+            turn_intent: crate::inspection_requests::TurnIntent::Normal,
+            active_turn_intent: crate::inspection_requests::TurnIntent::Normal,
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -228,6 +232,8 @@ impl Conversation {
         self.provider_recovery_enabled = false;
         self.compatible_short_reasoning = false;
         self.provider_retries_spent = 0;
+        self.turn_intent = crate::inspection_requests::TurnIntent::Normal;
+        self.active_turn_intent = crate::inspection_requests::TurnIntent::Normal;
         self.primitive_gate.clear();
         self.turns = 0;
         self.actions = 0;
@@ -308,6 +314,7 @@ impl Conversation {
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.active_turn_intent = self.turn_intent;
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -369,7 +376,36 @@ impl Conversation {
             "reported_tokens_spent":self.reported_tokens,"used_call_ids":self.used_call_ids.len(),
             "remaining_turns":MAX_TURNS.saturating_sub(self.turns),"remaining_calls":MAX_ACTIONS.saturating_sub(self.actions),
             "read_granted":self.binding.allow_reads && self.binding.config.include_selection,
+            "turn_intent":self.turn_intent,"active_turn_intent":self.active_turn_intent,
             "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state()})
+    }
+
+    pub fn set_turn_intent(
+        &mut self,
+        intent: crate::inspection_requests::TurnIntent,
+    ) -> Result<Value, &'static str> {
+        let mut invalidated = false;
+        let mut physical_http_cancelled = false;
+        if intent != self.turn_intent {
+            if self.pending.is_some() || self.calls.is_some() {
+                let cancelled = self.cancel();
+                invalidated = true;
+                physical_http_cancelled = cancelled["physical_http_cancelled"]
+                    .as_bool()
+                    .unwrap_or(false);
+            }
+            self.turn_intent = intent;
+            self.active_turn_intent = intent;
+        }
+        Ok(json!({
+            "status": "turn_intent",
+            "intent": self.turn_intent,
+            "invalidated": invalidated,
+            "physical_http_cancelled": physical_http_cancelled,
+            "generation": self.generation,
+            "allowed_tools": crate::inspection_requests::allowed_tool_names(self.turn_intent),
+            "refused_effects": crate::inspection_requests::refused_effect_classes(self.turn_intent),
+        }))
     }
 
     pub fn begin(
@@ -379,6 +415,18 @@ impl Conversation {
         context: Value,
         timeout_ms: u64,
         max_tokens: u64,
+    ) -> Result<Value, &'static str> {
+        self.begin_with_intent(binding, text, context, timeout_ms, max_tokens, None)
+    }
+
+    pub fn begin_with_intent(
+        &mut self,
+        binding: Binding,
+        text: Option<String>,
+        context: Value,
+        timeout_ms: u64,
+        max_tokens: u64,
+        intent: Option<crate::inspection_requests::TurnIntent>,
     ) -> Result<Value, &'static str> {
         if binding != self.binding {
             self.rebind(binding)?;
@@ -396,6 +444,17 @@ impl Conversation {
             return Err("invalid_budget");
         }
         let fresh_user_turn = text.is_some();
+        let effective_intent = if fresh_user_turn {
+            intent.unwrap_or(self.turn_intent)
+        } else if let Some(requested) = intent {
+            if requested != self.active_turn_intent {
+                self.abandon_turn();
+                return Err("turn_intent_changed");
+            }
+            self.active_turn_intent
+        } else {
+            self.active_turn_intent
+        };
         let captured_intent = text.as_deref().and_then(|request| {
             crate::resume_capsule::sanitize_bounded_text(
                 request,
@@ -428,12 +487,13 @@ impl Conversation {
             return Err("context_budget");
         }
         let tools = if self.binding.allow_reads && self.binding.config.include_selection {
-            catalog::agent_definitions()
+            crate::inspection_requests::allowed_agent_definitions(effective_intent)
         } else {
             vec![]
         };
         #[cfg(test)]
         let tools = if self.fixture_primitives
+            && effective_intent == crate::inspection_requests::TurnIntent::Normal
             && self.binding.allow_reads
             && self.binding.config.include_selection
         {
@@ -455,15 +515,24 @@ impl Conversation {
         {
             body["reasoning_effort"] = json!("low");
         }
+        let instructions: String =
+            if effective_intent == crate::inspection_requests::TurnIntent::Inspect {
+                format!(
+                    "{WORKFLOW_INSTRUCTIONS}{}",
+                    crate::inspection_requests::INSPECT_TURN_INSTRUCTIONS
+                )
+            } else {
+                WORKFLOW_INSTRUCTIONS.into()
+            };
         if self.binding.config.provider_id == Provider::Anthropic {
-            body["system"] = Value::String(WORKFLOW_INSTRUCTIONS.into());
+            body["system"] = Value::String(instructions);
         } else if self.binding.config.provider_id == Provider::OpenaiResponses {
-            body["instructions"] = Value::String(WORKFLOW_INSTRUCTIONS.into());
+            body["instructions"] = Value::String(instructions);
         } else {
             body["messages"]
                 .as_array_mut()
                 .unwrap()
-                .insert(0, json!({"role":"system","content":WORKFLOW_INSTRUCTIONS}));
+                .insert(0, json!({"role":"system","content":instructions}));
         }
         self.sequence += 1;
         let token = Token {
@@ -477,7 +546,9 @@ impl Conversation {
             max_tokens,
         });
         self.history = history;
+        self.active_turn_intent = effective_intent;
         if fresh_user_turn {
+            self.turn_intent = effective_intent;
             // Preserve confirmed box provenance across turns while keeping turn-local narwhal_verify reset.
             self.archive_gate_provenance();
             if let Some(intent) = captured_intent {
@@ -496,7 +567,7 @@ impl Conversation {
         }
         self.turns += 1;
         Ok(
-            json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms}),
+            json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms,"turn_intent":effective_intent}),
         )
     }
     pub fn compatible_short_reasoning(&mut self, enabled: bool) -> Result<Value, &'static str> {
@@ -650,6 +721,7 @@ impl Conversation {
         }
     }
     fn validate_call(&self, call: &crate::provider::ToolCall) -> Result<(), &'static str> {
+        crate::inspection_requests::validate_call_for_intent(self.active_turn_intent, &call.name)?;
         #[cfg(test)]
         if self.fixture_primitives
             && matches!(
@@ -693,36 +765,47 @@ impl Conversation {
         }
         for call in &reply.tool_calls {
             if let Err(code) = self.validate_call(call) {
-                if !matches!(
-                    call.name.as_str(),
-                    "narwhal_model"
-                        | "narwhal_inspect"
-                        | "narwhal_measure"
-                        | "narwhal_capture_view"
-                        | "narwhal_export"
-                        | "narwhal_frame"
-                        | "narwhal_curve_samples"
-                        | "narwhal_compare_curves"
-                ) {
-                    return Err(code);
+                if code == "inspection_only" {
+                    self.modeling_failures.insert(
+                        call.id.clone(),
+                        ToolResult {
+                            call_id: call.id.clone(),
+                            is_error: true,
+                            output: crate::inspection_requests::refusal_output(&call.name),
+                        },
+                    );
+                } else {
+                    if !matches!(
+                        call.name.as_str(),
+                        "narwhal_model"
+                            | "narwhal_inspect"
+                            | "narwhal_measure"
+                            | "narwhal_capture_view"
+                            | "narwhal_export"
+                            | "narwhal_frame"
+                            | "narwhal_curve_samples"
+                            | "narwhal_compare_curves"
+                    ) {
+                        return Err(code);
+                    }
+                    let guidance = match code {
+                        "no_published_results" => {
+                            "Nothing was applied or retained. Every batch needs a final step with publish=true. Include its construction dependencies in that same batch; publish=false intermediates do not persist between calls. Use a new call ID."
+                        }
+                        "unresolved_modeling_reference" => {
+                            "Nothing was applied. A source must be an earlier step ID in this same batch, or an existing object UUID returned by a successful tool result. Labels and step IDs from other batches are not document UUIDs. Use a new call ID."
+                        }
+                        _ => "Correct the typed tool arguments and use a new call ID.",
+                    };
+                    self.modeling_failures.insert(
+                        call.id.clone(),
+                        ToolResult {
+                            call_id: call.id.clone(),
+                            is_error: true,
+                            output: json!({"code":code,"applied":false,"guidance":guidance}),
+                        },
+                    );
                 }
-                let guidance = match code {
-                    "no_published_results" => {
-                        "Nothing was applied or retained. Every batch needs a final step with publish=true. Include its construction dependencies in that same batch; publish=false intermediates do not persist between calls. Use a new call ID."
-                    }
-                    "unresolved_modeling_reference" => {
-                        "Nothing was applied. A source must be an earlier step ID in this same batch, or an existing object UUID returned by a successful tool result. Labels and step IDs from other batches are not document UUIDs. Use a new call ID."
-                    }
-                    _ => "Correct the typed tool arguments and use a new call ID.",
-                };
-                self.modeling_failures.insert(
-                    call.id.clone(),
-                    ToolResult {
-                        call_id: call.id.clone(),
-                        is_error: true,
-                        output: json!({"code":code,"applied":false,"guidance":guidance}),
-                    },
-                );
             }
             if self.used_call_ids.contains(&call.id) {
                 return Err("replayed_tool_call");
@@ -755,10 +838,12 @@ impl Conversation {
             return Err("context_budget");
         }
         for call in &reply.tool_calls {
-            if matches!(
-                call.name.as_str(),
-                "narwhal_create_sphere" | "narwhal_create_cylinder" | "narwhal_create_cone"
-            ) {
+            if !self.modeling_failures.contains_key(&call.id)
+                && matches!(
+                    call.name.as_str(),
+                    "narwhal_create_sphere" | "narwhal_create_cylinder" | "narwhal_create_cone"
+                )
+            {
                 self.review_book.accept(
                     token.clone(),
                     self.binding.clone(),
@@ -1001,6 +1086,14 @@ impl Conversation {
         if let Some(result) = self.modeling_failures.get(&call_id) {
             return Ok(json!({"status":"modeling_rejected","result":result}));
         }
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            let result = ToolResult {
+                call_id,
+                is_error: true,
+                output: crate::inspection_requests::refusal_output("narwhal_model"),
+            };
+            return Ok(json!({"status":"modeling_rejected","result":result}));
+        }
         if resolved["kind"] != "modeling_batch" {
             return Err("not_a_modeling_call");
         }
@@ -1063,6 +1156,9 @@ impl Conversation {
         allow: bool,
     ) -> Result<Value, &'static str> {
         let resolved = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if resolved["kind"] != "viewport_capture" || self.visual_permits.contains(&call_id) {
             return Err("visual_decision_stale");
         }
@@ -1095,6 +1191,15 @@ impl Conversation {
             .ok_or("unknown_call")?;
         if let Some(result) = self.modeling_failures.get(call_id) {
             return Ok(json!({"kind":"result","output":result.output,"is_error":true}));
+        }
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect
+            && !crate::inspection_requests::allows_tool(self.active_turn_intent, &call.name)
+        {
+            return Ok(json!({
+                "kind": "result",
+                "output": crate::inspection_requests::refusal_output(&call.name),
+                "is_error": true,
+            }));
         }
         if call.name == "narwhal_verify" {
             let input: crate::verification::ToolRequest =
@@ -1208,6 +1313,9 @@ impl Conversation {
         call_id: String,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "local_export" {
             return Err("not_an_export_call");
         }
@@ -1224,6 +1332,9 @@ impl Conversation {
         file_bytes: u64,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "local_export" {
             return Err("not_an_export_call");
         }
@@ -1237,6 +1348,9 @@ impl Conversation {
         context: crate::box_action::Context,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "box_proposal" {
             return Err("not_a_box_call");
         }
@@ -1316,6 +1430,9 @@ impl Conversation {
         call_id: String,
         context: crate::primitives::Context,
     ) -> Result<Value, &'static str> {
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         self.accepted_review_scope(&owner, binding, &call_id)?;
         let (token, reply) = self.calls.as_ref().ok_or("accepted_review_call_required")?;
         if *token != owner || !reply.tool_calls.iter().any(|call| call.id == call_id) {
@@ -1525,6 +1642,9 @@ impl Conversation {
         expected: Option<Preconditions>,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "proposal_only" {
             return Err("not_a_proposal_call");
         }
@@ -1954,6 +2074,9 @@ pub enum Input {
     ModelingMode {
         mode: crate::modeling::Mode,
     },
+    TurnIntent {
+        intent: crate::inspection_requests::TurnIntent,
+    },
     ExternalExport {
         binding: Binding,
         request_id: String,
@@ -2239,6 +2362,8 @@ pub enum Input {
         context: Value,
         timeout_ms: u64,
         max_tokens: u64,
+        #[serde(default)]
+        intent: Option<crate::inspection_requests::TurnIntent>,
     },
     Complete {
         token: Token,

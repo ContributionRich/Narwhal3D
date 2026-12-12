@@ -13,6 +13,7 @@ pub mod group_state;
 pub mod groups;
 pub mod host_service;
 pub mod http_transport;
+pub mod inspection_requests;
 pub mod json;
 pub mod modeling;
 pub mod modeling_quality;
@@ -318,6 +319,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             request_id,
         } => conversation.external_modeling_result(binding, request_id),
         Input::ModelingMode { mode } => conversation.modeling_mode(mode),
+        Input::TurnIntent { intent } => conversation.set_turn_intent(intent),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),
         Input::ExternalExport {
@@ -426,7 +428,8 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             context,
             timeout_ms,
             max_tokens,
-        } => conversation.begin(binding, text, context, timeout_ms, max_tokens),
+            intent,
+        } => conversation.begin_with_intent(binding, text, context, timeout_ms, max_tokens, intent),
         Input::Complete {
             token,
             binding,

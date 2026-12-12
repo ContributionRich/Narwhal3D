@@ -28,7 +28,8 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "resume_document_fingerprint_required"
         | "resume_committed_object_missing"
         | "resume_current_read_required"
-        | "stale_document_revision" => ("stale_context", "refresh_scope"),
+        | "stale_document_revision"
+        | "turn_intent_changed" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -58,6 +59,7 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         "capsule_authority_forbidden" | "capsule_forbidden_field" => {
             ("permission_denied", "correct_request")
         }
+        "inspection_only" => ("permission_denied", "use_normal_turn"),
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"
