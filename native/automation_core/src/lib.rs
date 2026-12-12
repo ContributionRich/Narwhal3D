@@ -22,6 +22,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod resume_capsule;
+pub mod revolved_profile_design;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
