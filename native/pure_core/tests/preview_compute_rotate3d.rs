@@ -7,6 +7,7 @@ use narwhal_pure_core::preview_compute_rotate3d::{
     compute_rotate3d, narwhal_pure_core_preview_rotate3d_v1, Rotate3dMetadata, MAX_PICKS,
     MAX_ROW_OFFSETS, MAX_SEGMENTS, MAX_VALUES,
 };
+use std::mem::MaybeUninit;
 use std::ptr;
 
 const TRIG_TOL: f64 = 1e-12;
@@ -504,4 +505,215 @@ fn c_abi_pointer_alignment_aliasing_and_bounds_errors() {
     // Confirm no stray writes happened to out_vals or out_offs across all error calls
     assert!(out_vals.iter().all(|&v| v == 99.0));
     assert!(out_offs.iter().all(|&v| v == 77));
+}
+
+#[test]
+fn c_abi_maybe_uninit_outputs_ok_short_and_error_controls() {
+    let picks = [0.0_f64, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 0.0];
+    let cursor = [3.0_f64, 8.0, 4.0];
+    let segments = 16;
+    let expected_points = 2 + (segments + 1) + 2;
+    let expected_values = expected_points * 3;
+    let expected_rows = 3;
+
+    // 1. Two-pass query with uninitialized MaybeUninit metadata on -3 (null buffers).
+    let mut query_meta = MaybeUninit::<Rotate3dMetadata>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_preview_rotate3d_v1(
+            picks.as_ptr(),
+            2,
+            cursor.as_ptr(),
+            segments,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            0,
+            query_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, -3);
+    let query_meta = unsafe { query_meta.assume_init() };
+    assert_eq!(
+        query_meta,
+        Rotate3dMetadata {
+            values: expected_values,
+            rows: expected_rows,
+        }
+    );
+
+    // 2. Undersized MaybeUninit sentinel outputs on -3: metadata initialized, buffers untouched.
+    let mut short_vals = vec![MaybeUninit::new(-777.0_f64); expected_values - 1];
+    let mut offs_sentinel = [MaybeUninit::new(888_usize); 4];
+    let mut short_meta = MaybeUninit::<Rotate3dMetadata>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_preview_rotate3d_v1(
+            picks.as_ptr(),
+            2,
+            cursor.as_ptr(),
+            segments,
+            short_vals.as_mut_ptr().cast::<f64>(),
+            short_vals.len(),
+            offs_sentinel.as_mut_ptr().cast::<usize>(),
+            offs_sentinel.len(),
+            short_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, -3);
+    assert_eq!(unsafe { short_meta.assume_init() }, query_meta);
+    assert!(short_vals
+        .iter()
+        .all(|v| unsafe { v.assume_init() } == -777.0));
+    assert!(offs_sentinel
+        .iter()
+        .all(|v| unsafe { v.assume_init() } == 888));
+
+    // 3. Truly uninitialized MaybeUninit outputs on OK (2 picks: axis + ring + radial guide).
+    let mut out_vals = vec![MaybeUninit::<f64>::uninit(); expected_values];
+    let mut out_offs = [MaybeUninit::<usize>::uninit(); 4];
+    let mut ok_meta = MaybeUninit::<Rotate3dMetadata>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_preview_rotate3d_v1(
+            picks.as_ptr(),
+            2,
+            cursor.as_ptr(),
+            segments,
+            out_vals.as_mut_ptr().cast::<f64>(),
+            out_vals.len(),
+            out_offs.as_mut_ptr().cast::<usize>(),
+            out_offs.len(),
+            ok_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, 0);
+    let ok_meta = unsafe { ok_meta.assume_init() };
+    assert_eq!(ok_meta, query_meta);
+    let offs_init: [usize; 4] = [
+        unsafe { out_offs[0].assume_init() },
+        unsafe { out_offs[1].assume_init() },
+        unsafe { out_offs[2].assume_init() },
+        unsafe { out_offs[3].assume_init() },
+    ];
+    assert_eq!(offs_init, [0, 2, 2 + segments + 1, expected_points]);
+    let vals_init: Vec<f64> = out_vals
+        .iter()
+        .map(|v| unsafe { v.assume_init() })
+        .collect();
+    assert_eq!(&vals_init[0..6], &[0.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
+    assert_point_near(
+        [vals_init[6], vals_init[7], vals_init[8]],
+        [3.0, 0.0, 4.0],
+        TRIG_TOL,
+        "MaybeUninit ring first point",
+    );
+    let tail_start = (2 + segments + 1) * 3;
+    assert_eq!(
+        &vals_init[tail_start..tail_start + 6],
+        &[0.0, 0.0, 0.0, 3.0, 0.0, 4.0]
+    );
+
+    // 4. Truly uninitialized MaybeUninit outputs on 0-pick and 3-pick OK paths.
+    let mut meta0 = MaybeUninit::<Rotate3dMetadata>::uninit();
+    let status0 = unsafe {
+        narwhal_pure_core_preview_rotate3d_v1(
+            ptr::null(),
+            0,
+            cursor.as_ptr(),
+            segments,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            0,
+            meta0.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status0, 0);
+    assert_eq!(
+        unsafe { meta0.assume_init() },
+        Rotate3dMetadata { values: 0, rows: 0 }
+    );
+
+    let mut vals3 = [MaybeUninit::<f64>::uninit(); 18];
+    let mut offs3 = [MaybeUninit::<usize>::uninit(); 4];
+    let mut meta3 = MaybeUninit::<Rotate3dMetadata>::uninit();
+    let status3 = unsafe {
+        narwhal_pure_core_preview_rotate3d_v1(
+            picks.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            segments,
+            vals3.as_mut_ptr().cast::<f64>(),
+            vals3.len(),
+            offs3.as_mut_ptr().cast::<usize>(),
+            offs3.len(),
+            meta3.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status3, 0);
+    assert_eq!(
+        unsafe { meta3.assume_init() },
+        Rotate3dMetadata {
+            values: 18,
+            rows: 3
+        }
+    );
+    assert_eq!(offs3.map(|v| unsafe { v.assume_init() }), [0, 2, 4, 6]);
+    assert_eq!(
+        vals3.map(|v| unsafe { v.assume_init() }),
+        [
+            0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 8.0,
+            4.0,
+        ]
+    );
+
+    // 5. Error (-1/-2) sentinel controls with MaybeUninit storage: no output or metadata writes.
+    let sentinel_meta = Rotate3dMetadata {
+        values: 321,
+        rows: 65,
+    };
+    let mut err_meta = MaybeUninit::new(sentinel_meta);
+    let mut err_vals = [MaybeUninit::new(-999.0_f64); 24];
+    let mut err_offs = [MaybeUninit::new(12345_usize); 4];
+
+    // -1: aliasing output and metadata
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_preview_rotate3d_v1(
+                picks.as_ptr(),
+                2,
+                cursor.as_ptr(),
+                segments,
+                err_vals.as_mut_ptr().cast::<f64>(),
+                err_vals.len(),
+                err_offs.as_mut_ptr().cast::<usize>(),
+                err_offs.len(),
+                err_vals.as_mut_ptr().cast::<Rotate3dMetadata>(),
+            )
+        },
+        -1
+    );
+    assert_eq!(unsafe { err_meta.assume_init() }, sentinel_meta);
+
+    // -2: nonfinite cursor
+    let bad_cursor = [f64::NAN, 0.0, 0.0];
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_preview_rotate3d_v1(
+                picks.as_ptr(),
+                2,
+                bad_cursor.as_ptr(),
+                segments,
+                err_vals.as_mut_ptr().cast::<f64>(),
+                err_vals.len(),
+                err_offs.as_mut_ptr().cast::<usize>(),
+                err_offs.len(),
+                err_meta.as_mut_ptr(),
+            )
+        },
+        -2
+    );
+    assert_eq!(unsafe { err_meta.assume_init() }, sentinel_meta);
+    assert!(err_vals
+        .iter()
+        .all(|v| unsafe { v.assume_init() } == -999.0));
+    assert!(err_offs.iter().all(|v| unsafe { v.assume_init() } == 12345));
 }

@@ -151,24 +151,21 @@ pub fn compute_rotate3d(
     Ok(rows)
 }
 
-fn span_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
+        return None;
+    }
     if len == 0 {
         return Some((0, 0));
     }
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
-        return None;
-    }
-    let bytes = len.checked_mul(std::mem::size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
+    let bytes = len.checked_mul(std::mem::size_of::<T>())?;
     let end = start.checked_add(bytes)?;
     Some((start, end))
 }
 
 fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 != a.1 && b.0 != b.1 && a.0 < b.1 && b.0 < a.1
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 /// Two-pass caller-buffer C ABI for the display-only Rotate3D reference preview packet.
@@ -186,8 +183,11 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 ///   populated with required `values` and `rows`.
 ///
 /// # Safety
-/// Every non-empty input/output span must reference live readable/writable memory of the
-/// specified element count. `metadata` must be writable for one `Rotate3dMetadata`.
+/// Every non-empty input span must reference live readable initialized memory of the
+/// specified element count. Every non-empty output span (`out_values`, `out_row_offsets`)
+/// must reference live writable, aligned, disjoint memory of the specified capacity
+/// (uninitialized caller-owned `MaybeUninit` storage is permitted). `metadata` must be
+/// writable, aligned, and disjoint for one `Rotate3dMetadata` (uninitialized storage permitted).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_rotate3d_v1(
     picks: *const f64,
@@ -200,16 +200,16 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_rotate3d_v1(
     row_offsets_capacity: usize,
     metadata: *mut Rotate3dMetadata,
 ) -> i32 {
-    let Some(meta_range) = span_range(metadata, 1) else {
+    let Some(meta_range) = byte_range(metadata.cast_const(), 1) else {
         return -1;
     };
-    let Some(cursor_range) = span_range(cursor, 3) else {
+    let Some(cursor_range) = byte_range(cursor, 3) else {
         return -1;
     };
     let Some(picks_f64_len) = pick_count.checked_mul(3) else {
         return -1;
     };
-    let Some(picks_range) = span_range(picks, picks_f64_len) else {
+    let Some(picks_range) = byte_range(picks, picks_f64_len) else {
         return -1;
     };
     if overlaps(meta_range, cursor_range) || overlaps(meta_range, picks_range) {
@@ -224,10 +224,10 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_rotate3d_v1(
         return -2;
     }
 
-    let Some(values_range) = span_range(out_values, values_capacity) else {
+    let Some(values_range) = byte_range(out_values.cast_const(), values_capacity) else {
         return -1;
     };
-    let Some(offsets_range) = span_range(out_row_offsets, row_offsets_capacity) else {
+    let Some(offsets_range) = byte_range(out_row_offsets.cast_const(), row_offsets_capacity) else {
         return -1;
     };
 
@@ -242,7 +242,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_rotate3d_v1(
         return -1;
     }
 
-    let cursor_slice = unsafe { std::slice::from_raw_parts(cursor, 3) };
+    let Some(cursor_slice) = (unsafe { crate::checked_slice(cursor, 3) }) else {
+        return -1;
+    };
     let cursor_pt = match *cursor_slice {
         [x, y, z] => [x, y, z],
         _ => return -1,
@@ -250,7 +252,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_rotate3d_v1(
 
     let mut pick_pts = [[0.0_f64; 3]; MAX_PICKS];
     if pick_count > 0 {
-        let picks_slice = unsafe { std::slice::from_raw_parts(picks, picks_f64_len) };
+        let Some(picks_slice) = (unsafe { crate::checked_slice(picks, picks_f64_len) }) else {
+            return -1;
+        };
         for (dst, chunk) in pick_pts
             .iter_mut()
             .take(pick_count)
@@ -294,30 +298,34 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_rotate3d_v1(
 
     if values_capacity < meta.values || row_offsets_capacity < required_offsets {
         unsafe {
-            *metadata = meta;
+            std::ptr::write(metadata, meta);
         }
         return -3;
     }
 
     if meta.values > 0 {
-        let out_vals = unsafe { std::slice::from_raw_parts_mut(out_values, meta.values) };
-        for (dst, val) in out_vals.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *val;
+        let mut idx = 0usize;
+        for pt in rows.iter().flatten() {
+            unsafe {
+                std::ptr::copy_nonoverlapping(pt.as_ptr(), out_values.add(idx), 3);
+            }
+            idx += 3;
         }
     }
     if required_offsets > 0 {
-        let out_offs = unsafe { std::slice::from_raw_parts_mut(out_row_offsets, required_offsets) };
         let mut acc: usize = 0;
-        if let Some(first) = out_offs.first_mut() {
-            *first = 0;
+        unsafe {
+            std::ptr::write(out_row_offsets, 0);
         }
-        for (dst, row) in out_offs.iter_mut().skip(1).zip(&rows) {
+        for (idx, row) in rows.iter().enumerate() {
             acc += row.len();
-            *dst = acc;
+            unsafe {
+                std::ptr::write(out_row_offsets.add(idx + 1), acc);
+            }
         }
     }
     unsafe {
-        *metadata = meta;
+        std::ptr::write(metadata, meta);
     }
     0
 }
