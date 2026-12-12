@@ -465,6 +465,7 @@
       "native/pure_core/src/curve_direction.rs",
       "native/pure_core/src/curve_extend.rs",
       "native/pure_core/src/remove_join_cv.rs",
+      "native/pure_core/src/preview_compute_display_piece_needs.rs",
       "native/pure_core/src/revolve_options.rs",
       "native/pure_core/src/solid_constraints.rs",
       "native/pure_core/src/edgepick.rs",

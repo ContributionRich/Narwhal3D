@@ -297,6 +297,31 @@ class RequiredEarclip(unittest.TestCase):
                 with self.assertRaises(native.NativeTessellateError): tessellate.ear_clip([])
                 with self.assertRaises(native.NativeTessellateError): tessellate.signed_area([])
 
+    def test_piece_needs_and_segments_route_through_required_rust_abi(self):
+        self.assertFalse(hasattr(tessellate, '_turn'))
+        pts = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+        tans = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
+        with patch.object(tessellate, '_triangulation_native', return_value=native):
+            before_n, before_s = native._native_piece_needs_calls, native._native_piece_segments_calls
+            needs = tessellate.piece_needs(pts, tans, 0.0, max_angle_deg=90.0)
+            self.assertEqual(len(needs), 2)
+            self.assertAlmostEqual(needs[0], 1.0, places=12)
+            self.assertEqual(needs[1], 0.0)
+            self.assertEqual(tessellate.piece_segments_for(pts, tans, 0.0, max_angle_deg=90.0), 2)
+            self.assertEqual(native._native_piece_needs_calls, before_n + 1)
+            self.assertEqual(native._native_piece_segments_calls, before_s + 1)
+            self.assertEqual(tessellate.piece_needs([], [], 0.01), [])
+            self.assertEqual(tessellate.piece_segments_for([], [], 0.01), 1)
+            with self.assertRaises(native.TessellationInputError):
+                tessellate.piece_needs(pts, tans[:2], 0.01)
+            with self.assertRaises(native.TessellationInputError):
+                tessellate.piece_segments_for(pts, tans, 0.01, maximum=0)
+            with patch.dict(os.environ, {'NARWHAL_PURE_CORE': '/no/such/required-core.so'}):
+                with self.assertRaises(native.NativeTessellateError):
+                    tessellate.piece_needs([], [], 0.01)
+                with self.assertRaises(native.NativeTessellateError):
+                    tessellate.piece_segments_for([], [], 0.01)
+
 
 class GuardMutations(unittest.TestCase):
     def test_hidden_python_engine_guard_is_red_then_green(self):
