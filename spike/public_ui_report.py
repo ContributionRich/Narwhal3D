@@ -154,8 +154,16 @@ def _inspect(layout_was_ready):
           ui.menubar_installed() and menu_names == EXPECTED_MENUS,
           f"{len(menu_names)}: {', '.join(menu_names)}")
     menu_enabled, menu_total = menubar.coverage(set(ui.COMMANDS))
+    with open(os.path.join(ROOT, "native/command_core/tests/data/command_registry_final.tsv"),
+              encoding="utf-8") as catalog_file:
+        catalog_keys = [line.split("\t", 1)[0] for line in catalog_file.read().splitlines()
+                        if line and not line.startswith("#")]
+    reviewed_commands = frozenset(catalog_keys)
     check("menu actions are runnable or explicitly marked TODO",
-          (menu_enabled, menu_total) == (195, 557), f"{menu_enabled}/{menu_total}")
+          len(catalog_keys) == len(reviewed_commands)
+          and frozenset(ui.COMMANDS) == reviewed_commands
+          and (menu_enabled, menu_total) == (len(reviewed_commands), 558),
+          f"{menu_enabled}/{menu_total}")
     file_labels = [row[1] for row in menubar.resource_rows("File") if row[0] != "sep"]
     help_groups = {row[1] for row in menubar.resource_rows("Help")
                    if row[0] == "popup"}
