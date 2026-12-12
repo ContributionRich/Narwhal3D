@@ -419,6 +419,83 @@ class McpVisualConsentTests(unittest.TestCase):
             self.assertEqual(polled["result"]["output"]["code"], "modeling_cancelled")
             self.assertFalse(polled["result"]["output"]["applied"])
 
+    def test_model_cancel_after_consume_reports_too_late_and_finished_stays_truthful(self):
+        import inspect
+        harness = FakeUIHarness()
+        with patch.dict(sys.modules, {"narwhal3d.ui": harness.module}), patch.object(
+            pkg, "ui", harness.module, create=True
+        ), patch.object(ai_modeling, "context", return_value=make_context()):
+            reader = self._make_reader(harness)
+            self._reader_under_test = reader
+            pending = self._stage_model(harness, "cancel_consumed")
+            self.assertTrue(harness.apply_modeling(True, pending))
+            job = pending.get("job")
+            self.assertIsNotNone(job)
+            ticket = pending["descriptor"]["ticket"]
+            workflow = reader._workflow
+            # The publish generator's first poll consumes the Rust ticket;
+            # drive that same native consume through the workflow here
+            # (the fake app cannot run publish_steps itself).
+            consumed = workflow.modeling_exchange(
+                'consume_modeling', DOC, ticket=ticket, current=make_context())
+            self.assertEqual(consumed["status"], "modeling_consumed")
+
+            late = reader.read(
+                "narwhal.model_cancel", {"request_id": "cancel_consumed"})
+            self.assertEqual(late["status"], "too_late")
+            self.assertEqual(late["code"], "modeling_already_consumed")
+            self.assertFalse(late["cancelled"])
+            self.assertIsNone(late["applied"])
+            self.assertEqual(late["action"], "poll_result")
+            self.assertFalse(late["physical_interruption"])
+            self.assertFalse(late["rollback_claimed"])
+            # A consumed job must not be detached/closed by cancel: the poll
+            # route still owns publishing the canonical outcome.
+            self.assertIs(harness.module._ai.get("modeling_pending"), pending)
+            self.assertNotEqual(inspect.getgeneratorstate(job), "GEN_CLOSED")
+            self.assertEqual(harness.module._ai["state"].status, "sending")
+            polled = reader.read(
+                "narwhal.model_result", {"request_id": "cancel_consumed"})
+            self.assertEqual(polled["status"], "pending")
+
+            # Publisher records a partial-failure rollback receipt; cancelling
+            # afterwards must report that finished failure, never a cancel.
+            workflow.modeling_exchange(
+                'modeling_publication', DOC, ticket=ticket,
+                output={"code": "modeling_partial_publication_failed",
+                        "applied": False, "rolled_back": True,
+                        "failed_step": "cancel_sphere"},
+                is_error=True)
+            finished = reader.read(
+                "narwhal.model_result", {"request_id": "cancel_consumed"})
+            self.assertEqual(finished["status"], "finished")
+            self.assertEqual(
+                finished["result"]["output"]["code"],
+                "modeling_partial_publication_failed")
+            harness.module._ai_finish_modeling(pending, finished["result"])
+            self.assertIsNone(harness.module._ai.get("modeling_pending"))
+            self.assertEqual(harness.module._ai["state"].status, "connected")
+
+            late_finished = reader.read(
+                "narwhal.model_cancel", {"request_id": "cancel_consumed"})
+            self.assertEqual(late_finished["status"], "too_late")
+            self.assertEqual(late_finished["code"], "modeling_already_finished")
+            self.assertFalse(late_finished["cancelled"])
+            self.assertFalse(late_finished["applied"])
+            self.assertEqual(
+                late_finished["result_code"],
+                "modeling_partial_publication_failed")
+            self.assertEqual(late_finished["action"], "poll_result")
+            self.assertFalse(late_finished["rollback_claimed"])
+            again = reader.read(
+                "narwhal.model_result", {"request_id": "cancel_consumed"})
+            self.assertEqual(again["status"], "finished")
+            self.assertTrue(again["result"]["is_error"])
+            self.assertEqual(
+                again["result"]["output"]["code"],
+                "modeling_partial_publication_failed")
+            self.assertTrue(again["result"]["output"]["rolled_back"])
+
     def test_model_cancel_awaiting_preserves_unrelated_sending_state(self):
         harness = FakeUIHarness()
         with patch.dict(sys.modules, {"narwhal3d.ui": harness.module}), patch.object(
