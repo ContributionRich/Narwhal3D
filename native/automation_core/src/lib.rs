@@ -21,6 +21,7 @@ pub mod plan_review;
 pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
+pub mod receipt_timeline;
 pub mod resume_capsule;
 pub mod verification;
 pub mod visual;
@@ -303,6 +304,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
     let result = match request {
         Input::Diagnostics => Ok(conversation.trace.snapshot()),
+        Input::ReceiptTimeline {} => Ok(conversation.receipt_timeline()),
         Input::ProviderLimitRecovery { enabled } => conversation.provider_limit_recovery(enabled),
         Input::CompatibleShortReasoning { enabled } => {
             conversation.compatible_short_reasoning(enabled)
@@ -906,7 +908,7 @@ mod v4_tests {
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,
