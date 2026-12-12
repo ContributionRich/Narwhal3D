@@ -3,7 +3,8 @@
 //! Display-only four-point measurement guide packet for `Angle`.
 //! Never document, measurement, or manufacturing geometry.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 /// Maximum number of picked 3-D points accepted by the `Angle` guide family.
 pub const MAX_ANGLE_POINTS: usize = 4;
@@ -64,15 +65,16 @@ fn parse_point(slice: &[f64]) -> Option<Point> {
     }
 }
 
-fn range<T>(p: *const T, n: usize) -> Option<(usize, usize)> {
-    if p.is_null() || !(p as usize).is_multiple_of(align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
-    let bytes = n.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
+    if len == 0 {
+        return Some((0, 0));
     }
-    Some((p as usize, (p as usize).checked_add(bytes)?))
+    let bytes = len.checked_mul(size_of::<T>())?;
+    let start = ptr as usize;
+    Some((start, start.checked_add(bytes)?))
 }
 
 fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
@@ -95,9 +97,12 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 ///
 /// # Safety
 ///
-/// All nonempty spans must reference live readable/writable allocations. `cursor` must
-/// point to 3 readable `f64`s and `metadata` must point to 1 writable
-/// `AnglePreviewMetadata`. Pointer validity is the caller's obligation.
+/// All nonempty input spans (`cursor`, and `points` when `point_count > 0`) must
+/// reference live readable allocations containing initialized `f64` values. All
+/// nonempty output spans (`metadata`, and `positions`/`row_offsets` when their
+/// respective capacities are nonzero) must reference live writable, pairwise
+/// disjoint allocations (uninitialized `MaybeUninit` output storage is supported).
+/// Pointer validity is the caller's obligation.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
     points: *const f64,
@@ -109,10 +114,10 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
     row_offsets_capacity: usize,
     metadata: *mut AnglePreviewMetadata,
 ) -> i32 {
-    let Some(mr) = range(metadata, 1) else {
+    let Some(mr) = byte_range(metadata.cast_const(), 1) else {
         return -1;
     };
-    let Some(cr) = range(cursor, 3) else {
+    let Some(cr) = byte_range(cursor, 3) else {
         return -1;
     };
     if overlaps(mr, cr) {
@@ -126,7 +131,7 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
     let pr = if point_count == 0 {
         None
     } else {
-        if points.is_null() || !(points as usize).is_multiple_of(align_of::<f64>()) {
+        if !crate::raw_span_is_valid(points, 1) {
             return -1;
         }
         if point_count > MAX_ANGLE_POINTS {
@@ -135,7 +140,7 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
         let Some(point_values) = point_count.checked_mul(3) else {
             return -1;
         };
-        let Some(r) = range(points, point_values) else {
+        let Some(r) = byte_range(points, point_values) else {
             return -1;
         };
         if overlaps(r, mr) {
@@ -147,7 +152,7 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
     let pos_r = if positions_capacity == 0 {
         None
     } else {
-        let Some(r) = range(positions, positions_capacity) else {
+        let Some(r) = byte_range(positions.cast_const(), positions_capacity) else {
             return -1;
         };
         if overlaps(r, mr) || overlaps(r, cr) || pr.is_some_and(|p| overlaps(r, p)) {
@@ -157,7 +162,7 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
     };
 
     if row_offsets_capacity != 0 {
-        let Some(off_r) = range(row_offsets, row_offsets_capacity) else {
+        let Some(off_r) = byte_range(row_offsets.cast_const(), row_offsets_capacity) else {
             return -1;
         };
         if overlaps(off_r, mr)
@@ -169,7 +174,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
         }
     }
 
-    let cursor_slice = unsafe { std::slice::from_raw_parts(cursor, 3) };
+    let Some(cursor_slice) = (unsafe { crate::checked_slice(cursor, 3) }) else {
+        return -1;
+    };
     let Some(cursor_pt) = parse_point(cursor_slice) else {
         return -2;
     };
@@ -179,7 +186,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
         let Some(point_values) = point_count.checked_mul(3) else {
             return -1;
         };
-        let pts_slice = unsafe { std::slice::from_raw_parts(points, point_values) };
+        let Some(pts_slice) = (unsafe { crate::checked_slice(points, point_values) }) else {
+            return -1;
+        };
         for chunk in pts_slice.chunks_exact(3) {
             let Some(pt) = parse_point(chunk) else {
                 return -2;
@@ -209,7 +218,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
     };
 
     if meta.rows == 0 {
-        unsafe { *metadata = meta };
+        // SAFETY: `metadata` was validated via `byte_range(metadata.cast_const(), 1)`
+        // and verified disjoint from all inputs before any reads.
+        unsafe { ptr::write(metadata, meta) };
         return 0;
     }
 
@@ -217,26 +228,35 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_angle_v1(
         return -2;
     };
     if positions_capacity < meta.values || row_offsets_capacity < needed_offsets {
-        unsafe { *metadata = meta };
+        // SAFETY: `metadata` was validated and verified disjoint; `positions` and
+        // `row_offsets` remain untouched on size-query (`-3`).
+        unsafe { ptr::write(metadata, meta) };
         return -3;
     }
 
-    if meta.values != 0 {
-        let out_pos = unsafe { std::slice::from_raw_parts_mut(positions, meta.values) };
-        for (dst, value) in out_pos.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *value;
-        }
+    let mut flat_positions = Vec::with_capacity(meta.values);
+    for value in rows.iter().flatten().flatten() {
+        flat_positions.push(*value);
     }
-    let out_off = unsafe { std::slice::from_raw_parts_mut(row_offsets, needed_offsets) };
+    let mut offsets = Vec::with_capacity(needed_offsets);
     let mut running: usize = 0;
-    let mut off_iter = out_off.iter_mut();
-    if let Some(first) = off_iter.next() {
-        *first = 0;
-    }
-    for (dst, row) in off_iter.zip(rows.iter()) {
+    offsets.push(0);
+    for row in &rows {
         running += row.len();
-        *dst = running;
+        offsets.push(running);
     }
-    unsafe { *metadata = meta };
+
+    // SAFETY: `positions` (for `meta.values <= positions_capacity`), `row_offsets`
+    // (for `needed_offsets <= row_offsets_capacity`), and `metadata` (for 1 element)
+    // were validated via `raw_span_is_valid` and checked pairwise disjoint from all
+    // inputs and each other. Using `ptr::copy_nonoverlapping` and `ptr::write` avoids
+    // forming `&mut [T]` over potentially uninitialized (`MaybeUninit`) caller storage.
+    unsafe {
+        if !flat_positions.is_empty() {
+            ptr::copy_nonoverlapping(flat_positions.as_ptr(), positions, flat_positions.len());
+        }
+        ptr::copy_nonoverlapping(offsets.as_ptr(), row_offsets, offsets.len());
+        ptr::write(metadata, meta);
+    }
     0
 }

@@ -3,6 +3,8 @@
 //! Independent literal controls, refusal, and transactional C ABI tests for
 //! the `Angle` four-point measurement guide family.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_angle::{
     compute_angle_guide, narwhal_pure_core_preview_angle_v1, AnglePreviewMetadata,
     MAX_OUTPUT_CAPACITY,
@@ -437,5 +439,177 @@ fn abi_transactional_capacity_pointer_alignment_and_aliasing() {
         assert_eq!(&pos[12..], &[123.0; 4]);
         assert_eq!(&off[..3], &[0, 2, 4]);
         assert_eq!(&off[3..], &[88; 3]);
+    }
+}
+
+#[test]
+fn abi_accepts_uninitialized_maybe_uninit_outputs_and_preserves_sentinels() {
+    let flat = [1.0, 2.0, 3.0, 4.0, 2.0, 3.0];
+
+    // 1. 0-point OK path into uninitialized metadata with uninitialized output buffers.
+    let mut meta_zero = MaybeUninit::<AnglePreviewMetadata>::uninit();
+    let mut pos_zero = [MaybeUninit::<f64>::uninit(); 4];
+    let mut off_zero = [MaybeUninit::<usize>::uninit(); 2];
+    unsafe {
+        let code = narwhal_pure_core_preview_angle_v1(
+            std::ptr::null(),
+            0,
+            D.as_ptr(),
+            pos_zero.as_mut_ptr().cast::<f64>(),
+            pos_zero.len(),
+            off_zero.as_mut_ptr().cast::<usize>(),
+            off_zero.len(),
+            meta_zero.as_mut_ptr(),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            meta_zero.assume_init(),
+            AnglePreviewMetadata { values: 0, rows: 0 }
+        );
+    }
+
+    // 2. Pass-1 size query (-3) into uninitialized metadata, plus short-buffer (-3)
+    //    sentinel controls proving positions and row_offsets are never touched on -3.
+    let mut meta_query = MaybeUninit::<AnglePreviewMetadata>::uninit();
+    let mut pos_sentinel = [123.0_f64; 16];
+    let mut off_sentinel = [88_usize; 6];
+    unsafe {
+        let code_query = narwhal_pure_core_preview_angle_v1(
+            flat.as_ptr(),
+            2,
+            D.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            meta_query.as_mut_ptr(),
+        );
+        assert_eq!(code_query, -3);
+        let req = meta_query.assume_init();
+        assert_eq!(
+            req,
+            AnglePreviewMetadata {
+                values: 12,
+                rows: 2
+            }
+        );
+
+        let mut meta_short = MaybeUninit::<AnglePreviewMetadata>::uninit();
+        let code_short_pos = narwhal_pure_core_preview_angle_v1(
+            flat.as_ptr(),
+            2,
+            D.as_ptr(),
+            pos_sentinel.as_mut_ptr(),
+            11,
+            off_sentinel.as_mut_ptr(),
+            3,
+            meta_short.as_mut_ptr(),
+        );
+        assert_eq!(code_short_pos, -3);
+        assert_eq!(meta_short.assume_init(), req);
+        assert_eq!(pos_sentinel, [123.0; 16]);
+        assert_eq!(off_sentinel, [88; 6]);
+
+        let mut meta_short_off = MaybeUninit::<AnglePreviewMetadata>::uninit();
+        let code_short_off = narwhal_pure_core_preview_angle_v1(
+            flat.as_ptr(),
+            2,
+            D.as_ptr(),
+            pos_sentinel.as_mut_ptr(),
+            12,
+            off_sentinel.as_mut_ptr(),
+            2,
+            meta_short_off.as_mut_ptr(),
+        );
+        assert_eq!(code_short_off, -3);
+        assert_eq!(meta_short_off.assume_init(), req);
+        assert_eq!(pos_sentinel, [123.0; 16]);
+        assert_eq!(off_sentinel, [88; 6]);
+    }
+
+    // 3. Pass-2 OK path writing into truly uninitialized MaybeUninit arrays + metadata.
+    let mut pos_uninit = [MaybeUninit::<f64>::uninit(); 16];
+    let mut off_uninit = [MaybeUninit::<usize>::uninit(); 6];
+    let mut meta_uninit = MaybeUninit::<AnglePreviewMetadata>::uninit();
+    unsafe {
+        let code = narwhal_pure_core_preview_angle_v1(
+            flat.as_ptr(),
+            2,
+            D.as_ptr(),
+            pos_uninit.as_mut_ptr().cast::<f64>(),
+            pos_uninit.len(),
+            off_uninit.as_mut_ptr().cast::<usize>(),
+            off_uninit.len(),
+            meta_uninit.as_mut_ptr(),
+        );
+        assert_eq!(code, 0);
+        let meta = meta_uninit.assume_init();
+        assert_eq!(
+            meta,
+            AnglePreviewMetadata {
+                values: 12,
+                rows: 2
+            }
+        );
+
+        let written_pos: Vec<f64> = pos_uninit[..meta.values]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(
+            written_pos,
+            vec![1.0, 2.0, 3.0, 4.0, 2.0, 3.0, 1.0, 2.0, 3.0, 8.0, 12.0, 3.0]
+        );
+        let written_off: Vec<usize> = off_uninit[..=meta.rows]
+            .iter()
+            .map(|slot| slot.assume_init())
+            .collect();
+        assert_eq!(written_off, vec![0, 2, 4]);
+    }
+
+    // 4. Error sentinel controls (-1 aliasing/null, -2 nonfinite/excess) leave all
+    //    output sentinels untouched.
+    let sentinel_meta = AnglePreviewMetadata {
+        values: 41,
+        rows: 43,
+    };
+    let mut meta_sentinel = sentinel_meta;
+    let bad_cursor = [f64::INFINITY, 0.0, 0.0];
+    unsafe {
+        // -2 nonfinite cursor
+        assert_eq!(
+            narwhal_pure_core_preview_angle_v1(
+                flat.as_ptr(),
+                2,
+                bad_cursor.as_ptr(),
+                pos_sentinel.as_mut_ptr(),
+                pos_sentinel.len(),
+                off_sentinel.as_mut_ptr(),
+                off_sentinel.len(),
+                &mut meta_sentinel,
+            ),
+            -2
+        );
+        assert_eq!(meta_sentinel, sentinel_meta);
+        assert_eq!(pos_sentinel, [123.0; 16]);
+        assert_eq!(off_sentinel, [88; 6]);
+
+        // -1 output-vs-output overlap using raw sentinel storage
+        assert_eq!(
+            narwhal_pure_core_preview_angle_v1(
+                flat.as_ptr(),
+                2,
+                D.as_ptr(),
+                pos_sentinel.as_mut_ptr(),
+                12,
+                pos_sentinel.as_mut_ptr().cast::<usize>(),
+                3,
+                &mut meta_sentinel,
+            ),
+            -1
+        );
+        assert_eq!(meta_sentinel, sentinel_meta);
+        assert_eq!(pos_sentinel, [123.0; 16]);
+        assert_eq!(off_sentinel, [88; 6]);
     }
 }
