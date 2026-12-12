@@ -541,6 +541,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_curve_samples",
         "narwhal_compare_curves",
     ];
+    let draft_compiler_tools: [&str; 1] = ["narwhal_rail_pipe_design"];
     let legacy_compat_tools: [&str; 4] = [
         "narwhal_propose_circle",
         "narwhal_create_box",
@@ -569,6 +570,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
     let expected_full: Vec<&str> = expected_agent_tools
         .iter()
         .chain(legacy_compat_tools.iter())
+        .chain(draft_compiler_tools.iter())
         .copied()
         .collect();
     assert_exact_unique_set(&full_names, &expected_full, "catalog::definitions");

@@ -957,6 +957,8 @@ class WorkflowSession:
                 'measurement': measurement,
             })
             return {'call_id': call_id, 'output': output, 'is_error': False}
+        if plan['kind'] == 'rail_pipe_design':
+            return {"call_id": call_id, "output": plan["output"], "is_error": False}
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:
