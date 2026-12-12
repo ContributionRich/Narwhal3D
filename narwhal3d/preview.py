@@ -1309,18 +1309,10 @@ def preview_scale(args, cursor, plane):
 
 
 def preview_rotate3d(args, cursor, plane):
-    """`Rotate3D` -- MEASURED (research_preview_14 P23): at "End of rotation axis" a rubber
-    axis from its start to the cursor; at the angle prompt the axis-perpendicular circle
-    through the cursor (edge-on in Top: a line from the axis start to the cursor and a
-    reference line opposite it); no live copy there."""
+    """`Rotate3D` -- display-only axis-perpendicular reference preview; host filtering, native computation."""
+    from .native_preview import rotate3d
     pts = points_only(args)
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], tuple(cursor)]]
-    if len(pts) == 2:
-        return [[pts[0], pts[1]]] + _axis_circle(pts[0], _sub(pts[1], pts[0]), cursor)
-    return [[pts[0], pts[1]], [pts[0], pts[2]], [pts[0], tuple(cursor)]]
+    return rotate3d(pts, cursor, CIRCLE_SEGMENTS) if pts else []
 
 
 def _unit3(value):

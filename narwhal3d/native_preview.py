@@ -164,3 +164,95 @@ def ellipsoid(args, cursor, plane, segments):
     if len(rows) == 1 and len(rows[0]) == 2:
         return [[args[0], args[1]]]
     return rows
+
+
+class Rotate3dMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_rotate3d_cache = None
+
+
+def _rotate3d_binding():
+    global _rotate3d_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _rotate3d_cache is not None and _rotate3d_cache[0] == key:
+        return _rotate3d_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _rotate3d_cache is not None and _rotate3d_cache[0] == key:
+            return _rotate3d_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_rotate3d_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.c_size_t, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(Rotate3dMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _rotate3d_cache = key, fn
+        return fn
+
+
+def rotate3d(points, cursor, segments):
+    """Display-only Rotate3D reference preview via native two-pass ctypes ABI."""
+    global _native_calls
+    fn = _rotate3d_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    cur_tuple = _point(cursor)
+    pts = [_point(p) for p in points[:3]]
+    pick_flat = array.array("d", (c for p in pts for c in p))
+    pick_ptr = (C.c_double * len(pick_flat)).from_buffer(pick_flat) if pick_flat else None
+    cur_buf = array.array("d", cur_tuple)
+    cur_ptr = (C.c_double * 3).from_buffer(cur_buf)
+    meta = Rotate3dMetadata()
+    code = fn(pick_ptr, len(pts), cur_ptr, n, None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native rotate3d preview refused nonfinite, malformed or excessive input/output")
+    if code not in (0, -3):
+        raise NativePreviewError(f"native rotate3d preview protocol status {code}")
+    max_values = (n + 5) * 3
+    if (meta.rows > 3 or meta.values > max_values or meta.values % 3 != 0 or
+            (meta.rows == 0 and meta.values != 0) or (meta.rows > 0 and meta.values == 0)):
+        raise NativePreviewError("native rotate3d preview returned invalid output metadata")
+    if meta.rows == 0:
+        if code != 0:
+            raise NativePreviewError("native rotate3d preview returned -3 for empty packet")
+        _native_calls += 1
+        return []
+    output = array.array("d", bytes(meta.values * 8))
+    offsets = (C.c_size_t * (meta.rows + 1))()
+    meta2 = Rotate3dMetadata()
+    code2 = fn(pick_ptr, len(pts), cur_ptr, n,
+               (C.c_double * meta.values).from_buffer(output), meta.values,
+               offsets, meta.rows + 1, C.byref(meta2))
+    if code2 == -2:
+        raise PreviewInputError("native rotate3d preview refused nonfinite, malformed or excessive input/output")
+    if code2 != 0:
+        raise NativePreviewError(f"native rotate3d preview protocol status {code2}")
+    if meta2.rows != meta.rows or meta2.values != meta.values:
+        raise NativePreviewError("native rotate3d preview pass-2 metadata mismatch")
+    if offsets[0] != 0 or offsets[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native rotate3d preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start_pt, stop_pt = offsets[i], offsets[i + 1]
+        if stop_pt < start_pt:
+            raise NativePreviewError("native rotate3d preview returned non-monotonic row offsets")
+        start, stop = start_pt * 3, stop_pt * 3
+        rows.append(list(zip(output[start:stop:3], output[start + 1:stop:3], output[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
