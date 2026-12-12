@@ -173,14 +173,26 @@ if cg is not None:
     f.Objects.AddBrep(cg)
     f.Write(path, 8)
     geoms = [o.Geometry for o in r3.File3dm.Read(path).Objects]
-    kernel.forget_masters()
-    restored, lost = bridge.rehydrate_document(geoms)
-    back = kernel.master_of(geoms[0])
-    check(restored == 1 and lost == 0 and back is not None
-          and occt.face_types(back) == want_types and abs(occt.volume(back) - want_vol) < 1e-9
-          and math.dist(occt.mass_properties(back, True)["volume_centroid"], c0) < 1e-9,
-          "reloaded copy rebuilds the same faces, volume and position",
-          (restored, lost, occt.face_types(back) if back else None))
+    live_geoms = [obj.Geometry for obj in ctx.model.file.Objects]
+    live_entries = [kernel.master_store_entry(geom) for geom in live_geoms]
+    check(kernel.master_store_entry(ctx.geom_by_name(src)) is not None
+          and kernel.master_store_entry(cg) is not None,
+          "source and copy exact entries exist before the cold reload probe")
+    with kernel.master_rollback() as masters:
+        try:
+            kernel.forget_masters()
+            check(kernel.master_of(src_geom) is None, "reload probe genuinely starts cold")
+            restored, lost = bridge.rehydrate_document(geoms)
+            back = kernel.master_of(geoms[0])
+            check(restored == 1 and lost == 0 and back is not None
+                  and occt.face_types(back) == want_types and abs(occt.volume(back) - want_vol) < 1e-9
+                  and math.dist(occt.mass_properties(back, True)["volume_centroid"], c0) < 1e-9,
+                  "reloaded copy rebuilds the same faces, volume and position",
+                  (restored, lost, occt.face_types(back) if back else None))
+        finally:
+            masters.restore()
+    check([kernel.master_store_entry(geom) for geom in live_geoms] == live_entries,
+          "cold reload restores every live exact master entry before Undo")
 
 print("\n-- one Undo removes the copy and puts the original back --")
 ctx = app_state.ctx
