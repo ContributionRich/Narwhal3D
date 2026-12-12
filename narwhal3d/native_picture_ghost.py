@@ -131,8 +131,8 @@ def picture_ghost_snapshot(
     Fail-closed: raises `PictureGhostNativeError` when the native library or
     ABI export is missing/mismatched, and `ValueError` on non-finite frames.
     """
-    if revision < 0 or revision > (1 << 64) - 1:
-        raise ValueError("revision must fit in uint64")
+    if type(revision) is not int or revision < 0 or revision > (1 << 64) - 1:
+        raise ValueError("revision must be an int fitting in uint64")
     fn = _bind_native()
     req = _PictureGhostInput()
     req.revision = int(revision)
