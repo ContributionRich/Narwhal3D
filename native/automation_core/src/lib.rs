@@ -166,14 +166,10 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     {
         let manifest_request = capability_manifest::ManifestRequest {
             scope,
-            hooks: hooks.unwrap_or_else(|| match scope {
-                capability_manifest::ReaderScope::MetadataOnly => {
-                    capability_manifest::HostHooks::metadata_only()
-                }
-                capability_manifest::ReaderScope::Modeling => {
-                    capability_manifest::HostHooks::metadata_only()
-                }
-            }),
+            // Omitted hooks mean the caller did not observe the actual host:
+            // unavailable (named blockers), never present. A host may supply
+            // hooks only from its own current-session observation.
+            hooks: hooks.unwrap_or_else(capability_manifest::HostHooks::metadata_only),
             local_review_required: local_review_required
                 .unwrap_or(scope == capability_manifest::ReaderScope::Modeling),
             expected_version,

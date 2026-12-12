@@ -1132,6 +1132,10 @@ impl Conversation {
                         .map_err(|_| "invalid_arguments")?,
                 ),
             };
+            // Rust core cannot observe the Python UI hooks (review operator,
+            // file dialog, viewport, frame), so the in-app consumer reports
+            // them unavailable with named blockers rather than assuming the
+            // host attached them. Build mode only waives modeling review.
             let request = crate::capability_manifest::ManifestRequest {
                 scope: crate::capability_manifest::ReaderScope::Modeling,
                 hooks: crate::capability_manifest::HostHooks::metadata_only(),

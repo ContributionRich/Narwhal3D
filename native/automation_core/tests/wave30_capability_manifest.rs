@@ -105,7 +105,7 @@ fn metadata_only_manifest_is_read_only_with_modeling_unavailable() {
 
 #[test]
 fn modeling_manifest_generates_variants_from_live_schema() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review()).unwrap();
+    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
     assert_eq!(manifest["reader_scope"], "modeling");
     assert_eq!(manifest["read_only"], false);
     assert_eq!(manifest["modeling_available"], true);
@@ -188,7 +188,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
 
 #[test]
 fn knot_conventions_and_limits_are_pinned_from_schema() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review()).unwrap();
+    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
     let knots = &manifest["knot_conventions"];
     let curve = knots["nurbs_curve_knots"].as_str().unwrap();
     assert!(curve.contains("point_count+degree-1"), "{curve}");
@@ -235,7 +235,7 @@ fn knot_conventions_and_limits_are_pinned_from_schema() {
 
 #[test]
 fn separate_batch_restrictions_are_pinned_and_enforced() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review()).unwrap();
+    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
     let variants = entry(&manifest, "narwhal_model")["action_variants"]
         .as_array()
         .unwrap();
@@ -285,7 +285,7 @@ fn missing_host_hook_is_a_named_blocker() {
     hooks.export_destination = false;
     let request = ManifestRequest {
         hooks,
-        ..ManifestRequest::modeling_review()
+        ..ManifestRequest::modeling_review(HostHooks::present())
     };
     let manifest = capability_manifest::manifest(&request).unwrap();
     assert_eq!(manifest["modeling_available"], false);
@@ -322,14 +322,14 @@ fn missing_host_hook_is_a_named_blocker() {
 
 #[test]
 fn local_review_requirement_follows_mode_but_not_consent_tools() {
-    let review = capability_manifest::manifest(&ManifestRequest::modeling_review()).unwrap();
+    let review = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
     assert_eq!(review["local_review_required_for_modeling"], true);
     assert_eq!(
         entry(&review, "narwhal_model")["requires_local_review"],
         true
     );
 
-    let build = capability_manifest::manifest(&ManifestRequest::modeling_build()).unwrap();
+    let build = capability_manifest::manifest(&ManifestRequest::modeling_build(HostHooks::present())).unwrap();
     assert_eq!(build["local_review_required_for_modeling"], false);
     assert_eq!(
         entry(&build, "narwhal_model")["requires_local_review"],
@@ -349,7 +349,7 @@ fn local_review_requirement_follows_mode_but_not_consent_tools() {
 
 #[test]
 fn unknown_schema_version_refuses() {
-    let mut request = ManifestRequest::modeling_review();
+    let mut request = ManifestRequest::modeling_review(HostHooks::present());
     request.expected_version = Some(VERSION);
     assert!(capability_manifest::manifest(&request).is_ok());
     request.expected_version = Some(VERSION + 1);
@@ -408,7 +408,7 @@ fn schema_digest_is_sha256_of_modeling_schema_only() {
         capability_manifest::sha256_hex(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review()).unwrap();
+    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
     let canonical = serde_json::to_string(&modeling::schema()).unwrap();
     assert_eq!(
         manifest["schema_digest"],
@@ -434,8 +434,8 @@ fn no_authority_secret_local_digest_or_destination_appears() {
     }
     for request in [
         ManifestRequest::metadata_only(),
-        ManifestRequest::modeling_review(),
-        ManifestRequest::modeling_build(),
+        ManifestRequest::modeling_review(HostHooks::present()),
+        ManifestRequest::modeling_build(HostHooks::present()),
     ] {
         let manifest = capability_manifest::manifest(&request).unwrap();
         let mut keys = BTreeSet::new();
@@ -526,8 +526,22 @@ fn assistant_route_resolves_capability_manifest() {
     assert_eq!(output["schema"], capability_manifest::SCHEMA);
     assert_eq!(output["version"], VERSION);
     assert_eq!(output["reader_scope"], "modeling");
-    assert_eq!(output["modeling_available"], true);
-    assert_eq!(entry(output, "narwhal_model")["executable"], true);
+    // Real in-app consumer: Rust core observes no Python UI hooks, so it must
+    // report modeling unavailable with named blockers, never optimistic
+    // present hooks. (Default mode is Review, hence local review required.)
+    assert_eq!(output["modeling_available"], false);
+    assert_eq!(output["local_review_required_for_modeling"], true);
+    let model = entry(output, "narwhal_model");
+    assert_eq!(model["host_admitted"], false);
+    assert_eq!(model["executable"], false);
+    assert!(
+        model["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "host_modeling_review_hook_unavailable"),
+        "{model}"
+    );
     conv.cancel();
 }
 
@@ -555,12 +569,21 @@ fn typed_dispatch_op_returns_manifest_and_refuses_unknown_version() {
     assert_eq!(ok["manifest"]["modeling_available"], false);
     assert_eq!(entry(&ok["manifest"], "narwhal_model")["executable"], false);
 
+    // Modeling scope with hooks omitted: the caller observed no actual host,
+    // so the FFI consumer must refuse with named blockers, not assume hooks.
     let modeling =
         exchange(&json!({"op": "capability_manifest", "scope": "modeling", "expected_version": 1}));
-    assert_eq!(modeling["manifest"]["modeling_available"], true);
+    assert_eq!(modeling["manifest"]["modeling_available"], false);
     assert_eq!(
         entry(&modeling["manifest"], "narwhal_model")["requires_local_review"],
         true
+    );
+    assert!(
+        entry(&modeling["manifest"], "narwhal_model")["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "host_modeling_review_hook_unavailable")
     );
 
     let refused = exchange(
@@ -575,7 +598,7 @@ fn typed_dispatch_op_returns_manifest_and_refuses_unknown_version() {
 
 #[test]
 fn manifest_entries_cover_agent_surface_exactly() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review()).unwrap();
+    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
     let names: Vec<&str> = manifest["entries"]
         .as_array()
         .unwrap()
@@ -593,4 +616,157 @@ fn manifest_entries_cover_agent_surface_exactly() {
             .any(|n| n.contains("execute") || n.contains("shell") || n.contains("script"))
     );
     let _ = ReaderScope::MetadataOnly;
+}
+
+/// Pending maintainer regression: the REAL production consumers (FFI typed
+/// dispatch used by both Python readers, and the in-app Conversation
+/// resolve_call) must refuse modeling with named blockers when they supply
+/// no observed host hooks, and must admit it only from observed hooks.
+/// Build mode never substitutes for export-destination or image consent.
+#[test]
+fn capability_manifest_real_consumers_missing_hooks_refuse() {
+    fn ffi_exchange(payload: &Value) -> Value {
+        let raw = serde_json::to_vec(payload).unwrap();
+        let mut out = vec![0u8; 524_288];
+        // SAFETY: test-owned nonoverlapping buffers satisfy the FFI contract.
+        let size = unsafe {
+            narwhal_automation::narwhal_workflow_json(
+                0,
+                raw.as_ptr(),
+                raw.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert!(size > 0, "dispatch failed for {payload}");
+        serde_json::from_slice(&out[..size as usize]).unwrap()
+    }
+    fn has_blocker(manifest: &Value, name: &str, blocker: &str) -> bool {
+        entry(manifest, name)["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == blocker)
+    }
+    // (tool, its missing-hook blocker) for every hook-gated entry.
+    let gated = [
+        ("narwhal_model", "host_modeling_review_hook_unavailable"),
+        (
+            "narwhal_export",
+            "host_export_destination_hook_unavailable",
+        ),
+        (
+            "narwhal_capture_view",
+            "host_viewport_capture_hook_unavailable",
+        ),
+        ("narwhal_frame", "host_frame_view_hook_unavailable"),
+    ];
+    let unavailable_hooks = json!({
+        "modeling_review": false,
+        "export_destination": false,
+        "viewport_capture": false,
+        "frame_view": false,
+    });
+
+    // 1. FFI consumer with modeling scope but hooks omitted (unobserved):
+    //    every gated entry refuses by name; catalog stays available and
+    //    metadata reads stay executable.
+    for payload in [
+        json!({"op": "capability_manifest", "scope": "modeling"}),
+        json!({"op": "capability_manifest", "scope": "modeling",
+               "hooks": unavailable_hooks}),
+    ] {
+        let ok = ffi_exchange(&payload);
+        assert_eq!(ok["status"], "capability_manifest", "{payload}");
+        let manifest = &ok["manifest"];
+        assert_eq!(manifest["reader_scope"], "modeling", "{payload}");
+        assert_eq!(manifest["modeling_available"], false, "{payload}");
+        for (name, blocker) in gated {
+            let e = entry(manifest, name);
+            assert_eq!(e["host_admitted"], false, "{name} {payload}");
+            assert_eq!(e["executable"], false, "{name} {payload}");
+            assert_eq!(e["catalog_available"], true, "{name}");
+            assert!(has_blocker(manifest, name, blocker), "{name} {payload}");
+        }
+        let caps = entry(manifest, "narwhal_capabilities");
+        assert_eq!(caps["executable"], true, "metadata read stays open");
+    }
+
+    // 2. In-app consumer (Conversation resolve_call): Rust core observes no
+    //    Python UI hooks, so the same named refusal, never present assumed.
+    let mut conv = Conversation::new(1, binding()).unwrap();
+    let ready = conv
+        .begin(binding(), Some("What can you do?".into()), Value::Null, 30_000, 4096)
+        .unwrap();
+    let token: Token = serde_json::from_value(ready["token"].clone()).unwrap();
+    let complete = conv.complete(
+        token.clone(),
+        binding(),
+        Some(raw_tool_call("cap2", "narwhal_capabilities", &json!({}))),
+        None,
+    );
+    assert_eq!(complete["status"], "tool_calls", "{complete}");
+    let resolved = conv.resolve_call(&token, binding(), "cap2").unwrap();
+    let output = &resolved["output"];
+    assert_eq!(output["schema"], capability_manifest::SCHEMA);
+    assert_eq!(output["modeling_available"], false);
+    for (name, blocker) in gated {
+        let e = entry(output, name);
+        assert_eq!(e["executable"], false, "in-app {name}");
+        assert!(has_blocker(output, name, blocker), "in-app {name}");
+    }
+    conv.cancel();
+
+    // 3. Observed-hooks counterpart through the same FFI consumer: a host
+    //    that actually observed all hooks is admitted. In Build
+    //    (local_review_required=false) modeling needs no per-batch review,
+    //    but export destination and image consent remain local per call.
+    let present_hooks = json!({
+        "modeling_review": true,
+        "export_destination": true,
+        "viewport_capture": true,
+        "frame_view": true,
+    });
+    let build = ffi_exchange(&json!({
+        "op": "capability_manifest", "scope": "modeling",
+        "hooks": present_hooks, "local_review_required": false,
+    }));
+    let manifest = &build["manifest"];
+    assert_eq!(manifest["modeling_available"], true, "{build}");
+    assert_eq!(manifest["local_review_required_for_modeling"], false);
+    assert_eq!(entry(manifest, "narwhal_model")["executable"], true);
+    assert_eq!(
+        entry(manifest, "narwhal_model")["requires_local_review"],
+        false
+    );
+    assert_eq!(
+        entry(manifest, "narwhal_export")["requires_local_review"],
+        true,
+        "Build never substitutes for a NEW export destination choice"
+    );
+    assert_eq!(
+        entry(manifest, "narwhal_capture_view")["requires_local_review"],
+        true,
+        "Build never substitutes for one-use image-sharing consent"
+    );
+
+    // 4. Build with the destination/capture hooks actually missing: modeling
+    //    stays admitted, but export/capture still refuse by name.
+    let mut partial_hooks = present_hooks.clone();
+    partial_hooks["export_destination"] = json!(false);
+    partial_hooks["viewport_capture"] = json!(false);
+    let partial = ffi_exchange(&json!({
+        "op": "capability_manifest", "scope": "modeling",
+        "hooks": partial_hooks, "local_review_required": false,
+    }));
+    let manifest = &partial["manifest"];
+    assert_eq!(entry(manifest, "narwhal_model")["executable"], true);
+    for (name, blocker) in [
+        ("narwhal_export", "host_export_destination_hook_unavailable"),
+        ("narwhal_capture_view", "host_viewport_capture_hook_unavailable"),
+    ] {
+        let e = entry(manifest, name);
+        assert_eq!(e["executable"], false, "Build+missing hook {name}");
+        assert!(has_blocker(manifest, name, blocker), "{name}");
+    }
 }

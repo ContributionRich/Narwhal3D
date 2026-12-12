@@ -43,7 +43,9 @@ pub struct HostHooks {
     pub frame_view: bool,
 }
 impl HostHooks {
-    /// Hooks the reviewed modeling host attaches.
+    /// All four hooks present. Call ONLY from a host that actually observed
+    /// each hook in the current session; it is never a default for an
+    /// unobserved host (omitted hooks must stay unavailable, see lib.rs).
     pub fn present() -> Self {
         Self {
             modeling_review: true,
@@ -83,20 +85,25 @@ impl ManifestRequest {
             expected_version: None,
         }
     }
-    /// External MCP modeling: always locally reviewed per batch.
-    pub fn modeling_review() -> Self {
+    /// External MCP modeling: always locally reviewed per batch. The caller
+    /// must supply hooks it actually observed in the current host session;
+    /// there is deliberately no optimistic present-hooks default.
+    pub fn modeling_review(hooks: HostHooks) -> Self {
         Self {
             scope: ReaderScope::Modeling,
-            hooks: HostHooks::present(),
+            hooks,
             local_review_required: true,
             expected_version: None,
         }
     }
-    /// In-app assistant with user-enabled Build mode.
-    pub fn modeling_build() -> Self {
+    /// In-app assistant with user-enabled Build mode. Build waives only the
+    /// per-batch modeling review; export-destination choice and image-sharing
+    /// consent stay independently required (see `manifest`). Hooks must be
+    /// actually observed by the supplying host, never assumed.
+    pub fn modeling_build(hooks: HostHooks) -> Self {
         Self {
             scope: ReaderScope::Modeling,
-            hooks: HostHooks::present(),
+            hooks,
             local_review_required: false,
             expected_version: None,
         }

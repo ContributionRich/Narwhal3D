@@ -31,6 +31,37 @@ class ModelingReader:
                 raise ReadError('capability_manifest_unsupported_version') from None
             raise ReadError('invalid_arguments') from None
 
+    def _host_hooks(self):
+        """Observe actual current-session host hooks; unobserved = unavailable.
+
+        Probes only, never invokes a dialog or operator: the modeling review
+        operator must be registered in a non-background session, a destination
+        file-dialog backend must exist, and capture/frame need this app's
+        active pane (the conditions capture_view/frame_objects enforce).
+        Any probe failure reports the hook unavailable, never present.
+        """
+        hooks = dict(modeling_review=False, export_destination=False,
+                     viewport_capture=False, frame_view=False)
+        try:
+            import bpy
+            background = bool(getattr(bpy.app, 'background', True))
+            from . import filedialog
+            hooks['export_destination'] = (not background
+                                           and filedialog.backend() is not None)
+            hooks['modeling_review'] = (not background
+                                        and hasattr(bpy.ops.narwhal, 'ai_modeling_approval'))
+            if not background:
+                from . import ui
+                area_of = getattr(ui, 'active_pane_area', None)
+                area = area_of() if callable(area_of) else None
+                same_app = getattr(ui, 'app_state', None) is self._app
+                hooks['viewport_capture'] = bool(same_app and area is not None
+                                                 and getattr(area, 'type', None) == 'VIEW_3D')
+                hooks['frame_view'] = bool(same_app and area is not None)
+        except Exception:
+            pass
+        return hooks
+
     def read(self, tool, arguments):
         from .automation_tools import ReadError
         self._scope_check()
@@ -39,8 +70,14 @@ class ModelingReader:
         self.validate(tool, arguments)
         if tool == 'narwhal.capabilities':
             try:
+                # This reader exists only under modeling opt-in, so report the
+                # modeling scope with hooks observed from this actual host
+                # (missing hook = named blocker in Rust) and per-batch local
+                # review. Provider arguments cannot inject hooks: only
+                # expected_version is forwarded from them.
                 result = self._workflow._exchange(dict(
-                    op='capability_manifest', scope='metadata_only',
+                    op='capability_manifest', scope='modeling',
+                    hooks=self._host_hooks(), local_review_required=True,
                     **{key: value for key, value in arguments.items()
                        if key == 'expected_version'}))
                 return result['manifest']
