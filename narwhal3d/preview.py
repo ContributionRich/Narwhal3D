@@ -575,56 +575,24 @@ def preview_polygon(args, cursor, plane, cmd=None):
 
 
 def preview_pyramid(args, cursor, plane, cmd=None):
-    """`Pyramid`: display-only wireframe, never kernel geometry.
-
-    MEASURED (research_preview_14 P02): at "Corner of pyramid" the base polygon is drawn
-    live with a corner (inscribed) on the cursor -- it grows and turns with the mouse; a
-    typed radius (`cmd._locked_radius`) fixes the size while the cursor still turns it.
-    At "End of pyramid" the whole wire pyramid is drawn, the apex on the CPlane normal
-    through the centre at the cursor's height. The polygon follows `bridge.make_pyramid`'s
-    rules (`polygon_polyline` mirrors them), so the preview and the result agree.
-    """
+    """`Pyramid`: display-only wireframe; host extracts options, Rust builds geometry."""
     if not args or not _is_point(args[0]):
         return []
-    center = args[0]
+    from .native_preview import pyramid
     try:
         sides = int(float(getattr(cmd, "opt", {}).get("NumSides", 5)))
     except (TypeError, ValueError):
         return []
-    if not 3 <= sides <= 10_000:
-        return []
     inscribed = bool(getattr(cmd, "inscribed", True))
-    cu, cv, _ = plane.from_world(center)
     if len(args) == 1:
-        pu, pv, _ = plane.from_world(cursor)
-        du, dv = pu - cu, pv - cv
         locked = getattr(cmd, "_locked_radius", None)
-        radius = float(locked) if locked else math.hypot(du, dv)
-        angle = math.atan2(dv, du) if (du or dv) else 0.0
-        poly = polygon_polyline(plane, center, radius, sides, inscribed=inscribed,
-                                start_angle=angle)
-        return [poly] if poly else []
+        return pyramid(1, plane, args[0], cursor, sides, inscribed=inscribed,
+                       locked_radius=float(locked) if locked else None)
     if _is_point(args[1]):
         return []
-    radius = float(args[1])
-    angle = 0.0
-    corner = getattr(cmd, "_corner", None)
-    if corner is not None:
-        pu, pv, _ = plane.from_world(corner)
-        if pu != cu or pv != cv:
-            angle = math.atan2(pv - cv, pu - cu)
-    base = polygon_polyline(plane, center, radius, sides, inscribed=inscribed,
-                            start_angle=angle)
-    if not base:
-        return []
-    if len(args) > 2:
-        return [base]
-    n = plane.zaxis
-    height = sum((cursor[i] - center[i]) * n[i] for i in range(3))
-    if abs(height) <= 1e-12:
-        return [base]
-    apex = tuple(center[i] + n[i] * height for i in range(3))
-    return [base] + [[base[i], apex] for i in range(sides)]
+    return pyramid(3 if len(args) > 2 else 2, plane, args[0], cursor, sides,
+                   inscribed=inscribed, settled_radius=float(args[1]),
+                   corner=getattr(cmd, "_corner", None))
 
 
 def _ring(center, u, v, radius, segments=CIRCLE_SEGMENTS):

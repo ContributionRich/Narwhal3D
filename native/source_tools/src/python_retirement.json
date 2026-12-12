@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-pyramid-inline",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_pyramid"
+      ],
+      "inline": true,
+      "bytes": 1308,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_pyramid.rs narwhal_pure_core_preview_pyramid_v1 (reusing preview_primitives::sample polygon op 3)",
+      "status": "retired",
+      "reachable": "none: preview_pyramid extracts command options/args only and delegates locked radius, cursor rotation angle, base placement, signed normal apex height, and spoke generation to pure_core via narwhal3d/native_preview.py::pyramid with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_pyramid.rs",
+          "spike/test_pyramid_preview.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_pyramid.rs signed CPlane normal height replaced by unsigned 3D cursor distance: literal_control_world_xy_square_pyramid_with_negative_apex RED (spoke 0 apex must be exact (0, 0, -3))"
+        ]
+      },
+      "issue": 736,
+      "note": "Inline retirement: deleted Python plane.from_world projection, locked-radius/cursor angle math, signed normal apex calculation, and spoke loop inside preview_pyramid; thin host wrapper remains to extract cmd options and args for narwhal3d/native_preview.py::pyramid."
     }
   ]
 }
