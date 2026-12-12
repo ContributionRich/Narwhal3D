@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.pinned_read"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -101,6 +102,10 @@ fn tool_list() -> Vec<Tool> {
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
             ),
+            (
+                "narwhal.pinned_read",
+                "Open, page through, or close a bounded session-local object-context read pin over at most 64 explicit UUIDs with document-equality checks and stale-pin refusal.",
+            ),
         ] {
             tools.push(
                 Tool::new(
@@ -123,7 +128,10 @@ fn tool_list() -> Vec<Tool> {
                         .destructive(false)
                         .idempotent(!matches!(
                             name,
-                            "narwhal.model" | "narwhal.export" | "narwhal.capture_view"
+                            "narwhal.model"
+                                | "narwhal.export"
+                                | "narwhal.capture_view"
+                                | "narwhal.pinned_read"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

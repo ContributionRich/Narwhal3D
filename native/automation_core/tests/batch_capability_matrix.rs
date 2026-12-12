@@ -521,7 +521,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 18] = [
+    let expected_agent_tools: [&str; 19] = [
         "narwhal_application_info",
         "narwhal_document_summary",
         "narwhal_selection_summary",
@@ -540,6 +540,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_frame",
         "narwhal_curve_samples",
         "narwhal_compare_curves",
+        "narwhal_pinned_read",
     ];
     let legacy_compat_tools: [&str; 4] = [
         "narwhal_propose_circle",
@@ -683,7 +684,8 @@ fn agent_operations_and_full_operations_separate_batch_from_legacy_proposals() {
             "narwhal_frame",
             "narwhal_capture_view",
             "narwhal_curve_samples",
-            "narwhal_compare_curves"
+            "narwhal_compare_curves",
+            "narwhal_pinned_read"
         ])
     );
 
