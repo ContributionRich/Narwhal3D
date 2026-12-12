@@ -187,6 +187,7 @@ pyramid	Pyramid	PyramidCmd	solid_commands
 srfpt	SrfPt	SrfPtCmd	surface_commands
 cageedit	CageEdit	CageEditCmd	surface_commands
 saveas	SaveAs	SaveAsCmd	file_commands
+incrementalsave	IncrementalSave	IncrementalSaveCmd	file_commands
 new	New	NewCmd	file_commands
 exit	Exit	ExitCmd	file_commands
 checkforupdates	CheckForUpdates	CheckForUpdatesCmd	file_commands

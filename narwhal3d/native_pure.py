@@ -1084,6 +1084,7 @@ def _reset_for_tests() -> None:
     global _gs3_signature, _gs3_binding, _native_gridsnap3_calls
     global _weld_signature, _weld_binding, _native_weld_calls
     global _cbb_signature, _cbb_binding, _native_curve_bbox_calls
+    global _incsave_signature, _incsave_binding
     with _lock:
         _signature = None
         _native_binding = None
@@ -1110,6 +1111,8 @@ def _reset_for_tests() -> None:
         _cbb_signature = None
         _cbb_binding = None
         _native_curve_bbox_calls = 0
+        _incsave_signature = None
+        _incsave_binding = None
         _cached_macro_json.cache_clear()
         _cached_macro_plan_json.cache_clear()
 
@@ -1292,3 +1295,93 @@ def weld_with_remap(verts, tris, tol: float):
     v_it = itertools.islice(out_v, out_nv.value * 3)
     t_it = itertools.islice(out_t, out_nt.value * 3)
     return list(zip(v_it, v_it, v_it)), list(zip(t_it, t_it, t_it)), out_r.tolist()
+
+
+class NativeIncrementalSaveError(RuntimeError):
+    """Required native IncrementalSave filename computation failed or is unavailable."""
+
+
+_incsave_signature: tuple[str, str | None] | None = None
+_incsave_binding: Any = None
+
+
+def _incremental_save_binding():
+    global _incsave_signature, _incsave_binding
+    explicit = os.environ.get(_ENV_PATH)
+    if explicit == "":
+        raise NativeIncrementalSaveError("NARWHAL_PURE_CORE is empty; refusing fallback")
+    sig = ("env", explicit) if explicit is not None else ("packaged", None)
+    if _incsave_signature == sig and _incsave_binding is not None:
+        return _incsave_binding
+    path = Path(explicit).expanduser() if explicit is not None else _PACKAGED_LIBRARY
+    with _lock:
+        if _incsave_signature == sig and _incsave_binding is not None:
+            return _incsave_binding
+        try:
+            lib = ctypes.CDLL(str(path))
+            ver = lib.narwhal_pure_core_abi_version
+            ver.argtypes, ver.restype = [], ctypes.c_uint32
+            if ver() != _ABI_VERSION:
+                raise NativeIncrementalSaveError(f"IncrementalSave native ABI mismatch: {path}")
+            fn = lib.narwhal_pure_core_incremental_save_name_v1
+            fn.argtypes = [
+                _ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t,
+                ctypes.c_uint32, _ByteP, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+            ]
+            fn.restype = ctypes.c_int32
+        except NativeIncrementalSaveError:
+            raise
+        except (AttributeError, OSError) as exc:
+            raise NativeIncrementalSaveError(
+                f"required IncrementalSave native library missing or stale: {path}: {exc}"
+            ) from exc
+        _incsave_signature, _incsave_binding = sig, (fn, lib)
+        return _incsave_binding
+
+
+def next_incremental_save_name(
+    current_name: str, existing_names=(), *, case_insensitive: bool = False
+) -> str:
+    """Compute the next sequentially-numbered filename via Rust (no Python fallback)."""
+    if not isinstance(current_name, str):
+        raise NativeIncrementalSaveError("IncrementalSave: filename must be a string")
+    fn, _lib = _incremental_save_binding()
+    try:
+        cur_bytes = current_name.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise NativeIncrementalSaveError("IncrementalSave: invalid UTF-8 in filename") from exc
+    cur_raw = _byte_input(cur_bytes, 4096)
+    if cur_raw is None:
+        raise NativeIncrementalSaveError("IncrementalSave: filename exceeds native length limit")
+    parts = []
+    for item in existing_names:
+        if not isinstance(item, str) or "\0" in item:
+            raise NativeIncrementalSaveError("IncrementalSave: invalid sibling filename")
+        try:
+            parts.append(item.encode("utf-8"))
+        except UnicodeEncodeError:
+            continue
+    ex_raw = _byte_input(b"\0".join(parts), 16 * 1024 * 1024)
+    if ex_raw is None:
+        raise NativeIncrementalSaveError("IncrementalSave: directory listing exceeds native limit")
+    flags = 1 if case_insensitive else 0
+    cap = min(max(cur_raw[2] + 32, 256), 8192)
+    out_len = ctypes.c_size_t(0)
+    for _ in range(2):
+        out_buf = (ctypes.c_ubyte * cap)()
+        rc = fn(cur_raw[1], cur_raw[2], ex_raw[1], ex_raw[2], flags, out_buf, cap, ctypes.byref(out_len))
+        if rc == 0:
+            return bytes(out_buf[:out_len.value]).decode("utf-8")
+        if rc == 1 and 0 < out_len.value <= 8192:
+            cap = out_len.value
+            continue
+        reasons = {
+            -2: "file name has an empty stem",
+            -3: "sequence number overflow",
+            -4: "no free incremental filename found within 10,000 steps",
+            -5: "invalid UTF-8 in filename",
+        }
+        raise NativeIncrementalSaveError(
+            f"IncrementalSave: {reasons.get(rc, f'native computation failed (code {rc})')}"
+        )
+    raise NativeIncrementalSaveError("IncrementalSave: output buffer sizing failed")

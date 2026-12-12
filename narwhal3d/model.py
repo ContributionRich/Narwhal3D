@@ -2048,7 +2048,7 @@ class NarwhalModel:
                 out.append((obj.Attributes.Name or "(unnamed)", obj.Geometry))
         return out
 
-    def save(self, path: str, version: int = 8) -> bool:
+    def save(self, path: str, version: int = 8, *, shadow: bool = True) -> bool:
         """Write the .3dm. A solid that is analytic in the app but can only be written
         as triangles (no openNURBS brep writer on this machine) is REPORTED on EVERY save --
         in `last_save_warnings` and on the command line -- never silent. MEASURED before:
@@ -2062,7 +2062,8 @@ class NarwhalModel:
             ok = bool(self.file.Write(path, version))
         if ok:
             self._attach_preview(path)     # display-only; never fails the save
-            self._mirror_shadow(path, version)   # S2: a copy of the finished file; never `path`
+            if shadow:
+                self._mirror_shadow(path, version)   # S2: a copy of the finished file; never `path`
         self.last_save_warnings = self._faceted_warnings() if ok else []
         if self.last_save_warnings:
             import sys

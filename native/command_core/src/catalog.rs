@@ -114,7 +114,15 @@ pub const LATE: &[(Provider, &[&str])] = &[
     (Provider::Surface, &["SrfPt", "CageEdit"]),
     (
         Provider::File,
-        &["Save", "SaveAs", "New", "Open", "Exit", "CheckForUpdates"],
+        &[
+            "Save",
+            "SaveAs",
+            "IncrementalSave",
+            "New",
+            "Open",
+            "Exit",
+            "CheckForUpdates",
+        ],
     ),
     (Provider::Print, &["Print"]),
     (Provider::Export, &["Export"]),

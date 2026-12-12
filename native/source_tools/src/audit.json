@@ -1013,6 +1013,7 @@
       "native/pure_core/src/pointdisplay.rs",
       "native/pure_core/tests/fixtures/pointdisplay_golden.json",
       "native/pure_core/src/user_text_policy.rs",
+      "native/pure_core/src/incremental_save.rs",
       "native/pure_core/src/display_modes.rs",
       "narwhal3d/native_display_modes.py",
       "narwhal3d/native_svg_import.py",
