@@ -120,13 +120,10 @@ pub fn read_input(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
         if current.is_symlink() {
             return Err(format!("symlink input refused: {rel}"));
         }
-        if current == root {
+        if current.parent().is_none() {
             break;
         }
-        match current.parent() {
-            Some(parent) => current = parent,
-            None => break,
-        }
+        current = current.parent().unwrap();
     }
     if !p.is_file() {
         return Err(format!("required input missing: {rel}"));
@@ -326,6 +323,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_input_refuses_symlink_and_missing() {
         let root = std::env::temp_dir().join(format!("ui-asset-admission-{}", std::process::id()));
