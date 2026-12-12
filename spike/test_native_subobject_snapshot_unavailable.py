@@ -7,7 +7,8 @@
   versioned (``<name>.1``) file in the artifacts directory is not a
   candidate, while the exact name is. The fixture lives entirely in a
   private temporary tree injected through ``_find_library(search_dirs=...)``
-  so no real staged artifact is written or deleted, and a canary (plus the
+  (authoritative over the ``NARWHAL_UI_CORE_LIBRARY`` override) so no real
+  staged artifact is written or deleted, and a canary (plus the
   real artifacts tree) is asserted byte-identical afterwards.
 - A configured-but-missing/empty library is refused, and a stale library
   (garbage bytes, or a loadable library without the snapshot ABI symbol) is
@@ -54,6 +55,7 @@ def test_library_name_is_whole_filename():
 
 
 def test_missing_configured_library_refused():
+    saved = os.environ.get("NARWHAL_UI_CORE_LIBRARY")
     with tempfile.TemporaryDirectory() as tmp:
         missing = Path(tmp) / host.LIBRARY_NAME
         os.environ["NARWHAL_UI_CORE_LIBRARY"] = str(missing)
@@ -62,7 +64,10 @@ def test_missing_configured_library_refused():
             _raises(host.NativeUnavailableError, host.load_library)
             assert host.native_available() is False
         finally:
-            del os.environ["NARWHAL_UI_CORE_LIBRARY"]
+            if saved is None:
+                del os.environ["NARWHAL_UI_CORE_LIBRARY"]
+            else:
+                os.environ["NARWHAL_UI_CORE_LIBRARY"] = saved
 
 
 def test_empty_configured_library_refused():
@@ -111,13 +116,25 @@ def test_discovery_uses_exact_platform_filename_only():
             ]
             for path in stray:
                 path.write_bytes(b"not the platform snapshot library")
+            # Point the environment override at an exact-name file elsewhere
+            # in the private tree: injected discovery must ignore it (the
+            # injected root is authoritative), never fall back to it.
+            env_elsewhere = root / "elsewhere" / host.LIBRARY_NAME
+            env_elsewhere.parent.mkdir(parents=True)
+            env_elsewhere.write_bytes(b"env override must not be consulted")
+            os.environ["NARWHAL_UI_CORE_LIBRARY"] = str(env_elsewhere)
             search_dirs = [packaged_dir, artifacts_dir]
             assert host._find_library(search_dirs) is None, (
                 "wrong-platform/versioned files must not be discovered")
             exact.write_bytes(b"not a shared library")
             assert host._find_library(search_dirs) == exact
-            # The discovered garbage file is refused as stale, not loaded.
+            # The discovered garbage file is refused as stale, not loaded,
+            # whether addressed directly or through the injected root.
             _raises(host.StaleLibraryError, host.load_library, exact)
+            _raises(host.StaleLibraryError, host.load_library,
+                    None, search_dirs)
+            assert env_elsewhere.read_bytes() == (
+                b"env override must not be consulted")
             assert canary.read_bytes() == b"pre-existing staged artifact"
     finally:
         if saved is not None:

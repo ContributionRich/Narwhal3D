@@ -81,18 +81,23 @@ def _find_library(search_dirs: Optional[Sequence[Path]] = None) -> Path | None:
 
     ``search_dirs`` injects the directories searched for :data:`LIBRARY_NAME`
     (tests use a private temporary tree); by default the packaged native
-    directory and the platform artifacts directory are searched.
+    directory and the platform artifacts directory are searched. When
+    directories are injected they are authoritative: the
+    ``NARWHAL_UI_CORE_LIBRARY`` override is not consulted, so a private
+    injected tree can never be bypassed by (or fall back to) a configured
+    or real staged artifact path.
     """
-    configured = os.environ.get("NARWHAL_UI_CORE_LIBRARY")
-    if configured is not None:
-        if not configured:
-            raise NativeUnavailableError("empty NARWHAL_UI_CORE_LIBRARY path")
-        p = Path(configured)
-        if p.is_file():
-            return p
-        raise NativeUnavailableError(
-            f"NARWHAL_UI_CORE_LIBRARY path does not exist: {p}"
-        )
+    if search_dirs is None:
+        configured = os.environ.get("NARWHAL_UI_CORE_LIBRARY")
+        if configured is not None:
+            if not configured:
+                raise NativeUnavailableError("empty NARWHAL_UI_CORE_LIBRARY path")
+            p = Path(configured)
+            if p.is_file():
+                return p
+            raise NativeUnavailableError(
+                f"NARWHAL_UI_CORE_LIBRARY path does not exist: {p}"
+            )
 
     if LIBRARY_NAME is None:
         return None
@@ -114,15 +119,21 @@ def _find_library(search_dirs: Optional[Sequence[Path]] = None) -> Path | None:
     return None
 
 
-def load_library(path: str | Path | None = None):
+def load_library(
+    path: str | Path | None = None,
+    search_dirs: Optional[Sequence[Path]] = None,
+):
     """Load the ui-core library, refusing missing/stale libraries.
 
     Raises :class:`NativeUnavailableError` when no library is found and
     :class:`StaleLibraryError` when a found/configured library cannot be
     loaded or does not export :data:`REQUIRED_SYMBOLS`. Never silently
-    substitutes a Python result for a failed native load.
+    substitutes a Python result for a failed native load. An explicit
+    ``path`` wins; otherwise ``search_dirs`` (when given) is injected into
+    :func:`_find_library` and is authoritative over the environment
+    override and the real staged-artifact locations.
     """
-    p = Path(path) if path is not None else _find_library()
+    p = Path(path) if path is not None else _find_library(search_dirs)
     if p is None:
         raise NativeUnavailableError(
             "libnarwhal_ui_core not found: the subobject snapshot Rust model "
