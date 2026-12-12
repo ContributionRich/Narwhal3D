@@ -2952,6 +2952,30 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "preview-extrudecrv-untapered",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_extrudecrv"
+      ],
+      "bytes": 1100,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_extrudecrv.rs narwhal_pure_core_preview_extrudecrv_v1 via narwhal3d/native_preview.py",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: untapered ExtrudeCrv preview (draft absent or 0) and direction-pick preview stages route fail-closed through narwhal_pure_core_preview_extrudecrv_v1 via narwhal3d/native_preview.py with no Python fallback; tapered preview using _taper_profile remains outside #750",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_extrudecrv.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_extrudecrv.rs connector start forced to profile[i] despite FLAG_BOTH_SIDES: literal_control_single_profile_both_sides RED (connector z endpoints +2,-2 fail)"
+        ]
+      },
+      "issue": 750,
+      "note": "Inline retirement: deleted the untapered ExtrudeCrv Python height/shift/connector and direction-pick packet builder inside preview_extrudecrv; host wrapper remains for curve resolution, bridge.sample_curve_xyz, and the separately scoped tapered preview branch."
     }
   ]
 }

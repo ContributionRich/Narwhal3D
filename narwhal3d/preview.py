@@ -1056,8 +1056,10 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
         return []
     try:
         from . import bridge
+        from .native_preview import extrudecrv as _native_extrudecrv
     except ImportError:          # loaded standalone (tests / probes)
         import bridge
+        from native_preview import extrudecrv as _native_extrudecrv
 
     geoms = []
     profiles = []
@@ -1074,18 +1076,24 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
         return []
 
     opt = getattr(cmd, "opt", None) or {}
+    both_sides = bool(opt.get("BothSides"))
     if getattr(cmd, "_dir_mode", False):
         dir_idx = getattr(cmd, "_dir_arg_index", 1)
         if len(args) < dir_idx + 2:
             # Still picking the direction: every profile, plus base -> cursor once the base
             # is in. Do not hide inner/disjoint loops while the option is being picked.
-            out = [list(profile) for profile in profiles]
             if len(args) == dir_idx + 1 and args[dir_idx] is not None:
-                out.append([tuple(args[dir_idx]), cursor])
-            return out
+                return _native_extrudecrv(
+                    profiles, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), cursor,
+                    both_sides=both_sides, dir_pick="band", dir_base=args[dir_idx])
+            return _native_extrudecrv(
+                profiles, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), cursor,
+                both_sides=both_sides, dir_pick="only")
         direction = cmd._picked_direction()
         if direction is None:
-            return [list(profile) for profile in profiles]
+            return _native_extrudecrv(
+                profiles, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), cursor,
+                both_sides=both_sides, dir_pick="only")
     elif cmd is not None and hasattr(cmd, "default_direction"):
         # Use the command's own direction rule so the preview shows exactly the extrusion
         # a click or a typed distance makes. All profiles share it; unsupported noncoplanar
@@ -1101,6 +1109,12 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
     start = origin_fn(geoms[0]) if callable(origin_fn) else None
     if start is None:
         start = profiles[0][0]
+    draft = cmd._draft() if cmd is not None and hasattr(cmd, "_draft") else None
+    if draft in (None, 0, 0.0):
+        return _native_extrudecrv(
+            profiles, start, direction, cursor, both_sides=both_sides)
+
+    # Tapered preview remains outside the untapered native packet (#750).
     height = dot(_sub(cursor, start), direction)
     if abs(height) < 1e-12:
         return [list(profile) for profile in profiles]
@@ -1109,15 +1123,12 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
         return [(p[0] + direction[0] * h, p[1] + direction[1] * h, p[2] + direction[2] * h)
                 for p in pts]
 
-    draft = cmd._draft() if cmd is not None and hasattr(cmd, "_draft") else None
     out = []
     for profile in profiles:
-        top_base = profile
-        if draft not in (None, 0, 0.0):
-            top_base = _taper_profile(
-                profile, height, float(draft), bool(opt.get("FlipAngle")))
+        top_base = _taper_profile(
+            profile, height, float(draft), bool(opt.get("FlipAngle")))
         top = shifted(top_base, height)
-        bottom = shifted(profile, -height) if opt.get("BothSides") else None
+        bottom = shifted(profile, -height) if both_sides else None
         out.extend([list(profile), top])
         if bottom is not None:
             out.append(bottom)

@@ -1,0 +1,371 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! Display-only untapered multi-profile preview packet for `ExtrudeCrv`.
+//! Never authoritative document/manufacturing geometry, faces, or recipes.
+
+use std::mem::{align_of, size_of};
+
+use crate::{checked_slice, checked_slice_mut};
+
+/// Emit both +height and -height profiles with connectors spanning bottom -> top.
+pub const FLAG_BOTH_SIDES: u32 = 1 << 0;
+/// Still picking the extrusion direction without a base point (or direction is None):
+/// emit original profiles only.
+pub const FLAG_DIR_PICK_ONLY: u32 = 1 << 1;
+/// Still picking the extrusion direction with a picked base point in `params[0..3]`
+/// and cursor in `params[6..9]`: emit original profiles plus `[dir_base, cursor]`.
+pub const FLAG_DIR_PICK_BAND: u32 = 1 << 2;
+
+const KNOWN_FLAGS: u32 = FLAG_BOTH_SIDES | FLAG_DIR_PICK_ONLY | FLAG_DIR_PICK_BAND;
+
+/// Hard resource upper bounds to prevent unbounded allocations or integer overflow.
+pub const MAX_PROFILES: usize = 4_096;
+pub const MAX_INPUT_POINTS: usize = 250_000;
+pub const MAX_OUTPUT_ROWS: usize = 100_000;
+pub const MAX_OUTPUT_VALUES: usize = 3_000_000;
+
+const ZERO_HEIGHT_TOL: f64 = 1e-12;
+
+/// Output packet dimensions for `narwhal_pure_core_preview_extrudecrv_v1`.
+///
+/// `values` is the number of flat `f64` coordinates (`3 * total_points`).
+/// `rows` is the number of output polylines; when `rows > 0`, `out_row_offsets`
+/// receives `rows + 1` monotonic point offsets from `0` to `values / 3`.
+/// When `rows == 0`, `values` is `0` and `out_row_offsets` needs `0` entries.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExtrudeCrvMetadata {
+    pub values: usize,
+    pub rows: usize,
+}
+
+type Point = [f64; 3];
+
+fn shift_profile(profile: &[Point], direction: Point, height: f64) -> Result<Vec<Point>, i32> {
+    let mut shifted = Vec::with_capacity(profile.len());
+    for p in profile {
+        let x = p[0] + direction[0] * height;
+        let y = p[1] + direction[1] * height;
+        let z = p[2] + direction[2] * height;
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return Err(-2);
+        }
+        shifted.push([x, y, z]);
+    }
+    Ok(shifted)
+}
+
+fn validate_output_bounds(rows: &[Vec<Point>]) -> Result<(usize, usize), i32> {
+    if rows.len() > MAX_OUTPUT_ROWS {
+        return Err(-2);
+    }
+    let mut total_points: usize = 0;
+    for row in rows {
+        total_points = total_points.checked_add(row.len()).ok_or(-2)?;
+    }
+    let total_values = total_points.checked_mul(3).ok_or(-2)?;
+    if total_values > MAX_OUTPUT_VALUES {
+        return Err(-2);
+    }
+    Ok((rows.len(), total_values))
+}
+
+/// Compute the untapered multi-profile `ExtrudeCrv` display preview packet.
+///
+/// - `profile_coords`: flat `[x0, y0, z0, ...]` across all profiles.
+/// - `profile_offsets`: monotonic point offsets (`[0, len0, len0 + len1, ...]`);
+///   empty or `[0]` with empty `profile_coords` is an ordinary empty-stage preview.
+/// - `params`: 9 `f64` values `[origin(3), direction(3), cursor(3)]`.
+///   In `FLAG_DIR_PICK_BAND`, `params[0..3]` holds the picked direction base point.
+/// - `flags`: bitmask of `FLAG_BOTH_SIDES`, `FLAG_DIR_PICK_ONLY`, `FLAG_DIR_PICK_BAND`.
+pub fn compute_extrudecrv_packet(
+    profile_coords: &[f64],
+    profile_offsets: &[usize],
+    params: &[f64],
+    flags: u32,
+) -> Result<Vec<Vec<Point>>, i32> {
+    if (flags & !KNOWN_FLAGS) != 0 {
+        return Err(-2);
+    }
+    let dir_pick_only = (flags & FLAG_DIR_PICK_ONLY) != 0;
+    let dir_pick_band = (flags & FLAG_DIR_PICK_BAND) != 0;
+    if dir_pick_only && dir_pick_band {
+        return Err(-2);
+    }
+
+    let [ox, oy, oz, dx, dy, dz, cx, cy, cz]: [f64; 9] = params.try_into().map_err(|_| -2)?;
+    if !params.iter().all(|v| v.is_finite()) {
+        return Err(-2);
+    }
+
+    if !profile_coords.len().is_multiple_of(3) {
+        return Err(-2);
+    }
+    let total_input_points = profile_coords.len() / 3;
+    if total_input_points > MAX_INPUT_POINTS {
+        return Err(-2);
+    }
+    if !profile_coords.iter().all(|v| v.is_finite()) {
+        return Err(-2);
+    }
+
+    if profile_offsets.is_empty() {
+        return if profile_coords.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(-2)
+        };
+    }
+    if profile_offsets.len() == 1 {
+        return if profile_offsets.first().copied() == Some(0) && profile_coords.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(-2)
+        };
+    }
+
+    let num_profiles = profile_offsets.len() - 1;
+    if num_profiles > MAX_PROFILES {
+        return Err(-2);
+    }
+    if profile_offsets.first().copied() != Some(0)
+        || profile_offsets.last().copied() != Some(total_input_points)
+    {
+        return Err(-2);
+    }
+
+    let mut profiles: Vec<Vec<Point>> = Vec::with_capacity(num_profiles);
+    for window in profile_offsets.windows(2) {
+        let (Some(&start), Some(&end)) = (window.first(), window.get(1)) else {
+            return Err(-2);
+        };
+        if end < start || end - start < 2 || end > total_input_points {
+            return Err(-2);
+        }
+        let coord_start = start.checked_mul(3).ok_or(-2)?;
+        let coord_end = end.checked_mul(3).ok_or(-2)?;
+        let slice = profile_coords.get(coord_start..coord_end).ok_or(-2)?;
+        let mut pts = Vec::with_capacity(end - start);
+        for chunk in slice.chunks_exact(3) {
+            let [x, y, z]: [f64; 3] = chunk.try_into().map_err(|_| -2)?;
+            pts.push([x, y, z]);
+        }
+        profiles.push(pts);
+    }
+
+    if dir_pick_only {
+        validate_output_bounds(&profiles)?;
+        return Ok(profiles);
+    }
+    if dir_pick_band {
+        let mut out = profiles;
+        out.push(vec![[ox, oy, oz], [cx, cy, cz]]);
+        validate_output_bounds(&out)?;
+        return Ok(out);
+    }
+
+    let origin = [ox, oy, oz];
+    let direction = [dx, dy, dz];
+    let cursor = [cx, cy, cz];
+    let height = (cursor[0] - origin[0]) * direction[0]
+        + (cursor[1] - origin[1]) * direction[1]
+        + (cursor[2] - origin[2]) * direction[2];
+    if !height.is_finite() {
+        return Err(-2);
+    }
+    if height.abs() < ZERO_HEIGHT_TOL {
+        validate_output_bounds(&profiles)?;
+        return Ok(profiles);
+    }
+
+    let both_sides = (flags & FLAG_BOTH_SIDES) != 0;
+    let mut out: Vec<Vec<Point>> = Vec::new();
+    for profile in profiles {
+        let top = shift_profile(&profile, direction, height)?;
+        let bottom = if both_sides {
+            Some(shift_profile(&profile, direction, -height)?)
+        } else {
+            None
+        };
+        let step = (profile.len() / 8).max(1);
+        let mut connectors: Vec<Vec<Point>> = Vec::new();
+        for i in (0..profile.len()).step_by(step) {
+            let conn_start = match bottom.as_ref() {
+                Some(bot) => bot.get(i).copied().ok_or(-2)?,
+                None => profile.get(i).copied().ok_or(-2)?,
+            };
+            let conn_end = top.get(i).copied().ok_or(-2)?;
+            connectors.push(vec![conn_start, conn_end]);
+        }
+        out.push(profile);
+        out.push(top);
+        if let Some(bot) = bottom {
+            out.push(bot);
+        }
+        out.extend(connectors);
+    }
+
+    validate_output_bounds(&out)?;
+    Ok(out)
+}
+
+fn opt_range<T>(ptr: *const T, len: usize) -> Option<Option<(usize, usize)>> {
+    if len == 0 {
+        return Some(None);
+    }
+    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+        return None;
+    }
+    let bytes = len.checked_mul(size_of::<T>())?;
+    if bytes > isize::MAX as usize {
+        return None;
+    }
+    let start = ptr as usize;
+    let end = start.checked_add(bytes)?;
+    Some(Some((start, end)))
+}
+
+fn overlaps(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.0 < b.1 && b.0 < a.1,
+        _ => false,
+    }
+}
+
+/// Caller-buffer two-pass C ABI for untapered multi-profile `ExtrudeCrv` preview packets.
+///
+/// Transactional guarantees:
+/// - Returns `-1` on null/misaligned/wrapping/overlapping pointers without writing
+///   any output buffer or metadata.
+/// - Returns `-2` on malformed, non-finite, unknown-flag, or resource-excessive
+///   input/output without writing any output buffer or metadata.
+/// - Returns `-3` when `out_coords_cap` or `out_row_offsets_cap` is undersized,
+///   publishing required `metadata` without writing `out_coords` or `out_row_offsets`.
+/// - Returns `0` on success, writing flat coordinates, monotonic `row_offsets`
+///   (`rows + 1` point offsets when `rows > 0`), and `metadata`.
+///
+/// # Safety
+/// All non-empty spans must reference live readable/writable allocations for the
+/// duration of the call, and `metadata` must point to one writable `ExtrudeCrvMetadata`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_preview_extrudecrv_v1(
+    profile_coords: *const f64,
+    profile_coord_len: usize,
+    profile_offsets: *const usize,
+    profile_offsets_len: usize,
+    params: *const f64,
+    params_len: usize,
+    flags: u32,
+    out_coords: *mut f64,
+    out_coords_cap: usize,
+    out_row_offsets: *mut usize,
+    out_row_offsets_cap: usize,
+    metadata: *mut ExtrudeCrvMetadata,
+) -> i32 {
+    let Some(mr) = opt_range(metadata.cast_const(), 1) else {
+        return -1;
+    };
+    let Some(pcr) = opt_range(profile_coords, profile_coord_len) else {
+        return -1;
+    };
+    let Some(por) = opt_range(profile_offsets, profile_offsets_len) else {
+        return -1;
+    };
+    let Some(pr) = opt_range(params, params_len) else {
+        return -1;
+    };
+    let Some(ocr) = opt_range(out_coords.cast_const(), out_coords_cap) else {
+        return -1;
+    };
+    let Some(oror) = opt_range(out_row_offsets.cast_const(), out_row_offsets_cap) else {
+        return -1;
+    };
+
+    if overlaps(mr, pcr)
+        || overlaps(mr, por)
+        || overlaps(mr, pr)
+        || overlaps(mr, ocr)
+        || overlaps(mr, oror)
+        || overlaps(ocr, pcr)
+        || overlaps(ocr, por)
+        || overlaps(ocr, pr)
+        || overlaps(ocr, oror)
+        || overlaps(oror, pcr)
+        || overlaps(oror, por)
+        || overlaps(oror, pr)
+    {
+        return -1;
+    }
+
+    if out_coords_cap > MAX_OUTPUT_VALUES
+        || out_row_offsets_cap > MAX_OUTPUT_ROWS + 1
+        || profile_coord_len > MAX_INPUT_POINTS * 3
+        || profile_offsets_len > MAX_PROFILES + 1
+        || params_len != 9
+    {
+        return -2;
+    }
+
+    let Some(coords_slice) = (unsafe { checked_slice(profile_coords, profile_coord_len) }) else {
+        return -1;
+    };
+    let Some(offsets_slice) = (unsafe { checked_slice(profile_offsets, profile_offsets_len) })
+    else {
+        return -1;
+    };
+    let Some(params_slice) = (unsafe { checked_slice(params, params_len) }) else {
+        return -1;
+    };
+
+    let rows = match compute_extrudecrv_packet(coords_slice, offsets_slice, params_slice, flags) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let Ok((row_count, value_count)) = validate_output_bounds(&rows) else {
+        return -2;
+    };
+    let meta = ExtrudeCrvMetadata {
+        values: value_count,
+        rows: row_count,
+    };
+    let required_offsets = if row_count == 0 { 0 } else { row_count + 1 };
+
+    if out_coords_cap < meta.values || out_row_offsets_cap < required_offsets {
+        unsafe {
+            *metadata = meta;
+        }
+        return -3;
+    }
+
+    if meta.rows > 0 {
+        let Some(out_c) = (unsafe { checked_slice_mut(out_coords, meta.values) }) else {
+            return -1;
+        };
+        let Some(out_o) = (unsafe { checked_slice_mut(out_row_offsets, required_offsets) }) else {
+            return -1;
+        };
+        if let Some(first) = out_o.first_mut() {
+            *first = 0;
+        }
+        let mut pt_offset: usize = 0;
+        let mut coord_iter = out_c.iter_mut();
+        for (row, dst_offset) in rows.iter().zip(out_o.iter_mut().skip(1)) {
+            for pt in row {
+                for &v in pt {
+                    let Some(slot) = coord_iter.next() else {
+                        return -2;
+                    };
+                    *slot = v;
+                }
+            }
+            pt_offset += row.len();
+            *dst_offset = pt_offset;
+        }
+    }
+
+    unsafe {
+        *metadata = meta;
+    }
+    0
+}
