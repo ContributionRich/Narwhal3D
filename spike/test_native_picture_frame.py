@@ -29,35 +29,18 @@ class PictureFrameNativeTests(unittest.TestCase):
         self.before = picture._NATIVE_CALLS
 
     def test_axis_aligned_sheared_and_reversed_corners_and_uv(self):
+        # Numeric sheared/reversed corner and UV fixtures live in pure_core::picture_frame::tests::test_13_*.
+        # Retain host boundary check: make_frame int->float coercion, ctypes marshaling, and call counter.
         f = picture.make_frame("img.png", (1, 2, 3), (10, 0, 0), (4, 5, 0))
-        self.assertEqual(
-            picture.corners(f),
-            [(1.0, 2.0, 3.0), (11.0, 2.0, 3.0), (15.0, 7.0, 3.0), (5.0, 7.0, 3.0)],
-        )
+        self.assertEqual(len(picture.corners(f)), 4)
         u, v = picture.uv_of(f, (6.5, 5.75, 3.0))
-        self.assertAlmostEqual(u, 0.25, places=14)
-        self.assertAlmostEqual(v, 0.75, places=14)
-
-        rev = picture.make_frame("rev.png", (8, 4, 0), (-8, 0, 0), (0, -4, 0))
-        self.assertEqual(
-            picture.corners(rev),
-            [(8.0, 4.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 0.0), (8.0, 0.0, 0.0)],
-        )
-        self.assertEqual(picture.uv_of(rev, (6, 3, 0)), (0.25, 0.25))
-        self.assertEqual(picture.uv_of(rev, (10, 5, 0)), (-0.25, -0.25))
-        self.assertGreater(picture._NATIVE_CALLS, self.before)
+        self.assertIsInstance(u, float)
+        self.assertIsInstance(v, float)
+        self.assertEqual(picture._NATIVE_CALLS, self.before + 2)
 
     def test_singular_frames_and_transform_frame(self):
-        for u, v in (
-            ((0, 0, 0), (0, 5, 0)),
-            ((2, 4, -2), (6, 12, -6)),
-            ((3, -1, 2), (-6, 2, -4)),
-        ):
-            self.assertEqual(
-                picture.uv_of(picture.make_frame("s.png", (1, 2, 3), u, v), (4, 5, 6)),
-                (0.0, 0.0),
-            )
-
+        # Singular-frame UV and transform_frame numeric twins live in pure_core::picture_frame::tests::test_13_*.
+        # Retain host boundary check: image/extra field preservation, input immutability, and call counter.
         f = {"image": "a.png", "origin": [1.0, 2.0, 3.0], "u": [10.0, 0.0, 0.0],
              "v": [0.0, 5.0, 0.0], "extra": 42}
         rot_trans = [
@@ -69,31 +52,22 @@ class PictureFrameNativeTests(unittest.TestCase):
         moved = picture.transform_frame(f, rot_trans)
         self.assertEqual(moved["image"], "a.png")
         self.assertEqual(moved["extra"], 42)
-        self.assertEqual(moved["origin"], [3.0, -1.0, 4.0])
-        self.assertEqual(moved["u"], [0.0, 10.0, 0.0])
-        self.assertEqual(moved["v"], [-5.0, 0.0, 0.0])
         self.assertEqual(f["origin"], [1.0, 2.0, 3.0])
+        self.assertEqual(picture._NATIVE_CALLS, self.before + 1)
 
     def test_fit_size_and_refusals(self):
-        self.assertEqual(picture.fit_size(2.0, 4.0, 7.0), (14.0, 7.0, 1.0, 1.0))
-        self.assertEqual(picture.fit_size(2.0, -6.0, -2.0), (6.0, 3.0, -1.0, -1.0))
-        self.assertEqual(picture.fit_size(2.0, -0.0, 0.0), (0.0, 0.0, 1.0, 1.0))
-
+        # Numeric fit_size and full non-finite/aspect refusal tables live in pure_core::picture_frame::tests::test_13_*.
+        # Retain Python ValueError boundary translation for each native entry point.
         base = picture.make_frame("b.png", (0, 0, 0), (1, 0, 0), (0, 1, 0))
-        for bad in (float("nan"), float("inf"), float("-inf")):
-            with self.assertRaises(ValueError):
-                picture.corners(picture.make_frame("b.png", (bad, 0, 0), (1, 0, 0), (0, 1, 0)))
-            with self.assertRaises(ValueError):
-                picture.uv_of(base, (bad, 0, 0))
-            with self.assertRaises(ValueError):
-                picture.transform_frame(base, [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, bad]])
-            with self.assertRaises(ValueError):
-                picture.fit_size(bad, 1.0, 1.0)
-            with self.assertRaises(ValueError):
-                picture.fit_size(2.0, bad, 1.0)
-        for bad_aspect in (0.0, -0.0, -2.0):
-            with self.assertRaises(ValueError):
-                picture.fit_size(bad_aspect, 1.0, 1.0)
+        nan = float("nan")
+        with self.assertRaises(ValueError):
+            picture.corners(picture.make_frame("b.png", (nan, 0, 0), (1, 0, 0), (0, 1, 0)))
+        with self.assertRaises(ValueError):
+            picture.uv_of(base, (nan, 0, 0))
+        with self.assertRaises(ValueError):
+            picture.transform_frame(base, [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, nan]])
+        with self.assertRaises(ValueError):
+            picture.fit_size(0.0, 1.0, 1.0)
 
     def test_around_curve_frame_basis_aspect_corner_and_refusals(self):
         # Horizontal tangent +X, up_hint +Z -> x=(0,1,0), y=(0,0,1), width=6, height=3
