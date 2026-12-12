@@ -3088,3 +3088,401 @@ fn subobject_pick_part_priority_occlusion_and_toggle_abi() {
     assert_eq!((rc, out_count), (0, 2));
     assert_eq!(&out[..2], &[1, 4]);
 }
+
+// ---------------------------------------------------------------------------
+// Dynamic intersection and Perp/Tan numeric twin retirement (#765)
+// ---------------------------------------------------------------------------
+
+const TEST_03_INTERSECTION_POINTS: [f64; 27] = [
+    0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 10.0, 0.0, 0.0, // polyline 0 (3 pts, 2 segments)
+    8.0, -2.0, 0.0, 8.0, 2.0, 0.0, // polyline 1 (crosses seg 1 at (8,0,0))
+    5.0, -2.0, 0.0, 5.0, 2.0, 0.0, // polyline 2 (crosses both segs at (5,0,0))
+    2.0, -2.0, 1.0, 2.0, 2.0, 1.0, // polyline 3 (distance 1.0 above (2,0,0))
+];
+const TEST_03_INTERSECTION_OFFSETS: [u64; 5] = [0, 3, 5, 7, 9];
+
+const TEST_03_DYNAMIC_POINTS: [f64; 18] = [
+    0.0, 0.0, 0.0, 10.0, 0.0, 0.0, // polyline 0 (open segment)
+    1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0,
+    0.0, // polyline 1 (closed diamond)
+];
+const TEST_03_DYNAMIC_OFFSETS: [u64; 3] = [0, 2, 6];
+const TEST_03_DYNAMIC_CLOSED: [u8; 2] = [0, 1];
+
+// Independent source-literal expected rows (not derived from a second producer call).
+const TEST_03_EXPECTED_INTERSECTIONS_EXACT: [([f64; 3], u64); 2] =
+    [([8.0, 0.0, 0.0], 0), ([5.0, 0.0, 0.0], 0)];
+const TEST_03_EXPECTED_INTERSECTIONS_TOL1: [([f64; 3], u64); 3] = [
+    ([8.0, 0.0, 0.0], 0),
+    ([5.0, 0.0, 0.0], 0),
+    ([2.0, 0.0, 0.5], 0),
+];
+const TEST_03_EXPECTED_TAN_CLOSED_SEAM: [([f64; 3], u64, u8); 2] =
+    [([0.75, 0.25, 0.0], 1, 2), ([-0.25, -0.75, 0.0], 1, 2)];
+const TEST_03_EXPECTED_PERP_FIRST_ROW: ([f64; 3], u64, u8) = ([4.0, 0.0, 0.0], 0, 1);
+
+const TEST_03_OSNAP_CAPTURE_BYTES: &[u8] = include_bytes!("data/osnap_python_capture.json");
+const TEST_03_OSNAP_CAPTURE_LEN: usize = 46_206;
+const TEST_03_OSNAP_CAPTURE_FNV1A64: u64 = 0x717e_ca8d_bd93_541b;
+
+fn test_03_fnv1a64_lf(bytes: &[u8]) -> (usize, u64) {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut count: usize = 0;
+    for &byte in bytes {
+        if byte == b'\r' {
+            continue;
+        }
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        count += 1;
+    }
+    (count, hash)
+}
+
+fn test_03_verify_capture_pin(bytes: &[u8]) -> Result<(), String> {
+    let (len, hash) = test_03_fnv1a64_lf(bytes);
+    if len != TEST_03_OSNAP_CAPTURE_LEN {
+        return Err(format!(
+            "capture byte length mismatch: got {len}, expected {TEST_03_OSNAP_CAPTURE_LEN}"
+        ));
+    }
+    if hash != TEST_03_OSNAP_CAPTURE_FNV1A64 {
+        return Err(format!(
+            "capture FNV-1a hash mismatch: got {hash:#018x}, expected {TEST_03_OSNAP_CAPTURE_FNV1A64:#018x}"
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("non-UTF8 capture: {e}"))?;
+    for marker in [
+        "\"fixtures\"",
+        "\"fixtures_int_only\"",
+        "\"many_scene\"",
+        "\"Perp\"",
+        "\"Tan\"",
+        "\"Int\"",
+    ] {
+        if !text.contains(marker) {
+            return Err(format!("capture missing schema marker {marker}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_03_dynamic_snap_fixture_pin_and_tamper_guard() {
+    // Pin full tracked public capture length, schema markers, and FNV-1a hash.
+    assert!(
+        test_03_verify_capture_pin(TEST_03_OSNAP_CAPTURE_BYTES).is_ok(),
+        "tracked osnap_python_capture.json failed calibration pin"
+    );
+
+    // Truncated copy must be rejected.
+    let truncated = &TEST_03_OSNAP_CAPTURE_BYTES[..TEST_03_OSNAP_CAPTURE_BYTES.len() - 1];
+    assert!(
+        test_03_verify_capture_pin(truncated).is_err(),
+        "pin guard must reject a truncated capture"
+    );
+
+    // Single-byte edited copy must be rejected.
+    let mut edited = TEST_03_OSNAP_CAPTURE_BYTES.to_vec();
+    edited[10] ^= 0x01;
+    assert!(
+        test_03_verify_capture_pin(&edited).is_err(),
+        "pin guard must reject a byte-edited capture"
+    );
+
+    // Pin literal fixture case counts and point/offset invariants.
+    assert_eq!(TEST_03_INTERSECTION_POINTS.len(), 9 * 3);
+    assert_eq!(TEST_03_INTERSECTION_OFFSETS, [0, 3, 5, 7, 9]);
+    assert_eq!(TEST_03_DYNAMIC_POINTS.len(), 6 * 3);
+    assert_eq!(TEST_03_DYNAMIC_OFFSETS, [0, 2, 6]);
+    assert_eq!(TEST_03_DYNAMIC_CLOSED, [0, 1]);
+}
+
+#[test]
+fn test_03_intersections_ordered_dedup_and_repeated_determinism() {
+    let (code, rows) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        0.0,
+    );
+    assert_eq!(code, 0, "code {code}, rows {rows:?}");
+    assert_eq!(
+        rows,
+        TEST_03_EXPECTED_INTERSECTIONS_EXACT.to_vec(),
+        "ordered deduplicated intersections mismatch: {rows:?}"
+    );
+
+    // Repeated invocation on identical inputs must be bit-identical.
+    let (code_repeat, repeated) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        0.0,
+    );
+    assert_eq!(code_repeat, 0);
+    assert_eq!(repeated, rows, "repeated intersection query drifted");
+
+    // Two-pass under-capacity must return ERR_SIZE while reporting required count = 2.
+    let mut xyz = [0.0f64; 3];
+    let mut targets = [0u64; 1];
+    let mut required = 0u64;
+    let under_cap = unsafe {
+        narwhal_selection_core::narwhal_intersection_snaps_f64(
+            TEST_03_INTERSECTION_POINTS.as_ptr(),
+            TEST_03_INTERSECTION_POINTS.len() / 3,
+            TEST_03_INTERSECTION_OFFSETS.as_ptr(),
+            4,
+            0.0,
+            xyz.as_mut_ptr(),
+            targets.as_mut_ptr(),
+            1,
+            &mut required,
+        )
+    };
+    assert_eq!((under_cap, required), (ERR_SIZE, 2));
+}
+
+#[test]
+fn test_03_intersections_inclusive_tolerance_and_invalid_tol_declined() {
+    // Inclusive tolerance 1.0 returns all three literal rows in source order.
+    let (code, boundary) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        1.0,
+    );
+    assert_eq!(code, 0, "code {code}, boundary {boundary:?}");
+    assert_eq!(
+        boundary,
+        TEST_03_EXPECTED_INTERSECTIONS_TOL1.to_vec(),
+        "inclusive tolerance=1.0 rows mismatch: {boundary:?}"
+    );
+
+    // Strictly below 1.0 excludes the Z=1.0 skew segment midpoint (2, 0, 0.5).
+    let (code_below, below) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        1.0 - 1.0e-9,
+    );
+    assert_eq!(code_below, 0);
+    assert_eq!(
+        below,
+        TEST_03_EXPECTED_INTERSECTIONS_EXACT.to_vec(),
+        "tolerance < 1.0 should exclude (2, 0, 0.5): {below:?}"
+    );
+
+    // Invalid tolerances (-1.0, NaN, +inf) are declined with ERR_INPUT.
+    for bad_tol in [-1.0, F64_NAN, F64_INF] {
+        let (bad_code, bad_rows) = intersections(
+            &TEST_03_INTERSECTION_POINTS,
+            &TEST_03_INTERSECTION_OFFSETS,
+            4,
+            bad_tol,
+        );
+        assert_eq!(
+            bad_code, ERR_INPUT,
+            "expected ERR_INPUT for tol={bad_tol:?}, got {bad_code}"
+        );
+        assert!(bad_rows.is_empty());
+    }
+
+    // Invalid offsets and null pointers are declined cleanly.
+    let bad_offsets = [0u64, 5, 3, 7, 9];
+    let (off_code, _) = intersections(&TEST_03_INTERSECTION_POINTS, &bad_offsets, 4, 0.0);
+    assert_eq!(off_code, ERR_INPUT);
+
+    let mut required = 0u64;
+    let null_code = unsafe {
+        narwhal_selection_core::narwhal_intersection_snaps_f64(
+            TEST_03_INTERSECTION_POINTS.as_ptr(),
+            9,
+            std::ptr::null(),
+            4,
+            0.0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        )
+    };
+    assert_eq!(null_code, ERR_NULL);
+}
+
+#[test]
+fn test_03_dynamic_tan_closed_seam_perp_interior_and_invalid_inputs() {
+    // Closed-seam Tan crossings match exact source literals.
+    let (tan_code, tan_rows) = dynamic_snaps(
+        &TEST_03_DYNAMIC_POINTS,
+        &TEST_03_DYNAMIC_OFFSETS,
+        &TEST_03_DYNAMIC_CLOSED,
+        2,
+        [2.0, -2.0, 0.0],
+        2,
+    );
+    assert_eq!(tan_code, 0, "tan_code {tan_code}, tan_rows {tan_rows:?}");
+    assert_eq!(
+        tan_rows,
+        TEST_03_EXPECTED_TAN_CLOSED_SEAM.to_vec(),
+        "closed-seam Tan rows mismatch: {tan_rows:?}"
+    );
+
+    // Opening polyline 1 omits the closed-seam traversal, proving closed-seam behavior is active.
+    let (open_code, open_rows) = dynamic_snaps(
+        &TEST_03_DYNAMIC_POINTS,
+        &TEST_03_DYNAMIC_OFFSETS,
+        &[0u8, 0],
+        2,
+        [2.0, -2.0, 0.0],
+        2,
+    );
+    assert_eq!(open_code, 0);
+    assert_ne!(
+        open_rows, tan_rows,
+        "opening polyline 1 must change closed-seam Tan crossings"
+    );
+
+    // Strict interior Perp foot matches source literal (4, 0, 0) on target 0.
+    let (perp_code, perp_rows) = dynamic_snaps(
+        &TEST_03_DYNAMIC_POINTS,
+        &TEST_03_DYNAMIC_OFFSETS,
+        &TEST_03_DYNAMIC_CLOSED,
+        2,
+        [4.0, 3.0, 0.0],
+        1,
+    );
+    assert_eq!(
+        perp_code, 0,
+        "perp_code {perp_code}, perp_rows {perp_rows:?}"
+    );
+    assert!(!perp_rows.is_empty());
+    assert_eq!(
+        perp_rows[0], TEST_03_EXPECTED_PERP_FIRST_ROW,
+        "Perp foot mismatch: {perp_rows:?}"
+    );
+    for (p, t, kind) in &perp_rows {
+        assert_eq!(*kind, 1);
+        if *t == 0 {
+            assert!(
+                *p != [0.0, 0.0, 0.0] && *p != [10.0, 0.0, 0.0],
+                "Perp emitted endpoint foot: {perp_rows:?}"
+            );
+        }
+    }
+
+    // Invalid mode_mask, closed flags, non-finite base, and offsets return ERR_INPUT.
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            0,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            4,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &[0u8, 2],
+            2,
+            [4.0, 3.0, 0.0],
+            1,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [F64_NAN, 3.0, 0.0],
+            1,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &[0u64, 5, 6],
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            1,
+        )
+        .0,
+        0
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &[0u64, 6, 2],
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            1,
+        )
+        .0,
+        ERR_INPUT
+    );
+
+    // Null closed_ptr with nonzero target_count returns ERR_NULL; under-capacity returns ERR_SIZE.
+    let mut required = 0u64;
+    let null_closed = unsafe {
+        narwhal_selection_core::narwhal_dynamic_perp_tan_snaps_f64(
+            TEST_03_DYNAMIC_POINTS.as_ptr(),
+            6,
+            TEST_03_DYNAMIC_OFFSETS.as_ptr(),
+            std::ptr::null(),
+            2,
+            [2.0, -2.0, 0.0].as_ptr(),
+            2,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        )
+    };
+    assert_eq!(null_closed, ERR_NULL);
+
+    let mut xyz = [0.0f64; 3];
+    let mut targets = [0u64; 1];
+    let mut kinds = [0u8; 1];
+    let under_cap = unsafe {
+        narwhal_selection_core::narwhal_dynamic_perp_tan_snaps_f64(
+            TEST_03_DYNAMIC_POINTS.as_ptr(),
+            6,
+            TEST_03_DYNAMIC_OFFSETS.as_ptr(),
+            TEST_03_DYNAMIC_CLOSED.as_ptr(),
+            2,
+            [2.0, -2.0, 0.0].as_ptr(),
+            2,
+            xyz.as_mut_ptr(),
+            targets.as_mut_ptr(),
+            kinds.as_mut_ptr(),
+            1,
+            &mut required,
+        )
+    };
+    assert_eq!((under_cap, required), (ERR_SIZE, 2));
+}

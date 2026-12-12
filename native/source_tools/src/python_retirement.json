@@ -684,12 +684,17 @@
           "spike/test_osnap_native_parity.py",
           "spike/test_native_selection.py",
           "native/selection_core/tests/data/osnap_python_capture.json",
-          "native/selection_core/tests/selection26_static.rs"
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_static.rs::test_03_dynamic_snap_fixture_pin_and_tamper_guard",
+          "native/selection_core/tests/selection26_static.rs::test_03_intersections_ordered_dedup_and_repeated_determinism",
+          "native/selection_core/tests/selection26_static.rs::test_03_intersections_inclusive_tolerance_and_invalid_tol_declined",
+          "native/selection_core/tests/selection26_static.rs::test_03_dynamic_tan_closed_seam_perp_interior_and_invalid_inputs"
         ],
         "mutants": [
           "native/selection_core/src/lib.rs Perp foot scaled by 1.000001: frozen Python-pipeline candidate check in spike/test_osnap_native_parity.py RED",
           "narwhal3d/osnap.py best_on_screen refusal re-raise removed: missing-library fused-route refusal check RED",
-          "narwhal3d/native_selection.py narwhal_dynamic_perp_tan_snaps_f64 dropped from required exports: stale-library refusal check in spike/test_native_selection.py RED"
+          "narwhal3d/native_selection.py narwhal_dynamic_perp_tan_snaps_f64 dropped from required exports: stale-library refusal check in spike/test_native_selection.py RED",
+          "native/selection_core/src/lib.rs intersection_snaps reverses emitted found vec: test_03_intersections_ordered_dedup_and_repeated_determinism and test_03_intersections_inclusive_tolerance_and_invalid_tol_declined RED"
         ]
       },
       "issue": 330,
