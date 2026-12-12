@@ -627,7 +627,12 @@
           "spike/test_native_cdr.py",
           "spike/test_cdr.py",
           "spike/test_embedded_cdr.py",
-          "native/cdr_core/tests/data/python_reader_capture_v15.json"
+          "native/cdr_core/tests/data/python_reader_capture_v15.json",
+          "native/cdr_core/src/reader.rs::test_20_fixture_calibration_pins_counts_schema_and_hashes_and_rejects_tampering",
+          "native/cdr_core/src/reader.rs::test_20_legacy_fixture_matches_hand_derived_drawing_and_frozen_python_capture",
+          "native/cdr_core/src/reader.rs::test_20_malformed_riff_reasons_match_all_recorded_python_capture_rows",
+          "native/cdr_core/src/lib.rs::test_20_reader_abi_sizing_canary_and_null_pointer_guards",
+          "native/cdr_core/src/lib.rs::test_20_reader_abi_malformed_and_unsupported_status_codes"
         ],
         "mutants": [
           "native/cdr_core/src/reader.rs padding-byte refusal text changed: frozen Python-reason parity check RED",

@@ -805,13 +805,307 @@ pub fn decode(riff: &[u8], metadata: &[u8]) -> Result<Drawing, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
-        collect_objects, inflate, layer_name, mcfg_dimensions, object, outlines, path_data,
-        records, Node, MAX_LAYER_NAME_BYTES,
+        collect_objects, decode, inflate, layer_name, mcfg_dimensions, object, outlines, path_data,
+        records, Node, MAX_DEPTH, MAX_LAYER_NAME_BYTES,
     };
     use flate2::{write::ZlibEncoder, Compression};
+    use std::collections::BTreeMap;
     use std::io::Write;
+
+    pub(crate) const LEGACY_RIFF_BYTES: &[u8] =
+        include_bytes!("../tests/data/legacy_riff_v15_python.bin");
+    const LEGACY_RIFF_LEN: usize = 1168;
+    const LEGACY_RIFF_SHA256: &str =
+        "883e1a0443104303f6e44f198c506058f0a38127ac374c39475f729ac295143f";
+
+    const PYTHON_READER_CAPTURE_JSON: &[u8] =
+        include_bytes!("../tests/data/python_reader_capture_v15.json");
+    const PYTHON_READER_CAPTURE_LEN: usize = 3987;
+    const PYTHON_READER_CAPTURE_SHA256: &str =
+        "ccb99ac20fc49ac030008a9ba988bd3332d2e32c7b080826b5b4ef1461ed8bfa";
+
+    fn sha256_hex(data: &[u8]) -> String {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2,
+        ];
+        let mut h: [u32; 8] = [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+            0x5be0cd19,
+        ];
+        let bit_len = (data.len() as u64) * 8;
+        let mut padded = data.to_vec();
+        padded.push(0x80);
+        while (padded.len() % 64) != 56 {
+            padded.push(0);
+        }
+        padded.extend_from_slice(&bit_len.to_be_bytes());
+        for chunk in padded.chunks_exact(64) {
+            let mut w = [0u32; 64];
+            for (i, word) in chunk.chunks_exact(4).enumerate() {
+                w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16]
+                    .wrapping_add(s0)
+                    .wrapping_add(w[i - 7])
+                    .wrapping_add(s1);
+            }
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+            for i in 0..64 {
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let ch = (e & f) ^ ((!e) & g);
+                let temp1 = hh
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add(K[i])
+                    .wrapping_add(w[i]);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let temp2 = s0.wrapping_add(maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(temp1);
+                d = c;
+                c = b;
+                b = a;
+                a = temp1.wrapping_add(temp2);
+            }
+            h[0] = h[0].wrapping_add(a);
+            h[1] = h[1].wrapping_add(b);
+            h[2] = h[2].wrapping_add(c);
+            h[3] = h[3].wrapping_add(d);
+            h[4] = h[4].wrapping_add(e);
+            h[5] = h[5].wrapping_add(f);
+            h[6] = h[6].wrapping_add(g);
+            h[7] = h[7].wrapping_add(hh);
+        }
+        let mut out = String::with_capacity(64);
+        for word in h {
+            out.push_str(&format!("{word:08x}"));
+        }
+        out
+    }
+
+    fn calibrate_fixtures(
+        legacy_riff: &[u8],
+        capture_json: &[u8],
+    ) -> Result<serde_json::Value, String> {
+        if legacy_riff.len() != LEGACY_RIFF_LEN {
+            return Err(format!(
+                "legacy RIFF length mismatch: expected {LEGACY_RIFF_LEN}, got {}",
+                legacy_riff.len()
+            ));
+        }
+        let riff_hash = sha256_hex(legacy_riff);
+        if riff_hash != LEGACY_RIFF_SHA256 {
+            return Err(format!(
+                "legacy RIFF SHA-256 mismatch: expected {LEGACY_RIFF_SHA256}, got {riff_hash}"
+            ));
+        }
+        if capture_json.len() != PYTHON_READER_CAPTURE_LEN {
+            return Err(format!(
+                "capture JSON length mismatch: expected {PYTHON_READER_CAPTURE_LEN}, got {}",
+                capture_json.len()
+            ));
+        }
+        let capture_hash = sha256_hex(capture_json);
+        if capture_hash != PYTHON_READER_CAPTURE_SHA256 {
+            return Err(format!(
+                "capture JSON SHA-256 mismatch: expected {PYTHON_READER_CAPTURE_SHA256}, got {capture_hash}"
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_slice(capture_json)
+            .map_err(|e| format!("invalid capture JSON: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "capture root must be a JSON object".to_owned())?;
+        if obj.len() != 3
+            || !obj.contains_key("about")
+            || !obj.contains_key("errors")
+            || !obj.contains_key("ok")
+        {
+            return Err("capture schema mismatch: expected keys about/errors/ok".to_owned());
+        }
+        let errors = obj["errors"]
+            .as_object()
+            .ok_or_else(|| "capture errors must be an object".to_owned())?;
+        if errors.len() != 15 {
+            return Err(format!(
+                "capture errors count mismatch: expected 15, got {}",
+                errors.len()
+            ));
+        }
+        for (key, entry) in errors {
+            let entry_obj = entry
+                .as_object()
+                .ok_or_else(|| format!("capture error entry `{key}` must be an object"))?;
+            if entry_obj.len() != 2
+                || !entry_obj.get("python").is_some_and(|v| v.is_string())
+                || !entry_obj.get("rust").is_some_and(|v| v.is_string())
+            {
+                return Err(format!(
+                    "capture error entry `{key}` schema mismatch: expected python/rust strings"
+                ));
+            }
+        }
+        let ok = obj["ok"]
+            .as_object()
+            .ok_or_else(|| "capture ok must be an object".to_owned())?;
+        if ok.len() != 1 || !ok.contains_key("legacy_riff_no_metadata") {
+            return Err("capture ok schema mismatch".to_owned());
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn riff_chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len() + (payload.len() & 1));
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        if (payload.len() & 1) == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn find_curve_loda_payload(riff: &[u8]) -> usize {
+        let mut search_at = 0usize;
+        while let Some(rel) = riff[search_at..].windows(4).position(|w| w == b"loda") {
+            let loda_at = search_at + rel;
+            let payload_at = loda_at + 8;
+            if payload_at + 20 <= riff.len() {
+                let kind =
+                    u32::from_le_bytes(riff[payload_at + 16..payload_at + 20].try_into().unwrap());
+                if kind == 3 {
+                    return payload_at;
+                }
+            }
+            search_at = loda_at + 4;
+        }
+        panic!("legacy CDR fixture has no curve object loda");
+    }
+
+    fn find_layer_end(
+        data: &[u8],
+        start: usize,
+        end: usize,
+        ancestors: &[usize],
+    ) -> Option<(usize, Vec<usize>)> {
+        let mut pos = start;
+        while pos + 8 <= end {
+            let length = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let stop = pos + 8 + length;
+            if &data[pos..pos + 4] == b"LIST" && length >= 4 {
+                let mut current = ancestors.to_vec();
+                current.push(pos);
+                if &data[pos + 8..pos + 12] == b"layr" {
+                    return Some((stop, current));
+                }
+                if let Some(found) = find_layer_end(data, pos + 12, stop, &current) {
+                    return Some(found);
+                }
+            }
+            pos = stop + (length & 1);
+        }
+        None
+    }
+
+    pub(crate) fn malformed_invalid_loda(legacy: &[u8]) -> Vec<u8> {
+        let mut data = legacy.to_vec();
+        let payload_at = find_curve_loda_payload(&data);
+        let total = u32::from_le_bytes(data[payload_at..payload_at + 4].try_into().unwrap());
+        let offsets_at =
+            u32::from_le_bytes(data[payload_at + 8..payload_at + 12].try_into().unwrap()) as usize;
+        data[payload_at + offsets_at..payload_at + offsets_at + 4]
+            .copy_from_slice(&(total + 1).to_le_bytes());
+        data
+    }
+
+    pub(crate) fn malformed_overlap_loda(legacy: &[u8]) -> Vec<u8> {
+        let mut data = legacy.to_vec();
+        let payload_at = find_curve_loda_payload(&data);
+        data[payload_at + 12..payload_at + 16].copy_from_slice(&20u32.to_le_bytes());
+        data
+    }
+
+    pub(crate) fn malformed_missing_padding() -> Vec<u8> {
+        let mut odd_body = Vec::new();
+        odd_body.extend_from_slice(b"CDRF");
+        odd_body.extend_from_slice(b"vrsn");
+        odd_body.extend_from_slice(&3u32.to_le_bytes());
+        odd_body.extend_from_slice(&1500u16.to_le_bytes());
+        odd_body.push(b'x');
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(odd_body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&odd_body);
+        out
+    }
+
+    pub(crate) fn malformed_nested_riff() -> Vec<u8> {
+        let mut nested = riff_chunk(b"JUNK", b"");
+        for _ in 0..(MAX_DEPTH + 2) {
+            let mut payload = Vec::with_capacity(4 + nested.len());
+            payload.extend_from_slice(b"nest");
+            payload.extend_from_slice(&nested);
+            nested = riff_chunk(b"LIST", &payload);
+        }
+        let mut body = Vec::new();
+        body.extend_from_slice(b"CDRF");
+        body.extend_from_slice(&riff_chunk(b"vrsn", &1500u16.to_le_bytes()));
+        body.extend_from_slice(&nested);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    pub(crate) fn malformed_mixed_object(legacy: &[u8]) -> Vec<u8> {
+        let (insertion, ancestors) =
+            find_layer_end(legacy, 12, legacy.len(), &[]).expect("legacy CDR has a layr list");
+        let unsupported_object = riff_chunk(b"LIST", b"obj ");
+        let added = unsupported_object.len();
+        let mut mixed = Vec::with_capacity(legacy.len() + added);
+        mixed.extend_from_slice(&legacy[..insertion]);
+        mixed.extend_from_slice(&unsupported_object);
+        mixed.extend_from_slice(&legacy[insertion..]);
+        let riff_len = u32::from_le_bytes(mixed[4..8].try_into().unwrap()) + added as u32;
+        mixed[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        for record_at in ancestors {
+            let adjusted_at = record_at + if record_at >= insertion { added } else { 0 };
+            let length_at = adjusted_at + 4;
+            let old_len = u32::from_le_bytes(mixed[length_at..length_at + 4].try_into().unwrap());
+            mixed[length_at..length_at + 4]
+                .copy_from_slice(&(old_len + added as u32).to_le_bytes());
+        }
+        mixed
+    }
+
+    pub(crate) fn malformed_no_pages() -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(b"CDRF");
+        body.extend_from_slice(&riff_chunk(b"vrsn", &1500u16.to_le_bytes()));
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
 
     #[test]
     fn style_table_list_is_opaque_not_fake_riff_children() {
@@ -977,5 +1271,211 @@ mod tests {
             &mut total_nodes,
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_20_fixture_calibration_pins_counts_schema_and_hashes_and_rejects_tampering() {
+        let capture = calibrate_fixtures(LEGACY_RIFF_BYTES, PYTHON_READER_CAPTURE_JSON)
+            .expect("tracked public fixtures must match pinned lengths, schema, and SHA-256");
+        assert_eq!(capture["errors"].as_object().unwrap().len(), 15);
+        assert_eq!(capture["ok"].as_object().unwrap().len(), 1);
+
+        // Truncated legacy RIFF fails calibration.
+        let truncated_riff = &LEGACY_RIFF_BYTES[..LEGACY_RIFF_BYTES.len() - 1];
+        assert!(calibrate_fixtures(truncated_riff, PYTHON_READER_CAPTURE_JSON).is_err());
+
+        // Single-byte edited legacy RIFF fails calibration.
+        let mut edited_riff = LEGACY_RIFF_BYTES.to_vec();
+        edited_riff[0] ^= 0x01;
+        assert!(calibrate_fixtures(&edited_riff, PYTHON_READER_CAPTURE_JSON).is_err());
+
+        // Truncated capture JSON fails calibration.
+        let truncated_json = &PYTHON_READER_CAPTURE_JSON[..PYTHON_READER_CAPTURE_JSON.len() - 1];
+        assert!(calibrate_fixtures(LEGACY_RIFF_BYTES, truncated_json).is_err());
+
+        // Single-byte edited capture JSON fails calibration.
+        let mut edited_json = PYTHON_READER_CAPTURE_JSON.to_vec();
+        edited_json[10] ^= 0x01;
+        assert!(calibrate_fixtures(LEGACY_RIFF_BYTES, &edited_json).is_err());
+    }
+
+    #[test]
+    fn test_20_legacy_fixture_matches_hand_derived_drawing_and_frozen_python_capture() {
+        let capture = calibrate_fixtures(LEGACY_RIFF_BYTES, PYTHON_READER_CAPTURE_JSON)
+            .expect("fixtures calibrated");
+        let drawing = decode(LEGACY_RIFF_BYTES, b"").expect("legacy fixture decodes");
+
+        // Compare hand-derived literals independently before comparing against frozen capture.
+        assert_eq!(drawing.width_mm, 100.0);
+        assert_eq!(drawing.height_mm, 80.0);
+        assert_eq!(drawing.version, 1500);
+        assert_eq!(drawing.objects.len(), 2);
+
+        let layers: Vec<&str> = drawing.objects.iter().map(|o| o.layer.as_str()).collect();
+        assert_eq!(layers, vec!["Cut", "Outline"]);
+
+        let rgbs: Vec<[u8; 3]> = drawing.objects.iter().map(|o| o.rgb).collect();
+        assert_eq!(rgbs, vec![[255, 0, 0], [0, 0, 255]]);
+
+        let widths: Vec<f64> = drawing.objects.iter().map(|o| o.width_mm).collect();
+        assert_eq!(widths, vec![0.0762, 0.0762]);
+        assert!(drawing.objects.iter().all(|o| o.hairline));
+
+        let closed: Vec<bool> = drawing
+            .objects
+            .iter()
+            .flat_map(|o| o.paths.iter().map(|p| p.closed))
+            .collect();
+        assert_eq!(closed, vec![false, true]);
+
+        assert_eq!(
+            drawing.objects[0].paths[0].beziers,
+            vec![[[10.0, 20.0], [20.0, 35.0], [30.0, 5.0], [40.0, 20.0]]]
+        );
+        assert_eq!(
+            drawing.objects[1].paths[0].beziers[1],
+            [[70.0, 15.0], [70.0, 25.0], [70.0, 35.0], [70.0, 45.0]]
+        );
+
+        let actual_json = serde_json::to_value(&drawing).expect("drawing serializes to JSON");
+        assert_eq!(actual_json, capture["ok"]["legacy_riff_no_metadata"]);
+    }
+
+    #[test]
+    fn test_20_malformed_riff_reasons_match_all_recorded_python_capture_rows() {
+        let capture = calibrate_fixtures(LEGACY_RIFF_BYTES, PYTHON_READER_CAPTURE_JSON)
+            .expect("fixtures calibrated");
+        let captured_errors = capture["errors"].as_object().unwrap();
+
+        let truncated = LEGACY_RIFF_BYTES[..LEGACY_RIFF_BYTES.len() - 1].to_vec();
+        let invalid_loda = malformed_invalid_loda(LEGACY_RIFF_BYTES);
+        let overlap_loda = malformed_overlap_loda(LEGACY_RIFF_BYTES);
+        let missing_padding = malformed_missing_padding();
+        let nested = malformed_nested_riff();
+        let mixed_object = malformed_mixed_object(LEGACY_RIFF_BYTES);
+        let no_pages = malformed_no_pages();
+
+        // Three explicitly recorded non-routing compatibility divergences between the
+        // retired Python reader and the Rust reader.
+        let divergences: BTreeMap<&str, &str> = BTreeMap::from([
+            ("truncated/no_metadata", "invalid CDR RIFF size"),
+            ("truncated/bad_utf8_metadata", "invalid CDR RIFF size"),
+            (
+                "no_pages/no_metadata",
+                "CDR package has no measurable page dimensions",
+            ),
+        ]);
+
+        // All 14 malformed-input literal reasons (7 malformed inputs x 2 metadata variants).
+        let literal_expected_14: BTreeMap<&str, &str> = BTreeMap::from([
+            (
+                "invalid_loda/bad_utf8_metadata",
+                "CDR metadata is not UTF-8",
+            ),
+            (
+                "invalid_loda/no_metadata",
+                "invalid CDR loda argument offset",
+            ),
+            (
+                "missing_padding/bad_utf8_metadata",
+                "CDR metadata is not UTF-8",
+            ),
+            (
+                "missing_padding/no_metadata",
+                "CDR record is missing its padding byte",
+            ),
+            (
+                "mixed_object/bad_utf8_metadata",
+                "CDR metadata is not UTF-8",
+            ),
+            (
+                "mixed_object/no_metadata",
+                "the CDR contains an unsupported non-curve object",
+            ),
+            ("nested/bad_utf8_metadata", "CDR metadata is not UTF-8"),
+            ("nested/no_metadata", "CDR RIFF nesting is too deep"),
+            ("no_pages/bad_utf8_metadata", "CDR metadata is not UTF-8"),
+            (
+                "no_pages/no_metadata",
+                "CDR package has no measurable page dimensions",
+            ),
+            (
+                "overlap_loda/bad_utf8_metadata",
+                "CDR metadata is not UTF-8",
+            ),
+            (
+                "overlap_loda/no_metadata",
+                "invalid CDR loda argument table",
+            ),
+            ("truncated/bad_utf8_metadata", "invalid CDR RIFF size"),
+            ("truncated/no_metadata", "invalid CDR RIFF size"),
+        ]);
+        assert_eq!(literal_expected_14.len(), 14);
+
+        let malformed_cases: [(&str, &[u8]); 7] = [
+            ("truncated", &truncated),
+            ("invalid_loda", &invalid_loda),
+            ("overlap_loda", &overlap_loda),
+            ("missing_padding", &missing_padding),
+            ("nested", &nested),
+            ("mixed_object", &mixed_object),
+            ("no_pages", &no_pages),
+        ];
+
+        let mut checked_keys = Vec::new();
+        for (name, data) in malformed_cases {
+            for (meta_name, metadata) in [
+                ("no_metadata", &b""[..]),
+                ("bad_utf8_metadata", &b"\xff"[..]),
+            ] {
+                let key = format!("{name}/{meta_name}");
+                let actual = match decode(data, metadata) {
+                    Err(reason) => reason,
+                    Ok(_) => "<decoded>".to_owned(),
+                };
+                let literal = literal_expected_14[key.as_str()];
+                assert_eq!(actual, literal, "literal mismatch for {key}");
+
+                let entry = captured_errors
+                    .get(&key)
+                    .unwrap_or_else(|| panic!("missing capture key {key}"));
+                let expected_from_capture = divergences
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or_else(|| entry["python"].as_str().unwrap());
+                assert_eq!(
+                    actual, expected_from_capture,
+                    "capture parity mismatch for {key}"
+                );
+                assert_eq!(
+                    entry["rust"].as_str().unwrap(),
+                    actual,
+                    "recorded rust reason mismatch for {key}"
+                );
+                checked_keys.push(key);
+            }
+        }
+        assert_eq!(checked_keys.len(), 14);
+
+        // Also check the 15th row in capture["errors"] so zero fixture rows are skipped.
+        let legacy_bad_utf8 = match decode(LEGACY_RIFF_BYTES, b"\xff") {
+            Err(reason) => reason,
+            Ok(_) => panic!("expected bad UTF-8 metadata refusal"),
+        };
+        assert_eq!(legacy_bad_utf8, "CDR metadata is not UTF-8");
+        assert_eq!(
+            captured_errors["legacy/bad_utf8_metadata"]["python"]
+                .as_str()
+                .unwrap(),
+            legacy_bad_utf8
+        );
+        assert_eq!(
+            captured_errors["legacy/bad_utf8_metadata"]["rust"]
+                .as_str()
+                .unwrap(),
+            legacy_bad_utf8
+        );
+        checked_keys.push("legacy/bad_utf8_metadata".to_owned());
+        assert_eq!(checked_keys.len(), captured_errors.len());
     }
 }
