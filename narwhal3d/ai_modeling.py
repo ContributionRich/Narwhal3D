@@ -924,8 +924,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
     ai_assistant.WorkflowSession._main_thread()
     ticket = descriptor['ticket']
     scope_check()
-    consumed = workflow.modeling_exchange('consume_modeling', document_session,
-                                         ticket=ticket, current=context(app, document_session))
+    consume_fields = dict(ticket=ticket, current=context(app, document_session))
+    if 'constraints' in descriptor:
+        consume_fields['constraints'] = descriptor['constraints']
+    consumed = workflow.modeling_exchange('consume_modeling', document_session, **consume_fields)
     if consumed['status'] != 'modeling_consumed':
         raise ai_assistant.WorkflowUnavailable('modeling_approval_required')
     batch = consumed['batch']
@@ -1142,8 +1144,11 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         output = dict(applied=True, label=batch['label'], objects=output_objects,
                       units=expected['units'], undo='AI ' + batch['label'], undo_serial=serial,
                       assembly=len(output_objects) > 1, visual_quality_evaluated=False)
-        workflow._exchange(dict(op='check_modeling_receipt', batch=batch, output=output,
-                                        tolerance=expected['tolerance'], require_planar=consumed['require_planar']))
+        receipt_check = dict(op='check_modeling_receipt', batch=batch, output=output,
+                             tolerance=expected['tolerance'], require_planar=consumed['require_planar'])
+        if consumed.get('constraints') is not None:
+            receipt_check['constraints'] = consumed['constraints']
+        workflow._exchange(receipt_check)
         try:
             ctx.undo.end()
         except Exception:
@@ -1162,7 +1167,14 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                         'replacement_unavailable', 'replacement_changed', 'target_layer_unavailable', 'object_name_collision',
                         'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
             'solid_validation_failed', 'exact_geometry_required',
-            'join_connected_group_required', 'cap_planar_closure_refused') else 'exact_operation_or_publication_failed'
+            'join_connected_group_required', 'cap_planar_closure_refused',
+            'constraint_solid_unmet', 'constraint_airtight_unmet',
+            'constraint_curve_closure_unmet', 'constraint_curve_degree_unmet',
+            'constraint_dimensions_unmet', 'constraint_receipt_missing_step',
+            'constraint_target_not_published', 'constraint_envelope_changed',
+            'constraint_unavailable_minimum_wall_thickness',
+            'constraint_unavailable_aesthetic', 'constraint_unavailable_global_continuity',
+            'unknown_constraint_check') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
