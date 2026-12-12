@@ -99,7 +99,7 @@ pub(crate) fn first_largest(values: impl Iterator<Item = f64>) -> usize {
 }
 
 /// `rebuild._basis`: all `ncp` basis values at `t` over the full knot vector.
-fn basis(full: &[f64], p: usize, t: f64, ncp: usize) -> Vec<f64> {
+pub(crate) fn basis(full: &[f64], p: usize, t: f64, ncp: usize) -> Vec<f64> {
     let (lo, hi) = (full[p], full[ncp]);
     let t = py_min(py_max(t, lo), hi);
     let span = (p..ncp)
@@ -199,7 +199,12 @@ impl Normal {
 }
 
 /// `_fit` for a closed curve: `n` distinct control points, wrapped.
-fn fit_closed(points: &[P3], params: &[f64], n: usize, p: usize) -> Option<(Vec<P3>, Vec<f64>)> {
+pub(crate) fn fit_closed(
+    points: &[P3],
+    params: &[f64],
+    n: usize,
+    p: usize,
+) -> Option<(Vec<P3>, Vec<f64>)> {
     let ncp = n + p;
     let full: Vec<f64> = (-1..(ncp + p) as i64).map(|i| i as f64).collect();
     let (lo, hi) = (full[p], full[ncp]);
@@ -225,14 +230,14 @@ fn fit_closed(points: &[P3], params: &[f64], n: usize, p: usize) -> Option<(Vec<
 }
 
 /// The open fit's fixed data: its end points and, when constrained, end tangents.
-struct Ends {
-    start: P3,
-    end: P3,
-    tangents: Option<(P3, P3)>,
+pub(crate) struct Ends {
+    pub(crate) start: P3,
+    pub(crate) end: P3,
+    pub(crate) tangents: Option<(P3, P3)>,
 }
 
 /// `_fit` for an open curve: the end points pinned, optionally the end tangents.
-fn fit_open(
+pub(crate) fn fit_open(
     points: &[P3],
     params: &[f64],
     n: usize,

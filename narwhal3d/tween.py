@@ -18,26 +18,53 @@ def _data(curve):
     return nurbs, points, tuple(float(value) for value in nurbs.Knots.ToList())
 
 
+def _equal_arc_samples(curve, sample_number):
+    from . import arclength
+    prepared = arclength.PreparedLength(curve)
+    params = prepared.parameters_at(native_tween.sample_lengths(prepared.total, sample_number))
+    return [(p.X, p.Y, p.Z) for p in (curve.PointAt(t) for t in params)]
+
+
 def sample_point_tweens(first, second, number=1, sample_number=100, flip=False):
     """Tween incompatible curves through corresponding equal-length samples."""
-    from . import arclength, interpolate
+    from . import interpolate
     number, sample_number = int(number), int(sample_number)
     if number < 1 or not 2 <= sample_number <= 9999:
         raise ValueError("Number must be >=1 and SampleNumber must be 2..9999")
     a, b = first.ToNurbsCurve(), second.ToNurbsCurve()
     if flip:
         b.Reverse()
-    def samples(curve):
-        total = arclength.length_of(curve)
-        out=[]
-        for distance in native_tween.sample_lengths(total, sample_number):
-            parameter = arclength.parameter_at_length(curve, distance)
-            point=curve.PointAt(parameter);out.append((point.X,point.Y,point.Z))
-        return out
-    pa, pb = samples(a), samples(b)
+    pa, pb = _equal_arc_samples(a, sample_number), _equal_arc_samples(b, sample_number)
     rows = native_tween.interpolate(pa, pb, number, mode=2)
     curves = [interpolate.interpolate_curve(points, degree=3, style="Chord")
               for points in rows]
+    return curves
+
+
+def refit_tweens(first, second, number=1, tolerance=0.01, flip=False, sample_number=200):
+    """Tween equal-arc-length samples and refit to degree-3 uniform NURBS within tolerance."""
+    number, sample_number = int(number), int(sample_number)
+    tolerance = float(tolerance)
+    if number < 1 or tolerance <= 0.0:
+        raise ValueError("Number must be >= 1 and tolerance must be > 0")
+    a, b = first.ToNurbsCurve(), second.ToNurbsCurve()
+    if flip:
+        b.Reverse()
+    closed = bool(a.IsClosed and b.IsClosed)
+    pa, pb = _equal_arc_samples(a, sample_number), _equal_arc_samples(b, sample_number)
+    ctrl_rows, knots = native_tween.refit(
+        pa, pb, number, degree=3, tolerance=tolerance, closed=closed
+    )
+    curves = []
+    for ctrl in ctrl_rows:
+        curve = r3.NurbsCurve(3, False, 4, len(ctrl))
+        for i, pt in enumerate(ctrl):
+            curve.Points[i] = r3.Point4d(pt[0], pt[1], pt[2], 1.0)
+        for i, k in enumerate(knots):
+            curve.Knots[i] = k
+        if not curve.IsValid:
+            raise ValueError("tween refit construction produced an invalid curve")
+        curves.append(curve)
     return curves
 
 
