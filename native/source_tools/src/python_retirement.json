@@ -2952,6 +2952,28 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "selected-state-visibility-commands",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_SelectedStateCmd",
+        "ShowSelectedCmd",
+        "UnlockSelectedCmd"
+      ],
+      "bytes": 3227,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/selected_modes.rs other_commands::selected_modes::v1::Session",
+      "status": "twin",
+      "reachable": "all production ShowSelected and UnlockSelected runs execute Python until separately qualified runtime activation binds this offline V1 session",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_selected_modes.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 730,
+      "note": "Offline native V1 session foundation landed for #730; production command ID allocation, Executor::Native activation, host dispatch wiring, and Python retirement remain deferred."
     }
   ]
 }
