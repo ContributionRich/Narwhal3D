@@ -107,6 +107,7 @@ struct Pending {
     token: Token,
     deadline: Instant,
     max_tokens: u64,
+    schema_pin: crate::schema_sessions::TurnSchemaPin,
 }
 
 pub struct Conversation {
@@ -148,6 +149,8 @@ pub struct Conversation {
     retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
+    schema_session: crate::schema_sessions::SchemaSession,
+    calls_schema_pin: Option<crate::schema_sessions::TurnSchemaPin>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -193,6 +196,8 @@ impl Conversation {
             retained_unresolved_work: Vec::new(),
 
             verified_outputs: std::collections::BTreeMap::new(),
+            schema_session: crate::schema_sessions::SchemaSession::new(),
+            calls_schema_pin: None,
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -206,6 +211,8 @@ impl Conversation {
         self.generation += 1;
         self.pending = None;
         self.calls = None;
+        self.calls_schema_pin = None;
+        self.schema_session.reset();
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
@@ -303,6 +310,7 @@ impl Conversation {
         self.generation += 1;
         self.pending = None;
         self.calls = None;
+        self.calls_schema_pin = None;
         // Do not retain half a tool exchange; start an empty transcript afterward.
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
@@ -369,7 +377,54 @@ impl Conversation {
             "reported_tokens_spent":self.reported_tokens,"used_call_ids":self.used_call_ids.len(),
             "remaining_turns":MAX_TURNS.saturating_sub(self.turns),"remaining_calls":MAX_ACTIONS.saturating_sub(self.actions),
             "read_granted":self.binding.allow_reads && self.binding.config.include_selection,
-            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state()})
+            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state(),"schema_session":self.schema_session.public_summary()})
+    }
+
+    /// Trusted session-level tool-subset configuration for subsequent turns.
+    /// Any already-pending turn retains its original pinned subset.
+    pub fn set_tool_subset(
+        &mut self,
+        binding: Binding,
+        tool_names: Option<Vec<String>>,
+        expected_catalog_digest: Option<String>,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            return Err("stale");
+        }
+        self.schema_session
+            .set_subset(tool_names, expected_catalog_digest.as_deref())?;
+        let mut summary = self.schema_session.public_summary();
+        if let Some(obj) = summary.as_object_mut() {
+            obj.insert("status".into(), json!("tool_subset_updated"));
+            obj.insert(
+                "pending_turn_retained".into(),
+                json!(self.pending.is_some()),
+            );
+        }
+        Ok(summary)
+    }
+
+    /// Data-only per-tool schema lookup bound to this session's catalog digest.
+    /// Never modifies negotiated tools or host capability admission.
+    pub fn tool_schema(
+        &self,
+        name: &str,
+        expected_catalog_digest: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        if let Some(expected) = expected_catalog_digest
+            && expected != self.schema_session.catalog_digest()
+        {
+            return Err("stale_catalog_digest");
+        }
+        let record =
+            crate::schema_sessions::tool_schema(name, Some(self.schema_session.catalog_digest()))?;
+        Ok(json!({
+            "status": "tool_schema",
+            "catalog_digest": record.catalog_digest,
+            "schema_digest": record.schema_digest,
+            "tool": record.tool,
+            "enables_tool": false,
+        }))
     }
 
     pub fn begin(
@@ -379,6 +434,25 @@ impl Conversation {
         context: Value,
         timeout_ms: u64,
         max_tokens: u64,
+    ) -> Result<Value, &'static str> {
+        self.begin_with_tool_subset(
+            binding,
+            text,
+            context,
+            timeout_ms,
+            max_tokens,
+            crate::schema_sessions::TurnSchemaRequest::default(),
+        )
+    }
+
+    pub fn begin_with_tool_subset(
+        &mut self,
+        binding: Binding,
+        text: Option<String>,
+        context: Value,
+        timeout_ms: u64,
+        max_tokens: u64,
+        schema_request: crate::schema_sessions::TurnSchemaRequest,
     ) -> Result<Value, &'static str> {
         if binding != self.binding {
             self.rebind(binding)?;
@@ -402,11 +476,8 @@ impl Conversation {
                 crate::resume_capsule::MAX_INTENT_BYTES,
             )
         });
-        if let Some(ref request) = text {
-            self.modeling.request_intent(request);
-        }
         let mut history = self.history.clone();
-        if let Some(text) = text {
+        if let Some(ref text) = text {
             if text.trim().is_empty() || text.len() > 8000 {
                 return Err("invalid_input");
             }
@@ -427,21 +498,27 @@ impl Conversation {
         if history.len() > 192 || serde_json::to_vec(&history).unwrap().len() > MAX_CONTEXT {
             return Err("context_budget");
         }
-        let tools = if self.binding.allow_reads && self.binding.config.include_selection {
-            catalog::agent_definitions()
-        } else {
-            vec![]
-        };
+        let reads_allowed = self.binding.allow_reads && self.binding.config.include_selection;
+        let (tools, schema_pin, next_subset_revision) = self.schema_session.plan_turn(
+            reads_allowed,
+            schema_request.tool_subset.as_deref(),
+            schema_request.expected_catalog_digest.as_deref(),
+        )?;
         #[cfg(test)]
-        let tools = if self.fixture_primitives
-            && self.binding.allow_reads
-            && self.binding.config.include_selection
-        {
+        let (tools, schema_pin) = if self.fixture_primitives && reads_allowed {
             let mut tools = tools;
-            tools.extend(catalog::primitive_fixture_definitions());
-            tools
+            let mut schema_pin = schema_pin;
+            let fixtures = catalog::primitive_fixture_definitions();
+            schema_pin.tool_count = schema_pin.tool_count.saturating_add(fixtures.len());
+            if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
+                for def in &fixtures {
+                    schema_pin.allowed_tools.push(def.name.clone());
+                }
+            }
+            tools.extend(fixtures);
+            (tools, schema_pin)
         } else {
-            tools
+            (tools, schema_pin)
         };
         let mut body = provider::build_request(
             self.binding.config.provider_id,
@@ -450,6 +527,9 @@ impl Conversation {
             &tools,
             max_tokens,
         )?;
+        if let Some(ref request) = text {
+            self.modeling.request_intent(request);
+        }
         if self.compatible_short_reasoning
             && self.binding.config.provider_id == Provider::OpenaiCompatible
         {
@@ -465,6 +545,8 @@ impl Conversation {
                 .unwrap()
                 .insert(0, json!({"role":"system","content":WORKFLOW_INSTRUCTIONS}));
         }
+        self.schema_session
+            .commit_turn_revision(next_subset_revision);
         self.sequence += 1;
         let token = Token {
             conversation: self.id,
@@ -475,6 +557,7 @@ impl Conversation {
             token: token.clone(),
             deadline: Instant::now() + Duration::from_millis(timeout_ms),
             max_tokens,
+            schema_pin: schema_pin.clone(),
         });
         self.history = history;
         if fresh_user_turn {
@@ -495,9 +578,11 @@ impl Conversation {
             self.verified_outputs.clear();
         }
         self.turns += 1;
-        Ok(
-            json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms}),
-        )
+        let mut ready = json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms});
+        if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
+            ready["schema_session"] = json!(schema_pin);
+        }
+        Ok(ready)
     }
     pub fn compatible_short_reasoning(&mut self, enabled: bool) -> Result<Value, &'static str> {
         if self.pending.is_some() || self.calls.is_some() {
@@ -583,7 +668,7 @@ impl Conversation {
         });
         let parser_limit = matches!(&parsed, Err("tool_call_limit" | "tool_argument_limit"));
         let result = match parsed {
-            Ok(reply) => self.accept_reply(&token, reply),
+            Ok(reply) => self.accept_reply(&token, reply, &pending.schema_pin),
             Err(code) => Err(code),
         };
         match result {
@@ -649,7 +734,12 @@ impl Conversation {
             }
         }
     }
-    fn validate_call(&self, call: &crate::provider::ToolCall) -> Result<(), &'static str> {
+    fn validate_call(
+        &self,
+        call: &crate::provider::ToolCall,
+        schema_pin: &crate::schema_sessions::TurnSchemaPin,
+    ) -> Result<(), &'static str> {
+        schema_pin.check_call(&call.name)?;
         #[cfg(test)]
         if self.fixture_primitives
             && matches!(
@@ -682,7 +772,13 @@ impl Conversation {
         assert_eq!(self.turns, 0);
         self.fixture_primitives = true;
     }
-    fn accept_reply(&mut self, token: &Token, reply: Reply) -> Result<Reply, &'static str> {
+    fn accept_reply(
+        &mut self,
+        token: &Token,
+        reply: Reply,
+        schema_pin: &crate::schema_sessions::TurnSchemaPin,
+    ) -> Result<Reply, &'static str> {
+        schema_pin.check_digest(self.schema_session.catalog_digest())?;
         if !(reply.tool_calls.is_empty()
             || self.binding.allow_reads && self.binding.config.include_selection)
         {
@@ -692,18 +788,20 @@ impl Conversation {
             return Err("action_budget");
         }
         for call in &reply.tool_calls {
-            if let Err(code) = self.validate_call(call) {
-                if !matches!(
-                    call.name.as_str(),
-                    "narwhal_model"
-                        | "narwhal_inspect"
-                        | "narwhal_measure"
-                        | "narwhal_capture_view"
-                        | "narwhal_export"
-                        | "narwhal_frame"
-                        | "narwhal_curve_samples"
-                        | "narwhal_compare_curves"
-                ) {
+            if let Err(code) = self.validate_call(call, schema_pin) {
+                if code == "tool_not_negotiated"
+                    || !matches!(
+                        call.name.as_str(),
+                        "narwhal_model"
+                            | "narwhal_inspect"
+                            | "narwhal_measure"
+                            | "narwhal_capture_view"
+                            | "narwhal_export"
+                            | "narwhal_frame"
+                            | "narwhal_curve_samples"
+                            | "narwhal_compare_curves"
+                    )
+                {
                     return Err(code);
                 }
                 let guidance = match code {
@@ -776,6 +874,7 @@ impl Conversation {
         }
         if !reply.tool_calls.is_empty() {
             self.calls = Some((token.clone(), reply.clone()));
+            self.calls_schema_pin = Some(schema_pin.clone());
         }
         Ok(reply)
     }
@@ -1093,6 +1192,9 @@ impl Conversation {
             .iter()
             .find(|c| c.id == call_id)
             .ok_or("unknown_call")?;
+        if let Some(pin) = self.calls_schema_pin.as_ref() {
+            pin.check_call(&call.name)?;
+        }
         if let Some(result) = self.modeling_failures.get(call_id) {
             return Ok(json!({"kind":"result","output":result.output,"is_error":true}));
         }
@@ -1677,6 +1779,7 @@ impl Conversation {
         self.visual_permits.clear();
         self.verified_outputs.clear();
         self.calls = None;
+        self.calls_schema_pin = None;
         Ok(json!({"status":"tool_results_recorded","count":results.len()}))
     }
 
@@ -2186,6 +2289,18 @@ pub enum Input {
         parent_id: Option<String>,
     },
     Catalog,
+    CompactToolDiscovery {},
+    ToolSchema {
+        name: String,
+        #[serde(default)]
+        expected_catalog_digest: Option<String>,
+    },
+    SetToolSubset {
+        binding: Binding,
+        tool_names: Option<Vec<String>>,
+        #[serde(default)]
+        expected_catalog_digest: Option<String>,
+    },
     Poll,
     ResolveCall {
         token: Token,
@@ -2239,6 +2354,10 @@ pub enum Input {
         context: Value,
         timeout_ms: u64,
         max_tokens: u64,
+        #[serde(default)]
+        tool_subset: Option<Vec<String>>,
+        #[serde(default)]
+        catalog_digest: Option<String>,
     },
     Complete {
         token: Token,
