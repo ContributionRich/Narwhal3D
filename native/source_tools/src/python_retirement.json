@@ -2968,7 +2968,8 @@
       "reachable": "none: owned hunks in effective_points_on, _cp_rows visible-grip pruning, and draw_point_markers pane suppression + marker job classification delegate fail-closed to narwhal_ui_core via narwhal3d/native_grip_visibility.py with no Python fallback",
       "evidence": {
         "tests": [
-          "native/ui_core/tests/ui_grip_visibility_model.rs"
+          "native/ui_core/tests/ui_grip_visibility_model.rs",
+          "spike/test_ui_grip_visibility.py"
         ],
         "mutants": [
           "native/ui_core/src/ui_grip_visibility_model.rs replaced sel_set.len() == 1 with !sel_set.is_empty(): single_selection_auto_grip_and_multi_or_empty_selection_controls RED (selection={B,C} returned {A,B,C} instead of {A}), restored byte-for-byte GREEN"

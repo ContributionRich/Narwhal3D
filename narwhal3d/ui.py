@@ -16578,6 +16578,7 @@ def clear_points_on():
     _points_on.clear()
     _auto_points_off.clear()
     _auto_points_selection[0] = frozenset()
+    native_grip_visibility.reset_default_model()
     if n:
         _cp_cache["key"] = None
         _tag_redraw_viewports()
@@ -25070,6 +25071,7 @@ def unregister():
     from . import rebuild_popup
     rebuild_popup.close(sys.modules[__name__])
     selection_menu.close()
+    native_grip_visibility.reset_default_model()
     pick_candidates.clear()
     edge_handles._drop_drag()
     if _window_chrome_handle is not None:

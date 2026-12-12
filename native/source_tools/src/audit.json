@@ -933,6 +933,7 @@
       "spike/test_ui_theme_abi.py",
       "spike/test_ui_keymap_policy.py",
       "spike/test_ui_curve_pass.py",
+      "spike/test_ui_grip_visibility.py",
       "spike/test_ui_core_benchmark.py",
       "spike/test_ui_core_callers.py",
       "spike/test_ui_core_editor.py",

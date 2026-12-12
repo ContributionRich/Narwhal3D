@@ -834,6 +834,7 @@
       "native/ui_core/src/ui_grip_visibility_model.rs",
       "native/ui_core/tests/ui_grip_visibility_model.rs",
       "narwhal3d/native_grip_visibility.py",
+      "spike/test_ui_grip_visibility.py",
       "native/ui_core/tests/data/curve_pass_golden.json",
       "native/ui_core/tests/data/curve_pass_golden.provenance.json",
       "narwhal3d/native_curve_pass.py",
