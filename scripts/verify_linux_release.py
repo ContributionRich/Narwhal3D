@@ -16,7 +16,7 @@ import sys
 import tempfile
 from typing import Any
 
-from build_linux_native import UI_CORE_IDENTITY, probe_ui_core, inventory as native_source_inventory, probe_geometry_core_join, probe_command_session, geometry_source_inventory, GEOMETRY_CORE_EXPORTS, GEOMETRY_CORE_REQUIRED_CAPABILITIES
+from build_linux_native import UI_CORE_IDENTITY, probe_ui_core, inventory as native_source_inventory, probe_geometry_core_join, probe_command_session
 from check_pure_core import PURE_CORE_PARSE_IDENTITY, probe_pure_core_parser, probe_pure_core_retirement, probe_pure_core_curve_record_hits, probe_pure_core_polyline_nearest, probe_pure_core_polyline_samples, probe_pure_core_remove_join_cv, probe_pure_core_polycurve_samples, probe_pure_core_offset_fit, probe_pure_core_surface_offset, probe_pure_core_surface_grid, probe_pure_core_surface_display, probe_pure_core_dxf_approx, probe_pure_core_planar_area
 
 from release_policy import (
@@ -633,20 +633,11 @@ def verify_ui_core_manifest(native_components: dict) -> None:
 
 def verify_geometry_core_manifest(native_components):
     record = native_components.get("libnarwhal_geometry_core.so", {})
-    probe = record.get("geometry_core", {})
+    from source_tools import _rpc, AuditError
     try:
-        if record.get("source_inputs") != geometry_source_inventory(Path(__file__).resolve().parents[1]):
-            raise ValueError("geometry-core manifest source inputs differ")
-        if (probe.get("abi") != 4
-                or probe.get("capabilities", 0) & GEOMETRY_CORE_REQUIRED_CAPABILITIES != GEOMETRY_CORE_REQUIRED_CAPABILITIES
-                or probe.get("exports") != list(GEOMETRY_CORE_EXPORTS)
-                or probe.get("join_semantics") != {"suite": "exact Join startup", "exact_faces": 3,
-                    "closed": True, "operand_count": 3, "recipe_verified": True}):
-            raise ValueError("geometry-core manifest lacks exact Join evidence")
-        if probe.get("cap_semantics") != {"suite": "exact Cap startup", "exact_faces": 3,
-                "closed": True, "recipe_verified": True, "supervised": True, "shifted_cone": True}:
-            raise ValueError("geometry-core manifest lacks supervised exact Cap evidence")
-    except (OSError, ValueError) as error:
+        _rpc("geometry_artifact_receipt", action="verify_manifest",
+             geometry_root=str(Path(__file__).resolve().parents[1]), record=record)
+    except AuditError as error:
         raise VerificationError(str(error)) from error
 
 
