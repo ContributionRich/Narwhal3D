@@ -1570,3 +1570,274 @@ fn every_terminal_outcome_rejects_further_events_as_already_complete() {
         ),
     );
 }
+
+#[test]
+fn produced_objects_reject_field_mutations_and_actions_this_family_never_declares() {
+    // Every mutation below is applied to an object actually produced by
+    // Session::begin/feed (not hand-constructed), and the unmutated original
+    // is asserted to validate first, so a rejection cannot be vacuous.
+    let (mut session, begin_step) = begin(41, vec![fact(b"E0", 1, 0), fact(b"E1", 2, 1)]);
+    begin_step.validate().expect("emitted AwaitInput validates");
+
+    // EdgeSrf declares no session actions: a produced AwaitInput step mutated
+    // to carry ClearSelection is not a step this family can produce. (The
+    // oversized-actions LimitExceeded precedence is covered separately.)
+    let mut with_action = begin_step.clone();
+    if let StepOutcomeV1::AwaitInput { actions, .. } = &mut with_action.outcome {
+        actions.push(ActionV1::ClearSelection);
+    }
+    assert_eq!(
+        with_action.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // AwaitService: the produced request correlation must name this document.
+    let awaiting = session
+        .feed(parsed(41, 2, ParsedInputV1::ConfirmSelection))
+        .unwrap();
+    awaiting.validate().expect("emitted AwaitService validates");
+    let mut foreign_document = awaiting.clone();
+    if let StepOutcomeV1::AwaitService { request } = &mut foreign_document.outcome {
+        request.correlation.document_id = [99; 16];
+    }
+    assert_eq!(
+        foreign_document.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // The produced service request standalone: dropping to one boundary and
+    // flipping a boundary to non-curve are both rejected.
+    let pending = session.pending_request().unwrap().clone();
+    pending.validate().expect("emitted request validates");
+    let mut one_boundary = pending.clone();
+    if let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &mut one_boundary.request {
+        boundaries.pop();
+    }
+    assert_eq!(
+        one_boundary.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidBoundaryCount
+    );
+    let mut non_curve = pending.clone();
+    if let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &mut non_curve.request {
+        boundaries[0].is_curve = false;
+    }
+    assert_eq!(
+        non_curve.validate().unwrap_err().code,
+        ErrorCodeV1::NotCurveBoundary
+    );
+
+    // Ready: the produced plan correlation must match the step on document
+    // and request ID too, not just session/revision.
+    let ready = session
+        .feed(reply(
+            41,
+            3,
+            pending.correlation,
+            FamilyServiceResultV1::EdgeSurfaceBuilt {
+                surface: surface(b"S0"),
+            },
+        ))
+        .unwrap();
+    ready.validate().expect("emitted Ready step validates");
+    let mut foreign_document = ready.clone();
+    if let StepOutcomeV1::Ready { plan } = &mut foreign_document.outcome {
+        plan.correlation.document_id = [99; 16];
+    }
+    assert_eq!(
+        foreign_document.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    let mut wrong_request = ready.clone();
+    if let StepOutcomeV1::Ready { plan } = &mut wrong_request.outcome {
+        plan.correlation.request_id = 99;
+    }
+    assert_eq!(
+        wrong_request.validate().unwrap_err().code,
+        ErrorCodeV1::InvalidIdentity
+    );
+
+    // The produced plan standalone: each boundary/surface fact mutation and
+    // the expected-operand order are re-checked by PlanV1::validate.
+    let plan = match ready.outcome {
+        StepOutcomeV1::Ready { plan } => plan,
+        other => panic!("expected Ready, got {other:?}"),
+    };
+    plan.validate().expect("emitted plan validates");
+    let mut mutations: Vec<(&str, PlanV1, ErrorCodeV1)> = Vec::new();
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut p.family
+    {
+        ordered_boundary_refs[0].is_curve = false;
+    }
+    mutations.push(("boundary is_curve=false", p, ErrorCodeV1::NotCurveBoundary));
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut p.family
+    {
+        ordered_boundary_refs[0].geometry_ref.geometry_kind = GeometryKindV1::Surface;
+    }
+    mutations.push((
+        "boundary geometry_kind=Surface",
+        p,
+        ErrorCodeV1::NotCurveBoundary,
+    ));
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut p.family
+    {
+        ordered_boundary_refs[0].geometry_ref.recipe_valid = false;
+    }
+    mutations.push((
+        "boundary recipe_valid=false",
+        p,
+        ErrorCodeV1::NotCurveBoundary,
+    ));
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut p.family
+    {
+        ordered_boundary_refs[0].geometry_ref.token = Vec::new();
+    }
+    mutations.push(("boundary token empty", p, ErrorCodeV1::InvalidIdentity));
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family {
+        surface.geometry_kind = GeometryKindV1::Curve;
+    }
+    mutations.push((
+        "surface geometry_kind=Curve",
+        p,
+        ErrorCodeV1::InvalidIdentity,
+    ));
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family {
+        surface.recipe_valid = false;
+    }
+    mutations.push((
+        "surface recipe_valid=false",
+        p,
+        ErrorCodeV1::InvalidIdentity,
+    ));
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family {
+        surface.token = Vec::new();
+    }
+    mutations.push(("surface token empty", p, ErrorCodeV1::InvalidIdentity));
+    let mut p = plan.clone();
+    if let FamilyPlanV1::EdgeSurface {
+        ordered_boundary_refs,
+        ..
+    } = &mut p.family
+    {
+        ordered_boundary_refs.pop();
+    }
+    p.expected_operands.pop();
+    mutations.push((
+        "dropped to one boundary",
+        p,
+        ErrorCodeV1::InvalidBoundaryCount,
+    ));
+    let mut p = plan.clone();
+    p.expected_operands.swap(0, 1);
+    mutations.push(("expected_operands swapped", p, ErrorCodeV1::InvalidIdentity));
+    for (label, mutated, code) in mutations {
+        assert_eq!(
+            mutated.validate().unwrap_err().code,
+            code,
+            "mutation {label} must be rejected"
+        );
+    }
+
+    // Diagnostic steps: the nested diagnostic correlation must name this
+    // document and revision too, not just this session.
+    let (mut session, _) = begin(41, vec![fact(b"E0", 1, 0)]);
+    let diagnostic_step = session
+        .feed(parsed(41, 2, ParsedInputV1::ConfirmSelection))
+        .unwrap();
+    diagnostic_step
+        .validate()
+        .expect("emitted diagnostic validates");
+    for mutate in [
+        |c: &mut CorrelationV1| c.document_id = [99; 16],
+        |c: &mut CorrelationV1| c.document_revision = REV + 1,
+    ] {
+        let mut foreign = diagnostic_step.clone();
+        if let StepOutcomeV1::AwaitInput { diagnostic, .. } = &mut foreign.outcome {
+            if let Some(diagnostic) = diagnostic {
+                if let Some(correlation) = &mut diagnostic.correlation {
+                    mutate(correlation);
+                }
+            }
+        }
+        assert_eq!(
+            foreign.validate().unwrap_err().code,
+            ErrorCodeV1::InvalidIdentity
+        );
+    }
+}
+
+#[test]
+fn service_reply_surface_token_exact_payload_bound_and_overflow() {
+    // Standalone reply accounting (the session additionally aggregates the
+    // boundary tokens; see the combined-payload control above): a surface
+    // token of exactly MAX_PAYLOAD_BYTES_V1 validates, one byte more is a
+    // LimitExceeded.
+    let service = ServiceCorrelationV1 {
+        session_id: 41,
+        service_request_id: 1,
+        document_id: DOC,
+        base_revision: REV,
+        kind: FamilyServiceKindV1::BuildEdgeSurface,
+    };
+    let exact = ServiceReplyV1 {
+        schema_version: 1,
+        correlation: service,
+        result: FamilyServiceResultV1::EdgeSurfaceBuilt {
+            surface: ExactRefV1 {
+                token: vec![0u8; MAX_PAYLOAD_BYTES_V1],
+                ..surface(b"S")
+            },
+        },
+    };
+    exact.validate().expect("exact-bound reply validates");
+    let over = ServiceReplyV1 {
+        schema_version: 1,
+        correlation: service,
+        result: FamilyServiceResultV1::EdgeSurfaceBuilt {
+            surface: ExactRefV1 {
+                token: vec![0u8; MAX_PAYLOAD_BYTES_V1 + 1],
+                ..surface(b"S")
+            },
+        },
+    };
+    assert_eq!(
+        over.validate().unwrap_err().code,
+        ErrorCodeV1::LimitExceeded
+    );
+}
+
+#[test]
+fn whole_object_curve_boundaries_without_an_occurrence_are_admitted() {
+    // A picked whole curve object (no operand component, no edge occurrence)
+    // is the supported object-level pick spelling: two such facts confirm
+    // into a request and a validated plan, with occurrence keys by object.
+    let whole = |token: &[u8], object: u8| {
+        let mut fact = fact(token, object, 0);
+        fact.edge_occurrence = None;
+        fact
+    };
+    let (mut session, _) = begin(41, vec![whole(b"E0", 1), whole(b"E1", 2)]);
+    let request = confirm(&mut session, 41, 2);
+    let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &request.request;
+    assert_eq!(boundaries.len(), 2);
+    assert!(boundaries.iter().all(|fact| fact.edge_occurrence.is_none()));
+    built(&mut session, 41, 3).validate().unwrap();
+}

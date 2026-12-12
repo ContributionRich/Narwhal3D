@@ -465,7 +465,9 @@ pub mod v1 {
     }
 
     impl StepV1 {
-        /// Re-checks the envelope version and any nested plan/request.
+        /// Re-checks the envelope version and any nested plan/request, and
+        /// rejects session actions: EdgeSrf declares none, so an `AwaitInput`
+        /// step carrying actions is not a step this family can produce.
         pub fn validate(&self) -> Result<(), ErrorV1> {
             if self.schema_version != SCHEMA_VERSION_V1 {
                 return Err(make_error(
@@ -511,9 +513,20 @@ pub mod v1 {
                     Ok(())
                 }
                 StepOutcomeV1::AwaitInput {
-                    diagnostic, actions, ..
+                    diagnostic,
+                    actions,
+                    ..
                 } => {
                     check_record_total(Some(actions.len()), Some(self.correlation))?;
+                    if !actions.is_empty() {
+                        return Err(make_error(
+                            ErrorCodeV1::InvalidIdentity,
+                            Some(self.correlation),
+                            FamilyFieldV1::Actions,
+                            "EdgeSrf: this family declares no session actions",
+                            true,
+                        ));
+                    }
                     match diagnostic {
                         Some(diagnostic) => {
                             validate_error_envelope(diagnostic)?;
@@ -658,6 +671,7 @@ pub mod v1 {
         ExpectedOperands,
         ConsumeIds,
         HistoryIntent,
+        Actions,
     }
 
     /// A structured, versioned refusal/diagnostic.
