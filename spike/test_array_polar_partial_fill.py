@@ -566,6 +566,13 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "missing-arraypolar-preview-lib")):
             with self.assertRaises(native_preview.NativePreviewError):
                 native_preview.arraypolar([["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP, 64)
+        def _fake_excess_rows(*cb_args):
+            meta = cb_args[-1]._obj
+            meta.values, meta.rows = 6, 64
+            return -3
+        with patch.object(native_preview, "_arraypolar_binding", return_value=_fake_excess_rows):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.arraypolar([["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP, 64)
 
 
 if __name__ == "__main__":

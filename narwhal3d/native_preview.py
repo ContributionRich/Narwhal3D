@@ -247,7 +247,7 @@ def arraypolar(args, cursor, plane, segments):
             raise NativePreviewError("native arraypolar preview returned nonzero values for zero rows")
         _native_calls += 1
         return []
-    if meta1.values == 0 or meta1.values % 3 != 0 or meta1.values > (n + 3) * 3:
+    if meta1.values == 0 or meta1.values % 3 != 0 or meta1.values > (n + 3) * 3 or meta1.rows > 63:
         raise NativePreviewError("native arraypolar preview returned invalid size metadata")
 
     positions = array.array("d", bytes(meta1.values * 8))
