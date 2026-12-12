@@ -1898,10 +1898,14 @@
           "spike/test_native_print2d.py",
           "spike/test_print_cmd.py",
           "spike/test_print_export_units.py",
-          "native/pure_core/src/print2d.rs"
+          "native/pure_core/src/print2d.rs",
+          "native/pure_core/src/print2d.rs::test_14_fixture_calibration_rejects_truncated_or_edited_copy",
+          "native/pure_core/src/print2d.rs::test_14_cubic_unchanged_and_quadratic_elevation_literals",
+          "native/pure_core/src/print2d.rs::test_14_rational_circle_radius20_independent_bernstein"
         ],
         "mutants": [
-          "native/pure_core/src/print2d.rs skip subdivision loop in approx_fit_rational_span: full_circle_cubics_within_page_tol_with_exact_endpoints_and_tangents and spike/test_native_print2d.py RED",
+          "native/pure_core/src/print2d.rs skip subdivision loop in approx_fit_rational_span: full_circle_cubics_within_page_tol_with_exact_endpoints_and_tangents and test_14_rational_circle_radius20_independent_bernstein RED",
+          "native/pure_core/src/print2d.rs elevate_nonrational_to_cubic quadratic coefficient 2/3 -> 1/3: quadratic_nonrational_is_degree_elevated_exactly and test_14_cubic_unchanged_and_quadratic_elevation_literals RED",
           "retired symbol reintroduced in print2d.py: spike/test_native_print2d.py and ledger check RED"
         ]
       },
