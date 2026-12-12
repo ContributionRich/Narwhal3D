@@ -10,6 +10,7 @@ use narwhal_pure_core::preview_compute_display_piece_needs::{
     MAX_SEGMENTS,
 };
 use std::f64::consts::PI;
+use std::mem::{size_of, MaybeUninit};
 use std::ptr;
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
@@ -522,4 +523,348 @@ fn c_abi_refusals_preserve_sentinels_for_null_alignment_aliasing_and_input_error
     );
     assert_eq!(out_len, 0xDEAD_BEEF_u64);
     assert_eq!(out_buf, [77.5_f64; 2]);
+}
+
+#[test]
+fn c_abi_maybe_uninit_outputs_succeed_for_exact_oversized_empty_and_segments() {
+    let pts = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+    let tans = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+
+    // Pass 1 size query with uninitialized out_len.
+    let mut uninit_len = MaybeUninit::<u64>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_display_piece_needs_v1(
+            pts.as_ptr(),
+            3,
+            tans.as_ptr(),
+            3,
+            0.0,
+            90.0,
+            DEFAULT_MIN_CHORD_FACTOR,
+            ptr::null_mut(),
+            0,
+            uninit_len.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, ERR_SIZE);
+    assert_eq!(unsafe { uninit_len.assume_init() }, 2);
+
+    // Short non-null uninitialized output buffer also reports ERR_SIZE and writes out_len.
+    let mut short_uninit = MaybeUninit::<[f64; 1]>::uninit();
+    let mut short_len = MaybeUninit::<u64>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_display_piece_needs_v1(
+            pts.as_ptr(),
+            3,
+            tans.as_ptr(),
+            3,
+            0.0,
+            90.0,
+            DEFAULT_MIN_CHORD_FACTOR,
+            short_uninit.as_mut_ptr().cast::<f64>(),
+            1,
+            short_len.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, ERR_SIZE);
+    assert_eq!(unsafe { short_len.assume_init() }, 2);
+
+    // Exact uninitialized output buffer and uninitialized out_len.
+    let mut uninit_needs = MaybeUninit::<[f64; 2]>::uninit();
+    let mut exact_len = MaybeUninit::<u64>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_display_piece_needs_v1(
+            pts.as_ptr(),
+            3,
+            tans.as_ptr(),
+            3,
+            0.0,
+            90.0,
+            DEFAULT_MIN_CHORD_FACTOR,
+            uninit_needs.as_mut_ptr().cast::<f64>(),
+            2,
+            exact_len.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(unsafe { exact_len.assume_init() }, 2);
+    let init_needs = unsafe { uninit_needs.assume_init() };
+    assert!((init_needs[0] - 1.0).abs() <= 1e-12);
+    assert_eq!(init_needs[1], 0.0);
+
+    // Oversized uninitialized output buffer: only the required prefix is initialized.
+    let mut oversized = MaybeUninit::<[f64; 4]>::uninit();
+    let mut oversized_len = MaybeUninit::<u64>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_display_piece_needs_v1(
+            pts.as_ptr(),
+            3,
+            tans.as_ptr(),
+            3,
+            0.0,
+            90.0,
+            DEFAULT_MIN_CHORD_FACTOR,
+            oversized.as_mut_ptr().cast::<f64>(),
+            4,
+            oversized_len.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(unsafe { oversized_len.assume_init() }, 2);
+    let head0 = unsafe { oversized.as_ptr().cast::<f64>().read() };
+    let head1 = unsafe { oversized.as_ptr().cast::<f64>().add(1).read() };
+    assert!((head0 - 1.0).abs() <= 1e-12);
+    assert_eq!(head1, 0.0);
+
+    // Single-point input (0 intervals) with non-null uninitialized output allocation.
+    let mut zero_req_buf = MaybeUninit::<[f64; 1]>::uninit();
+    let mut zero_req_len = MaybeUninit::<u64>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_display_piece_needs_v1(
+            pts.as_ptr(),
+            1,
+            tans.as_ptr(),
+            1,
+            0.0,
+            90.0,
+            DEFAULT_MIN_CHORD_FACTOR,
+            zero_req_buf.as_mut_ptr().cast::<f64>(),
+            1,
+            zero_req_len.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(unsafe { zero_req_len.assume_init() }, 0);
+
+    // Segment count C ABI into uninitialized u64.
+    let mut uninit_seg = MaybeUninit::<u64>::uninit();
+    let status = unsafe {
+        narwhal_pure_core_display_piece_segments_v1(
+            pts.as_ptr(),
+            3,
+            tans.as_ptr(),
+            3,
+            0.0,
+            90.0,
+            DEFAULT_MIN_CHORD_FACTOR,
+            1024,
+            uninit_seg.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(unsafe { uninit_seg.assume_init() }, 2);
+}
+
+#[test]
+fn c_abi_uninit_and_sentinel_controls_preserve_buffers_on_short_and_error_paths() {
+    let mut pts = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+    let mut tans = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+
+    // Short buffer sentinel control: ERR_SIZE writes out_len but leaves out_needs untouched.
+    let mut short_sentinel = [42.25_f64; 2];
+    let mut out_len = u64::MAX;
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_needs_v1(
+                pts.as_ptr(),
+                3,
+                tans.as_ptr(),
+                3,
+                0.0,
+                90.0,
+                DEFAULT_MIN_CHORD_FACTOR,
+                short_sentinel.as_mut_ptr(),
+                1,
+                &mut out_len,
+            )
+        },
+        ERR_SIZE
+    );
+    assert_eq!(out_len, 2);
+    assert_eq!(short_sentinel, [42.25_f64; 2]);
+
+    // Output-vs-output aliasing (out_len overlaps out_needs) leaves shared sentinel untouched.
+    let mut shared_u64 = 0x1122_3344_5566_7788_u64;
+    let shared_f64_ptr = (&mut shared_u64 as *mut u64).cast::<f64>();
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_needs_v1(
+                pts.as_ptr(),
+                3,
+                tans.as_ptr(),
+                3,
+                0.0,
+                90.0,
+                DEFAULT_MIN_CHORD_FACTOR,
+                shared_f64_ptr,
+                1,
+                &mut shared_u64,
+            )
+        },
+        ERR_NULL
+    );
+    assert_eq!(shared_u64, 0x1122_3344_5566_7788_u64);
+
+    // Output capacity byte-span overflow (> isize::MAX) returns ERR_NULL and leaves out_len untouched.
+    out_len = 0xDEAD_BEEF_u64;
+    let too_many_f64 = (isize::MAX as usize / size_of::<f64>()) + 1;
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_needs_v1(
+                pts.as_ptr(),
+                3,
+                tans.as_ptr(),
+                3,
+                0.0,
+                90.0,
+                DEFAULT_MIN_CHORD_FACTOR,
+                short_sentinel.as_mut_ptr(),
+                too_many_f64,
+                &mut out_len,
+            )
+        },
+        ERR_NULL
+    );
+    assert_eq!(out_len, 0xDEAD_BEEF_u64);
+    assert_eq!(short_sentinel, [42.25_f64; 2]);
+
+    // Segment output aliasing points or tangents returns ERR_NULL and leaves input untouched.
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_segments_v1(
+                pts.as_ptr(),
+                3,
+                tans.as_ptr(),
+                3,
+                0.0,
+                90.0,
+                DEFAULT_MIN_CHORD_FACTOR,
+                1024,
+                pts.as_mut_ptr().cast::<u64>(),
+            )
+        },
+        ERR_NULL
+    );
+    assert_eq!(pts[0], 0.0);
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_segments_v1(
+                pts.as_ptr(),
+                3,
+                tans.as_ptr(),
+                3,
+                0.0,
+                90.0,
+                DEFAULT_MIN_CHORD_FACTOR,
+                1024,
+                tans.as_mut_ptr().cast::<u64>(),
+            )
+        },
+        ERR_NULL
+    );
+    assert_eq!(tans[0], 1.0);
+
+    // Non-finite input and non-finite result leave sentinels untouched.
+    let nan_pts = [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let two_tans = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_needs_v1(
+                nan_pts.as_ptr(),
+                2,
+                two_tans.as_ptr(),
+                2,
+                0.01,
+                5.0,
+                4.0,
+                short_sentinel.as_mut_ptr(),
+                2,
+                &mut out_len,
+            )
+        },
+        ERR_INPUT
+    );
+    assert_eq!(out_len, 0xDEAD_BEEF_u64);
+    assert_eq!(short_sentinel, [42.25_f64; 2]);
+
+    let huge_pts = [0.0, 0.0, 0.0, 1e308, 0.0, 0.0];
+    let mut out_seg = 0xCAFE_BABE_u64;
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_needs_v1(
+                huge_pts.as_ptr(),
+                2,
+                two_tans.as_ptr(),
+                2,
+                1e-308,
+                0.0,
+                0.0,
+                short_sentinel.as_mut_ptr(),
+                2,
+                &mut out_len,
+            )
+        },
+        ERR_INPUT
+    );
+    assert_eq!(out_len, 0xDEAD_BEEF_u64);
+    assert_eq!(short_sentinel, [42.25_f64; 2]);
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_segments_v1(
+                huge_pts.as_ptr(),
+                2,
+                two_tans.as_ptr(),
+                2,
+                1e-308,
+                0.0,
+                0.0,
+                1024,
+                &mut out_seg,
+            )
+        },
+        ERR_INPUT
+    );
+    assert_eq!(out_seg, 0xCAFE_BABE_u64);
+
+    // Uninitialized buffers reused across an error call then a valid OK call.
+    let mut reuse_needs = MaybeUninit::<[f64; 2]>::uninit();
+    let mut reuse_len = MaybeUninit::<u64>::uninit();
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_needs_v1(
+                nan_pts.as_ptr(),
+                2,
+                two_tans.as_ptr(),
+                2,
+                0.0,
+                90.0,
+                4.0,
+                reuse_needs.as_mut_ptr().cast::<f64>(),
+                2,
+                reuse_len.as_mut_ptr(),
+            )
+        },
+        ERR_INPUT
+    );
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_display_piece_needs_v1(
+                pts.as_ptr(),
+                3,
+                tans.as_ptr(),
+                3,
+                0.0,
+                90.0,
+                DEFAULT_MIN_CHORD_FACTOR,
+                reuse_needs.as_mut_ptr().cast::<f64>(),
+                2,
+                reuse_len.as_mut_ptr(),
+            )
+        },
+        0
+    );
+    assert_eq!(unsafe { reuse_len.assume_init() }, 2);
+    let init_reuse = unsafe { reuse_needs.assume_init() };
+    assert!((init_reuse[0] - 1.0).abs() <= 1e-12);
+    assert_eq!(init_reuse[1], 0.0);
 }

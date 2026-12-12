@@ -12,7 +12,8 @@ use crate::display::{
     piece_needs_configured, piece_segments_for_configured, CURVE_ANGLE_MIN_CHORD,
     CURVE_MAX_ANGLE_DEG, PIECE_MAXIMUM,
 };
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
+use std::ptr;
 
 /// Pointer, alignment, byte-span overflow, or output aliasing error.
 pub const ERR_NULL: i32 = -1;
@@ -119,16 +120,13 @@ pub fn compute_piece_segments_for(
 }
 
 fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
+        return None;
+    }
     if len == 0 {
         return Some((0, 0));
     }
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
-        return None;
-    }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
     Some((start, end))
@@ -160,9 +158,12 @@ fn flat_to_p3(values: &[f64]) -> Vec<[f64; 3]> {
 ///   and publishing `required` to `*out_len`.
 ///
 /// # Safety
-/// Every non-empty span (`points`, `tangents`, `out_needs`) must reference live
-/// readable/writable allocations for the duration of the call, and `out_len`
-/// must reference one writable `u64`.
+/// Every non-empty input span (`points`, `tangents`) must reference live
+/// readable initialized `f64` allocations for the duration of the call;
+/// `out_needs` (when `out_capacity > 0`) must reference a live writable
+/// allocation of `out_capacity` `f64` elements (which need not be initialized);
+/// and `out_len` must reference one live writable `u64` (which need not be
+/// initialized).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_display_piece_needs_v1(
     points: *const f64,
@@ -227,7 +228,7 @@ pub unsafe extern "C" fn narwhal_pure_core_display_piece_needs_v1(
     let required = point_count.saturating_sub(1);
     if out_capacity < required {
         unsafe {
-            *out_len = required as u64;
+            ptr::write(out_len, required as u64);
         }
         return ERR_SIZE;
     }
@@ -238,13 +239,17 @@ pub unsafe extern "C" fn narwhal_pure_core_display_piece_needs_v1(
         return ERR_INPUT;
     };
     if !needs.is_empty() {
-        let Some(dst) = (unsafe { crate::checked_slice_mut(out_needs, needs.len()) }) else {
+        if needs.len() > out_capacity
+            || !crate::raw_span_is_valid(out_needs.cast_const(), needs.len())
+        {
             return ERR_NULL;
-        };
-        dst.copy_from_slice(&needs);
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(needs.as_ptr(), out_needs, needs.len());
+        }
     }
     unsafe {
-        *out_len = needs.len() as u64;
+        ptr::write(out_len, needs.len() as u64);
     }
     0
 }
@@ -260,8 +265,9 @@ pub unsafe extern "C" fn narwhal_pure_core_display_piece_needs_v1(
 /// - Returns `0` on success after publishing the segment count to `*out_segments`.
 ///
 /// # Safety
-/// Every non-empty span (`points`, `tangents`) must reference live readable
-/// allocations, and `out_segments` must reference one writable `u64`.
+/// Every non-empty input span (`points`, `tangents`) must reference live
+/// readable initialized `f64` allocations, and `out_segments` must reference
+/// one live writable `u64` (which need not be initialized).
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_display_piece_segments_v1(
     points: *const f64,
@@ -328,7 +334,7 @@ pub unsafe extern "C" fn narwhal_pure_core_display_piece_segments_v1(
         return ERR_INPUT;
     };
     unsafe {
-        *out_segments = count as u64;
+        ptr::write(out_segments, count as u64);
     }
     0
 }
