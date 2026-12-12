@@ -40,7 +40,7 @@ class ModelingReader:
         if tool == 'narwhal.capabilities':
             try:
                 result = self._workflow._exchange(dict(
-                    op='capability_manifest', scope='modeling',
+                    op='capability_manifest', scope='metadata_only',
                     **{key: value for key, value in arguments.items()
                        if key == 'expected_version'}))
                 return result['manifest']
