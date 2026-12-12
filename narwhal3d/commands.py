@@ -16402,31 +16402,28 @@ def _degree_refusal(geom):
 
 
 class ChangeDegreeCmd(Command):
-    """`ChangeDegree` -- the command behavior. raise a curve's degree.
+    """`ChangeDegree` -- raise a curve's degree (exact) or lower it (tolerance-checked approximation).
 
-    (`the command reference ChangeDegree`): Steps: "Select the objects. Type a degree
-    value. For surfaces type values in the u and v directions." Options: `Deformable`
-    (Yes/No) and `SubCrv`. With `Deformable` OFF (the default), the reference CAD application: if the current
-    degree is LESS than requested it keeps the SAME geometry and parameterization and
-    just adds knot multiplicity (an exact raise); if the current degree is GREATER than
-    requested it is an APPROXIMATION. So raising is exact and lowering is not -- which
-    is why this command RAISES via `NurbsCurve.IncreaseDegree` (present, exact,
-    mutates in place) and REFUSES LOWERING BY NAME (the explicit-refusal policy: an unimplemented thing must
-    never look implemented).
+    (`the command reference ChangeDegree`, `commands/changedegree.htm`): Steps:
+    "Select the objects. Type a degree value. For surfaces type values in the u and v
+    directions." Options: `Deformable` (Yes/No) and `SubCrv`. With `Deformable` OFF
+    (the default): if the current degree is LESS than requested it keeps the SAME
+    geometry and parameterization and adds knot multiplicity (an exact raise via
+    `NurbsCurve.IncreaseDegree`); if the current degree is GREATER than requested, the
+    new curve is a tolerance-checked approximation with simple interior knots
+    (`native_curve_degree.lower_degree_approx`, implemented in Rust `pure_core`). If the
+    knot budget cannot meet the document tolerance, lowering is refused by name with no
+    document change.
 
-    THE MASTER RULE (as with ): a curve with an analytic master is refused
-    by name, because `IncreaseDegree` would change only the display proxy and leave the
-    OCCT master at the old degree -- the stale-master failure `bridge.transform_geometry`
-    exists to prevent (audit gate 5).
+    THE MASTER RULE: a curve with an analytic master is refused by name, because
+    changing only the display proxy would leave the OCCT master behind (audit gate 5).
 
-    The `SubCrv` option is not implemented (it degree-changes one span of a curve) and is
-    therefore not declared, so it reports "not implemented yet" instead of silently
-    ignoring it. The `Deformable` option is the approximation toggle, which this command
-    refuses by name, so it is likewise not declared.
+    The `SubCrv` and `Deformable` options are not implemented yet and are therefore not
+    declared, so they report "not implemented yet" instead of being silently ignored.
     """
 
     name = "ChangeDegree"
-    description = "Raise a curve's degree (exact); lowering is an approximation."
+    description = "Change a curve's degree (exact raise; tolerance-checked approximation when lowering)."
     # Step 0: the objects (a set, ). Step 1: the requested degree (a typed number).
     steps = [("Select the objects:", OBJECTS_MULTI), ("Degree:", NUMBER)]
     preselect_names = 1
@@ -16464,6 +16461,7 @@ class ChangeDegreeCmd(Command):
             plan.append((name, geom,
                          None if geom is None else _degree_refusal(geom)))
         changed = 0
+        replaced = []
         lines = []
         for name, geom, refusal in plan:
             if geom is None:
@@ -16473,10 +16471,29 @@ class ChangeDegreeCmd(Command):
             else:
                 current = int(geom.Degree)
                 if current > target:
-                    # LOWERING is an approximation (Deformable=No is the default, but the
-                    # approximation is the same) -- refuse by name, do not approximate.
-                    lines.append(f"{name}: lowering the degree from {current} to {target} "
-                                 f"is an approximation -- not implemented yet")
+                    from . import native_curve_degree
+
+                    tol = _document_tolerance(ctx)
+                    try:
+                        lowered, max_dev = native_curve_degree.lower_degree_approx(
+                            geom, target, tol
+                        )
+                    except ValueError as exc:
+                        lines.append(f"{name}: ChangeDegree: {exc}")
+                        continue
+                    oid = ctx.model.object_id_by_name(name)
+                    if oid is None:
+                        lines.append(f"{name}: no object by that name")
+                        continue
+                    if changed == 0:
+                        ctx.note_change(self.name)   # capture "before" before the 1st change
+                    ctx.model.replace_geometry(oid, lowered)
+                    replaced.append((oid, name))
+                    lines.append(
+                        f"{name}: ChangeDegree: degree {current} -> {target}, "
+                        f"max deviation {max_dev:g} (tolerance {tol:g})"
+                    )
+                    changed += 1
                 elif current == target:
                     lines.append(f"{name}: already degree {current} (nothing to raise)")
                 else:
@@ -16485,6 +16502,21 @@ class ChangeDegreeCmd(Command):
                     geom.IncreaseDegree(target)      # exact, in place,
                     lines.append(f"{name}: degree raised {current} -> {target}")
                     changed += 1
+        if replaced:
+            try:
+                selected = [ob.name for ob in ctx.selected_objects()]
+            except Exception:  # noqa: BLE001
+                selected = []
+            bridge.refresh_display_objects(
+                ctx,
+                {
+                    "removed": {oid: nm for oid, nm in replaced},
+                    "added": [oid for oid, _ in replaced],
+                },
+            )
+            bridge.note_display_changed([nm for _, nm in replaced])
+            if selected and hasattr(ctx, "select_by_names"):
+                ctx.select_by_names(selected)
         head = f"{changed} object{'s' if changed != 1 else ''} changed"
         if changed < len(names):
             head += f" -- {len(names) - changed} not changed"
