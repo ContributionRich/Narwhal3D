@@ -287,15 +287,25 @@ class RequiredEarclip(unittest.TestCase):
         for obsolete in ('_point_in_triangle','_convex_fan','_native_ear_clip',
                          'NATIVE_EAR_CLIP_MIN_POINTS','NATIVE_CONCAVE_MIN_POINTS'):
             self.assertNotIn(obsolete,names)
-        for name in ('ear_clip','signed_area'):
+        for name in ('ear_clip','signed_area','plane_basis','project_to_plane'):
             node = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
             self.assertFalse(any(isinstance(n,(ast.For,ast.While,ast.BinOp)) for n in ast.walk(node)))
         with patch.object(tessellate,'_triangulation_native',return_value=native):
             self.assertEqual(tessellate.ear_clip(SQUARE),FAN)
             self.assertEqual(tessellate.signed_area(SQUARE),1.)
+            u,v = tessellate.plane_basis((0.,0.,2.))
+            self.assertEqual((u,v),((0.,-1.,0.),(1.,0.,0.)))
+            self.assertEqual(tessellate.plane_basis((0.,0.,0.)),((1.,0.,0.),(0.,1.,0.)))
+            self.assertEqual(tessellate.project_to_plane([(11.,22.,30.),(9.,20.,34.)],(10.,20.,30.),u,v),[(-2.,1.),(0.,-1.)])
+            self.assertEqual(tessellate.project_to_plane([],(0.,0.,0.),u,v),[])
+            self.assertGreaterEqual(native._native_plane_basis_calls,2)
+            self.assertGreaterEqual(native._native_project_calls,2)
+            with self.assertRaises(native.TessellationInputError): tessellate.plane_basis((float('nan'),0.,1.))
             with patch.dict(os.environ,{'NARWHAL_PURE_CORE':'/no/such/required-core.so'}):
                 with self.assertRaises(native.NativeTessellateError): tessellate.ear_clip([])
                 with self.assertRaises(native.NativeTessellateError): tessellate.signed_area([])
+                with self.assertRaises(native.NativeTessellateError): tessellate.plane_basis((0.,0.,1.))
+                with self.assertRaises(native.NativeTessellateError): tessellate.project_to_plane([],(0.,0.,0.),u,v)
 
 
 class GuardMutations(unittest.TestCase):

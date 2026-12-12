@@ -1010,6 +1010,7 @@
       "native/pure_core/src/picture_frame.rs",
       "native/pure_core/src/picture_metadata.rs",
       "native/pure_core/src/planar_area.rs",
+      "native/pure_core/src/preview_compute_plane_loop_projection.rs",
       "native/pure_core/src/pointdisplay.rs",
       "native/pure_core/tests/fixtures/pointdisplay_golden.json",
       "native/pure_core/src/user_text_policy.rs",
