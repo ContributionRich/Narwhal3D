@@ -7,7 +7,7 @@
 //! matching `native/host_core/src/scene.rs` (`MeshPart` / `nh_scene_mesh_check`).
 //! Python retains only the ctypes handoff and caller-buffer lifetime handle.
 
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
 use std::ptr;
 
 pub const PART_VERSION: u32 = 1;
@@ -661,19 +661,28 @@ pub fn build_packet(nodes: &[NodeSpec<'_>], root: usize) -> Result<MeshTreePacke
 }
 
 fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
+        return None;
+    }
     if len == 0 {
         return Some((0, 0));
     }
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
-        return None;
-    }
     let bytes = len.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
     let start = ptr as usize;
     let end = start.checked_add(bytes)?;
     Some((start, end))
+}
+
+/// Copy `src` into caller-owned output storage without forming `&mut [T]` over
+/// potentially uninitialized (`MaybeUninit`) memory.
+///
+/// # Safety
+/// When `!src.is_empty()`, `dst` must be non-null, aligned for `T`, writable
+/// for `src.len()` elements, and non-overlapping with `src`.
+unsafe fn write_output_slice<T: Copy>(dst: *mut T, src: &[T]) {
+    if !src.is_empty() {
+        unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
+    }
 }
 
 fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
@@ -703,7 +712,8 @@ fn any_overlap(target: (usize, usize), against: &[(usize, usize)]) -> bool {
 /// Every non-empty input span must be readable and initialized for its stated
 /// length. `outputs` must be readable for one `MeshTreeOutputBuffers`, `meta`
 /// must be writable for one `MeshTreePacketMeta`, and every non-empty output
-/// buffer must be writable for its stated capacity. All output buffers and
+/// buffer must be writable for its stated capacity (uninitialized output
+/// storage such as `MaybeUninit` is supported). All output buffers and
 /// `meta` must be mutually disjoint and disjoint from all input buffers.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_mesh_tree_packet_v1(
@@ -986,73 +996,52 @@ pub unsafe extern "C" fn narwhal_pure_core_mesh_tree_packet_v1(
         || out.matrices_cap < required.matrices_len
         || out.programs_cap < required.programs_len
     {
-        unsafe { *meta = required };
+        unsafe { meta.write(required) };
         return STATUS_CAPACITY;
     }
 
-    let Some(dst_parts) = (unsafe { crate::checked_slice_mut(out.parts, required.part_count) })
-    else {
+    if !crate::raw_span_is_valid(out.parts.cast_const(), required.part_count)
+        || !crate::raw_span_is_valid(out.positions.cast_const(), required.positions_len)
+        || !crate::raw_span_is_valid(out.face_offsets.cast_const(), required.face_offsets_len)
+        || !crate::raw_span_is_valid(out.face_indices.cast_const(), required.face_indices_len)
+        || !crate::raw_span_is_valid(out.loose_edges.cast_const(), required.loose_edges_len)
+        || !crate::raw_span_is_valid(out.split_edges.cast_const(), required.split_edges_len)
+        || !crate::raw_span_is_valid(out.uv_frames.cast_const(), required.uv_frames_len)
+        || !crate::raw_span_is_valid(out.matrices.cast_const(), required.matrices_len)
+        || !crate::raw_span_is_valid(out.programs.cast_const(), required.programs_len)
+    {
         return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_pos) =
-        (unsafe { crate::checked_slice_mut(out.positions, required.positions_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_foff) =
-        (unsafe { crate::checked_slice_mut(out.face_offsets, required.face_offsets_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_fidx) =
-        (unsafe { crate::checked_slice_mut(out.face_indices, required.face_indices_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_loose) =
-        (unsafe { crate::checked_slice_mut(out.loose_edges, required.loose_edges_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_split) =
-        (unsafe { crate::checked_slice_mut(out.split_edges, required.split_edges_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_uv) = (unsafe { crate::checked_slice_mut(out.uv_frames, required.uv_frames_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_mat) = (unsafe { crate::checked_slice_mut(out.matrices, required.matrices_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
-    let Some(dst_prog) = (unsafe { crate::checked_slice_mut(out.programs, required.programs_len) })
-    else {
-        return STATUS_POINTER_ERROR;
-    };
+    }
 
-    dst_pos.copy_from_slice(&packet.positions);
-    dst_foff.copy_from_slice(&packet.face_offsets);
-    dst_fidx.copy_from_slice(&packet.face_indices);
-    dst_loose.copy_from_slice(&packet.loose_edges);
-    dst_split.copy_from_slice(&packet.split_edges);
-    dst_uv.copy_from_slice(&packet.uv_frames);
-    dst_mat.copy_from_slice(&packet.matrices);
-    dst_prog.copy_from_slice(&packet.programs);
+    // SAFETY: All output spans have been validated via `raw_span_is_valid` and
+    // `byte_range` for non-null, alignment, non-wrapping length, sufficient
+    // capacity, and pairwise disjointness from every input buffer and other
+    // output buffer. Writing via `copy_nonoverlapping` and `ptr::write`
+    // avoids forming `&mut [T]` over potentially uninitialized (`MaybeUninit`)
+    // caller memory.
+    unsafe {
+        write_output_slice(out.positions, &packet.positions);
+        write_output_slice(out.face_offsets, &packet.face_offsets);
+        write_output_slice(out.face_indices, &packet.face_indices);
+        write_output_slice(out.loose_edges, &packet.loose_edges);
+        write_output_slice(out.split_edges, &packet.split_edges);
+        write_output_slice(out.uv_frames, &packet.uv_frames);
+        write_output_slice(out.matrices, &packet.matrices);
+        write_output_slice(out.programs, &packet.programs);
+    }
 
     let part_size = size_of::<MeshPart>() as u32;
-    let pos_base = dst_pos.as_ptr();
-    let foff_base = dst_foff.as_ptr();
-    let fidx_base = dst_fidx.as_ptr();
-    let loose_base = dst_loose.as_ptr();
-    let split_base = dst_split.as_ptr();
-    let uv_base = dst_uv.as_ptr();
-    let mat_base = dst_mat.as_ptr();
-    let prog_base = dst_prog.as_ptr();
+    let pos_base = out.positions.cast_const();
+    let foff_base = out.face_offsets.cast_const();
+    let fidx_base = out.face_indices.cast_const();
+    let loose_base = out.loose_edges.cast_const();
+    let split_base = out.split_edges.cast_const();
+    let uv_base = out.uv_frames.cast_const();
+    let mat_base = out.matrices.cast_const();
+    let prog_base = out.programs.cast_const();
 
-    for (dst, rec) in dst_parts.iter_mut().zip(packet.parts.iter()) {
-        *dst = MeshPart {
+    for (idx, rec) in packet.parts.iter().enumerate() {
+        let part = MeshPart {
             version: PART_VERSION,
             size: part_size,
             positions: if rec.vertex_count > 0 {
@@ -1105,8 +1094,9 @@ pub unsafe extern "C" fn narwhal_pure_core_mesh_tree_packet_v1(
             sharp_angle: rec.sharp_angle,
             dissolve_angle: rec.dissolve_angle,
         };
+        unsafe { out.parts.add(idx).write(part) };
     }
 
-    unsafe { *meta = required };
+    unsafe { meta.write(required) };
     STATUS_OK
 }
