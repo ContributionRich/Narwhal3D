@@ -1852,7 +1852,8 @@
       "native/pure_core/src/preview_compute_arraypolar.rs",
       "native/pure_core/tests/preview_compute_arraypolar.rs",
       "native/pure_core/src/preview_compute_revolve.rs",
-      "native/pure_core/tests/preview_compute_revolve.rs"
+      "native/pure_core/tests/preview_compute_revolve.rs",
+      "native/pure_core/src/preview_compute_rotate3d.rs"
     ]
   },
   "FORBIDDEN_EXACT": {

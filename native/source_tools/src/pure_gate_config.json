@@ -156,7 +156,8 @@
       "preview_compute_torus",
       "preview_compute_cone",
       "preview_compute_arraypolar",
-      "preview_compute_revolve"
+      "preview_compute_revolve",
+      "preview_compute_rotate3d"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -444,7 +445,8 @@
       "native/pure_core/tests/preview_compute_torus.rs",
       "native/pure_core/tests/preview_compute_cone.rs",
       "native/pure_core/tests/preview_compute_arraypolar.rs",
-      "native/pure_core/tests/preview_compute_revolve.rs"
+      "native/pure_core/tests/preview_compute_revolve.rs",
+      "native/pure_core/tests/preview_compute_rotate3d.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -468,7 +470,8 @@
       "native/pure_core/src/preview_compute_cone.rs",
       "native/pure_core/src/preview_compute_torus.rs",
       "native/pure_core/src/preview_compute_arraypolar.rs",
-      "native/pure_core/src/preview_compute_revolve.rs"
+      "native/pure_core/src/preview_compute_revolve.rs",
+      "native/pure_core/src/preview_compute_rotate3d.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
