@@ -17,6 +17,7 @@ pub mod group_state;
 pub mod groups;
 pub mod host_service;
 pub mod http_transport;
+pub mod impact_report;
 pub mod inspection_requests;
 pub mod json;
 pub mod mcp_launch_resolution;
@@ -602,6 +603,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                 None => Err(code),
             },
         },
+        Input::ModelingImpactReport {
+            ticket,
+            binding,
+            current,
+            inspected_objects,
+        } => conversation.modeling_impact_report(ticket, binding, current, inspected_objects),
         Input::ConsumeModeling {
             ticket,
             binding,

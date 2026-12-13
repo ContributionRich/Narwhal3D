@@ -895,7 +895,7 @@ class WorkflowSession:
         self._main_thread()
         scope_ops = ('set_modeling_scope', 'revoke_modeling_scope', 'modeling_scope_state')
         if op not in ('modeling_mode', 'stage_modeling', 'decide_modeling',
-                      'consume_modeling', 'modeling_publication', 'modeling_result') + scope_ops:
+                      'consume_modeling', 'modeling_publication', 'modeling_result', 'modeling_impact_report') + scope_ops:
             raise WorkflowUnavailable('unsupported_modeling_exchange')
         if op not in ('modeling_mode', 'modeling_result', 'modeling_scope_state'):
             fields['binding'] = self._binding(document_context)
