@@ -443,6 +443,12 @@ try:
         np.empty((2, 2), dtype=np.float64), identity, 800, 600,
         (400.0, 300.0), 1.0) is None,
           "malformed point shape is declined (None)")
+    # Adapter-boundary contract retained after the numeric retirement: the
+    # unordered-rectangle refusal lives in native_selection.py, so the Rust
+    # producer test cannot exercise it (the #917 dtype-lesson shape check).
+    check(native_selection.projected_points_in_rect(
+        point_values, identity, 800, 600, (800.0, 300.0, 400.0, 600.0)) is None,
+          "unordered point rectangle is declined (None)")
 
     signature = os.environ["NARWHAL_SELECTION_CORE"]
     native_selection._signature = signature
