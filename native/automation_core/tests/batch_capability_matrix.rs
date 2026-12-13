@@ -521,7 +521,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 28] = [
+    let expected_agent_tools: [&str; 29] = [
         "narwhal_application_info",
         "narwhal_document_summary",
         "narwhal_selection_summary",
@@ -550,6 +550,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_negative_space_design",
         "narwhal_compare_candidates",
         "narwhal_curve_detail_page",
+        "narwhal_clearance_report",
     ];
     let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
     let host_gated_tools: [&str; 1] = ["narwhal_draft"];
@@ -706,7 +707,8 @@ fn agent_operations_and_full_operations_separate_batch_from_legacy_proposals() {
             "narwhal_pinned_read",
             "narwhal_recipe_lineage",
             "narwhal_compare_candidates",
-            "narwhal_curve_detail_page"
+            "narwhal_curve_detail_page",
+            "narwhal_clearance_report"
         ])
     );
 

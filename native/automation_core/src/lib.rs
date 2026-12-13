@@ -9,6 +9,7 @@ pub mod candidate_diff;
 pub mod capability_manifest;
 pub mod catalog;
 pub mod clarified_parameters;
+pub mod clearance_report;
 pub mod conversation;
 pub mod curve_detail_page;
 pub mod curve_inspection;
@@ -349,6 +350,41 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             limit,
             revision_token,
             document_fingerprint,
+        });
+    }
+    if let Input::ClearanceReportAdmit {
+        pairs,
+        threshold,
+        admissions,
+    } = request
+    {
+        let req = clearance_report::Request { pairs, threshold };
+        let object_ids = clearance_report::admit_objects(&req, &admissions)?;
+        return Ok(json!({
+            "status": "clearance_report_admitted",
+            "object_ids": object_ids,
+        }));
+    }
+    if let Input::ClearanceReport {
+        pairs,
+        threshold,
+        units,
+        admissions,
+        measurements,
+        before_context,
+        after_context,
+        cancelled,
+    } = request
+    {
+        return clearance_report::build_report(&clearance_report::ReportInput {
+            pairs,
+            threshold,
+            units,
+            admissions,
+            measurements,
+            before_context,
+            after_context,
+            cancelled,
         });
     }
     if matches!(request, Input::HttpState) {

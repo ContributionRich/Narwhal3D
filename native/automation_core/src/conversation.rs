@@ -983,6 +983,7 @@ impl Conversation {
                                 | "narwhal_draft"
                                 | "narwhal_parameter_template"
                                 | "narwhal_parameter_answers"
+                                | "narwhal_clearance_report"
                                 | "narwhal_curve_detail_page"
                                 | "narwhal_select"
                                 | "narwhal_compare_candidates"
@@ -1883,6 +1884,9 @@ impl Conversation {
         }
         if call.name == "narwhal_measure" {
             return Ok(json!({"kind":"geometry_measurement","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_clearance_report" {
+            return Ok(json!({"kind":"clearance_report","arguments":call.arguments}));
         }
         if call.name == "narwhal_inspect" {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
@@ -2942,6 +2946,22 @@ pub enum Input {
         revision_token: Option<String>,
         #[serde(default)]
         document_fingerprint: Option<String>,
+    },
+    ClearanceReportAdmit {
+        pairs: Vec<crate::clearance_report::Pair>,
+        threshold: f64,
+        admissions: Vec<crate::clearance_report::ObjectAdmission>,
+    },
+    ClearanceReport {
+        pairs: Vec<crate::clearance_report::Pair>,
+        threshold: f64,
+        units: String,
+        admissions: Vec<crate::clearance_report::ObjectAdmission>,
+        measurements: Vec<crate::clearance_report::PairMeasurement>,
+        before_context: crate::clearance_report::DocumentPin,
+        after_context: crate::clearance_report::DocumentPin,
+        #[serde(default)]
+        cancelled: bool,
     },
     Activity {
         status: String,
@@ -4245,7 +4265,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 35);
+        assert_eq!(tools.len(), 36);
         assert!(
             tools
                 .iter()

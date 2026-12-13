@@ -88,6 +88,7 @@ pub fn classify_tool(name: &str) -> Option<ToolEffectClass> {
         | "narwhal_pinned_read"
         | "narwhal_recipe_lineage" => Some(ToolEffectClass::GeometryRead),
         // OURS (aidr): tools added to the API12 catalog after #660 was written.
+        "narwhal_clearance_report" => Some(ToolEffectClass::GeometryRead),
         "narwhal_curve_detail_page" => Some(ToolEffectClass::GeometryRead),
         "narwhal_select" => Some(ToolEffectClass::ViewportEffect),
         "narwhal_compare_candidates" => Some(ToolEffectClass::MetadataRead),
@@ -235,8 +236,8 @@ mod tests {
         let normal = allowed_agent_definitions(TurnIntent::Normal);
         let inspect = allowed_agent_definitions(TurnIntent::Inspect);
         // API12 catalog (aidr): agent tools and their read-only subset.
-        assert_eq!(normal.len(), 28);
-        assert_eq!(inspect.len(), 20);
+        assert_eq!(normal.len(), 29);
+        assert_eq!(inspect.len(), 21);
         for read_tool in [
             "narwhal_application_info",
             "narwhal_document_summary",
@@ -307,7 +308,7 @@ mod tests {
             assert_eq!(refusal["view_mutated"], false);
             assert_eq!(refusal["refused_tool"], effectful.0);
             assert_eq!(refusal["refused_effect"], effectful.1.as_str());
-            assert_eq!(refusal["allowed_read_tools"].as_array().unwrap().len(), 20);
+            assert_eq!(refusal["allowed_read_tools"].as_array().unwrap().len(), 21);
         }
         assert_eq!(
             validate_call_for_intent(TurnIntent::Inspect, "narwhal_nonexistent"),
