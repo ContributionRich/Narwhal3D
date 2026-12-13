@@ -335,7 +335,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
     "deb01707870d9a2b2189fa56f037a8ef73a4de7d245754adbfab4857a3ae6935";
-const REVIEWED_ADDITIONS: [&str; 99] = [
+const REVIEWED_ADDITIONS: [&str; 100] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -519,6 +519,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_pipe_options.py
 "#,
     r#"    spike/test_loft_closed_point.py
+"#,
+    r#"    spike/test_sweep_frames_native.py
 "#,
     r#"    spike/test_split_isocurve_shrink.py
 "#,
