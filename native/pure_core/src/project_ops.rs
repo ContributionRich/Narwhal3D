@@ -35,6 +35,7 @@ pub const ERR_MISS: i32 = -4;
 pub const ERR_DEGENERATE: i32 = -5;
 pub const ERR_ZERO_NORMAL: i32 = -6;
 pub const ERR_ZERO_DIRECTION: i32 = -7;
+pub const ERR_PERSPECTIVE_VIEW: i32 = -8;
 
 /// OURS: Conservative admission caps to bound pure-core allocations against
 /// malformed or hostile inputs.
@@ -66,6 +67,7 @@ pub enum DirectionError {
     InvalidInput,
     NoViewCamera,
     ParallelToPlane,
+    PerspectiveView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,16 +382,23 @@ pub fn pull_evaluate_deviations(deviations: &[f64], tolerance: f64) -> Option<(f
 /// - `DirectionMode::CPlaneZ` returns the unit `cplane_normal`.
 /// - `DirectionMode::View` requires `view_dir = Some(...)`, normalizes it, and
 ///   when `check_plane_angle` is true verifies `|d · n| >= MIN_DIRECTION_COSINE`.
+/// - `DirectionMode::View` refuses perspective viewports by name (`OURS:` the
+///   reference documentation does not define a single view direction for a
+///   perspective viewport, so it is refused rather than silently parallel).
 pub fn resolve_project_direction(
     mode: DirectionMode,
     cplane_normal: [f64; 3],
     view_dir: Option<[f64; 3]>,
     check_plane_angle: bool,
+    is_perspective: bool,
 ) -> Result<[f64; 3], DirectionError> {
     let n = unit3(cplane_normal).ok_or(DirectionError::InvalidInput)?;
     match mode {
         DirectionMode::CPlaneZ => Ok(n),
         DirectionMode::View => {
+            if is_perspective {
+                return Err(DirectionError::PerspectiveView);
+            }
             let raw = view_dir.ok_or(DirectionError::NoViewCamera)?;
             let d = unit3(raw).ok_or(DirectionError::InvalidInput)?;
             if check_plane_angle && dot3(d, n).abs() < MIN_DIRECTION_COSINE {
@@ -1587,22 +1596,24 @@ pub fn measure_nurbs_curve_surface_deviation(
 /// Resolve `Project` direction (`CPlaneZ` or `View`) across the C ABI.
 ///
 /// Returns `0` on success, `-1` on invalid input, `-2` when `View` has no
-/// camera direction, `-3` when `View` direction is parallel to the CPlane.
+/// camera direction, `-3` when `View` direction is parallel to the CPlane,
+/// `-8` when `View` is requested in a perspective viewport (`OURS:`).
 ///
 /// # Safety
 /// `cplane_normal` must reference 3 `f64` values; `view_dir` must reference 3
 /// `f64` values when `has_view_dir != 0`; `out_dir` must reference 3 writable
 /// `f64` values disjoint from all inputs.
 #[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
+pub unsafe extern "C" fn narwhal_pure_core_project_direction_v2(
     mode: u8,
     cplane_normal: *const f64,
     has_view_dir: u8,
     view_dir: *const f64,
     check_plane_angle: u8,
+    is_perspective: u8,
     out_dir: *mut f64,
 ) -> i32 {
-    if has_view_dir > 1 || check_plane_angle > 1 {
+    if has_view_dir > 1 || check_plane_angle > 1 || is_perspective > 1 {
         return ERR_INVALID;
     }
     let dir_mode = match mode {
@@ -1632,7 +1643,13 @@ pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
     };
 
     let n = [normal_slice[0], normal_slice[1], normal_slice[2]];
-    match resolve_project_direction(dir_mode, n, view_opt, check_plane_angle == 1) {
+    match resolve_project_direction(
+        dir_mode,
+        n,
+        view_opt,
+        check_plane_angle == 1,
+        is_perspective == 1,
+    ) {
         Ok(d) => {
             unsafe {
                 std::ptr::copy_nonoverlapping(d.as_ptr(), out_dir, 3);
@@ -1642,6 +1659,7 @@ pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
         Err(DirectionError::InvalidInput) => ERR_INVALID,
         Err(DirectionError::NoViewCamera) => ERR_NO_VIEW_CAMERA,
         Err(DirectionError::ParallelToPlane) => ERR_PARALLEL_TO_PLANE,
+        Err(DirectionError::PerspectiveView) => ERR_PERSPECTIVE_VIEW,
     }
 }
 
@@ -2728,12 +2746,12 @@ mod tests {
 
     #[test]
     fn direction_cplane_z_normalizes_and_view_validates() {
-        let d = resolve_project_direction(DirectionMode::CPlaneZ, [0.0, 0.0, 5.0], None, true)
+        let d = resolve_project_direction(DirectionMode::CPlaneZ, [0.0, 0.0, 5.0], None, true, false)
             .expect("CPlaneZ should normalize");
         assert!((d[2] - 1.0).abs() < 1e-12);
 
         assert_eq!(
-            resolve_project_direction(DirectionMode::View, [0.0, 0.0, 1.0], None, true),
+            resolve_project_direction(DirectionMode::View, [0.0, 0.0, 1.0], None, true, false),
             Err(DirectionError::NoViewCamera)
         );
         assert_eq!(
@@ -2741,7 +2759,8 @@ mod tests {
                 DirectionMode::View,
                 [0.0, 0.0, 1.0],
                 Some([1.0, 0.0, 0.0]),
-                true
+                true,
+                false
             ),
             Err(DirectionError::ParallelToPlane)
         );
@@ -2751,9 +2770,56 @@ mod tests {
             [0.0, 0.0, 1.0],
             Some([3.0, 4.0, 0.0]),
             false,
+            false,
         )
         .expect("horizontal view allowed for surface target");
         assert!((horiz[0] - 0.6).abs() < 1e-12 && (horiz[1] - 0.8).abs() < 1e-12);
+
+        // CPlaneZ stays valid in a perspective viewport.
+        let d_persp =
+            resolve_project_direction(DirectionMode::CPlaneZ, [0.0, 0.0, 5.0], None, true, true)
+                .expect("CPlaneZ should succeed in perspective viewport");
+        assert_eq!(d_persp, [0.0, 0.0, 1.0]);
+        // OURS: Direction=View refuses perspective viewports by name, even with
+        // a valid camera direction that would otherwise be admitted.
+        assert_eq!(
+            resolve_project_direction(
+                DirectionMode::View,
+                [0.0, 0.0, 1.0],
+                Some([0.0, 0.0, -1.0]),
+                true,
+                true
+            ),
+            Err(DirectionError::PerspectiveView)
+        );
+        let mut out = [7.0; 3];
+        let n = [0.0, 0.0, 1.0];
+        let v = [0.0, 0.0, -1.0];
+        let code = unsafe {
+            narwhal_pure_core_project_direction_v2(
+                DIR_MODE_VIEW,
+                n.as_ptr(),
+                1,
+                v.as_ptr(),
+                1,
+                1,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(code, ERR_PERSPECTIVE_VIEW);
+        assert_eq!(out, [7.0; 3], "refusal must not write the output");
+        let code = unsafe {
+            narwhal_pure_core_project_direction_v2(
+                DIR_MODE_VIEW,
+                n.as_ptr(),
+                1,
+                v.as_ptr(),
+                1,
+                2,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(code, ERR_INVALID, "is_perspective must be a strict boolean");
     }
 
     #[test]
@@ -2862,24 +2928,26 @@ mod tests {
         let mut out = [0.0; 3];
         unsafe {
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_VIEW,
                     n.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     out.as_mut_ptr()
                 ),
                 ERR_NO_VIEW_CAMERA
             );
             // Overlap between cplane_normal and out_dir
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_CPLANE_Z,
                     out.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     out.as_mut_ptr()
                 ),
                 ERR_INVALID
@@ -3229,17 +3297,18 @@ mod tests {
     fn ffi_maybe_uninit_outputs_ok_and_error_paths() {
         use std::mem::MaybeUninit;
 
-        // 1. narwhal_pure_core_project_direction_v1: OK and error paths with uninit output.
+        // 1. narwhal_pure_core_project_direction_v2: OK and error paths with uninit output.
         let normal = [0.0, 0.0, 2.0];
         let mut out_dir = MaybeUninit::<[f64; 3]>::uninit();
         unsafe {
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_CPLANE_Z,
                     normal.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     out_dir.as_mut_ptr().cast::<f64>(),
                 ),
                 OK
@@ -3248,12 +3317,13 @@ mod tests {
 
             let mut err_dir = MaybeUninit::<[f64; 3]>::uninit();
             assert_eq!(
-                narwhal_pure_core_project_direction_v1(
+                narwhal_pure_core_project_direction_v2(
                     DIR_MODE_VIEW,
                     normal.as_ptr(),
                     0,
                     std::ptr::null(),
                     1,
+                    0,
                     err_dir.as_mut_ptr().cast::<f64>(),
                 ),
                 ERR_NO_VIEW_CAMERA
