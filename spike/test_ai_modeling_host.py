@@ -1122,7 +1122,9 @@ class ModelingHost(unittest.TestCase):
         self.assertTrue(result['is_error']);self.assertTrue(result['output']['rollback_confirmed'])
         self.assertEqual(self.m.group_records(),before);self.assertEqual(self.sparse_group_members(oid),members)
         self.assertEqual(len(self.ctx.undo.undo_names()),0)
-        self.assertEqual(result['output']['before_revision']['fingerprint'],result['output']['after_revision']['fingerprint'])
+        self.assertNotIn('fingerprint',result['output']['before_revision'])
+        self.assertNotIn('fingerprint',result['output']['after_revision'])
+        self.assertEqual(result['output']['before_revision'],result['output']['after_revision'])
     def test_snapshot_failure_finishes_spent_ticket_without_mutation(self):
         oid,_=self.sparse_group_fixture();before=self.m.file.Encode()
         self.w.modeling_exchange('modeling_mode',DOC,mode='build')

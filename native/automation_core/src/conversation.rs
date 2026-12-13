@@ -2245,6 +2245,11 @@ pub enum Input {
         tolerance: f64,
         require_planar: bool,
     },
+    ValidateModelingError {
+        batch: crate::modeling::Batch,
+        output: Value,
+        tolerance: f64,
+    },
     ValidateModelingMcp {
         name: String,
         arguments: serde_json::Map<String, Value>,
