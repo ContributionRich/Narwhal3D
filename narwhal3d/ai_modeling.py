@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -28,7 +28,9 @@ class ModelingReader:
             raise ReadError('read_failed')
         try:
             self._workflow._exchange(dict(op='validate_modeling_mcp', name=tool, arguments=arguments))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            if str(exc) == 'capability_manifest_unsupported_version':
+                raise ReadError('capability_manifest_unsupported_version') from None
             raise ReadError('invalid_arguments') from None
 
     def _retry_advice(self, *, domain, binding, request_id=None, status=None, code=None, is_error=False):
@@ -41,6 +43,66 @@ class ModelingReader:
             code=code,
             is_error=is_error,
         ))['advice']
+
+    @staticmethod
+    def _operator_registered(bpy_mod, rna_idname, category, name):
+        """Probe actual Blender operator registration without invoking it.
+
+        `hasattr(bpy.ops.<category>, <name>)` is not a registration check
+        because Blender's `bpy.ops` dynamically constructs a callable wrapper
+        for any attribute name. Require both the registered `bpy.types` class
+        and a live RNA lookup via `get_rna_type()`, failing closed on absence.
+        """
+        try:
+            types = getattr(bpy_mod, 'types', None)
+            if types is None or getattr(types, rna_idname, None) is None:
+                return False
+            ops = getattr(bpy_mod, 'ops', None)
+            sub = getattr(ops, category, None) if ops is not None else None
+            op = getattr(sub, name, None) if sub is not None else None
+            if op is None:
+                return False
+            get_rna = getattr(op, 'get_rna_type', None)
+            if not callable(get_rna):
+                return False
+            return get_rna() is not None
+        except Exception:
+            return False
+
+    def _host_hooks(self):
+        """Observe actual current-session host hooks; unobserved = unavailable.
+
+        Probes only, never invokes a dialog or operator: the modeling review
+        operator must be registered in a non-background session, a destination
+        file-dialog backend must exist, and capture/frame need this app's
+        active pane (the conditions capture_view/frame_objects enforce).
+        Any probe failure reports the hook unavailable, never present.
+        """
+        hooks = dict(modeling_review=False, export_destination=False,
+                     viewport_capture=False, frame_view=False)
+        try:
+            import bpy
+            background = bool(getattr(bpy.app, 'background', True))
+            from . import filedialog
+            hooks['export_destination'] = (not background
+                                           and filedialog.backend() is not None)
+            hooks['modeling_review'] = (
+                not background
+                and self._operator_registered(
+                    bpy, 'NARWHAL_OT_ai_modeling_approval', 'narwhal', 'ai_modeling_approval'
+                )
+            )
+            if not background:
+                from . import ui
+                area_of = getattr(ui, 'active_pane_area', None)
+                area = area_of() if callable(area_of) else None
+                same_app = getattr(ui, 'app_state', None) is self._app
+                hooks['viewport_capture'] = bool(same_app and area is not None
+                                                 and getattr(area, 'type', None) == 'VIEW_3D')
+                hooks['frame_view'] = bool(same_app and area is not None)
+        except Exception:
+            pass
+        return hooks
 
     def read(self, tool, arguments):
         from .automation_tools import ReadError
@@ -81,6 +143,22 @@ class ModelingReader:
             except ai_assistant.WorkflowUnavailable as exc:
                 code = exc.args[0] if exc.args else 'invalid_arguments'
                 raise ReadError(code) from None
+
+        if tool == 'narwhal.capabilities':
+            try:
+                # This reader exists only under modeling opt-in, so report the
+                # modeling scope with hooks observed from this actual host
+                # (missing hook = named blocker in Rust) and per-batch local
+                # review. Provider arguments cannot inject hooks: only
+                # expected_version is forwarded from them.
+                result = self._workflow._exchange(dict(
+                    op='capability_manifest', scope='modeling',
+                    hooks=self._host_hooks(), local_review_required=True,
+                    **{key: value for key, value in arguments.items()
+                       if key == 'expected_version'}))
+                return result['manifest']
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.capture_view_result':
             try:
                 return self._workflow._exchange(dict(op='external_visual_result',binding=self._workflow._binding(self._document_session),**arguments))

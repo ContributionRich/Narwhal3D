@@ -3,6 +3,8 @@ pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod candidate_workspace;
+
+pub mod capability_manifest;
 pub mod catalog;
 pub mod clarified_parameters;
 pub mod conversation;
@@ -214,6 +216,28 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             "schema_digest": record.schema_digest,
             "tool": record.tool,
             "enables_tool": record.enables_tool,
+        }));
+    }
+    if let Input::CapabilityManifest {
+        scope,
+        expected_version,
+        hooks,
+        local_review_required,
+    } = request
+    {
+        let manifest_request = capability_manifest::ManifestRequest {
+            scope,
+            // Omitted hooks mean the caller did not observe the actual host:
+            // unavailable (named blockers), never present. A host may supply
+            // hooks only from its own current-session observation.
+            hooks: hooks.unwrap_or_else(capability_manifest::HostHooks::metadata_only),
+            local_review_required: local_review_required
+                .unwrap_or(scope == capability_manifest::ReaderScope::Modeling),
+            expected_version,
+        };
+        return Ok(json!({
+            "status": "capability_manifest",
+            "manifest": capability_manifest::manifest(&manifest_request)?,
         }));
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {

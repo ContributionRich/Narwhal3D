@@ -62,6 +62,124 @@ class ModelingHost(unittest.TestCase):
             reader.validate('narwhal.objects',{'offset':0,'limit':32,'shell':'forbidden'})
         self.assertEqual(reader.read('narwhal.objects',{'offset':0,'limit':32})['total_count'],0)
 
+    def test_mcp_capabilities_reflect_observed_host_hooks(self):
+        # Real ModelingReader consumer: the manifest must admit each gated
+        # tool only from a hook this host actually observed (in this
+        # background fixture: none), with the named blocker otherwise.
+        reader=ai_modeling.ModelingReader(self.app,'test',DOC,lambda:None)
+        self.addCleanup(reader.close)
+        hooks=reader._host_hooks()
+        manifest=reader.read('narwhal.capabilities',{})
+        self.assertEqual(manifest['reader_scope'],'modeling')
+        self.assertTrue(manifest['local_review_required_for_modeling'])
+        entries={e['name']:e for e in manifest['entries']}
+        self.assertEqual(manifest['modeling_available'],hooks['modeling_review'])
+        for name,field,blocker in (
+                ('narwhal_model','modeling_review','host_modeling_review_hook_unavailable'),
+                ('narwhal_export','export_destination','host_export_destination_hook_unavailable'),
+                ('narwhal_capture_view','viewport_capture','host_viewport_capture_hook_unavailable'),
+                ('narwhal_frame','frame_view','host_frame_view_hook_unavailable')):
+            self.assertEqual(entries[name]['executable'],hooks[field],name)
+            self.assertEqual(entries[name]['host_admitted'],hooks[field],name)
+            if not hooks[field]:
+                self.assertIn(blocker,entries[name]['blockers'],name)
+        self.assertTrue(entries['narwhal_model']['requires_local_review'])
+        self.assertTrue(entries['narwhal_capabilities']['executable'])
+
+    @unittest.skipIf(bpy.app.background, "registration hook proof requires an owned GUI host")
+    def test_real_bpy_operator_registration_controls_review_hook_without_invocation(self):
+        self.assertFalse(bpy.app.background, "run this registration proof in an owned GUI host")
+        invoked = []
+        class NARWHAL_OT_ai_modeling_approval(bpy.types.Operator):
+            bl_idname = "narwhal.ai_modeling_approval"
+            bl_label = "Disposable registration probe"
+            def execute(self, context):
+                invoked.append(True)
+                return {'FINISHED'}
+        reader = object.__new__(ai_modeling.ModelingReader)
+        reader._app = self.app
+        self.assertTrue(hasattr(bpy.ops.narwhal, "ai_modeling_approval"))
+        self.assertFalse(reader._host_hooks()['modeling_review'])
+        bpy.utils.register_class(NARWHAL_OT_ai_modeling_approval)
+        try:
+            self.assertIsNotNone(bpy.ops.narwhal.ai_modeling_approval.get_rna_type())
+            self.assertTrue(reader._host_hooks()['modeling_review'])
+        finally:
+            bpy.utils.unregister_class(NARWHAL_OT_ai_modeling_approval)
+        self.assertTrue(hasattr(bpy.ops.narwhal, "ai_modeling_approval"))
+        self.assertFalse(reader._host_hooks()['modeling_review'])
+        self.assertEqual(invoked, [], "discovery must not execute the operator")
+
+    def test_mcp_capabilities_reject_unregistered_dynamic_bpy_ops_wrapper(self):
+        # Model Blender's real bpy.ops.__getattr__ semantics: accessing
+        # bpy.ops.narwhal.ai_modeling_approval always yields a wrapper callable
+        # even when the operator is not registered, so hasattr() alone is a
+        # false positive. Removing registration must fail closed in the
+        # consumer manifest without mocking _host_hooks.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        registered = {'NARWHAL_OT_ai_modeling_approval': False}
+        invoked = []
+
+        class _DynamicOp:
+            def __init__(self, rna_idname):
+                self._rna_idname = rna_idname
+            def __call__(self, *args, **kwargs):
+                invoked.append((self._rna_idname, args, kwargs))
+                return {'FINISHED'}
+            def get_rna_type(self):
+                if not registered.get(self._rna_idname):
+                    raise KeyError(f"Operator {self._rna_idname} is not registered")
+                return SimpleNamespace(identifier=self._rna_idname)
+
+        class _DynamicSubMod:
+            def __getattr__(self, name):
+                return _DynamicOp(f"NARWHAL_OT_{name}")
+
+        class _DynamicTypes:
+            def __getattr__(self, name):
+                if registered.get(name):
+                    return type(name, (), {})
+                raise AttributeError(name)
+
+        fake_bpy = SimpleNamespace(
+            app=SimpleNamespace(background=False),
+            ops=SimpleNamespace(narwhal=_DynamicSubMod()),
+            types=_DynamicTypes(),
+        )
+        # Confirm the fake faithfully exhibits Blender's hasattr trap.
+        self.assertTrue(hasattr(fake_bpy.ops.narwhal, 'ai_modeling_approval'))
+
+        reader = ai_modeling.ModelingReader(self.app, 'test', DOC, lambda: None)
+        self.addCleanup(reader.close)
+
+        with patch.dict(sys.modules, {'bpy': fake_bpy}):
+            manifest_unreg = reader.read('narwhal.capabilities', {})
+            entries_unreg = {e['name']: e for e in manifest_unreg['entries']}
+            self.assertFalse(manifest_unreg['modeling_available'])
+            self.assertFalse(entries_unreg['narwhal_model']['host_admitted'])
+            self.assertFalse(entries_unreg['narwhal_model']['executable'])
+            self.assertIn('host_modeling_review_hook_unavailable', entries_unreg['narwhal_model']['blockers'])
+
+            # Now register the operator and verify admission flips to True without invoking it.
+            registered['NARWHAL_OT_ai_modeling_approval'] = True
+            manifest_reg = reader.read('narwhal.capabilities', {})
+            entries_reg = {e['name']: e for e in manifest_reg['entries']}
+            self.assertTrue(manifest_reg['modeling_available'])
+            self.assertTrue(entries_reg['narwhal_model']['host_admitted'])
+            self.assertTrue(entries_reg['narwhal_model']['executable'])
+            self.assertEqual(invoked, [])
+
+            # Unregistering again must fail closed immediately.
+            registered['NARWHAL_OT_ai_modeling_approval'] = False
+            manifest_after = reader.read('narwhal.capabilities', {})
+            entries_after = {e['name']: e for e in manifest_after['entries']}
+            self.assertFalse(manifest_after['modeling_available'])
+            self.assertFalse(entries_after['narwhal_model']['host_admitted'])
+            self.assertIn('host_modeling_review_hook_unavailable', entries_after['narwhal_model']['blockers'])
+            self.assertEqual(invoked, [])
+
     def stage(self, steps, continuation=False):
         self.call += 1
         prepared = self.w.prepare(DOC, user_text=None if continuation else getattr(self, 'prompt', 'Build the fixture'), continuation=continuation)

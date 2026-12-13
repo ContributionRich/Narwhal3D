@@ -521,7 +521,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 23] = [
+    let expected_agent_tools: [&str; 24] = [
         "narwhal_application_info",
         "narwhal_document_summary",
         "narwhal_selection_summary",
@@ -545,6 +545,8 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_recipe_lineage",
         "narwhal_parameter_template",
         "narwhal_parameter_answers",
+
+        "narwhal_capabilities",
     ];
     let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
     let host_gated_tools: [&str; 1] = ["narwhal_draft"];

@@ -720,7 +720,7 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
         .unwrap();
     assert!(ready_no_reads["body"].get("tools").is_none());
 
-    // Default session with reads allowed sends full 23-tool compatibility catalog.
+    // Default session with reads allowed sends full 24-tool compatibility catalog.
     let b = binding(DOC_A);
     let mut conv = Conversation::new(51, b.clone()).unwrap();
     let ready_default = conv
@@ -736,11 +736,11 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
         conv.public_state()["schema_session"]["mode"],
         json!("full_catalog")
     );
-    assert_eq!(ready_default["body"]["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(ready_default["body"]["tools"].as_array().unwrap().len(), 24);
 
     // Compact discovery matches full catalog count without enabling anything.
     let disc = compact_discovery();
-    assert_eq!(disc.tool_count, 23);
+    assert_eq!(disc.tool_count, 24);
     assert!(!disc.enables_tools);
 }
 
@@ -751,7 +751,7 @@ fn ffi_dispatch_roundtrip_enforces_subset_and_discovery_contracts() {
     // Stateless compact discovery & tool schema lookup (handle 0).
     let disc = ffi_call(0, json!({"op": "compact_tool_discovery"}));
     assert_eq!(disc["status"], json!("compact_tool_discovery"));
-    assert_eq!(disc["tool_count"], json!(23));
+    assert_eq!(disc["tool_count"], json!(24));
     assert_eq!(disc["enables_tools"], json!(false));
     let digest = disc["catalog_digest"].as_str().unwrap().to_string();
 
