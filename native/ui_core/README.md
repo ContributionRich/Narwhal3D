@@ -262,6 +262,9 @@ Cursor snap marker outline/label placement adds `narwhal_ui_snap_marker_abi`,
 `narwhal_ui_snap_marker_build` (snap-marker ABI1, `#822`).
 Picture placement ghost corners/UVs/outline add `narwhal_ui_picture_ghost_abi`,
 `narwhal_ui_picture_ghost_layout` (picture-ghost ABI1, `#823`).
+Grip visibility / automatic single-selection / suppression / marker classification adds
+`narwhal_ui_grip_visibility_abi`, `narwhal_ui_grip_visibility_create`, `narwhal_ui_grip_visibility_destroy`,
+`narwhal_ui_grip_visibility_update` (grip-visibility ABI1, `#825`).
 Command preview-pass ordered stroke geometry + layer-colour decision add
 `narwhal_ui_preview_pass_abi`, `narwhal_ui_preview_pass_color`,
 `narwhal_ui_preview_pass_build` (preview-pass ABI1, `#824`).

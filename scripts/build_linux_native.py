@@ -177,6 +177,10 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grid_settings_call',
  'narwhal_ui_grid_settings_create',
  'narwhal_ui_grid_settings_destroy',
+ 'narwhal_ui_grip_visibility_abi',
+ 'narwhal_ui_grip_visibility_create',
+ 'narwhal_ui_grip_visibility_destroy',
+ 'narwhal_ui_grip_visibility_update',
  'narwhal_ui_keymap_policy_abi',
  'narwhal_ui_keymap_policy_eval_v1',
  'narwhal_ui_keymap_policy_tables_v1',
@@ -263,6 +267,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/grid_settings.rs', 'src/grid_settings_ffi.rs', 'src/grid_settings_tests.rs',
     'src/ui_snap_marker.rs', 'tests/ui_snap_marker.rs',
     'src/ui_picture_ghost.rs',
+    'src/ui_grip_visibility_model.rs', 'tests/ui_grip_visibility_model.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
     'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
@@ -484,6 +489,10 @@ lib.narwhal_ui_preview_pass_abi.argtypes = []
 lib.narwhal_ui_preview_pass_abi.restype = c.c_uint32
 if lib.narwhal_ui_preview_pass_abi() != 1:
     raise RuntimeError("ui-core preview_pass ABI mismatch")
+lib.narwhal_ui_grip_visibility_abi.argtypes = []
+lib.narwhal_ui_grip_visibility_abi.restype = c.c_uint32
+if lib.narwhal_ui_grip_visibility_abi() != 1:
+    raise RuntimeError("ui-core grip_visibility ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:
