@@ -426,6 +426,7 @@ fn cancel_session_clear_and_resume_never_carry_or_reconstruct_live_authority() {
         undo_top_serial: Some(1),
         existing_object_ids: vec![UUID_1.into()],
         current_read_verified: true,
+        existing_object_ids_complete: None,
     };
     conv.resume_from_capsule(b_a, capsule, current).unwrap();
     let after_resume = conv.receipt_timeline();

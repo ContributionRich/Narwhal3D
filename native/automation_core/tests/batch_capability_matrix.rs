@@ -545,7 +545,6 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_recipe_lineage",
     ];
     let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
-    let legacy_compat_tools: [&str; 4] = [
     let legacy_compat_tools: [&str; 5] = [
         "narwhal_propose_circle",
         "narwhal_create_box",

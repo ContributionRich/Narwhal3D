@@ -1031,6 +1031,7 @@ fn mandatory_lifecycle_controls_stale_rebind_cancel_replay_mcp_and_capsule() {
     assert!(!capsule_json.contains("constraints"));
     let mut resumed = Conversation::new(9, binding()).unwrap();
     let resume_state = ResumeDocumentState {
+        existing_object_ids_complete: None,
         document_context: "doc-wave30".into(),
         document_fingerprint: ctx.fingerprint,
         units: "Millimeters".into(),
