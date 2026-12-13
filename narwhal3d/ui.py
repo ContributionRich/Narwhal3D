@@ -17111,7 +17111,7 @@ def select_control_point(hit, shift=False, ctrl=False):
     objects or using a window or crossing" and control points are selected the same
     way. Returns the new selection.
     """
-    action = select.modifier_action(shift=shift, ctrl=ctrl)
+    action, _clear_sub = _sel_gesture.modifier_action(shift=shift, ctrl=ctrl)
     key = (hit[0], hit[1]) if hit else None
     current = sorted(_selected_cps)
     hits = [key] if key else []
@@ -21789,7 +21789,16 @@ def _shift_length_component_pick(area, space, region, rx, ry, shift=False, ctrl=
 
 
 def _ctrl_shift_group_member_click(area, space, region, rx, ry):
-    """Ctrl+Shift-click on a grouped object toggles that one member. True if handled."""
+    """Ctrl+Shift-click on a GROUPED object toggles that one member. True if handled.
+
+    MEASURED (commands/selection_commands.htm, sub-object parts selectable with
+    "Ctrl(CMD) + Shift and left mouse click": "Objects and sub-objects within a group");
+    MEASURED (options/mouse.htm): "When disabled, Ctrl+Shift+Click does not select
+    sub-objects ... but it still selects objects in groups." The same chord deselects
+    ("To de-select sub object parts ... Ctrl(CMD)+Shift+Left mouse click",
+    user_interface/keyboard modifiers), so it toggles. Ungrouped objects, and a click
+    whose candidates are not exactly one grouped object, keep the part route.
+    """
     import sys
     try:
         candidates = pick_candidates.at(sys.modules[__name__], area, space, region,
@@ -21818,6 +21827,16 @@ def _select_object_hit(hit, shift=False, ctrl=False, area=None):
     if clear_sub:
         clear_subobject_selection()
     _last_click_hit = hit
+    # the reference CAD application Group: selecting one member selects the whole group and commands apply to it.
+    # Expand the HIT before modifier semantics so Ctrl removes the whole clicked group;
+    # expanding only the final selection would immediately re-add the clicked member from
+    # its still-selected partners.
+    # MEASURED (commands/group.htm): "Grouping allows all grouped objects to be selected
+    # as one." and (commands/selection_commands.htm) "To add objects to a selection Press
+    # and hold Shift while clicking" -- so a Shift-click ADDS the whole group too. A
+    # single member is picked only with Ctrl+Shift (`_ctrl_shift_group_member_click`).
+    # Reports #147/#148: Shift used to add ONE member, so a second group joined the
+    # selection partially and Rotate/Move tore it apart.
     hits = app_state.ctx.expand_group_names([hit]) if hit else []
     cmd = _sweep_selection_command()
     pick = None
@@ -22453,7 +22472,11 @@ def _trim_drag_command(cmd):
 
 
 def _trim_drag_excluded(cmd):
-    """The curves a held Trim sweep must not pick."""
+    """The curves a held Trim sweep must not pick.
+
+    A lone cutting object cannot cut itself (TrimCmd refuses it), so while it is the only
+    cutter the sweep passes over it to the curves beneath. The press still reports the refusal.
+    """
     cutters = cmd.args[0] if getattr(cmd, "args", None) else []
     return _sel_gesture.trim_drag_excluded(cutters)
 

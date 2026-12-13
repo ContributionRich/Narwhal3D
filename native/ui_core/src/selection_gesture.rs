@@ -85,12 +85,20 @@ pub struct NormRect {
 }
 
 /// True when press and current/release coordinates are within the click tolerance.
+///
+/// Without a tolerance every click registers as a zero-size drag rectangle and selects
+/// nothing. 3 px is OURS: the reference documents the two interactions but not where it
+/// draws the line between them.
 #[inline]
 pub fn is_click(x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
     (x1 - x0).abs() <= CLICK_TOLERANCE_PX && (y1 - y0).abs() <= CLICK_TOLERANCE_PX
 }
 
 /// Left-to-right (and vertical `dx == 0`) is Window; right-to-left (`dx < 0`) is Crossing.
+///
+/// MEASURED (commands/selection_commands.htm): "Drag a selection rectangle from left to
+/// right to use a window selection" / "from right to left to do a crossing selection".
+/// A perfectly vertical drag has no direction to read and is a Window, the stricter mode.
 #[inline]
 pub fn drag_mode(start_x: f64, end_x: f64) -> DragMode {
     if (end_x - start_x) < 0.0 {
@@ -112,6 +120,10 @@ pub fn normalise_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> NormRect {
 }
 
 /// Modifier action: Ctrl removes (wins over Shift), Shift adds, plain replaces.
+///
+/// MEASURED (commands/selection_commands.htm): Shift adds, Ctrl removes. Both together is
+/// not documented; Ctrl wins because removing is the more destructive reading and the
+/// other guess could silently grow a selection the user was trying to shrink (OURS).
 #[inline]
 pub fn modifier_action(shift: bool, ctrl: bool) -> SelectionAction {
     if ctrl {
