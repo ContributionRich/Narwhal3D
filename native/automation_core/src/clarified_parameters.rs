@@ -807,11 +807,7 @@ impl Store {
         document_units: Option<&str>,
     ) -> Result<Resolution, &'static str> {
         template.validate()?;
-        if let Some(doc_units) = document_units
-            && doc_units != template.units
-        {
-            return Err("units_mismatch");
-        }
+        require_document_units(document_units, &template.units)?;
         if !self.templates.contains_key(&template.template_id)
             && self.templates.len() >= MAX_TEMPLATES
         {
@@ -939,11 +935,7 @@ impl Store {
         if request.units != stored.template.units {
             return Err("units_mismatch");
         }
-        if let Some(doc_units) = document_units
-            && doc_units != stored.template.units
-        {
-            return Err("units_mismatch");
-        }
+        require_document_units(document_units, &stored.template.units)?;
 
         let slot_map: HashMap<&str, &ParameterSlot> = stored
             .template
@@ -990,9 +982,14 @@ impl Store {
         if !valid_request_id(&request.request_id) {
             return Err("invalid_arguments");
         }
+        require_document_units(document_units, &request.template.units)?;
         let fingerprint =
             serde_json::to_value(&request).map_err(|_| "invalid_parameter_template")?;
         if let Some((prev_req, prev_res)) = self.replay_cache.get(&request.request_id) {
+            let stored = self.templates.get(&request.template.template_id).ok_or("unknown_template")?;
+            if prev_res["template_revision"].as_u64() != Some(stored.revision) {
+                return Err("stale_template_revision");
+            }
             return if *prev_req == fingerprint {
                 Ok(prev_res.clone())
             } else {
@@ -1017,9 +1014,14 @@ impl Store {
         if !valid_request_id(&request.request_id) {
             return Err("invalid_arguments");
         }
+        require_document_units(document_units, &request.answers.units)?;
         let fingerprint =
             serde_json::to_value(&request).map_err(|_| "invalid_parameter_answers")?;
         if let Some((prev_req, prev_res)) = self.replay_cache.get(&request.request_id) {
+            let stored = self.templates.get(&request.answers.template_id).ok_or("unknown_template")?;
+            if prev_res["template_revision"].as_u64() != Some(stored.revision) {
+                return Err("stale_template_revision");
+            }
             return if *prev_req == fingerprint {
                 Ok(prev_res.clone())
             } else {
@@ -1034,6 +1036,14 @@ impl Store {
         self.replay_cache
             .insert(request.request_id, (fingerprint, out.clone()));
         Ok(out)
+    }
+}
+
+fn require_document_units(document_units: Option<&str>, template_units: &str) -> Result<(), &'static str> {
+    match document_units {
+        None => Err("document_units_unavailable"),
+        Some(units) if units != template_units => Err("units_mismatch"),
+        Some(_) => Ok(()),
     }
 }
 

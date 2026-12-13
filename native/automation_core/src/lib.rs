@@ -1125,12 +1125,10 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
-            // Merged combined catalog profile: HEAD measured ~100.9 KB with 19 advertised
-            // tools across the begin envelopes; the 2 clarified-parameter tool definitions
-            // add ~3.9 KB (PR measured 99,855 -> 103,755 B on its base), so the bounded
-            // profile stays calls <= 20 && output < 110_000.
+            // The legacy primitive fixture keeps its bounded schema set; new
+            // parameter tools are qualified independently on the production catalog.
             assert!(
-                io.calls <= 20 && io.output_bytes < 110_000,
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

@@ -355,6 +355,7 @@ impl Conversation {
         self.pending = None;
         self.calls = None;
         self.calls_schema_pin = None;
+        self.clarified_parameters.clear();
         // Do not retain half a tool exchange; start an empty transcript afterward.
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
@@ -551,16 +552,22 @@ impl Conversation {
         )?;
         #[cfg(test)]
         let (tools, schema_pin) = if self.fixture_primitives && reads_allowed {
-            let mut tools = tools;
             let mut schema_pin = schema_pin;
-            let fixtures = catalog::primitive_fixture_definitions();
-            schema_pin.tool_count = schema_pin.tool_count.saturating_add(fixtures.len());
-            if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
-                for def in &fixtures {
-                    schema_pin.allowed_tools.push(def.name.clone());
-                }
-            }
-            tools.extend(fixtures);
+            // Legacy primitive publisher fixtures do not exercise parameter drafts.
+            // Keep the real provider ceiling and bind admission to the exact fixture
+            // schemas instead of increasing production limits for test-only tools.
+            let mut tools: Vec<_> = catalog::definitions()
+                .into_iter()
+                .filter(|tool| {
+                    catalog::canonical(&tool.name).is_some()
+                        || matches!(tool.name.as_str(), "narwhal_create_box" | "narwhal_verify" | "narwhal_plan")
+                })
+                .collect();
+            tools.extend(catalog::primitive_fixture_definitions());
+            schema_pin.mode = crate::schema_sessions::SubsetPinMode::ExplicitSubset;
+            schema_pin.tool_count = tools.len();
+            schema_pin.allowed_tools = tools.iter().map(|tool| tool.name.clone()).collect();
+            schema_pin.allowed_tools.sort();
             (tools, schema_pin)
         } else {
             (tools, schema_pin)
@@ -1769,6 +1776,9 @@ impl Conversation {
             self.rebind(binding)?;
             return Err("stale");
         }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
         self.clarified_parameters.external_template(
             crate::clarified_parameters::ExternalTemplateRequest {
                 request_id,
@@ -1787,6 +1797,9 @@ impl Conversation {
         if binding != self.binding {
             self.rebind(binding)?;
             return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
         }
         self.clarified_parameters.external_answers(
             crate::clarified_parameters::ExternalAnswersRequest {
