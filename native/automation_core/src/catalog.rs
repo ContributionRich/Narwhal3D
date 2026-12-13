@@ -100,6 +100,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(crate::surface_net_variation::definition());
     tools.push(ToolDefinition{name:"narwhal_reconcile_resume".into(),description:"Read-only reconciliation report for a stale resume capsule against current reads; never carries authority or proves unchanged geometry.".into(),parameters:crate::resume_reconciliation::tool_schema()});
     tools.push(ToolDefinition{name:"narwhal_draft".into(),description:"Edit, fork, inspect, list or discard session-owned modeling batch drafts (max 8, 48 KiB) with compare-and-swap revisions. Never approves or mutates document; submit Batch to narwhal_model.".into(),parameters:crate::candidate_workspace::schema()});
+    tools.push(ToolDefinition{name:"narwhal_parameter_template".into(),description:"Author/update a draft template (<=16 typed slots bound to allowlisted Action fields, explicit document units, no defaults/approval).".into(),parameters:crate::clarified_parameters::template_schema()});
+    tools.push(ToolDefinition{name:"narwhal_parameter_answers".into(),description:"Bind typed user answers to a draft template revision in explicit document units; emits Batch only when all slots resolve (no approval).".into(),parameters:crate::clarified_parameters::answers_schema()});
     tools
 }
 pub fn frame_schema() -> Value {
@@ -164,6 +166,8 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_receipt_timeline"
                         | "narwhal_pinned_read"
                         | "narwhal_recipe_lineage"
+                        | "narwhal_parameter_template"
+                        | "narwhal_parameter_answers"
                 )
         })
         .collect()
@@ -180,7 +184,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 23);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
@@ -321,6 +325,12 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_draft" {
         return crate::candidate_workspace::validate_call(&call.arguments);
+    }
+    if call.name == "narwhal_parameter_template" {
+        return crate::clarified_parameters::validate_template_args(&call.arguments);
+    }
+    if call.name == "narwhal_parameter_answers" {
+        return crate::clarified_parameters::validate_answers_args(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);

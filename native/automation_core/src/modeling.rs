@@ -1708,6 +1708,8 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.surface_net_variation" => crate::surface_net_variation::schema(),
         "narwhal.reconcile_resume" => crate::resume_reconciliation::tool_schema(),
         "narwhal.draft" => crate::candidate_workspace::mcp_schema(),
+        "narwhal.parameter_template" => crate::clarified_parameters::mcp_template_schema(),
+        "narwhal.parameter_answers" => crate::clarified_parameters::mcp_answers_schema(),
         "narwhal.frame" => crate::catalog::frame_schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
         "narwhal.model" => obj(
@@ -1757,6 +1759,12 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.draft" {
         return crate::candidate_workspace::validate_mcp(args);
+    }
+    if matches!(
+        name,
+        "narwhal.parameter_template" | "narwhal.parameter_answers"
+    ) {
+        return crate::clarified_parameters::validate_mcp(name, args);
     }
     if name == "narwhal.frame" {
         return crate::catalog::validate_frame(args);
