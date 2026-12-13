@@ -56,6 +56,10 @@ class NativePickTests(unittest.TestCase):
         self.assertIsNone(p.tab("b", (0, 0, 0), plane, (0, 0, 0)))
         p.set_distance("z", (1, 2, 3), plane, 2)
         self.assertIsNone(p.apply(None))
+        # Host-only state: a negative typed distance arms increment mode.
+        p.set_distance("c", (0, 0, 0), plane, -2)
+        self.assertEqual(p.describe(), "increment 2")
+        self.assertEqual(p.apply((5, 0, 0)), (4, 0, 0))
 
     def test_parse_typed_tokens_hand_derived(self):
         # Hand-derived token parsing and frozen parity fixture live in
