@@ -122,6 +122,30 @@ class NativePipeDllTests(unittest.TestCase):
             else:
                 os.environ["NARWHAL_PURE_CORE"] = old_env
 
+    def test_normalize_stations_sorts_converts_and_refuses_duplicates_and_thick(self):
+        sorted_st = native_pipe.normalize_stations(
+            [(0.75, 6.0), (0.25, 4.0)], is_diameter=True, thick=False
+        )
+        self.assertEqual(len(sorted_st), 2)
+        self.assertAlmostEqual(sorted_st[0][0], 0.25, places=12)
+        self.assertAlmostEqual(sorted_st[0][1], 2.0, places=12)
+        self.assertAlmostEqual(sorted_st[1][0], 0.75, places=12)
+        self.assertAlmostEqual(sorted_st[1][1], 3.0, places=12)
+
+        self.assertEqual(native_pipe.normalize_stations([], is_diameter=False, thick=True), [])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            native_pipe.normalize_stations([(0.5, 2.0), (0.5, 3.0)])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            native_pipe.normalize_stations([(0.0, 2.0)])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            native_pipe.normalize_stations([(1.0, 2.0)])
+        with self.assertRaisesRegex(ValueError, "between 0 and 1"):
+            native_pipe.normalize_stations([(-0.1, 2.0)])
+        with self.assertRaisesRegex(ValueError, "positive"):
+            native_pipe.normalize_stations([(0.5, 0.0)])
+        with self.assertRaisesRegex(ValueError, "Thick=Yes"):
+            native_pipe.normalize_stations([(0.5, 2.0)], thick=True)
+
 
 class _FakeCurve:
     """Minimal curve stand-in used when rhino3dm/OCCT are unavailable."""
@@ -250,6 +274,7 @@ class PipeCmdWiringTests(unittest.TestCase):
             cap_mode=None,
             inner_radius=None,
             inner_end_radius=None,
+            stations=None,
         ):
             rec = {
                 "rail": rail,
@@ -260,6 +285,7 @@ class PipeCmdWiringTests(unittest.TestCase):
                 "cap_mode": cap_mode,
                 "inner_radius": inner_radius,
                 "inner_end_radius": inner_end_radius,
+                "stations": stations,
             }
             pipe_calls.append(rec)
             return rec
@@ -479,12 +505,79 @@ class PipeCmdWiringTests(unittest.TestCase):
                 self.assertEqual(len(calls), 0)
                 self.assertEqual(len(ctx.added), 0)
 
-            # Intermediate radius at "Point for next radius" still refuses cleanly
+            # Thick=Yes with intermediate radius at "Point for next radius" refuses by name
             ctx_mid = _FakeCtx({"R1": r1}, selected=["R1"])
-            cmd, msg, done = self._drive(PipeCmd, ["1", "1", "5,0,0"], ctx_mid)
+            cmd, msg, done = self._drive(
+                PipeCmd, ["Thick=Yes", "2", "1", "2", "1", "5,0,0"], ctx_mid
+            )
             self.assertFalse(done)
+            self.assertIn("Thick=Yes", msg or "")
             self.assertIn("not implemented", msg or "")
             self.assertEqual(len(ctx_mid.added), 0)
+
+        self._run_with_mocked_host(body)
+
+    def test_variable_radius_stations_prompt_sorting_duplicates_and_single_undo(self):
+        def body(PipeCmd, r3_mod, calls):
+            if r3_mod.Curve is _FakeCurve:
+                self.skipTest("rhino3dm Curve required for closest-point station projection")
+            r1, _ = self._make_rails(r3_mod)
+
+            # 1) Single station at x=5 with radius 2 on (0,0,0)->(10,0,0)
+            ctx = _FakeCtx({"R1": r1}, selected=["R1"])
+            _cmd, msg, done = self._drive(
+                PipeCmd, ["ShapeBlending=Global", "1", "1", "5,0,0", "2", ""], ctx
+            )
+            self.assertTrue(done, msg)
+            self.assertEqual(len(calls), 1)
+            self.assertAlmostEqual(calls[0]["radius"], 1.0, places=12)
+            self.assertAlmostEqual(calls[0]["end_radius"], 1.0, places=12)
+            self.assertEqual(calls[0]["blend"], "Global")
+            self.assertEqual(len(calls[0]["stations"]), 1)
+            self.assertAlmostEqual(calls[0]["stations"][0][0], 0.5, places=6)
+            self.assertAlmostEqual(calls[0]["stations"][0][1], 2.0, places=12)
+            self.assertEqual(len(ctx.added), 1)
+            begins = [e for e in ctx.undo_events if e[0] == "begin"]
+            ends = [e for e in ctx.undo_events if e[0] == "end"]
+            self.assertEqual(len(begins), len(ends))
+
+            # 2) Unsorted stations sort along the rail; duplicate & endpoint stations refused
+            calls.clear()
+            ctx2 = _FakeCtx({"R1": r1}, selected=["R1"])
+            cmd2 = PipeCmd()
+            cmd2.begin(ctx2)
+            for inp in ("1", "1", "8,0,0", "3"):
+                _m, d = cmd2.feed(inp, ctx2)
+                self.assertFalse(d)
+            # Duplicate of existing x=8 station refused cleanly
+            dup_msg, dup_done = cmd2.feed("8,0,0", ctx2)
+            self.assertFalse(dup_done)
+            self.assertIn("duplicate", (dup_msg or "").lower())
+            # Endpoint station at x=0 refused cleanly
+            end_msg, end_done = cmd2.feed("0,0,0", ctx2)
+            self.assertFalse(end_done)
+            self.assertIn("duplicate", (end_msg or "").lower())
+            # Add earlier station x=2 with radius 1.5, then commit with Enter
+            _m, d = cmd2.feed("2,0,0", ctx2)
+            self.assertFalse(d)
+            _m, d = cmd2.feed("1.5", ctx2)
+            self.assertFalse(d)
+            final_msg, final_done = cmd2.feed("", ctx2)
+            self.assertTrue(final_done, final_msg)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(calls[0]["stations"]), 2)
+            self.assertAlmostEqual(calls[0]["stations"][0][0], 0.2, places=6)
+            self.assertAlmostEqual(calls[0]["stations"][0][1], 1.5, places=12)
+            self.assertAlmostEqual(calls[0]["stations"][1][0], 0.8, places=6)
+            self.assertAlmostEqual(calls[0]["stations"][1][1], 3.0, places=12)
+
+            # 3) No stations: stations stays None (bit-identical call)
+            calls.clear()
+            ctx3 = _FakeCtx({"R1": r1}, selected=["R1"])
+            _cmd3, msg3, done3 = self._drive(PipeCmd, ["1", "1", ""], ctx3)
+            self.assertTrue(done3, msg3)
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(calls[0]["stations"])
 
         self._run_with_mocked_host(body)
 
@@ -699,6 +792,92 @@ class PipeOcctExactGeometryTests(unittest.TestCase):
         bad_recipe["bogus_pipe_key"] = 123
         with self.assertRaisesRegex(ob.KernelError, "bogus_pipe_key"):
             ob.from_recipe(bad_recipe)
+
+    def test_variable_radius_pipe_stations_global_local_airtight_and_recipe_reload(self):
+        from narwhal3d import bridge, kernel
+        from narwhal3d.kernel import occt_backend as ob
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+        from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+        from OCP.TopAbs import TopAbs_EDGE
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+
+        def section_radius_at_x(shape, x):
+            plane = gp_Pln(gp_Pnt(x, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0))
+            sec = BRepAlgoAPI_Section(shape, plane)
+            sec.Build()
+            self.assertTrue(sec.IsDone(), f"section failed at x={x}")
+            radii = []
+            ex = TopExp_Explorer(sec.Shape(), TopAbs_EDGE)
+            while ex.More():
+                c = BRepAdaptor_Curve(TopoDS.Edge(ex.Current()))
+                t0, t1 = c.FirstParameter(), c.LastParameter()
+                for k in range(9):
+                    pt = c.Value(t0 + (t1 - t0) * k / 8.0)
+                    radii.append(math.hypot(pt.Y(), pt.Z()))
+                ex.Next()
+            self.assertTrue(radii, f"no section edges at x={x}")
+            self.assertLess(max(radii) - min(radii), 1e-6, f"non-circular section at x={x}")
+            return sum(radii) / len(radii)
+
+        rail = bridge.make_line((0, 0, 0), (10, 0, 0))
+        stations = [(0.5, 2.0)]
+
+        # Global: piecewise linear in rail arc length, airtight with Cap=Flat
+        proxy_g = bridge.pipe_occt(
+            rail, 1.0, end_radius=1.0, blend="Global", cap_mode="Flat", stations=stations
+        )
+        self.assertIsNotNone(proxy_g, bridge.last_occt_decline())
+        master_g = kernel.master_of(proxy_g)
+        self.assertTrue(ob.is_airtight(master_g))
+        self.assertIsNone(kernel.honesty_problem(proxy_g))
+        self.assertAlmostEqual(section_radius_at_x(master_g, 0.0), 1.0, delta=1e-6)
+        self.assertAlmostEqual(section_radius_at_x(master_g, 5.0), 2.0, delta=1e-6)
+        self.assertAlmostEqual(section_radius_at_x(master_g, 10.0), 1.0, delta=1e-6)
+        # 3 interior points per span
+        for x, expected in (
+            (1.25, 1.25),
+            (2.5, 1.5),
+            (3.75, 1.75),
+            (6.25, 1.75),
+            (7.5, 1.5),
+            (8.75, 1.25),
+        ):
+            self.assertAlmostEqual(section_radius_at_x(master_g, x), expected, delta=1e-6)
+
+        # Save/reload via recipe rebuilds the same exact master
+        recipe_g = kernel.recipe_of(proxy_g)
+        rebuilt_g = ob.from_recipe(recipe_g)
+        self.assertTrue(ob.is_airtight(rebuilt_g))
+        self.assertAlmostEqual(section_radius_at_x(rebuilt_g, 5.0), 2.0, delta=1e-6)
+        self.assertAlmostEqual(ob.volume(rebuilt_g), ob.volume(master_g), delta=1e-6)
+
+        # Local: zero slope at start, interior station, and end (finite difference < 1e-4)
+        proxy_l = bridge.pipe_occt(
+            rail, 1.0, end_radius=1.0, blend="Local", cap_mode="Flat", stations=stations
+        )
+        self.assertIsNotNone(proxy_l, bridge.last_occt_decline())
+        master_l = kernel.master_of(proxy_l)
+        self.assertTrue(ob.is_airtight(master_l))
+        self.assertAlmostEqual(section_radius_at_x(master_l, 0.0), 1.0, delta=1e-6)
+        self.assertAlmostEqual(section_radius_at_x(master_l, 5.0), 2.0, delta=1e-6)
+        self.assertAlmostEqual(section_radius_at_x(master_l, 10.0), 1.0, delta=1e-6)
+        dx = 1e-3
+        slope_0 = (section_radius_at_x(master_l, dx) - section_radius_at_x(master_l, 0.0)) / dx
+        slope_5l = (section_radius_at_x(master_l, 5.0) - section_radius_at_x(master_l, 5.0 - dx)) / dx
+        slope_5r = (section_radius_at_x(master_l, 5.0 + dx) - section_radius_at_x(master_l, 5.0)) / dx
+        slope_10 = (section_radius_at_x(master_l, 10.0) - section_radius_at_x(master_l, 10.0 - dx)) / dx
+        for slope in (slope_0, slope_5l, slope_5r, slope_10):
+            self.assertLess(abs(slope), 1e-4, f"non-zero Local slope: {slope}")
+
+        # No stations: recipe omits "stations" (bit-identical to today)
+        proxy_plain = bridge.pipe_occt(rail, 1.0, cap_mode="Flat")
+        self.assertNotIn("stations", kernel.recipe_of(proxy_plain).get("a", {}))
+
+        # Duplicate stations and Thick+stations declined cleanly
+        self.assertIsNone(bridge.pipe_occt(rail, 1.0, stations=[(0.5, 2.0), (0.5, 3.0)]))
+        self.assertIsNone(bridge.pipe_occt(rail, 2.0, inner_radius=1.0, stations=[(0.5, 3.0)]))
 
 
 if __name__ == "__main__":
