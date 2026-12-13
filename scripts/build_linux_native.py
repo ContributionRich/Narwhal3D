@@ -182,6 +182,11 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_keymap_policy_abi',
  'narwhal_ui_keymap_policy_eval_v1',
  'narwhal_ui_keymap_policy_tables_v1',
+ 'narwhal_ui_layers_panel_abi',
+ 'narwhal_ui_layers_panel_filter',
+ 'narwhal_ui_layers_panel_hit',
+ 'narwhal_ui_layers_panel_interact',
+ 'narwhal_ui_layers_panel_layout',
  'narwhal_ui_library_panel_abi',
  'narwhal_ui_library_panel_call',
  'narwhal_ui_library_panel_create',
@@ -273,6 +278,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/orbit_pivot.rs', 'src/orbit_pivot_ffi.rs', 'src/orbit_pivot_tests.rs',
     'src/rebuild_popup.rs', 'src/rebuild_popup_ffi.rs', 'src/rebuild_popup_tests.rs',
     'src/report_panel.rs', 'src/report_panel_ffi.rs', 'src/report_panel_tests.rs',
+    'src/layers_panel.rs', 'src/layers_panel_ffi.rs', 'src/layers_panel_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
@@ -318,6 +324,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/report_panel_golden.provenance.json",
     "tests/data/selection_gesture_trace.json",
     "tests/data/selection_gesture_trace.provenance.json",
+    "tests/data/layers_panel_golden.json",
+    "tests/data/layers_panel_golden.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -509,6 +517,10 @@ lib.narwhal_ui_report_panel_abi.argtypes = []
 lib.narwhal_ui_report_panel_abi.restype = c.c_uint32
 if lib.narwhal_ui_report_panel_abi() != 1:
     raise RuntimeError("ui-core report_panel ABI mismatch")
+lib.narwhal_ui_layers_panel_abi.argtypes = []
+lib.narwhal_ui_layers_panel_abi.restype = c.c_uint32
+if lib.narwhal_ui_layers_panel_abi() != 1:
+    raise RuntimeError("ui-core layers_panel ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:

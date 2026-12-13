@@ -98,6 +98,11 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_keymap_policy_abi',
  'narwhal_ui_keymap_policy_eval_v1',
  'narwhal_ui_keymap_policy_tables_v1',
+ 'narwhal_ui_layers_panel_abi',
+ 'narwhal_ui_layers_panel_filter',
+ 'narwhal_ui_layers_panel_hit',
+ 'narwhal_ui_layers_panel_interact',
+ 'narwhal_ui_layers_panel_layout',
  'narwhal_ui_library_panel_abi',
  'narwhal_ui_library_panel_call',
  'narwhal_ui_library_panel_create',
@@ -200,6 +205,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_orbit_pivot_abi = lambda: 1
     lib.narwhal_ui_rebuild_popup_abi = lambda: 1
     lib.narwhal_ui_report_panel_abi = lambda: 1
+    lib.narwhal_ui_layers_panel_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     lib.narwhal_ui_ai_panel_abi = lambda: 1

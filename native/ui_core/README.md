@@ -261,7 +261,9 @@ floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
 `narwhal_ui_selection_gesture_abi`, `narwhal_ui_selection_drag_eval_v1`,
 `narwhal_ui_trim_drag_plan_v1`, `narwhal_ui_click_policy_v1`,
 `narwhal_ui_group_candidates_v1`, `narwhal_ui_trim_excluded_v1` (selection-gesture ABI1,
-`#385`): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
+`#385`), and Layers panel layout/scroll/filter/interaction add
+`narwhal_ui_layers_panel_abi`, `narwhal_ui_layers_panel_layout`, `narwhal_ui_layers_panel_hit`,
+`narwhal_ui_layers_panel_filter`, `narwhal_ui_layers_panel_interact` (layers-panel ABI1, `#374`): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing
