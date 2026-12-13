@@ -1020,6 +1020,7 @@ BLENDER_SUITES=(
     spike/test_control_point_osnap.py
     spike/test_sweep.py
     spike/test_revolve_options.py
+    spike/test_plane_through_pt_host.py
     spike/test_loft.py
     spike/test_interpolate.py
     spike/test_length_cmd.py
