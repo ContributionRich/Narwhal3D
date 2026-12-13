@@ -272,7 +272,7 @@ class _IsolatedCommandsEnv:
                 "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
                 "nurbs_data", "native_document_adapter", "native_metadata", "model",
                 "undo", "divide", "project", "extend", "named_cplanes",
-                "isolate_state", "user_text", "grid_settings",
+                "user_text", "grid_settings",
                 "layer_states", "alias_table", "document_clipboard",
             )
             for name in stub_names:
