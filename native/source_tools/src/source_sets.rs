@@ -450,6 +450,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/preview_compute_exact_admission.rs",
             "native/pure_core/src/preview_compute_array.rs",
             "native/pure_core/src/preview_compute_extrudesrf.rs",
+            "native/pure_core/src/preview_compute_truncatedcone.rs",
+            "native/pure_core/tests/preview_compute_truncatedcone.rs",
             "native/pure_core/src/primitive_modes.rs",
             "native/pure_core/src/conic_modes.rs",
             "native/pure_core/src/project_ops.rs",

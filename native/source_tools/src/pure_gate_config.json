@@ -114,6 +114,7 @@
       "preview24_golden",
       "preview_compute_array",
       "preview_compute_extrudesrf",
+      "preview_compute_truncatedcone",
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
@@ -214,6 +215,7 @@
       "native/pure_core/tests/preview24_api.h",
       "native/pure_core/tests/preview24_golden.rs",
       "native/pure_core/tests/preview_compute_array.rs",
+      "native/pure_core/tests/preview_compute_truncatedcone.rs",
       "native/pure_core/tests/dxf_owned.h",
       "native/pure_core/tests/dxf_owned.rs",
       "native/pure_core/tests/encoder_legacy_abi.rs",
@@ -432,6 +434,7 @@
   "RUST_REQUIRED_MODULE_FILES": {
     "$tuple": [
       "native/pure_core/src/remove_join_cv.rs",
+      "native/pure_core/src/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_array.rs",
       "native/pure_core/src/preview_compute_extrudesrf.rs",
