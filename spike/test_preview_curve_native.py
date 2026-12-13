@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Required Curve preview: independent captured bits, public routing and refusal.
-
-No live Python sampler/oracle. Performance is measured separately against the
-locally archived original, not enforced by noisy wall-clock unit assertions.
-"""
-import importlib.util
+"""Required Curve preview: public routing and refusal (160-row corpus in preview24_golden.rs)."""
 import os
 from pathlib import Path
 import struct
@@ -21,26 +16,11 @@ from narwhal3d import native_bspline as native, preview, cplane
 from narwhal3d.native_preview import NativePreviewError, PreviewInputError
 
 
-def fixtures():
-    for line in (ROOT / "native/pure_core/tests/data/preview24_linux.tsv").read_text().splitlines():
-        op, count, flags, data, lengths, bits = line.split("\t")
-        if int(op) == 10:
-            vals = [struct.unpack(">d", bytes.fromhex(v))[0] for v in data.split(",")]
-            yield int(count), int(flags), list(zip(vals[::3], vals[1::3], vals[2::3])), bits.split(",")
-
-
 def bits(points):
     return [struct.pack(">d", v).hex() for p in points for v in p]
 
 
 class ControlPreview(unittest.TestCase):
-    def test_independent_original_bits(self):
-        count = 0
-        for degree, span, pts, expected in fixtures():
-            self.assertEqual(bits(preview.control_point_curve_polyline(pts, degree, span)), expected)
-            count += 1
-        self.assertEqual(count, 160)
-
     def test_public_curve_routes_native(self):
         pts = [(0, 0, 0), (4, 6, 0), (9, -2, 1)]
         cursor = (12, 3, 0)

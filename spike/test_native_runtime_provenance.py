@@ -28,8 +28,8 @@ INPUTS = (
     "blender_patches/apply_deferred_first_present.py",
     "blender_patches/apply_narwhal3d_branding.py",
     "blender_patches/apply_preclose.rs",
-    "blender_patches/apply_statusbar_height.py",
-    "blender_patches/apply_window_overlay.py",
+    "blender_patches/apply_statusbar_height.rs",
+    "blender_patches/apply_window_overlay.rs",
     "blender_patches/narwhal3d_app_icon.svg",
     "blender_patches/narwhal3d_window_icons.json",
 )
@@ -116,8 +116,32 @@ def bounded_import_run(*args, **kwargs):
 with patch.object(subprocess, "run", bounded_import_run):
     assemble = load("provenance_assemble", ROOT / "scripts/assemble_linux_release.py")
     verify = load("provenance_verify", ROOT / "scripts/verify_linux_release.py")
-statusbar = load("provenance_statusbar", ROOT / "blender_patches/apply_statusbar_height.py")
-overlay = load("provenance_overlay", ROOT / "blender_patches/apply_window_overlay.py")
+
+STATUSBAR_RELATIVE = "editors/screen/screen_edit.cc"
+STATUSBAR_ANCHORS = (
+    "#include <cmath>\n#include <cstring>\n",
+    "static void screen_global_statusbar_area_refresh(wmWindow *win, bScreen *screen)\n",
+    "  const short size_max = 0.85f * screen_global_header_size();\n",
+    "  if (area->global->cur_fixed_height != height_cur) {\n",
+)
+OVERLAY_HEADER = "python/BPY_window_draw.hh"
+OVERLAY_INPUTS = (
+    "windowmanager/intern/wm_draw.cc",
+    "python/intern/bpy_rna_callback.cc",
+    "python/intern/bpy_rna_types_capi.cc",
+    OVERLAY_HEADER,
+)
+OVERLAY_ANCHORS = (
+    ("windowmanager/intern/wm_draw.cc", '#include "WM_api.hh"\n'),
+    ("windowmanager/intern/wm_draw.cc", '  wm_draw_callbacks(win);\n  wmWindowViewport(win);\n'),
+    ("python/intern/bpy_rna_callback.cc", '#include <Python.h>\n'),
+    ("python/intern/bpy_rna_callback.cc", 'static const char *rna_capsule_id_invalid = "RNA_HANDLE_REMOVED";\n\n'),
+    ("python/intern/bpy_rna_callback.cc", '  /* class specific callbacks */\n'),
+    ("python/intern/bpy_rna_callback.cc", '  py_handle = PyTuple_GET_ITEM(args, 1);\n  handle = PyCapsule_GetPointer(py_handle, rna_capsule_id);\n'),
+    ("python/intern/bpy_rna_callback.cc", 'void BPY_callback_wm_free(wmWindowManager *wm)\n{\n'),
+    ("python/intern/bpy_rna_types_capi.cc", 'static PyMethodDef pyrna_window_methods[] = {\n    {nullptr, nullptr, 0, nullptr}, /* #BPY_rna_window_screenshot_method_def */\n    {nullptr, nullptr, 0, nullptr},\n};\n'),
+    ("python/intern/bpy_rna_types_capi.cc", '  ARRAY_SET_ITEMS(pyrna_window_methods, BPY_rna_window_screenshot_method_def);\n  BLI_STATIC_ASSERT(ARRAY_SIZE(pyrna_window_methods) == 2, "Unexpected number of methods")\n'),
+)
 
 
 def write(path, text, executable=False):
@@ -155,12 +179,12 @@ def main():
         self.source = self.root / "source fixture"
         (self.source / ".git").mkdir(parents=True)
         write(self.source / "CMakeLists.txt", "fixture\n")
-        self.screen = self.source / "source/blender" / statusbar.RELATIVE
-        self.original_screen = "\n".join(old for _, old, _ in statusbar.EDITS)
+        self.screen = self.source / "source/blender" / STATUSBAR_RELATIVE
+        self.original_screen = "\n".join(STATUSBAR_ANCHORS)
         write(self.screen, self.original_screen)
         self.native_source = self.source / "source/blender"
         self.overlay_originals = {}
-        for relative, old, _ in overlay.EDITS:
+        for relative, old in OVERLAY_ANCHORS:
             self.overlay_originals[relative] = self.overlay_originals.get(relative, "") + old + "\n"
         # The painter patch anchors on stock text around the overlay's draw anchor.
         draw = "windowmanager/intern/wm_draw.cc"
@@ -235,7 +259,15 @@ def main():
         subprocess.run(['rustc', '--edition', '2024', str(ROOT / 'blender_patches/apply_preclose.rs'),
                         '-o', str(self.preclose_tool)], check=True, capture_output=True, timeout=15)
         subprocess.run([str(self.preclose_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
-        self.overlay_header = self.native_source / overlay.HEADER
+        self.statusbar_tool = self.root / 'apply_statusbar_height'
+        subprocess.run(['rustc', '+1.95.0', '--edition', '2024',
+                        str(ROOT / 'blender_patches/apply_statusbar_height.rs'),
+                        '-o', str(self.statusbar_tool)], check=True, capture_output=True, timeout=15)
+        self.overlay_tool = self.root / 'apply_window_overlay'
+        subprocess.run(['rustc', '+1.95.0', '--edition', '2024',
+                        str(ROOT / 'blender_patches/apply_window_overlay.rs'),
+                        '-o', str(self.overlay_tool)], check=True, capture_output=True, timeout=15)
+        self.overlay_header = self.native_source / OVERLAY_HEADER
         self.install = self.root / "installed fixture"
         self.binary = self.install / "blender"
         write(self.binary, BINARY, executable=True)
@@ -329,7 +361,7 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
 
     def test_self_check_requires_regular_parseable_statusbar_and_overlay_patches(self):
         self.run_builder("--self-check")
-        for name in ("blender_patches/apply_statusbar_height.py", "blender_patches/apply_window_overlay.py"):
+        for name in ("blender_patches/apply_statusbar_height.rs", "blender_patches/apply_window_overlay.rs"):
             with self.subTest(patch=name):
                 path = self.root / name
                 original = path.read_text()
@@ -338,8 +370,6 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
                 path.symlink_to(ROOT / name)
                 self.assertIn("symlinked", self.run_builder("--self-check", ok=False))
                 path.unlink()
-                write(path, "def broken syntax\n")
-                self.assertIn("SyntaxError", self.run_builder("--self-check", ok=False))
                 write(path, original)
                 self.run_builder("--self-check")
 
@@ -349,10 +379,12 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         (self.native_source / 'windowmanager/WM_narwhal_close.hh').unlink()
         self.build()
         self.assertIn('NARWHAL_PRECLOSE_V1', (self.native_source / 'windowmanager/intern/wm_window.cc').read_text())
-        for module in (statusbar, overlay):
-            for relative, _, new in module.EDITS:
-                self.assertIn(new, (self.native_source / relative).read_text())
-        self.assertEqual(self.overlay_header.read_text(), overlay.HEADER_TEXT)
+        subprocess.run([str(self.statusbar_tool), str(self.native_source), '--check'],
+                       check=True, capture_output=True, timeout=5)
+        subprocess.run([str(self.overlay_tool), str(self.native_source), '--check'],
+                       check=True, capture_output=True, timeout=5)
+        self.assertIn('narwhal_statusbar_fixed_height()', self.screen.read_text())
+        self.assertIn('BPY_callback_window_draw', self.overlay_header.read_text())
         self.assert_marker()
         commands = self.log.read_text().splitlines()
         self.assertEqual(len(commands), 3)
@@ -486,7 +518,7 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         self.log.unlink()
         self.env["FIXTURE_DIRTY"] = " M source/blender/editors/screen/screen_edit.cc\n"
         before = {path: path.read_bytes() for path in
-                  [self.screen, *(self.native_source / name for name in overlay.NATIVE_INPUTS)]}
+                  [self.screen, *(self.native_source / name for name in OVERLAY_INPUTS)]}
         self.record()
         self.assertEqual(self.marker.read_bytes(), first)
         write(self.binary, BINARY + "# incremental install\n", executable=True)
@@ -504,38 +536,38 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         self.assertFalse(self.log.exists())
 
     def test_record_refuses_unpatched_overlay_without_repairing_it(self):
-        statusbar.apply(self.native_source)
-        overlay.apply(self.native_source)
-        for relative, old, new in overlay.EDITS:
-            with self.subTest(source=relative, anchor=old.splitlines()[0]):
+        subprocess.run([str(self.statusbar_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
+        subprocess.run([str(self.overlay_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
+        for relative, original_text in self.overlay_originals.items():
+            with self.subTest(source=relative):
                 path = self.native_source / relative
                 patched = path.read_text()
-                broken = patched.replace(new, old, 1)
-                write(path, broken)
+                write(path, original_text)
                 write(self.marker, "old marker\n")
                 self.assertIn("requires the current window-overlay patch", self.record(ok=False))
-                self.assertEqual(path.read_text(), broken)
+                self.assertEqual(path.read_text(), original_text)
                 self.assertEqual(self.marker.read_text(), "old marker\n")
                 write(path, patched)
         self.assertFalse(self.log.exists())
 
     def test_record_refuses_missing_or_modified_overlay_header_without_repair(self):
-        statusbar.apply(self.native_source)
-        overlay.apply(self.native_source)
+        subprocess.run([str(self.statusbar_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
+        subprocess.run([str(self.overlay_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
+        header_text = self.overlay_header.read_text()
         self.overlay_header.unlink()
         write(self.marker, "old marker\n")
         self.assertIn("requires the current window-overlay header", self.record(ok=False))
         self.assertFalse(self.overlay_header.exists())
         self.assertEqual(self.marker.read_text(), "old marker\n")
-        write(self.overlay_header, overlay.HEADER_TEXT + "// modified\n")
+        write(self.overlay_header, header_text + "// modified\n")
         self.assertIn("requires the current window-overlay header", self.record(ok=False))
-        self.assertEqual(self.overlay_header.read_text(), overlay.HEADER_TEXT + "// modified\n")
+        self.assertEqual(self.overlay_header.read_text(), header_text + "// modified\n")
         self.assertEqual(self.marker.read_text(), "old marker\n")
         self.assertFalse(self.log.exists())
 
     def test_record_refuses_stale_binary_and_wrong_commit(self):
-        statusbar.apply(self.native_source)
-        overlay.apply(self.native_source)
+        subprocess.run([str(self.statusbar_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
+        subprocess.run([str(self.overlay_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
         write(self.marker, "old marker\n")
         for token in ("NARWHAL3D_STATUSBAR_HEIGHT", "NARWHAL3D_DEFER_FIRST_PRESENT",
                       "RNA_WINDOW_DRAW_HANDLE", "NARWHAL_HOST_CORE_PILOT_V1",

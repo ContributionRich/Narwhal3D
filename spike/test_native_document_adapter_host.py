@@ -157,7 +157,17 @@ try:
 
     def document(m=model):
         """Every object: name, layer, mode and exact geometry (Encode)."""
-        return sorted((o.Attributes.Name, o.Attributes.LayerIndex, int(o.Attributes.Mode), str(o.Geometry.Encode()))
+        def geometry_row(o):
+            geom = o.Geometry
+            if o.Attributes.Name == "MirrorPlane1":
+                # The new exact plane fixture is adopted on Open; top-level kernel
+                # ownership tags are process-local. Pin its analytic surface and every
+                # trim edge byte-for-byte instead of comparing those ownership tags.
+                assert len(geom.Faces) == 1 and geom.Faces[0].IsPlanar() and not geom.IsSolid
+                return str((geom.Surfaces[0].ToNurbsSurface().Encode(),
+                            [edge.ToNurbsCurve().Encode() for edge in geom.Edges]))
+            return str(geom.Encode())
+        return sorted((o.Attributes.Name, o.Attributes.LayerIndex, int(o.Attributes.Mode), geometry_row(o))
                       for o in m.file.Objects)
 
     def by_id():
@@ -238,8 +248,12 @@ try:
             check(now["undo_count"] == info["undo_count"], f"{label}: no Undo record", now)
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "adapter.3dm")
-            check(model.save(path) and document(NarwhalModel.load(path)) == document(),
-                  f"{label}: survives save and reload exactly")
+            saved = model.save(path)
+            loaded_rows = document(NarwhalModel.load(path)) if saved else []
+            current_rows = document()
+            check(saved and loaded_rows == current_rows,
+                  f"{label}: survives save and reload exactly",
+                  sorted({row[0] for row in set(loaded_rows) ^ set(current_rows)}))
         return after
 
     def unchanged(label, base, action, message=None, raises=None):
@@ -355,23 +369,51 @@ try:
         unchanged("non-positive radius", "Circle", lambda: run("Circle", "w1,1,1", "-2"), "Radius must be positive")
         check(commands._NativeCircleCmd._sticky_values[1] == 5.0, "a refused radius is not remembered (as Python)",
               commands._NativeCircleCmd._sticky_values)
-    # Hand-overs: an option the host performs replays the typed lines into the Python Circle.
+        # Native size and point modes (#220): Diameter, Circumference, Area, 2Point, 3Point, Vertical.
+        edit("Circle 2Point native", "Circle", ["2Point", "w0,0,0", "w4,0,0"], "Created Circle5 (r=2)",
+             undo="Circle", inserts=1, expect=lambda: {"Circle5": circle((2.0, 0.0, 0.0), 2.0)})
+        check(commands._NativeCircleCmd._sticky_values[1] == 5.0, "2Point does not overwrite sticky radius",
+              commands._NativeCircleCmd._sticky_values)
+        edit("Circle Diameter native", "Circle", ["w1,1,1", "Diameter", "4"], "Created Circle6 (r=2)",
+             undo="Circle", inserts=1, expect=lambda: {"Circle6": circle((1.0, 1.0, 1.0), 2.0)})
+        edit("Circle Circumference native", "Circle", ["w0,0,0", f"Circumference={2 * math.pi * 3:.17g}"],
+             "Created Circle7 (r=3)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle7": circle((0.0, 0.0, 0.0), 3.0)})
+        edit("Circle Area parked native", "Circle", [f"Area={math.pi * 4:.17g}", "w2,0,0"],
+             "Created Circle8 (r=2)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle8": circle((2.0, 0.0, 0.0), 2.0)})
+        edit("Circle 3Point native", "Circle", ["3Point", "w3,0,0", "w0,3,0", "w-3,0,0"],
+             "Created Circle9 (r=3)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle9": circle((0.0, 0.0, 0.0), 3.0)})
+        vert_plane = cplane.CPlane((1.0, 2.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        edit("Circle Vertical native", "Circle", ["Vertical", "w1,2,0", "", "2.5", "w1,10,0"],
+             "Created Circle10 (vertical, r=2.5)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle10": circle((1.0, 2.0, 0.0), 2.5, vert_plane)})
+        # Rubber-band preview in native mode (#220): CenterRadius, 2Point, 3Point, Vertical.
+        from narwhal3d import preview
+        for label, steps, cursor in (
+            ("CenterRadius preview", ["w0,0,0"], (3.0, 0.0, 0.0)),
+            ("2Point preview", ["2Point", "w0,0,0"], (4.0, 0.0, 0.0)),
+            ("3Point preview", ["3Point", "w3,0,0", "w0,3,0"], (-3.0, 0.0, 0.0)),
+            ("Vertical preview", ["Vertical", "w0,0,0", "2.5"], (5.0, 0.0, 0.0)),
+        ):
+            st.start_command("Circle")
+            for line in steps:
+                st.feed_line(line)
+            segs = preview.segments("Circle", st.active_command.args, cursor, cplane.WORLD_TOP, cmd=st.active_command)
+            check(st.active_command._native is not None and bool(segs), f"native Circle {label} renders", len(segs))
+            st.cancel()
+    # Hand-over: an option the host performs (Deformable) replays typed lines into Python Circle.
     applied = monitored.applied
     st.start_command("Circle")
-    st.feed_line("2Point")
-    check(st.history[-1] == "Circle: 2Point mode" and st.active_command._native is None,
-          "2Point handed to the Python Circle", st.history[-1])
-    for text in ("w0,0,0", "w4,0,0"):
-        st.feed_line(text)
-    check(st.history[-1] == "Created Circle5 (r=2)" and monitored.applied == applied
-          and obj("Circle5").Geometry.Encode() == circle((2.0, 0.0, 0.0), 2.0).Encode(),
-          "the Python Circle finished the 2Point circle", st.history[-1])
-    st.start_command("Circle")
-    for text in ("w1,1,1", "Diameter", "4"):
-        st.feed_line(text)
-    check(st.history[-1] == "Created Circle6 (r=2)" and monitored.applied == applied
-          and obj("Circle6").Geometry.Encode() == circle((1.0, 1.0, 1.0), 2.0).Encode(),
-          "a diameter after the centre: handed over with the centre replayed", st.history[-1])
+    st.feed_line("w1,1,1")
+    st.feed_line("Deformable=Yes")
+    check(st.active_command._native is None and st.history[-1] == "Deformable=Yes",
+          "Deformable handed to the Python Circle with centre replayed", st.history[-1])
+    st.feed_line("2")
+    check(st.history[-1] == "Created Circle11 (r=2)" and monitored.applied == applied
+          and obj("Circle11").Geometry.Encode() == circle((1.0, 1.0, 1.0), 2.0).Encode(),
+          "the Python Circle finished after Deformable hand-over", st.history[-1])
 
     for base, lines in (("Point", ["9,9,9"]), ("Line", ["w5,5,5", "w6,5,5"]), ("Circle", ["w5,5,5", "1"]),
                         ("Copy", ["0,0,0", "7,0,0", ""])):
@@ -544,6 +586,30 @@ try:
               "Rotate: UseLastCenter will answer with this centre", commands._AngleCmd._last_axis_points)
         edit("Rotate by reference points", "Rotate", ["1,1,0", "2,1,0", "1,3,0"], "Rotated 1 object(s)",
              undo="Rotate", expect=lambda: {"Line2": xf("Line2", rot90)})
+        rot45 = commands._affine(commands._rotation_m3((0.0, 0.0, 1.0), math.radians(45.0)), (1.0, 1.0, 0.0))
+        edit("Rotate Copy (native)", "Rotate", ["c", "1,1,0", "45"], "Rotated 1 copy(ies): Rotate1",
+             undo="Rotate", inserts=1, expect=lambda: {"Rotate1": xf("Line2", rot45)})
+        edit("Rotate UseLastCenter (native)", "Rotate", ["u", "30"], "Rotated 1 object(s)",
+             undo="Rotate", expect=lambda: {"Line2": xf("Line2", rot30)})
+        edit("Rotate Copy + UseLastCenter (native)", "Rotate", ["Copy=Yes", "UseLastCenter", "45"],
+             "Rotated 1 copy(ies): Rotate2", undo="Rotate", inserts=1,
+             expect=lambda: {"Rotate2": xf("Line2", rot45)})
+        st.start_command("Rotate")
+        st.feed_line("1,1,0")
+        st.feed_line("u")
+        check("Rotate: UseLastCenter answers the center of rotation prompt" in st.history[-1],
+              "Rotate UseLastCenter at angle prompt refused natively", st.history[-1])
+        st.cancel()
+        saved_center = commands._AngleCmd._last_axis_points.pop("Rotate", None)
+        try:
+            st.start_command("Rotate")
+            st.feed_line("u")
+            check("Rotate: there is no previous center of rotation yet" in st.history[-1],
+                  "Rotate UseLastCenter without history refused natively", st.history[-1])
+            st.cancel()
+        finally:
+            if saved_center is not None:
+                commands._AngleCmd._last_axis_points["Rotate"] = saved_center
         edit("Scale", "Scale", ["1,2,0", "2.5"], "Scaled 1 object(s)", undo="Scale",
              expect=lambda: {"Line2": xf("Line2", scale)})
         st.start_command("Scale")
@@ -551,6 +617,16 @@ try:
         check(st.active_command.prompt.startswith("Scale factor or first reference point <2.5> ( Copy=No"),
               "Scale: the typed factor is the next default (shown natively)", st.active_command.prompt)
         st.cancel()
+        edit("Scale Enter default", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
+             expect=lambda: {"Line2": xf("Line2", scale)})
+        edit("Scale Copy", "Scale", ["Copy", "1,2,0", "2.5"], "Scaled 1 copy(ies): Scale1", undo="Scale",
+             inserts=1, expect=lambda: {"Scale1": xf("Line2", scale)})
+        edit("Scale Rigid", "Scale", ["Rigid", "1,2,0", "2.5"], "Moved 1 object(s) rigidly", undo="Scale",
+             python=True, handed=True,
+             expect=lambda: {"Line2": xf("Line2", commands._ScaleBase._rigid(scale, obj("Line2").Geometry))})
+        edit("Scale Copy Rigid", "Scale", ["Copy", "Rigid", "1,2,0", "2.5"],
+             "Moved 1 copy(ies) rigidly: Scale2", undo="Scale", python=True, handed=True,
+             expect=lambda: {"Scale2": xf("Line2", commands._ScaleBase._rigid(scale, obj("Line2").Geometry))})
         edit("Mirror", "Mirror", ["0.3,0.7,0", "2.1,-1.9,0"], "Mirrored 1 copy(ies): Mirror1", undo="Mirror",
              inserts=1, expect=lambda: {"Mirror1": xf("Line2", mirror)})
         source, image = obj("Line2").Geometry, obj("Mirror1").Geometry
@@ -586,14 +662,47 @@ try:
               "the mirror copy keeps its source's object colour", (image.ObjectColor, image.ColorSource))
         attrs = obj("Line2").Attributes
         attrs.ObjectColor, attrs.ColorSource = (0, 0, 0, 255), r3.ObjectColorSource.ColorFromLayer
-    edit("Scale Enter default (handed to Python)", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
-         handed=True, expect=lambda: {"Line2": xf("Line2", scale)})
+        mirror_3pt = commands._mirror_xform(
+            (0.0, 0.0, 0.0), cplane.cross((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)))
+        mirror_x = commands._mirror_xform((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+        edit("Mirror Copy=No (in-place)", "Mirror", ["Copy=No", "0.3,0.7,0", "2.1,-1.9,0"],
+             "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror)})
+        edit("Mirror 3Point Copy=No", "Mirror", ["Copy=No", "3Point", "0,0,0", "1,0,0", "0,0,1"],
+             "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror_3pt)})
+        edit("Mirror XAxis Copy=No", "Mirror", ["Copy=No", "XAxis"],
+             "Mirrored 1 object(s)", undo="Mirror", expect=lambda: {"Line2": xf("Line2", mirror_x)})
+    # Combined native policy: the remaining axis/Object modes use real SDK geometry.
+    # Host orchestration is required here; Rust sessions cannot drive Blender display/Undo.
+    from narwhal3d import bridge
+    _fixture_id, fixture = real_add_geometry(r3.Point(r3.Point3d(1, 2, 3)), "MirrorFixture")
+    plane_geom = r3.Brep.CreateFromSurface(r3.PlaneSurface(
+        r3.Plane.WorldXY(), r3.Interval(0, 4), r3.Interval(0, 4)).ToNurbsSurface())
+    _plane_id, plane_name = real_add_geometry(plane_geom, "MirrorPlane")
+    for axis, normal in (("YAxis", (1, 0, 0)), ("ZAxis", (0, 0, 1))):
+        matrix = commands._mirror_xform((0, 0, 0), normal)
+        edit(f"Mirror {axis} combined", "Mirror", ["Copy=No", axis],
+             "Mirrored 1 object(s)", undo="Mirror", select=[fixture],
+             expect=lambda matrix=matrix: {fixture: xf(fixture, matrix)})
+    matrix = commands._mirror_xform((0, 0, 0), (0, 0, 1))
+    edit("Mirror Object combined", "Mirror", ["Copy=No", "Object", plane_name],
+         "Mirrored 1 object(s)", undo="Mirror", select=[fixture],
+         expect=lambda: {fixture: xf(fixture, matrix)})
+    ctx.select_by_names(["Line2"])
+    # The accepted opt-in transform route still has no live preview projection.
+    # Assert honest absence rather than pretending a missing preview was qualified.
+    for command, lines in (("Rotate", ["1,1,0"]), ("Scale", ["1,2,0"]),
+                           ("Mirror", ["0,0,0"])):
+        st.start_command(command)
+        for line in lines:
+            st.feed_line(line)
+        check(st.active_command._native is not None
+              and st.active_command.live_xform((4, 5, 6)) is None,
+              f"{command}: opt-in live preview remains explicitly unimplemented")
+        st.cancel()
     # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.
     unchanged("Scale by zero", "Line", lambda: run("Scale", "1,2,0", "0"),
               "Scale: a scale factor of 0 would collapse the objects to a point")
     check(commands._ScaleBase._sticky_factor.get("Scale") == 0.0, "Scale: the zero factor is remembered as Python does")
-    edit("Rotate Copy (handed to Python)", "Rotate", ["c", "1,1,0", "45"], "Rotated 1 copy(ies): Rotate1",
-         undo="Rotate", handed=True)
     ctx.select_by_names(["Line1"])                       # tagged: Python-owned
     edit("tagged Rotate (NotNative, Python path)", "Rotate", ["0,0,0", "90"], "Rotated 1 object(s)",
          undo="Rotate", python=True)

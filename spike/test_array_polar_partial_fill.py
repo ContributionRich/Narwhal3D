@@ -179,11 +179,13 @@ def _load_isolated_commands_inner():
     bridge_stub.object_by_name = lambda _n: None
     _set_mod("narwhal3d.bridge", bridge_stub)
 
-    native_cmd_stub = types.ModuleType("narwhal3d.native_command")
-    native_cmd_stub.Unsupported = type("Unsupported", (RuntimeError,), {})
-    native_cmd_stub.configured = lambda: False
-    native_cmd_stub.__getattr__ = lambda _name: 0
-    _set_mod("narwhal3d.native_command", native_cmd_stub)
+    for module_name in ("native_document_session", "native_command"):
+        spec = importlib.util.spec_from_file_location(
+            f"narwhal3d.{module_name}", ROOT / "narwhal3d" / f"{module_name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        _set_mod(f"narwhal3d.{module_name}", module)
+        spec.loader.exec_module(module)
 
     nda_stub = types.ModuleType("narwhal3d.native_document_adapter")
     nda_stub.configured = lambda: False
@@ -441,6 +443,11 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
 
     def setUp(self):
         native_array_polar._reset_for_tests()
+
+    def test_native_protocol_is_source_bound(self):
+        self.assertEqual(Path(self.commands.native_command.__file__).resolve(),
+                         (ROOT / "narwhal3d/native_command.py").resolve())
+        self.assertEqual(self.commands.ScaleCmd._native_effects, (10, 11, 13, 14))
 
     def _assert_pts_close(self, actual, expected, tol=1e-12):
         self.assertEqual(len(actual), len(expected))

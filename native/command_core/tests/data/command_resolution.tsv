@@ -1,6 +1,7 @@
 # MEASURED 2026-12-03: state.py resolve_command (AST-extracted, exec'd verbatim) over the live registry.
 # typed (escaped)<TAB>resolved key or -
 # 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
+# 2026-12-11: dy, uy, pramid and prmd re-derived with TruncatedPyramid registered (its name joins the fuzzy candidates, making those four ambiguous).
 a	addtogroup
 b	blendcrv
 c	cageedit
@@ -129,7 +130,7 @@ du	dupborder
 dv	-
 dw	hideswap
 dx	-
-dy	setdisplaymode
+dy	-
 dz	-
 ea	-
 eb	-
@@ -571,7 +572,7 @@ uu	-
 uv	-
 uw	-
 ux	-
-uy	curvethroughpolyline
+uy	-
 uz	-
 va	-
 vb	-
@@ -1230,8 +1231,8 @@ tuctdoe	truncatedcone
 tub	tube
 tbe	-
 pyrami	pyramid
-pramid	pyramid
-prmd	pyramid
+pramid	-
+prmd	-
 srfp	srfpt
 sfpt	-
 sft	-
