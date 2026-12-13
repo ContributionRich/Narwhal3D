@@ -135,6 +135,8 @@ RECIPE_KINDS = {
     "infinite_plane": ("a",),
     # ExtrudeCrv / ExtrudeSrf ToBoundary: exact OCCT boolean split against `boundary`.
     "extrude_to_boundary": ("source", "boundary", "dir"),
+    # ExtrudeCrvToPoint: exact OCCT ruled extrusion of a curve to an apex point.
+    "extrude_to_point": ("profile", "apex"),
     # EdgeSrf -- the Coons surface of 2, 3 or 4 boundary curves (in loop order).
     "edge_surface": ("curves",),
     # Revolve: `profile` (a serialized curve) about the axis through `origin` along

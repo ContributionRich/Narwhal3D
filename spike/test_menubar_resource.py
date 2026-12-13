@@ -294,7 +294,7 @@ def _():
         "menus": len(EXPECTED_MENUS),
         "source": "original",
     }, (data.REPORT, counts)
-    assert counts == {"items": 559, "separators": 21, "popups": 57}, counts
+    assert counts == {"items": 560, "separators": 21, "popups": 57}, counts
 
 
 @check("resource source retains original provenance")

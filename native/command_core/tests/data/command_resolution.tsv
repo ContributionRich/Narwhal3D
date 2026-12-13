@@ -1181,6 +1181,9 @@ etrudesrf	extrudesrf
 extrudecrvtapere	extrudecrvtapered
 etrudecrvtapered	extrudecrvtapered
 etuertprd	extrudecrvtapered
+extrudecrvtopoin	extrudecrvtopoint
+etrudecrvtopoint	extrudecrvtopoint
+etuertpit	extrudecrvtopoint
 shel	shell
 sell	sellast
 sel	selall
