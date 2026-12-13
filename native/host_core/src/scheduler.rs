@@ -78,7 +78,9 @@ pub extern "C" fn nh_task_submit(h: SessionHandle, event: Event) -> TaskResult {
         let Some(generation) = r.generation() else {
             return CAPACITY;
         };
-        let s = r.session(h).unwrap();
+        let Some(s) = r.session(h) else {
+            return STALE;
+        };
         let Some(slot) = insert(
             &mut s.tasks,
             TASK_LIMIT,
@@ -177,7 +179,7 @@ pub extern "C" fn nh_tasks_pump(h: SessionHandle, budget: u32) -> PumpResult {
         if let Err(e) = r.idle_session(h) {
             return e;
         }
-        watermark = r.next - 1;
+        watermark = r.next.saturating_sub(1);
         OK
     });
     if status != OK {
@@ -204,7 +206,14 @@ pub extern "C" fn nh_tasks_pump(h: SessionHandle, budget: u32) -> PumpResult {
             let Some((slot, generation)) = next else {
                 return OK;
             };
-            let task = &mut s.tasks[slot].as_mut().unwrap().value;
+            let Some(task) = s
+                .tasks
+                .get_mut(slot)
+                .and_then(Option::as_mut)
+                .map(|e| &mut e.value)
+            else {
+                return FAILED;
+            };
             task.state = RUNNING;
             picked = Some((slot, generation, task.event));
             for (dest, source) in snapshot.iter_mut().zip(&s.callbacks) {
@@ -227,10 +236,14 @@ pub extern "C" fn nh_tasks_pump(h: SessionHandle, budget: u32) -> PumpResult {
             Ok(mut r) => match r.session(h) {
                 Some(s) => {
                     // Running tasks cannot be released or invalidated while fenced.
-                    let task = get(&mut s.tasks, slot as u32 + 1, generation).unwrap();
-                    task.state = COMPLETED;
                     s.in_flight = false;
-                    OK
+                    match get(&mut s.tasks, slot as u32 + 1, generation) {
+                        Some(task) => {
+                            task.state = COMPLETED;
+                            OK
+                        }
+                        None => FAILED,
+                    }
                 }
                 None => STALE,
             },

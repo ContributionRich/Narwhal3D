@@ -456,8 +456,19 @@ def verify_ui_core_identity(path: Path) -> dict[str, object]:
         "narwhal_ui_cmdbar_abi": 1, "narwhal_ui_completion_abi": 1,
         "narwhal_ui_content_abi": 1, "narwhal_ui_keymap_policy_abi": 1,
         "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_grid_render_abi": 1,
+        "narwhal_ui_sidebar_layout_abi": 1, "narwhal_ui_library_panel_abi": 1,
+        "narwhal_ui_statusbar_abi": 1,
+        "narwhal_ui_object_properties_abi": 1,
+        "narwhal_ui_grid_settings_abi": 1,
+        "narwhal_ui_rebuild_popup_abi": 1,
+        "narwhal_ui_report_panel_abi": 1,
         "narwhal_ui_text_layout_abi": 1,
+        "narwhal_ui_theme_abi": 1, "narwhal_ui_ai_panel_abi": 1,
+        "narwhal_ui_nav_abi": 1, "narwhal_ui_text_layout_abi": 1,
+        "narwhal_ui_orbit_pivot_abi": 1, "narwhal_ui_text_layout_abi": 1,
         "narwhal_ui_theme_abi": 1,
+        "narwhal_ui_theme_abi": 1, "narwhal_ui_toolbar_abi": 1,
+        "narwhal_ui_viewport_chrome_abi": 1,
     })
     if identity["exports"] != UI_CORE_EXPORTS:
         raise VerificationError("Windows ui-core lacks the exact editor/popup/transcript/content ABI exports")
@@ -555,7 +566,7 @@ def verify_pure_core_identity(path: Path) -> dict[str, object]:
         raise VerificationError("Windows pure-core lacks required parser ABI exports")
     if any(identity["exports"].count(name) != 1 for name in PURE_CORE_RETIREMENT_EXPORTS):
         raise VerificationError("Windows pure-core lacks required retirement ABI exports")
-    for name in ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_core_nearest_on_polyline", "narwhal_pure_core_polyline_samples", "narwhal_pure_core_polycurve_samples", "narwhal_pure_core_remove_join_cv_v1",
+    for name in ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_core_nearest_on_polyline", "narwhal_pure_core_line_samples", "narwhal_pure_core_polyline_samples", "narwhal_pure_core_polycurve_samples", "narwhal_pure_core_brep_edge_samples", "narwhal_pure_core_remove_join_cv_v1",
                  "narwhal_pure_core_offset_fit", "narwhal_pure_core_surface_offset", "narwhal_pure_core_surface_grid", "narwhal_pure_core_surface_display_params", "narwhal_pure_core_dxf_approx_points", "narwhal_pure_core_planar_area_centroid",
                  "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_closed_curve_area_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1"):
         if identity["exports"].count(name) != 1:

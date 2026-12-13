@@ -139,10 +139,10 @@ PATCH_INPUTS = (
     "blender_patches/apply_app_drawn.py",
     "blender_patches/apply_cad_boundary_wires.py",
     "blender_patches/apply_deferred_first_present.py",
-    "blender_patches/apply_statusbar_height.py",
+    "blender_patches/apply_statusbar_height.rs",
     "blender_patches/narwhal3d_app_icon.svg",
     "blender_patches/narwhal3d_window_icons.json",
-    "blender_patches/apply_window_overlay.py",
+    "blender_patches/apply_window_overlay.rs",
     "blender_patches/apply_preclose.rs",
     "blender_patches/apply_host_core.rs",
     "blender_patches/apply_native_startup.rs",
@@ -851,6 +851,20 @@ def invoke_appimagetool(
     os.chmod(appimage, 0o755)
 
 
+def sdk_tool(action: str, build: Path, *extra: str) -> None:
+    """Transport only: Rust owns SDK pins, receipt/package hashes and export admission."""
+    command = [
+        "cargo", "run", "--offline", "--quiet", "--manifest-path",
+        str(ROOT / "native/source_tools/Cargo.toml"), "--target-dir",
+        str(ROOT / "artifacts/snapshot-packaging-target"), "--bin", "snapshot-package",
+        "--", action, str(build), *extra,
+    ]
+    try:
+        subprocess.run(command, check=True, timeout=120)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise ReleaseError(f"SDK source verification failed: {exc}") from exc
+
+
 def assemble(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     if not VERSION_RE.fullmatch(args.version):
         raise ReleaseError("--version must contain only letters, digits, dots, underscores, and hyphens")
@@ -866,14 +880,10 @@ def assemble(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     source_root = args.source_root.resolve()
     if args.sdk_source != "stock":
         raise ReleaseError("snapshot SDK is not release-qualified; packaging evidence does not authorize runtime publication")
-    from fetch_locked import sdk_tool, PackagingError
     runtime_dir = args.runtime_dir.resolve()
-    try:
-        sdk_tool("verify-stock", args.sdk_build.resolve(),
-                 str(runtime_dir / "5.2/python/lib/python3.13/site-packages"),
-                 str(runtime_dir / "5.2/python/bin/python3.13"))
-    except PackagingError as exc:
-        raise ReleaseError(str(exc)) from exc
+    sdk_tool("verify-stock", args.sdk_build.resolve(),
+             str(runtime_dir / "5.2/python/lib/python3.13/site-packages"),
+             str(runtime_dir / "5.2/python/bin/python3.13"))
     appimagetool = args.appimagetool.resolve()
     appimage_runtime = args.appimage_runtime.resolve()
     output_dir = args.output_dir.resolve()

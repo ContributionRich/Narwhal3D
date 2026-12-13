@@ -3,7 +3,7 @@
 MEASURED: v4's #command is an HTML input; submission/completion/history are
 separate key handlers. OURS: this adapter delegates editing to TextField.
 Rust decides routing (#211, native/ui_core/ROUTING.md). Python stays only for
-ctypes, the Blender event object and the TextField owner: it snapshots, executes.
+ctypes, the Blender event object and the TextField holder: it snapshots, executes.
 
 ``route(event, bits)`` returns the Rust decision. ``edit(route, event, text,
 clipboard)`` returns None for a non-edit action, else assign result['text'] and
