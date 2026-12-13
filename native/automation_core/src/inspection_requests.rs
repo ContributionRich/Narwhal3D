@@ -291,6 +291,7 @@ mod tests {
                 "narwhal_surface_net_variation",
                 ToolEffectClass::DocumentMutation,
             ),
+            ("narwhal_select", ToolEffectClass::ViewportEffect),
         ] {
             assert_eq!(classify_tool(effectful.0), Some(effectful.1));
             assert!(!inspect.iter().any(|t| t.name == effectful.0));
