@@ -19,8 +19,8 @@
 //! No Python policy loop is retained here, and a missing verifier
 //! fails closed by name.
 
-use sha2::{Digest, Sha256};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -38,15 +38,19 @@ const USAGE_ASSEMBLE: &str =
     "usage: release-orchestrate assemble <package> <stub> <packer> <output> <version> <source-revision> <icon>";
 const USAGE_VERIFY: &str =
     "usage: release-orchestrate --verify-existing <exe> <packer> <version> <source-revision> <icon>";
-const USAGE_VALIDATE_STUB: &str = "usage: release-orchestrate validate-stub <stub> <version> <icon>";
-const USAGE_GENERAL: &str = "usage: release-orchestrate <assemble|--verify-existing|validate-stub> ...";
+const USAGE_VALIDATE_STUB: &str =
+    "usage: release-orchestrate validate-stub <stub> <version> <icon>";
+const USAGE_GENERAL: &str =
+    "usage: release-orchestrate <assemble|--verify-existing|validate-stub> ...";
 
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
     }
     needle.len() <= haystack.len()
-        && haystack.windows(needle.len()).any(|window| window == needle)
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// Fail-closed copy of the shared prerelease policy: only `0.4.x`
@@ -64,7 +68,7 @@ fn validate_preview_version(version: &str) -> Result<(), String> {
     };
     if patch.is_empty()
         || !patch.bytes().all(|b| b.is_ascii_digit())
-        || !(patch == "0" || !patch.starts_with('0'))
+        || (patch != "0" && patch.starts_with('0'))
     {
         return Err(capped());
     }
@@ -84,8 +88,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
     loop {
@@ -109,7 +113,11 @@ struct CapturedOutput {
 /// Run a child to completion with captured output and a hard timeout.
 /// On timeout the child is killed and an error is returned, so no
 /// success path can bypass a hung packer/verifier.
-fn run_capture(mut command: Command, what: &str, timeout_secs: u64) -> Result<CapturedOutput, String> {
+fn run_capture(
+    mut command: Command,
+    what: &str,
+    timeout_secs: u64,
+) -> Result<CapturedOutput, String> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command
         .spawn()
@@ -318,7 +326,7 @@ pub fn validate_stub(stub: &Path, version: &str, icon: &Path) -> Result<(), Stri
         let stale = size == 0
             || offset
                 .checked_add(size)
-                .map_or(true, |end| end > icon_data.len())
+                .is_none_or(|end| end > icon_data.len())
             || !contains_subslice(&data, &icon_data[offset..offset + size]);
         if stale {
             return Err("portable stub has stale or missing native icon resources".into());
@@ -349,7 +357,7 @@ pub fn verify_executable(
     let name_ok = executable
         .file_name()
         .and_then(|n| n.to_str())
-        .map_or(false, |name| name == expected_name);
+        .is_some_and(|name| name == expected_name);
     if !name_ok || executable.is_symlink() {
         return Err(format!("expected a regular {expected_name}"));
     }
@@ -367,15 +375,16 @@ pub fn verify_executable(
     if output.status_code != Some(0) {
         return Err(format!(
             "packer --extract-for-verification exited {}: {}",
-            output.status_code.map_or_else(|| "unknown".to_string(), |c| c.to_string()),
+            output
+                .status_code
+                .map_or_else(|| "unknown".to_string(), |c| c.to_string()),
             String::from_utf8_lossy(&output.stderr).trim_end()
         ));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let identity: Value = serde_json::from_str(&stdout).map_err(|e| {
-        format!("packer --extract-for-verification output is not valid JSON: {e}")
-    })?;
+    let identity: Value = serde_json::from_str(&stdout)
+        .map_err(|e| format!("packer --extract-for-verification output is not valid JSON: {e}"))?;
     if identity.get("version").and_then(Value::as_str) != Some(version)
         || identity.get("source_revision").and_then(Value::as_str) != Some(source)
     {
@@ -437,7 +446,11 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
             validate_preview_version(&version)?;
             let packer = std::fs::canonicalize(packer_arg)
                 .map_err(|e| format!("packer not found: {}: {e}", packer_arg.display()))?;
-            validate_stub(executable, &version, icon)?;
+            // The former Python --verify-existing never ran the stub
+            // check: a real EXE carries the whole payload and exceeds
+            // the 32 MiB stub bound. The icon argument is accepted for
+            // argv compatibility only.
+            let _ = icon;
             verify_executable(executable, &packer, &version, &source_revision)?;
             println!("Extracted portable EXE passed the Windows package gates.");
             Ok(())
@@ -520,7 +533,8 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
 
             let stub_sha256 = sha256_file(stub)?;
             let packer_sha256 = sha256_file(&packer)?;
-            let quote = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
+            let quote =
+                |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
             let receipt = format!(
                 "{{\n  \"schema\": 1,\n  \"version\": {},\n  \"source_revision\": {},\n  \"sha256\": {},\n  \"size\": {},\n  \"stub_sha256\": {},\n  \"packer_sha256\": {},\n  \"extracted_package_verified\": true,\n  \"native_gui_qualified\": false\n}}\n",
                 quote(&version),
@@ -533,7 +547,9 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
             std::fs::write(format!("{}.build.json", output.display()), receipt)
                 .map_err(|e| format!("failed to write build.json: {e}"))?;
 
-            println!("Assembled and verified {output_name}; native Windows acceptance remains required.");
+            println!(
+                "Assembled and verified {output_name}; native Windows acceptance remains required."
+            );
             Ok(())
         }
         Some(other) => Err(format!("unknown release-orchestrate mode: {other}")),
@@ -704,9 +720,7 @@ mod tests {
             &source,
             dir.to_str().unwrap(),
         ]);
-        assert!(run(&args)
-            .unwrap_err()
-            .contains("capped at 0.4.x"));
+        assert!(run(&args).unwrap_err().contains("capped at 0.4.x"));
         let args = argv(&[
             "portable",
             "release-orchestrate",
@@ -766,11 +780,43 @@ mod tests {
     }
 
     #[test]
+    fn verify_existing_admits_a_full_size_executable_past_the_stub_bound() {
+        // A real portable EXE carries the whole payload (> 32 MiB);
+        // --verify-existing must reach the packer, not the stub bound.
+        let dir = test_dir("verify-existing-large");
+        let exe = dir.join("Narwhal_3D-0.4.8-Windows-x86_64.exe");
+        let file = std::fs::File::create(&exe).unwrap();
+        file.set_len(33 * 1024 * 1024).unwrap();
+        let packer = dir.join("packer");
+        std::fs::write(&packer, b"not executable").unwrap();
+        let args = argv(&[
+            "portable",
+            "release-orchestrate",
+            "--verify-existing",
+            exe.to_str().unwrap(),
+            packer.to_str().unwrap(),
+            "0.4.8",
+            &"a".repeat(40),
+            dir.to_str().unwrap(),
+        ]);
+        let error = run(&args).unwrap_err();
+        assert!(!error.contains("bounded regular file"), "{error}");
+    }
+
+    #[test]
     fn preview_version_policy_matches_release_policy() {
         for valid in ["0.4.0", "0.4.8", "0.4.11", "0.4.8-rc.1"] {
             assert!(validate_preview_version(valid).is_ok(), "{valid}");
         }
-        for invalid in ["0.5.0", "0.4.08", "0.4.", "v0.4.8", "0.4.8-", "0.4.8-rc/1", ""] {
+        for invalid in [
+            "0.5.0",
+            "0.4.08",
+            "0.4.",
+            "v0.4.8",
+            "0.4.8-",
+            "0.4.8-rc/1",
+            "",
+        ] {
             assert!(validate_preview_version(invalid).is_err(), "{invalid}");
         }
     }
