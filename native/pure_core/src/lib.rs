@@ -92,6 +92,7 @@ pub mod pointdisplay;
 pub mod polycurve_breaks;
 pub mod polyline_helpers;
 pub mod preview_compute_array;
+pub mod preview_compute_curve;
 pub mod preview_compute_exact_admission;
 pub mod preview_compute_extrudesrf;
 pub mod preview_compute_polycurve_stitch;

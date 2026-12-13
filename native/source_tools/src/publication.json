@@ -948,6 +948,8 @@
       "native/pure_core/tests/preview24_golden.rs",
       "native/pure_core/tests/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_compute_truncatedcone.rs",
+      "native/pure_core/tests/preview_compute_curve.rs",
+      "native/pure_core/src/preview_compute_curve.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_polycurve_stitch.rs",
       "native/pure_core/tests/preview_compute_polycurve_stitch.rs",

@@ -224,17 +224,10 @@ def control_point_curve_polyline(control, max_degree=3,
 
 
 def preview_curve(args, cursor, plane, cmd=None):
-    """`Curve`/`InterpCrv`: the SMOOTH curve the picks define, not the chain.
-
-    The cursor is treated as the next control point, so the curve flexes as you
-    move -- which is what the reference CAD application shows. See `control_point_curve_polyline`.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
+    """`Curve`: display-only smooth curve packet from control picks via required Rust."""
+    from .native_preview import curve_packet
     degree = int(getattr(cmd, "opt", {}).get("Degree", "3"))
-    smooth = control_point_curve_polyline(pts + [cursor], max_degree=degree)
-    return [smooth] if smooth else []
+    return curve_packet(args, cursor, degree, CURVE_PREVIEW_PER_SPAN)
 
 
 def preview_interpcrv(args, cursor, plane):
@@ -1939,11 +1932,24 @@ PREVIEWS_WITH_DOC = {
 
 
 _preview_refusal = None
+_PREVIEW_LOG = logging.getLogger("narwhal3d.preview")
 
 
 def last_preview_refusal():
     """Why the last `segments(...)` call refused/failed to build a preview, or None."""
     return _preview_refusal
+
+
+def _native_preview_error_type():
+    try:
+        from .native_preview import NativePreviewError, PreviewInputError
+        return (NativePreviewError, PreviewInputError)
+    except ImportError:
+        try:
+            from native_preview import NativePreviewError, PreviewInputError
+            return (NativePreviewError, PreviewInputError)
+        except ImportError:
+            return None
 
 
 def segments(name, args, cursor, plane, resolve=None, cmd=None):
@@ -1954,11 +1960,13 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
 
     Unknown commands, a missing cursor, or a command with no preview all yield
     ``[]`` -- "draw nothing" -- so adding previews can never break a command that
-    does not have one. Any preview exception (including required-native
-    ``NativePreviewError`` / ``PreviewInputError``) is still safely caught as ``[]`` while recording a named
-    diagnostic in :func:`last_preview_refusal` and logging a warning on
-    ``narwhal3d.preview`` so an active failure is distinguishable from an ordinary
-    empty stage.
+    does not have one. Any preview exception -- including required-native
+    ``NativePreviewError`` / ``PreviewInputError`` -- is still safely caught as ``[]``
+    to preserve command safety, while recording a named diagnostic in
+    :func:`last_preview_refusal` (reset on every call) and logging a warning on
+    ``narwhal3d.preview``: required-native refusals use the named 888-pattern
+    diagnostic and any other exception is recorded with its type, so an active
+    failure is never indistinguishable from an ordinary empty stage.
     """
     global _preview_refusal
     _preview_refusal = None
@@ -1992,10 +2000,17 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
     except Exception as exc:  # noqa: BLE001
         # A preview is cosmetic: never let it break the command it is previewing,
         # but record and log named refusals/failures so an active failed preview
-        # is never indistinguishable from an ordinary empty stage.
-        reason = f"{key}: {type(exc).__name__}: {exc}"
-        _preview_refusal = reason
-        logging.getLogger("narwhal3d.preview").warning("%s", reason)
+        # is never indistinguishable from an ordinary empty stage. Required-native
+        # failures get the named 888-pattern diagnostic; every other exception is
+        # still recorded with its type, so nothing is silently dropped.
+        native_err = _native_preview_error_type()
+        if native_err is not None and isinstance(exc, native_err):
+            _preview_refusal = f"{key}: {exc}"
+            _PREVIEW_LOG.warning("required native preview failed for %s: %s", key, exc)
+        else:
+            reason = f"{key}: {type(exc).__name__}: {exc}"
+            _preview_refusal = reason
+            _PREVIEW_LOG.warning("%s", reason)
         return []
     return [p for p in (out or []) if p and len(p) >= 2]
 
