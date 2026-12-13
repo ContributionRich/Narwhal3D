@@ -37,6 +37,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.recipe_lineage"
                 | "narwhal.surface_net_variation"
                 | "narwhal.reconcile_resume"
+                | "narwhal.rail_pipe_design"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -119,6 +120,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.reconcile_resume",
                 "Read-only reconciliation report comparing a stale resume capsule's retained object IDs and historical receipts against explicitly authorized current reads. Never bypasses resume refusal or carries authority.",
+            ),
+            (
+                "narwhal.rail_pipe_design",
+                "Compile a draft rail-and-pipe modeling packet from an explicit cubic NURBS or Hermite endpoint/handle rail with constant radius and explicit cap intent. Draft-only: no geometry change, no approval or ticket granted.",
             ),
             (
                 "narwhal.frame",

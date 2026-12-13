@@ -549,7 +549,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_capabilities",
         "narwhal_negative_space_design",
     ];
-    let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
+    let draft_only_tools: [&str; 2] = ["narwhal_surface_net_variation", "narwhal_rail_pipe_design"];
     let host_gated_tools: [&str; 1] = ["narwhal_draft"];
     let legacy_compat_tools: [&str; 5] = [
         "narwhal_propose_circle",

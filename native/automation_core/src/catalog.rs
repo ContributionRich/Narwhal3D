@@ -106,6 +106,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_capabilities".into(),description:"Read the versioned capability manifest: catalog vs host admission, schema-generated modeling variants, digest, limits, blockers, local-review need. Read-only; no authority, no arbitrary commands.".into(),parameters:crate::capability_manifest::schema()});
     tools.push(crate::negative_space_design::definition());
     tools.push(crate::revolved_profile_design::definition());
+    tools.push(crate::rail_pipe_design::definition());
     tools
 }
 pub fn frame_schema() -> Value {
@@ -353,6 +354,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_parameter_answers" {
         return crate::clarified_parameters::validate_answers_args(&call.arguments);
+    }
+    if call.name == "narwhal_rail_pipe_design" {
+        return crate::rail_pipe_design::validate(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);

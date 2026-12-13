@@ -30,6 +30,7 @@ pub mod plan_review;
 pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
+pub mod rail_pipe_design;
 pub mod receipt_timeline;
 pub mod recipe_lineage;
 pub mod resume_capsule;
@@ -298,6 +299,10 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::SurfaceNetVariation { request } = request {
         return surface_net_variation::author_draft(&request);
+    }
+    if let Input::CompileRailPipeDesign { request } = request {
+        let packet = rail_pipe_design::compile(&request)?;
+        return Ok(json!({"status":"rail_pipe_design_compiled","packet":packet}));
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
