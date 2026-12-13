@@ -1607,15 +1607,15 @@ def _run_command_tests():
             sys.modules["narwhal3d.ui"] = ui_stub
             pkg.ui = ui_stub
 
+            class _HeadlessModel:
+                # A plain class (not SimpleNamespace): selection state keys a
+                # WeakKeyDictionary by the model, so it must be weak-referenceable.
+                def _mirror_event(self, *_a, **_k):
+                    return None
+
             def _new_real_ctx():
-                obj = commands.NarwhalContext.__new__(commands.NarwhalContext)
-                obj.model = types.SimpleNamespace(_mirror_event=lambda *_a, **_k: None)
-                obj.counters = {}
-                obj.undo = types.SimpleNamespace(
-                    begin=lambda *_a, **_k: None,
-                    end=lambda *_a, **_k: None,
-                )
-                return obj
+                # The production constructor, with its real UndoStack.
+                return commands.NarwhalContext(_HeadlessModel())
 
             real_ctx = _new_real_ctx()
             _, m_real, d_real = drive(["All=Yes", "3,4,5"], real_ctx)
