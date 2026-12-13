@@ -46,6 +46,7 @@ pub mod curvex_cut_policy;
 pub mod display;
 pub mod display_modes;
 pub mod distribute;
+pub mod divide;
 pub mod dxf;
 pub mod dxf_approx;
 pub mod earclip;

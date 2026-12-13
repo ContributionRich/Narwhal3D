@@ -770,6 +770,7 @@ PURE_SUITES=(
     spike/test_solid_previews.py
     spike/test_primitive_modes.py
     spike/test_t117.py
+    spike/test_divide.py
     spike/test_research13_commands.py
     spike/test_what.py
     spike/test_curve_tools.py
