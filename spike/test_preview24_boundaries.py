@@ -151,6 +151,20 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_truncatedcone_native_input_refusal_remains_visible(self):
+        args = [(0., 0., 0.), float("nan")]
+        cursor = (0., 0., 4.)
+        with self.assertRaises(native.PreviewInputError):
+            preview.preview_truncatedcone(args, cursor, cplane.WORLD_TOP)
+        with self.assertLogs("narwhal3d.preview", level="WARNING"):
+            self.assertEqual(preview.segments("truncatedcone", args, cursor, cplane.WORLD_TOP), [])
+        self.assertIn("truncatedcone", preview.last_preview_refusal() or "")
+        self.assertIn("refused", preview.last_preview_refusal() or "")
+        self.assertEqual(preview.segments("truncatedcone", [], cursor, cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+        self.assertTrue(preview.segments("truncatedcone", [(0., 0., 0.), 3.], cursor, cplane.WORLD_TOP))
+        self.assertIsNone(preview.last_preview_refusal())
+
     def test_truncatedcone_through_segments_and_refusal_boundary(self):
         # 1. Valid stage 2 and stage 3 calls through preview.segments leave refusal None.
         calls_before = native._native_calls

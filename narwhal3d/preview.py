@@ -1967,12 +1967,12 @@ def last_preview_refusal():
 
 def _native_preview_error_type():
     try:
-        from .native_preview import NativePreviewError
-        return NativePreviewError
+        from .native_preview import NativePreviewError, PreviewInputError
+        return (NativePreviewError, PreviewInputError)
     except ImportError:
         try:
-            from native_preview import NativePreviewError
-            return NativePreviewError
+            from native_preview import NativePreviewError, PreviewInputError
+            return (NativePreviewError, PreviewInputError)
         except ImportError:
             return None
 
@@ -1985,7 +1985,7 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
 
     Unknown commands, a missing cursor, or a command with no preview all yield
     ``[]`` -- "draw nothing" -- so adding previews can never break a command that
-    does not have one. Required-native failures (`NativePreviewError`) also return
+    does not have one. Required-native failures (`NativePreviewError` / `PreviewInputError`) also return
     ``[]`` to preserve command safety, while recording a named diagnostic in
     ``last_preview_refusal()`` (reset on every call) and logging a warning.
     """
