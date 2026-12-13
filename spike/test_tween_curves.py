@@ -110,5 +110,36 @@ if mono:
         d0,d1,d2=(prep_a.closest(c.PointAt(c.Domain.T0+u*(c.Domain.T1-c.Domain.T0))).distance for c in (c0,c1,c2))
         if not (d0<d1<d2): mono=False; break
 check(mono,"Refit Number=3 tweens are strictly monotone in distance to curve A")
+def make_lobe_curve(lobes,y_base,amp):
+    crv=r3.NurbsCurve(3,False,4,lobes*6+1); crv.Points[0]=r3.Point4d(0.0,y_base,0.0,1.0)
+    idx=1
+    for k in range(lobes):
+        x0=float(k)
+        for x,y in ((x0+0.15,y_base),(x0+0.35,y_base+amp),(x0+0.5,y_base+amp),
+                    (x0+0.65,y_base+amp),(x0+0.85,y_base),(x0+1.0,y_base)):
+            crv.Points[idx]=r3.Point4d(x,y,0.0,1.0); idx+=1
+    knots=[0.0,0.0,0.0]
+    for k in range(lobes):
+        if k>0: knots.extend([float(k)]*3)
+        knots.extend([k+0.5]*3)
+    knots.extend([float(lobes)]*3)
+    for i,kv in enumerate(knots): crv.Knots[i]=kv
+    return crv
+lobe_a199,lobe_b199=make_lobe_curve(199,0.0,1.5),make_lobe_curve(199,10.0,1.5)
+lctx=Ctx(); lctx.model=model.NarwhalModel(); lctx.made=[]
+lctx.model.add_object(lobe_a199,"LA",0); lctx.model.add_object(lobe_b199,"LB",0)
+lcmd=commands.TweenCurvesCmd(); lcmd.args=["LA","LB"]; lcmd.opt["Number"]=1; lcmd.opt["MatchMethod"]="Refit"
+lmsg,ldone=lcmd.execute(lctx)
+check(ldone and not lctx.made and "could not converge" in lmsg,
+      f"Refit refuses 199-lobe between-samples excursion instead of accepting straight line ({lmsg!r})")
+lobe_a19,lobe_b19=make_lobe_curve(19,0.0,0.8),make_lobe_curve(19,10.0,0.8)
+ref_lobe=tween.refit_tweens(lobe_a19,lobe_b19,1,tolerance=tol,sample_number=20)[0]
+prep_rl=nearest.PreparedCurve(ref_lobe)
+peak_err=max(prep_rl.closest(r3.Point3d(0.5*(lobe_a19.PointAt(k+0.5).X+lobe_b19.PointAt(k+0.5).X),
+                                        0.5*(lobe_a19.PointAt(k+0.5).Y+lobe_b19.PointAt(k+0.5).Y),
+                                        0.5*(lobe_a19.PointAt(k+0.5).Z+lobe_b19.PointAt(k+0.5).Z))).distance
+             for k in range(19))
+check(len(ref_lobe.Points)>4 and peak_err<=tol,
+      f"Refit adaptively captures missed 19-lobe excursions within tolerance ({peak_err:.6g} <= {tol})")
 for ok,label in checks: print(f"[{'PASS' if ok else 'FAIL'}] {label}")
 failed=sum(not x for x,_ in checks); print(f"\n{len(checks)-failed}/{len(checks)} passed"); raise SystemExit(1 if failed else 0)

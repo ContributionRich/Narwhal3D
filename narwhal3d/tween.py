@@ -5,6 +5,8 @@ interpolation semantics; no tessellated geometry or replacement kernel is used.
 """
 from __future__ import annotations
 
+import math
+
 import rhino3dm as r3
 
 from . import native_tween
@@ -43,17 +45,36 @@ def sample_point_tweens(first, second, number=1, sample_number=100, flip=False):
 
 def refit_tweens(first, second, number=1, tolerance=0.01, flip=False, sample_number=200):
     """Tween equal-arc-length samples and refit to degree-3 uniform NURBS within tolerance."""
+    from . import nurbs_data
     number, sample_number = int(number), int(sample_number)
     tolerance = float(tolerance)
-    if number < 1 or tolerance <= 0.0:
-        raise ValueError("Number must be >= 1 and tolerance must be > 0")
+    if (
+        number < 1
+        or not 2 <= sample_number <= 9999
+        or not math.isfinite(tolerance)
+        or tolerance <= 0.0
+    ):
+        raise ValueError("Number must be >= 1, SampleNumber must be 2..9999, and tolerance must be > 0")
     a, b = first.ToNurbsCurve(), second.ToNurbsCurve()
     if flip:
         b.Reverse()
     closed = bool(a.IsClosed and b.IsClosed)
     pa, pb = _equal_arc_samples(a, sample_number), _equal_arc_samples(b, sample_number)
-    ctrl_rows, knots = native_tween.refit(
-        pa, pb, number, degree=3, tolerance=tolerance, closed=closed
+    try:
+        candidate = native_tween.refit(
+            pa, pb, number, degree=3, tolerance=tolerance, closed=closed
+        )
+    except ValueError:
+        candidate = None
+    ctrl_rows, knots = native_tween.refit_nurbs(
+        nurbs_data.arrays(a),
+        nurbs_data.arrays(b),
+        number,
+        degree=3,
+        tolerance=tolerance,
+        closed=closed,
+        initial_samples=sample_number,
+        candidate=candidate,
     )
     curves = []
     for ctrl in ctrl_rows:

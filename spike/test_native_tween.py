@@ -208,6 +208,90 @@ class TweenHost(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid Tween point width"):
             native.refit(jagged, tri_b, 1, degree=1, tolerance=0.01, closed=True)
 
+    @staticmethod
+    def _lobe_nurbs_data(lobes, y_base, amp):
+        cvs = [0.0, y_base, 0.0, 1.0]
+        for k in range(lobes):
+            x0 = float(k)
+            cvs.extend([
+                x0 + 0.15, y_base, 0.0, 1.0,
+                x0 + 0.35, y_base + amp, 0.0, 1.0,
+                x0 + 0.5, y_base + amp, 0.0, 1.0,
+                x0 + 0.65, y_base + amp, 0.0, 1.0,
+                x0 + 0.85, y_base, 0.0, 1.0,
+                x0 + 1.0, y_base, 0.0, 1.0,
+            ])
+        knots = [0.0, 0.0, 0.0]
+        for k in range(lobes):
+            if k > 0:
+                knots.extend([float(k)] * 3)
+            knots.extend([k + 0.5] * 3)
+        knots.extend([float(lobes)] * 3)
+        return (4, False, knots, cvs)
+
+    def test_refit_nurbs_between_samples_excursion_and_adaptive_refit(self):
+        # 199 translated lobes with 200 equal-length samples: straight-line candidate y=5.0
+        # has zero sampled error on 200 trough points, yet exact qualification must reject it.
+        a199 = self._lobe_nurbs_data(199, 0.0, 1.5)
+        b199 = self._lobe_nurbs_data(199, 10.0, 1.5)
+        straight_cand = (
+            [[(0.0, 5.0, 0.0), (66.0, 5.0, 0.0), (133.0, 5.0, 0.0), (199.0, 5.0, 0.0)]],
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        with self.assertRaisesRegex(ValueError, "Refit could not converge within document tolerance"):
+            native.refit_nurbs(
+                a199, b199, 1, degree=3, tolerance=0.01, closed=False,
+                initial_samples=200, candidate=straight_cand,
+            )
+
+        # 19 translated lobes with 20 equal-length samples: straight-line candidate y=5.0
+        # must be rejected and adaptively refined to capture the 0.8-unit excursions.
+        a19 = self._lobe_nurbs_data(19, 0.0, 0.8)
+        b19 = self._lobe_nurbs_data(19, 10.0, 0.8)
+        straight19 = (
+            [[(0.0, 5.0, 0.0), (6.0, 5.0, 0.0), (13.0, 5.0, 0.0), (19.0, 5.0, 0.0)]],
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        ctrls, knots = native.refit_nurbs(
+            a19, b19, 1, degree=3, tolerance=0.01, closed=False,
+            initial_samples=20, candidate=straight19,
+        )
+        self.assertGreater(len(ctrls[0]), 4)
+        self.assertEqual(len(knots), len(ctrls[0]) + 2)
+
+    @unittest.skipIf(r3 is None, "rhino3dm unavailable")
+    def test_refit_tweens_between_samples_excursion(self):
+        from narwhal3d import nearest
+
+        def make_lobe_curve(lobes, y_base, amp):
+            order, _, knots, cvs = self._lobe_nurbs_data(lobes, y_base, amp)
+            crv = r3.NurbsCurve(3, False, order, len(cvs) // 4)
+            for i in range(len(cvs) // 4):
+                crv.Points[i] = r3.Point4d(cvs[4 * i], cvs[4 * i + 1], cvs[4 * i + 2], cvs[4 * i + 3])
+            for i, k in enumerate(knots):
+                crv.Knots[i] = k
+            return crv
+
+        a199 = make_lobe_curve(199, 0.0, 1.5)
+        b199 = make_lobe_curve(199, 10.0, 1.5)
+        with self.assertRaisesRegex(ValueError, "Refit could not converge within document tolerance"):
+            tween.refit_tweens(a199, b199, 1, tolerance=0.01)
+
+        a19 = make_lobe_curve(19, 0.0, 0.8)
+        b19 = make_lobe_curve(19, 10.0, 0.8)
+        tol = 0.01
+        refitted = tween.refit_tweens(a19, b19, 1, tolerance=tol, sample_number=20)[0]
+        self.assertGreater(len(refitted.Points), 4)
+        prep_r = nearest.PreparedCurve(refitted)
+        for k in range(19):
+            t = k + 0.5
+            mid_pt = r3.Point3d(
+                0.5 * (a19.PointAt(t).X + b19.PointAt(t).X),
+                0.5 * (a19.PointAt(t).Y + b19.PointAt(t).Y),
+                0.5 * (a19.PointAt(t).Z + b19.PointAt(t).Z),
+            )
+            self.assertLessEqual(prep_r.closest(mid_pt).distance, tol)
+
 
 if __name__ == "__main__":
     unittest.main()
