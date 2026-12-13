@@ -177,6 +177,8 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     "narwhal_section_curve_family",
     "narwhal_loft_input_report",
     "narwhal_context_pack",
+    // #881: the model schema already embeds the complete operation schemas.
+    "narwhal_operations",
 ];
 
 /// Current agent surface. Legacy Box/proposal/plan schemas remain available to

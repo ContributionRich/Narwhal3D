@@ -133,9 +133,10 @@ fn inspect_mixed_turn_allows_exact_read_and_refuses_build_mode_cylinder() {
     assert_eq!(ready["turn_intent"], "inspect");
 
     // Provider request must offer ONLY read-only agent tools: the API12 catalog
-    // has 18, and the bounded default envelope omits narwhal_capabilities (aidr).
+    // has 18, and the bounded default envelope omits the subset-only
+    // narwhal_capabilities and narwhal_operations (#881 + aidr, one list).
     let offered_tools = ready["body"]["tools"].as_array().unwrap();
-    assert_eq!(offered_tools.len(), 17);
+    assert_eq!(offered_tools.len(), 16);
     let offered_names: Vec<&str> = offered_tools
         .iter()
         .map(|t| t["function"]["name"].as_str().unwrap())

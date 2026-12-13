@@ -108,6 +108,7 @@ pub fn classify_tool(name: &str) -> Option<ToolEffectClass> {
         | "narwhal_create_cylinder"
         | "narwhal_create_cone"
         | "narwhal_negative_space_design"
+        | "narwhal_revolved_profile_design"
         | "narwhal_parameter_template"
         | "narwhal_parameter_answers"
         | "narwhal_surface_net_variation"
@@ -239,7 +240,7 @@ mod tests {
         let normal = allowed_agent_definitions(TurnIntent::Normal);
         let inspect = allowed_agent_definitions(TurnIntent::Inspect);
         // API12 catalog (aidr): agent tools and their read-only subset.
-        assert_eq!(normal.len(), 33);
+        assert_eq!(normal.len(), 34);
         assert_eq!(inspect.len(), 24);
         for read_tool in [
             "narwhal_application_info",
@@ -281,6 +282,10 @@ mod tests {
             ("narwhal_create_cylinder", ToolEffectClass::DocumentMutation),
             (
                 "narwhal_negative_space_design",
+                ToolEffectClass::DocumentMutation,
+            ),
+            (
+                "narwhal_revolved_profile_design",
                 ToolEffectClass::DocumentMutation,
             ),
             (

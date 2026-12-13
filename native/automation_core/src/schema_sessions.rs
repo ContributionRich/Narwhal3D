@@ -351,14 +351,10 @@ impl SchemaSession {
                 // OURS: keep the legacy FullCatalog admission contract, but bound
                 // its provider envelope. Discovery remains available via the host
                 // API or an explicit negotiated subset; do not raise the ceiling.
-                if tools.len() > MAX_SUBSET_TOOLS {
-                    tools.retain(|tool| !catalog::SUBSET_ONLY_TOOLS.contains(&tool.name.as_str()));
-                }
-                // The model schema already includes the complete operation schemas.
-                // Keep discovery negotiable without raising the provider ceiling.
-                if tools.len() > MAX_SUBSET_TOOLS {
-                    tools.retain(|tool| tool.name != "narwhal_operations");
-                }
+                // One mechanism (#881 + aidr): every SUBSET_ONLY_TOOLS entry,
+                // including narwhal_capabilities and narwhal_operations, stays
+                // negotiable but is never in the default envelope.
+                tools.retain(|tool| !catalog::SUBSET_ONLY_TOOLS.contains(&tool.name.as_str()));
                 if tools.len() > MAX_SUBSET_TOOLS {
                     return Err("tool_subset_required");
                 }
@@ -614,6 +610,14 @@ mod tests {
         let all = catalog::agent_definitions();
         let (tools, pin, _) = SchemaSession::new().plan_turn(true, None, None).unwrap();
         assert!(tools.len() <= MAX_SUBSET_TOOLS);
+        // 34 agent tools minus 10 explicit subset-only tools.
+        assert_eq!(tools.len(), all.len() - catalog::SUBSET_ONLY_TOOLS.len());
+        assert_eq!(tools.len(), 24);
+        assert!(
+            tools
+                .iter()
+                .any(|t| t.name == crate::revolved_profile_design::TOOL_NAME)
+        );
         assert_eq!(pin.tool_count, tools.len());
         assert_eq!(pin.mode, SubsetPinMode::FullCatalog);
         let offered: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
