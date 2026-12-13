@@ -370,8 +370,9 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     });
     let mut got = native(&on);
     got.sort_by_key(|(_, id)| *id as u32);
-    let want: Vec<(String, CommandId)> = (1..)
-        .map_while(CommandId::from_raw)
+    // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
+    let want: Vec<(String, CommandId)> = (1..=256)
+        .filter_map(CommandId::from_raw)
         .map(|id| (format!("{id:?}").to_lowercase(), id))
         .collect();
     // Data-driven: a new CommandId (Line, Copy, ...) fails here until NATIVE has its row.

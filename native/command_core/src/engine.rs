@@ -17,9 +17,10 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::polygon::{self, PolygonState};
 use crate::protocol::{
-    Arg, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec, Protocol,
-    Step, StepKind, Value,
+    Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec,
+    Protocol, Step, StepKind, Value,
 };
 use crate::text;
 use std::sync::{Arc, OnceLock};
@@ -41,6 +42,7 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Polygon = 19,
 }
 
 impl CommandId {
@@ -59,6 +61,7 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            19 => Some(Self::Polygon),
             _ => None,
         }
     }
@@ -356,6 +359,7 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            Self::Polygon => polygon::descriptor(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -435,7 +439,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (16, "Arc"),
     (17, "Ellipse"),
     (18, "ExtrudeCrv"),
-    (19, "Polygon"),
     (20, "BooleanUnion"),
     (21, "BooleanDifference"),
     (22, "BooleanIntersection"),
@@ -451,8 +454,6 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (17, "CreateArc"),
     (18, "CreateEllipse"),
     (19, "ExtrudeCrv"),
-    (20, "CreatePolygon"),
-    (21, "CreatePolygonPolyline"),
     (22, "BooleanUnion"),
     (23, "BooleanDifference"),
     (24, "BooleanIntersection"),
@@ -500,6 +501,14 @@ pub enum EffectKind {
     /// Rigid scaling copies (#226): `nc_session_effect_points` gives the scale matrix's four
     /// columns; each copy translates by the image of its bounding-box centre. APPLIED(names).
     CopyRigidTransformed = 14,
+    /// One exact regular polygon (#321, center Inscribed/Circumscribed): `nc_session_effect_points`
+    /// gives `{center, frame x axis, frame y axis, {radius, sides, inscribed_flag}}`;
+    /// the reply/claim `point` is `center`.
+    CreatePolygon = 20,
+    /// One exact closed polygon polyline (#321, Edge or Star): `nc_session_effect_points`
+    /// gives the closed world vertices (`n + 1` for Edge, `2*n + 1` for Star);
+    /// the reply/claim `point` is the first vertex.
+    CreatePolygonPolyline = 21,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -523,6 +532,21 @@ pub enum Payload {
     /// Names and the scale matrix's columns for Rigid scaling in place / copied (#226).
     RigidTransformObjects(Vec<String>, [[f64; 3]; 4]),
     CopyRigidTransformed(Vec<String>, [[f64; 3]; 4]),
+    /// Center-mode regular polygon: center, oriented x/y axes, planar radius, side count, inscribed.
+    CreatePolygon {
+        center: [f64; 3],
+        x: [f64; 3],
+        y: [f64; 3],
+        radius: f64,
+        sides: u32,
+        inscribed: bool,
+    },
+    /// Edge or Star closed polygon polyline vertices, side count, and whether it is a star.
+    CreatePolygonPolyline {
+        points: Vec<[f64; 3]>,
+        sides: u32,
+        star: bool,
+    },
     Execute(Vec<Arg>),
 }
 
@@ -554,6 +578,8 @@ impl Effect {
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
             Payload::RigidTransformObjects(..) => EffectKind::RigidTransformObjects,
             Payload::CopyRigidTransformed(..) => EffectKind::CopyRigidTransformed,
+            Payload::CreatePolygon { .. } => EffectKind::CreatePolygon,
+            Payload::CreatePolygonPolyline { .. } => EffectKind::CreatePolygonPolyline,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -710,6 +736,10 @@ pub struct Session {
     frame: [[f64; 3]; 2],
     /// Circle (#220): mode, size-mode and Vertical state.
     circle: CircleState,
+    /// The active CPlane at the latest input (used by `Polygon` for planar projection).
+    cplane: CPlane,
+    /// `Polygon` family state (#321).
+    polygon: PolygonState,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -754,6 +784,8 @@ impl Session {
             mirror_plane: None,
             frame: [ctx.cplane.x, ctx.cplane.y],
             circle: CircleState::default(),
+            cplane: ctx.cplane,
+            polygon: PolygonState::default(),
         };
         session.after(0, step)
     }
@@ -774,6 +806,14 @@ impl Session {
         self.state == State::Finished
     }
 
+    /// Snapshot of live `Polygon` session state for host preview/UI constraint glue.
+    pub fn polygon_state(&self) -> Result<polygon::StateSnapshot, Error> {
+        if self.command != Some(CommandId::Polygon) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.polygon.snapshot(&self.protocol))
+    }
+
     fn name(&self) -> &str {
         &self.protocol.descriptor().name
     }
@@ -790,7 +830,14 @@ impl Session {
             _ => None,
         };
         let prompt = if self.state == State::Active {
-            self.protocol.prompt_with_base(self.first_prompt())
+            if self.command == Some(CommandId::Polygon) {
+                self.protocol.prompt_with_base_and_options(
+                    self.polygon.step_prompt(&self.protocol),
+                    Some(&polygon::SHOWN_OPTIONS),
+                )
+            } else {
+                self.protocol.prompt_with_base(self.first_prompt())
+            }
         } else {
             String::new()
         };
@@ -881,6 +928,21 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Polygon) => {
+                        match self.polygon.build_effect(&self.protocol, &self.cplane) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) => {
@@ -1571,8 +1633,13 @@ impl Session {
             revision,
             normal: ctx.cplane.z,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
             ..self.clone()
         };
+        if self.command == Some(CommandId::Polygon) {
+            let step = next.polygon.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
                 if let Some(option) = self.protocol.peek_option(t, ctx) {
@@ -2027,6 +2094,20 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y], _) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::CreatePolygon {
+                center,
+                x,
+                y,
+                radius,
+                sides,
+                inscribed,
+            } => vec![
+                center,
+                x,
+                y,
+                [radius, sides as f64, if inscribed { 1.0 } else { 0.0 }],
+            ],
+            Payload::CreatePolygonPolyline { ref points, .. } => points.clone(),
             _ => Vec::new(),
         })
     }
@@ -2056,7 +2137,11 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreatePolygon
+                | EffectKind::CreatePolygonPolyline
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }
@@ -2165,20 +2250,35 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                let message = if let Payload::CreateCircle(_, radius, _, vertical) = pending.payload
-                {
-                    if vertical {
+                let message = match &pending.payload {
+                    Payload::CreateCircle(_, radius, _, true) => {
                         // MEASURED `CircleCmd._vertical_circle_at`:
                         // f"Created {display_name} (vertical, r={_num(r)})".
-                        format!("Created {text} (vertical, r={})", text::format_num(radius))
-                    } else {
-                        // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
-                        format!("Created {text} (r={})", text::format_g(radius))
+                        format!("Created {text} (vertical, r={})", text::format_num(*radius))
                     }
-                } else if creates {
-                    format!("Created {text}")
-                } else {
-                    text.to_owned()
+                    Payload::CreateCircle(_, radius, _, false) => {
+                        // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
+                        format!("Created {text} (r={})", text::format_g(*radius))
+                    }
+                    Payload::CreatePolygon { radius, sides, .. } => {
+                        // MEASURED `PolygonCmd.execute`: f"Created {name} ({sides} sides, r={radius:g})".
+                        format!(
+                            "Created {text} ({sides} sides, r={})",
+                            text::format_g(*radius)
+                        )
+                    }
+                    Payload::CreatePolygonPolyline {
+                        sides, star: true, ..
+                    } => {
+                        format!("Created {text} ({sides}-point star)")
+                    }
+                    Payload::CreatePolygonPolyline {
+                        sides, star: false, ..
+                    } => {
+                        format!("Created {text} ({sides} sides, by edge)")
+                    }
+                    _ if creates => format!("Created {text}"),
+                    _ => text.to_owned(),
                 };
                 (Transition::Done, message)
             }

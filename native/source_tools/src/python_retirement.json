@@ -3864,6 +3864,35 @@
       },
       "issue": 827,
       "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+    },
+    {
+      "id": "polygon-command-family",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PolygonCmd._validated_num_sides",
+        "PolygonCmd.on_option_set",
+        "PolygonCmd.on_mode",
+        "PolygonCmd._edge_polygon",
+        "PolygonCmd._enter_default",
+        "PolygonCmd._star_polygon",
+        "PolygonCmd.execute"
+      ],
+      "bytes": 6890,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/polygon.rs nc_session_create/nc_session_feed/nc_session_polygon_state (CommandId::Polygon)",
+      "status": "retired",
+      "reachable": "none: PolygonCmd runs unconditionally through native_command.Session(COMMAND_POLYGON); missing or stale application_core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/polygon.rs",
+          "spike/test_polygon_behavior.py"
+        ],
+        "mutants": [
+          "native/command_core/src/polygon.rs drop active CPlane transform (cplane.vector_to_world replaced with world axes): polygon_mode_inscribed_circumscribed_and_tilted_cplane_frame and host tilted-CPlane tests RED"
+        ]
+      },
+      "issue": 321,
+      "note": "Retired PolygonCmd Python step/option policy, NumSides validation, Inscribed/Circumscribed/Edge/Star transitions, and CPlane vertex/frame computation into native/command_core/src/polygon.rs. Thin PolygonCmd host adapter remains for UI/preview state sync, ctx._polygon_num_sides memory, single Undo boundary, and exact rhino3dm curve creation via bridge.make_polygon / bridge.make_polyline."
     }
   ]
 }
