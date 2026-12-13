@@ -2081,55 +2081,58 @@ mod tests {
         assert_eq!(code, -1);
     }
 
+    fn read_abi_status_and_reason(data: &[u8], sample_metadata: &[u8]) -> (i32, usize, String) {
+        let mut required = 999usize;
+        // SAFETY: data and sample_metadata are live slices; required is a live usize.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                data.as_ptr(),
+                data.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        let mut err_len = 0usize;
+        // SAFETY: as above.
+        let err_code = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                data.as_ptr(),
+                data.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut err_len,
+            )
+        };
+        assert_eq!(err_code, 1);
+        let mut buf = vec![0u8; err_len];
+        // SAFETY: buf addresses err_len writable bytes.
+        let err_code2 = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                data.as_ptr(),
+                data.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut err_len,
+            )
+        };
+        assert_eq!(err_code2, 0);
+        (code, required, String::from_utf8(buf).unwrap())
+    }
+
     #[test]
     fn test_20_reader_abi_malformed_and_unsupported_status_codes() {
         let legacy = crate::reader::tests::LEGACY_RIFF_BYTES;
         let sample_metadata = metadata(&package_request()).unwrap();
 
-        let read_status_and_reason = |data: &[u8]| -> (i32, usize, String) {
-            let mut required = 999usize;
-            // SAFETY: data and sample_metadata are live slices; required is a live usize.
-            let code = unsafe {
-                super::narwhal_cdr_v15_read(
-                    data.as_ptr(),
-                    data.len(),
-                    sample_metadata.as_ptr(),
-                    sample_metadata.len(),
-                    std::ptr::null_mut(),
-                    0,
-                    &mut required,
-                )
-            };
-            let mut err_len = 0usize;
-            // SAFETY: as above.
-            let err_code = unsafe {
-                super::narwhal_cdr_v15_read_error(
-                    data.as_ptr(),
-                    data.len(),
-                    sample_metadata.as_ptr(),
-                    sample_metadata.len(),
-                    std::ptr::null_mut(),
-                    0,
-                    &mut err_len,
-                )
-            };
-            assert_eq!(err_code, 1);
-            let mut buf = vec![0u8; err_len];
-            // SAFETY: buf addresses err_len writable bytes.
-            let err_code2 = unsafe {
-                super::narwhal_cdr_v15_read_error(
-                    data.as_ptr(),
-                    data.len(),
-                    sample_metadata.as_ptr(),
-                    sample_metadata.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &mut err_len,
-                )
-            };
-            assert_eq!(err_code2, 0);
-            (code, required, String::from_utf8(buf).unwrap())
-        };
+        let read_status_and_reason =
+            |data: &[u8]| read_abi_status_and_reason(data, &sample_metadata);
 
         // Truncated RIFF -> -2, required == 0.
         let truncated = &legacy[..legacy.len() - 1];
@@ -2173,5 +2176,74 @@ mod tests {
         let (code, req, reason) = read_status_and_reason(&mixed);
         assert_eq!((code, req), (-2, 0));
         assert_eq!(reason, "the CDR contains an unsupported non-curve object");
+    }
+
+    #[test]
+    fn test_20_reader_abi_riff_depth_boundary_and_valid_control() {
+        let sample_metadata = metadata(&package_request()).unwrap();
+        let frozen_limit = crate::reader::tests::FROZEN_RIFF_DEPTH_LIMIT;
+
+        // Valid boundary control: 256 nested LIST levels on a complete drawing succeeds via ABI.
+        let valid_at_limit = crate::reader::tests::legacy_riff_with_nested_list(frozen_limit);
+        let mut required = 0usize;
+        // SAFETY: valid_at_limit and sample_metadata are live slices; required is a live usize.
+        let size_code = unsafe {
+            super::narwhal_cdr_v15_read(
+                valid_at_limit.as_ptr(),
+                valid_at_limit.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!(size_code, 1);
+        assert!(required >= 2);
+        let mut out = vec![0u8; required];
+        // SAFETY: out addresses `required` writable bytes.
+        let read_code = unsafe {
+            super::narwhal_cdr_v15_read(
+                valid_at_limit.as_ptr(),
+                valid_at_limit.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut required,
+            )
+        };
+        assert_eq!(read_code, 0);
+        let decoded: serde_json::Value = serde_json::from_slice(&out[..required]).unwrap();
+        assert_eq!(decoded["width_mm"], 100.0);
+        assert_eq!(decoded["height_mm"], 80.0);
+        assert_eq!(decoded["objects"].as_array().unwrap().len(), 2);
+
+        let mut err_required = 999usize;
+        // SAFETY: valid_at_limit and sample_metadata are live slices; err_required is live.
+        let no_err_code = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                valid_at_limit.as_ptr(),
+                valid_at_limit.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut err_required,
+            )
+        };
+        assert_eq!((no_err_code, err_required), (-5, 0));
+
+        // Over-limit fixed inputs (257 and 258 levels): ABI must return -2 with exact reason.
+        let over_cases = [
+            crate::reader::tests::legacy_riff_with_nested_list(frozen_limit + 1),
+            crate::reader::tests::nested_riff_with_depth(frozen_limit + 1),
+            crate::reader::tests::malformed_nested_riff(),
+        ];
+        for over in over_cases {
+            let (code, req, reason) = read_abi_status_and_reason(&over, &sample_metadata);
+            assert_eq!((code, req), (-2, 0));
+            assert_eq!(reason, "CDR RIFF nesting is too deep");
+        }
     }
 }

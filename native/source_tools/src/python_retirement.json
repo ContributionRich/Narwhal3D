@@ -631,12 +631,15 @@
           "native/cdr_core/src/reader.rs::test_20_fixture_calibration_pins_counts_schema_and_hashes_and_rejects_tampering",
           "native/cdr_core/src/reader.rs::test_20_legacy_fixture_matches_hand_derived_drawing_and_frozen_python_capture",
           "native/cdr_core/src/reader.rs::test_20_malformed_riff_reasons_match_all_recorded_python_capture_rows",
+          "native/cdr_core/src/reader.rs::test_20_riff_depth_boundary_uses_frozen_limit_and_allows_valid_boundary",
           "native/cdr_core/src/lib.rs::test_20_reader_abi_sizing_canary_and_null_pointer_guards",
-          "native/cdr_core/src/lib.rs::test_20_reader_abi_malformed_and_unsupported_status_codes"
+          "native/cdr_core/src/lib.rs::test_20_reader_abi_malformed_and_unsupported_status_codes",
+          "native/cdr_core/src/lib.rs::test_20_reader_abi_riff_depth_boundary_and_valid_control"
         ],
         "mutants": [
           "native/cdr_core/src/reader.rs padding-byte refusal text changed: frozen Python-reason parity check RED",
           "native/cdr_core/src/reader.rs non-curve refusal text changed: Rust unit tests RED",
+          "native/cdr_core/src/reader.rs MAX_DEPTH raised 256 -> 512: raw decoder and reader ABI fixed-depth tests RED",
           "narwhal3d/native_cdr.py explicit NARWHAL_CDR_CORE no longer exclusive: missing-library refusal check RED",
           "narwhal3d/cdr_reader.py library absence converted to CDRReadError: missing-library refusal check RED",
           "narwhal3d/native_cdr.py narwhal_cdr_v15_read_error dropped from required exports: stale-library refusal check RED"

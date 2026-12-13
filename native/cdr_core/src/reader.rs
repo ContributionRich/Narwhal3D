@@ -808,7 +808,7 @@ pub fn decode(riff: &[u8], metadata: &[u8]) -> Result<Drawing, String> {
 pub(crate) mod tests {
     use super::{
         collect_objects, decode, inflate, layer_name, mcfg_dimensions, object, outlines, path_data,
-        records, Node, MAX_DEPTH, MAX_LAYER_NAME_BYTES,
+        records, Node, MAX_LAYER_NAME_BYTES,
     };
     use flate2::{write::ZlibEncoder, Compression};
     use std::collections::BTreeMap;
@@ -1056,14 +1056,24 @@ pub(crate) mod tests {
         out
     }
 
-    pub(crate) fn malformed_nested_riff() -> Vec<u8> {
+    // Independent frozen depth limit (matching retired Python fixture `RIFF_DEPTH_LIMIT = 256`);
+    // intentionally decoupled from production `MAX_DEPTH` so raising or removing the limit
+    // cannot resize these test inputs.
+    pub(crate) const FROZEN_RIFF_DEPTH_LIMIT: usize = 256;
+
+    fn nested_nest_chunk(levels: usize) -> Vec<u8> {
         let mut nested = riff_chunk(b"JUNK", b"");
-        for _ in 0..(MAX_DEPTH + 2) {
+        for _ in 0..levels {
             let mut payload = Vec::with_capacity(4 + nested.len());
             payload.extend_from_slice(b"nest");
             payload.extend_from_slice(&nested);
             nested = riff_chunk(b"LIST", &payload);
         }
+        nested
+    }
+
+    pub(crate) fn nested_riff_with_depth(levels: usize) -> Vec<u8> {
+        let nested = nested_nest_chunk(levels);
         let mut body = Vec::new();
         body.extend_from_slice(b"CDRF");
         body.extend_from_slice(&riff_chunk(b"vrsn", &1500u16.to_le_bytes()));
@@ -1072,6 +1082,20 @@ pub(crate) mod tests {
         out.extend_from_slice(b"RIFF");
         out.extend_from_slice(&(body.len() as u32).to_le_bytes());
         out.extend_from_slice(&body);
+        out
+    }
+
+    pub(crate) fn malformed_nested_riff() -> Vec<u8> {
+        nested_riff_with_depth(FROZEN_RIFF_DEPTH_LIMIT + 2)
+    }
+
+    pub(crate) fn legacy_riff_with_nested_list(levels: usize) -> Vec<u8> {
+        let nested = nested_nest_chunk(levels);
+        let mut out = Vec::with_capacity(LEGACY_RIFF_BYTES.len() + nested.len());
+        out.extend_from_slice(LEGACY_RIFF_BYTES);
+        out.extend_from_slice(&nested);
+        let riff_len = (out.len() - 8) as u32;
+        out[4..8].copy_from_slice(&riff_len.to_le_bytes());
         out
     }
 
@@ -1477,5 +1501,52 @@ pub(crate) mod tests {
         );
         checked_keys.push("legacy/bad_utf8_metadata".to_owned());
         assert_eq!(checked_keys.len(), captured_errors.len());
+    }
+
+    #[test]
+    fn test_20_riff_depth_boundary_uses_frozen_limit_and_allows_valid_boundary() {
+        // Valid boundary control at the frozen 256-level limit: RIFF tree parsing succeeds
+        // on a complete drawing and does not hit the nesting-depth refusal.
+        let valid_at_limit = legacy_riff_with_nested_list(FROZEN_RIFF_DEPTH_LIMIT);
+        let drawing = decode(&valid_at_limit, b"")
+            .expect("256 nested LIST levels must succeed at the depth boundary");
+        assert_eq!(drawing.width_mm, 100.0);
+        assert_eq!(drawing.height_mm, 80.0);
+        assert_eq!(drawing.version, 1500);
+        assert_eq!(drawing.objects.len(), 2);
+
+        let pageless_at_limit = nested_riff_with_depth(FROZEN_RIFF_DEPTH_LIMIT);
+        let mut count = 0;
+        assert!(records(
+            &pageless_at_limit,
+            12,
+            pageless_at_limit.len(),
+            None,
+            &mut count,
+            0,
+        )
+        .is_ok());
+        assert_eq!(
+            decode(&pageless_at_limit, b"").err().as_deref(),
+            Some("CDR package has no measurable page dimensions")
+        );
+
+        // Independent fixed over-limit inputs (257 and 258 levels): must refuse with the
+        // RIFF nesting-depth error regardless of any change to production `MAX_DEPTH`.
+        for over_levels in [FROZEN_RIFF_DEPTH_LIMIT + 1, FROZEN_RIFF_DEPTH_LIMIT + 2] {
+            let over_legacy = legacy_riff_with_nested_list(over_levels);
+            assert_eq!(
+                decode(&over_legacy, b"").err().as_deref(),
+                Some("CDR RIFF nesting is too deep"),
+                "valid drawing + {over_levels} LIST levels must refuse"
+            );
+
+            let over_pageless = nested_riff_with_depth(over_levels);
+            assert_eq!(
+                decode(&over_pageless, b"").err().as_deref(),
+                Some("CDR RIFF nesting is too deep"),
+                "pageless RIFF + {over_levels} LIST levels must refuse"
+            );
+        }
     }
 }
