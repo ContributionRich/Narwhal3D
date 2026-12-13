@@ -129,7 +129,6 @@
   },
   "SCRIPT_FILES": {
     "$tuple": [
-      "scripts/assemble_windows_exe.py",
       "scripts/assemble_macos_release.py",
       "scripts/accept_macos_release.py",
       "scripts/smoke_macos_launcher.py",
@@ -2372,6 +2371,7 @@
       "native/source_tools/src/pure_gate.rs",
       "native/source_tools/src/python_retirement.rs",
       "native/source_tools/src/python_retirement.json",
+      "native/source_tools/src/ui_export_orchestrator.rs",
       "native/source_tools/src/pure_gate_config.json",
       "native/source_tools/src/registry_mutations.rs",
       "native/source_tools/tests/app_gate.rs",
@@ -2393,6 +2393,8 @@
       "native/source_tools/tests/release_pdf_closure.rs",
       "native/source_tools/tests/windows_preclose_release.rs",
       "native/source_tools/tests/windows_transport.rs",
+      "native/source_tools/src/geometry_artifact_receipt.rs",
+      "native/source_tools/tests/geometry_artifact_receipt.rs",
       "native/pure_core/tests/aci_colors_host_cases.rs",
       "native/pure_core/tests/metadata_host_cases.rs",
       "native/pure_core/tests/printwidths_host_cases.rs",
