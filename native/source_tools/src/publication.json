@@ -962,6 +962,8 @@
       "native/pure_core/src/preview_compute_curve.rs",
       "native/pure_core/tests/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_pyramid.rs",
+      "native/pure_core/tests/preview_compute_picture.rs",
+      "native/pure_core/src/preview_compute_picture.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_polycurve_stitch.rs",
       "native/pure_core/tests/preview_compute_polycurve_stitch.rs",
