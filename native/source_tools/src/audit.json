@@ -123,6 +123,8 @@
       "native/command_core/tests/other_commands_mode_swaps.rs",
       "native/command_core/src/other_commands/plane.rs",
       "native/command_core/tests/other_commands_plane.rs",
+      "native/command_core/src/other_commands/tube.rs",
+      "native/command_core/tests/other_commands_tube.rs",
       "blender_patches/apply_preclose.rs",
       "blender_patches/apply_statusbar_height.rs",
       "blender_patches/apply_window_overlay.rs",
