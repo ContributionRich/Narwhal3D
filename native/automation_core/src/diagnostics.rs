@@ -167,6 +167,7 @@ fn operation(op: &str) -> bool {
             | "begin_pinned_read_page"
             | "commit_pinned_read_chunk"
             | "close_pinned_read"
+            | "reconcile_resume_capsule"
     )
 }
 fn safe_code(code: &str) -> &'static str {
@@ -231,6 +232,11 @@ fn safe_code(code: &str) -> &'static str {
         "resume_reads_not_authorized" => "resume_reads_not_authorized",
         "capsule_forbidden_field" => "capsule_forbidden_field",
         "capsule_authority_forbidden" => "capsule_authority_forbidden",
+        "reconcile_invalid_observation" => "reconcile_invalid_observation",
+        "reconcile_invalid_baseline" => "reconcile_invalid_baseline",
+        "reconcile_budget_invalid" => "reconcile_budget_invalid",
+        "reconcile_report_size_budget" => "reconcile_report_size_budget",
+        "invalid_reconciliation_arguments" => "invalid_reconciliation_arguments",
         _ => "local_rejection",
     }
 }
@@ -309,6 +315,7 @@ impl Trace {
                     "compatible_short_reasoning" => "compatible_short_reasoning",
                     "resume_capsule" => "resume_capsule",
                     "resumed" => "resumed",
+                    "resume_reconciliation_report" => "resume_reconciliation_report",
                     _ => "other",
                 };
                 let calls = value["response"]["tool_calls"].as_array();

@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -95,6 +95,15 @@ class ModelingReader:
         if tool == 'narwhal.recipe_lineage':
             try:
                 result = read_recipe_lineage(self._app, self._workflow, arguments['object_id'])
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.reconcile_resume':
+            try:
+                result = reconcile_resume(
+                    self._app, self._workflow, self._document_session,
+                    arguments['capsule_json'], read_budget=arguments.get('read_budget'))
                 self._scope_check()
                 return result
             except Exception:
@@ -444,6 +453,146 @@ def read_recipe_lineage(app, workflow, object_id):
         op='summarize_recipe_lineage', object_id=object_id, object_found=True,
         geometry_valid=valid, has_exact_master=has_master,
         honesty_problem_present=honesty_issue, recipe=recipe))
+def reconcile_resume(app, workflow, document_session, capsule_json, *, read_budget=None, object_ids=None):
+    """Host glue composing bounded UUID existence and detail reads for native Rust reconciliation."""
+    import json
+    ai_assistant.WorkflowSession._main_thread()
+    ctx = context(app, document_session)
+    try:
+        parsed = json.loads(capsule_json)
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    committed = parsed.get('committed_objects') if isinstance(parsed.get('committed_objects'), list) else []
+    if object_ids is None:
+        if isinstance(read_budget, int) and not isinstance(read_budget, bool):
+            cap = max(0, min(read_budget, 64))
+        else:
+            cap = 64
+        object_ids = [item['object_id'] for item in committed[:cap]
+                      if isinstance(item, dict) and isinstance(item.get('object_id'), str)]
+
+    # Bounded requested-ID existence reads via FindId rather than truncating the full object table.
+    requested_ids = []
+    seen_requested = set()
+    requested_truncated = False
+
+    def add_requested(oid):
+        nonlocal requested_truncated
+        if not isinstance(oid, str) or not oid:
+            return
+        lower = oid.lower()
+        if lower in seen_requested:
+            return
+        if len(requested_ids) >= 1024:
+            requested_truncated = True
+            return
+        seen_requested.add(lower)
+        requested_ids.append(oid)
+
+    for oid in object_ids:
+        add_requested(oid)
+    for item in committed:
+        if isinstance(item, dict):
+            add_requested(item.get('object_id'))
+    receipts = parsed.get('receipts') if isinstance(parsed.get('receipts'), list) else []
+    for receipt in receipts:
+        if isinstance(receipt, dict) and isinstance(receipt.get('object_ids'), list):
+            for oid in receipt['object_ids']:
+                add_requested(oid)
+
+    objects_table = getattr(getattr(getattr(app, 'model', None), 'file', None), 'Objects', None)
+    find_id = getattr(objects_table, 'FindId', None)
+    existing_ids = []
+    exists_by_id = {}
+    existence_reads_ok = callable(find_id)
+    if callable(find_id):
+        for oid in requested_ids:
+            try:
+                found = find_id(oid)
+            except Exception:
+                exists_by_id[oid.lower()] = None
+                existence_reads_ok = False
+                continue
+            if found is not None:
+                exists_by_id[oid.lower()] = True
+                attrs = getattr(found, 'Attributes', None)
+                found_id = getattr(attrs, 'Id', None)
+                existing_ids.append(str(found_id) if found_id is not None else oid)
+            else:
+                exists_by_id[oid.lower()] = False
+
+    observations = []
+    seen_obs = set()
+    for oid in object_ids:
+        if not isinstance(oid, str) or oid.lower() in seen_obs:
+            continue
+        seen_obs.add(oid.lower())
+        exists = exists_by_id.get(oid.lower())
+        if callable(find_id) and exists is None:
+            observations.append(dict(
+                object_id=oid,
+                available=False,
+                unavailable_reason='existence_read_failed',
+            ))
+            continue
+        try:
+            info = inspect_object(app, oid, surface_net=False)
+        except Exception:
+            observations.append(dict(
+                object_id=oid,
+                available=False,
+                present_in_document=True if exists is True else None,
+                unavailable_reason='inspection_failed',
+            ))
+            continue
+        if not info.get('available', True) or info.get('code') == 'object_not_found':
+            if info.get('code') == 'object_not_found' and exists is not True:
+                observations.append(dict(
+                    object_id=oid,
+                    available=False,
+                    present_in_document=False if exists is False else None,
+                    unavailable_reason='object_not_found',
+                ))
+            else:
+                code = info.get('code')
+                reason = 'inspection_failed' if code in (None, 'object_not_found') else str(code)[:64]
+                observations.append(dict(
+                    object_id=oid,
+                    available=False,
+                    present_in_document=True if exists is True else None,
+                    unavailable_reason=reason,
+                ))
+            continue
+        attrs = info.get('attributes') or {}
+        obs = dict(object_id=oid, available=True, present_in_document=True,
+                   name=info.get('name') or None,
+                   layer_id=attrs.get('layer_id'), visible=attrs.get('visible'))
+        if info.get('valid'):
+            geom = dict(geometry_type=info.get('type'), bounds=info.get('bounds'),
+                        solid=bool(info.get('solid', False)), airtight=bool(info.get('airtight', False)))
+            if info.get('volume') is not None:
+                geom['volume'] = info['volume']
+            if info.get('face_types') is not None:
+                geom['face_types'] = info['face_types']
+            if info.get('recipe_kind') is not None:
+                geom['recipe_kind'] = info['recipe_kind']
+            obs['geometry'] = geom
+        observations.append(obs)
+
+    scan_complete = bool(callable(find_id) and existence_reads_ok and not requested_truncated)
+    req = dict(op='reconcile_resume_capsule', binding=workflow._binding(document_session),
+               capsule_json=capsule_json,
+               current=dict(document_context=document_session, document_fingerprint=ctx['fingerprint'],
+                            units=ctx['units'], undo_top_serial=ctx['undo_top_serial'],
+                            existing_object_ids=existing_ids,
+                            existing_object_ids_complete=scan_complete,
+                            current_read_verified=callable(find_id)),
+               observations=observations)
+    if read_budget is not None:
+        req['read_budget'] = read_budget
+    return workflow._exchange(req)
 
 
 def _inspection_curve(app, object_id):

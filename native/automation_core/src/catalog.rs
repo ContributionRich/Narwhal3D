@@ -98,6 +98,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_pinned_read".into(),description:"Bounded consistent read pin (open/read/close) over <=64 UUIDs; explicit coverage, stale-pin refusal, read-only.".into(),parameters:crate::pinned_reads::schema()});
     tools.push(ToolDefinition{name:"narwhal_recipe_lineage".into(),description:"Read a bounded, redacted recipe lineage tree and exactness status by UUID. Provenance only, not replay proof.".into(),parameters:crate::recipe_lineage::schema()});
     tools.push(crate::surface_net_variation::definition());
+    tools.push(ToolDefinition{name:"narwhal_reconcile_resume".into(),description:"Read-only reconciliation report for a stale resume capsule against current reads; never carries authority or proves unchanged geometry.".into(),parameters:crate::resume_reconciliation::tool_schema()});
     tools
 }
 pub fn frame_schema() -> Value {
@@ -306,6 +307,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_surface_net_variation" {
         return crate::surface_net_variation::validate(&call.arguments);
+    }
+    if call.name == "narwhal_reconcile_resume" {
+        return crate::resume_reconciliation::validate_tool_arguments(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);

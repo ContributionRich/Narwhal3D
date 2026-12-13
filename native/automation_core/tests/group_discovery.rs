@@ -40,7 +40,7 @@ fn default_discovery_and_catalog_include_bounded_groups_without_drift() {
     assert_eq!(group_tool.parameters["additionalProperties"], json!(false));
 
     let full = catalog::definitions();
-    assert_eq!(full.len(), 26);
+    assert_eq!(full.len(), 27);
 
     let ops = actions::agent_operations();
     let reads = ops["read_tools"].as_array().unwrap();

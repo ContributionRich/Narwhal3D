@@ -1618,6 +1618,7 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.pinned_read" => crate::pinned_reads::schema(),
         "narwhal.recipe_lineage" => crate::recipe_lineage::schema(),
         "narwhal.surface_net_variation" => crate::surface_net_variation::schema(),
+        "narwhal.reconcile_resume" => crate::resume_reconciliation::tool_schema(),
         "narwhal.frame" => crate::catalog::frame_schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
         "narwhal.model" => obj(
@@ -1661,6 +1662,8 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.surface_net_variation" {
         return crate::surface_net_variation::validate(args);
+    if name == "narwhal.reconcile_resume" {
+        return crate::resume_reconciliation::validate_tool_arguments(args);
     }
     if name == "narwhal.frame" {
         return crate::catalog::validate_frame(args);

@@ -997,6 +997,16 @@ class WorkflowSession:
             except Exception:
                 output = {'available': False, 'code': 'recipe_lineage_unavailable'}
             return {'call_id': call_id, 'output': output, 'is_error': not output.get('available', False)}
+        if plan['kind'] == 'resume_reconciliation':
+            from .ai_modeling import reconcile_resume
+            try:
+                output = reconcile_resume(
+                    reader._app, self, document_context, plan['arguments']['capsule_json'],
+                    read_budget=plan['arguments'].get('read_budget'),
+                    object_ids=plan['arguments'].get('object_ids'))
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='resume_reconciliation_unavailable', available=False), is_error=True)
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:

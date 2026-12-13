@@ -739,6 +739,7 @@ impl Conversation {
                         | "narwhal_pinned_read"
                         | "narwhal_recipe_lineage"
                         | "narwhal_surface_net_variation"
+                        | "narwhal_reconcile_resume"
                 ) {
                     return Err(code);
                 }
@@ -1377,6 +1378,24 @@ impl Conversation {
             let request = crate::surface_net_variation::parse_and_validate(&call.arguments)?;
             let draft = crate::surface_net_variation::author_draft(&request)?;
             return Ok(json!({"kind":"result","output":draft}));
+        }
+        if call.name == "narwhal_reconcile_resume" {
+            let req = crate::resume_reconciliation::parse_tool_request(&call.arguments)?;
+            let object_ids: Vec<String> = req
+                .capsule
+                .committed_objects
+                .iter()
+                .take(req.read_budget)
+                .map(|o| o.object_id.clone())
+                .collect();
+            return Ok(json!({
+                "kind": "resume_reconciliation",
+                "arguments": {
+                    "capsule_json": req.capsule_json,
+                    "read_budget": req.read_budget,
+                    "object_ids": object_ids,
+                }
+            }));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -2255,6 +2274,50 @@ impl Conversation {
         }
         self.pinned_reads.close(&pin_id)
     }
+
+    /// Produce a read-only object reconciliation report for a resume capsule
+    /// against explicitly authorized current document reads. Preserves
+    /// `validate_for_resume` refusal, refuses cross-document sessions and
+    /// unauthorized/unverified reads, and never mutates session state or grants
+    /// any ticket, Build, image, or export authority.
+    pub fn reconcile_resume_capsule(
+        &self,
+        binding: Binding,
+        capsule: crate::resume_capsule::ResumeCapsule,
+        current: crate::resume_capsule::ResumeDocumentState,
+        observations: Vec<crate::resume_reconciliation::CurrentObjectObservation>,
+        prior_baselines: Vec<crate::resume_reconciliation::PriorObjectBaseline>,
+        read_budget: Option<usize>,
+    ) -> Result<Value, &'static str> {
+        binding.validate()?;
+        if !binding.allow_reads || !binding.config.include_selection {
+            return Err("resume_reads_not_authorized");
+        }
+        if binding.document_context != self.binding.document_context
+            || current.document_context != binding.document_context
+        {
+            return Err("resume_document_context_mismatch");
+        }
+        let report = crate::resume_reconciliation::reconcile(
+            &capsule,
+            &current,
+            &observations,
+            &prior_baselines,
+            read_budget,
+        )?;
+        Ok(json!({
+            "status": "resume_reconciliation_report",
+            "read_only": true,
+            "resumed": false,
+            "authority_carried": false,
+            "live_tickets_granted": false,
+            "build_authority_granted": false,
+            "image_consent_granted": false,
+            "export_consent_granted": false,
+            "edits_replayed": false,
+            "report": report,
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -2542,6 +2605,17 @@ pub enum Input {
     ClosePinnedRead {
         binding: Binding,
         pin_id: String,
+    },
+    ReconcileResumeCapsule {
+        binding: Binding,
+        capsule_json: String,
+        current: crate::resume_capsule::ResumeDocumentState,
+        #[serde(default)]
+        observations: Vec<crate::resume_reconciliation::CurrentObjectObservation>,
+        #[serde(default)]
+        prior_baselines: Vec<crate::resume_reconciliation::PriorObjectBaseline>,
+        #[serde(default)]
+        read_budget: Option<usize>,
     },
     CheckPrimitiveGeometry {
         arguments: crate::primitives::Arguments,
@@ -3453,7 +3527,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 27);
         assert!(
             tools
                 .iter()

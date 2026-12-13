@@ -31,6 +31,7 @@ pub mod resume_capsule;
 pub mod retry_guidance;
 pub mod step_feedback;
 pub mod surface_net_variation;
+pub mod resume_reconciliation;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -675,6 +676,23 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         Input::ClosePinnedRead { binding, pin_id } => {
             conversation.close_pinned_read(binding, pin_id)
         }
+        Input::ReconcileResumeCapsule {
+            binding,
+            capsule_json,
+            current,
+            observations,
+            prior_baselines,
+            read_budget,
+        } => resume_capsule::ResumeCapsule::parse_json(&capsule_json).and_then(|capsule| {
+            conversation.reconcile_resume_capsule(
+                binding,
+                capsule,
+                current,
+                observations,
+                prior_baselines,
+                read_budget,
+            )
+        }),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
