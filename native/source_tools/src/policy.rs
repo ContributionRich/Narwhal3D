@@ -461,9 +461,15 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 "UI exports listed once each",
             );
             for name in defined.symmetric_difference(&listed_set) {
-                check(false, &format!("UI export list matches #[no_mangle] source: {name}"));
+                check(
+                    false,
+                    &format!("UI export list matches #[no_mangle] source: {name}"),
+                );
             }
-            check(listed_set == defined, "UI exports derived from ui_core source");
+            check(
+                listed_set == defined,
+                "UI exports derived from ui_core source",
+            );
             let required_list = strings(&sources);
             check(
                 !required_list.is_empty()
