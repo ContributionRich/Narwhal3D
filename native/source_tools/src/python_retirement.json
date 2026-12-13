@@ -3934,6 +3934,29 @@
       },
       "issue": 740,
       "note": "Inline retirement: deleted the Python radius calculation, +/-45 degree latitude offset loop, and 4-meridian cos/sin direction loop inside preview_sphere; preview_sphere remains as the thin host pick-filtering wrapper calling native_preview.sphere."
+    },
+    {
+      "id": "preview-angle-guide",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_angle"
+      ],
+      "inline": true,
+      "bytes": 1343,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_angle.rs narwhal_pure_core_preview_angle_v1",
+      "status": "retired",
+      "reachable": "none: preview_angle delegates all 0..=4-point and object-only measurement guide stages to pure_core via narwhal3d/native_preview.py::angle with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_angle.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_angle.rs two-pick anchor mutated from *a to *b (pts[-1]): literal_controls_all_stages RED on literal anchor (1,2,3)"
+        ]
+      },
+      "issue": 743,
+      "note": "Inline retirement: deleted Python one/two/three/four-point and two-pick anchor guide branches inside preview_angle; thin host wrapper remains to filter point picks via points_only and call narwhal3d/native_preview.py::angle fail-closed."
     }
   ]
 }
