@@ -100,6 +100,7 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_sweep_rail_stations_v1",
     "narwhal_pure_core_sweep1_frames_v1",
     "narwhal_pure_core_sweep2_frames_v1",
+    "narwhal_pure_core_conic_net_v1",
 ];
 
 /// `narwhal3d/native_selection.py` `_REQUIRED_EXPORTS`, in the same order.

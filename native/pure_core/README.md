@@ -50,6 +50,7 @@ Current production routing:
 | SVG path parsing | required Rust owned ABI14 | tokenizer, numeric conversion, cubic construction and error identity native-only; historical elliptical-arc cubic approximation unchanged; tiny calls retain FFI overhead |
 | alias macro grammar | required Rust identity1 | prefix/command/option spans and invalid classification native-only; AliasTable state/CRUD remain host code |
 | Sweep1/Sweep2 station frames and scaling (`sweep.sweep1_sections`, `sweep.sweep2_sections` through `native_sweep_frames`) | required Rust (`sweep_frames.rs`, reusing `arclength.rs`) | arc-length stationing, Freeform double-reflection RMF, Roadlike fixed-up (plane normal for planar, world Z for non-planar), and Sweep2 correspondence/scaling native-only; host orients sections with `bridge.transform_geometry` and skins with existing loft |
+| conic, parabola, and hyperbola control nets (`narwhal3d/conics.py` through `native_conic_modes.conic_net`) | required Rust (`narwhal_pure_core_conic_net_v1`) | exact rational-quadratic homogeneous control points, weights, knots, and derived analytic metadata (vertex, focus, rho, hyperbola `a`/`b`) in Rust; Python keeps only `rhino3dm.NurbsCurve` assembly |
 | display segment counts (`screen_segments_for`) | Python | 0.5 µs per call, below one ctypes call; not ported |
 
 **Math-library parity.** Curve display tessellation (`src/display.rs`) repeats the retired
