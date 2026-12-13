@@ -266,7 +266,8 @@ class ProjectNativeCoreTests(unittest.TestCase):
 
     def test_raw_ffi_short_buffer_and_overlap_guards(self):
         _b = native_project._bindings()
-        fn_dir, fn_srf, fn_mat, fn_pt = _b[1], _b[3], _b[6], _b[7]
+        fn_dir, fn_srf = _b[1], _b[3]
+        fn_mat, fn_pt = native_project._plane_pull_bindings()[:2]
         buf = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
         # Overlapping input and output must return ERR_INVALID (-1).
         self.assertEqual(fn_dir(0, buf, 0, None, 1, 0, buf), -1)
@@ -1013,6 +1014,9 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
         sys.modules["narwhal3d.project"] = proj_mod
         pkg.project = proj_mod
         spec.loader.exec_module(proj_mod)
+        # The real `bridge.transform_geometry` keeps masters/recipes coherent; these
+        # stub curves carry neither, so apply the exact affine map directly.
+        proj_mod._apply_bridge_transform = lambda g, xf: (g.Transform(xf), g)[1]
 
         # Compile real ProjectCmd AST from narwhal3d/commands.py.
         src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
