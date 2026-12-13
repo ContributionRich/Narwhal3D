@@ -334,8 +334,11 @@ check(pl_norm is not None and abs(abs(dot(pl_norm, (0.0, 0.0, 1.0))) - 1.0) < 1e
       f"Plane normal is +-Z ({pl_norm})")
 check(len(pl_pts) == 4 and all(abs(p[2] - 4.0) < 1e-9 for p in pl_pts),
       f"Plane vertices all have z=4 within 1e-9 ({pl_pts})")
-check(abs(analysis.surface_area(pl_geom) - 24.0) < 1e-6,
-      f"Plane area equals 6*4=24 ({analysis.surface_area(pl_geom)})")
+# The Area command's route: the exact recipe/master measure. (`analysis.surface_area` is
+# untrimmed-NURBS quadrature only and refuses a trimmed planar face by name, #567.)
+pl_mass = analysis.exact_mass(pl_geom, solid=False)
+check(pl_mass is not None and abs(pl_mass["area"] - 24.0) < 1e-9,
+      f"Plane area equals 6*4=24 exactly ({pl_mass})")
 # Single Undo & Redo for Plane
 check(ctx_pl.undo.can_undo and ctx_pl.undo.undo_name == "Plane",
       f"Exactly one Plane undo step recorded ({ctx_pl.undo.undo_name!r})")

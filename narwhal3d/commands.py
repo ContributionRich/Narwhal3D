@@ -5607,7 +5607,7 @@ class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Com
                 return f"Plane: {e}", True
             _, display_name = ctx.add_geometry(geom, "Plane")
             return (f"Created {display_name} "
-                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
+                    f"(planar surface, area {_planar_area(geom)})"), True
         if getattr(self, "_around_curve_rect", False):
             boundary = self._around_curve_boundary(ctx)
             if isinstance(boundary, str):
@@ -5618,7 +5618,7 @@ class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Com
                 return f"Plane: {e}", True
             _, display_name = ctx.add_geometry(geom, "Plane")
             return (f"Created {display_name} "
-                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
+                    f"(planar surface, area {_planar_area(geom)})"), True
         if getattr(self, "_vertical_rect", False):
             boundary = self._vertical_boundary(ctx)
             if isinstance(boundary, str):
@@ -5629,7 +5629,7 @@ class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Com
                 return f"Plane: {e}", True
             _, display_name = ctx.add_geometry(geom, "Plane")
             return (f"Created {display_name} "
-                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
+                    f"(planar surface, area {_planar_area(geom)})"), True
 
         # args = [corner1, corner2] (two OPPOSITE corners, the default mode).
         p = self._active_cplane(ctx)
@@ -5644,9 +5644,26 @@ class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Com
             return f"Plane: {e}", True
         geom = pieces[0]
         _, display_name = ctx.add_geometry(geom, "Plane")
-        area = analysis.surface_area(geom)
         return (f"Created {display_name} "
-                f"(planar surface, area {area:g})"), True
+                f"(planar surface, area {_planar_area(geom)})"), True
+
+
+def _planar_area(geom) -> str:
+    """Area text for a created planar surface: its exact recipe/master measure.
+
+    `make_planar_srf` returns a trimmed planar face carrying a `planar_face` recipe;
+    `analysis.surface_area` is untrimmed-NURBS quadrature and refuses a trimmed face
+    by name (#567), so the exact OCCT measure is the route, never the proxy.
+    """
+    from . import analysis
+
+    mp = analysis.exact_mass(geom, solid=False)
+    if mp is not None:
+        return f"{mp['area']:g}"
+    try:
+        return f"{analysis.surface_area(geom):g}"
+    except analysis.TrimmedFaceError:
+        return "unavailable (trimmed face without exact shape)"
 
 
 class EllipseCmd(Command):
