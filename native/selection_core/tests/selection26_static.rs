@@ -1770,6 +1770,187 @@ fn world_rect_mask_crossing_exact_edge() {
     assert_eq!(hits, vec![1, 0], "hits {hits:?}");
 }
 
+#[test]
+fn test_08_clip_boxes_identity_literal_bounds() {
+    // Retired from spike/test_native_selection.py L394-406:
+    // grouped homogeneous clip samples on 800x600 with one negative-w sample in
+    // object 0 and a single point-flagged sample in object 1.
+    let clip_values: [f64; 16] = [
+        -1.0, -1.0, 0.0, 1.0, //
+        1.0, 1.0, 0.0, 1.0, //
+        0.0, 0.0, 0.0, -1.0, // behind eye, ignored
+        0.0, 0.0, 0.0, 1.0, // object 1 (point_flag = 1)
+    ];
+    let clip_offsets = [0u64, 3, 4];
+    let clip_flags = [0u8, 1];
+    let mut out_boxes = [f64::NAN; 8];
+    let mut out_valid = [0u8; 2];
+    let code = unsafe {
+        narwhal_selection_core::narwhal_screen_boxes_from_clip_f64(
+            clip_values.as_ptr(),
+            4,
+            clip_offsets.as_ptr(),
+            2,
+            clip_flags.as_ptr(),
+            800.0,
+            600.0,
+            out_boxes.as_mut_ptr(),
+            out_valid.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0, "code {code}");
+    assert_eq!(out_valid, [1u8, 1u8], "validity {out_valid:?}");
+    assert_eq!(
+        &out_boxes[0..4],
+        &[0.0, 0.0, 800.0, 600.0],
+        "object 0 literal full-region bounds"
+    );
+    assert_eq!(
+        &out_boxes[4..8],
+        &[400.0, 300.0, 400.0, 300.0],
+        "object 1 literal center-point bounds"
+    );
+}
+
+#[test]
+fn test_08_world_boxes_identity_literal_bounds() {
+    // Retired from spike/test_native_selection.py L407-417:
+    // fused world-space projection + grouped box reduction under IDENTITY onto 800x600.
+    // Independently calibrated against literal bounds first, then cross-checked for
+    // parity with the clip-space producer.
+    let world_values: [f64; 12] = [
+        -1.0, -1.0, 0.0, //
+        1.0, 1.0, 0.0, //
+        0.0, 0.0, -10.0, //
+        0.0, 0.0, 0.0, //
+    ];
+    let offsets = [0u64, 3, 4];
+    let flags = [0u8, 1];
+    let mut out_boxes = [f64::NAN; 8];
+    let mut out_valid = [0u8; 2];
+    let code = unsafe {
+        narwhal_selection_core::narwhal_screen_boxes_from_world_f64(
+            IDENTITY.as_ptr(),
+            world_values.as_ptr(),
+            4,
+            offsets.as_ptr(),
+            2,
+            flags.as_ptr(),
+            800.0,
+            600.0,
+            out_boxes.as_mut_ptr(),
+            out_valid.as_mut_ptr(),
+        )
+    };
+    assert_eq!(code, 0, "code {code}");
+    assert_eq!(out_valid, [1u8, 1u8], "validity {out_valid:?}");
+    assert_eq!(
+        &out_boxes[0..4],
+        &[0.0, 0.0, 800.0, 600.0],
+        "object 0 fused world literal full-region bounds"
+    );
+    assert_eq!(
+        &out_boxes[4..8],
+        &[400.0, 300.0, 400.0, 300.0],
+        "object 1 fused world literal center-point bounds"
+    );
+
+    // Parity check against the clip-box producer after independent literal calibration.
+    let clip_values: [f64; 16] = [
+        -1.0, -1.0, 0.0, 1.0, //
+        1.0, 1.0, 0.0, 1.0, //
+        0.0, 0.0, -10.0, 1.0, //
+        0.0, 0.0, 0.0, 1.0, //
+    ];
+    let (clip_code, clip_actual) = clip_boxes(&clip_values, &offsets, &flags, 800.0, 600.0);
+    assert_eq!(clip_code, 0, "clip_code {clip_code}");
+    assert_eq!(
+        clip_actual,
+        vec![
+            Some([out_boxes[0], out_boxes[1], out_boxes[2], out_boxes[3]]),
+            Some([out_boxes[4], out_boxes[5], out_boxes[6], out_boxes[7]]),
+        ],
+        "fused world reduction must match clip-box reduction"
+    );
+}
+
+#[test]
+fn test_08_world_rect_compact_hit_indices_literal() {
+    // Retired from spike/test_native_selection.py L418-431:
+    // compact window containment yields (1,) and inclusive crossing edge yields (0,).
+    let mask_values: [f64; 12] = [
+        -0.5, -0.5, 0.0, //
+        0.5, 0.5, 0.0, //
+        0.0, 0.0, 0.0, //
+        1.0, 1.0, 0.0, // ignored because point_flag == 1
+    ];
+    let mask_offsets = [0u64, 2, 4];
+    let mask_flags = [0u8, 1];
+
+    // Calibrate the grouped world bounds against independent literals first.
+    let (box_code, boxes) = world_boxes(
+        &IDENTITY,
+        &mask_values,
+        &mask_offsets,
+        &mask_flags,
+        800.0,
+        600.0,
+    );
+    assert_eq!(box_code, 0, "box_code {box_code}");
+    assert_eq!(
+        boxes,
+        vec![
+            Some([200.0, 150.0, 600.0, 450.0]),
+            Some([400.0, 300.0, 400.0, 300.0]),
+        ],
+        "literal grouped world bounds for mask fixture"
+    );
+
+    let (win_code, win_mask) = world_rect_mask(
+        &IDENTITY,
+        &mask_values,
+        &mask_offsets,
+        &mask_flags,
+        800.0,
+        600.0,
+        &[300.0, 200.0, 500.0, 400.0],
+        0,
+    );
+    assert_eq!(win_code, 0, "win_code {win_code}");
+    let window_hits: Vec<usize> = win_mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &hit)| (hit != 0).then_some(i))
+        .collect();
+    assert_eq!(
+        window_hits,
+        vec![1],
+        "window containment must return only index 1"
+    );
+
+    let (cross_code, cross_mask) = world_rect_mask(
+        &IDENTITY,
+        &mask_values,
+        &mask_offsets,
+        &mask_flags,
+        800.0,
+        600.0,
+        &[600.0, 450.0, 700.0, 500.0],
+        1,
+    );
+    assert_eq!(cross_code, 0, "cross_code {cross_code}");
+    let crossing_hits: Vec<usize> = cross_mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &hit)| (hit != 0).then_some(i))
+        .collect();
+    assert_eq!(
+        crossing_hits,
+        vec![0],
+        "inclusive crossing edge must return only index 0"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AABB rects (narwhal_screen_rects_from_aabbs_f64)
 // ---------------------------------------------------------------------------
@@ -3818,4 +3999,800 @@ fn test_06_projected_snap_distances_survivors_and_empty() {
         snap_distances(&IDENTITY, &[], 800.0, 600.0, [400.0, 300.0], 1.0),
         (0, vec![], vec![])
     );
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic intersection and Perp/Tan numeric twin retirement (#765)
+// ---------------------------------------------------------------------------
+
+const TEST_03_INTERSECTION_POINTS: [f64; 27] = [
+    0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 10.0, 0.0, 0.0, // polyline 0 (3 pts, 2 segments)
+    8.0, -2.0, 0.0, 8.0, 2.0, 0.0, // polyline 1 (crosses seg 1 at (8,0,0))
+    5.0, -2.0, 0.0, 5.0, 2.0, 0.0, // polyline 2 (crosses both segs at (5,0,0))
+    2.0, -2.0, 1.0, 2.0, 2.0, 1.0, // polyline 3 (distance 1.0 above (2,0,0))
+];
+const TEST_03_INTERSECTION_OFFSETS: [u64; 5] = [0, 3, 5, 7, 9];
+
+const TEST_03_DYNAMIC_POINTS: [f64; 18] = [
+    0.0, 0.0, 0.0, 10.0, 0.0, 0.0, // polyline 0 (open segment)
+    1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0,
+    0.0, // polyline 1 (closed diamond)
+];
+const TEST_03_DYNAMIC_OFFSETS: [u64; 3] = [0, 2, 6];
+const TEST_03_DYNAMIC_CLOSED: [u8; 2] = [0, 1];
+
+// Independent source-literal expected rows (not derived from a second producer call).
+const TEST_03_EXPECTED_INTERSECTIONS_EXACT: [([f64; 3], u64); 2] =
+    [([8.0, 0.0, 0.0], 0), ([5.0, 0.0, 0.0], 0)];
+const TEST_03_EXPECTED_INTERSECTIONS_TOL1: [([f64; 3], u64); 3] = [
+    ([8.0, 0.0, 0.0], 0),
+    ([5.0, 0.0, 0.0], 0),
+    ([2.0, 0.0, 0.5], 0),
+];
+const TEST_03_EXPECTED_TAN_CLOSED_SEAM: [([f64; 3], u64, u8); 2] =
+    [([0.75, 0.25, 0.0], 1, 2), ([-0.25, -0.75, 0.0], 1, 2)];
+const TEST_03_EXPECTED_PERP_FIRST_ROW: ([f64; 3], u64, u8) = ([4.0, 0.0, 0.0], 0, 1);
+
+const TEST_03_OSNAP_CAPTURE_BYTES: &[u8] = include_bytes!("data/osnap_python_capture.json");
+const TEST_03_OSNAP_CAPTURE_LEN: usize = 46_206;
+const TEST_03_OSNAP_CAPTURE_FNV1A64: u64 = 0x717e_ca8d_bd93_541b;
+
+fn test_03_fnv1a64_lf(bytes: &[u8]) -> (usize, u64) {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut count: usize = 0;
+    for &byte in bytes {
+        if byte == b'\r' {
+            continue;
+        }
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        count += 1;
+    }
+    (count, hash)
+}
+
+fn test_03_verify_capture_pin(bytes: &[u8]) -> Result<(), String> {
+    let (len, hash) = test_03_fnv1a64_lf(bytes);
+    if len != TEST_03_OSNAP_CAPTURE_LEN {
+        return Err(format!(
+            "capture byte length mismatch: got {len}, expected {TEST_03_OSNAP_CAPTURE_LEN}"
+        ));
+    }
+    if hash != TEST_03_OSNAP_CAPTURE_FNV1A64 {
+        return Err(format!(
+            "capture FNV-1a hash mismatch: got {hash:#018x}, expected {TEST_03_OSNAP_CAPTURE_FNV1A64:#018x}"
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("non-UTF8 capture: {e}"))?;
+    for marker in [
+        "\"fixtures\"",
+        "\"fixtures_int_only\"",
+        "\"many_scene\"",
+        "\"Perp\"",
+        "\"Tan\"",
+        "\"Int\"",
+    ] {
+        if !text.contains(marker) {
+            return Err(format!("capture missing schema marker {marker}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_03_dynamic_snap_fixture_pin_and_tamper_guard() {
+    // Pin full tracked public capture length, schema markers, and FNV-1a hash.
+    assert!(
+        test_03_verify_capture_pin(TEST_03_OSNAP_CAPTURE_BYTES).is_ok(),
+        "tracked osnap_python_capture.json failed calibration pin"
+    );
+
+    // Truncated copy must be rejected.
+    let truncated = &TEST_03_OSNAP_CAPTURE_BYTES[..TEST_03_OSNAP_CAPTURE_BYTES.len() - 1];
+    assert!(
+        test_03_verify_capture_pin(truncated).is_err(),
+        "pin guard must reject a truncated capture"
+    );
+
+    // Single-byte edited copy must be rejected.
+    let mut edited = TEST_03_OSNAP_CAPTURE_BYTES.to_vec();
+    edited[10] ^= 0x01;
+    assert!(
+        test_03_verify_capture_pin(&edited).is_err(),
+        "pin guard must reject a byte-edited capture"
+    );
+
+    // Pin literal fixture case counts and point/offset invariants.
+    assert_eq!(TEST_03_INTERSECTION_POINTS.len(), 9 * 3);
+    assert_eq!(TEST_03_INTERSECTION_OFFSETS, [0, 3, 5, 7, 9]);
+    assert_eq!(TEST_03_DYNAMIC_POINTS.len(), 6 * 3);
+    assert_eq!(TEST_03_DYNAMIC_OFFSETS, [0, 2, 6]);
+    assert_eq!(TEST_03_DYNAMIC_CLOSED, [0, 1]);
+}
+
+#[test]
+fn test_03_intersections_ordered_dedup_and_repeated_determinism() {
+    let (code, rows) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        0.0,
+    );
+    assert_eq!(code, 0, "code {code}, rows {rows:?}");
+    assert_eq!(
+        rows,
+        TEST_03_EXPECTED_INTERSECTIONS_EXACT.to_vec(),
+        "ordered deduplicated intersections mismatch: {rows:?}"
+    );
+
+    // Repeated invocation on identical inputs must be bit-identical.
+    let (code_repeat, repeated) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        0.0,
+    );
+    assert_eq!(code_repeat, 0);
+    assert_eq!(repeated, rows, "repeated intersection query drifted");
+
+    // Two-pass under-capacity must return ERR_SIZE while reporting required count = 2.
+    let mut xyz = [0.0f64; 3];
+    let mut targets = [0u64; 1];
+    let mut required = 0u64;
+    let under_cap = unsafe {
+        narwhal_selection_core::narwhal_intersection_snaps_f64(
+            TEST_03_INTERSECTION_POINTS.as_ptr(),
+            TEST_03_INTERSECTION_POINTS.len() / 3,
+            TEST_03_INTERSECTION_OFFSETS.as_ptr(),
+            4,
+            0.0,
+            xyz.as_mut_ptr(),
+            targets.as_mut_ptr(),
+            1,
+            &mut required,
+        )
+    };
+    assert_eq!((under_cap, required), (ERR_SIZE, 2));
+}
+
+#[test]
+fn test_03_intersections_inclusive_tolerance_and_invalid_tol_declined() {
+    // Inclusive tolerance 1.0 returns all three literal rows in source order.
+    let (code, boundary) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        1.0,
+    );
+    assert_eq!(code, 0, "code {code}, boundary {boundary:?}");
+    assert_eq!(
+        boundary,
+        TEST_03_EXPECTED_INTERSECTIONS_TOL1.to_vec(),
+        "inclusive tolerance=1.0 rows mismatch: {boundary:?}"
+    );
+
+    // Strictly below 1.0 excludes the Z=1.0 skew segment midpoint (2, 0, 0.5).
+    let (code_below, below) = intersections(
+        &TEST_03_INTERSECTION_POINTS,
+        &TEST_03_INTERSECTION_OFFSETS,
+        4,
+        1.0 - 1.0e-9,
+    );
+    assert_eq!(code_below, 0);
+    assert_eq!(
+        below,
+        TEST_03_EXPECTED_INTERSECTIONS_EXACT.to_vec(),
+        "tolerance < 1.0 should exclude (2, 0, 0.5): {below:?}"
+    );
+
+    // Invalid tolerances (-1.0, NaN, +inf) are declined with ERR_INPUT.
+    for bad_tol in [-1.0, F64_NAN, F64_INF] {
+        let (bad_code, bad_rows) = intersections(
+            &TEST_03_INTERSECTION_POINTS,
+            &TEST_03_INTERSECTION_OFFSETS,
+            4,
+            bad_tol,
+        );
+        assert_eq!(
+            bad_code, ERR_INPUT,
+            "expected ERR_INPUT for tol={bad_tol:?}, got {bad_code}"
+        );
+        assert!(bad_rows.is_empty());
+    }
+
+    // Invalid offsets and null pointers are declined cleanly.
+    let bad_offsets = [0u64, 5, 3, 7, 9];
+    let (off_code, _) = intersections(&TEST_03_INTERSECTION_POINTS, &bad_offsets, 4, 0.0);
+    assert_eq!(off_code, ERR_INPUT);
+
+    let mut required = 0u64;
+    let null_code = unsafe {
+        narwhal_selection_core::narwhal_intersection_snaps_f64(
+            TEST_03_INTERSECTION_POINTS.as_ptr(),
+            9,
+            std::ptr::null(),
+            4,
+            0.0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        )
+    };
+    assert_eq!(null_code, ERR_NULL);
+}
+
+#[test]
+fn test_03_dynamic_tan_closed_seam_perp_interior_and_invalid_inputs() {
+    // Closed-seam Tan crossings match exact source literals.
+    let (tan_code, tan_rows) = dynamic_snaps(
+        &TEST_03_DYNAMIC_POINTS,
+        &TEST_03_DYNAMIC_OFFSETS,
+        &TEST_03_DYNAMIC_CLOSED,
+        2,
+        [2.0, -2.0, 0.0],
+        2,
+    );
+    assert_eq!(tan_code, 0, "tan_code {tan_code}, tan_rows {tan_rows:?}");
+    assert_eq!(
+        tan_rows,
+        TEST_03_EXPECTED_TAN_CLOSED_SEAM.to_vec(),
+        "closed-seam Tan rows mismatch: {tan_rows:?}"
+    );
+
+    // Opening polyline 1 omits the closed-seam traversal, proving closed-seam behavior is active.
+    let (open_code, open_rows) = dynamic_snaps(
+        &TEST_03_DYNAMIC_POINTS,
+        &TEST_03_DYNAMIC_OFFSETS,
+        &[0u8, 0],
+        2,
+        [2.0, -2.0, 0.0],
+        2,
+    );
+    assert_eq!(open_code, 0);
+    assert_ne!(
+        open_rows, tan_rows,
+        "opening polyline 1 must change closed-seam Tan crossings"
+    );
+
+    // Strict interior Perp foot matches source literal (4, 0, 0) on target 0.
+    let (perp_code, perp_rows) = dynamic_snaps(
+        &TEST_03_DYNAMIC_POINTS,
+        &TEST_03_DYNAMIC_OFFSETS,
+        &TEST_03_DYNAMIC_CLOSED,
+        2,
+        [4.0, 3.0, 0.0],
+        1,
+    );
+    assert_eq!(
+        perp_code, 0,
+        "perp_code {perp_code}, perp_rows {perp_rows:?}"
+    );
+    assert!(!perp_rows.is_empty());
+    assert_eq!(
+        perp_rows[0], TEST_03_EXPECTED_PERP_FIRST_ROW,
+        "Perp foot mismatch: {perp_rows:?}"
+    );
+    for (p, t, kind) in &perp_rows {
+        assert_eq!(*kind, 1);
+        if *t == 0 {
+            assert!(
+                *p != [0.0, 0.0, 0.0] && *p != [10.0, 0.0, 0.0],
+                "Perp emitted endpoint foot: {perp_rows:?}"
+            );
+        }
+    }
+
+    // Invalid mode_mask, closed flags, non-finite base, and offsets return ERR_INPUT.
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            0,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            4,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &[0u8, 2],
+            2,
+            [4.0, 3.0, 0.0],
+            1,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &TEST_03_DYNAMIC_OFFSETS,
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [F64_NAN, 3.0, 0.0],
+            1,
+        )
+        .0,
+        ERR_INPUT
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &[0u64, 5, 6],
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            1,
+        )
+        .0,
+        0
+    );
+    assert_eq!(
+        dynamic_snaps(
+            &TEST_03_DYNAMIC_POINTS,
+            &[0u64, 6, 2],
+            &TEST_03_DYNAMIC_CLOSED,
+            2,
+            [4.0, 3.0, 0.0],
+            1,
+        )
+        .0,
+        ERR_INPUT
+    );
+
+    // Null closed_ptr with nonzero target_count returns ERR_NULL; under-capacity returns ERR_SIZE.
+    let mut required = 0u64;
+    let null_closed = unsafe {
+        narwhal_selection_core::narwhal_dynamic_perp_tan_snaps_f64(
+            TEST_03_DYNAMIC_POINTS.as_ptr(),
+            6,
+            TEST_03_DYNAMIC_OFFSETS.as_ptr(),
+            std::ptr::null(),
+            2,
+            [2.0, -2.0, 0.0].as_ptr(),
+            2,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        )
+    };
+    assert_eq!(null_closed, ERR_NULL);
+
+    let mut xyz = [0.0f64; 3];
+    let mut targets = [0u64; 1];
+    let mut kinds = [0u8; 1];
+    let under_cap = unsafe {
+        narwhal_selection_core::narwhal_dynamic_perp_tan_snaps_f64(
+            TEST_03_DYNAMIC_POINTS.as_ptr(),
+            6,
+            TEST_03_DYNAMIC_OFFSETS.as_ptr(),
+            TEST_03_DYNAMIC_CLOSED.as_ptr(),
+            2,
+            [2.0, -2.0, 0.0].as_ptr(),
+            2,
+            xyz.as_mut_ptr(),
+            targets.as_mut_ptr(),
+            kinds.as_mut_ptr(),
+            1,
+            &mut required,
+        )
+    };
+    assert_eq!((under_cap, required), (ERR_SIZE, 2));
+}
+
+// ---------------------------------------------------------------------------
+// Issue #767: retired projected-curve and screen-polyline distance fixtures
+// (formerly in spike/test_native_selection.py L357-366, L371-389, L525-532)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_05_nearest_projected_curve_later_tie_with_decoy_and_two_curve_pin() {
+    // Hand-derived: [-1, 0, 0] -> [1, 0, 0] under IDENTITY projects to (0, 300) -> (800, 300),
+    // crossing screen centre (400, 300) with exact distance 0.0.
+    let two_identical: [f32; 12] = [
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 0: distance 0.0
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 1: distance 0.0 (last-wins tie)
+    ];
+    let offsets_two = [0u64, 1, 2];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &two_identical,
+        2,
+        &offsets_two,
+        2,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        10.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 1, 0.0),
+        "two identical projected curves must select literal last index 1"
+    );
+
+    // Retired fixture (miss_lines, query_lines, query_lines): farther decoy at index 0
+    // ([-1,-1,0] -> [-0.9,-0.9,0], distance > 450 px) must not win; last-wins tie selects index 2.
+    let with_far_decoy: [f32; 18] = [
+        -1.0, -1.0, 0.0, -0.9, -0.9, 0.0, // curve 0: farther decoy
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 1: distance 0.0
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 2: distance 0.0 (last-wins tie)
+    ];
+    let offsets_three = [0u64, 1, 2, 3];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &with_far_decoy,
+        3,
+        &offsets_three,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        10.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 2, 0.0),
+        "later-candidate tie with out-of-range decoy must select index 2"
+    );
+
+    // Farther decoy within the 10 px limit (y_ndc = 0.01 -> y_px = 303.0, distance = 3.0)
+    // must still lose to the distance-0 tied curves at indices 1 and 2.
+    let with_in_limit_decoy: [f32; 18] = [
+        -1.0, 0.01, 0.0, 1.0, 0.01, 0.0, // curve 0: distance 3.0 (decoy within limit)
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 1: distance 0.0
+        -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // curve 2: distance 0.0 (last-wins tie)
+    ];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &with_in_limit_decoy,
+        3,
+        &offsets_three,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        10.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 2, 0.0),
+        "in-limit farther decoy must not beat closer tied curves"
+    );
+}
+
+#[test]
+fn test_05_nearest_projected_curve_no_hit_output_fields() {
+    // Retired fixture: (miss_lines,) with limit 1.0 -> explicit no-hit outputs
+    // overwriting pre-populated sentinel values.
+    let miss_lines: [f32; 6] = [-1.0, -1.0, 0.0, -0.9, -0.9, 0.0];
+    let offsets = [0u64, 1];
+    let mut out_index = 42u64;
+    let mut out_distance = 0.25f64;
+    let code = unsafe {
+        narwhal_selection_core::narwhal_nearest_projected_curve_f32(
+            IDENTITY.as_ptr(),
+            miss_lines.as_ptr(),
+            1,
+            offsets.as_ptr(),
+            1,
+            800.0,
+            600.0,
+            [400.0, 300.0].as_ptr(),
+            1.0,
+            &mut out_index,
+            &mut out_distance,
+        )
+    };
+    assert_eq!(code, 0, "no-hit must return status 0");
+    assert_eq!(out_index, U64_MAX, "no-hit must write u64::MAX index");
+    assert!(
+        out_distance.is_infinite() && out_distance.is_sign_positive(),
+        "no-hit must write +inf distance, got {out_distance}"
+    );
+}
+
+#[test]
+fn test_05_nearest_projected_curve_clips_eye_plane_crossing() {
+    // Retired fixture: segment (0,0,1) -> (0,0,-1) crosses the eye plane w = z = 0.
+    // Clipped to w > 0 it stays at NDC (0,0) -> screen (400,300), distance 0.0.
+    // A farther decoy at curve 1 (x=0.5, y=0.5, z=1 -> screen (600, 450)) must not win.
+    let eye_matrix: [f64; 16] = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+    ];
+    let segments: [f32; 12] = [
+        0.0, 0.0, 1.0, 0.0, 0.0, -1.0, // curve 0: crosses eye plane at screen centre
+        0.5, 0.5, 1.0, 0.6, 0.5, 1.0, // curve 1: farther decoy
+    ];
+    let offsets = [0u64, 1, 2];
+    let (code, index, distance) = nearest_batch(
+        &eye_matrix,
+        &segments,
+        2,
+        &offsets,
+        2,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        1.0,
+    );
+    assert_eq!(code, 1, "clipped eye-crossing segment must hit");
+    assert_eq!(index, 0, "clipped eye-crossing curve 0 must beat decoy");
+    assert!(
+        distance == 0.0 && distance < 1e-6,
+        "hand-derived distance at (400,300) is 0.0, got {distance}"
+    );
+}
+
+#[test]
+fn test_05_nearest_projected_curve_finite_segment_among_nonfinite() {
+    // Hand-derived: finite segment [-1,0,0] -> [1,0,0] crosses screen centre (400,300),
+    // giving source index 0 and distance 0.0 even when paired with nonfinite segments
+    // in the same curve, an all-nonfinite candidate at index 1, and a farther finite decoy
+    // at index 2 (y_ndc = 0.002 -> y_px = 300.6, distance = 0.6 <= 1.0) that must not win.
+    let segments_finite_first: [f32; 24] = [
+        -1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 0: finite through (400, 300)
+        f32::NAN,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 1: NaN endpoint
+        f32::NAN,
+        0.0,
+        0.0,
+        f32::INFINITY,
+        0.0,
+        0.0, // curve 1: nonfinite candidate
+        -1.0,
+        0.002,
+        0.0,
+        1.0,
+        0.002,
+        0.0, // curve 2: farther finite decoy (distance 0.6)
+    ];
+    let offsets = [0u64, 2, 3, 4];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &segments_finite_first,
+        4,
+        &offsets,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        1.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 0, 0.0),
+        "finite segment must not be hidden by NaN sibling or beaten by decoy"
+    );
+
+    // Same contract when the nonfinite segment precedes the finite segment in curve 0.
+    let segments_nan_first: [f32; 24] = [
+        f32::NAN,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 0: NaN endpoint
+        -1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0, // curve 0 seg 1: finite through (400, 300)
+        f32::NAN,
+        0.0,
+        0.0,
+        f32::INFINITY,
+        0.0,
+        0.0, // curve 1: nonfinite candidate
+        -1.0,
+        0.002,
+        0.0,
+        1.0,
+        0.002,
+        0.0, // curve 2: farther finite decoy (distance 0.6)
+    ];
+    let (code, index, distance) = nearest_batch(
+        &IDENTITY,
+        &segments_nan_first,
+        4,
+        &offsets,
+        3,
+        800.0,
+        600.0,
+        [400.0, 300.0],
+        1.0,
+    );
+    assert_eq!(
+        (code, index, distance),
+        (1, 0, 0.0),
+        "leading NaN segment must not hide trailing finite segment"
+    );
+}
+
+#[test]
+fn test_05_screen_polyline_first_wins_tie_and_no_hit_with_decoy() {
+    // Retired fixture from spike/test_native_selection.py L525-532:
+    // Curves 0 and 1 are identical horizontal segments (0,0)-(10,0); curve 2 is a farther
+    // decoy (0,5)-(10,5) at distance 4.0 from (5,1) that must not win.
+    let pixels = [
+        0.0, 0.0, 10.0, 0.0, // curve 0: distance 1.0 to (5,1)
+        0.0, 0.0, 10.0, 0.0, // curve 1: distance 1.0 to (5,1) (first-wins tie -> 0)
+        0.0, 5.0, 10.0, 5.0, // curve 2: farther decoy (distance 4.0 < 9.0)
+    ];
+    let visible = [1u8, 1, 1, 1, 1, 1];
+    let offsets = [0u64, 2, 4, 6];
+    let (code, index, distance) = screen_polyline(&pixels, &visible, &offsets, [5.0, 1.0], 9.0);
+    assert_eq!(
+        (code, index, distance),
+        (1, 0, 1.0),
+        "screen_pick must pin literal (1, 0, 1.0) with first-wins tie and farther decoy"
+    );
+
+    // Exact boundary at distance == limit (9.0 < 9.0 is false) must return explicit no-hit
+    // outputs overwriting pre-populated sentinels.
+    let boundary_pixels = [0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0];
+    let boundary_visible = [1u8, 1, 1, 1];
+    let boundary_offsets = [0u64, 2, 4];
+    let mut out_index = 42u64;
+    let mut out_distance = 0.25f64;
+    let code = unsafe {
+        narwhal_selection_core::narwhal_nearest_screen_polyline_f64(
+            boundary_pixels.as_ptr(),
+            boundary_visible.as_ptr(),
+            4,
+            boundary_offsets.as_ptr(),
+            2,
+            [5.0, 9.0].as_ptr(),
+            9.0,
+            &mut out_index,
+            &mut out_distance,
+        )
+    };
+    assert_eq!(code, 0, "strict boundary no-hit must return status 0");
+    assert_eq!(out_index, U64_MAX, "no-hit must write u64::MAX index");
+    assert!(
+        out_distance.is_infinite() && out_distance.is_sign_positive(),
+        "no-hit must write +inf distance, got {out_distance}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Issue #769: Projected point / sample tie calibration and boundary queries
+// ---------------------------------------------------------------------------
+#[test]
+fn test_07_projected_point_and_sample_tie_calibration() {
+    // Independent read-only calibration pinned from spike/test_native_selection.py:
+    //   1. nearest projected point on duplicate origin points -> (1, 0.0)
+    //   2. symmetric pair at exact equal distance 100.0 -> last index 1 (<= in lib.rs)
+    //   3. inclusive point rectangle on (400, 300, 800, 600) -> indices [0, 1, 2]
+    //   4. source nearest-sample exact tie -> earliest index 0, squared distance 10000.0 (< in lib.rs)
+    let point_values = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+    let (code, index, distance) =
+        nearest_point(&IDENTITY, &point_values, 800.0, 600.0, [400.0, 300.0], 1.0);
+    assert_eq!((code, index, distance), (1, 1, 0.0));
+
+    let symmetric = [-0.25, 0.0, 0.0, 0.25, 0.0, 0.0];
+    let (sym_code, sym_index, sym_distance) =
+        nearest_point(&IDENTITY, &symmetric, 800.0, 600.0, [400.0, 300.0], 100.0);
+    assert_eq!(
+        (sym_code, sym_index, sym_distance),
+        (1, 1, 100.0),
+        "narwhal_nearest_projected_point_f64 must select last index 1 on exact symmetric tie"
+    );
+
+    let (rect_code, inside) = points_rect(
+        &IDENTITY,
+        &point_values,
+        800.0,
+        600.0,
+        &[400.0, 300.0, 800.0, 600.0],
+    );
+    assert_eq!(rect_code, 0);
+    let hit_indices: Vec<usize> = inside
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &flag)| (flag == 1).then_some(idx))
+        .collect();
+    assert_eq!(hit_indices, vec![0, 1, 2]);
+
+    let mut sample_index = U64_MAX;
+    let mut sample_distance2 = F64_INF;
+    let sample_code = unsafe {
+        narwhal_selection_core::narwhal_nearest_projected_sample_f64(
+            IDENTITY.as_ptr(),
+            symmetric.as_ptr(),
+            2,
+            800.0,
+            600.0,
+            [400.0, 300.0].as_ptr(),
+            &mut sample_index,
+            &mut sample_distance2,
+        )
+    };
+    assert_eq!(
+        (sample_code, sample_index, sample_distance2),
+        (1, 0, 10_000.0),
+        "narwhal_nearest_projected_sample_f64 must select earliest index 0 on exact symmetric tie"
+    );
+}
+
+#[test]
+fn test_07_adversarial_point_exact_boundary_queries() {
+    let adversarial_matrix: [f64; 16] = [
+        1.027998685836792,
+        -0.42524489760398865,
+        -0.466378778219223,
+        0.6437168717384338,
+        0.3514747619628906,
+        1.8906302452087402,
+        -0.9491537809371948,
+        9.998909950256348,
+        -0.4969795048236847,
+        -0.3138795793056488,
+        -0.8092533946037292,
+        6.88346529006958,
+        -0.49688011407852173,
+        -0.3138168156147003,
+        -0.8090915679931641,
+        7.08206844329834,
+    ];
+    let adversarial_point = [6.764359507293101, -9.856076443526845, 0.48392038233675194];
+    let expected_pixel = [2688.388427734375_f64, -24.773237228393555_f64];
+
+    let (pick_code, pick_index, pick_distance) = nearest_point(
+        &adversarial_matrix,
+        &adversarial_point,
+        1920.0,
+        1080.0,
+        expected_pixel,
+        0.0,
+    );
+    assert_eq!((pick_code, pick_index, pick_distance), (1, 0, 0.0));
+
+    let (rect_code, inside) = points_rect(
+        &adversarial_matrix,
+        &adversarial_point,
+        1920.0,
+        1080.0,
+        &[
+            expected_pixel[0],
+            expected_pixel[1],
+            expected_pixel[0],
+            expected_pixel[1],
+        ],
+    );
+    assert_eq!(rect_code, 0);
+    assert_eq!(inside, vec![1]);
 }

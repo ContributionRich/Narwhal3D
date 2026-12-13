@@ -668,7 +668,11 @@
         "tests": [
           "spike/test_native_obj.py",
           "native/pure_core/tests/obj_golden.rs",
-          "native/pure_core/tests/obj_host_cases.rs"
+          "native/pure_core/tests/obj_golden.rs::test_22_obj_original22_fixture_pin_schema_and_tamper_detection",
+          "native/pure_core/tests/obj_host_cases.rs",
+          "native/pure_core/tests/obj_host_cases.rs::test_22_writer_small_latin1_and_empty_bytes",
+          "native/pure_core/tests/obj_host_cases.rs::test_22_writer_refuses_invalid_faces_and_nonfinite_vertices",
+          "native/pure_core/tests/obj_host_cases.rs::test_22_reader_independent_negative_indices_four_face_forms_and_coordinates"
         ],
         "mutants": []
       },
@@ -697,12 +701,17 @@
           "spike/test_osnap_native_parity.py",
           "spike/test_native_selection.py",
           "native/selection_core/tests/data/osnap_python_capture.json",
-          "native/selection_core/tests/selection26_static.rs"
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_static.rs::test_03_dynamic_snap_fixture_pin_and_tamper_guard",
+          "native/selection_core/tests/selection26_static.rs::test_03_intersections_ordered_dedup_and_repeated_determinism",
+          "native/selection_core/tests/selection26_static.rs::test_03_intersections_inclusive_tolerance_and_invalid_tol_declined",
+          "native/selection_core/tests/selection26_static.rs::test_03_dynamic_tan_closed_seam_perp_interior_and_invalid_inputs"
         ],
         "mutants": [
           "native/selection_core/src/lib.rs Perp foot scaled by 1.000001: frozen Python-pipeline candidate check in spike/test_osnap_native_parity.py RED",
           "narwhal3d/osnap.py best_on_screen refusal re-raise removed: missing-library fused-route refusal check RED",
-          "narwhal3d/native_selection.py narwhal_dynamic_perp_tan_snaps_f64 dropped from required exports: stale-library refusal check in spike/test_native_selection.py RED"
+          "narwhal3d/native_selection.py narwhal_dynamic_perp_tan_snaps_f64 dropped from required exports: stale-library refusal check in spike/test_native_selection.py RED",
+          "native/selection_core/src/lib.rs intersection_snaps reverses emitted found vec: test_03_intersections_ordered_dedup_and_repeated_determinism and test_03_intersections_inclusive_tolerance_and_invalid_tol_declined RED"
         ]
       },
       "issue": 330,
@@ -748,12 +757,16 @@
       "evidence": {
         "tests": [
           "native/selection_core/tests/osnap_retirement.rs",
+          "native/selection_core/tests/osnap_retirement.rs::test_01_compact_screen_rect_reach_explicit_six_array_fixture",
+          "native/selection_core/tests/osnap_retirement.rs::test_01_osnap_aabb_capture_hash_schema_and_full_replay",
+          "native/selection_core/tests/osnap_retirement.rs::test_01_osnap_aabb_capture_pin_rejects_truncated_or_edited_copy",
           "native/selection_core/tests/data/osnap_aabb_numpy_capture.json",
           "spike/test_selection_core_retirement.py",
           "spike/test_native_selection.py"
         ],
         "mutants": [
-          "native/selection_core/src/lib.rs narwhal_min_screen_rect_distances2_f64 ignoring points beyond points[0]: min_screen_rect_distances2_maybe_uninit_multi_point_and_errors and spike/test_selection_core_retirement.py frozen capture RED"
+          "native/selection_core/src/lib.rs narwhal_min_screen_rect_distances2_f64 ignoring points beyond points[0]: min_screen_rect_distances2_maybe_uninit_multi_point_and_errors and spike/test_selection_core_retirement.py frozen capture RED",
+          "native/selection_core/src/lib.rs screen_rect_reaches inclusive <= changed to strict <: test_01_compact_screen_rect_reach_explicit_six_array_fixture (row 0 exact boundary), test_01_osnap_aabb_capture_hash_schema_and_full_replay (boundary_case exact_3_4_5), and closed_form_straddling_and_bounded_aabb_projection_and_reach RED"
         ]
       },
       "issue": 75,
@@ -780,12 +793,17 @@
         "tests": [
           "spike/test_native_selection.py",
           "native/selection_core/tests/selection26_static.rs",
-          "native/selection_core/tests/selection26_random.rs"
+          "native/selection_core/tests/selection26_random.rs",
+          "native/selection_core/tests/selection26_static.rs::test_08_clip_boxes_identity_literal_bounds",
+          "native/selection_core/tests/selection26_static.rs::test_08_world_boxes_identity_literal_bounds",
+          "native/selection_core/tests/selection26_static.rs::test_08_world_rect_compact_hit_indices_literal",
+          "native/selection_core/tests/selection26_random.rs::test_08_grouped_box_corpus_pins_count_schema_and_hash"
         ],
         "mutants": [
           "narwhal3d/ui.py _native_selection_rect_names invalid-index fault replaced by skipping: 'descending compact indices are a named native fault' RED",
           "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED",
-          "native/selection_core/src/lib.rs segment_crosses_rect lo > hi -> lo >= hi: test_04_projected_segments_rect_query_endpoint_only_control RED (interior crossing remains GREEN)"
+          "native/selection_core/src/lib.rs segment_crosses_rect lo > hi -> lo >= hi: test_04_projected_segments_rect_query_endpoint_only_control RED (interior crossing remains GREEN)",
+          "native/selection_core/src/lib.rs grouped_world_bounds omits second corner: test_08_world_boxes_identity_literal_bounds RED on full-region literal bounds [0.0, 0.0, 800.0, 600.0]"
         ]
       },
       "issue": 384
@@ -805,7 +823,8 @@
       "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export) (rect_contains/rect_overlaps were only in_rect's helpers)",
       "evidence": {
         "tests": [
-          "spike/test_native_selection.py"
+          "spike/test_native_selection.py",
+          "native/selection_core/tests/selection26_static.rs::test_08_world_rect_compact_hit_indices_literal"
         ],
         "mutants": [
           "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED"
@@ -928,12 +947,23 @@
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
-          "native/selection_core/tests/selection26_static.rs"
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_later_tie_with_decoy_and_two_curve_pin",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_no_hit_output_fields",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_clips_eye_plane_crossing",
+          "native/selection_core/tests/selection26_static.rs::test_05_nearest_projected_curve_finite_segment_among_nonfinite",
+          "native/selection_core/tests/selection26_static.rs::test_05_screen_polyline_first_wins_tie_and_no_hit_with_decoy",
+          "native/selection_core/tests/selection26_random.rs::test_05_poly250_and_nearest_curve_capture_integrity",
+          "native/selection_core/tests/selection26_static.rs::test_07_projected_point_and_sample_tie_calibration",
+          "native/selection_core/tests/selection26_static.rs::test_07_adversarial_point_exact_boundary_queries",
+          "native/selection_core/tests/selection26_random.rs::test_07_replay_nearest_curve_numpy_capture_100",
+          "native/selection_core/tests/selection26_random.rs::test_07_nearest_curve_capture_pin_rejects_truncation_and_edit"
         ],
         "mutants": [
           "narwhal3d/ui.py pick_point_object invalid index returns None instead of SelectionCoreFault: malformed point-object index checks RED",
           "narwhal3d/ui.py _hover_curve_object malformed row returns None: 'a malformed screen-polyline result is a named fault' RED",
-          "narwhal3d/ui.py _control_points_in_rect invalid indices filtered: 'malformed native grip pick and rectangle indices are named faults' RED"
+          "narwhal3d/ui.py _control_points_in_rect invalid indices filtered: 'malformed native grip pick and rectangle indices are named faults' RED",
+          "native/selection_core/src/lib.rs narwhal_nearest_projected_point_f64 L2853 distance <= best_distance mutated to distance < best_distance: test_07_projected_point_and_sample_tie_calibration RED"
         ]
       },
       "issue": 383,
@@ -1465,7 +1495,11 @@
       "evidence": {
         "tests": [
           "spike/test_native_stl.py",
-          "native/pure_core/tests/stl_host_cases.rs"
+          "native/pure_core/tests/stl_host_cases.rs",
+          "native/pure_core/tests/stl_host_cases.rs::test_21_independent_ascii_and_binary_literal_decode_and_encode",
+          "native/pure_core/tests/stl_host_cases.rs::test_21_facet_normal_outward_and_zero_area_literal_contract",
+          "native/pure_core/tests/stl_name_prefix.rs::test_21_empty_name_tab_mixed_case_solid_and_latin1_truncation",
+          "native/pure_core/tests/stl_owned.rs::test_21_finite_f32_overflow_and_import_mesh_nonfinite_refusal"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
@@ -1825,10 +1859,15 @@
         "tests": [
           "spike/test_native_pickconstraint.py",
           "native/pure_core/tests/pickconstraint_golden.rs",
+          "native/pure_core/tests/pickconstraint_golden.rs::test_24_frozen_ui_parity_fixture_calibration_and_tamper_refusal",
+          "native/pure_core/tests/pickconstraint_golden.rs::test_24_parse_typed_tokens_hand_derived_and_describe_and_radial_overflow",
+          "native/pure_core/tests/pickconstraint_host_cases.rs",
+          "native/pure_core/tests/pickconstraint_host_cases.rs::test_24_independent_axis_aligned_fixed_length_and_event_packet_statuses",
           "native/pure_core/tests/fixtures/pickconstraint_ui_parity.txt"
         ],
         "mutants": [
-          "native/pure_core/src/pickconstraint.rs parse_constraint angle value + 1.0: parse_typed_tokens_hand_derived and frozen_parity_fixture_matches_rust RED"
+          "native/pure_core/src/pickconstraint.rs parse_constraint angle value + 1.0: parse_typed_tokens_hand_derived and frozen_parity_fixture_matches_rust RED",
+          "native/pure_core/src/pickconstraint.rs solve ignore fixed-length normalization: test_24_independent_axis_aligned_fixed_length_and_event_packet_statuses RED"
         ]
       },
       "issue": 389,
@@ -2185,7 +2224,10 @@
           "native/pure_core/tests/nearest_record_golden.rs",
           "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
           "spike/test_native_nearest.py",
-          "native/pure_core/tests/nearest_host_cases.rs"
+          "native/pure_core/tests/nearest_host_cases.rs",
+          "native/pure_core/tests/nearest_host_cases.rs::test_12_analytic_circle_and_linear_cubic_controls",
+          "native/pure_core/tests/nearest_record_golden.rs::test_12_fixture_pin_schema_counts_hash_and_tamper_guard",
+          "native/pure_core/tests/nearest_record_golden.rs::test_12_record_batch_literal_targets_and_single_parity"
         ],
         "mutants": [
           "nearest_record.rs arc angle rate (scale *= rat -> 1.0), angle map (drop a0 term), radius field, derivative rotation sign: nearest_record_golden RED",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import json
 import math
 import os
 from pathlib import Path
@@ -77,11 +76,6 @@ try:
         np.array([False, True, False, True]),
         np.array([False, False, False, True]),
     )
-    reached = native_selection.reached_screen_rect_indices(
-        rects, np.array([True, True, False, True]), (15.0, 5.0), 1.0, 4.0)
-    check(reached == (0, 1, 2),
-          "compact snap reach preserves boundary, unbounded and no-extent rows",
-          repr(reached))
     old_entries = ui._snap_index_entries
     old_entry_targets = ui._entry_targets
     old_control_targets = ui._control_point_snap_targets
@@ -276,43 +270,27 @@ try:
                                             matrix, 800, 600) is None,
           "invalid segment shape is declined (None)")
 
-    intersection_lines = (
-        ((0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        ((8.0, -2.0, 0.0), (8.0, 2.0, 0.0)),
-        ((5.0, -2.0, 0.0), (5.0, 2.0, 0.0)),
-        ((2.0, -2.0, 1.0), (2.0, 2.0, 1.0)),
-    )
-    intersections = native_selection.intersection_points(intersection_lines, 0.0)
-    packed_first = native_selection._dynamic_snap_pack_cache["packed"]
-    repeated = native_selection.intersection_points(intersection_lines, 0.0)
-    check(intersections == (((8.0, 0.0, 0.0), 0), ((5.0, 0.0, 0.0), 0))
-          and repeated == intersections,
-          "adapter returns ordered deduplicated native intersections", repr(intersections))
-    check(native_selection._dynamic_snap_pack_cache["packed"] is packed_first,
-          "immutable intersection polylines reuse their packed f64 buffer")
-    boundary = native_selection.intersection_points(intersection_lines, 1.0)
-    check(boundary is not None and ((2.0, 0.0, 0.5), 0) in boundary,
-          "adapter preserves inclusive intersection tolerance", repr(boundary))
-    check(native_selection.intersection_points(intersection_lines, -1.0) is None,
-          "invalid intersection tolerance is declined (None)")
-
-    dynamic_lines = (
+    # Dynamic intersection and Perp/Tan numeric twins moved to Rust
+    # (native/selection_core/tests/selection26_static.rs::test_03_*).
+    # Retain only the Python ctypes cache-reuse and metadata-admission boundaries.
+    packed_lines = (
         ((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
-         (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)),
+        ((5.0, -2.0, 0.0), (5.0, 2.0, 0.0)),
     )
-    tangent_rows = native_selection.perpendicular_tangent_points(
-        dynamic_lines, (False, True), (2.0, -2.0, 0.0), perp=False)
-    check(tangent_rows == (
-        ((0.75, 0.25, 0.0), 1, "Tan"),
-        ((-0.25, -0.75, 0.0), 1, "Tan")),
-          "adapter preserves tangent crossings over a closed seam", repr(tangent_rows))
-    perp_rows = native_selection.perpendicular_tangent_points(
-        dynamic_lines, (False, True), (4.0, 3.0, 0.0), tan=False)
-    check(perp_rows is not None and perp_rows[0] == ((4.0, 0.0, 0.0), 0, "Perp"),
-          "adapter preserves strict interior Perp feet", repr(perp_rows))
+    intersections = native_selection.intersection_points(packed_lines, 0.0)
+    packed_first = native_selection._dynamic_snap_pack_cache["packed"]
+    repeated = native_selection.intersection_points(packed_lines, 0.0)
+    check(intersections is not None and len(intersections) == 1
+          and repeated == intersections
+          and packed_first is not None
+          and native_selection._dynamic_snap_pack_cache["packed"] is packed_first,
+          "immutable intersection polylines reuse their packed f64 buffer",
+          repr(intersections))
+    # Adapter-only refusal: declined before the native call, so Rust cannot reach it.
+    check(native_selection.intersection_points(packed_lines, -1.0) is None,
+          "invalid intersection tolerance is declined (None)")
     check(native_selection.perpendicular_tangent_points(
-        dynamic_lines, (False,), (4.0, 3.0, 0.0)) is None,
+        packed_lines, (False,), (4.0, 3.0, 0.0)) is None,
           "invalid Perp/Tan target metadata is declined (None)")
 
     identity = np.identity(4, dtype=np.float64)
@@ -333,39 +311,10 @@ try:
         (query_lines, np.empty((3, 3), dtype=np.float32)),
         identity, 800, 600, (0.0, 0.0, 10.0, 10.0)) is None,
           "one malformed curve rejects the complete native batch")
-    nearest = native_selection.nearest_projected_curve(
-        (miss_lines, query_lines, query_lines), identity, 800, 600,
-        (400.0, 300.0), 10.0)
-    check(nearest is not None and nearest[0] == 2 and nearest[1] < 1e-9,
-          "native nearest-curve query preserves later-candidate exact ties", repr(nearest))
-    no_pick = native_selection.nearest_projected_curve(
-        (miss_lines,), identity, 800, 600, (400.0, 300.0), 1.0)
-    check(no_pick is not None and no_pick[0] == native_selection.PICK_NO_HIT
-          and math.isinf(no_pick[1]),
-          "native nearest-curve query distinguishes a successful no-hit", repr(no_pick))
     check(native_selection.nearest_projected_curve(
         (query_lines, np.empty((3, 3), dtype=np.float32)), identity, 800, 600,
         (400.0, 300.0), 10.0) is None,
           "one malformed curve rejects the complete native pick batch")
-    eye_matrix = np.array((
-        (1.0, 0.0, 0.0, 0.0),
-        (0.0, 1.0, 0.0, 0.0),
-        (0.0, 0.0, 1.0, 0.0),
-        (0.0, 0.0, 1.0, 0.0),
-    ), dtype=np.float64)
-    eye_crossing = np.array((((0.0, 0.0, 1.0), (0.0, 0.0, -1.0)),),
-                            dtype=np.float32)
-    clipped_pick = native_selection.nearest_projected_curve(
-        (eye_crossing,), eye_matrix, 800, 600, (400.0, 300.0), 1.0)
-    check(clipped_pick is not None and clipped_pick[0] == 0 and clipped_pick[1] < 1e-6,
-          "native nearest query clips a segment crossing the eye plane", repr(clipped_pick))
-    finite_and_nan = np.concatenate((query_lines, no_evidence), axis=0)
-    mixed_pick = native_selection.nearest_projected_curve(
-        (finite_and_nan,), identity, 800, 600, (400.0, 300.0), 1.0)
-    # Hand-derived: the finite segment runs through the view centre (400, 300).
-    check(mixed_pick is not None and mixed_pick[0] == 0 and abs(mixed_pick[1]) < 1e-9,
-          "one NaN segment does not hide another finite segment in its curve",
-          repr(mixed_pick))
     screen_pixels = np.array(((0.0, 0.0), (10.0, 0.0),
                               (0.0, 0.0), (10.0, 0.0)), dtype=np.float64)
     screen_visible = np.ones(4, dtype=np.uint8)
@@ -376,72 +325,10 @@ try:
                             (0.0, 0.0, 0.0, 1.0)), dtype=np.float64)
     clip_offsets = np.array((0, 3, 4), dtype=np.uint64)
     clip_flags = np.array((0, 1), dtype=np.uint8)
-    clip_boxes = native_selection.screen_boxes_from_clip(
-        clip_values, clip_offsets, clip_flags, 800, 600)
-    check(clip_boxes is not None
-          and tuple(clip_boxes[1]) == (1, 1)
-          and tuple(clip_boxes[0][0]) == (0.0, 0.0, 800.0, 600.0)
-          and tuple(clip_boxes[0][1]) == (400.0, 300.0, 400.0, 300.0),
-          "clip-box adapter returns grouped rectangles without point tuples")
     world_values = np.array(((-1.0, -1.0, 0.0),
                              (1.0, 1.0, 0.0),
                              (0.0, 0.0, -10.0),
                              (0.0, 0.0, 0.0)), dtype=np.float64)
-    world_boxes = native_selection.screen_boxes_from_world(
-        world_values, identity, clip_offsets, clip_flags, 800, 600)
-    check(world_boxes is not None
-          and tuple(world_boxes[1]) == (1, 1)
-          and tuple(world_boxes[0][0]) == (0.0, 0.0, 800.0, 600.0)
-          and tuple(world_boxes[0][1]) == (400.0, 300.0, 400.0, 300.0),
-          "fused world-box adapter projects and reduces without a NumPy clip buffer")
-    mask_values = np.array(((-0.5, -0.5, 0.0), (0.5, 0.5, 0.0),
-                            (0.0, 0.0, 0.0), (1.0, 1.0, 0.0)), dtype=np.float64)
-    mask_offsets = np.array((0, 2, 4), dtype=np.uint64)
-    mask_flags = np.array((0, 1), dtype=np.uint8)
-    window_hits = native_selection.world_rect_hit_indices(
-        mask_values, identity, mask_offsets, mask_flags, 800, 600,
-        (300.0, 200.0, 500.0, 400.0))
-    crossing_hits = native_selection.world_rect_hit_indices(
-        mask_values, identity, mask_offsets, mask_flags, 800, 600,
-        (600.0, 450.0, 700.0, 500.0), crossing=True)
-    check(window_hits == (1,),
-          "compact adapter returns only fully contained window indices", repr(window_hits))
-    check(crossing_hits == (0,),
-          "compact adapter preserves inclusive crossing edges", repr(crossing_hits))
-    aabb_matrix = np.array(((1.0, 0.0, 0.0, 0.0),
-                            (0.0, 1.0, 0.0, 0.0),
-                            (0.0, 0.0, 1.0, 0.0),
-                            (0.0, 0.0, 1.0, 0.0)), dtype=np.float64)
-    aabb_lower = np.array(((-1.0, -1.0, 1.0),
-                           (-1.0, -1.0, -2.0),
-                           (-1.0, -1.0, -1.0)), dtype=np.float64)
-    aabb_upper = np.array(((1.0, 1.0, 1.0),
-                           (1.0, 1.0, -1.0),
-                           (1.0, 1.0, 1.0)), dtype=np.float64)
-    aabb_capture = json.loads(
-        (ROOT / "native/selection_core/tests/data/osnap_aabb_numpy_capture.json")
-        .read_text(encoding="utf-8")
-    )["canonical_three"]
-    expected_rects = aabb_capture["rects"]
-    expected_aabbs = (
-        np.array([float(v) for v in expected_rects["x0"]], dtype=np.float64),
-        np.array([float(v) for v in expected_rects["y0"]], dtype=np.float64),
-        np.array([float(v) for v in expected_rects["x1"]], dtype=np.float64),
-        np.array([float(v) for v in expected_rects["y1"]], dtype=np.float64),
-        np.array(expected_rects["unbounded"], dtype=bool),
-        np.array(expected_rects["all_behind"], dtype=bool),
-    )
-    native_aabbs = native_selection.screen_rects_from_aabbs(
-        aabb_lower, aabb_upper, aabb_matrix, 800, 600)
-    check(native_aabbs is not None
-          and all(np.array_equal(actual, expected)
-                  for actual, expected in zip(native_aabbs, expected_aabbs)),
-          "AABB adapter exactly preserves frozen NumPy bounded, behind, and straddling rectangles")
-    native_reached_aabbs = native_selection.reached_aabb_indices(
-        aabb_lower, aabb_upper, aabb_matrix, 800, 600,
-        tuple(aabb_capture["mouse"]), aabb_capture["radius"], aabb_capture["margin"])
-    check(native_reached_aabbs == tuple(aabb_capture["reached_indices"]),
-          "fused AABB reach adapter matches frozen NumPy boxes_reach indices")
     near_polylines = (
         np.array(((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), dtype=np.float64),
         np.array(((0.25, 0.5, 0.0),), dtype=np.float64),
@@ -496,14 +383,6 @@ try:
         800, 600) is None,
           "malformed clip-box offsets are declined (None)")
 
-    screen_pick = native_selection.nearest_screen_polyline(
-        screen_pixels, screen_visible, screen_offsets, (5.0, 1.0), 9.0)
-    screen_boundary = native_selection.nearest_screen_polyline(
-        screen_pixels, screen_visible, screen_offsets, (5.0, 9.0), 9.0)
-    check(screen_pick == (0, 1.0)
-          and screen_boundary == (native_selection.PICK_NO_HIT, math.inf),
-          "screen-polyline adapter preserves strict earlier hover semantics",
-          repr((screen_pick, screen_boundary)))
     check(native_selection.nearest_screen_polyline(
         screen_pixels, screen_visible, np.array((0, 4, 2), dtype=np.uint64),
         (5.0, 1.0), 9.0) is None,
@@ -511,16 +390,8 @@ try:
 
     point_values = np.array(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
                              (1.0, 1.0, 0.0)), dtype=np.float64)
-    nearest_point = native_selection.nearest_projected_point(
-        point_values, identity, 800, 600, (400.0, 300.0), 1.0)
-    check(nearest_point == (1, 0.0),
-          "native f64 point picker preserves later-candidate exact ties",
-          repr(nearest_point))
-    point_rect = native_selection.projected_points_in_rect(
-        point_values, identity, 800, 600, (400.0, 300.0, 800.0, 600.0))
-    check(point_rect == (0, 1, 2),
-          "native f64 point rectangle includes exact boundary points in order",
-          repr(point_rect))
+    # Portable point tie/rect and 100-batch nearest-curve capture replay live in
+    # native/selection_core/tests/selection26_{static,random}.rs (test_07_*).
     precise_point = np.array(((0.123456789123, -0.456789123456, 0.2),),
                              dtype=np.float64)
     blender_region = type("Region", (), {"width": 800, "height": 600})()
@@ -572,45 +443,12 @@ try:
         np.empty((2, 2), dtype=np.float64), identity, 800, 600,
         (400.0, 300.0), 1.0) is None,
           "malformed point shape is declined (None)")
+    # Adapter-boundary contract retained after the numeric retirement: the
+    # unordered-rectangle refusal lives in native_selection.py, so the Rust
+    # producer test cannot exercise it (the #917 dtype-lesson shape check).
     check(native_selection.projected_points_in_rect(
         point_values, identity, 800, 600, (800.0, 300.0, 400.0, 600.0)) is None,
           "unordered point rectangle is declined (None)")
-
-    rng = np.random.default_rng(0x5049434B)
-    # Expected rows of the retired NumPy picker, frozen before it was deleted.
-    NEAREST_CURVE_CAPTURE = __import__("json").loads(
-        (ROOT / "native/selection_core/tests/data/nearest_curve_numpy_capture.json")
-        .read_text())["random"]
-    nearest_cases = []
-    nearest_equivalent = True
-    saw_hit = saw_miss = 0
-    for _ in range(100):
-        curves = [rng.uniform(-6.0, 6.0, size=(int(rng.integers(0, 16)), 2, 3))
-                  .astype(np.float32)
-                  for _curve in range(int(rng.integers(0, 16)))]
-        cursor = (float(rng.uniform(-200.0, 1000.0)),
-                  float(rng.uniform(-200.0, 800.0)))
-        limit = float(rng.uniform(0.0, 300.0))
-        expected_index, expected_distance = NEAREST_CURVE_CAPTURE[len(nearest_cases)]
-        nearest_cases.append(expected_index)
-        actual = native_selection.nearest_projected_curve(
-            curves, matrix, 800, 600, cursor, limit)
-        if expected_index == native_selection.PICK_NO_HIT:
-            saw_miss += 1
-            matches = (actual is not None
-                       and actual[0] == native_selection.PICK_NO_HIT
-                       and math.isinf(actual[1]))
-        else:
-            saw_hit += 1
-            matches = (actual is not None and actual[0] == expected_index
-                       and abs(actual[1] - expected_distance)
-                       <= 1e-7 * max(1.0, expected_distance))
-        if not matches:
-            nearest_equivalent = False
-            break
-    check(nearest_equivalent and saw_hit and saw_miss,
-          "100 randomized nearest batches match the retired NumPy picker's frozen rows",
-          repr((saw_hit, saw_miss)))
 
     signature = os.environ["NARWHAL_SELECTION_CORE"]
     native_selection._signature = signature
@@ -753,6 +591,8 @@ try:
         malformed_aabb_rects(0, 0, (2.0, 0.0, 1.0, 1.0)),
         malformed_aabb_rects(0, 1, (0.0, 0.0, 1.0, 1.0)),
     )
+    aabb_lower = np.array(((-1.0, -1.0, 1.0),), dtype=np.float64)
+    aabb_upper = np.array(((1.0, 1.0, 1.0),), dtype=np.float64)
     malformed_aabb_faulted = True
     for aabb_call in malformed_aabb_cases:
         fake_aabb_library = types.SimpleNamespace(
