@@ -331,11 +331,13 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
+// Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and Issue #458 (Divide Split=Yes + EqualChordLength suite: spike/test_divide_split_equal_chord.py).
 // and PR #421 / Issue #303 (Rust retirement: Extend curve-end geometry suite).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
     "deb01707870d9a2b2189fa56f037a8ef73a4de7d245754adbfab4857a3ae6935";
-const REVIEWED_ADDITIONS: [&str; 100] = [
+const REVIEWED_ADDITIONS: [&str; 101] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -631,6 +633,8 @@ fi
     r#"    run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
 "#,
     r#"    spike/test_extend_curve.py
+"#,
+    r#"    spike/test_divide_split_equal_chord.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
