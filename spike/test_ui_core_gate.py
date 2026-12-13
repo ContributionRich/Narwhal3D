@@ -116,6 +116,9 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_step',
  'narwhal_ui_picture_ghost_abi',
  'narwhal_ui_picture_ghost_layout',
+ 'narwhal_ui_preview_pass_abi',
+ 'narwhal_ui_preview_pass_build',
+ 'narwhal_ui_preview_pass_color',
  'narwhal_ui_rebuild_popup_abi',
  'narwhal_ui_rebuild_popup_call',
  'narwhal_ui_rebuild_popup_create',
@@ -189,6 +192,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_sidebar_layout_abi = lambda: 1
     lib.narwhal_ui_snap_marker_abi = lambda: 1
     lib.narwhal_ui_picture_ghost_abi = lambda: 1
+    lib.narwhal_ui_preview_pass_abi = lambda: 1
     lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1

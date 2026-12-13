@@ -93,6 +93,7 @@ mod transcript_ffi;
 #[cfg(test)]
 mod transcript_tests;
 pub mod ui_picture_ghost;
+pub mod ui_preview_pass_consumer;
 pub mod ui_snap_marker;
 pub mod ui_subobject_preview_snapshot;
 mod unicode16;

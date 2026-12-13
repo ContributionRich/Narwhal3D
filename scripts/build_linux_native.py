@@ -200,6 +200,9 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_step',
  'narwhal_ui_picture_ghost_abi',
  'narwhal_ui_picture_ghost_layout',
+ 'narwhal_ui_preview_pass_abi',
+ 'narwhal_ui_preview_pass_build',
+ 'narwhal_ui_preview_pass_color',
  'narwhal_ui_rebuild_popup_abi',
  'narwhal_ui_rebuild_popup_call',
  'narwhal_ui_rebuild_popup_create',
@@ -272,6 +275,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/orbit_pivot.rs', 'src/orbit_pivot_ffi.rs', 'src/orbit_pivot_tests.rs',
     'src/rebuild_popup.rs', 'src/rebuild_popup_ffi.rs', 'src/rebuild_popup_tests.rs',
     'src/report_panel.rs', 'src/report_panel_ffi.rs', 'src/report_panel_tests.rs',
+    'src/ui_preview_pass_consumer.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
@@ -287,6 +291,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'tests/data/content13_provenance.json',
     'tests/theme_parity.rs',
     'tests/ui_picture_ghost.rs',
+    'tests/ui_preview_pass_consumer.rs',
     'tests/data/theme_parity_golden.json',
     'tests/data/theme_parity_provenance.json',
     "tests/host_ui31_integrity.rs",
@@ -475,6 +480,10 @@ lib.narwhal_ui_picture_ghost_abi.argtypes = []
 lib.narwhal_ui_picture_ghost_abi.restype = c.c_uint32
 if lib.narwhal_ui_picture_ghost_abi() != 1:
     raise RuntimeError("ui-core picture_ghost ABI mismatch")
+lib.narwhal_ui_preview_pass_abi.argtypes = []
+lib.narwhal_ui_preview_pass_abi.restype = c.c_uint32
+if lib.narwhal_ui_preview_pass_abi() != 1:
+    raise RuntimeError("ui-core preview_pass ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:
