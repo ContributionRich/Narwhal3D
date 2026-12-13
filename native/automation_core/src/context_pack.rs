@@ -614,7 +614,7 @@ mod tests {
     }
 
     /// The native `validate_context_pack_selection` op is the sole selection
-    /// policy owner: it normalizes defaults for Python consumers and refuses
+    /// policy authority; it normalizes defaults for Python consumers and refuses
     /// forged facts, duplicates, bad UUIDs/kinds and under-minimum budgets
     /// with stable codes. Python holds no mirrored validation rules.
     #[test]
