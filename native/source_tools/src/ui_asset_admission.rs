@@ -314,9 +314,10 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             }
             let mut checked: Vec<&str> = Vec::with_capacity(names.len());
             for (index, item) in names.iter().enumerate() {
-                checked.push(item.as_str().ok_or_else(|| {
-                    format!("names[{index}] missing or not a string")
-                })?);
+                checked.push(
+                    item.as_str()
+                        .ok_or_else(|| format!("names[{index}] missing or not a string"))?,
+                );
             }
             let admitted = safe_names(&checked)?;
             json!({"ok": true, "names": admitted})
@@ -440,7 +441,10 @@ mod tests {
         let names = ["a.png", "b.png", "../escape", "c.png"];
         let error = safe_names(&names).unwrap_err();
         assert_eq!(error, safe_name("../escape").unwrap_err());
-        assert!(error.contains("unsafe/excluded bundle path: ../escape"), "{error}");
+        assert!(
+            error.contains("unsafe/excluded bundle path: ../escape"),
+            "{error}"
+        );
         let error = safe_names(&["ok.png", "source/vendor/font.woff2"]).unwrap_err();
         assert!(error.contains("source/vendor/font.woff2"), "{error}");
     }

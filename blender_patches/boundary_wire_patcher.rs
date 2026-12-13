@@ -98,7 +98,8 @@ struct FilePlan {
 }
 
 fn ensure_safe_source_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    let root_meta = fs::symlink_metadata(root).map_err(|e| format!("PATCH FAILED: {}: {e}", root.display()))?;
+    let root_meta =
+        fs::symlink_metadata(root).map_err(|e| format!("PATCH FAILED: {}: {e}", root.display()))?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return Err(format!(
             "PATCH FAILED: source root is not a real directory: {}",
@@ -121,8 +122,12 @@ fn ensure_safe_source_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
             continue;
         }
         ancestry_path.push(component);
-        let meta = fs::symlink_metadata(&ancestry_path)
-            .map_err(|e| format!("PATCH FAILED: root ancestry {}: {e}", ancestry_path.display()))?;
+        let meta = fs::symlink_metadata(&ancestry_path).map_err(|e| {
+            format!(
+                "PATCH FAILED: root ancestry {}: {e}",
+                ancestry_path.display()
+            )
+        })?;
         if meta.file_type().is_symlink() {
             return Err(format!(
                 "PATCH FAILED: {rel}: symlinked root ancestor: {}",
@@ -234,7 +239,10 @@ fn apply(root: &Path, check: bool) -> Result<Vec<String>, String> {
                 // post-plan symlink swap cannot redirect a patch write.
                 let safe = ensure_safe_source_path(root, file.rel)?;
                 if safe != file.path {
-                    return Err(format!("PATCH FAILED: {}: path changed during apply", file.rel));
+                    return Err(format!(
+                        "PATCH FAILED: {}: path changed during apply",
+                        file.rel
+                    ));
                 }
                 let meta = fs::symlink_metadata(&safe)
                     .map_err(|e| format!("PATCH FAILED: {}: {e}", file.rel))?;
@@ -616,8 +624,7 @@ bottom
         std::os::unix::fs::symlink(&outside, &inside).unwrap();
 
         let before_rna = f.read("makesrna/intern/rna_mesh.cc");
-        let before_extractor =
-            f.read("draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc");
+        let before_extractor = f.read("draw/intern/mesh_extractors/extract_mesh_vbo_edge_fac.cc");
         let err = apply(&f.0, false).unwrap_err();
         assert!(err.contains("symlinked ancestor"), "{err}");
         // No file inside the source root was rewritten and the outside target
@@ -661,7 +668,11 @@ bottom
         let res_rel = apply(Path::new(rel_name), false);
         env::set_current_dir(&orig_cwd).unwrap();
         assert!(res_rel.is_ok(), "relative root failed: {res_rel:?}");
-        assert!(f_rel.read("makesdna/DNA_mesh_types.h").contains("ME_NARWHAL_BOUNDARY_WIRES"));
+        assert!(
+            f_rel
+                .read("makesdna/DNA_mesh_types.h")
+                .contains("ME_NARWHAL_BOUNDARY_WIRES")
+        );
 
         // 2. Current directory root (`.`)
         let f_dot = Fixture::new();
@@ -669,7 +680,11 @@ bottom
         let res_dot = apply(Path::new("."), false);
         env::set_current_dir(&orig_cwd).unwrap();
         assert!(res_dot.is_ok(), "dot root failed: {res_dot:?}");
-        assert!(f_dot.read("makesdna/DNA_mesh_types.h").contains("ME_NARWHAL_BOUNDARY_WIRES"));
+        assert!(
+            f_dot
+                .read("makesdna/DNA_mesh_types.h")
+                .contains("ME_NARWHAL_BOUNDARY_WIRES")
+        );
 
         // 3. Default relative path (`tools/blender-src/source/blender`)
         let f_def = Fixture::new();
@@ -683,9 +698,11 @@ bottom
         let res_def = apply(&default_root, false);
         env::set_current_dir(&orig_cwd).unwrap();
         assert!(res_def.is_ok(), "default relative root failed: {res_def:?}");
-        assert!(fs::read_to_string(def_target.join("makesdna/DNA_mesh_types.h"))
-            .unwrap()
-            .contains("ME_NARWHAL_BOUNDARY_WIRES"));
+        assert!(
+            fs::read_to_string(def_target.join("makesdna/DNA_mesh_types.h"))
+                .unwrap()
+                .contains("ME_NARWHAL_BOUNDARY_WIRES")
+        );
         let _ = fs::remove_dir_all(&def_base);
 
         // 4. Symlinked ancestor above a relative root still refuses with zero writes
@@ -705,7 +722,8 @@ bottom
     #[test]
     fn cli_accepts_source_flag_forms() {
         let parse = |args: &[&str]| {
-            parse_args(args.iter().map(|s| s.to_string())).map(|(p, c)| (p.display().to_string(), c))
+            parse_args(args.iter().map(|s| s.to_string()))
+                .map(|(p, c)| (p.display().to_string(), c))
         };
 
         assert_eq!(

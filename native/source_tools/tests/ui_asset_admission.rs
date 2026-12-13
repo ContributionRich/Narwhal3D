@@ -270,7 +270,8 @@ fn safe_names_dispatch_batch_is_atomic_and_bounded() {
     assert!(err.contains("More_Data/private.png"), "{err}");
     // Well-formed bulk input echoes every admitted name in input order.
     let good = dispatch(&json!({"kind": "safe_names", "root": root_str,
-                                "names": ["a.png", "b/c.svg"]})).unwrap();
+                                "names": ["a.png", "b/c.svg"]}))
+    .unwrap();
     assert!(good["ok"] == true);
     assert_eq!(good["names"], json!(["a.png", "b/c.svg"]));
     // Malformed batches fail closed.
@@ -279,6 +280,9 @@ fn safe_names_dispatch_batch_is_atomic_and_bounded() {
         json!({"kind": "safe_names", "root": root_str, "names": "a.png"}),
         json!({"kind": "safe_names", "root": root_str, "names": ["a.png", 5]}),
     ] {
-        assert!(dispatch(&request).is_err(), "malformed batch must be refused: {request}");
+        assert!(
+            dispatch(&request).is_err(),
+            "malformed batch must be refused: {request}"
+        );
     }
 }
