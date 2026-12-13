@@ -863,11 +863,18 @@ class PipeOcctExactGeometryTests(unittest.TestCase):
         self.assertAlmostEqual(section_radius_at_x(master_l, 0.0), 1.0, delta=1e-6)
         self.assertAlmostEqual(section_radius_at_x(master_l, 5.0), 2.0, delta=1e-6)
         self.assertAlmostEqual(section_radius_at_x(master_l, 10.0), 1.0, delta=1e-6)
-        dx = 1e-3
-        slope_0 = (section_radius_at_x(master_l, dx) - section_radius_at_x(master_l, 0.0)) / dx
-        slope_5l = (section_radius_at_x(master_l, 5.0) - section_radius_at_x(master_l, 5.0 - dx)) / dx
-        slope_5r = (section_radius_at_x(master_l, 5.0 + dx) - section_radius_at_x(master_l, 5.0)) / dx
-        slope_10 = (section_radius_at_x(master_l, 10.0) - section_radius_at_x(master_l, 10.0 - dx)) / dx
+        # One-sided differences carry an r''*dx/2 term: the exact S law has r'' = 0.24 here,
+        # so a plain dx=1e-3 difference reads 1.2e-4 even with zero slope. Richardson
+        # extrapolation (2*D(dx/2) - D(dx)) cancels that term and keeps the 1e-4 bound.
+        def one_sided(x, sign):
+            def d(h):
+                return sign * (section_radius_at_x(master_l, x + sign * h)
+                               - section_radius_at_x(master_l, x)) / h
+            return 2.0 * d(5e-4) - d(1e-3)
+        slope_0 = one_sided(0.0, 1.0)
+        slope_5l = one_sided(5.0, -1.0)
+        slope_5r = one_sided(5.0, 1.0)
+        slope_10 = one_sided(10.0, -1.0)
         for slope in (slope_0, slope_5l, slope_5r, slope_10):
             self.assertLess(abs(slope), 1e-4, f"non-zero Local slope: {slope}")
 

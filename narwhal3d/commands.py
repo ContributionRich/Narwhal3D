@@ -23781,8 +23781,10 @@ class PipeCmd(Command):
     Declared, not built (each reports "not implemented yet" by name when used):
     `FitRail`, `Output=SubD`, `ChainEdges`, and `Thick=Yes` with intermediate radius
     stations. A taper or variable-radius pipe (with intermediate stations along the rail)
-    is built exactly: Global piecewise linear in rail arc length, Local piecewise S-curve
-    with zero slope at each station (`OURS`). A refused option adds nothing.
+    is built exactly: each station radius lands at its exact rail arc-length position;
+    between stations Global is linear and Local an S-curve with zero slope at each station,
+    both in the rail's law parameter, NOT in arc length (`OURS`, MEASURED on a nonuniform
+    rail). A refused option adds nothing.
     NEVER fall back to `sweep.pipe`'s loft route (the geometry integrity rule).
     """
     name = "Pipe"

@@ -307,13 +307,20 @@ pub fn normalize_pipe_stations(
     Ok(out)
 }
 
-/// Evaluate the piecewise variable-radius law at normalized arc length `s` in `[0, 1]`.
+/// Evaluate the piecewise variable-radius law at a normalized span coordinate `s` in `[0, 1]`.
 ///
 /// `OURS:` Multi-station blending applies the chosen `ShapeBlending` between each
 /// pair of neighbouring stations `(s_i, r_i) -> (s_{i+1}, r_{i+1})`:
-///   * `Global`: linear in rail arc length (`Law_Linear` per span).
+///   * `Global`: linear per span.
 ///   * `Local`: cubic Hermite S-curve (`3u^2 - 2u^3`, matching OCCT `Law_S` per
 ///     span), giving zero slope at start, end, and every interior station.
+///
+/// MEASURED contract of the built OCCT pipe: each station radius is exact at its
+/// normalized rail ARC-LENGTH position, but BETWEEN stations the OCCT law runs in the
+/// rail's law (curve) parameter, not in arc length. On a nonuniform rail the radius
+/// between stations therefore differs from this arc-length model (a collinear nonuniform
+/// cubic with radii 1/2/1 measures a tube centroid x=4.575 Global / 4.493 Local, not 5).
+/// This function is the per-span model only; it is not a claim about the built geometry.
 pub fn eval_pipe_radius_law(
     start_radius: f64,
     end_radius: f64,
