@@ -511,6 +511,7 @@
       "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_tube.rs",
       "native/pure_core/src/preview_compute_mesh_record.rs",
+      "native/pure_core/src/preview_compute_trim_loop_display.rs",
       "native/pure_core/src/primitive_modes.rs",
       "native/pure_core/src/print2d.rs",
       "native/pure_core/src/pipe_options.rs",

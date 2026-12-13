@@ -297,6 +297,20 @@ class RequiredEarclip(unittest.TestCase):
                 with self.assertRaises(native.NativeTessellateError): tessellate.ear_clip([])
                 with self.assertRaises(native.NativeTessellateError): tessellate.signed_area([])
 
+    def test_trim_loop_stitch_ctypes_route_and_fail_closed(self):
+        preview_native = load('trim_loop_host_preview', 'narwhal3d/native_preview.py')
+        before = preview_native._trim_loop_calls
+        got = preview_native.stitch_trim_loop_3d([
+            ([(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)], False),
+            ([(2.0, 2.0, 0.0), (2.0, 0.0, 0.0)], True),
+            ([(2.0, 2.0, 0.0), (0.0, 0.0, 0.0)], False),
+        ], tol=1e-7)
+        self.assertEqual(got, [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0)])
+        self.assertEqual(preview_native._trim_loop_calls, before + 1)
+        with patch.dict(os.environ, {'NARWHAL_PURE_CORE': '/no/such/required-core.so'}):
+            with self.assertRaises(preview_native.NativePreviewError):
+                preview_native.stitch_trim_loop_3d([])
+
 
 class GuardMutations(unittest.TestCase):
     def test_hidden_python_engine_guard_is_red_then_green(self):

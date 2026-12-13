@@ -161,7 +161,8 @@
       "preview_compute_catenary",
       "preview_compute_rigid_display",
       "preview_compute_mesh_record",
-      "preview_compute_mesh_tree"
+      "preview_compute_mesh_tree",
+      "preview_compute_trim_loop_display"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -454,7 +455,8 @@
       "native/pure_core/tests/preview_compute_rotate3d.rs",
       "native/pure_core/tests/preview_compute_catenary.rs",
       "native/pure_core/tests/preview_compute_rigid_display.rs",
-      "native/pure_core/tests/preview_compute_mesh_record.rs"
+      "native/pure_core/tests/preview_compute_mesh_record.rs",
+      "native/pure_core/tests/preview_compute_trim_loop_display.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -463,6 +465,7 @@
       "native/pure_core/src/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_curve.rs",
+      "native/pure_core/src/preview_compute_trim_loop_display.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_array.rs",
       "native/pure_core/src/preview_compute_extrudesrf.rs",
