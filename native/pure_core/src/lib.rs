@@ -98,6 +98,7 @@ pub mod preview_compute_extrudesrf;
 pub mod preview_compute_polycurve_stitch;
 pub mod preview_compute_pyramid;
 pub mod preview_compute_truncatedcone;
+pub mod preview_compute_tube;
 pub mod preview_primitives;
 pub mod primitive_modes;
 pub mod print2d;
