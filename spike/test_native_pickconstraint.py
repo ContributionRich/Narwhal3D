@@ -45,131 +45,25 @@ class NativePickTests(unittest.TestCase):
         self.assertFalse(hasattr(native, "UNAVAILABLE"))
 
     def test_public_contract(self):
+        # Numeric constraint/ortho/describe cases live in
+        # native/pure_core/tests/pickconstraint_host_cases.rs and pickconstraint_golden.rs (#786).
+        # Retain Python host-state boundary checks: key lapse, coincident tab no-op, apply(None).
         p = pc.PickConstraint()
         plane = cplane.WORLD_FRONT
         p.set_angle("a", (1, 2, 3), plane, 90)
-        self.close(p.set_distance("a", (1, 2, 3), plane, 4), (1, 2, 7))
-        self.close(p.apply((-80, 50, -9)), (1, 2, 7))
-        self.assertEqual(p.describe(), "angle 90, distance 4")
         self.assertFalse(p.active_for("b"))
         self.assertIsNone(p.base)
         self.assertIsNone(p.tab("b", (0, 0, 0), plane, (0, 0, 0)))
-        self.assertEqual(p.tab("b", (0, 0, 0), plane, (3, 0, 4)), "direction")
-        self.assertEqual(p.describe(), "direction locked")
-        self.close(p.apply((8, 0, 1)), (3.36, 0, 4.48))
-        self.assertEqual(p.tab("b", (0, 0, 0), plane, (6, 0, 8)), "circle")
-        self.assertEqual(p.describe(), "circle locked (r=10)")
-        self.close(p.apply((3, 9, 4)), (6, 0, 8))
-        self.assertIsNone(p.tab("b", (0, 0, 0), plane, (3, 0, 4)))
-        self.assertEqual(p.describe(), "")
-        p.set_distance("c", (0, 0, 0), plane, -2)
-        self.assertEqual(p.describe(), "increment 2")
-        self.assertEqual(p.apply((5, 0, 0)), (4, 0, 0))
-        self.assertEqual(p.apply((7, 0, 0)), (8, 0, 0))
-        self.assertEqual(native.constraint(p, 0, (5, 0, 0)), (4, 0, 0))
-        self.assertEqual(native.constraint(p, 0, (7, 0, 0)), (8, 0, 0))
-        self.assertEqual(ortho.constrain((2, 3, 5), (3, 10, 99), cplane.WORLD_TOP), (2, 10, 5))
-        for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
-            self.assertEqual(ortho.constrain((0, 0, 0), (x, y, 0), cplane.WORLD_TOP), (x, 0, 0))
-        # Configured 45-degree ortho preserves exact 45-degree diagonal.
-        self.close(ortho.constrain((0, 0, 0), (1, 1, 0), cplane.WORLD_TOP, 45.0), (1, 1, 0))
-        p.reset()
-        p.tab("circle", (0, 0, 0), cplane.WORLD_TOP, (3, 0, 0))
-        p.tab("circle", (0, 0, 0), cplane.WORLD_TOP, (3, 0, 0))
-        p.set_distance("circle", (0, 0, 0), cplane.WORLD_TOP, 2)
-        self.assertEqual(p.apply((0, 0, 8)), (0, 0, 8))
-        p.reset()
         p.set_distance("z", (1, 2, 3), plane, 2)
-        self.assertEqual(p.apply((1, 2, 3)), (1, 2, 3))
         self.assertIsNone(p.apply(None))
 
     def test_parse_typed_tokens_hand_derived(self):
-        coords.set_model_unit("Millimeters")
-        self.assertEqual(pc.parse("<45"), ("angle", 45.0))
-        self.assertEqual(pc.parse("10"), ("distance", 10.0))
-        self.assertIsNone(pc.parse("10<30"))
-        self.assertEqual(pc.parse("-5"), ("distance", -5.0))
-        self.assertIsNone(pc.parse("0"))
-        self.assertIsNone(pc.parse("-0"))
-        self.assertIsNone(pc.parse("1,2"))
-        self.assertIsNone(pc.parse("@5,5"))
-        self.assertIsNone(pc.parse("Radius"))
-        self.assertIsNone(pc.parse(""))
-        kind, val = pc.parse("27cm")
-        self.assertEqual(kind, "distance")
-        self.assertAlmostEqual(val, 270.0, places=12)
-        kind, val = pc.parse("10*sin(30d)")
-        self.assertEqual(kind, "distance")
-        self.assertAlmostEqual(val, 5.0, places=12)
-        self.assertEqual(pc.parse("<"), ("error", "no angle given"))
-        self.assertEqual(pc.parse("<abc"), ("error", "'abc' is not an angle"))
+        # Hand-derived token parsing and frozen parity fixture live in
+        # native/pure_core/tests/pickconstraint_golden.rs (#786).
+        # Retain Python host-coercion checks: non-string model_unit=None and partial plane duck-typing.
         self.assertEqual(native.parse("10", None), ("distance", 10.0))
-        c = pc.PickConstraint()
-        c.set_angle("neg0", (0, 0, 0), cplane.WORLD_TOP, -0.0)
-        self.assertEqual(c.describe(), "angle -0")
         partial_plane = types.SimpleNamespace(xaxis=(1.0, 0.0, 0.0), zaxis=(0.0, 0.0, 1.0))
         self.close(pc.size_cursor_radial((0, 0, 0), (1e155, 0, 0), partial_plane, 5.0), (5.0, 0.0, 0.0))
-
-    def test_frozen_parity_fixture(self):
-        fixture = ROOT / "native/pure_core/tests/fixtures/pickconstraint_ui_parity.txt"
-        self.assertTrue(fixture.exists())
-        counts = {"PARSE": 0, "ORTHO": 0, "ORTHO_EFF": 0, "DESCRIBE": 0,
-                  "SIZE_AXIS": 0, "SIZE_RADIAL": 0}
-        try:
-            for line in fixture.read_text(encoding="utf-8").splitlines():
-                if not line or line.startswith("#"):
-                    continue
-                cols = line.split("|")
-                tag = cols[0]
-                counts[tag] += 1
-                if tag == "PARSE":
-                    coords.set_model_unit(cols[2])
-                    actual = pc.parse(cols[1])
-                    if cols[3] == "none":
-                        self.assertIsNone(actual, line)
-                    elif cols[3] == "error":
-                        self.assertEqual(actual, ("error", cols[4]), line)
-                    else:
-                        self.assertEqual(actual[0], cols[3], line)
-                        self.assertAlmostEqual(actual[1], float(cols[4]), places=12, msg=line)
-                elif tag == "ORTHO":
-                    o, x, y, z = (tuple(float(v) for v in cols[i].split(",")) for i in range(1, 5))
-                    base = tuple(float(v) for v in cols[5].split(","))
-                    pt = tuple(float(v) for v in cols[6].split(","))
-                    ang = float(cols[7])
-                    exp = tuple(float(v) for v in cols[8].split(","))
-                    pl = types.SimpleNamespace(origin=o, xaxis=x, yaxis=y, zaxis=z)
-                    self.close(ortho.constrain(base, pt, pl, ang), exp)
-                elif tag == "ORTHO_EFF":
-                    self.assertEqual(ortho.effective(bool(int(cols[1])), bool(int(cols[2]))),
-                                     bool(int(cols[3])))
-                elif tag == "DESCRIBE":
-                    c = pc.PickConstraint()
-                    c.angle = float(cols[2]) if int(cols[1]) else None
-                    c.distance = float(cols[4]) if int(cols[3]) else None
-                    c.incremental = bool(int(cols[5]))
-                    c.lock = {0: None, 1: "direction", 2: "circle"}[int(cols[6])]
-                    c.lock_radius = float(cols[7]) if int(cols[6]) == 2 else None
-                    self.assertEqual(c.describe(), cols[8], line)
-                elif tag == "SIZE_AXIS":
-                    origin = tuple(float(v) for v in cols[1].split(","))
-                    axis = tuple(float(v) for v in cols[2].split(","))
-                    val = float(cols[3])
-                    exp = tuple(float(v) for v in cols[4].split(","))
-                    self.close(pc.size_cursor_axis(origin, axis, val), exp)
-                elif tag == "SIZE_RADIAL":
-                    base = tuple(float(v) for v in cols[1].split(","))
-                    cursor = tuple(float(v) for v in cols[2].split(","))
-                    xaxis = tuple(float(v) for v in cols[3].split(","))
-                    zaxis = tuple(float(v) for v in cols[4].split(","))
-                    val = float(cols[5])
-                    exp = tuple(float(v) for v in cols[6].split(","))
-                    pl = types.SimpleNamespace(origin=(0, 0, 0), xaxis=xaxis, yaxis=(0, 0, 0), zaxis=zaxis)
-                    self.close(pc.size_cursor_radial(base, cursor, pl, val), exp)
-        finally:
-            coords.set_model_unit("Millimeters")
-        self.assertEqual(counts, {"PARSE": 30, "ORTHO": 27, "ORTHO_EFF": 4,
-                                  "DESCRIBE": 8, "SIZE_AXIS": 2, "SIZE_RADIAL": 9})
 
     def test_ui_glue_end_to_end(self):
         names = {"_constraint_prompt", "_cmd_token", "_typed_constraint",
