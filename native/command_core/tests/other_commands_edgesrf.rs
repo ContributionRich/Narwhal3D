@@ -1130,10 +1130,12 @@ fn step_validate_rejects_mutated_envelopes() {
 
     // Oversized diagnostic text in an AwaitInput step no longer validates.
     let mut oversized = step.clone();
-    if let StepOutcomeV1::AwaitInput { diagnostic, .. } = &mut oversized.outcome {
-        if let Some(diagnostic) = diagnostic {
-            diagnostic.diagnostic = "x".repeat(MAX_TEXT_BYTES_V1 + 1);
-        }
+    if let StepOutcomeV1::AwaitInput {
+        diagnostic: Some(diagnostic),
+        ..
+    } = &mut oversized.outcome
+    {
+        diagnostic.diagnostic = "x".repeat(MAX_TEXT_BYTES_V1 + 1);
     }
     assert_eq!(
         oversized.validate().unwrap_err().code,
@@ -1227,12 +1229,16 @@ fn step_validate_rejects_nested_correlation_mutations() {
         .validate()
         .expect("emitted diagnostic step validates");
     let mut foreign_diagnostic = diagnostic_step;
-    if let StepOutcomeV1::AwaitInput { diagnostic, .. } = &mut foreign_diagnostic.outcome {
-        if let Some(diagnostic) = diagnostic {
-            if let Some(correlation) = &mut diagnostic.correlation {
-                correlation.session_id = 42;
-            }
-        }
+    if let StepOutcomeV1::AwaitInput {
+        diagnostic:
+            Some(ErrorV1 {
+                correlation: Some(correlation),
+                ..
+            }),
+        ..
+    } = &mut foreign_diagnostic.outcome
+    {
+        correlation.session_id = 42;
     }
     assert_eq!(
         foreign_diagnostic.validate().unwrap_err().code,
@@ -1612,7 +1618,8 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
     let pending = session.pending_request().unwrap().clone();
     pending.validate().expect("emitted request validates");
     let mut one_boundary = pending.clone();
-    if let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &mut one_boundary.request {
+    {
+        let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &mut one_boundary.request;
         boundaries.pop();
     }
     assert_eq!(
@@ -1620,7 +1627,8 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
         ErrorCodeV1::InvalidBoundaryCount
     );
     let mut non_curve = pending.clone();
-    if let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &mut non_curve.request {
+    {
+        let FamilyServiceRequestV1::BuildEdgeSurface { boundaries } = &mut non_curve.request;
         boundaries[0].is_curve = false;
     }
     assert_eq!(
@@ -1667,20 +1675,20 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
     plan.validate().expect("emitted plan validates");
     let mut mutations: Vec<(&str, PlanV1, ErrorCodeV1)> = Vec::new();
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface {
-        ordered_boundary_refs,
-        ..
-    } = &mut p.family
     {
+        let FamilyPlanV1::EdgeSurface {
+            ordered_boundary_refs,
+            ..
+        } = &mut p.family;
         ordered_boundary_refs[0].is_curve = false;
     }
     mutations.push(("boundary is_curve=false", p, ErrorCodeV1::NotCurveBoundary));
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface {
-        ordered_boundary_refs,
-        ..
-    } = &mut p.family
     {
+        let FamilyPlanV1::EdgeSurface {
+            ordered_boundary_refs,
+            ..
+        } = &mut p.family;
         ordered_boundary_refs[0].geometry_ref.geometry_kind = GeometryKindV1::Surface;
     }
     mutations.push((
@@ -1689,11 +1697,11 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
         ErrorCodeV1::NotCurveBoundary,
     ));
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface {
-        ordered_boundary_refs,
-        ..
-    } = &mut p.family
     {
+        let FamilyPlanV1::EdgeSurface {
+            ordered_boundary_refs,
+            ..
+        } = &mut p.family;
         ordered_boundary_refs[0].geometry_ref.recipe_valid = false;
     }
     mutations.push((
@@ -1702,16 +1710,17 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
         ErrorCodeV1::NotCurveBoundary,
     ));
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface {
-        ordered_boundary_refs,
-        ..
-    } = &mut p.family
     {
+        let FamilyPlanV1::EdgeSurface {
+            ordered_boundary_refs,
+            ..
+        } = &mut p.family;
         ordered_boundary_refs[0].geometry_ref.token = Vec::new();
     }
     mutations.push(("boundary token empty", p, ErrorCodeV1::InvalidIdentity));
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family {
+    {
+        let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family;
         surface.geometry_kind = GeometryKindV1::Curve;
     }
     mutations.push((
@@ -1720,7 +1729,8 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
         ErrorCodeV1::InvalidIdentity,
     ));
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family {
+    {
+        let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family;
         surface.recipe_valid = false;
     }
     mutations.push((
@@ -1729,16 +1739,17 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
         ErrorCodeV1::InvalidIdentity,
     ));
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family {
+    {
+        let FamilyPlanV1::EdgeSurface { surface, .. } = &mut p.family;
         surface.token = Vec::new();
     }
     mutations.push(("surface token empty", p, ErrorCodeV1::InvalidIdentity));
     let mut p = plan.clone();
-    if let FamilyPlanV1::EdgeSurface {
-        ordered_boundary_refs,
-        ..
-    } = &mut p.family
     {
+        let FamilyPlanV1::EdgeSurface {
+            ordered_boundary_refs,
+            ..
+        } = &mut p.family;
         ordered_boundary_refs.pop();
     }
     p.expected_operands.pop();
@@ -1772,12 +1783,16 @@ fn produced_objects_reject_field_mutations_and_actions_this_family_never_declare
         |c: &mut CorrelationV1| c.document_revision = REV + 1,
     ] {
         let mut foreign = diagnostic_step.clone();
-        if let StepOutcomeV1::AwaitInput { diagnostic, .. } = &mut foreign.outcome {
-            if let Some(diagnostic) = diagnostic {
-                if let Some(correlation) = &mut diagnostic.correlation {
-                    mutate(correlation);
-                }
-            }
+        if let StepOutcomeV1::AwaitInput {
+            diagnostic:
+                Some(ErrorV1 {
+                    correlation: Some(correlation),
+                    ..
+                }),
+            ..
+        } = &mut foreign.outcome
+        {
+            mutate(correlation);
         }
         assert_eq!(
             foreign.validate().unwrap_err().code,

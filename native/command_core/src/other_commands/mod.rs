@@ -4,6 +4,6 @@
 //! No root facade, production CommandId or C ABI route is registered here.
 //! Production activation requires separately qualified host integration.
 pub mod edgesrf;
+pub mod mode_swaps;
 pub mod planarsrf;
 pub mod srfpt;
-pub mod mode_swaps;

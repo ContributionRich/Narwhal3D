@@ -48,7 +48,7 @@ const FIELDS: [&str; 7] = [
 /// Strict base64 shape check for a bounded inline JPEG payload.
 fn jpeg_base64(data: &str) -> bool {
     let n = data.len();
-    if !(16..=12288).contains(&n) || n % 4 != 0 || !data.starts_with("/9j/") {
+    if !(16..=12288).contains(&n) || !n.is_multiple_of(4) || !data.starts_with("/9j/") {
         return false;
     }
     let pad = data.bytes().rev().take_while(|b| *b == b'=').count();
@@ -117,10 +117,11 @@ pub fn summary(output: &Value) -> Value {
         {
             out["height"] = json!(h);
         }
-        if let Some(m) = obj.get("mime_type").and_then(Value::as_str) {
-            if !m.is_empty() && m.len() <= 128 {
-                out["mime_type"] = json!(m);
-            }
+        if let Some(m) = obj.get("mime_type").and_then(Value::as_str)
+            && !m.is_empty()
+            && m.len() <= 128
+        {
+            out["mime_type"] = json!(m);
         }
     }
     out
@@ -509,7 +510,7 @@ impl ExternalGate {
         id: &str,
     ) -> Result<Value, &'static str> {
         let attempt = self.attempts.get(id).ok_or("visual_not_found")?;
-        if &attempt.owner != request_token {
+        if &attempt.session != request_token {
             return Err("visual_context_stale");
         }
         let expired = attempt.state != ExternalState::Finished && Instant::now() > attempt.deadline;
@@ -518,7 +519,7 @@ impl ExternalGate {
 
     pub fn lookup(&mut self, owner: &Token, id: &str) -> Result<Value, &'static str> {
         let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
-        if &attempt.owner != owner {
+        if &attempt.session != owner {
             return Err("visual_context_stale");
         }
         if attempt.state != ExternalState::Finished && Instant::now() > attempt.deadline {

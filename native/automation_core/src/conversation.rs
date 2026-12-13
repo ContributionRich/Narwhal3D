@@ -1953,16 +1953,16 @@ impl Conversation {
         }
 
         let mut unresolved_work: Vec<UnresolvedItem> = self.retained_unresolved_work.clone();
-        if self.pending.is_some() || self.calls.is_some() {
-            if unresolved_work.len() < MAX_UNRESOLVED_ITEMS {
-                unresolved_work.push(UnresolvedItem {
+        if (self.pending.is_some() || self.calls.is_some())
+            && unresolved_work.len() < MAX_UNRESOLVED_ITEMS
+        {
+            unresolved_work.push(UnresolvedItem {
                     kind: UnresolvedKind::PendingToolCalls,
                     summary:
                         "In-flight provider turn or tool calls did not complete; re-read document and continue freshly."
                             .into(),
                     related_call_id: None,
                 });
-            }
         }
         for call_id in modeling.pending_review_call_ids {
             if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {

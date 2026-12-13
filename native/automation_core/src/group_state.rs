@@ -183,7 +183,7 @@ pub fn creation(
         ids.push(id);
     }
     // layer_flags owns inherited lock/broken-chain semantics; each target batch is bounded.
-    let layer_json=serde_json::to_value(&layers.iter().map(|l|json!({"id":l.id,"parent_id":l.parent_id,"visible":l.visible,"locked":l.locked})).collect::<Vec<_>>()).map_err(|_|"invalid_layers")?;
+    let layer_json=serde_json::to_value(layers.iter().map(|l|json!({"id":l.id,"parent_id":l.parent_id,"visible":l.visible,"locked":l.locked})).collect::<Vec<_>>()).map_err(|_|"invalid_layers")?;
     for chunk in targets.chunks(32) {
         let flags = crate::workspace::layer_flags(
             serde_json::from_value(layer_json.clone()).map_err(|_| "invalid_layers")?,

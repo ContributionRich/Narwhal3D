@@ -507,11 +507,12 @@ impl Batch {
             {
                 return Err("invalid_modeling_step");
             }
-            if let Action::Attributes { source, .. } = &step.action {
-                if !step.publish || !catalog::uuid(source) || step.replace.as_ref() != Some(source)
-                {
-                    return Err("attributes_require_existing_replacement");
-                }
+            if let Action::Attributes { source, .. } = &step.action
+                && (!step.publish
+                    || !catalog::uuid(source)
+                    || step.replace.as_ref() != Some(source))
+            {
+                return Err("attributes_require_existing_replacement");
             }
             if let Action::CreateGroup { object_ids, .. } = &step.action {
                 let mut seen = HashSet::with_capacity(object_ids.len());
@@ -526,10 +527,10 @@ impl Batch {
                     return Err("unresolved_modeling_reference");
                 }
             }
-            if let Some(target) = &step.replace {
-                if !step.publish || !catalog::uuid(target) || !replaced.insert(target) {
-                    return Err("invalid_replacement");
-                }
+            if let Some(target) = &step.replace
+                && (!step.publish || !catalog::uuid(target) || !replaced.insert(target))
+            {
+                return Err("invalid_replacement");
             }
             if !ids.insert(step.id.as_str()) {
                 return Err("duplicate_modeling_step");
@@ -593,44 +594,44 @@ impl Batch {
                 Err("modeling_layer_unverified")
             };
         }
-        if self.steps.len() == 1 {
-            if let Action::CreateGroup { object_ids, name } = &self.steps[0].action {
-                if output["applied"] != true || output["objects"] != json!([]) {
-                    return Err("modeling_receipt_invalid");
-                }
-                let group = &output["group"];
-                let gid = group["group_id"]
-                    .as_str()
-                    .ok_or("modeling_group_unverified")?;
-                let actual_name = group["name"].as_str().ok_or("modeling_group_unverified")?;
-                let members = group["member_ids"]
-                    .as_array()
-                    .ok_or("modeling_group_unverified")?;
-                let expected_members: Vec<String> =
-                    object_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
-                let mut actual_members = Vec::with_capacity(members.len());
-                let mut seen = HashSet::with_capacity(members.len());
-                for m in members {
-                    let id = m.as_str().ok_or("modeling_group_unverified")?;
-                    if !canonical_non_nil_uuid(id) || !seen.insert(id) {
-                        return Err("modeling_group_unverified");
-                    }
-                    actual_members.push(id.to_string());
-                }
-                if group["step"] != self.steps[0].id
-                    || group["identity_scope"] != GROUP_IDENTITY_SCOPE
-                    || !canonical_non_nil_uuid(gid)
-                    || !valid_group_name(actual_name)
-                    || name
-                        .as_ref()
-                        .is_some_and(|expected| actual_name != expected)
-                    || group["member_count"].as_u64() != Some(expected_members.len() as u64)
-                    || actual_members != expected_members
-                {
+        if self.steps.len() == 1
+            && let Action::CreateGroup { object_ids, name } = &self.steps[0].action
+        {
+            if output["applied"] != true || output["objects"] != json!([]) {
+                return Err("modeling_receipt_invalid");
+            }
+            let group = &output["group"];
+            let gid = group["group_id"]
+                .as_str()
+                .ok_or("modeling_group_unverified")?;
+            let actual_name = group["name"].as_str().ok_or("modeling_group_unverified")?;
+            let members = group["member_ids"]
+                .as_array()
+                .ok_or("modeling_group_unverified")?;
+            let expected_members: Vec<String> =
+                object_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let mut actual_members = Vec::with_capacity(members.len());
+            let mut seen = HashSet::with_capacity(members.len());
+            for m in members {
+                let id = m.as_str().ok_or("modeling_group_unverified")?;
+                if !canonical_non_nil_uuid(id) || !seen.insert(id) {
                     return Err("modeling_group_unverified");
                 }
-                return Ok(());
+                actual_members.push(id.to_string());
             }
+            if group["step"] != self.steps[0].id
+                || group["identity_scope"] != GROUP_IDENTITY_SCOPE
+                || !canonical_non_nil_uuid(gid)
+                || !valid_group_name(actual_name)
+                || name
+                    .as_ref()
+                    .is_some_and(|expected| actual_name != expected)
+                || group["member_count"].as_u64() != Some(expected_members.len() as u64)
+                || actual_members != expected_members
+            {
+                return Err("modeling_group_unverified");
+            }
+            return Ok(());
         }
         let objects = output["objects"]
             .as_array()
@@ -699,12 +700,11 @@ impl Batch {
                 )),
                 _ => None,
             };
-            if let Some((min, max, volume)) = expected {
-                if (0..3).any(|i| !near(bounds[0][i], min[i]) || !near(bounds[1][i], max[i]))
-                    || volume.is_some_and(|v| fact["volume"].as_f64().is_none_or(|n| !near(n, v)))
-                {
-                    return Err("modeling_dimensions_unverified");
-                }
+            if let Some((min, max, volume)) = expected
+                && ((0..3).any(|i| !near(bounds[0][i], min[i]) || !near(bounds[1][i], max[i]))
+                    || volume.is_some_and(|v| fact["volume"].as_f64().is_none_or(|n| !near(n, v))))
+            {
+                return Err("modeling_dimensions_unverified");
             }
             if let Action::NurbsSurface {
                 degree_u,
@@ -724,10 +724,10 @@ impl Batch {
                     return Err("modeling_surface_unverified");
                 }
             }
-            if let Action::Nurbs { degree, closed, .. } = &step.action {
-                if fact["degree"] != *degree || fact["closed"] != *closed {
-                    return Err("modeling_curve_unverified");
-                }
+            if let Action::Nurbs { degree, closed, .. } = &step.action
+                && (fact["degree"] != *degree || fact["closed"] != *closed)
+            {
+                return Err("modeling_curve_unverified");
             }
             if matches!(step.action, Action::Curve { .. })
                 && (fact["degree"].as_u64().is_none_or(|d| d < 3))
@@ -1178,10 +1178,10 @@ impl Gate {
                 if !step.action.attributes_verified(fact) {
                     return Err("modeling_attributes_unverified");
                 }
-                if let Some(target) = &step.replace {
-                    if fact["object_id"] != *target {
-                        return Err("modeling_receipt_invalid");
-                    }
+                if let Some(target) = &step.replace
+                    && fact["object_id"] != *target
+                {
+                    return Err("modeling_receipt_invalid");
                 }
                 if matches!(
                     step.action,
