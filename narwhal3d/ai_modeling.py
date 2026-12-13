@@ -29,17 +29,15 @@ class ModelingReader:
         except ai_assistant.WorkflowUnavailable:
             raise ReadError('invalid_arguments') from None
 
-    def _retry_advice(self, *, domain, publication, request_id=None, status=None, code=None, is_error=False):
+    def _retry_advice(self, *, domain, binding, request_id=None, status=None, code=None, is_error=False):
         return self._workflow._exchange(dict(
-            op='classify_retry_guidance',
-            input=dict(
-                domain=domain,
-                request_id=request_id,
-                publication=publication,
-                status=status,
-                code=code,
-                is_error=is_error,
-            ),
+            op='resolve_retry_guidance',
+            binding=binding,
+            domain=domain,
+            request_id=request_id,
+            status=status,
+            code=code,
+            is_error=is_error,
         ))['advice']
 
     def read(self, tool, arguments):
@@ -91,7 +89,7 @@ class ModelingReader:
                 raise ReadError('object_not_found') from None
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
-            advice = self._retry_advice(domain='modeling', publication='not_staged',
+            advice = self._retry_advice(domain='modeling', binding=binding,
                                         request_id=arguments.get('request_id'), status='busy')
             return dict(status='busy', applied=False, recovery_advice=advice)
         try:
@@ -99,7 +97,7 @@ class ModelingReader:
                 context=context(self._app, doc), **arguments))
         except ai_assistant.WorkflowUnavailable as exc:
             native_code = str(exc) or 'modeling_replayed_or_unavailable'
-            advice = self._retry_advice(domain='modeling', publication='not_staged',
+            advice = self._retry_advice(domain='modeling', binding=binding,
                                         request_id=arguments.get('request_id'), status='refused',
                                         code=native_code, is_error=True)
             return dict(status='refused', applied=False, code='modeling_replayed_or_unavailable',
@@ -114,18 +112,18 @@ class ModelingReader:
 
     def _stage_export(self,arguments):
         from . import ui
+        binding=self._workflow._binding(self._document_session)
         if self._export_timer is not None or any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')):
-            advice = self._retry_advice(domain='export', publication='not_staged',
+            advice = self._retry_advice(domain='export', binding=binding,
                                         request_id=arguments.get('request_id'), status='busy')
             return dict(status='busy',exported=False,recovery_advice=advice)
-        binding=self._workflow._binding(self._document_session)
         try:
             descriptor=self._workflow._exchange(dict(op='external_export',binding=binding,
                 request_id=arguments['request_id'],request=arguments['export'],context=context(self._app,self._document_session)))
         except ai_assistant.WorkflowUnavailable as exc:
             native_code = str(exc) or 'export_replayed_or_unavailable'
-            advice = self._retry_advice(domain='export', publication='not_staged',
+            advice = self._retry_advice(domain='export', binding=binding,
                                         request_id=arguments.get('request_id'), status='refused',
                                         code=native_code, is_error=True)
             return dict(status='refused',exported=False,code='export_replayed_or_unavailable',
@@ -162,20 +160,20 @@ class ModelingReader:
     def _stage_visual(self,arguments):
         from . import ui
         state=ui._ai.get('state')
+        binding=self._workflow._binding(self._document_session)
         if any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')) or (
                 state is not None and state.status=='sending'):
-            advice = self._retry_advice(domain='visual', publication='not_staged',
+            advice = self._retry_advice(domain='visual', binding=binding,
                                         request_id=arguments.get('request_id'), status='busy')
             return dict(status='busy',shared=False,recovery_advice=advice)
-        binding=self._workflow._binding(self._document_session)
         ctx=context(self._app,self._document_session)
         try:
             descriptor=self._workflow._exchange(dict(op='external_visual',binding=binding,
                 request_id=arguments['request_id'],context=ctx))
         except ai_assistant.WorkflowUnavailable as exc:
             native_code = str(exc) or 'visual_replayed_or_unavailable'
-            advice = self._retry_advice(domain='visual', publication='not_staged',
+            advice = self._retry_advice(domain='visual', binding=binding,
                                         request_id=arguments.get('request_id'), status='refused',
                                         code=native_code, is_error=True)
             return dict(status='refused',shared=False,code='visual_replayed_or_unavailable',

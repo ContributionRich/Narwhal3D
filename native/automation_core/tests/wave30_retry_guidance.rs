@@ -635,3 +635,243 @@ fn ffi_classify_retry_guidance_dispatch_handles_literal_controls_and_rejects_unk
     assert_eq!(bad["status"], "failed");
     assert_eq!(bad["code"], "invalid_request");
 }
+
+#[test]
+fn resolve_retry_guidance_checks_owned_state_before_not_staged_across_domains() {
+    let mut conv = Conversation::new(7, binding()).unwrap();
+
+    // 1. Modeling: absent -> retry_after_idle; pending -> poll_original;
+    // consumed -> poll_original (consumed_publication_unknown); completed -> done.
+    let absent_m = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Modeling,
+            Some("m_absent".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(absent_m["advice"]["action"], "retry_after_idle");
+    assert_eq!(absent_m["advice"]["may_resubmit"], true);
+
+    let batch = serde_json::from_value(valid_box_batch()).unwrap();
+    let staged_m = conv
+        .external_modeling(binding(), "m1".into(), batch, ctx('a'))
+        .unwrap();
+    let ticket: Ticket = serde_json::from_value(staged_m["ticket"].clone()).unwrap();
+
+    let pending_m = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Modeling,
+            Some("m1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(pending_m["advice"]["action"], "poll_original");
+    assert_eq!(pending_m["advice"]["may_resubmit"], false);
+    assert_eq!(pending_m["advice"]["poll_tool"], "narwhal.model_result");
+
+    conv.decide_modeling(ticket.clone(), binding(), ctx('a'), true)
+        .unwrap();
+    conv.consume_modeling(ticket.clone(), binding(), ctx('a'))
+        .unwrap();
+    let consumed_m = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Modeling,
+            Some("m1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(consumed_m["advice"]["action"], "poll_original");
+    assert_eq!(consumed_m["advice"]["may_resubmit"], false);
+    assert_eq!(
+        consumed_m["advice"]["reason"],
+        "consumed_publication_unknown"
+    );
+
+    conv.modeling_publication(ticket, binding(), applied_box_output(), false)
+        .unwrap();
+    let done_m = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Modeling,
+            Some("m1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(done_m["advice"]["action"], "done");
+    assert_eq!(done_m["advice"]["may_resubmit"], false);
+
+    // 2. Export: pending -> poll_original; consumed -> poll_original; completed -> done.
+    let req = ExportRequest {
+        object_ids: vec!["11111111-1111-4111-8111-111111111111".into()],
+        format: Format::Step,
+    };
+    conv.external_export(binding(), "e1".into(), req, ctx('a'))
+        .unwrap();
+    let pending_e = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Export,
+            Some("e1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(pending_e["advice"]["action"], "poll_original");
+    assert_eq!(pending_e["advice"]["may_resubmit"], false);
+    assert_eq!(pending_e["advice"]["poll_tool"], "narwhal.export_result");
+
+    conv.begin_external_export(binding(), "e1".into(), ctx('a'))
+        .unwrap();
+    let consumed_e = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Export,
+            Some("e1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(consumed_e["advice"]["action"], "poll_original");
+    assert_eq!(consumed_e["advice"]["may_resubmit"], false);
+    assert_eq!(
+        consumed_e["advice"]["reason"],
+        "consumed_publication_unknown"
+    );
+
+    conv.finish_external_export(binding(), "e1".into(), ctx('a'), Outcome::Exported, 256)
+        .unwrap();
+    let done_e = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Export,
+            Some("e1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(done_e["advice"]["action"], "done");
+    assert_eq!(done_e["advice"]["may_resubmit"], false);
+
+    // Cross-domain spent call ID in modeling is not classified not_staged.
+    let cross_domain = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Modeling,
+            Some("e1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(cross_domain["advice"]["action"], "poll_original");
+    assert_eq!(cross_domain["advice"]["may_resubmit"], false);
+
+    // 3. Visual: pending -> poll_original; consumed -> poll_original; completed -> done;
+    // external_visual_result also includes recovery_advice.
+    conv.external_visual(binding(), "v1".into(), ctx('a'))
+        .unwrap();
+    let pending_v = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Visual,
+            Some("v1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(pending_v["advice"]["action"], "poll_original");
+    assert_eq!(pending_v["advice"]["may_resubmit"], false);
+    assert_eq!(
+        pending_v["advice"]["poll_tool"],
+        "narwhal.capture_view_result"
+    );
+
+    conv.decide_external_visual(binding(), "v1".into(), ctx('a'), true)
+        .unwrap();
+    conv.consume_external_visual(binding(), "v1".into(), ctx('a'))
+        .unwrap();
+    let consumed_v_lookup = conv.external_visual_result(binding(), "v1".into()).unwrap();
+    assert_eq!(
+        consumed_v_lookup["recovery_advice"]["action"],
+        "poll_original"
+    );
+    assert_eq!(
+        consumed_v_lookup["recovery_advice"]["reason"],
+        "consumed_publication_unknown"
+    );
+    let consumed_v = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Visual,
+            Some("v1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(consumed_v["advice"]["action"], "poll_original");
+    assert_eq!(consumed_v["advice"]["may_resubmit"], false);
+    assert_eq!(
+        consumed_v["advice"]["reason"],
+        "consumed_publication_unknown"
+    );
+
+    conv.finish_external_visual(
+        binding(),
+        "v1".into(),
+        ctx('a'),
+        json!({
+            "kind": "viewport_image",
+            "mime_type": "image/jpeg",
+            "data": "/9j/QUJDREVGR0hJ",
+            "width": 160,
+            "height": 120,
+            "scope": "active_viewport_only",
+            "geometry_validity_verified": false
+        }),
+    )
+    .unwrap();
+    let done_v = conv
+        .resolve_retry_guidance(
+            binding(),
+            Domain::Visual,
+            Some("v1".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(done_v["advice"]["action"], "done");
+    assert_eq!(done_v["advice"]["may_resubmit"], false);
+
+    // 4. Stale binding never classifies as not_staged/retry_after_idle.
+    let mut stale_binding = binding();
+    stale_binding.document_context = "doc-other".into();
+    let stale = conv
+        .resolve_retry_guidance(
+            stale_binding,
+            Domain::Modeling,
+            Some("m_absent".into()),
+            Some("busy".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(stale["advice"]["action"], "refresh_then_new_review");
+    assert_eq!(stale["advice"]["may_resubmit"], false);
+}

@@ -523,30 +523,49 @@ pub fn for_tool_result(tool_name: &str, result: &ToolResult) -> RecoveryAdvice {
     })
 }
 
-pub fn for_modeling_lookup(request_id: &str, lookup: &Value) -> RecoveryAdvice {
-    let req_id = valid_request_id(request_id).then(|| request_id.to_owned());
-    if lookup.get("status").and_then(Value::as_str) == Some("finished")
-        && let Some(raw_result) = lookup.get("result")
-        && let Ok(result) = serde_json::from_value::<ToolResult>(raw_result.clone())
-    {
-        return for_tool_result("narwhal_model", &result);
-    }
-    unknown_publication_advice(Domain::Modeling, req_id, None, "pending_local_decision")
-}
-
-pub fn for_export_lookup(request_id: &str, lookup: &Value) -> RecoveryAdvice {
+fn lookup_advice(
+    domain: Domain,
+    tool_name: &str,
+    request_id: &str,
+    lookup: &Value,
+    consumed_status: Option<&str>,
+) -> RecoveryAdvice {
     let req_id = valid_request_id(request_id).then(|| request_id.to_owned());
     let status = lookup.get("status").and_then(Value::as_str).unwrap_or("");
     if status == "finished"
         && let Some(raw_result) = lookup.get("result")
         && let Ok(result) = serde_json::from_value::<ToolResult>(raw_result.clone())
     {
-        return for_tool_result("narwhal_export", &result);
+        return for_tool_result(tool_name, &result);
     }
-    let reason = if status == "exporting" {
+    let reason = if consumed_status.is_some_and(|s| s == status) {
         "consumed_publication_unknown"
     } else {
         "pending_local_decision"
     };
-    unknown_publication_advice(Domain::Export, req_id, None, reason)
+    unknown_publication_advice(domain, req_id, None, reason)
+}
+
+pub fn for_modeling_lookup(request_id: &str, lookup: &Value) -> RecoveryAdvice {
+    lookup_advice(Domain::Modeling, "narwhal_model", request_id, lookup, None)
+}
+
+pub fn for_export_lookup(request_id: &str, lookup: &Value) -> RecoveryAdvice {
+    lookup_advice(
+        Domain::Export,
+        "narwhal_export",
+        request_id,
+        lookup,
+        Some("exporting"),
+    )
+}
+
+pub fn for_visual_lookup(request_id: &str, lookup: &Value) -> RecoveryAdvice {
+    lookup_advice(
+        Domain::Visual,
+        "narwhal_capture_view",
+        request_id,
+        lookup,
+        Some("capturing"),
+    )
 }

@@ -870,6 +870,29 @@ impl Gate {
             "last_objects":last.and_then(|r|r.result.as_ref().unwrap().output["objects"].as_array()).map_or(0,Vec::len),
             "current_geometry_verified":false,"visual_quality_evaluated":false})
     }
+    fn expired_result(call_id: &str, consumed: bool) -> ToolResult {
+        ToolResult {
+            call_id: call_id.into(),
+            is_error: true,
+            output: json!({"code":"modeling_expired","applied":if consumed {Value::Null}else{json!(false)},"retry_safe":false}),
+        }
+    }
+    fn lookup_value(r: &Record, call_id: &str, expired: bool, distinguish_consumed: bool) -> Value {
+        if let Some(result) = &r.result {
+            json!({"status":"finished","result":result})
+        } else if expired {
+            json!({"status":"finished","result":Self::expired_result(call_id, r.state == State::Consumed)})
+        } else if distinguish_consumed && r.state == State::Consumed {
+            json!({"status":"consumed","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
+        } else {
+            json!({"status":"pending","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
+        }
+    }
+    pub(crate) fn peek_lookup(&self, call_id: &str) -> Option<Value> {
+        let r = self.records.get(call_id)?;
+        let expired = r.state != State::Finished && Instant::now() > r.deadline;
+        Some(Self::lookup_value(r, call_id, expired, true))
+    }
     pub fn lookup(&mut self, call_id: &str) -> Result<Value, &'static str> {
         let r = self
             .records
@@ -878,17 +901,9 @@ impl Gate {
         if r.state != State::Finished && Instant::now() > r.deadline {
             let consumed = r.state == State::Consumed;
             r.state = State::Finished;
-            r.result = Some(ToolResult {
-                call_id: call_id.into(),
-                is_error: true,
-                output: json!({"code":"modeling_expired","applied":if consumed {Value::Null}else{json!(false)},"retry_safe":false}),
-            });
+            r.result = Some(Self::expired_result(call_id, consumed));
         }
-        Ok(if let Some(result) = &r.result {
-            json!({"status":"finished","result":result})
-        } else {
-            json!({"status":"pending","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
-        })
+        Ok(Self::lookup_value(r, call_id, false, false))
     }
     pub fn clear(&mut self) {
         self.records.clear();

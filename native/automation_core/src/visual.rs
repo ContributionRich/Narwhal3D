@@ -453,36 +453,45 @@ impl ExternalGate {
         }))
     }
 
-    pub fn lookup(&mut self, owner: &Token, id: &str) -> Result<Value, &'static str> {
-        let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
-        if &attempt.owner != owner {
-            return Err("visual_context_stale");
+    fn expired_result(id: &str) -> ToolResult {
+        ToolResult {
+            call_id: id.into(),
+            is_error: true,
+            output: json!({
+                "code": "visual_expired",
+                "shared": false,
+                "retry_safe": false,
+            }),
         }
-        if attempt.state != ExternalState::Finished && Instant::now() > attempt.deadline {
-            attempt.state = ExternalState::Finished;
-            attempt.result = Some(ToolResult {
-                call_id: id.into(),
-                is_error: true,
-                output: json!({
-                    "code": "visual_expired",
-                    "shared": false,
-                    "retry_safe": false,
-                }),
-            });
-        }
+    }
+
+    fn lookup_value(
+        id: &str,
+        attempt: &ExternalAttempt,
+        expired: bool,
+        distinguish_approved: bool,
+    ) -> Value {
         if let Some(result) = &attempt.result {
-            Ok(json!({
+            json!({
                 "status": "finished",
                 "request_id": id,
                 "result": result,
-            }))
+            })
+        } else if expired {
+            json!({
+                "status": "finished",
+                "request_id": id,
+                "result": Self::expired_result(id),
+            })
         } else {
-            let status = if attempt.state == ExternalState::Awaiting {
-                "awaiting_local_consent"
-            } else {
-                "capturing"
+            let status = match attempt.state {
+                ExternalState::Awaiting => "awaiting_local_consent",
+                ExternalState::Approved if distinguish_approved => "approved",
+                ExternalState::Approved | ExternalState::Consumed | ExternalState::Finished => {
+                    "capturing"
+                }
             };
-            Ok(json!({
+            json!({
                 "status": status,
                 "request_id": id,
                 "shared": false,
@@ -490,8 +499,33 @@ impl ExternalGate {
                     .deadline
                     .saturating_duration_since(Instant::now())
                     .as_secs(),
-            }))
+            })
         }
+    }
+
+    pub(crate) fn peek_lookup(
+        &self,
+        request_token: &Token,
+        id: &str,
+    ) -> Result<Value, &'static str> {
+        let attempt = self.attempts.get(id).ok_or("visual_not_found")?;
+        if &attempt.owner != request_token {
+            return Err("visual_context_stale");
+        }
+        let expired = attempt.state != ExternalState::Finished && Instant::now() > attempt.deadline;
+        Ok(Self::lookup_value(id, attempt, expired, true))
+    }
+
+    pub fn lookup(&mut self, owner: &Token, id: &str) -> Result<Value, &'static str> {
+        let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
+        if &attempt.owner != owner {
+            return Err("visual_context_stale");
+        }
+        if attempt.state != ExternalState::Finished && Instant::now() > attempt.deadline {
+            attempt.state = ExternalState::Finished;
+            attempt.result = Some(Self::expired_result(id));
+        }
+        Ok(Self::lookup_value(id, attempt, false, false))
     }
 }
 

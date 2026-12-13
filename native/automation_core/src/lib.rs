@@ -382,6 +382,16 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_visual_result(binding, request_id),
+        Input::ResolveRetryGuidance {
+            binding,
+            domain,
+            request_id,
+            status,
+            code,
+            is_error,
+        } => {
+            conversation.resolve_retry_guidance(binding, domain, request_id, status, code, is_error)
+        }
         Input::ConsumeExport {
             token,
             binding,
