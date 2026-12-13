@@ -234,6 +234,13 @@ fn current_agent_uses_general_batches_not_legacy_planner_gates() {
             .iter()
             .any(|t| t.name == "narwhal_export" && t.parameters == crate::export_action::schema())
     );
+    // aidr: every specialist tool merged into API12 stays in the discoverable
+    // agent surface (outside the default envelope via SUBSET_ONLY_TOOLS).
+    assert!(tools.iter().any(|t| t.name == "narwhal_compare_candidates"
+        && t.parameters == crate::candidate_diff::schema()));
+    for name in SUBSET_ONLY_TOOLS {
+        assert!(tools.iter().any(|t| t.name == *name), "{name}");
+    }
     let id = "00000000-0000-0000-0000-000000000001";
     assert!(validate_frame(&serde_json::from_value(json!({"object_ids":[id]})).unwrap()).is_ok());
     for bad in [
