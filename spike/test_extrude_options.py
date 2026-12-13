@@ -614,7 +614,10 @@ if g_cone is not None:
           and ft_cone_back in ({"CONE": 1, "PLANE": 1}, {"BSPLINE": 1, "PLANE": 1})
           and rel(ob.volume(m_cone_back), 2.0 * math.pi / 3.0) < 1e-9,
           f"ExtrudeCrvToPoint save/reload preserves master, recipe, and exact volume ({ft_cone_back}, {restored_etp}/{lost_etp})")
-    cut_box = bridge.make_box((-2, -2, 1), (2, 2, 1), 2.0)
+    # make_box with no plane ignores the corners' z (the base sits on z=0), so the
+    # z=1..3 box that encloses the apex is built at z=0..2 and moved up exactly.
+    cut_box = bridge.transform_geometry(bridge.make_box((-2, -2, 0), (2, 2, 0), 2.0),
+                                        r3.Transform.Translation(0, 0, 1))
     frustum = bridge.boolean_occt(g_cone_back, cut_box, "DIFFERENCE")
     m_frust = kernel.master_of(frustum)
     ft_frust = ob.face_types(m_frust) if m_frust is not None else {}
