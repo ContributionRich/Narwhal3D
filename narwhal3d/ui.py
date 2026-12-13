@@ -2533,6 +2533,27 @@ def active_view_direction():
     return _view_direction(space.region_3d)
 
 
+def active_view_is_perspective():
+    """Whether the ACTIVE 3D viewport uses perspective projection, or None.
+
+    OURS: Reads ``region_3d.is_perspective`` (falling back to
+    ``view_perspective != "ORTHO"`` only if unavailable), returning ``True``
+    for perspective viewports/cameras, ``False`` for orthographic/parallel
+    viewports/cameras, and ``None`` when no active 3D viewport exists. Used by
+    `Project Direction=View` to refuse perspective views explicitly by name.
+    """
+    area = active_pane_area()
+    if area is None or area.type != "VIEW_3D":
+        return None
+    space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
+    if space is None or getattr(space, "region_3d", None) is None:
+        return None
+    rv3d = space.region_3d
+    if hasattr(rv3d, "is_perspective"):
+        return bool(rv3d.is_perspective)
+    return getattr(rv3d, "view_perspective", "ORTHO") != "ORTHO"
+
+
 def draw_viewport_label(context=None):
     """Draw handler for a VIEW_3D pane: the pane's name in its top-left corner.
 
@@ -22998,6 +23019,12 @@ def _gumball_begin(area, space, region, mouse_x, mouse_y, shift=False, ctrl=Fals
             app_state.log("Gumball extrude: select a curve, a surface, an open polysurface, or a solid's face")
             redraw_cmdbar()
             return True
+        if mode == gumball.EXTRUDE_OPEN and ext_targets[0] == "part":
+            app_state.log(
+                "Gumball: Ctrl-drag Open Extrude on a solid's face is not implemented yet"
+            )
+            redraw_cmdbar()
+            return True
     # a solid's face/edge/vertex can be MOVED; anything else says why not
     brep_part = None
     if mode not in gumball.EXTRUDE_MODES and gumball_targets_brep_part():
@@ -24266,6 +24293,9 @@ def _extrude_compute(st, force=False):
     drag_dir = st.get("extrude_dir") or st["axis_dir"]
     cands, ghost, why = [], [], None
     if abs(d) > 1e-9:
+        is_open = st.get("mode") == gumball.EXTRUDE_OPEN
+        solid = not is_open
+        extrude_mode = gumball.EXTRUDE_AXIS if is_open else st.get("mode")
         kind, what = st["extrude"]
         jobs = ([(what[0], ("face", what[1]))] if kind == "part"
                 else [(n, None) for n in what])
@@ -24278,7 +24308,7 @@ def _extrude_compute(st, force=False):
                 try:
                     regions = commands.extrude_profile_curves(
                         [fobj.Geometry for _name, fobj in rows], d,
-                        direction=drag_dir)
+                        direction=drag_dir, solid=solid)
                 except Exception as e:  # noqa: BLE001
                     print(f"[narwhal3d] Gumball profile extrusion preview failed: {e!r}")
                     why = f"selected profiles: {e}"
@@ -24298,7 +24328,8 @@ def _extrude_compute(st, force=False):
                 continue
             try:
                 new = bridge.gumball_extrude(
-                    fobj.Geometry, drag_dir, d, part=part, mode=st.get("mode")
+                    fobj.Geometry, drag_dir, d, part=part, solid=solid,
+                    mode=extrude_mode,
                 )
             except Exception as e:  # noqa: BLE001
                 print(f"[narwhal3d] Gumball extrusion preview failed for {name}: {e!r}")

@@ -3906,6 +3906,83 @@
       },
       "issue": 827,
       "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+    },
+    {
+      "id": "polyhedron-signed-volume-inline",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_polyhedron_signed_volume"
+      ],
+      "bytes": 245,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/preview_compute_polyhedron_winding.rs narwhal_pure_core_polyhedron_signed_volume_v1 via narwhal3d/native_preview.py",
+      "status": "retired",
+      "reachable": "none: bridge._polyhedron_signed_volume delegates strictly to native_preview.polyhedron_signed_volume (fail-closed NativePreviewError/PreviewInputError on missing/stale library or invalid input; no Python numeric fallback)",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/preview_compute_polyhedron_winding.rs",
+          "native/pure_core/tests/preview_compute_polyhedron_winding.rs",
+          "spike/test_bug104_subobject_move.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_polyhedron_winding.rs normalize Newell vector before dot product: literal_unit_tetrahedron_outward_inward_translated_and_scaled RED (expected 1/6, got 1/(6*sqrt(3)))"
+        ]
+      },
+      "issue": 753,
+      "note": "Inline retirement: deleted the Python 1-based face-loop gathering, occt._newell dot product, and signed sum body inside bridge._polyhedron_signed_volume; retained the thin host wrapper and move_subobject's tol*size*size guard, and kept shared occt._newell for its other callers.",
+      "inline": true
+    },
+    {
+      "id": "bridge-affine-coordination",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_invert_affine16",
+        "_mat_mul",
+        "_occt_is_similarity"
+      ],
+      "bytes": 1033,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_affine_coordination.rs narwhal_pure_core_affine_invert_v1, narwhal_pure_core_affine_compose_v1, narwhal_pure_core_affine_is_similarity_v1",
+      "status": "retired",
+      "reachable": "none: bridge._invert_affine16, bridge._mat_mul, and the non-OCCT branch of bridge._occt_is_similarity delegate fail-closed through narwhal3d/native_preview.py to narwhal_pure_core; missing/stale library raises NativePreviewError and non-finite/non-affine inputs raise PreviewInputError",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_affine_coordination.rs",
+          "spike/test_brep_picker_source_cache.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_affine_coordination.rs invert_affine16 inverse translation mutated from -(A_inv * t) to -t: literal_diagonal_translation_inverse_and_point_roundtrip and c_abi_pointer_validation_aliasing_and_transactional_outputs RED (literal -5, 2, -2 failed)"
+        ]
+      },
+      "issue": 758,
+      "note": "Inline retirement: deleted the Python 3x3 cofactor/determinant affine inverse body in _invert_affine16, the 4x4 nested multiply loop in _mat_mul, and the non-OCCT Gram-matrix similarity loop in _occt_is_similarity; thin wrappers remain in narwhal3d/bridge.py to preserve exact caller/OCCT dispatch and route fail-closed to narwhal3d/native_preview.py.",
+      "inline": true
+    },
+    {
+      "id": "preview-coil-small-fallback",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_coil"
+      ],
+      "inline": true,
+      "bytes": 3761,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_coil.rs narwhal_pure_core_preview_compute_coil_v1 (reusing narwhal_pure_core_coil_preview)",
+      "status": "retired",
+      "reachable": "none: preview_coil delegates all Helix/Spiral preview stages, axis/frame/radius/turns computation, and display sampling directly to narwhal3d/native_preview.py::coil with no 241-point crossover or Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_coil.rs",
+          "spike/test_coil_preview.py",
+          "spike/test_native_coil_preview.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_coil.rs reverse flag forced false: independent_literal_controls_below_old_threshold RED (reverse index 6 axis 1 got 2 expected -2)",
+          "narwhal3d/preview.py preview_coil swallows NativePreviewError and returns []: spike/test_native_coil_preview.py missing-library check RED (6/7 passed)"
+        ]
+      },
+      "issue": 751,
+      "note": "Deleted NATIVE_COIL_PREVIEW_MIN_POINTS, _coil_axis, and the Python axis/frame/radius/turns/trigonometric fallback loop from narwhal3d/preview.py; preview_coil remains as a 4-line host wrapper delegating to narwhal3d/native_preview.py::coil."
     }
   ]
 }

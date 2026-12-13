@@ -47,8 +47,6 @@ def raises(exc_type, fn, *args, **kwargs):
         fn(*args, **kwargs)
     except exc_type as exc:
         return str(exc)
-    except Exception as exc:  # noqa: BLE001
-        return f"<wrong exception {type(exc).__name__}: {exc}>"
     return None
 
 
@@ -154,6 +152,298 @@ check(pair == (0, 1), f"same-segment near shared corner resolves to (0, 1): {pai
 check(nf.validate_adjacent_pair(3, True, 0, 2) == (2, 0), "closed wrap-around orders (2, 0)")
 msg = raises(ValueError, nf.validate_adjacent_pair, 3, False, 0, 2)
 check(msg is not None and "do not meet" in msg, f"non-adjacent segments refused ({msg!r})")
+
+print("\n-- smooth (G2) NURBS extension fillet & chamfer --")
+
+
+def _bezier_derivs_at_0(cvs):
+    q0, q1, q2, _q3 = cvs
+    d1 = tuple(3.0 * (q1[i] - q0[i]) for i in range(3))
+    d2 = tuple(6.0 * (q2[i] - 2.0 * q1[i] + q0[i]) for i in range(3))
+    return q0, d1, d2
+
+
+def _bezier_derivs_at_1(cvs):
+    _q0, q1, q2, q3 = cvs
+    d1 = tuple(3.0 * (q3[i] - q2[i]) for i in range(3))
+    d2 = tuple(6.0 * (q3[i] - 2.0 * q2[i] + q1[i]) for i in range(3))
+    return q3, d1, d2
+
+
+def _vec_angle(a, b):
+    cx = a[1] * b[2] - a[2] * b[1]
+    cy = a[2] * b[0] - a[0] * b[2]
+    cz = a[0] * b[1] - a[1] * b[0]
+    return math.atan2(math.sqrt(cx * cx + cy * cy + cz * cz), sum(a[i] * b[i] for i in range(3)))
+
+
+def _curvature_from_derivs(d1, d2):
+    s2 = sum(c * c for c in d1)
+    s = math.sqrt(s2)
+    tan = tuple(c / s for c in d1)
+    proj = sum(d2[i] * tan[i] for i in range(3))
+    d2_perp = tuple(d2[i] - proj * tan[i] for i in range(3))
+    kvec = tuple(c / s2 for c in d2_perp)
+    kmag = math.sqrt(sum(c * c for c in kvec))
+    return tan, kvec, kmag
+
+
+cubic_knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+# Degree-3 Bezier stopping at x=4, curving upward:
+# Exact closed-form at t=1: P=(4, 1.5, 0), C'(1)=(4.5, 3, 0), C''(1)=(0, 3, 0),
+# kappa = 13.5 / 29.25^(3/2).
+cubic_a = [
+    0.0, 0.0, 0.0, 1.0,
+    1.0, 0.0, 0.0, 1.0,
+    2.5, 0.5, 0.0, 1.0,
+    4.0, 1.5, 0.0, 1.0,
+]
+vline_knots = [0.0, 1.0]
+vline_b = [7.0, -2.0, 0.0, 1.0, 7.0, 10.0, 0.0, 1.0]
+orig_p_end = (4.0, 1.5, 0.0)
+orig_tan_end, orig_kvec_end, orig_kmag_end = _curvature_from_derivs((4.5, 3.0, 0.0), (0.0, 3.0, 0.0))
+expected_kappa = 13.5 / (29.25 ** 1.5)
+check(abs(orig_kmag_end - expected_kappa) / expected_kappa < 1e-12,
+      "independent closed-form cubic curvature matches formula")
+
+# Line mode (no smooth extension) still refuses short curve
+msg = raises(
+    ValueError,
+    nf.fillet_general_nurbs,
+    4, cubic_knots, cubic_a, False, False,
+    2, vline_knots, vline_b, False, False,
+    1.0,
+)
+check(msg is not None and "Newton" in msg, f"Line behaviour unchanged (short curve refused: {msg!r})")
+
+# Smooth fillet extends curve A with exact G2 continuity at joint and tangent fillet arc
+sf = nf.fillet_general_nurbs_smooth(
+    4, cubic_knots, cubic_a, False, False,
+    2, vline_knots, vline_b, False, False,
+    True, False, 1.0,
+)
+check(sf.ext_a is not None and not sf.ext_a.at_start and sf.ext_b is None,
+      "smooth fillet returns End extension on curve A only")
+ext_p0, ext_d1_0, ext_d2_0 = _bezier_derivs_at_0(sf.ext_a.cvs)
+ext_tan_0, ext_kvec_0, ext_kmag_0 = _curvature_from_derivs(ext_d1_0, ext_d2_0)
+pos_err = math.dist(orig_p_end, ext_p0)
+tan_angle = _vec_angle(orig_tan_end, ext_tan_0)
+k_rel = math.dist(orig_kvec_end, ext_kvec_0) / orig_kmag_end
+check(pos_err < 1e-12, f"smooth fillet joint G0 position < 1e-12 ({pos_err:.3e})")
+check(tan_angle < 1e-9, f"smooth fillet joint G1 tangent angle < 1e-9 ({tan_angle:.3e})")
+check(k_rel < 1e-6 and abs(ext_kmag_0 - orig_kmag_end) / orig_kmag_end < 1e-6,
+      f"smooth fillet joint G2 curvature rel < 1e-6 ({k_rel:.3e}, ext={ext_kmag_0:.6f}, orig={orig_kmag_end:.6f})")
+
+ext_p1, ext_d1_1, _ = _bezier_derivs_at_1(sf.ext_a.cvs)
+ext_tan_1 = tuple(c / math.sqrt(sum(v * v for v in ext_d1_1)) for c in ext_d1_1)
+rad_a = tuple((sf.centre[i] - sf.fa3[i]) / math.dist(sf.centre, sf.fa3) for i in range(3))
+rad_b = tuple((sf.centre[i] - sf.fb3[i]) / math.dist(sf.centre, sf.fb3) for i in range(3))
+check(
+    abs(math.dist(sf.centre, sf.fa3) - 1.0) <= 1e-6
+    and abs(math.dist(sf.centre, sf.fb3) - 1.0) <= 1e-6
+    and math.dist(ext_p1, sf.fa3) < 1e-9
+    and abs(sf.fb3[0] - 7.0) < 1e-9
+    and abs(sum(ext_tan_1[i] * rad_a[i] for i in range(3))) < 1e-6
+    and abs(rad_b[1]) < 1e-6,
+    "fillet arc is tangent to smooth extension and to line",
+)
+
+# Smooth chamfer on the same input (first verify Line entry point refuses empty hits)
+msg = raises(
+    ValueError,
+    nf.chamfer_general_nurbs,
+    4, cubic_knots, cubic_a, False, False,
+    2, vline_knots, vline_b, False, False,
+    [], 1.0, 1.0,
+)
+check(msg is not None and "do not meet" in msg, f"chamfer Line behaviour unchanged ({msg!r})")
+
+sc = nf.chamfer_general_nurbs_smooth(
+    4, cubic_knots, cubic_a, False, False,
+    2, vline_knots, vline_b, False, False,
+    [], True, False, 1.0, 1.0,
+)
+check(sc.ext_a is not None and not sc.ext_a.at_start and sc.ext_b is None,
+      "smooth chamfer returns End extension on curve A")
+cp0, cd1_0, cd2_0 = _bezier_derivs_at_0(sc.ext_a.cvs)
+ctan_0, ckvec_0, ckmag_0 = _curvature_from_derivs(cd1_0, cd2_0)
+c_krel = math.dist(orig_kvec_end, ckvec_0) / orig_kmag_end
+check(
+    math.dist(orig_p_end, cp0) < 1e-12
+    and _vec_angle(orig_tan_end, ctan_0) < 1e-9
+    and c_krel < 1e-6
+    and math.dist(sc.ext_a.cvs[3], sc.pa3) < 1e-9
+    and abs(sc.pb3[0] - 7.0) < 1e-9,
+    f"smooth chamfer joint G2 and endpoints exact (k_rel={c_krel:.3e})",
+)
+
+print("\n-- FilletCmd / ChamferCmd ExtendOtherCurvesBy options (Arc removed, Smooth accepted) --")
+opt_spec = importlib.util.spec_from_file_location(
+    "narwhal3d.options", os.path.join(ROOT, "narwhal3d", "options.py")
+)
+opts_mod = importlib.util.module_from_spec(opt_spec)
+sys.modules["narwhal3d.options"] = opts_mod
+opt_spec.loader.exec_module(opts_mod)
+
+# Verify declarations directly from narwhal3d/commands.py source AST/options when rhino3dm absent,
+# or via live FilletCmd/ChamferCmd when rhino3dm is present.
+try:
+    import rhino3dm as r3
+    _HAVE_R3 = True
+except ImportError:
+    _HAVE_R3 = False
+
+if _HAVE_R3:
+    from narwhal3d import commands as _cmds
+    from narwhal3d import fillet as _fillet_mod
+
+    for cls_name, cls in (("FilletCmd", _cmds.FilletCmd), ("ChamferCmd", _cmds.ChamferCmd)):
+        opt_map = {o.name: o for o in cls.options}
+        ext_opt = opt_map["ExtendOtherCurvesBy"]
+        check(ext_opt.choices == ("Line", "Smooth") and ext_opt.default == "Line",
+              f"{cls_name}.ExtendOtherCurvesBy choices=('Line', 'Smooth'), default='Line'")
+        cmd = cls()
+        m_arc = opts_mod.match("ExtendOtherCurvesBy=Arc", cls.options)
+        check(m_arc.status == opts_mod.INVALID,
+              f"{cls_name}: ExtendOtherCurvesBy=Arc is rejected as unknown choice ({m_arc.status})")
+        m_smooth = opts_mod.match("ExtendOtherCurvesBy=Smooth", cls.options)
+        check(m_smooth.status == opts_mod.SET and m_smooth.value == "Smooth",
+              f"{cls_name}: ExtendOtherCurvesBy=Smooth matches SET")
+        res_opt = cmd.on_option_set(m_smooth.option, m_smooth.value, None)
+        check(res_opt is None or (isinstance(res_opt, tuple) and "not implemented" not in str(res_opt[0])),
+              f"{cls_name}: ExtendOtherCurvesBy=Smooth accepted by on_option_set")
+
+    # Full rhino3dm end-to-end fillet & chamfer with ExtendOtherCurvesBy="Smooth"
+    crv_a = _fillet_mod._cubic_bezier_nurbs([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.5, 0.5, 0.0), (4.0, 1.5, 0.0)])
+    crv_b = r3.LineCurve(r3.Point3d(7.0, -2.0, 0.0), r3.Point3d(7.0, 10.0, 0.0))
+    f_res = _fillet_mod.fillet_curves(crv_a, crv_b, 1.0, trim=True, extend_other="Smooth")
+    check(isinstance(f_res.trimmed_a, r3.PolyCurve) and f_res.trimmed_a.SegmentCount == 2,
+          "rhino3dm smooth fillet joins extension to original curve as 2-segment PolyCurve")
+    c_res = _fillet_mod.chamfer_curves(crv_a, crv_b, 1.0, 1.0, trim=True, extend_other="Smooth")
+    check(isinstance(c_res.trimmed_a, r3.PolyCurve) and c_res.trimmed_a.SegmentCount == 2,
+          "rhino3dm smooth chamfer joins extension to original curve as 2-segment PolyCurve")
+    msg_arc = raises(ValueError, _fillet_mod.fillet_curves, crv_a, crv_b, 1.0, True, 1e-7, "Arc")
+    check(msg_arc is not None and "ExtendOtherCurvesBy" in msg_arc,
+          f"fillet_curves refuses ExtendOtherCurvesBy='Arc' ({msg_arc!r})")
+
+    # Verify FilletCmd and ChamferCmd forward ExtendOtherCurvesBy=Smooth through execute()
+    class _MiniUndo:
+        def __init__(self, owner):
+            self._owner = owner
+
+        def abandon(self):
+            self._owner._depth = 0
+            self._owner._open_name = None
+            self._owner._dirty = False
+
+    class _MiniCtx:
+        def __init__(self, geoms):
+            self.geoms = dict(geoms)
+            self.undo = _MiniUndo(self)
+            self.undo_records = []
+            self._depth = 0
+            self._open_name = None
+            self._dirty = False
+
+        def geom_by_name(self, name):
+            return self.geoms.get(name)
+
+        def note_change(self):
+            if self._depth > 0:
+                self._dirty = True
+
+        def add_geometry(self, geom, name, layer=0):
+            key = f"{name}_{len(self.geoms)}"
+            self.geoms[key] = geom
+            self.note_change()
+            return None, key
+
+        def begin_undo(self, name):
+            if self._depth == 0:
+                self._open_name = name
+                self._dirty = False
+            self._depth += 1
+
+        def end_undo(self):
+            if self._depth <= 0:
+                return
+            self._depth -= 1
+            if self._depth == 0:
+                if self._dirty and self._open_name is not None:
+                    self.undo_records.append(self._open_name)
+                self._open_name = None
+                self._dirty = False
+
+    orig_replace = _cmds._replace_curve
+    orig_layer = _cmds._layer_index_of
+    try:
+        def _fake_replace(ctx, name, pieces):
+            if pieces:
+                ctx.geoms[name] = pieces[0]
+                ctx.note_change()
+                return (name,)
+            ctx.geoms.pop(name, None)
+            ctx.note_change()
+            return ()
+
+        _cmds._replace_curve = _fake_replace
+        _cmds._layer_index_of = lambda ctx, name: 0
+
+        fctx = _MiniCtx({"A": crv_a, "B": crv_b})
+        fcmd = _cmds.FilletCmd()
+        fcmd.feed("ExtendOtherCurvesBy=Smooth", fctx)
+        fcmd.feed("A", fctx)
+        fmsg, fdone = fcmd.feed("B", fctx)
+        check(
+            fdone and isinstance(fctx.geoms.get("A"), r3.PolyCurve)
+            and fctx.geoms["A"].SegmentCount == 2
+            and fctx.undo_records == ["Fillet"],
+            f"FilletCmd forwards ExtendOtherCurvesBy=Smooth with One Undo ({fmsg!r}, undo={fctx.undo_records!r})",
+        )
+
+        cctx = _MiniCtx({"A": crv_a, "B": crv_b})
+        ccmd = _cmds.ChamferCmd()
+        ccmd.feed("ExtendOtherCurvesBy=Smooth", cctx)
+        ccmd.feed("A", cctx)
+        cmsg, cdone = ccmd.feed("B", cctx)
+        check(
+            cdone and isinstance(cctx.geoms.get("A"), r3.PolyCurve)
+            and cctx.geoms["A"].SegmentCount == 2
+            and cctx.undo_records == ["Chamfer"],
+            f"ChamferCmd forwards ExtendOtherCurvesBy=Smooth with One Undo ({cmsg!r}, undo={cctx.undo_records!r})",
+        )
+    finally:
+        _cmds._replace_curve = orig_replace
+        _cmds._layer_index_of = orig_layer
+else:
+    import ast
+    with open(os.path.join(ROOT, "narwhal3d", "commands.py"), encoding="utf-8") as _fh:
+        _tree = ast.parse(_fh.read())
+    _found = {}
+    for _node in _tree.body:
+        if isinstance(_node, ast.ClassDef) and _node.name in ("FilletCmd", "ChamferCmd"):
+            for _stmt in _node.body:
+                if isinstance(_stmt, ast.Assign):
+                    for _tgt in _stmt.targets:
+                        if isinstance(_tgt, ast.Name) and _tgt.id == "options":
+                            for _elt in _stmt.value.elts:
+                                if (isinstance(_elt, ast.Call) and _elt.args
+                                        and isinstance(_elt.args[0], ast.Constant)
+                                        and _elt.args[0].value == "ExtendOtherCurvesBy"):
+                                    for _kw in _elt.keywords:
+                                        if _kw.arg == "choices":
+                                            _found[_node.name] = ast.literal_eval(_kw.value)
+    for _cname in ("FilletCmd", "ChamferCmd"):
+        _choices = _found.get(_cname)
+        check(_choices == ("Line", "Smooth"),
+              f"{_cname}.ExtendOtherCurvesBy choices == ('Line', 'Smooth') (got {_choices!r})")
+        _opt = opts_mod.Option("ExtendOtherCurvesBy", opts_mod.ENUM, choices=_choices, default="Line")
+        _m_arc = opts_mod.match("ExtendOtherCurvesBy=Arc", (_opt,))
+        check(_m_arc.status == opts_mod.INVALID,
+              f"{_cname}: ExtendOtherCurvesBy=Arc rejected as unknown choice ({_m_arc.status})")
+        _m_sm = opts_mod.match("ExtendOtherCurvesBy=Smooth", (_opt,))
+        check(_m_sm.status == opts_mod.SET and _m_sm.value == "Smooth",
+              f"{_cname}: ExtendOtherCurvesBy=Smooth accepted ({_m_sm.value!r})")
 
 print("\n-- missing library named error (no fallback) --")
 old_env = os.environ.get("NARWHAL_PURE_CORE")

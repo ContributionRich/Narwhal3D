@@ -91,6 +91,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_mode_swaps.rs",
     "native/command_core/src/other_commands/plane.rs",
     "native/command_core/tests/other_commands_plane.rs",
+    "native/command_core/src/other_commands/tube.rs",
+    "native/command_core/tests/other_commands_tube.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
@@ -379,6 +381,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "narwhal3d/file_preview.py",
             "launch/narwhal3d.thumbnailer.in",
             "scripts/build_document_core.py",
+            "native/pure_core/src/preview_compute_coil.rs",
             "scripts/verify_document_core.py",
             "spike/test_document_core_artifacts.py",
             "spike/test_narwhal_document.py",
@@ -387,6 +390,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "the public allowlist includes pure-core source and never-slower route gates",
         &[
+            "native/pure_core/src/preview_compute_affine_coordination.rs",
             "native/pure_core/Cargo.toml",
             "native/pure_core/README.md",
             "native/pure_core/src/arclength.rs",
@@ -451,6 +455,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/picture_metadata.rs",
             "native/pure_core/src/pipe_options.rs",
             "native/pure_core/src/planar_area.rs",
+            "native/pure_core/src/preview_compute_polyhedron_winding.rs",
             "native/pure_core/src/pointdisplay.rs",
             "native/pure_core/src/polyline_helpers.rs",
             "native/pure_core/src/preview_compute_polycurve_stitch.rs",

@@ -5,6 +5,7 @@ and nonfinite computed coordinates are explicitly refused. No Python math replay
 """
 import array
 import ctypes as C
+import math
 import operator
 import os
 from pathlib import Path
@@ -163,6 +164,128 @@ def picked_ellipse(points, cursor, segments):
 def ellipsoid(args, cursor, plane, segments):
     center = _point(args[0])
     axis = _point(args[1]) if len(args) > 1 else center
+
+
+_COIL_MAX_ROWS = 2
+_COIL_MAX_VALUES = 3 * (2 + 2049)
+_coil_cache = None
+_native_coil_calls = 0
+
+
+class CoilPreviewRequest(C.Structure):
+    _fields_ = [(n, C.c_double * 3) for n in ("start", "axis_end", "cursor", "plane_xaxis", "plane_yaxis", "plane_zaxis")] + [
+        (n, C.c_double) for n in ("vertical_length", "locked_radius", "arg2_scalar", "arg3_scalar", "turns_opt", "pitch_opt")
+    ] + [(n, C.c_uint32) for n in ("axis_kind", "coil_mode", "size_mode", "flags")]
+
+
+class CoilPreviewMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+def _coil_binding():
+    global _coil_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _coil_cache is not None and _coil_cache[0] == key:
+        return _coil_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _coil_cache is not None and _coil_cache[0] == key:
+            return _coil_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            ver = lib.narwhal_pure_core_abi_version
+            ver.argtypes, ver.restype = [], C.c_uint32
+            if ver() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_compute_coil_v1
+            fn.argtypes = [C.POINTER(CoilPreviewRequest), C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(CoilPreviewMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required coil preview library missing or stale: {path}: {exc}") from exc
+        _coil_cache = key, fn
+        return fn
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_pt(v):
+    return isinstance(v, (tuple, list)) and len(v) == 3 and all(_is_num(c) for c in v)
+
+
+def coil(args, cursor, plane, cmd=None, spiral=False):
+    """Required native Helix/Spiral preview packet; no Python fallback."""
+    global _native_coil_calls
+    if cmd is None or not args or not _is_pt(args[0]):
+        return []
+    fn = _coil_binding()
+    ak, ae, vl = 0, (0.0, 0.0, 0.0), 0.0
+    if len(args) >= 2:
+        if getattr(cmd, "_vertical", False) and _is_num(args[1]):
+            ak, vl = 1, _scalar(args[1])
+        elif _is_pt(args[1]):
+            ak, ae = 2, _point(args[1])
+    if plane is not None:
+        px, py, pz = _point(plane.xaxis), _point(plane.yaxis), _point(plane.zaxis)
+    elif ak == 0:
+        px, py, pz = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+    else:
+        raise PreviewInputError("coil preview requires a construction plane")
+    mode = getattr(cmd, "_coil_mode", "Turns")
+    size = getattr(cmd, "size_mode", "radius")
+    if mode not in ("Turns", "Pitch") or size not in ("radius", "diameter"):
+        raise PreviewInputError(f"unsupported coil preview mode/size: {mode!r}/{size!r}")
+    fl = (1 if spiral else 0) | (2 if getattr(cmd, "_reverse_twist", False) else 0) | (4 if getattr(cmd, "_flat", False) else 0)
+    locked = getattr(cmd, "_locked_radius", None) if len(args) == 2 else None
+    lv, a2, a3 = (0.0, 0.0, 0.0)
+    if locked is not None:
+        fl |= 8
+        lv = _scalar(locked)
+    if spiral and len(args) >= 3 and _is_num(args[2]):
+        fl |= 16
+        a2 = _scalar(args[2])
+        if len(args) >= 4:
+            fl |= 32
+            a3 = _scalar(args[3])
+    opt = getattr(cmd, "opt", None) or {}
+    req = CoilPreviewRequest(_point(args[0]), ae, _point(cursor), px, py, pz, vl, lv, a2, a3,
+                             _scalar(opt.get("Turns", 10.0)), _scalar(opt.get("Pitch", 1.0)),
+                             ak, int(mode == "Pitch"), int(size == "diameter"), fl)
+    m1 = CoilPreviewMetadata()
+    rc = fn(C.byref(req), None, 0, None, 0, C.byref(m1))
+    if rc == -2:
+        raise PreviewInputError("native coil preview refused invalid/nonfinite input")
+    if rc == 0:
+        if m1.rows != 0 or m1.values != 0:
+            raise NativePreviewError("native coil preview returned invalid empty metadata")
+        _native_coil_calls += 1
+        return []
+    if rc != -3:
+        raise NativePreviewError(f"native coil preview protocol status {rc}")
+    if (m1.rows == 0 or m1.rows > _COIL_MAX_ROWS or
+            m1.values == 0 or m1.values > _COIL_MAX_VALUES or m1.values % 3 != 0):
+        raise NativePreviewError("native coil preview metadata out of bounds")
+    pos = array.array("d", bytes(m1.values * 8))
+    off = (C.c_size_t * (m1.rows + 1))()
+    m2 = CoilPreviewMetadata()
+    rc2 = fn(C.byref(req), (C.c_double * m1.values).from_buffer(pos), m1.values, off, m1.rows + 1, C.byref(m2))
+    if rc2 == -2:
+        raise PreviewInputError("native coil preview refused invalid/nonfinite input")
+    if rc2 != 0:
+        raise NativePreviewError(f"native coil preview protocol status {rc2}")
+    if m2.rows != m1.rows or m2.values != m1.values or (m2.rows == 0) != (m2.values == 0):
+        raise NativePreviewError("native coil preview metadata mismatch")
+    offs = [int(off[i]) for i in range(m2.rows + 1)]
+    if offs[0] != 0 or offs[-1] * 3 != m2.values or any(offs[i] > offs[i + 1] for i in range(m2.rows)):
+        raise NativePreviewError("native coil preview returned invalid row offsets")
+    rows = [list(zip(pos[offs[i] * 3:offs[i + 1] * 3:3], pos[offs[i] * 3 + 1:offs[i + 1] * 3:3],
+                     pos[offs[i] * 3 + 2:offs[i + 1] * 3:3])) for i in range(m2.rows)]
+    _native_coil_calls += 1
+    return rows
     size = _scalar(args[2]) if len(args) > 2 else 0.0
     normal = _point(plane.zaxis) if len(args) > 1 else (0.0, 0.0, 0.0)
     rows = _sample(5, center + axis + _point(cursor) + normal +
@@ -1733,3 +1856,215 @@ def catenary(points, cursor):
     _native_calls += 1
     _catenary_native_calls += 1
     return rows
+
+
+_MAX_POLYHEDRON_VERTICES = 1_000_000
+_MAX_POLYHEDRON_LOOPS = 1_000_000
+_MAX_POLYHEDRON_INDICES = 4_000_000
+_polyhedron_winding_cache = None
+_polyhedron_winding_calls = 0
+
+
+def _polyhedron_winding_binding():
+    global _polyhedron_winding_cache
+    raw_env = os.environ.get("NARWHAL_PURE_CORE")
+    if raw_env == "":
+        raise NativePreviewError(
+            "NARWHAL_PURE_CORE is set to an empty string; refusing packaged fallback"
+        )
+    key = raw_env or "<packaged>"
+    if _polyhedron_winding_cache is not None and _polyhedron_winding_cache[0] == key:
+        return _polyhedron_winding_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _polyhedron_winding_cache is not None and _polyhedron_winding_cache[0] == key:
+            return _polyhedron_winding_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required polyhedron winding ABI version mismatch")
+            fn = lib.narwhal_pure_core_polyhedron_signed_volume_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_uint32), C.c_size_t,
+                C.POINTER(C.c_uint32), C.c_size_t,
+                C.POINTER(C.c_double),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(
+                f"required polyhedron winding library missing or stale: {path}: {exc}"
+            ) from exc
+        _polyhedron_winding_cache = (key, fn, lib)
+        return fn
+
+
+def _u32_buffer(values):
+    if not values:
+        return None
+    if values.itemsize == C.sizeof(C.c_uint32):
+        return (C.c_uint32 * len(values)).from_buffer(values)
+    return (C.c_uint32 * len(values))(*values)
+
+
+def polyhedron_signed_volume(verts, faces):
+    """Required Rust signed volume for exact all-planar polyhedron face loops."""
+    global _polyhedron_winding_calls
+    fn = _polyhedron_winding_binding()
+    flat_verts = array.array("d")
+    vertex_count = 0
+    for pt in verts:
+        vertex_count += 1
+        if vertex_count > _MAX_POLYHEDRON_VERTICES:
+            raise PreviewInputError("polyhedron vertex count exceeds native bound")
+        flat_verts.extend(_point(pt))
+    indices = array.array("I")
+    lengths = array.array("I")
+    for loops in faces:
+        for loop in loops:
+            if len(lengths) >= _MAX_POLYHEDRON_LOOPS:
+                raise PreviewInputError("polyhedron loop count exceeds native bound")
+            start = len(indices)
+            for raw_idx in loop:
+                if isinstance(raw_idx, bool):
+                    raise PreviewInputError("polyhedron vertex index must be an integer")
+                try:
+                    idx = operator.index(raw_idx)
+                except TypeError as exc:
+                    raise PreviewInputError("polyhedron vertex index must be an integer") from exc
+                if idx < 0 or idx > 0xFFFFFFFF:
+                    raise PreviewInputError("polyhedron 1-based vertex index out of range")
+                if len(indices) >= _MAX_POLYHEDRON_INDICES:
+                    raise PreviewInputError("polyhedron index count exceeds native bound")
+                indices.append(idx)
+            lengths.append(len(indices) - start)
+    v_buf = (C.c_double * len(flat_verts)).from_buffer(flat_verts) if flat_verts else None
+    i_buf = _u32_buffer(indices)
+    l_buf = _u32_buffer(lengths)
+    out = C.c_double(math.nan)
+    code = fn(v_buf, vertex_count, i_buf, len(indices), l_buf, len(lengths), C.byref(out))
+    if code == -2:
+        raise PreviewInputError(
+            "native polyhedron signed volume refused malformed, out-of-range, nonfinite, or excessive input"
+        )
+    if code != 0:
+        raise NativePreviewError(f"native polyhedron signed volume protocol status {code}")
+    volume = float(out.value)
+    if not math.isfinite(volume):
+        raise NativePreviewError("native polyhedron signed volume returned nonfinite value")
+    _polyhedron_winding_calls += 1
+    return volume
+
+
+_affine_cache = None
+_affine_native_calls = 0
+_F64P = C.POINTER(C.c_double)
+
+
+def _affine_bindings():
+    global _affine_cache
+    explicit = os.environ.get("NARWHAL_PURE_CORE")
+    if explicit == "":
+        raise NativePreviewError("NARWHAL_PURE_CORE is empty; refusing packaged fallback")
+    key = explicit if explicit is not None else "<packaged>"
+    if _affine_cache is not None and _affine_cache[0] == key:
+        return _affine_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _affine_cache is not None and _affine_cache[0] == key:
+            return _affine_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required affine coordination ABI version mismatch")
+            inv_fn = lib.narwhal_pure_core_affine_invert_v1
+            inv_fn.argtypes, inv_fn.restype = [_F64P, _F64P], C.c_int32
+            mul_fn = lib.narwhal_pure_core_affine_compose_v1
+            mul_fn.argtypes, mul_fn.restype = [_F64P, _F64P, _F64P], C.c_int32
+            sim_fn = lib.narwhal_pure_core_affine_is_similarity_v1
+            sim_fn.argtypes, sim_fn.restype = [_F64P, C.POINTER(C.c_uint8)], C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required affine coordination library missing or stale: {path}: {exc}") from exc
+        fns = (inv_fn, mul_fn, sim_fn)
+        _affine_cache = (key, fns, lib)
+        return fns
+
+
+def _mat16(matrix):
+    try:
+        vals = tuple(float(v) for v in matrix)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("affine matrix must contain 16 real entries") from exc
+    if len(vals) != 16:
+        raise PreviewInputError("affine matrix must contain exactly 16 entries")
+    return (C.c_double * 16)(*vals)
+
+
+def _unpack_mat16(buf, label):
+    vals = [float(buf[i]) for i in range(16)]
+    if not all(math.isfinite(v) for v in vals):
+        raise NativePreviewError(f"native {label} returned nonfinite entries")
+    return vals
+
+
+def invert_affine16(matrix):
+    global _native_calls, _affine_native_calls
+    inv_fn, _, _ = _affine_bindings()
+    buf = _mat16(matrix)
+    out = (C.c_double * 16)()
+    code = inv_fn(buf, out)
+    if code == 1:
+        _native_calls += 1
+        _affine_native_calls += 1
+        return None
+    if code == -2:
+        raise PreviewInputError("native affine inverse refused nonfinite or non-affine matrix")
+    if code != 0:
+        raise NativePreviewError(f"native affine inverse protocol status {code}")
+    result = _unpack_mat16(out, "affine inverse")
+    _native_calls += 1
+    _affine_native_calls += 1
+    return result
+
+
+def compose_affine16(lhs, rhs):
+    global _native_calls, _affine_native_calls
+    _, mul_fn, _ = _affine_bindings()
+    a_buf, b_buf = _mat16(lhs), _mat16(rhs)
+    out = (C.c_double * 16)()
+    code = mul_fn(a_buf, b_buf, out)
+    if code == -2:
+        raise PreviewInputError("native affine composition refused nonfinite or non-affine matrix")
+    if code != 0:
+        raise NativePreviewError(f"native affine composition protocol status {code}")
+    result = _unpack_mat16(out, "affine composition")
+    _native_calls += 1
+    _affine_native_calls += 1
+    return result
+
+
+def is_similarity_affine16(matrix):
+    global _native_calls, _affine_native_calls
+    _, _, sim_fn = _affine_bindings()
+    buf = _mat16(matrix)
+    flag = C.c_uint8(0)
+    code = sim_fn(buf, C.byref(flag))
+    if code == -2:
+        raise PreviewInputError("native affine similarity refused nonfinite or non-affine matrix")
+    if code != 0:
+        raise NativePreviewError(f"native affine similarity protocol status {code}")
+    if flag.value not in (0, 1):
+        raise NativePreviewError(f"native affine similarity returned invalid flag {flag.value}")
+    _native_calls += 1
+    _affine_native_calls += 1
+    return bool(flag.value)

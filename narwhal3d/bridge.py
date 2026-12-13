@@ -908,23 +908,24 @@ def trim_result_to_bmesh(result):
     return bm
 
 
-def fillet_curves(curve_a, curve_b, radius, trim: bool = True):
+def fillet_curves(curve_a, curve_b, radius, trim: bool = True, extend_other: str = "Line"):
     """Thin wrapper over `fillet.fillet_curves` (the reference CAD application's Fillet).
 
     Builds the arc of `radius` tangent to both curves in their corner: closed-form for
-    lines and arcs, Newton on the exact distance for free-form curves. Raises ValueError
-    for parallel lines, concentric circles, or a radius that does not fit. Returns a
-    `fillet.CornerResult` (arc + the inputs trimmed to the tangent points when `trim`).
+    lines and arcs, Newton on the exact distance for free-form curves (with optional G2
+    smooth extension when `extend_other="Smooth"`). Raises ValueError for parallel lines,
+    concentric circles, or a radius that does not fit. Returns a `fillet.CornerResult`
+    (arc + the inputs trimmed to the tangent points when `trim`).
 
     this used to call the LINE-only `fillet_lines`, so the general kernel built was unreachable from here -- a line + circle fillet was refused.
     """
-    return _fillet().fillet_curves(curve_a, curve_b, radius, trim)
+    return _fillet().fillet_curves(curve_a, curve_b, radius, trim, extend_other=extend_other)
 
 
-def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True):
+def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True, extend_other: str = "Line"):
     """Thin wrapper over `fillet.chamfer_curves` (the reference CAD application's Chamfer): exact for
-    two lines, an arc-length walk-back for any other curve. (was `chamfer_lines`.)"""
-    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim)
+    two lines, an arc-length walk-back for any other curve (with optional G2 smooth extension)."""
+    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim, extend_other=extend_other)
 
 
 def _fillet():
@@ -4873,23 +4874,17 @@ def _remember_subobject_replay(raw, shape):
         _SUBOBJECT_REPLAYS.pop(next(iter(_SUBOBJECT_REPLAYS)))
 
 
+def _native_preview():
+    try:
+        from . import native_preview
+    except ImportError:
+        import native_preview
+    return native_preview
+
+
 def _invert_affine16(m):
     """Inverse of a row-major affine 4x4 (16 floats), or None when singular."""
-    a = [[float(m[r * 4 + c]) for c in range(3)] for r in range(3)]
-    t = [float(m[3]), float(m[7]), float(m[11])]
-    det = (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-           - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-           + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
-    if abs(det) < 1e-300:
-        return None
-    inv = [[(a[(c + 1) % 3][(r + 1) % 3] * a[(c + 2) % 3][(r + 2) % 3]
-             - a[(c + 1) % 3][(r + 2) % 3] * a[(c + 2) % 3][(r + 1) % 3]) / det
-            for c in range(3)] for r in range(3)]
-    it = [-sum(inv[r][c] * t[c] for c in range(3)) for r in range(3)]
-    return [inv[0][0], inv[0][1], inv[0][2], it[0],
-            inv[1][0], inv[1][1], inv[1][2], it[1],
-            inv[2][0], inv[2][1], inv[2][2], it[2],
-            0.0, 0.0, 0.0, 1.0]
+    return _native_preview().invert_affine16(m)
 
 
 def subobject_parts_moved(geom, old_raw):
@@ -5127,14 +5122,12 @@ SUBOBJECT_PLANAR_TOL = 1e-9
 
 def _polyhedron_signed_volume(occt, verts, faces):
     """Signed volume of `faces` (planar_polyhedron loops, outer wound outward, holes
-    opposite) over `verts`: sum of Newell(loop). p0 / 6. Positive for an outward solid."""
-    total = 0.0
-    for loops in faces:
-        for loop in loops:
-            pts = [verts[j - 1] for j in loop]
-            n = occt._newell(pts)
-            total += n[0] * pts[0][0] + n[1] * pts[0][1] + n[2] * pts[0][2]
-    return total / 6.0
+    opposite) over `verts`, computed by `narwhal_pure_core`. Positive for an outward solid."""
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+    return native_preview.polyhedron_signed_volume(verts, faces)
 
 
 def _matrix_vector(matrix, vector):
@@ -7289,11 +7282,7 @@ _IDENTITY16 = [1.0, 0.0, 0.0, 0.0,
 
 def _mat_mul(a, b):
     """Row-major 4x4 ``a @ b`` as a flat 16-list."""
-    out = [0.0] * 16
-    for i in range(4):
-        for j in range(4):
-            out[i * 4 + j] = sum(a[i * 4 + k] * b[k * 4 + j] for k in range(4))
-    return out
+    return _native_preview().compose_affine16(a, b)
 
 
 class NonUniformTransformError(ValueError):
@@ -7305,12 +7294,7 @@ def _occt_is_similarity(matrix):
     occt = _occt()
     if occt is not None:
         return occt.is_similarity(matrix)
-    m = matrix
-    cols = [(m[0], m[4], m[8]), (m[1], m[5], m[9]), (m[2], m[6], m[10])]
-    g = [[sum(a * b for a, b in zip(cols[i], cols[j])) for j in range(3)] for i in range(3)]
-    s2 = (g[0][0] + g[1][1] + g[2][2]) / 3.0
-    return s2 > 0 and all(abs(g[i][j] - (s2 if i == j else 0.0)) <= 1e-12 * s2
-                          for i in range(3) for j in range(3))
+    return _native_preview().is_similarity_affine16(matrix)
 
 
 #: user strings that describe the OLD representation and must not ride onto the new one
@@ -8388,8 +8372,8 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
 
     * `axis_dir` is the Gumball axis (or in-plane Move-2D drag direction for
       `"extrude_plane"`) that was dragged, `distance` the signed drag along it, and
-      `mode` one of `"extrude_axis"`, `"extrude_plane"`, or `"extrude_scale"` (default
-      `"extrude_axis"`).
+      `mode` one of `"extrude_axis"`, `"extrude_plane"`, `"extrude_scale"`, or
+      `"extrude_open"` (default `"extrude_axis"`).
     * a CURVE: a closed planar curve with `solid` gives a capped solid, anything else a
       surface (`extrude_curve`, recipe `extrusion`);
     * a SURFACE (one face, no `part`): `make_extrude_srf` gives a solid, or the open sides
@@ -8415,8 +8399,10 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     if extend:
         raise ValueError("Gumball Extend Face is not implemented yet")
     effective_mode = "extrude_axis" if mode is None else mode
-    if effective_mode not in ("extrude_axis", "extrude_plane", "extrude_scale"):
+    if effective_mode not in ("extrude_axis", "extrude_plane", "extrude_scale", "extrude_open"):
         raise ValueError(f"unsupported Gumball extrude mode: {effective_mode}")
+    if effective_mode == "extrude_open":
+        solid = False
     ax = [float(c) for c in axis_dir]
     n = math.sqrt(sum(c * c for c in ax))
     if n <= 0.0:
@@ -8558,6 +8544,11 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     if both:
         raise ValueError("extruding a solid's face to both sides is not implemented "
                          "(the help allows Shift only for a curve or a surface)")
+    if not solid:
+        raise ValueError(
+            "Gumball: Ctrl-drag Open Extrude on a solid's face is not implemented yet "
+            "(open push/pull is not defined by the help)"
+        )
     source, shape = _subobject_source(geom)
     base = _kernel().recipe_of(geom) if source in ("master", "recipe") else None
     if source not in ("master", "recipe") or not base:

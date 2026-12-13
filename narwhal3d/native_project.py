@@ -32,6 +32,7 @@ _ERR_PARALLEL_TO_PLANE = -3
 _ERR_MISS = -4
 _ERR_ZERO_NORMAL = -6
 _ERR_ZERO_DIRECTION = -7
+_ERR_PERSPECTIVE_VIEW = -8
 
 TRIM_STATUS_MISS = 0
 TRIM_STATUS_HIT = 1
@@ -41,7 +42,7 @@ _MAX_LAYER_NAME_BYTES = 1024 * 1024
 
 _REQUIRED_MSG = (
     "Project native operations require narwhal_pure_core exports "
-    "(narwhal_pure_core_project_direction_v1 / "
+    "(narwhal_pure_core_project_direction_v2 / "
     "narwhal_pure_core_project_output_layer_v2 / "
     "narwhal_pure_core_project_points_nurbs_surface_v1 / "
     "narwhal_pure_core_project_points_brep_faces_v1 / "
@@ -68,12 +69,13 @@ def _load(path: str):
         if abi() != 1:
             return None
 
-        fn_dir = lib.narwhal_pure_core_project_direction_v1
+        fn_dir = lib.narwhal_pure_core_project_direction_v2
         fn_dir.argtypes = [
             ctypes.c_uint8,
             ctypes.POINTER(ctypes.c_double),
             ctypes.c_uint8,
             ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint8,
             ctypes.c_uint8,
             ctypes.POINTER(ctypes.c_double),
         ]
@@ -249,13 +251,20 @@ def _reset_for_tests():
     _load.cache_clear()
 
 
-def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_angle=True):
+def resolve_direction(
+    mode,
+    cplane_normal,
+    view_direction=None,
+    *,
+    check_plane_angle=True,
+    is_perspective=False,
+):
     """Resolve and normalize the projection direction via Rust pure_core.
 
     Returns a unit ``(dx, dy, dz)`` tuple. Raises ``ValueError`` for invalid
-    modes, missing viewport camera (`Direction=View`), or a view direction
-    parallel to the target CPlane. Raises ``RuntimeError`` if native core is
-    unavailable.
+    modes, perspective viewports under ``Direction=View`` (`OURS:`), missing
+    viewport camera (`Direction=View`), or a view direction parallel to the
+    target CPlane. Raises ``RuntimeError`` if native core is unavailable.
     """
     global _native_calls
     if mode == "CPlaneZ":
@@ -293,11 +302,17 @@ def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_a
         has_view,
         v_ptr,
         1 if check_plane_angle else 0,
+        1 if is_perspective else 0,
         out,
     )
     _native_calls += 1
     if code == _OK:
         return (float(out[0]), float(out[1]), float(out[2]))
+    if code == _ERR_PERSPECTIVE_VIEW:
+        raise ValueError(
+            "Project: Direction=View in a perspective viewport is not implemented yet "
+            "(switch to a parallel viewport or use Direction=CPlaneZ)"
+        )
     if code == _ERR_NO_VIEW_CAMERA:
         raise ValueError(
             "Project: Direction=View requires an active viewport camera, "
