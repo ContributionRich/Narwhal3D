@@ -329,6 +329,7 @@ fn malformed_inspection_arguments_are_canonical_and_recoverable() {
         "narwhal_recipe_lineage",
         "narwhal_draft",
         "narwhal_compare_candidates",
+        "narwhal_curve_detail_page",
     ] {
         let b = binding();
         let mut c = Conversation::new(1, b.clone()).unwrap();

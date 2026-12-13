@@ -38,6 +38,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.surface_net_variation"
                 | "narwhal.reconcile_resume"
                 | "narwhal.compare_candidates"
+                | "narwhal.curve_detail_page"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -124,6 +125,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.compare_candidates",
                 "Compare two strictly validated modeling batches without executing, staging, or approving either. Returns per-step field changes, references, and published/replaced UUID sets. Syntactic equality never claims geometric equivalence.",
+            ),
+            (
+                "narwhal.curve_detail_page",
+                "Read a bounded page of homogeneous control points or openNURBS knots (omitting two superfluous end knots) for an existing curve, including curves above the 64-point single-shot inspection cap. Subsequent pages require the matching per-object revision_token. Read-only; zero Undo entries.",
             ),
             (
                 "narwhal.frame",

@@ -983,6 +983,7 @@ impl Conversation {
                                 | "narwhal_draft"
                                 | "narwhal_parameter_template"
                                 | "narwhal_parameter_answers"
+                                | "narwhal_curve_detail_page"
                                 | "narwhal_select"
                                 | "narwhal_compare_candidates"
                         )
@@ -1862,6 +1863,9 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_candidates" {
             return Ok(json!({"kind":"candidate_diff","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_curve_detail_page" {
+            return Ok(json!({"kind":"curve_detail_page","arguments":call.arguments}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -2924,6 +2928,20 @@ pub enum Input {
     CompareCandidates {
         base: crate::modeling::Batch,
         candidate: crate::modeling::Batch,
+    },
+    CurveDetailPage {
+        object_id: String,
+        degree: u32,
+        closed: bool,
+        control_points: Vec<[f64; 4]>,
+        knots: Vec<f64>,
+        page_kind: crate::curve_detail_page::PageKind,
+        start: usize,
+        limit: usize,
+        #[serde(default)]
+        revision_token: Option<String>,
+        #[serde(default)]
+        document_fingerprint: Option<String>,
     },
     Activity {
         status: String,
@@ -4227,7 +4245,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 34);
+        assert_eq!(tools.len(), 35);
         assert!(
             tools
                 .iter()

@@ -10,6 +10,7 @@ pub mod capability_manifest;
 pub mod catalog;
 pub mod clarified_parameters;
 pub mod conversation;
+pub mod curve_detail_page;
 pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
@@ -323,6 +324,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CompareCandidates { base, candidate } = request {
         return candidate_diff::compare(&base, &candidate);
+    }
+    if let Input::CurveDetailPage {
+        object_id,
+        degree,
+        closed,
+        control_points,
+        knots,
+        page_kind,
+        start,
+        limit,
+        revision_token,
+        document_fingerprint,
+    } = request
+    {
+        return curve_detail_page::build_page(curve_detail_page::CurveDetailInput {
+            object_id,
+            degree,
+            closed,
+            control_points,
+            knots,
+            page_kind,
+            start,
+            limit,
+            revision_token,
+            document_fingerprint,
+        });
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
