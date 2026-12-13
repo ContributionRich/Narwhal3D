@@ -1662,6 +1662,7 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.surface_net_variation" {
         return crate::surface_net_variation::validate(args);
+    }
     if name == "narwhal.reconcile_resume" {
         return crate::resume_reconciliation::validate_tool_arguments(args);
     }
