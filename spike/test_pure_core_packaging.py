@@ -111,6 +111,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(set(closure), set(gate.RUST_INTEGRATION_FILES))
         self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 87)
         self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 88)
+        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 89)
         for suite in ("coords_message_golden", "legacy_v1_cases", "interpolate32_properties", "curve_construction_host_cases", "options29_engine", "options29_ffi", "options29_prompt",
                       "options29_prompt_ffi", "options29_registration", "options_coerce_prompt", "preview_compute_truncatedcone", "preview_compute_tube"):
             self.assertIn(suite, gate.RUST_INTEGRATION_SUITES)
