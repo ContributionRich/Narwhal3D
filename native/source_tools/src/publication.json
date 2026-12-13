@@ -673,7 +673,8 @@
       "spike/test_document_compatibility.py",
       "spike/fixtures/document_schema1_historical.json",
       "spike/test_dxf_approx.py",
-      "spike/test_planar_area.py"
+      "spike/test_planar_area.py",
+      "native/source_tools/tests/ui_asset_admission.rs"
     ]
   },
   "NATIVE_FILES": {
@@ -2456,7 +2457,8 @@
       "native/automation_core/src/modeling_constraints.rs",
       "native/automation_core/tests/wave30_intent_constraints.rs",
       "native/automation_core/src/candidate_workspace.rs",
-      "native/automation_core/tests/wave_expanded_candidate_workspace.rs"
+      "native/automation_core/tests/wave_expanded_candidate_workspace.rs",
+      "native/source_tools/src/ui_asset_admission.rs"
     ]
   },
   "RUNTIME_FILES": {
