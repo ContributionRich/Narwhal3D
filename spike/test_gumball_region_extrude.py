@@ -386,7 +386,14 @@ check(len(made_srf) == 1 and srf_master is not None
 # Ctrl-drag on a solid's face is refused by name; document unchanged
 ctx = reset()
 box_name = ctx.add_geometry(bridge.make_box((0.0, 0.0, 0.0), (2.0, 2.0, 0.0), 2.0), "Box")[1]
-box_before = occt.volume(kernel.master_of(ctx.geom_by_name(box_name)))
+# A primitive box has a recipe but no registered master: measure the exact OCCT
+# shape the subobject route itself uses (master, else recipe replay).
+def box_volume():
+    return occt.volume(bridge._subobject_source(ctx.geom_by_name(box_name))[1])
+
+
+box_before = box_volume()
+check(abs(box_before - 8.0) < 1e-9, "2x2x2 box measures its closed-form volume 8", box_before)
 st_face = {
     "total": 3.0,
     "axis_dir": (0.0, 0.0, 1.0),
@@ -399,7 +406,7 @@ face_msg = ui._extrude_commit(st_face)
 ctx.end_undo()
 check("Open Extrude" in (face_msg or "") and "face" in (face_msg or "")
       and len(list(ctx.model.file.Objects)) == 1
-      and abs(occt.volume(kernel.master_of(ctx.geom_by_name(box_name))) - box_before) < 1e-9,
+      and abs(box_volume() - box_before) < 1e-9,
       "Ctrl-drag on a solid face is refused by name and leaves document unchanged", face_msg)
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
