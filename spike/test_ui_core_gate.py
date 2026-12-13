@@ -143,6 +143,11 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_snap_marker_build',
  'narwhal_ui_statusbar_abi',
  'narwhal_ui_statusbar_eval',
+ 'narwhal_ui_sweep_marker_abi',
+ 'narwhal_ui_sweep_marker_create',
+ 'narwhal_ui_sweep_marker_destroy',
+ 'narwhal_ui_sweep_marker_hit',
+ 'narwhal_ui_sweep_marker_snapshot',
  'narwhal_ui_text_caret_xy',
  'narwhal_ui_text_index_at',
  'narwhal_ui_text_layout_abi',
@@ -212,6 +217,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_orbit_pivot_abi = lambda: 1
     lib.narwhal_ui_rebuild_popup_abi = lambda: 1
     lib.narwhal_ui_report_panel_abi = lambda: 1
+    lib.narwhal_ui_sweep_marker_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     lib.narwhal_ui_ai_panel_abi = lambda: 1

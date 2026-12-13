@@ -331,10 +331,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
-// and #825 Rust UI-core grip visibility (uisnap combined review).
+// and #825 grip visibility and #828 sweep markers Rust UI-core suites (uisnap combined review).
 const REVIEWED_DISPATCH_SHA: &str =
-    "9bfd337a5ea02ffd2f6a2689f6286cd8513c769d1e313988ae5c1436d7554f17";
-const REVIEWED_ADDITIONS: [&str; 99] = [
+    "42ddb8885e992837f40f1914224872e4760a51ed18ff3b15af5397530a3a5179";
+const REVIEWED_ADDITIONS: [&str; 100] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -466,6 +466,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_theme_abi.py
+"#,
+    r#"    run "Rust UI-core sweep markers" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_sweep_markers.py
 "#,
     r#"    spike/test_gumball_align_object.py
 "#,

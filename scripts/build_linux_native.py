@@ -227,6 +227,11 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_snap_marker_build',
  'narwhal_ui_statusbar_abi',
  'narwhal_ui_statusbar_eval',
+ 'narwhal_ui_sweep_marker_abi',
+ 'narwhal_ui_sweep_marker_create',
+ 'narwhal_ui_sweep_marker_destroy',
+ 'narwhal_ui_sweep_marker_hit',
+ 'narwhal_ui_sweep_marker_snapshot',
  'narwhal_ui_text_caret_xy',
  'narwhal_ui_text_index_at',
  'narwhal_ui_text_layout_abi',
@@ -271,6 +276,8 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/ui_picture_ghost.rs',
     'src/ui_grip_visibility_model.rs', 'tests/ui_grip_visibility_model.rs',
     'src/ui_hover_highlight_snapshot.rs', 'tests/ui_hover_highlight_snapshot.rs',
+    'src/ui_sweep_marker_draw_hit.rs',
+    'tests/ui_sweep_marker_draw_hit.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
     'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
@@ -540,6 +547,10 @@ lib.narwhal_ui_report_panel_abi.argtypes = []
 lib.narwhal_ui_report_panel_abi.restype = c.c_uint32
 if lib.narwhal_ui_report_panel_abi() != 1:
     raise RuntimeError("ui-core report_panel ABI mismatch")
+lib.narwhal_ui_sweep_marker_abi.argtypes = []
+lib.narwhal_ui_sweep_marker_abi.restype = c.c_uint32
+if lib.narwhal_ui_sweep_marker_abi() != 1:
+    raise RuntimeError("ui-core sweep_marker ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:
