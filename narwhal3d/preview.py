@@ -194,15 +194,9 @@ def preview_polyline(args, cursor, plane, cmd=None):
 
 
 def preview_srfpt(args, cursor, plane):
-    """`SrfPt` -- MEASURED (research_preview_14 P56): at corner 2 a rubber line from corner 1
-    to the cursor; at corner 3 the triangle 1-2-cursor; at corner 4 the outline 1-2-3-cursor
-    closed back to corner 1."""
-    pts = points_only(args)[:3]
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], cursor]]
-    return [pts + [cursor, pts[0]]]
+    """`SrfPt` -- display-only staged boundary; required Rust owns stage closure."""
+    from .native_preview import srfpt
+    return srfpt(points_only(args), cursor)
 
 
 #: How many straight segments to draw per control-point SPAN when previewing a
@@ -224,17 +218,10 @@ def control_point_curve_polyline(control, max_degree=3,
 
 
 def preview_curve(args, cursor, plane, cmd=None):
-    """`Curve`/`InterpCrv`: the SMOOTH curve the picks define, not the chain.
-
-    The cursor is treated as the next control point, so the curve flexes as you
-    move -- which is what the reference CAD application shows. See `control_point_curve_polyline`.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
+    """`Curve`: display-only smooth curve packet from control picks via required Rust."""
+    from .native_preview import curve_packet
     degree = int(getattr(cmd, "opt", {}).get("Degree", "3"))
-    smooth = control_point_curve_polyline(pts + [cursor], max_degree=degree)
-    return [smooth] if smooth else []
+    return curve_packet(args, cursor, degree, CURVE_PREVIEW_PER_SPAN)
 
 
 def preview_interpcrv(args, cursor, plane):
@@ -582,56 +569,24 @@ def preview_polygon(args, cursor, plane, cmd=None):
 
 
 def preview_pyramid(args, cursor, plane, cmd=None):
-    """`Pyramid`: display-only wireframe, never kernel geometry.
-
-    MEASURED (research_preview_14 P02): at "Corner of pyramid" the base polygon is drawn
-    live with a corner (inscribed) on the cursor -- it grows and turns with the mouse; a
-    typed radius (`cmd._locked_radius`) fixes the size while the cursor still turns it.
-    At "End of pyramid" the whole wire pyramid is drawn, the apex on the CPlane normal
-    through the centre at the cursor's height. The polygon follows `bridge.make_pyramid`'s
-    rules (`polygon_polyline` mirrors them), so the preview and the result agree.
-    """
+    """`Pyramid`: display-only wireframe; host extracts options, Rust builds geometry."""
     if not args or not _is_point(args[0]):
         return []
-    center = args[0]
+    from .native_preview import pyramid
     try:
         sides = int(float(getattr(cmd, "opt", {}).get("NumSides", 5)))
     except (TypeError, ValueError):
         return []
-    if not 3 <= sides <= 10_000:
-        return []
     inscribed = bool(getattr(cmd, "inscribed", True))
-    cu, cv, _ = plane.from_world(center)
     if len(args) == 1:
-        pu, pv, _ = plane.from_world(cursor)
-        du, dv = pu - cu, pv - cv
         locked = getattr(cmd, "_locked_radius", None)
-        radius = float(locked) if locked else math.hypot(du, dv)
-        angle = math.atan2(dv, du) if (du or dv) else 0.0
-        poly = polygon_polyline(plane, center, radius, sides, inscribed=inscribed,
-                                start_angle=angle)
-        return [poly] if poly else []
+        return pyramid(1, plane, args[0], cursor, sides, inscribed=inscribed,
+                       locked_radius=float(locked) if locked else None)
     if _is_point(args[1]):
         return []
-    radius = float(args[1])
-    angle = 0.0
-    corner = getattr(cmd, "_corner", None)
-    if corner is not None:
-        pu, pv, _ = plane.from_world(corner)
-        if pu != cu or pv != cv:
-            angle = math.atan2(pv - cv, pu - cu)
-    base = polygon_polyline(plane, center, radius, sides, inscribed=inscribed,
-                            start_angle=angle)
-    if not base:
-        return []
-    if len(args) > 2:
-        return [base]
-    n = plane.zaxis
-    height = sum((cursor[i] - center[i]) * n[i] for i in range(3))
-    if abs(height) <= 1e-12:
-        return [base]
-    apex = tuple(center[i] + n[i] * height for i in range(3))
-    return [base] + [[base[i], apex] for i in range(sides)]
+    return pyramid(3 if len(args) > 2 else 2, plane, args[0], cursor, sides,
+                   inscribed=inscribed, settled_radius=float(args[1]),
+                   corner=getattr(cmd, "_corner", None))
 
 
 def _ring(center, u, v, radius, segments=CIRCLE_SEGMENTS):
@@ -663,57 +618,19 @@ def _cardinals(ring):
 
 
 def preview_torus(args, cursor, plane):
-    """`Torus` -- MEASURED (research_preview_14 P06): at "Radius" a live circle of the
-    cursor's distance; at "Second radius" the whole torus wire, the ring fixed at the
-    picked radius and the tube following the cursor. The tube radius is measured from
-    the ring exactly as `TorusCmd._parse_distance` does, so the preview is the result."""
+    """Display-only Torus; required native packet owns major/minor inference and rings."""
     if not args or not _is_point(args[0]):
         return []
-    center, major, ring = _size_and_ring(args, cursor, plane)
-    if len(args) == 1 or not ring:
-        return [ring] if ring else []
-    z = plane.zaxis
-    v = _sub(cursor, center)
-    h = sum(v[k] * z[k] for k in range(3))
-    rho = math.sqrt(max(0.0, sum(c * c for c in v) - h * h))
-    minor = float(args[2]) if len(args) >= 3 else math.hypot(rho - major, h)
-    if not minor > 0:
-        return [ring]
-    out = [ring, circle_polyline(plane, center, major + minor)]
-    if major - minor > 0:
-        out.append(circle_polyline(plane, center, major - minor))
-    out += [circle_polyline(plane, _along(center, z, s * minor), major) for s in (1, -1)]
-    for a in range(4):
-        ang = a * math.pi / 2.0
-        radial = tuple(math.cos(ang) * plane.xaxis[k] + math.sin(ang) * plane.yaxis[k]
-                       for k in range(3))
-        out.append(_ring(_along(center, radial, major), radial, z, minor))
-    return [p for p in out if p]
+    from .native_preview import torus
+    return torus(args, cursor, plane, CIRCLE_SEGMENTS)
 
 
 def preview_tube(args, cursor, plane):
-    """`Tube` -- MEASURED (research_preview_14 P07): the outer circle follows the cursor,
-    then the outer stays and a live inner circle follows it, then at "End of tube" the
-    height follows the cursor along the CPlane normal. The full wire at the end step
-    (both walls at the top, four edges) is OURS, matching `preview_cylinder`."""
+    """Display-only tube preview; preserve host pick validation and native math."""
     if not args or not _is_point(args[0]):
         return []
-    center, r1, outer = _size_and_ring(args, cursor, plane)
-    if len(args) == 1 or not outer:
-        return [outer] if outer else []
-    r2 = float(args[2]) if len(args) >= 3 else _length(_sub(cursor, center))
-    inner = circle_polyline(plane, center, r2)
-    rings = [p for p in (outer, inner) if p]
-    if len(args) == 2:
-        return rings
-    h = _signed_height(cursor, center, plane)
-    if abs(h) <= 1e-12:
-        return rings
-    top = _along(center, plane.zaxis, h)
-    tops = [p for p in (circle_polyline(plane, top, r1), circle_polyline(plane, top, r2)) if p]
-    edges = [[a, b] for ring, lid in zip(rings, tops)
-             for a, b in zip(_cardinals(ring), _cardinals(lid))]
-    return rings + tops + edges
+    from .native_preview import tube
+    return tube(args, cursor, plane, CIRCLE_SEGMENTS)
 
 
 def preview_truncatedcone(args, cursor, plane):
@@ -733,15 +650,9 @@ def preview_ellipsoid(args, cursor, plane):
 
 
 def preview_arraypolar(args, cursor, plane):
-    """`ArrayPolar` -- MEASURED (research_preview_14 P29): at "Angle to fill" a live circle
-    about the centre through the cursor, and a guide line from the centre to the cursor.
-    (Where the copies are drawn was unclear in the evidence, so none are drawn.)"""
-    if len(args) != 3 or not _is_point(args[1]):
-        return []
-    center = args[1]
-    radius = _length(_sub(cursor, center))
-    circle = circle_polyline(plane, center, radius)
-    return [circle, [center, tuple(cursor)]] if circle else []
+    """Display-only ArrayPolar angle-stage guide; required Rust owns admission and math."""
+    from .native_preview import arraypolar
+    return arraypolar(args, cursor, plane, CIRCLE_SEGMENTS)
 
 
 def preview_sphere(args, cursor, plane):
@@ -820,38 +731,20 @@ def preview_cylinder(args, cursor, plane):
 
 
 def preview_cone(args, cursor, plane):
-    """`Cone`: the base disc while picking, then base + apex + slant edges.
-
-    `args` is [center, base_radius, height]. While the base radius is picked,
-    show the base circle (sized by the cursor) and the radius line. Once the
-    radius is set and the height is being picked, show the base circle, the apex
-    (lifted by the height along the plane normal, as bridge.make_cone builds it),
-    and the four slant edges from the base's cardinal points to the apex.
-    """
+    """Display-only cone; host pick filtering and native computation."""
     pts = points_only(args)
     if not pts:
         return []
-    center = pts[0]
-    normal = plane.zaxis
-    if len(args) >= 2 and not _is_point(args[1]):
-        radius = args[1]
-    else:
-        radius = _length(_sub(cursor, center))
-    base = circle_polyline(plane, center, radius)
-    if not base:
-        return []
-    if len(args) == 1:
-        return [base, [center, cursor]]
-    height = _length(_sub(cursor, center))
-    if height <= 0:
-        return [base]
-    apex = (center[0] + normal[0] * height,
-            center[1] + normal[1] * height,
-            center[2] + normal[2] * height)
-    sides = []
-    for i in (0, CIRCLE_SEGMENTS // 4, CIRCLE_SEGMENTS // 2, 3 * CIRCLE_SEGMENTS // 4):
-        sides.append([base[i], apex])
-    return [base] + sides
+    from .native_preview import cone
+    has_radius = len(args) >= 2 and not _is_point(args[1])
+    return cone(
+        pts[0],
+        cursor,
+        plane,
+        CIRCLE_SEGMENTS,
+        stage=1 if len(args) == 1 else 2,
+        explicit_radius=args[1] if has_radius else None,
+    )
 
 
 def _arc_polyline(start, end, through, segments=CIRCLE_SEGMENTS):
@@ -1222,26 +1115,15 @@ def preview_picture(args, cursor, plane):
 
 
 def preview_revolve(args, cursor, plane, resolve=None, cmd=None):
-    """`Revolve` -- MEASURED (research_preview_14 P54): nothing at the axis start; at the
-    axis end a rubber line from the start to the cursor; at both angle prompts the axis
-    stays and a circle about the axis passes through the cursor (edge-on in Top it reads as
-    a line symmetric about the axis, the cursor's Y ignored). A guide runs from the axis to
-    the cursor's projection. The swept surface itself was too faint to measure: not drawn.
-    """
+    """`Revolve` -- display-only axis and angle-circle preview via required Rust packet."""
     pts = [a for a in args[1:3] if _is_point(a)]
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], cursor]]
-    out = [[pts[0], pts[1]]]
-    frame_fn = getattr(cmd, "angle_frame", None)
-    frame = frame_fn(resolve, plane) if callable(frame_fn) and len(args) >= 3 else None
-    if frame is None:
-        return out
-    # The circle lies in the plane through the axis START (the readout at cursor (2,2) in
-    # Top was y 0 for an axis along Y): the cursor is projected into that plane.
-    origin, axis, _ref = frame
-    return out + _axis_circle(origin, axis, cursor)
+    frame = None
+    if len(pts) == 2 and len(args) >= 3:
+        frame_fn = getattr(cmd, "angle_frame", None)
+        if callable(frame_fn):
+            frame = frame_fn(resolve, plane)
+    from .native_preview import revolve
+    return revolve(pts, cursor, frame=frame, segments=CIRCLE_SEGMENTS)
 
 
 def _axis_circle(origin, axis, cursor):
@@ -1287,18 +1169,10 @@ def preview_scale(args, cursor, plane):
 
 
 def preview_rotate3d(args, cursor, plane):
-    """`Rotate3D` -- MEASURED (research_preview_14 P23): at "End of rotation axis" a rubber
-    axis from its start to the cursor; at the angle prompt the axis-perpendicular circle
-    through the cursor (edge-on in Top: a line from the axis start to the cursor and a
-    reference line opposite it); no live copy there."""
+    """`Rotate3D` -- display-only axis-perpendicular reference preview; host filtering, native computation."""
+    from .native_preview import rotate3d
     pts = points_only(args)
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], tuple(cursor)]]
-    if len(pts) == 2:
-        return [[pts[0], pts[1]]] + _axis_circle(pts[0], _sub(pts[1], pts[0]), cursor)
-    return [[pts[0], pts[1]], [pts[0], pts[2]], [pts[0], tuple(cursor)]]
+    return rotate3d(pts, cursor, CIRCLE_SEGMENTS) if pts else []
 
 
 def _unit3(value):
@@ -1440,49 +1314,10 @@ def _quadratic_preview(p0, p1, p2):
 
 
 def preview_catenary(args, cursor, plane, cmd=None):
+    """Display-only catenary preview; required Rust owns sag solving and sampling."""
+    from .native_preview import catenary
     points = [tuple(value) for value in (args or []) if _is_point(value)]
-    if not points:
-        return []
-    if len(points) < 3:
-        return [points + [tuple(cursor)]]
-    start, end, axis_point = points[:3]
-    through = tuple(cursor)
-    middle = tuple((start[k] + end[k]) * 0.5 for k in range(3))
-    gravity = _unit3(_sub(axis_point, middle))
-    if gravity is None:
-        return [[start, end, axis_point]]
-    chord = _sub(end, start)
-    vertical = dot(chord, gravity)
-    horizontal_vector = _sub(chord, tuple(vertical * gravity[k] for k in range(3)))
-    length = _length(horizontal_vector)
-    horizontal = _unit3(horizontal_vector)
-    if horizontal is None or abs(vertical) > 1e-8:
-        return [[start, end, through]]
-    through_delta = _sub(through, middle)
-    sag = dot(through_delta, gravity)
-    if abs(dot(through_delta, horizontal)) > 1e-8 or sag <= 0.0:
-        return [[start, end, through]]
-    half = length * 0.5
-    def value(a):
-        z = half / a
-        return math.inf if z > 700 else a * (math.cosh(z) - 1.0)
-    low, high = half / 700.0, max(half, sag)
-    while value(high) > sag:
-        high *= 2.0
-    for _ in range(80):
-        mid = (low + high) * 0.5
-        if value(mid) > sag:
-            low = mid
-        else:
-            high = mid
-    a = (low + high) * 0.5
-    curve = []
-    for index in range(65):
-        x = -half + length * index / 64.0
-        displacement = a * (math.cosh(half/a) - math.cosh(x/a))
-        curve.append(tuple(middle[k] + x * horizontal[k] + displacement * gravity[k]
-                           for k in range(3)))
-    return [curve]
+    return catenary(points, cursor)
 
 
 def preview_hyperbola(args, cursor, plane, cmd=None):
@@ -1939,11 +1774,24 @@ PREVIEWS_WITH_DOC = {
 
 
 _preview_refusal = None
+_PREVIEW_LOG = logging.getLogger("narwhal3d.preview")
 
 
 def last_preview_refusal():
     """Why the last `segments(...)` call refused/failed to build a preview, or None."""
     return _preview_refusal
+
+
+def _native_preview_error_type():
+    try:
+        from .native_preview import NativePreviewError, PreviewInputError
+        return (NativePreviewError, PreviewInputError)
+    except ImportError:
+        try:
+            from native_preview import NativePreviewError, PreviewInputError
+            return (NativePreviewError, PreviewInputError)
+        except ImportError:
+            return None
 
 
 def segments(name, args, cursor, plane, resolve=None, cmd=None):
@@ -1954,11 +1802,13 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
 
     Unknown commands, a missing cursor, or a command with no preview all yield
     ``[]`` -- "draw nothing" -- so adding previews can never break a command that
-    does not have one. Any preview exception (including required-native
-    ``NativePreviewError`` / ``PreviewInputError``) is still safely caught as ``[]`` while recording a named
-    diagnostic in :func:`last_preview_refusal` and logging a warning on
-    ``narwhal3d.preview`` so an active failure is distinguishable from an ordinary
-    empty stage.
+    does not have one. Any preview exception -- including required-native
+    ``NativePreviewError`` / ``PreviewInputError`` -- is still safely caught as ``[]``
+    to preserve command safety, while recording a named diagnostic in
+    :func:`last_preview_refusal` (reset on every call) and logging a warning on
+    ``narwhal3d.preview``: required-native refusals use the named 888-pattern
+    diagnostic and any other exception is recorded with its type, so an active
+    failure is never indistinguishable from an ordinary empty stage.
     """
     global _preview_refusal
     _preview_refusal = None
@@ -1992,10 +1842,17 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
     except Exception as exc:  # noqa: BLE001
         # A preview is cosmetic: never let it break the command it is previewing,
         # but record and log named refusals/failures so an active failed preview
-        # is never indistinguishable from an ordinary empty stage.
-        reason = f"{key}: {type(exc).__name__}: {exc}"
-        _preview_refusal = reason
-        logging.getLogger("narwhal3d.preview").warning("%s", reason)
+        # is never indistinguishable from an ordinary empty stage. Required-native
+        # failures get the named 888-pattern diagnostic; every other exception is
+        # still recorded with its type, so nothing is silently dropped.
+        native_err = _native_preview_error_type()
+        if native_err is not None and isinstance(exc, native_err):
+            _preview_refusal = f"{key}: {type(exc).__name__}: {exc}"
+            _PREVIEW_LOG.warning("required native preview failed for %s: %s: %s", key, type(exc).__name__, exc)
+        else:
+            reason = f"{key}: {type(exc).__name__}: {exc}"
+            _preview_refusal = reason
+            _PREVIEW_LOG.warning("%s", reason)
         return []
     return [p for p in (out or []) if p and len(p) >= 2]
 

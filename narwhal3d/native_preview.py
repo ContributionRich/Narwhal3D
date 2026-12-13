@@ -795,3 +795,941 @@ def truncatedcone(args, cursor, plane, segments):
                                  positions[start + 2:stop:3])))
     _native_calls += 1
     return rows
+
+
+class CurvePacketMetadata(C.Structure):
+    _fields_ = [("position_values", C.c_size_t), ("row_count", C.c_size_t),
+                ("row_offsets_len", C.c_size_t)]
+
+
+_curve_packet_cache = None
+
+
+def _curve_packet_binding():
+    global _curve_packet_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _curve_packet_cache is not None and _curve_packet_cache[0] == key:
+        return _curve_packet_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _curve_packet_cache is not None and _curve_packet_cache[0] == key:
+            return _curve_packet_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_curve_packet_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.c_int32, C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(CurvePacketMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required curve preview library missing or stale: {path}: {exc}") from exc
+        _curve_packet_cache = key, fn
+        return fn
+
+
+def curve_packet(args, cursor, max_degree=3, per_span=12):
+    """Required Rust Curve command-shape preview packet; Python owns ctypes marshalling only."""
+    global _native_calls
+    fn = _curve_packet_binding()
+    pts = []
+    for item in (args or ()):
+        if (isinstance(item, (tuple, list)) and len(item) == 3 and
+                all(isinstance(c, (int, float)) for c in item)):
+            if len(pts) >= 99999:
+                raise PreviewInputError("curve preview exceeds 99999 picks")
+            pts.append(_point(item))
+    cur = array.array("d", _point(cursor))
+    try:
+        deg = operator.index(max_degree)
+        span = operator.index(per_span)
+    except TypeError as exc:
+        raise PreviewInputError("curve degree/per_span must be integers") from exc
+    if span < 0 or span > 1024:
+        raise PreviewInputError("curve preview per_span must be in 0..1024")
+    deg_c = max(-2147483648, min(deg, 2147483647))
+    picks_buf = array.array("d", (v for p in pts for v in p))
+    picks_ptr = (C.c_double * len(picks_buf)).from_buffer(picks_buf) if picks_buf else None
+    cur_ptr = (C.c_double * 3).from_buffer(cur)
+    meta = CurvePacketMetadata()
+    code = fn(picks_ptr, len(pts), cur_ptr, deg_c, span, None, 0, None, 0, C.byref(meta))
+    if code == 0 and meta.row_count == 0 and meta.position_values == 0 and meta.row_offsets_len == 0:
+        _native_calls += 1
+        return []
+    if code == -2:
+        raise PreviewInputError("native curve preview refused nonfinite, malformed or excessive input")
+    if (code != -3 or meta.row_count == 0 or meta.row_offsets_len != meta.row_count + 1 or
+            not 0 < meta.position_values <= 3000000 or meta.position_values % 3):
+        raise NativePreviewError(f"native curve preview size protocol failure: {code}")
+    pos = array.array("d", bytes(meta.position_values * 8))
+    offs = (C.c_size_t * meta.row_offsets_len)()
+    req_pos, req_offs, req_rows = meta.position_values, meta.row_offsets_len, meta.row_count
+    code = fn(picks_ptr, len(pts), cur_ptr, deg_c, span,
+              (C.c_double * req_pos).from_buffer(pos), req_pos,
+              offs, req_offs, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native curve preview produced nonfinite output")
+    if (code != 0 or meta.position_values != req_pos or
+            meta.row_offsets_len != req_offs or meta.row_count != req_rows):
+        raise NativePreviewError(f"native curve preview output protocol failure: {code}")
+    rows = []
+    for i in range(req_rows):
+        s, e = offs[i] * 3, offs[i + 1] * 3
+        if s > e or e > req_pos:
+            raise NativePreviewError("native curve preview returned invalid row offsets")
+        rows.append(list(zip(pos[s:e:3], pos[s + 1:e:3], pos[s + 2:e:3])))
+    _native_calls += 1
+    return rows
+
+
+class PyramidMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("offsets_len", C.c_size_t)]
+
+
+_pyramid_cache = None
+
+
+def _pyramid_binding():
+    global _pyramid_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _pyramid_cache is not None and _pyramid_cache[0] == key:
+        return _pyramid_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _pyramid_cache is not None and _pyramid_cache[0] == key:
+            return _pyramid_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_pyramid_v1
+            fn.argtypes = [
+                C.c_uint32, C.c_size_t, C.c_uint32,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(PyramidMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _pyramid_cache = key, fn
+        return fn
+
+
+def pyramid(stage, plane, center, cursor, sides, *, inscribed=True,
+            locked_radius=None, settled_radius=0.0, corner=None):
+    global _native_calls
+    fn = _pyramid_binding()
+    try:
+        n = operator.index(sides)
+    except TypeError as exc:
+        raise PreviewInputError("pyramid sides must be an integer") from exc
+    if not 3 <= n <= 10000:
+        raise PreviewInputError("pyramid sides must be in 3..10000")
+    has_locked = stage == 1 and locked_radius is not None
+    has_corner = corner is not None
+    flags = (1 if inscribed else 0) | (2 if has_locked else 0) | (4 if has_corner else 0)
+    data = (
+        _point(center) + _point(plane.xaxis) + _point(plane.yaxis) + _point(plane.zaxis) +
+        _point(cursor) + (_point(corner) if has_corner else (0.0, 0.0, 0.0)) +
+        (_scalar(locked_radius) if has_locked else _scalar(settled_radius),)
+    )
+    values = array.array("d", data)
+    buf = (C.c_double * 19).from_buffer(values)
+    meta = PyramidMetadata()
+    code = fn(stage, n, flags, buf, 19, None, 0, None, 0, C.byref(meta))
+    if code == 0 and meta.rows == 0 and meta.values == 0 and meta.offsets_len == 0:
+        _native_calls += 1
+        return []
+    if code == -2:
+        raise PreviewInputError("native pyramid preview refused invalid or nonfinite input")
+    if code != -3:
+        raise NativePreviewError(f"native pyramid preview protocol status {code}")
+    if meta.rows > n + 1 or meta.offsets_len != meta.rows + 1 or meta.values > 3 * (3 * n + 1):
+        raise NativePreviewError("native pyramid preview returned invalid size metadata")
+    expected = (meta.values, meta.rows, meta.offsets_len)
+    pos = array.array("d", bytes(meta.values * 8))
+    offs = (C.c_size_t * meta.offsets_len)()
+    code = fn(stage, n, flags, buf, 19, (C.c_double * meta.values).from_buffer(pos),
+              meta.values, offs, meta.offsets_len, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native pyramid preview refused invalid or nonfinite input")
+    if code != 0:
+        raise NativePreviewError(f"native pyramid preview protocol status {code}")
+    if (meta.values, meta.rows, meta.offsets_len) != expected:
+        raise NativePreviewError("native pyramid preview returned inconsistent write metadata")
+    if offs[0] != 0 or offs[meta.rows] * 3 != meta.values:
+        raise NativePreviewError("native pyramid preview returned invalid row offsets")
+    rows = []
+    for i in range(meta.rows):
+        if offs[i + 1] < offs[i]:
+            raise NativePreviewError("native pyramid preview returned non-monotonic row offsets")
+        a, b = offs[i] * 3, offs[i + 1] * 3
+        rows.append(list(zip(pos[a:b:3], pos[a + 1:b:3], pos[a + 2:b:3])))
+    _native_calls += 1
+    return rows
+
+
+class TubeMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("offsets", C.c_size_t)]
+
+
+_tube_cache = None
+
+
+def _tube_binding():
+    global _tube_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _tube_cache is not None and _tube_cache[0] == key:
+        return _tube_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _tube_cache is not None and _tube_cache[0] == key:
+            return _tube_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_tube_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.c_size_t, C.c_uint32,
+                           C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t,
+                           C.POINTER(TubeMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required tube preview library missing or stale: {path}: {exc}") from exc
+        _tube_cache = key, fn
+        return fn
+
+
+def tube(args, cursor, plane, segments):
+    global _native_calls
+    if not args:
+        return []
+    fn = _tube_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    stage = min(3, len(args))
+    r1 = _scalar(args[1]) if stage >= 2 else 0.0
+    r2 = _scalar(args[2]) if stage >= 3 else 0.0
+    data = (_point(args[0]) + _point(plane.xaxis) + _point(plane.yaxis) +
+            _point(plane.zaxis) + _point(cursor) + (r1, r2))
+    values = array.array("d", data)
+    pos_cap = 3 * (4 * (n + 1) + 16)
+    off_cap = 13
+    output = array.array("d", bytes(pos_cap * 8))
+    offsets = (C.c_size_t * off_cap)()
+    meta = TubeMetadata()
+    code = fn((C.c_double * 17).from_buffer(values), 17, n, stage,
+              (C.c_double * pos_cap).from_buffer(output), pos_cap,
+              offsets, off_cap, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native tube preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native tube preview protocol status {code}")
+    expected_offsets = 0 if meta.rows == 0 else meta.rows + 1
+    if (meta.rows > 12 or meta.values > pos_cap or meta.offsets != expected_offsets or
+            meta.offsets > off_cap):
+        raise NativePreviewError("native tube preview returned invalid output metadata")
+    if meta.rows > 0:
+        if offsets[0] != 0 or offsets[meta.rows] * 3 != meta.values:
+            raise NativePreviewError("native tube preview returned invalid row offsets")
+        for i in range(meta.rows):
+            if offsets[i] > offsets[i + 1]:
+                raise NativePreviewError("native tube preview returned non-monotonic row offsets")
+    rows = []
+    for i in range(meta.rows):
+        start, stop = offsets[i] * 3, offsets[i + 1] * 3
+        rows.append(list(zip(output[start:stop:3], output[start + 1:stop:3], output[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
+
+
+class SrfPtMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("offsets_len", C.c_size_t)]
+
+
+_srfpt_cache = None
+
+
+def _srfpt_binding():
+    global _srfpt_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _srfpt_cache is not None and _srfpt_cache[0] == key:
+        return _srfpt_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _srfpt_cache is not None and _srfpt_cache[0] == key:
+            return _srfpt_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_srfpt_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_double), C.POINTER(C.c_double),
+                           C.c_size_t, C.POINTER(C.c_size_t), C.c_size_t,
+                           C.POINTER(SrfPtMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required srfpt preview library missing or stale: {path}: {exc}") from exc
+        _srfpt_cache = key, fn
+        return fn
+
+
+def srfpt(points, cursor):
+    """Display-only SrfPt staged boundary packet; required Rust owns stage closure."""
+    global _native_calls
+    fn = _srfpt_binding()
+    pts = list(points or ())
+    if len(pts) > 1024:
+        raise PreviewInputError("srfpt preview pick count exceeds bound")
+    cur = _point(cursor)
+    flat = array.array("d", (c for p in pts for c in _point(p)))
+    cur_buf = (C.c_double * 3)(*cur)
+    picks_ptr = (C.c_double * len(flat)).from_buffer(flat) if flat else None
+    pos = (C.c_double * 15)()
+    offsets = (C.c_size_t * 2)()
+    meta = SrfPtMetadata()
+    code = fn(picks_ptr, len(pts), cur_buf, pos, 15, offsets, 2, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native srfpt preview refused nonfinite, malformed or excessive input")
+    if code != 0:
+        raise NativePreviewError(f"native srfpt preview protocol status {code}")
+    if meta.rows == 0:
+        if meta.values != 0 or meta.offsets_len != 0:
+            raise NativePreviewError("native srfpt preview returned invalid empty metadata")
+        _native_calls += 1
+        return []
+    if (meta.rows != 1 or meta.offsets_len != 2 or meta.values > 15 or
+            offsets[0] != 0 or offsets[1] * 3 != meta.values):
+        raise NativePreviewError("native srfpt preview returned invalid output metadata")
+    row = [(pos[i], pos[i + 1], pos[i + 2]) for i in range(0, meta.values, 3)]
+    _native_calls += 1
+    return [row]
+
+
+class TorusPacketMeta(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_torus_cache = None
+
+
+def _torus_binding():
+    global _torus_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _torus_cache is not None and _torus_cache[0] == key:
+        return _torus_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _torus_cache is not None and _torus_cache[0] == key:
+            return _torus_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_torus_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.c_size_t,
+                           C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t,
+                           C.POINTER(TorusPacketMeta)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required torus preview library missing or stale: {path}: {exc}") from exc
+        _torus_cache = key, fn
+        return fn
+
+
+def torus(args, cursor, plane, segments):
+    """Required native Torus wire preview packet via ctypes."""
+    global _native_calls
+    fn = _torus_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    stage = min(3, len(args))
+    center = _point(args[0]) if stage >= 1 else (0.0, 0.0, 0.0)
+    major = _scalar(args[1]) if stage >= 2 else 0.0
+    minor = _scalar(args[2]) if stage >= 3 else 0.0
+    data = array.array("d", center + _point(cursor) + _point(plane.xaxis) +
+                       _point(plane.yaxis) + _point(plane.zaxis) + (major, minor))
+    in_buf = (C.c_double * 17).from_buffer(data)
+    meta = TorusPacketMeta()
+    pos_cap = 0 if (stage == 0 or n > 1024) else (1 if stage == 1 else 9) * (n + 1) * 3
+    off_cap = 0 if pos_cap == 0 else (2 if stage == 1 else 10)
+    positions = array.array("d", bytes(pos_cap * 8)) if pos_cap else None
+    offsets = (C.c_size_t * off_cap)() if off_cap else None
+    code = fn(in_buf, 17, n, stage,
+              (C.c_double * pos_cap).from_buffer(positions) if pos_cap else None, pos_cap,
+              offsets if off_cap else None, off_cap, C.byref(meta))
+    if code == -3:
+        if meta.rows > 9 or meta.values > 9 * (n + 1) * 3 or meta.values % 3 != 0:
+            raise NativePreviewError("native torus preview returned invalid size metadata")
+        pos_cap, off_cap = meta.values, (meta.rows + 1 if meta.rows else 0)
+        positions = array.array("d", bytes(pos_cap * 8)) if pos_cap else None
+        offsets = (C.c_size_t * off_cap)() if off_cap else None
+        code = fn(in_buf, 17, n, stage,
+                  (C.c_double * pos_cap).from_buffer(positions) if pos_cap else None, pos_cap,
+                  offsets if off_cap else None, off_cap, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native torus preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native torus preview protocol status {code}")
+    if meta.rows > 9 or meta.values > pos_cap or meta.values % 3 != 0:
+        raise NativePreviewError("native torus preview returned invalid output metadata")
+    if meta.rows == 0:
+        if meta.values != 0:
+            raise NativePreviewError("native torus preview returned values with zero rows")
+        _native_calls += 1
+        return []
+    if off_cap < meta.rows + 1 or offsets[0] != 0 or offsets[meta.rows] * 3 != meta.values:
+        raise NativePreviewError("native torus preview returned invalid row offsets")
+    if positions is None:
+        raise NativePreviewError("native torus preview returned rows without position buffer")
+    rows = []
+    for r in range(meta.rows):
+        s, e = offsets[r], offsets[r + 1]
+        if s > e:
+            raise NativePreviewError("native torus preview returned non-monotonic row offsets")
+        rows.append(list(zip(positions[s * 3:e * 3:3], positions[s * 3 + 1:e * 3:3], positions[s * 3 + 2:e * 3:3])))
+    _native_calls += 1
+    return rows
+
+
+class ConePacketMeta(C.Structure):
+    _fields_ = [("positions_len", C.c_size_t), ("row_offsets_len", C.c_size_t),
+                ("rows", C.c_size_t)]
+
+
+_cone_cache = None
+
+
+def _cone_binding():
+    global _cone_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _cone_cache is not None and _cone_cache[0] == key:
+        return _cone_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _cone_cache is not None and _cone_cache[0] == key:
+            return _cone_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_cone_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t, C.c_size_t, C.c_uint32, C.c_uint32,
+                C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(ConePacketMeta),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview cone library missing or stale: {path}: {exc}") from exc
+        _cone_cache = key, fn
+        return fn
+
+
+def cone(center, cursor, plane, segments, *, stage=1, explicit_radius=None):
+    global _native_calls
+    fn = _cone_binding()
+    try:
+        n = operator.index(segments)
+        st = operator.index(stage)
+    except TypeError as exc:
+        raise PreviewInputError("preview cone segments and stage must be integers") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    if not 0 <= st <= 2:
+        raise PreviewInputError("preview cone stage must be in 0..2")
+    flags = 1 if explicit_radius is not None else 0
+    radius_val = _scalar(explicit_radius) if explicit_radius is not None else 0.0
+    data = (_point(center) + _point(plane.xaxis) + _point(plane.yaxis)
+            + _point(plane.zaxis) + _point(cursor) + (radius_val,))
+    values = array.array("d", data)
+    data_buf = (C.c_double * 16).from_buffer(values)
+    meta = ConePacketMeta()
+    code = fn(data_buf, 16, n, st, flags, None, 0, None, 0, C.byref(meta))
+    if code == 0:
+        if meta.rows != 0 or meta.positions_len != 0 or meta.row_offsets_len != 0:
+            raise NativePreviewError("native preview returned invalid empty cone metadata")
+        _native_calls += 1
+        return []
+    if code == -2:
+        raise PreviewInputError("native preview cone refused nonfinite, malformed or excessive input")
+    if code != -3:
+        raise NativePreviewError(f"native preview cone protocol status {code}")
+    if (not 1 <= meta.rows <= 5 or meta.row_offsets_len != meta.rows + 1
+            or meta.positions_len == 0 or meta.positions_len % 3 != 0
+            or meta.positions_len > (n + 9) * 3):
+        raise NativePreviewError("native preview returned invalid cone packet metadata")
+    positions = array.array("d", bytes(meta.positions_len * 8))
+    if positions is None or len(positions) != meta.positions_len:
+        raise NativePreviewError("failed to allocate cone preview positions buffer")
+    pos_buf = (C.c_double * meta.positions_len).from_buffer(positions)
+    off_buf = (C.c_size_t * meta.row_offsets_len)()
+    meta2 = ConePacketMeta()
+    code = fn(data_buf, 16, n, st, flags, pos_buf, meta.positions_len,
+              off_buf, meta.row_offsets_len, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native preview cone refused nonfinite, malformed or excessive output")
+    if code != 0:
+        raise NativePreviewError(f"native preview cone protocol status {code}")
+    if (meta2.rows != meta.rows or meta2.positions_len != meta.positions_len
+            or meta2.row_offsets_len != meta.row_offsets_len):
+        raise NativePreviewError("native preview cone pass-2 metadata mismatch")
+    offsets = list(off_buf)
+    total_points = meta2.positions_len // 3
+    if (len(offsets) != meta2.rows + 1 or offsets[0] != 0 or offsets[-1] != total_points
+            or any(offsets[i] > offsets[i + 1] for i in range(meta2.rows))):
+        raise NativePreviewError("native preview cone returned non-monotonic row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start = offsets[i] * 3
+        stop = offsets[i + 1] * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
+
+
+class PacketMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_arraypolar_cache = None
+
+
+def _arraypolar_binding():
+    global _arraypolar_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _arraypolar_cache is not None and _arraypolar_cache[0] == key:
+        return _arraypolar_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _arraypolar_cache is not None and _arraypolar_cache[0] == key:
+            return _arraypolar_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_arraypolar_v1
+            fn.argtypes = [
+                C.POINTER(C.c_uint8), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(PacketMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required arraypolar preview library missing or stale: {path}: {exc}") from exc
+        _arraypolar_cache = key, fn
+        return fn
+
+
+def arraypolar(args, cursor, plane, segments):
+    """Display-only ArrayPolar angle-stage guide packet via required native C ABI."""
+    global _native_calls
+    fn = _arraypolar_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    arg_list = list(args or ())
+    arg_count = len(arg_list)
+    kinds = array.array(
+        "B",
+        (1 if (isinstance(a, (tuple, list)) and len(a) == 3
+               and all(isinstance(c, (int, float)) for c in a))
+         else 0 for a in arg_list),
+    )
+    center = _point(arg_list[1]) if arg_count > 1 and kinds[1] == 1 else (0.0, 0.0, 0.0)
+    frame = array.array("d", center + _point(cursor) + _point(plane.xaxis) + _point(plane.yaxis))
+    kinds_ptr = (C.c_uint8 * arg_count).from_buffer(kinds) if arg_count else None
+    frame_ptr = (C.c_double * len(frame)).from_buffer(frame)
+
+    meta1 = PacketMetadata()
+    code = fn(kinds_ptr, arg_count, frame_ptr, len(frame), n,
+              None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native arraypolar preview refused nonfinite, malformed or excessive input/output")
+    if code == 0:
+        if meta1.rows != 0 or meta1.values != 0:
+            raise NativePreviewError("native arraypolar preview returned inconsistent empty metadata")
+        _native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native arraypolar preview protocol status {code}")
+    if meta1.rows == 0:
+        if meta1.values != 0:
+            raise NativePreviewError("native arraypolar preview returned nonzero values for zero rows")
+        _native_calls += 1
+        return []
+    if meta1.values == 0 or meta1.values % 3 != 0 or meta1.values > (n + 3) * 3 or meta1.rows > 63:
+        raise NativePreviewError("native arraypolar preview returned invalid size metadata")
+
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None:
+        raise NativePreviewError("native arraypolar preview failed to allocate positions buffer")
+    pos_buf = (C.c_double * meta1.values).from_buffer(positions)
+    off_buf = (C.c_size_t * (meta1.rows + 1))()
+    meta2 = PacketMetadata()
+    code = fn(kinds_ptr, arg_count, frame_ptr, len(frame), n,
+              pos_buf, meta1.values, off_buf, meta1.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native arraypolar preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native arraypolar preview protocol status {code}")
+    if meta2.rows != meta1.rows or meta2.values != meta1.values:
+        raise NativePreviewError("native arraypolar preview changed metadata between query and write")
+    if meta2.rows == 0 and meta2.values != 0:
+        raise NativePreviewError("native arraypolar preview returned nonzero values for zero rows")
+    if off_buf[0] != 0 or off_buf[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native arraypolar preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start_pt, stop_pt = off_buf[i], off_buf[i + 1]
+        if stop_pt < start_pt:
+            raise NativePreviewError("native arraypolar preview returned non-monotonic row offsets")
+        start, stop = start_pt * 3, stop_pt * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
+
+
+class RevolveMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_revolve_cache = None
+
+
+def _revolve_binding():
+    global _revolve_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _revolve_cache is not None and _revolve_cache[0] == key:
+        return _revolve_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _revolve_cache is not None and _revolve_cache[0] == key:
+            return _revolve_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_revolve_v1
+            fn.argtypes = [C.c_uint32, C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                           C.c_size_t, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(RevolveMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _revolve_cache = key, fn
+        return fn
+
+
+def revolve(points, cursor, frame=None, segments=64):
+    """Display-only Revolve axis and angle-circle packet via required Rust ABI."""
+    global _native_calls
+    fn = _revolve_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    pts = list(points)
+    if len(pts) == 0:
+        stage, has_frame, data = 0, 0, ()
+    elif len(pts) == 1:
+        stage, has_frame, data = 1, 0, _point(pts[0]) + _point(cursor)
+    elif len(pts) == 2:
+        if frame is None:
+            stage, has_frame, data = 2, 0, _point(pts[0]) + _point(pts[1]) + _point(cursor)
+        else:
+            try:
+                frame_items = tuple(frame)
+            except TypeError as exc:
+                raise PreviewInputError("revolve preview frame must supply origin and axis") from exc
+            if len(frame_items) not in (2, 3):
+                raise PreviewInputError("revolve preview frame must supply origin and axis")
+            stage, has_frame = 2, 1
+            data = (_point(pts[0]) + _point(pts[1]) +
+                    _point(frame_items[0]) + _point(frame_items[1]) + _point(cursor))
+    else:
+        raise PreviewInputError("revolve preview accepts at most two axis points")
+    values = array.array("d", data)
+    in_ptr = (C.c_double * len(values)).from_buffer(values) if values else None
+    meta1 = RevolveMetadata()
+    code1 = fn(stage, has_frame, in_ptr, len(values), n, None, 0, None, 0, C.byref(meta1))
+    if code1 == -2:
+        raise PreviewInputError("native revolve preview refused nonfinite, malformed or excessive input/output")
+    if code1 == 0:
+        if meta1.rows != 0 or meta1.values != 0:
+            raise NativePreviewError("native revolve preview returned non-empty packet on zero-capacity query")
+        _native_calls += 1
+        return []
+    if code1 != -3:
+        raise NativePreviewError(f"native revolve preview protocol status {code1}")
+    max_values = (n + 5) * 3
+    if (meta1.rows == 0 or meta1.rows > 3 or meta1.values == 0 or
+            meta1.values > max_values or meta1.values % 3 != 0):
+        raise NativePreviewError("native revolve preview returned invalid output metadata")
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None:
+        raise NativePreviewError("native revolve preview failed to allocate positions buffer")
+    pos_buf = (C.c_double * meta1.values).from_buffer(positions)
+    offsets = (C.c_size_t * (meta1.rows + 1))()
+    meta2 = RevolveMetadata()
+    code2 = fn(stage, has_frame, in_ptr, len(values), n,
+               pos_buf, meta1.values, offsets, meta1.rows + 1, C.byref(meta2))
+    if code2 == -2:
+        raise PreviewInputError("native revolve preview refused nonfinite, malformed or excessive input/output")
+    if code2 != 0:
+        raise NativePreviewError(f"native revolve preview protocol status {code2}")
+    if meta2.rows != meta1.rows or meta2.values != meta1.values:
+        raise NativePreviewError("native revolve preview pass-2 metadata mismatch")
+    off_list = [offsets[i] for i in range(meta2.rows + 1)]
+    if (off_list[0] != 0 or off_list[-1] * 3 != meta2.values or
+            any(off_list[i] > off_list[i + 1] for i in range(meta2.rows))):
+        raise NativePreviewError("native revolve preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start = off_list[i] * 3
+        stop = off_list[i + 1] * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
+
+
+class Rotate3dMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_rotate3d_cache = None
+
+
+def _rotate3d_binding():
+    global _rotate3d_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _rotate3d_cache is not None and _rotate3d_cache[0] == key:
+        return _rotate3d_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _rotate3d_cache is not None and _rotate3d_cache[0] == key:
+            return _rotate3d_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_rotate3d_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.c_size_t, C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(Rotate3dMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _rotate3d_cache = key, fn
+        return fn
+
+
+def rotate3d(points, cursor, segments):
+    """Display-only Rotate3D reference preview via native two-pass ctypes ABI."""
+    global _native_calls
+    fn = _rotate3d_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    cur_tuple = _point(cursor)
+    pts = [_point(p) for p in points[:3]]
+    pick_flat = array.array("d", (c for p in pts for c in p))
+    pick_ptr = (C.c_double * len(pick_flat)).from_buffer(pick_flat) if pick_flat else None
+    cur_buf = array.array("d", cur_tuple)
+    cur_ptr = (C.c_double * 3).from_buffer(cur_buf)
+    meta = Rotate3dMetadata()
+    code = fn(pick_ptr, len(pts), cur_ptr, n, None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native rotate3d preview refused nonfinite, malformed or excessive input/output")
+    if code not in (0, -3):
+        raise NativePreviewError(f"native rotate3d preview protocol status {code}")
+    max_values = (n + 5) * 3
+    if (meta.rows > 3 or meta.values > max_values or meta.values % 3 != 0 or
+            (meta.rows == 0 and meta.values != 0) or (meta.rows > 0 and meta.values == 0)):
+        raise NativePreviewError("native rotate3d preview returned invalid output metadata")
+    if meta.rows == 0:
+        if code != 0:
+            raise NativePreviewError("native rotate3d preview returned -3 for empty packet")
+        _native_calls += 1
+        return []
+    output = array.array("d", bytes(meta.values * 8))
+    offsets = (C.c_size_t * (meta.rows + 1))()
+    meta2 = Rotate3dMetadata()
+    code2 = fn(pick_ptr, len(pts), cur_ptr, n,
+               (C.c_double * meta.values).from_buffer(output), meta.values,
+               offsets, meta.rows + 1, C.byref(meta2))
+    if code2 == -2:
+        raise PreviewInputError("native rotate3d preview refused nonfinite, malformed or excessive input/output")
+    if code2 != 0:
+        raise NativePreviewError(f"native rotate3d preview protocol status {code2}")
+    if meta2.rows != meta.rows or meta2.values != meta.values:
+        raise NativePreviewError("native rotate3d preview pass-2 metadata mismatch")
+    if offsets[0] != 0 or offsets[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native rotate3d preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start_pt, stop_pt = offsets[i], offsets[i + 1]
+        if stop_pt < start_pt:
+            raise NativePreviewError("native rotate3d preview returned non-monotonic row offsets")
+        start, stop = start_pt * 3, stop_pt * 3
+        rows.append(list(zip(output[start:stop:3], output[start + 1:stop:3], output[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
+
+
+class PacketMeta(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_CATENARY_MAX_ROWS = 1
+_CATENARY_MAX_VALUES = 65 * 3
+_catenary_cache = None
+_catenary_native_calls = 0
+
+
+def _catenary_binding():
+    global _catenary_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _catenary_cache is not None and _catenary_cache[0] == key:
+        return _catenary_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _catenary_cache is not None and _catenary_cache[0] == key:
+            return _catenary_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            ver = lib.narwhal_pure_core_abi_version
+            ver.argtypes, ver.restype = [], C.c_uint32
+            if ver() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_catenary_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(PacketMeta)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _catenary_cache = key, fn
+        return fn
+
+
+def catenary(points, cursor):
+    global _native_calls, _catenary_native_calls
+    fn = _catenary_binding()
+    pts = [_point(p) for p in points[:3]]
+    cur = _point(cursor)
+    pts_buf = (C.c_double * (len(pts) * 3))(*(c for p in pts for c in p)) if pts else None
+    cur_buf = (C.c_double * 3)(*cur)
+    meta1 = PacketMeta()
+    code = fn(pts_buf, len(pts), cur_buf, None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native catenary preview refused nonfinite or malformed input")
+    if code not in (0, -3):
+        raise NativePreviewError(f"native catenary preview status {code}")
+    if (meta1.rows > _CATENARY_MAX_ROWS or meta1.values > _CATENARY_MAX_VALUES or
+            (meta1.rows == 0) != (meta1.values == 0) or meta1.values % 3 != 0):
+        raise NativePreviewError("native catenary preview invalid size metadata")
+    if meta1.rows == 0:
+        if code != 0:
+            raise NativePreviewError(f"native catenary preview status {code}")
+        _native_calls += 1
+        _catenary_native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native catenary preview unexpected status {code}")
+    pos = array.array("d", bytes(meta1.values * 8))
+    off = (C.c_size_t * (meta1.rows + 1))()
+    meta2 = PacketMeta()
+    code = fn(pts_buf, len(pts), cur_buf, (C.c_double * meta1.values).from_buffer(pos),
+              meta1.values, off, meta1.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native catenary preview refused nonfinite or malformed input")
+    if code != 0 or meta2.values != meta1.values or meta2.rows != meta1.rows:
+        raise NativePreviewError(f"native catenary preview pass-2 failure ({code})")
+    if off[0] != 0 or off[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native catenary preview invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        a, b = off[i], off[i + 1]
+        if b < a:
+            raise NativePreviewError("native catenary preview non-monotonic row offsets")
+        rows.append(list(zip(pos[a * 3:b * 3:3], pos[a * 3 + 1:b * 3:3], pos[a * 3 + 2:b * 3:3])))
+    _native_calls += 1
+    _catenary_native_calls += 1
+    return rows
