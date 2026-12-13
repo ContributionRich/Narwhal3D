@@ -3864,6 +3864,30 @@
       },
       "issue": 827,
       "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+    },
+    {
+      "id": "preview-extrudecrv-untapered",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_extrudecrv"
+      ],
+      "bytes": 1100,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_extrudecrv.rs narwhal_pure_core_preview_extrudecrv_v1 via narwhal3d/native_preview.py",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: untapered ExtrudeCrv preview (draft absent or 0) and direction-pick preview stages route fail-closed through narwhal_pure_core_preview_extrudecrv_v1 via narwhal3d/native_preview.py with no Python fallback; tapered preview using _taper_profile remains outside #750",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_extrudecrv.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_extrudecrv.rs connector start forced to profile[i] despite FLAG_BOTH_SIDES: literal_control_single_profile_both_sides RED (connector z endpoints +2,-2 fail)"
+        ]
+      },
+      "issue": 750,
+      "note": "Inline retirement: deleted the untapered ExtrudeCrv Python height/shift/connector and direction-pick packet builder inside preview_extrudecrv; host wrapper remains for curve resolution, bridge.sample_curve_xyz, and the separately scoped tapered preview branch."
     }
   ]
 }
