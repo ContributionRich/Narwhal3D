@@ -1134,7 +1134,8 @@ impl Gate {
             State::Awaiting
         };
         let result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
-            "ticket":ticket,"batch":batch,"constraints":constraints,"context":context,"mode":self.mode,"require_planar":self.require_planar,"scope_revision":scope_revision});
+            "ticket":ticket,"batch":batch,"constraints":constraints,"context":context,"mode":self.mode,"require_planar":self.require_planar,"scope_revision":scope_revision,
+            "impact_targets":batch.targets()});
         self.records.insert(
             call_id.clone(),
             Record {
@@ -1243,6 +1244,31 @@ impl Gate {
             return Err(code);
         }
         Ok(record)
+    }
+    pub fn impact_report(
+        &mut self,
+        ticket: &Ticket,
+        current: &Context,
+        inspected_objects: Vec<crate::impact_report::InspectedObject>,
+    ) -> Result<Value, &'static str> {
+        let mode = self.mode;
+        let record = self.checked(ticket, current)?;
+        if record.state == State::Consumed {
+            return Err("modeling_ticket_spent");
+        }
+        let requires_owner_decision = record.state == State::Awaiting;
+        let report = crate::impact_report::build_report(
+            &record.ticket,
+            &record.batch,
+            &record.context,
+            mode,
+            requires_owner_decision,
+            inspected_objects,
+        )?;
+        Ok(json!({
+            "status": "modeling_impact_report",
+            "report": report,
+        }))
     }
     pub fn decide(
         &mut self,
@@ -1790,8 +1816,15 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.draft" => crate::candidate_workspace::mcp_schema(),
         "narwhal.parameter_template" => crate::clarified_parameters::mcp_template_schema(),
         "narwhal.parameter_answers" => crate::clarified_parameters::mcp_answers_schema(),
+        "narwhal.compare_candidates" => crate::candidate_diff::schema(),
+        "narwhal.curve_detail_page" => crate::curve_inspection::detail_page_schema(),
+        "narwhal.surface_samples" => crate::surface_inspection::samples_schema(),
+        "narwhal.section_curve_family" => crate::section_curve_family::schema(),
+        "narwhal.loft_input_report" => crate::loft_input_report::schema(),
         "narwhal.frame" => crate::catalog::frame_schema(),
+        "narwhal.select" => crate::ai_selection::schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
+        "narwhal.clearance_report" => crate::clearance_report::schema(),
         "narwhal.model" => obj(
             json!({
                 "request_id":{"type":"string","maxLength":96},
@@ -1807,6 +1840,7 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.receipt_timeline" => crate::receipt_timeline::schema(),
         "narwhal.model_cancel" => crate::catalog::modeling_cancel_schema(),
         "narwhal.negative_space_design" => crate::negative_space_design::mcp_schema(),
+        "narwhal.context_pack" => crate::catalog::schema("narwhal.context_pack"),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
@@ -1853,11 +1887,32 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     ) {
         return crate::clarified_parameters::validate_mcp(name, args);
     }
+    if name == "narwhal.compare_candidates" {
+        return crate::candidate_diff::validate_args(args);
+    }
+    if name == "narwhal.curve_detail_page" {
+        return crate::curve_inspection::validate_detail_page(args);
+    }
+    if name == "narwhal.surface_samples" {
+        return crate::surface_inspection::validate_samples(args);
+    }
+    if name == "narwhal.section_curve_family" {
+        return crate::section_curve_family::validate_args(args);
+    }
+    if name == "narwhal.loft_input_report" {
+        return crate::loft_input_report::validate_args(args);
+    }
     if name == "narwhal.frame" {
         return crate::catalog::validate_frame(args);
     }
+    if name == "narwhal.select" {
+        return crate::ai_selection::validate_args(args);
+    }
     if name == "narwhal.measure" {
         return crate::catalog::validate_measurement(args);
+    }
+    if name == "narwhal.clearance_report" {
+        return crate::clearance_report::validate(args).map(|_| ());
     }
     if name == "narwhal.inspect" {
         return crate::catalog::validate_read("narwhal.object_summary", args);
@@ -1867,6 +1922,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == crate::negative_space_design::MCP_TOOL_NAME {
         return crate::negative_space_design::validate_mcp(args);
+    }
+    if name == "narwhal.context_pack" {
+        return crate::catalog::validate_read("narwhal.context_pack", args);
     }
     if !matches!(name, "narwhal.model" | "narwhal.model_result") {
         return Err("tool_not_allowed");

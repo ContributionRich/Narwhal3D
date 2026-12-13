@@ -453,6 +453,7 @@ class ResponsesTests(unittest.TestCase):
                     "narwhal_receipt_timeline", "narwhal_pinned_read",
                     "narwhal_recipe_lineage", "narwhal_revolved_profile_design",
                     "narwhal_parameter_template", "narwhal_parameter_answers", "narwhal_negative_space_design"}
+        # Subset-only specialist tools are discoverable/negotiable, never in this default envelope.
         with workflow.workflow(PROVIDER) as (_state, session):
             prepared = session.prepare(DOC, user_text="Discover operations.")
             tools = prepared.data["body"]["tools"]

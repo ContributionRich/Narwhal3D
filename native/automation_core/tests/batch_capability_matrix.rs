@@ -521,8 +521,9 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 26] = [
+    let expected_agent_tools: [&str; 34] = [
         "narwhal_application_info",
+        "narwhal_context_pack",
         "narwhal_document_summary",
         "narwhal_selection_summary",
         "narwhal_object_summary",
@@ -538,6 +539,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_capture_view",
         "narwhal_export",
         "narwhal_frame",
+        "narwhal_select",
         "narwhal_curve_samples",
         "narwhal_compare_curves",
         "narwhal_revolved_profile_design",
@@ -548,6 +550,12 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_parameter_answers",
         "narwhal_capabilities",
         "narwhal_negative_space_design",
+        "narwhal_compare_candidates",
+        "narwhal_curve_detail_page",
+        "narwhal_clearance_report",
+        "narwhal_surface_samples",
+        "narwhal_section_curve_family",
+        "narwhal_loft_input_report",
     ];
     let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
     let host_gated_tools: [&str; 1] = ["narwhal_draft"];
@@ -629,7 +637,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         &expected_agent_tools
             .iter()
             .copied()
-            .filter(|name| !matches!(*name, "narwhal_capabilities" | "narwhal_operations"))
+            .filter(|name| !narwhal_automation::catalog::SUBSET_ONLY_TOOLS.contains(name))
             .collect::<Vec<_>>(),
         "Conversation::begin bounded advertised tools",
     );
@@ -734,7 +742,12 @@ fn agent_operations_and_full_operations_separate_batch_from_legacy_proposals() {
             "narwhal_curve_samples",
             "narwhal_compare_curves",
             "narwhal_pinned_read",
-            "narwhal_recipe_lineage"
+            "narwhal_recipe_lineage",
+            "narwhal_compare_candidates",
+            "narwhal_curve_detail_page",
+            "narwhal_clearance_report",
+            "narwhal_surface_samples",
+            "narwhal_loft_input_report"
         ])
     );
 

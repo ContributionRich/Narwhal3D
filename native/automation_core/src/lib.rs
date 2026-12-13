@@ -1,13 +1,18 @@
 //! Native CAD conversation backend. No HTTP, Blender, command or kernel access.
 pub mod actions;
+pub mod ai_selection;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod candidate_workspace;
 
+pub mod candidate_diff;
 pub mod capability_manifest;
 pub mod catalog;
 pub mod clarified_parameters;
+pub mod clearance_report;
+pub mod context_pack;
 pub mod conversation;
+pub mod curve_detail_page;
 pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
@@ -17,7 +22,10 @@ pub mod group_state;
 pub mod groups;
 pub mod host_service;
 pub mod http_transport;
+pub mod impact_report;
+pub mod inspection_requests;
 pub mod json;
+pub mod loft_input_report;
 pub mod mcp_launch_resolution;
 pub mod modeling;
 pub mod modeling_cancel;
@@ -38,7 +46,9 @@ pub mod retry_guidance;
 pub mod revolved_profile_design;
 pub mod schema_sessions;
 pub mod scoped_authority;
+pub mod section_curve_family;
 pub mod step_feedback;
+pub mod surface_inspection;
 pub mod surface_net_variation;
 pub mod verification;
 pub mod visual;
@@ -162,6 +172,30 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             &output,
             tolerance,
         );
+    }
+    if let Input::PlanSelection {
+        mode,
+        object_ids,
+        expected_selection_ids,
+        expected_selection_token,
+        current_selection_ids,
+        current_selection_truncated,
+        current_selection_token,
+        candidates,
+        layers,
+    } = request
+    {
+        return ai_selection::plan_selection(ai_selection::SelectionPlanInput {
+            mode,
+            object_ids,
+            expected_selection_ids,
+            expected_selection_token,
+            current_selection_ids,
+            current_selection_truncated,
+            current_selection_token,
+            candidates,
+            layers,
+        });
     }
     if let Input::ValidateCreateGroup {
         groups,
@@ -298,6 +332,163 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::SurfaceNetVariation { request } = request {
         return surface_net_variation::author_draft(&request);
+    }
+    if let Input::CompareCandidates { base, candidate } = request {
+        return candidate_diff::compare(&base, &candidate);
+    }
+    if let Input::CurveDetailPage {
+        object_id,
+        degree,
+        closed,
+        control_points,
+        knots,
+        page_kind,
+        start,
+        limit,
+        revision_token,
+        document_fingerprint,
+    } = request
+    {
+        return curve_detail_page::build_page(curve_detail_page::CurveDetailInput {
+            object_id,
+            degree,
+            closed,
+            control_points,
+            knots,
+            page_kind,
+            start,
+            limit,
+            revision_token,
+            document_fingerprint,
+        });
+    }
+    if let Input::ClearanceReportAdmit {
+        pairs,
+        threshold,
+        admissions,
+    } = request
+    {
+        let req = clearance_report::Request { pairs, threshold };
+        let object_ids = clearance_report::admit_objects(&req, &admissions)?;
+        return Ok(json!({
+            "status": "clearance_report_admitted",
+            "object_ids": object_ids,
+        }));
+    }
+    if let Input::ClearanceReport {
+        pairs,
+        threshold,
+        units,
+        admissions,
+        measurements,
+        before_context,
+        after_context,
+        cancelled,
+    } = request
+    {
+        return clearance_report::build_report(&clearance_report::ReportInput {
+            pairs,
+            threshold,
+            units,
+            admissions,
+            measurements,
+            before_context,
+            after_context,
+            cancelled,
+        });
+    }
+    if let Input::SurfaceSamplePlan {
+        arguments,
+        domain_u,
+        domain_v,
+    } = request
+    {
+        return surface_inspection::plan_raw_uvs(&arguments, domain_u, domain_v);
+    }
+    if let Input::SurfaceSamplesAssemble {
+        object_id,
+        domain_u,
+        domain_v,
+        normalized_uvs,
+        raw_samples,
+        units,
+    } = request
+    {
+        return surface_inspection::assemble_samples(
+            &object_id,
+            domain_u,
+            domain_v,
+            &normalized_uvs,
+            &raw_samples,
+            &units,
+        );
+    }
+    if let Input::CompileSectionCurveFamily {
+        arguments,
+        approved_replacements,
+    } = request
+    {
+        return section_curve_family::compile_draft_args_with_approved(
+            &arguments,
+            &approved_replacements,
+        );
+    }
+    if let Input::LoftInputReport {
+        sections,
+        sample_count,
+        before,
+        after,
+        observations,
+    } = request
+    {
+        let count = sample_count.unwrap_or(loft_input_report::DEFAULT_SAMPLE_COUNT);
+        let pinned =
+            loft_input_report::build_report(&sections, count, &before, &after, &observations)?;
+        let pin = pinned.pin().clone();
+        let mut output = pinned.report;
+        if handle != 0 {
+            let mut sessions = SESSIONS
+                .get_or_init(|| {
+                    Mutex::new(Sessions {
+                        next: 1,
+                        items: HashMap::new(),
+                    })
+                })
+                .lock()
+                .map_err(|_| "backend_unavailable")?;
+            let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
+            let report_id = conversation.record_loft_input_report_pin(pin);
+            if let Some(obj) = output.as_object_mut() {
+                obj.insert("report_id".into(), json!(report_id));
+            }
+        }
+        return Ok(output);
+    }
+    if let Input::ValidateContextPackSelection { arguments } = request {
+        // Sole owner of selection policy: strict ContextPackSelection
+        // deserialization (unknown/forged fact fields rejected) plus
+        // validate() (UUIDs, duplicates, limits, minimum budget). Returns
+        // the normalized selection so Python need not mirror any rule.
+        let selection: context_pack::ContextPackSelection =
+            serde_json::from_value(arguments).map_err(|_| "invalid_context_pack_arguments")?;
+        selection.validate().map_err(|code| match code {
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            _ => "invalid_context_pack_arguments",
+        })?;
+        return Ok(json!({"status":"context_pack_selection_validated","selection":selection}));
+    }
+    if let Input::BuildContextPack { request } = request {
+        // Host-only op: both Python consumers (MCP ModelingReader and the
+        // in-app WorkflowSession.read_tool_result) call this with reads they
+        // gathered from trusted SDK readers plus a local document
+        // fingerprint bracket. Provider tool arguments never reach here.
+        let pack = context_pack::build(&request).map_err(|code| match code {
+            context_pack::PackError::InvalidArguments => "invalid_context_pack_arguments",
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            context_pack::PackError::StaleDocument => "context_pack_stale_document",
+            context_pack::PackError::MixedRevisions => "context_pack_mixed_revisions",
+        })?;
+        return Ok(json!({"status":"context_pack_built","pack":pack}));
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -454,6 +645,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             design,
             context,
         } => conversation.external_revolved_profile_design(binding, request_id, design, context),
+        Input::VerifyLoftInputReportFreshness { report_id, current } => {
+            conversation.verify_loft_input_report_freshness(&report_id, &current)
+        }
         Input::ExternalModeling {
             binding,
             request_id,
@@ -493,6 +687,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         }
         Input::RevokeModelingScope { binding } => conversation.revoke_modeling_scope(binding),
         Input::ModelingScopeState => Ok(conversation.modeling_scope_state()),
+        Input::TurnIntent { intent } => conversation.set_turn_intent(intent),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),
         Input::ExternalExport {
@@ -612,6 +807,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                 None => Err(code),
             },
         },
+        Input::ModelingImpactReport {
+            ticket,
+            binding,
+            current,
+            inspected_objects,
+        } => conversation.modeling_impact_report(ticket, binding, current, inspected_objects),
         Input::ConsumeModeling {
             ticket,
             binding,
@@ -654,7 +855,8 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             max_tokens,
             tool_subset,
             catalog_digest,
-        } => conversation.begin_with_tool_subset(
+            intent,
+        } => conversation.begin_with_options(
             binding,
             text,
             context,
@@ -664,6 +866,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                 tool_subset,
                 expected_catalog_digest: catalog_digest,
             },
+            intent,
         ),
         Input::Complete {
             token,

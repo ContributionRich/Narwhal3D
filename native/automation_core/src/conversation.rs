@@ -158,6 +158,9 @@ pub struct Conversation {
     schema_session: crate::schema_sessions::SchemaSession,
     calls_schema_pin: Option<crate::schema_sessions::TurnSchemaPin>,
     clarified_parameters: crate::clarified_parameters::Store,
+    turn_intent: crate::inspection_requests::TurnIntent,
+    active_turn_intent: crate::inspection_requests::TurnIntent,
+    loft_input_reports: crate::loft_input_report::ReportPinStore,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -212,6 +215,9 @@ impl Conversation {
             schema_session: crate::schema_sessions::SchemaSession::new(),
             calls_schema_pin: None,
             clarified_parameters: crate::clarified_parameters::Store::default(),
+            turn_intent: crate::inspection_requests::TurnIntent::Normal,
+            active_turn_intent: crate::inspection_requests::TurnIntent::Normal,
+            loft_input_reports: crate::loft_input_report::ReportPinStore::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -236,6 +242,7 @@ impl Conversation {
         self.draft_results.clear();
         self.external_draft_results.clear();
         self.clarified_parameters.clear();
+        self.loft_input_reports.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -256,6 +263,8 @@ impl Conversation {
         self.provider_recovery_enabled = false;
         self.compatible_short_reasoning = false;
         self.provider_retries_spent = 0;
+        self.turn_intent = crate::inspection_requests::TurnIntent::Normal;
+        self.active_turn_intent = crate::inspection_requests::TurnIntent::Normal;
         self.primitive_gate.clear();
         self.turns = 0;
         self.actions = 0;
@@ -365,6 +374,8 @@ impl Conversation {
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
         self.pinned_reads.clear();
+        self.active_turn_intent = self.turn_intent;
+        self.loft_input_reports.clear();
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -426,6 +437,7 @@ impl Conversation {
             "reported_tokens_spent":self.reported_tokens,"used_call_ids":self.used_call_ids.len(),
             "remaining_turns":MAX_TURNS.saturating_sub(self.turns),"remaining_calls":MAX_ACTIONS.saturating_sub(self.actions),
             "read_granted":self.binding.allow_reads && self.binding.config.include_selection,
+            "turn_intent":self.turn_intent,"active_turn_intent":self.active_turn_intent,
             "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state(),"schema_session":self.schema_session.public_summary()})
     }
 
@@ -476,6 +488,34 @@ impl Conversation {
         }))
     }
 
+    pub fn set_turn_intent(
+        &mut self,
+        intent: crate::inspection_requests::TurnIntent,
+    ) -> Result<Value, &'static str> {
+        let mut invalidated = false;
+        let mut physical_http_cancelled = false;
+        if intent != self.turn_intent {
+            if self.pending.is_some() || self.calls.is_some() {
+                let cancelled = self.cancel();
+                invalidated = true;
+                physical_http_cancelled = cancelled["physical_http_cancelled"]
+                    .as_bool()
+                    .unwrap_or(false);
+            }
+            self.turn_intent = intent;
+            self.active_turn_intent = intent;
+        }
+        Ok(json!({
+            "status": "turn_intent",
+            "intent": self.turn_intent,
+            "invalidated": invalidated,
+            "physical_http_cancelled": physical_http_cancelled,
+            "generation": self.generation,
+            "allowed_tools": crate::inspection_requests::allowed_tool_names(self.turn_intent),
+            "refused_effects": crate::inspection_requests::refused_effect_classes(self.turn_intent),
+        }))
+    }
+
     pub fn begin(
         &mut self,
         binding: Binding,
@@ -484,13 +524,14 @@ impl Conversation {
         timeout_ms: u64,
         max_tokens: u64,
     ) -> Result<Value, &'static str> {
-        self.begin_with_tool_subset(
+        self.begin_with_options(
             binding,
             text,
             context,
             timeout_ms,
             max_tokens,
             crate::schema_sessions::TurnSchemaRequest::default(),
+            None,
         )
     }
 
@@ -502,6 +543,51 @@ impl Conversation {
         timeout_ms: u64,
         max_tokens: u64,
         schema_request: crate::schema_sessions::TurnSchemaRequest,
+    ) -> Result<Value, &'static str> {
+        self.begin_with_options(
+            binding,
+            text,
+            context,
+            timeout_ms,
+            max_tokens,
+            schema_request,
+            None,
+        )
+    }
+
+    pub fn begin_with_intent(
+        &mut self,
+        binding: Binding,
+        text: Option<String>,
+        context: Value,
+        timeout_ms: u64,
+        max_tokens: u64,
+        intent: Option<crate::inspection_requests::TurnIntent>,
+    ) -> Result<Value, &'static str> {
+        self.begin_with_options(
+            binding,
+            text,
+            context,
+            timeout_ms,
+            max_tokens,
+            crate::schema_sessions::TurnSchemaRequest::default(),
+            intent,
+        )
+    }
+
+    /// OURS (aidr merge of #660 with schema sessions): the negotiated subset is
+    /// planned first, then narrowed by the trusted turn intent. Inspect never
+    /// widens a subset and never offers an effectful tool.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_with_options(
+        &mut self,
+        binding: Binding,
+        text: Option<String>,
+        context: Value,
+        timeout_ms: u64,
+        max_tokens: u64,
+        schema_request: crate::schema_sessions::TurnSchemaRequest,
+        intent: Option<crate::inspection_requests::TurnIntent>,
     ) -> Result<Value, &'static str> {
         if binding != self.binding {
             self.rebind(binding)?;
@@ -519,6 +605,17 @@ impl Conversation {
             return Err("invalid_budget");
         }
         let fresh_user_turn = text.is_some();
+        let effective_intent = if fresh_user_turn {
+            intent.unwrap_or(self.turn_intent)
+        } else if let Some(requested) = intent {
+            if requested != self.active_turn_intent {
+                self.abandon_turn();
+                return Err("turn_intent_changed");
+            }
+            self.active_turn_intent
+        } else {
+            self.active_turn_intent
+        };
         let captured_intent = text.as_deref().and_then(|request| {
             crate::resume_capsule::sanitize_bounded_text(
                 request,
@@ -553,8 +650,13 @@ impl Conversation {
             schema_request.tool_subset.as_deref(),
             schema_request.expected_catalog_digest.as_deref(),
         )?;
+        let (tools, schema_pin) =
+            crate::inspection_requests::narrow_envelope(effective_intent, tools, schema_pin);
         #[cfg(test)]
-        let (tools, schema_pin) = if self.fixture_primitives && reads_allowed {
+        let (tools, schema_pin) = if self.fixture_primitives
+            && reads_allowed
+            && effective_intent == crate::inspection_requests::TurnIntent::Normal
+        {
             let mut schema_pin = schema_pin;
             // Legacy primitive publisher fixtures do not exercise parameter drafts.
             // Keep the real provider ceiling and bind admission to the exact fixture
@@ -593,15 +695,24 @@ impl Conversation {
         {
             body["reasoning_effort"] = json!("low");
         }
+        let instructions: String =
+            if effective_intent == crate::inspection_requests::TurnIntent::Inspect {
+                format!(
+                    "{WORKFLOW_INSTRUCTIONS}{}",
+                    crate::inspection_requests::INSPECT_TURN_INSTRUCTIONS
+                )
+            } else {
+                WORKFLOW_INSTRUCTIONS.into()
+            };
         if self.binding.config.provider_id == Provider::Anthropic {
-            body["system"] = Value::String(WORKFLOW_INSTRUCTIONS.into());
+            body["system"] = Value::String(instructions);
         } else if self.binding.config.provider_id == Provider::OpenaiResponses {
-            body["instructions"] = Value::String(WORKFLOW_INSTRUCTIONS.into());
+            body["instructions"] = Value::String(instructions);
         } else {
             body["messages"]
                 .as_array_mut()
                 .unwrap()
-                .insert(0, json!({"role":"system","content":WORKFLOW_INSTRUCTIONS}));
+                .insert(0, json!({"role":"system","content":instructions}));
         }
         self.schema_session
             .commit_turn_revision(next_subset_revision);
@@ -618,7 +729,9 @@ impl Conversation {
             schema_pin: schema_pin.clone(),
         });
         self.history = history;
+        self.active_turn_intent = effective_intent;
         if fresh_user_turn {
+            self.turn_intent = effective_intent;
             // Preserve confirmed box provenance across turns while keeping turn-local narwhal_verify reset.
             self.archive_gate_provenance();
             if let Some(intent) = captured_intent {
@@ -636,7 +749,7 @@ impl Conversation {
             self.verified_outputs.clear();
         }
         self.turns += 1;
-        let mut ready = json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms});
+        let mut ready = json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms,"turn_intent":effective_intent});
         if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
             ready["schema_session"] = json!(schema_pin);
         }
@@ -798,6 +911,7 @@ impl Conversation {
         schema_pin: &crate::schema_sessions::TurnSchemaPin,
     ) -> Result<(), &'static str> {
         schema_pin.check_call(&call.name)?;
+        crate::inspection_requests::validate_call_for_intent(self.active_turn_intent, &call.name)?;
         #[cfg(test)]
         if self.fixture_primitives
             && matches!(
@@ -847,47 +961,65 @@ impl Conversation {
         }
         for call in &reply.tool_calls {
             if let Err(code) = self.validate_call(call, schema_pin) {
-                if code == "tool_not_negotiated"
-                    || !matches!(
-                        call.name.as_str(),
-                        "narwhal_model"
-                            | "narwhal_revolved_profile_design"
-                            | "narwhal_negative_space_design"
-                            | "narwhal_inspect"
-                            | "narwhal_measure"
-                            | "narwhal_capture_view"
-                            | "narwhal_export"
-                            | "narwhal_frame"
-                            | "narwhal_curve_samples"
-                            | "narwhal_compare_curves"
-                            | "narwhal_pinned_read"
-                            | "narwhal_recipe_lineage"
-                            | "narwhal_surface_net_variation"
-                            | "narwhal_reconcile_resume"
-                            | "narwhal_draft"
-                            | "narwhal_parameter_template"
-                            | "narwhal_parameter_answers"
-                    )
-                {
-                    return Err(code);
+                if code == "inspection_only" {
+                    self.modeling_failures.insert(
+                        call.id.clone(),
+                        ToolResult {
+                            call_id: call.id.clone(),
+                            is_error: true,
+                            output: crate::inspection_requests::refusal_output(&call.name),
+                        },
+                    );
+                } else {
+                    if code == "tool_not_negotiated"
+                        || !matches!(
+                            call.name.as_str(),
+                            "narwhal_model"
+                                | "narwhal_revolved_profile_design"
+                                | "narwhal_negative_space_design"
+                                | "narwhal_inspect"
+                                | "narwhal_measure"
+                                | "narwhal_capture_view"
+                                | "narwhal_export"
+                                | "narwhal_frame"
+                                | "narwhal_curve_samples"
+                                | "narwhal_compare_curves"
+                                | "narwhal_pinned_read"
+                                | "narwhal_recipe_lineage"
+                                | "narwhal_surface_net_variation"
+                                | "narwhal_reconcile_resume"
+                                | "narwhal_draft"
+                                | "narwhal_parameter_template"
+                                | "narwhal_parameter_answers"
+                                | "narwhal_loft_input_report"
+                                | "narwhal_section_curve_family"
+                                | "narwhal_surface_samples"
+                                | "narwhal_clearance_report"
+                                | "narwhal_curve_detail_page"
+                                | "narwhal_select"
+                                | "narwhal_compare_candidates"
+                        )
+                    {
+                        return Err(code);
+                    }
+                    let guidance = match code {
+                        "no_published_results" => {
+                            "Nothing was applied or retained. Every batch needs a final step with publish=true. Include its construction dependencies in that same batch; publish=false intermediates do not persist between calls. Use a new call ID."
+                        }
+                        "unresolved_modeling_reference" => {
+                            "Nothing was applied. A source must be an earlier step ID in this same batch, or an existing object UUID returned by a successful tool result. Labels and step IDs from other batches are not document UUIDs. Use a new call ID."
+                        }
+                        _ => "Correct the typed tool arguments and use a new call ID.",
+                    };
+                    self.modeling_failures.insert(
+                        call.id.clone(),
+                        ToolResult {
+                            call_id: call.id.clone(),
+                            is_error: true,
+                            output: json!({"code":code,"applied":false,"guidance":guidance}),
+                        },
+                    );
                 }
-                let guidance = match code {
-                    "no_published_results" => {
-                        "Nothing was applied or retained. Every batch needs a final step with publish=true. Include its construction dependencies in that same batch; publish=false intermediates do not persist between calls. Use a new call ID."
-                    }
-                    "unresolved_modeling_reference" => {
-                        "Nothing was applied. A source must be an earlier step ID in this same batch, or an existing object UUID returned by a successful tool result. Labels and step IDs from other batches are not document UUIDs. Use a new call ID."
-                    }
-                    _ => "Correct the typed tool arguments and use a new call ID.",
-                };
-                self.modeling_failures.insert(
-                    call.id.clone(),
-                    ToolResult {
-                        call_id: call.id.clone(),
-                        is_error: true,
-                        output: json!({"code":code,"applied":false,"guidance":guidance}),
-                    },
-                );
             }
             if self.used_call_ids.contains(&call.id) {
                 return Err("replayed_tool_call");
@@ -920,10 +1052,12 @@ impl Conversation {
             return Err("context_budget");
         }
         for call in &reply.tool_calls {
-            if matches!(
-                call.name.as_str(),
-                "narwhal_create_sphere" | "narwhal_create_cylinder" | "narwhal_create_cone"
-            ) {
+            if !self.modeling_failures.contains_key(&call.id)
+                && matches!(
+                    call.name.as_str(),
+                    "narwhal_create_sphere" | "narwhal_create_cylinder" | "narwhal_create_cone"
+                )
+            {
                 self.review_book.accept(
                     token.clone(),
                     self.binding.clone(),
@@ -1422,6 +1556,14 @@ impl Conversation {
         if let Some(result) = self.modeling_failures.get(&call_id) {
             return Ok(json!({"status":"modeling_rejected","result":result}));
         }
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            let result = ToolResult {
+                call_id,
+                is_error: true,
+                output: crate::inspection_requests::refusal_output("narwhal_model"),
+            };
+            return Ok(json!({"status":"modeling_rejected","result":result}));
+        }
         let meridian = if resolved["kind"] == "revolved_profile_design" {
             Some(
                 serde_json::from_value::<crate::revolved_profile_design::MeridianDesign>(
@@ -1528,6 +1670,17 @@ impl Conversation {
         self.sync_receipt_timeline();
         out
     }
+    pub fn modeling_impact_report(
+        &mut self,
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        inspected_objects: Vec<crate::impact_report::InspectedObject>,
+    ) -> Result<Value, &'static str> {
+        self.modeling_binding(&binding, &ticket.owner)?;
+        self.modeling
+            .impact_report(&ticket, &current, inspected_objects)
+    }
     pub fn consume_modeling(
         &mut self,
         ticket: crate::modeling::Ticket,
@@ -1588,6 +1741,9 @@ impl Conversation {
         allow: bool,
     ) -> Result<Value, &'static str> {
         let resolved = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if resolved["kind"] != "viewport_capture" || self.visual_permits.contains(&call_id) {
             return Err("visual_decision_stale");
         }
@@ -1626,6 +1782,15 @@ impl Conversation {
             return Ok(
                 json!({"kind":"result","output":result.output,"is_error":true,"recovery_advice":advice}),
             );
+        }
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect
+            && !crate::inspection_requests::allows_tool(self.active_turn_intent, &call.name)
+        {
+            return Ok(json!({
+                "kind": "result",
+                "output": crate::inspection_requests::refusal_output(&call.name),
+                "is_error": true,
+            }));
         }
         if call.name == "narwhal_verify" {
             let input: crate::verification::ToolRequest =
@@ -1753,11 +1918,30 @@ impl Conversation {
                 json!({"kind":"clarified_parameter_answers","call_id":call_id,"arguments":call.arguments}),
             );
         }
+        if call.name == "narwhal_compare_candidates" {
+            return Ok(json!({"kind":"candidate_diff","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_curve_detail_page" {
+            return Ok(json!({"kind":"curve_detail_page","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_surface_samples" {
+            return Ok(json!({"kind":"surface_samples","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_section_curve_family" {
+            let output = crate::section_curve_family::compile_draft_args(&call.arguments)?;
+            return Ok(json!({"kind":"result","output":output}));
+        }
+        if call.name == "narwhal_loft_input_report" {
+            return Ok(json!({"kind":"loft_input_report","arguments":call.arguments}));
+        }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
         }
         if call.name == "narwhal_frame" {
             return Ok(json!({"kind":"frame_objects","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_select" {
+            return Ok(json!({"kind":"select_objects","arguments":call.arguments}));
         }
         if call.name == "narwhal_capture_view" {
             return Ok(
@@ -1767,11 +1951,32 @@ impl Conversation {
         if call.name == "narwhal_measure" {
             return Ok(json!({"kind":"geometry_measurement","arguments":call.arguments}));
         }
+        if call.name == "narwhal_clearance_report" {
+            return Ok(json!({"kind":"clearance_report","arguments":call.arguments}));
+        }
         if call.name == "narwhal_inspect" {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
         }
         if call.name == "narwhal_recipe_lineage" {
             return Ok(json!({"kind":"recipe_lineage","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_context_pack" {
+            // Provider-facing route accepts ONLY a selection (object IDs,
+            // read kinds, budget, opt-ins). Facts/revision tags in provider
+            // arguments are rejected by the strict selection schema and are
+            // never built into a pack here: the host consumer gathers
+            // trusted SDK reads for these IDs and calls the host-only
+            // `build_context_pack` op (context_pack::build) itself.
+            let selection: crate::context_pack::ContextPackSelection =
+                serde_json::from_value(Value::Object(call.arguments.clone()))
+                    .map_err(|_| "invalid_context_pack_arguments")?;
+            selection.validate().map_err(|code| match code {
+                crate::context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+                _ => "invalid_context_pack_arguments",
+            })?;
+            let arguments =
+                serde_json::to_value(&selection).map_err(|_| "invalid_context_pack_arguments")?;
+            return Ok(json!({"kind":"context_pack_request","arguments":arguments}));
         }
         if call.name == "narwhal_create_box" {
             return Ok(json!({"kind":"box_proposal","arguments":call.arguments}));
@@ -1784,6 +1989,51 @@ impl Conversation {
             return Ok(json!({"kind":"result","output":crate::actions::agent_operations()}));
         }
         Ok(json!({"kind":"application_read","tool":tool,"arguments":call.arguments}))
+    }
+    pub fn build_loft_input_report(
+        &mut self,
+        token: &Token,
+        binding: Binding,
+        call_id: &str,
+        before: &crate::modeling::Context,
+        after: &crate::modeling::Context,
+        observations: &[crate::loft_input_report::SectionObservation],
+    ) -> Result<Value, &'static str> {
+        let resolved = self.resolve_call(token, binding, call_id)?;
+        if resolved["kind"] != "loft_input_report" {
+            return Err("not_a_loft_input_report_call");
+        }
+        let args = resolved["arguments"]
+            .as_object()
+            .ok_or("invalid_loft_input_report_arguments")?;
+        let (sections, sample_count) = crate::loft_input_report::parse_args(args)?;
+        let pinned = crate::loft_input_report::build_report(
+            &sections,
+            sample_count,
+            before,
+            after,
+            observations,
+        )?;
+        let report_id = self.loft_input_reports.record(pinned.pin().clone());
+        let mut output = pinned.report;
+        if let Some(obj) = output.as_object_mut() {
+            obj.insert("report_id".into(), json!(report_id));
+        }
+        Ok(output)
+    }
+    pub(crate) fn record_loft_input_report_pin(
+        &mut self,
+        pin: crate::loft_input_report::LocalDocumentPin,
+    ) -> String {
+        self.loft_input_reports.record(pin)
+    }
+    pub fn verify_loft_input_report_freshness(
+        &self,
+        report_id: &str,
+        current: &crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        self.loft_input_reports.verify_fresh(report_id, current)?;
+        Ok(json!({"fresh": true, "report_id": report_id}))
     }
     pub fn verify_geometry(
         &mut self,
@@ -1928,6 +2178,9 @@ impl Conversation {
         call_id: String,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "local_export" {
             return Err("not_an_export_call");
         }
@@ -1944,6 +2197,9 @@ impl Conversation {
         file_bytes: u64,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "local_export" {
             return Err("not_an_export_call");
         }
@@ -1959,6 +2215,9 @@ impl Conversation {
         context: crate::box_action::Context,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "box_proposal" {
             return Err("not_a_box_call");
         }
@@ -2038,6 +2297,9 @@ impl Conversation {
         call_id: String,
         context: crate::primitives::Context,
     ) -> Result<Value, &'static str> {
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         self.accepted_review_scope(&owner, binding, &call_id)?;
         let (token, reply) = self.calls.as_ref().ok_or("accepted_review_call_required")?;
         if *token != owner || !reply.tool_calls.iter().any(|call| call.id == call_id) {
@@ -2247,6 +2509,9 @@ impl Conversation {
         expected: Option<Preconditions>,
     ) -> Result<Value, &'static str> {
         let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
         if call["kind"] != "proposal_only" {
             return Err("not_a_proposal_call");
         }
@@ -2796,6 +3061,81 @@ pub enum Input {
     SurfaceNetVariation {
         request: crate::surface_net_variation::VariationRequest,
     },
+    CompareCandidates {
+        base: crate::modeling::Batch,
+        candidate: crate::modeling::Batch,
+    },
+    CurveDetailPage {
+        object_id: String,
+        degree: u32,
+        closed: bool,
+        control_points: Vec<[f64; 4]>,
+        knots: Vec<f64>,
+        page_kind: crate::curve_detail_page::PageKind,
+        start: usize,
+        limit: usize,
+        #[serde(default)]
+        revision_token: Option<String>,
+        #[serde(default)]
+        document_fingerprint: Option<String>,
+    },
+    ClearanceReportAdmit {
+        pairs: Vec<crate::clearance_report::Pair>,
+        threshold: f64,
+        admissions: Vec<crate::clearance_report::ObjectAdmission>,
+    },
+    ClearanceReport {
+        pairs: Vec<crate::clearance_report::Pair>,
+        threshold: f64,
+        units: String,
+        admissions: Vec<crate::clearance_report::ObjectAdmission>,
+        measurements: Vec<crate::clearance_report::PairMeasurement>,
+        before_context: crate::clearance_report::DocumentPin,
+        after_context: crate::clearance_report::DocumentPin,
+        #[serde(default)]
+        cancelled: bool,
+    },
+    SurfaceSamplePlan {
+        arguments: serde_json::Map<String, Value>,
+        domain_u: [f64; 2],
+        domain_v: [f64; 2],
+    },
+    SurfaceSamplesAssemble {
+        object_id: String,
+        domain_u: [f64; 2],
+        domain_v: [f64; 2],
+        normalized_uvs: Vec<[f64; 2]>,
+        raw_samples: Vec<f64>,
+        units: String,
+    },
+    CompileSectionCurveFamily {
+        arguments: serde_json::Map<String, Value>,
+        #[serde(default)]
+        approved_replacements: Vec<String>,
+    },
+    LoftInputReport {
+        sections: Vec<String>,
+        sample_count: Option<usize>,
+        before: crate::modeling::Context,
+        after: crate::modeling::Context,
+        observations: Vec<crate::loft_input_report::SectionObservation>,
+    },
+    VerifyLoftInputReportFreshness {
+        report_id: String,
+        current: crate::modeling::Context,
+    },
+    /// Host-only trusted assembly: `request` reads/fingerprints are gathered
+    /// by local Python host glue from SDK reads, never from provider data.
+    BuildContextPack {
+        request: crate::context_pack::ContextPackRequest,
+    },
+    /// Selection validation delegated to the native validator
+    /// (`ContextPackSelection::validate` + strict deserialization). Python
+    /// holds no duplicate selection policy; it sends the raw arguments and
+    /// consumes the native normalized selection.
+    ValidateContextPackSelection {
+        arguments: Value,
+    },
     Activity {
         status: String,
         modeling: bool,
@@ -2894,6 +3234,9 @@ pub enum Input {
         binding: Binding,
     },
     ModelingScopeState,
+    TurnIntent {
+        intent: crate::inspection_requests::TurnIntent,
+    },
     ExternalExport {
         binding: Binding,
         request_id: String,
@@ -2994,6 +3337,12 @@ pub enum Input {
             deserialize_with = "crate::modeling_constraints::deserialize_optional_envelope"
         )]
         constraints: Option<Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    },
+    ModelingImpactReport {
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        inspected_objects: Vec<crate::impact_report::InspectedObject>,
     },
     ConsumeModeling {
         ticket: crate::modeling::Ticket,
@@ -3199,6 +3548,20 @@ pub enum Input {
         #[serde(deserialize_with = "crate::workspace::explicit_parent")]
         parent_id: Option<String>,
     },
+    PlanSelection {
+        mode: crate::ai_selection::SelectionMode,
+        object_ids: Vec<String>,
+        expected_selection_ids: Vec<String>,
+        #[serde(default)]
+        expected_selection_token: Option<String>,
+        current_selection_ids: Vec<String>,
+        #[serde(default)]
+        current_selection_truncated: bool,
+        #[serde(default)]
+        current_selection_token: Option<String>,
+        candidates: Vec<crate::ai_selection::CandidateObject>,
+        layers: Vec<crate::workspace::LayerRow>,
+    },
     Catalog,
     CompactToolDiscovery {},
     ToolSchema {
@@ -3278,6 +3641,8 @@ pub enum Input {
         tool_subset: Option<Vec<String>>,
         #[serde(default)]
         catalog_digest: Option<String>,
+        #[serde(default)]
+        intent: Option<crate::inspection_requests::TurnIntent>,
     },
     Complete {
         token: Token,
@@ -4083,7 +4448,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 33);
+        assert_eq!(tools.len(), 41);
         assert!(
             tools
                 .iter()

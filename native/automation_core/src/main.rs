@@ -30,13 +30,20 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.negative_space_design"
                 | "narwhal.inspect"
                 | "narwhal.measure"
+                | "narwhal.clearance_report"
                 | "narwhal.frame"
+                | "narwhal.select"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
                 | "narwhal.pinned_read"
                 | "narwhal.recipe_lineage"
                 | "narwhal.surface_net_variation"
                 | "narwhal.reconcile_resume"
+                | "narwhal.compare_candidates"
+                | "narwhal.curve_detail_page"
+                | "narwhal.surface_samples"
+                | "narwhal.section_curve_family"
+                | "narwhal.loft_input_report"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -121,12 +128,40 @@ fn tool_list() -> Vec<Tool> {
                 "Read-only reconciliation report comparing a stale resume capsule's retained object IDs and historical receipts against explicitly authorized current reads. Never bypasses resume refusal or carries authority.",
             ),
             (
+                "narwhal.compare_candidates",
+                "Compare two strictly validated modeling batches without executing, staging, or approving either. Returns per-step field changes, references, and published/replaced UUID sets. Syntactic equality never claims geometric equivalence.",
+            ),
+            (
+                "narwhal.curve_detail_page",
+                "Read a bounded page of homogeneous control points or openNURBS knots (omitting two superfluous end knots) for an existing curve, including curves above the 64-point single-shot inspection cap. Subsequent pages require the matching per-object revision_token. Read-only; zero Undo entries.",
+            ),
+            (
+                "narwhal.surface_samples",
+                "Read bounded exact surface points, raw partial derivatives dP/du and dP/dv, separately normalized unit U/V tangents, and oriented unit normals at up to 32 normalized (u,v) pairs on a single untrimmed exact surface. No geometry change.",
+            ),
+            (
+                "narwhal.section_curve_family",
+                "Compile 2..8 section curves specified by explicit homogeneous control rows, shared degree and openNURBS knot vector, plus section translations into a draft narwhal.model Batch. Draft only: never approves, stages or publishes.",
+            ),
+            (
+                "narwhal.loft_input_report",
+                "Read-only loft preparation report for 2..16 explicit curve UUIDs in owner-specified order with endpoints, closure, degree, and bounded sample orientation evidence. Never auto-reverses, reorders, moves seams, or runs a loft.",
+            ),
+            (
                 "narwhal.frame",
                 "Select and frame explicit existing UUIDs together in the active viewport. Selection/view side effects only, no document mutation. Hidden or unavailable display targets are refused.",
             ),
             (
+                "narwhal.select",
+                "Set, add to, or remove from the whole-object selection using explicit UUIDs without moving the camera or mutating document geometry. Never uses display names or expands groups. Requires expected_selection_ids as a non-authoritative locally read ordered selection snapshot guard.",
+            ),
+            (
                 "narwhal.measure",
                 "Measure exact shape distance between two analytic solid/surface UUIDs in document units; never proxy meshes. Touching does not establish a unified solid.",
+            ),
+            (
+                "narwhal.clearance_report",
+                "Measure exact minimum distances for up to 16 distinct object UUID pairs against a clearance threshold in document units; never proxy meshes. Zero denotes touching/overlapping, never a unified solid.",
             ),
             (
                 "narwhal.model",
@@ -195,6 +230,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.model_cancel"
                                 | "narwhal.negative_space_design"
                                 | "narwhal.frame"
+                                | "narwhal.select"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
                                 | "narwhal.draft"
@@ -211,6 +247,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.pinned_read"
                                 | "narwhal.draft"
                                 | "narwhal.negative_space_design"
+                                | "narwhal.select"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),
@@ -513,7 +550,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 11);
+        assert_eq!(tool_list().len(), 12);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(
             validate_arguments(

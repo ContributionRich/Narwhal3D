@@ -53,6 +53,7 @@ MAX_TOOL_SUMMARY_CHARS = 512
 STATUSES = frozenset((
     "disconnected", "configured", "connected", "sending", "error", "awaiting_approval",
 ))
+TURN_INTENTS = frozenset(("normal", "inspect"))
 _FORBIDDEN_COMMANDS = frozenset((
     "python", "exec", "eval", "runscript", "runpythonscript", "shell", "system",
 ))
@@ -114,6 +115,7 @@ class AssistantState:
     input_text: str = ""
     focus: bool = False
     include_selection: bool = True
+    turn_intent: str = "normal"
     status: str = "disconnected"
     error: str = ""
     pending_proposal: ToolProposal | None = None
@@ -122,6 +124,8 @@ class AssistantState:
     def __post_init__(self):
         if self.status not in STATUSES:
             raise ValueError(f"invalid assistant status: {self.status}")
+        if self.turn_intent not in TURN_INTENTS:
+            raise ValueError(f"invalid turn intent: {self.turn_intent}")
         self.input_text = _clean_text(self.input_text, MAX_INPUT_CHARS)
         if len(self.messages) > MAX_MESSAGES:
             self.extra['messages_omitted'] = True
@@ -763,9 +767,19 @@ class WorkflowSession:
             raise error
         return result
 
+    def set_turn_intent(self, intent):
+        """Trusted local turn intent choice; policy and invalidation live in Rust."""
+        self._main_thread()
+        result = self._exchange({"op": "turn_intent", "intent": intent})
+        if result.get("invalidated"):
+            self._cancel_event.set()
+            self._state.status = "configured" if self._state.provider.model else "disconnected"
+        self._state.turn_intent = result["intent"]
+        return result
+
     def prepare(self, document_context, *, user_text=None, context=None,
                 timeout_ms=None, max_tokens=8192, continuation=False,
-                tool_subset=None, catalog_digest=None):
+                tool_subset=None, catalog_digest=None, intent=None):
         from .ai_transport import PreparedTurn
         from dataclasses import replace
         import threading
@@ -787,13 +801,20 @@ class WorkflowSession:
         text = None if continuation else (self._state.input_text if user_text is None else user_text)
         if not self._state.include_selection:
             context = None
-        request = {"op": "begin", "binding": self._binding(), "text": text,
+        effective_intent = intent if intent is not None else (
+            None if continuation or self._state.turn_intent == "normal" else self._state.turn_intent
+        )
+        payload = {"op": "begin", "binding": self._binding(), "text": text,
                    "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens}
         if tool_subset is not None:
-            request["tool_subset"] = list(tool_subset) if isinstance(tool_subset, tuple) else tool_subset
+            payload["tool_subset"] = list(tool_subset) if isinstance(tool_subset, tuple) else tool_subset
         if catalog_digest is not None:
-            request["catalog_digest"] = catalog_digest
-        ready = self._exchange(request)
+            payload["catalog_digest"] = catalog_digest
+        if effective_intent is not None:
+            payload["intent"] = effective_intent
+        ready = self._exchange(payload)
+        if "turn_intent" in ready:
+            self._state.turn_intent = ready["turn_intent"]
         self._cancel_event = threading.Event()
         self._active_binding = ready["binding"]
         if text is not None:
@@ -874,7 +895,7 @@ class WorkflowSession:
         self._main_thread()
         scope_ops = ('set_modeling_scope', 'revoke_modeling_scope', 'modeling_scope_state')
         if op not in ('modeling_mode', 'stage_modeling', 'decide_modeling',
-                      'consume_modeling', 'modeling_publication', 'modeling_result') + scope_ops:
+                      'consume_modeling', 'modeling_publication', 'modeling_result', 'modeling_impact_report') + scope_ops:
             raise WorkflowUnavailable('unsupported_modeling_exchange')
         if op not in ('modeling_mode', 'modeling_result', 'modeling_scope_state'):
             fields['binding'] = self._binding(document_context)
@@ -971,6 +992,23 @@ class WorkflowSession:
                 'measurement': measurement,
             })
             return {'call_id': call_id, 'output': output, 'is_error': False}
+        if plan['kind'] == 'candidate_diff':
+            try:
+                output = self._exchange({'op': 'compare_candidates', **plan['arguments']})
+                return {'call_id': call_id, 'output': output, 'is_error': False}
+            except WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'candidate_diff_unavailable'
+                return {'call_id': call_id, 'output': {'code': code, 'applied': False}, 'is_error': True}
+        if plan['kind'] == 'curve_detail_page':
+            from .ai_modeling import _CURVE_DETAIL_PAGE_CODES, curve_detail_page
+            try:
+                return dict(call_id=call_id,output=curve_detail_page(reader._app,self,**plan['arguments']),is_error=False)
+            except (ValueError, WorkflowUnavailable) as exc:
+                raw_code = exc.args[0] if exc.args and type(exc.args[0]) is str else ''
+                code = raw_code if raw_code in _CURVE_DETAIL_PAGE_CODES else 'curve_detail_page_unavailable'
+                return dict(call_id=call_id,output=dict(code=code,available=False,geometry_changed=False),is_error=True)
+            except Exception:
+                return dict(call_id=call_id,output=dict(code='curve_detail_page_unavailable',available=False,geometry_changed=False),is_error=True)
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:
@@ -979,12 +1017,35 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='curve_inspection_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'surface_samples':
+            from .ai_modeling import sample_surface
+            try:
+                output = sample_surface(reader._app, self, document_context, **plan['arguments'])
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='surface_samples_unavailable', available=False), is_error=True)
+        if plan['kind'] == 'loft_input_report':
+            from .ai_modeling import loft_input_report
+            try:
+                output = loft_input_report(reader._app, self, document_context, **plan['arguments'])
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='loft_input_report_unavailable', available=False), is_error=True)
         if plan['kind'] == 'frame_objects':
             from .ai_modeling import frame_objects
             try:
                 return dict(call_id=call_id,output=frame_objects(reader._app,self,**plan['arguments']),is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='view_framing_unavailable',framed=False),is_error=True)
+        if plan['kind'] == 'select_objects':
+            from .ai_modeling import select_objects
+            try:
+                return dict(call_id=call_id,output=select_objects(reader._app,self,**plan['arguments']),is_error=False)
+            except ValueError as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
+                return dict(call_id=call_id,output=dict(code=code,selected=False,camera_changed=False,document_mutated=False),is_error=True)
+            except Exception:
+                return dict(call_id=call_id,output=dict(code='selection_unavailable',selected=False,camera_changed=False,document_mutated=False),is_error=True)
         if plan['kind'] == 'viewport_capture':
             if not plan['allowed']:
                 raise WorkflowUnavailable('viewport_sharing_requires_review')
@@ -1021,6 +1082,18 @@ class WorkflowSession:
                 return dict(call_id=call_id, output=output, is_error=False)
             except Exception:
                 return dict(call_id=call_id, output=dict(code='resume_reconciliation_unavailable', available=False), is_error=True)
+        if plan['kind'] == 'clearance_report':
+            from .ai_modeling import clearance_report
+            try:
+                output = clearance_report(
+                    reader._app, self, document_context,
+                    plan['arguments']['pairs'], plan['arguments']['threshold'],
+                )
+            except Exception:  # SDK boundary; never publish raw/private exception data
+                output = {'available': False, 'complete': False, 'incomplete': False,
+                          'code': 'exact_measurement_unavailable', 'geometry_changed': False}
+            return {'call_id': call_id, 'output': output,
+                    'is_error': not output.get('available', False)}
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:
@@ -1054,6 +1127,31 @@ class WorkflowSession:
             except WorkflowUnavailable as exc:
                 code = exc.args[0] if exc.args else "parameter_resolution_failed"
                 return {"call_id": call_id, "output": {"code": code, "resolved": False, "batch": None, "authority_carried": False}, "is_error": True}
+        if plan['kind'] == 'context_pack_request':
+            # Selection-only provider route: gather trusted SDK reads for the
+            # requested IDs here and deliver the Rust builder's exact bounded
+            # pack. Provider-supplied facts never reach assembly.
+            from .ai_modeling import ContextPackRefused, build_context_pack_with_workflow
+            app = getattr(reader, '_app', None)
+            try:
+                pack = build_context_pack_with_workflow(self, reader, app, plan['arguments'])
+            except ContextPackRefused as exc:
+                return {'call_id': call_id, 'output': {'code': exc.code, 'available': False},
+                        'is_error': True}
+            except ReadError as exc:
+                code = exc.args[0] if exc.args else 'read_failed'
+                return {'call_id': call_id,
+                        'output': {'code': code if code in SAFE_ERRORS else 'read_failed'},
+                        'is_error': True}
+            except Exception:
+                return {'call_id': call_id, 'output': {'code': 'context_pack_unavailable', 'available': False},
+                        'is_error': True}
+            encoded = json.dumps(pack, ensure_ascii=True, allow_nan=False,
+                                 separators=(",", ":")).encode('ascii')
+            if len(encoded) != pack.get('consumed_bytes') or len(encoded) > pack.get('budget_bytes', 0):
+                return {'call_id': call_id, 'output': {'code': 'context_pack_unavailable', 'available': False},
+                        'is_error': True}
+            return {'call_id': call_id, 'output': pack, 'is_error': False}
         if plan['kind'] in ('modeling_batch', 'negative_space_design'):
             raise WorkflowUnavailable('modeling_requires_review')
         if plan["kind"] == "proposal_only":

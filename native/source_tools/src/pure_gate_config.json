@@ -161,7 +161,8 @@
       "preview_compute_catenary",
       "preview_compute_polyhedron_winding",
       "preview_compute_affine_coordination",
-      "preview_compute_coil"
+      "preview_compute_coil",
+      "surface_samples_v1"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -454,7 +455,8 @@
       "native/pure_core/tests/preview_compute_rotate3d.rs",
       "native/pure_core/tests/preview_compute_catenary.rs",
       "native/pure_core/tests/preview_compute_affine_coordination.rs",
-      "native/pure_core/tests/preview_compute_coil.rs"
+      "native/pure_core/tests/preview_compute_coil.rs",
+      "native/pure_core/tests/surface_samples_v1.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -889,5 +891,15 @@
         ]
       }
     ]
+  },
+  "PURE_CORE_SURFACE_SAMPLES_EXPORT": "narwhal_pure_core_surface_samples_v1",
+  "PURE_CORE_SURFACE_SAMPLES_IDENTITY": {
+    "export": "narwhal_pure_core_surface_samples_v1",
+    "unrecognised_record_status": 1,
+    "nan_parameter_status": -2,
+    "short_buffer_status": -3,
+    "null_record_status": -1,
+    "refusals_write": false,
+    "samples_sha256": "c686c65ed5e4fff6f7c55fd1c23f2d7f117d96690580a40b4547a05c0af0efda"
   }
 }

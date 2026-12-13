@@ -33,7 +33,8 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "stale_catalog_digest"
         | "modeling_scope_revision_changed"
         | "modeling_scope_revoked"
-        | "modeling_scope_context_mismatch" => ("stale_context", "refresh_scope"),
+        | "modeling_scope_context_mismatch"
+        | "turn_intent_changed" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -72,6 +73,7 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "modeling_scope_source_denied"
         | "modeling_scope_replacement_denied"
         | "modeling_scope_operation_denied" => ("permission_denied", "correct_request"),
+        "inspection_only" => ("permission_denied", "use_normal_turn"),
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"
@@ -187,6 +189,14 @@ fn safe_code(code: &str) -> &'static str {
     match code {
         "boolean_requires_airtight_solids" => "boolean_requires_airtight_solids",
         "curve_inspection_unavailable" => "curve_inspection_unavailable",
+        "loft_input_report_unavailable" => "loft_input_report_unavailable",
+        "loft_input_report_context_stale" => "loft_input_report_context_stale",
+        "loft_input_report_stale" => "loft_input_report_stale",
+        "loft_input_report_context_unavailable" => "loft_input_report_context_unavailable",
+        "curve_not_found" => "curve_not_found",
+        "proxy_only_shape_refused" => "proxy_only_shape_refused",
+        "exact_curve_required" => "exact_curve_required",
+        "invalid_loft_input_report_arguments" => "invalid_loft_input_report_arguments",
         "view_framing_unavailable" => "view_framing_unavailable",
         "truncated_response" => "truncated_response",
         "output_token_limit" => "output_token_limit",

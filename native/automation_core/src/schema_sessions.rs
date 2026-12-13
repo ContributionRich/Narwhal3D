@@ -352,7 +352,7 @@ impl SchemaSession {
                 // its provider envelope. Discovery remains available via the host
                 // API or an explicit negotiated subset; do not raise the ceiling.
                 if tools.len() > MAX_SUBSET_TOOLS {
-                    tools.retain(|tool| tool.name != crate::capability_manifest::TOOL_NAME);
+                    tools.retain(|tool| !catalog::SUBSET_ONLY_TOOLS.contains(&tool.name.as_str()));
                 }
                 // The model schema already includes the complete operation schemas.
                 // Keep discovery negotiable without raising the provider ceiling.
@@ -610,9 +610,41 @@ mod tests {
     }
 
     #[test]
+    fn default_envelope_stays_within_ceiling_and_subset_only_tools_stay_reachable() {
+        let all = catalog::agent_definitions();
+        let (tools, pin, _) = SchemaSession::new().plan_turn(true, None, None).unwrap();
+        assert!(tools.len() <= MAX_SUBSET_TOOLS);
+        assert_eq!(pin.tool_count, tools.len());
+        assert_eq!(pin.mode, SubsetPinMode::FullCatalog);
+        let offered: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        for tool in &all {
+            let subset_only = catalog::SUBSET_ONLY_TOOLS.contains(&tool.name.as_str());
+            // Every agent tool is offered by default unless explicitly subset-only.
+            assert_eq!(
+                offered.contains(&tool.name.as_str()),
+                !subset_only,
+                "{}",
+                tool.name
+            );
+        }
+        for name in catalog::SUBSET_ONLY_TOOLS {
+            assert!(
+                all.iter().any(|t| t.name == *name),
+                "{name} not discoverable"
+            );
+            assert!(compact_discovery().tools.iter().any(|t| t.name == *name));
+            let (subset, pin, _) = SchemaSession::new()
+                .plan_turn(true, Some(&[(*name).to_string()]), None)
+                .unwrap();
+            assert_eq!(subset.len(), 1);
+            assert_eq!(pin.check_call(name), Ok(()));
+        }
+    }
+
+    #[test]
     fn compact_discovery_and_tool_schema_are_data_only() {
         let discovery = compact_discovery();
-        assert_eq!(discovery.tool_count, 26);
+        assert_eq!(discovery.tool_count, 34);
         assert!(!discovery.enables_tools);
         assert_eq!(discovery.catalog_digest.len(), 64);
         assert!(discovery.tools.windows(2).all(|w| w[0].name < w[1].name));

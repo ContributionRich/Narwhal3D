@@ -179,6 +179,96 @@ class ModelingHost(unittest.TestCase):
             self.assertFalse(entries_after['narwhal_model']['host_admitted'])
             self.assertIn('host_modeling_review_hook_unavailable', entries_after['narwhal_model']['blockers'])
             self.assertEqual(invoked, [])
+    def test_context_pack_both_consumers_return_bounded_native_pack(self):
+        # #640 consumer wiring: the in-app read_tool_result route and the MCP
+        # ModelingReader both gather trusted SDK reads for a selection-only
+        # request and return the Rust builder's exact bounded pack. Provider
+        # facts are rejected; no pack is built from caller-supplied facts.
+        import json
+        from narwhal3d.automation_tools import ReadError
+        ids = []
+        for i in range(4):
+            rows = self.apply([step(f'cp{i}', dict(op='circle', center=[i * 10, 0, 0], radius=5))])
+            ids.append(rows[0]['object_id'])
+        # aidr: API12 object rows are larger than at #640's base (4 circles ~2.5 KB).
+        selection = dict(object_ids=ids, read_kinds=['scalar'], budget_bytes=4096)
+
+        def assert_exact_pack(pack, budget):
+            self.assertEqual(pack['object_ids'], ids)
+            self.assertEqual(len(pack['objects']), 4)
+            self.assertEqual([o['object_id'] for o in pack['objects']], ids)
+            encoded = json.dumps(pack, ensure_ascii=True, allow_nan=False,
+                                 separators=(",", ":")).encode('ascii')
+            self.assertEqual(len(encoded), pack['consumed_bytes'])
+            self.assertLessEqual(len(encoded), budget)
+            self.assertEqual(pack['budget_bytes'], budget)
+
+        # In-app consumer: resolve_call yields the selection, gather+build
+        # happens host-side in read_tool_result.
+        assert_exact_pack(self.read_call('narwhal_context_pack', selection), 4096)
+
+        # MCP consumer: ModelingReader returns the same bounded native pack.
+        reader = ai_modeling.ModelingReader(self.app, 'test', DOC, lambda: None)
+        self.addCleanup(reader.close)
+        assert_exact_pack(reader.read('narwhal.context_pack', selection), 4096)
+
+        # Forged provider facts never reach the builder on either surface.
+        forged = dict(selection, scalar_facts={'name': 'forged'})
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', forged)
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', dict(selection, reads=[
+                {'object_id': ids[0], 'scalar_facts': {'name': 'forged'}}]))
+
+        # The shared Python consumer helper (MCP _read_context_pack and the
+        # in-app read_tool_result both delegate to it) refuses forged facts
+        # at native selection validation, before any trusted gathering.
+        with self.assertRaises(ai_modeling.ContextPackRefused) as refused:
+            ai_modeling.build_context_pack_with_workflow(self.w, reader._reader, self.app, forged)
+        self.assertEqual(refused.exception.code, 'invalid_context_pack_arguments')
+
+        # Curve detail is explicit (available or unavailable), never silent,
+        # and the exact budget still holds at a larger budget.
+        detail_pack = reader.read('narwhal.context_pack', dict(
+            object_ids=ids[:1], read_kinds=['scalar', 'curve_detail'], budget_bytes=20000))
+        self.assertIn(detail_pack['objects'][0]['detail']['status'], ('available', 'unavailable'))
+        encoded = json.dumps(detail_pack, ensure_ascii=True, allow_nan=False,
+                             separators=(",", ":")).encode('ascii')
+        self.assertEqual(len(encoded), detail_pack['consumed_bytes'])
+        self.assertLessEqual(len(encoded), 20000)
+
+        # An unavailable selected object is reported explicitly (never
+        # dropped or packed), with the exact budget still holding. The
+        # selection itself is validated by the native validator before any
+        # gathering: forged/duplicate/under-budget selections refuse there.
+        missing = '11111111-1111-1111-1111-111111111111'
+        gap_pack = reader.read('narwhal.context_pack', dict(
+            object_ids=ids[:1] + [missing], read_kinds=['scalar'], budget_bytes=4096))
+        self.assertEqual(gap_pack['object_ids'], ids[:1] + [missing])
+        self.assertEqual(len(gap_pack['objects']), 1)
+        self.assertEqual(len(gap_pack['unavailable']), 1)
+        self.assertEqual(gap_pack['unavailable'][0]['object_id'], missing)
+        self.assertIsInstance(gap_pack['unavailable'][0]['reason'], str)
+        self.assertTrue(gap_pack['unavailable'][0]['reason'])
+        encoded = json.dumps(gap_pack, ensure_ascii=True, allow_nan=False,
+                             separators=(",", ":")).encode('ascii')
+        self.assertEqual(len(encoded), gap_pack['consumed_bytes'])
+        self.assertLessEqual(len(encoded), 4096)
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', dict(
+                object_ids=[ids[0], ids[0]], budget_bytes=4096))
+        with self.assertRaises(ReadError):
+            reader.read('narwhal.context_pack', dict(
+                object_ids=ids[:1], budget_bytes=10))
+
+        # In-app consumer: a forged provider call is refused at conversation
+        # acceptance, before read_tool_result can gather or build anything.
+        self.call += 1
+        prepared = self.w.prepare(DOC, user_text='Inspect the current curve')
+        outcome = self.w.finish(base.send(prepared, base.payload(
+            'openai_compatible', '', [(f'forge{self.call}', 'narwhal_context_pack', forged)])), DOC)
+        self.assertNotEqual(outcome['status'], 'tool_calls', outcome)
+        self.assertNotIn('pack', outcome)
 
     def stage(self, steps, continuation=False):
         self.call += 1
