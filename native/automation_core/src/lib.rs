@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
+pub mod candidate_workspace;
 pub mod catalog;
 pub mod conversation;
 pub mod curve_inspection;
@@ -693,6 +694,11 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                 read_budget,
             )
         }),
+        Input::CandidateDraft {
+            binding,
+            request_id,
+            request,
+        } => conversation.candidate_draft(binding, request_id, request),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),

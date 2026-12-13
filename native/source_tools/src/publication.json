@@ -2446,7 +2446,9 @@
       "native/automation_core/src/modeling_cancel.rs",
       "native/automation_core/tests/wave30_cancel_pending.rs",
       "native/automation_core/src/modeling_constraints.rs",
-      "native/automation_core/tests/wave30_intent_constraints.rs"
+      "native/automation_core/tests/wave30_intent_constraints.rs",
+      "native/automation_core/src/candidate_workspace.rs",
+      "native/automation_core/tests/wave_expanded_candidate_workspace.rs"
     ]
   },
   "RUNTIME_FILES": {

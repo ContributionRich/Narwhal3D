@@ -37,6 +37,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.capture_view"
                 | "narwhal.capture_view_result"
                 | "narwhal.receipt_timeline"
+                | "narwhal.draft"
         )
     {
         return narwhal_automation::modeling::validate_mcp(name, args);
@@ -131,6 +132,10 @@ fn tool_list() -> Vec<Tool> {
                 "narwhal.recipe_lineage",
                 "Read a bounded, redacted exact recipe lineage summary by UUID: known kind tree, operation nesting, normalized transform annotation and current exactness status. Explanatory provenance only, not proof of replayability.",
             ),
+            (
+                "narwhal.draft",
+                "Create, fork, compare-and-swap update, inspect, list, or discard session-owned immutable-revision modeling batch drafts (up to 8 drafts, 48 KiB each). Never stages, approves, or mutates document geometry; submit the retrieved Batch explicitly to narwhal.model.",
+            ),
         ] {
             tools.push(
                 Tool::new(
@@ -150,6 +155,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
+                                | "narwhal.draft"
                         ))
                         .destructive(false)
                         .idempotent(!matches!(
@@ -158,6 +164,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
                                 | "narwhal.pinned_read"
+                                | "narwhal.draft"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

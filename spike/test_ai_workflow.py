@@ -474,6 +474,41 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ai.WorkflowUnavailable, "resume_document_context_mismatch"):
                 ai_modeling.reconcile_resume(fake_app, foreign_session, "document-B", capsule_json)
 
+    def test_opted_in_draft_consumer_rejects_aba_without_receipt_or_authority_effects(self):
+        # Python is required to drive the real ModelingReader ctypes consumer.
+        from unittest.mock import patch
+        ai_modeling = importlib.import_module("narwhal3d.ai_modeling")
+        original_init = ai.WorkflowSession.__init__
+
+        def init_with_library(session, state, document, *, allow_reads=False, library_path=None):
+            original_init(session, state, document, allow_reads=allow_reads,
+                          library_path=LIBRARY if library_path is None else library_path)
+
+        with patch.object(ai.WorkflowSession, "__init__", init_with_library):
+            reader = ai_modeling.ModelingReader(types.SimpleNamespace(model=types.SimpleNamespace(file=None)), "sdk-fixture",
+                                               "document-A", lambda: None)
+        self.addCleanup(reader.close)
+        timeline = reader.read("narwhal.receipt_timeline", {})
+        batch = {"label": "Owned draft", "steps": [{
+            "id": "box", "name": "Box", "publish": True,
+            "action": {"op": "box", "origin": [0, 0, 0], "size": [1, 2, 3]}}]}
+        first = reader.read("narwhal.draft", {"request_id": "sdk_create", "draft": {
+            "op": "create", "draft_id": "sdk_draft", "batch": batch}})
+        self.assertFalse(first["applied"])
+        self.assertFalse(first["staged"])
+        self.assertFalse(first["authority_carried"])
+        reader.read("narwhal.draft", {"request_id": "sdk_discard", "draft": {
+            "op": "discard", "draft_id": "sdk_draft"}})
+        second = reader.read("narwhal.draft", {"request_id": "sdk_recreate", "draft": {
+            "op": "create", "draft_id": "sdk_draft", "batch": batch}})
+        self.assertGreater(second["revision"], first["revision"])
+        stale = reader.read("narwhal.draft", {"request_id": "sdk_stale", "draft": {
+            "op": "get", "draft_id": "sdk_draft", "expected_revision": first["revision"]}})
+        self.assertEqual(stale["status"], "refused")
+        self.assertEqual(stale["code"], "stale_draft")
+        self.assertFalse(stale["applied"])
+        self.assertEqual(reader.read("narwhal.receipt_timeline", {}), timeline)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -545,6 +545,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_recipe_lineage",
     ];
     let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
+    let host_gated_tools: [&str; 1] = ["narwhal_draft"];
     let legacy_compat_tools: [&str; 5] = [
         "narwhal_propose_circle",
         "narwhal_create_box",
@@ -575,6 +576,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         .iter()
         .chain(draft_only_tools.iter())
         .chain(legacy_compat_tools.iter())
+        .chain(host_gated_tools.iter())
         .copied()
         .collect();
     assert_exact_unique_set(&full_names, &expected_full, "catalog::definitions");
