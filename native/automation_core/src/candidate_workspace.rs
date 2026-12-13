@@ -5,7 +5,7 @@
 use crate::modeling::{Action, Batch, BooleanKind, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub const MAX_DRAFTS: usize = 8;
 pub const MAX_DRAFT_BYTES: usize = 48 * 1024;
@@ -125,7 +125,8 @@ pub struct Store {
     slots: BTreeMap<u64, DraftSlot>,
     next_slot: u64,
     next_auto_id: u64,
-    discarded: BTreeSet<String>,
+    retired_revisions: BTreeMap<String, u64>,
+    retired_revision_floor: u64,
 }
 
 fn valid_draft_id(id: &str) -> bool {
@@ -318,7 +319,8 @@ impl Store {
         self.slots.clear();
         self.next_slot = 0;
         self.next_auto_id = 0;
-        self.discarded.clear();
+        self.retired_revisions.clear();
+        self.retired_revision_floor = 0;
     }
 
     pub fn active_count(&self) -> usize {
@@ -333,6 +335,30 @@ impl Store {
         self.next_slot = id;
         self.slots.insert(id, slot);
         Ok(id)
+    }
+
+    fn next_revision_for(&self, draft_id: &str) -> Result<u64, &'static str> {
+        let prev = self
+            .retired_revisions
+            .get(draft_id)
+            .copied()
+            .unwrap_or(0)
+            .max(self.retired_revision_floor);
+        prev.checked_add(1).ok_or("draft_revision_overflow")
+    }
+
+    fn record_retired_revision(&mut self, draft_id: String, revision: u64) {
+        if let Some(existing) = self.retired_revisions.get_mut(&draft_id) {
+            *existing = (*existing).max(revision);
+            return;
+        }
+        if self.retired_revisions.len() >= MAX_DISCARDED_TRACKED
+            && let Some(oldest) = self.retired_revisions.keys().next().cloned()
+            && let Some(evicted_rev) = self.retired_revisions.remove(&oldest)
+        {
+            self.retired_revision_floor = self.retired_revision_floor.max(evicted_rev);
+        }
+        self.retired_revisions.insert(draft_id, revision);
     }
 
     fn resolve_new_id(&mut self, requested: Option<String>) -> Result<String, &'static str> {
@@ -352,7 +378,9 @@ impl Store {
                 .ok_or("draft_revision_overflow")?;
             self.next_auto_id = n;
             let candidate = format!("d{n}");
-            if !self.drafts.contains_key(&candidate) {
+            if !self.drafts.contains_key(&candidate)
+                && !self.retired_revisions.contains_key(&candidate)
+            {
                 return Ok(candidate);
             }
         }
@@ -385,15 +413,16 @@ impl Store {
                 batch.validate(tolerance)?;
                 let bytes = measure_batch_bytes(&batch)?;
                 let id = self.resolve_new_id(draft_id)?;
+                let revision = self.next_revision_for(&id)?;
                 let slot = DraftSlot {
                     batch,
-                    revision: 1,
+                    revision,
                     parent_draft_id: None,
                     parent_revision: None,
                     bytes,
                 };
                 let slot_id = self.alloc_slot(slot.clone())?;
-                self.discarded.remove(&id);
+                self.retired_revisions.remove(&id);
                 self.drafts.insert(id.clone(), slot_id);
                 Ok(Self::record_payload("create", &id, &slot))
             }
@@ -420,15 +449,16 @@ impl Store {
                     return Err("draft_limit_exceeded");
                 }
                 let id = self.resolve_new_id(draft_id)?;
+                let revision = self.next_revision_for(&id)?;
                 let forked = DraftSlot {
                     batch: source.batch,
-                    revision: 1,
+                    revision,
                     parent_draft_id: Some(source_draft_id),
                     parent_revision: Some(source.revision),
                     bytes: source.bytes,
                 };
                 let new_slot_id = self.alloc_slot(forked.clone())?;
-                self.discarded.remove(&id);
+                self.retired_revisions.remove(&id);
                 self.drafts.insert(id.clone(), new_slot_id);
                 Ok(Self::record_payload("fork", &id, &forked))
             }
@@ -512,16 +542,15 @@ impl Store {
                 let removed = self.drafts.remove(&draft_id);
                 let already_discarded = removed.is_none();
                 if let Some(slot_id) = removed {
+                    let retired_revision = self
+                        .slots
+                        .get(&slot_id)
+                        .map_or(self.retired_revision_floor.max(1), |slot| slot.revision);
                     let still_referenced = self.drafts.values().any(|&other| other == slot_id);
                     if !still_referenced {
                         self.slots.remove(&slot_id);
                     }
-                    if self.discarded.len() >= MAX_DISCARDED_TRACKED
-                        && let Some(oldest) = self.discarded.iter().next().cloned()
-                    {
-                        self.discarded.remove(&oldest);
-                    }
-                    self.discarded.insert(draft_id.clone());
+                    self.record_retired_revision(draft_id.clone(), retired_revision);
                 }
                 Ok(json!({
                     "op": "discard",

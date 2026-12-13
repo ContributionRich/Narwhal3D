@@ -879,3 +879,561 @@ fn large_valid_draft_above_16kib_provider_result_limit_never_trips_tool_result_b
         .expect("host get full large draft");
     assert_eq!(full["batch"], serde_json::to_value(&large_batch).unwrap());
 }
+
+#[test]
+fn draft_discard_recreate_rejects_old_cas() {
+    let mut store = Store::default();
+
+    // 1. Create d1 radius 2 / revision 1 and retain revision 1.
+    let first = store
+        .apply(
+            DraftRequest::Create {
+                draft_id: Some("d1".into()),
+                batch: cylinder_draft_batch(2.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("create d1 radius 2");
+    assert_eq!(first["draft_id"], "d1");
+    let old_rev = first["revision"].as_u64().expect("u64 revision");
+    assert_eq!(old_rev, 1);
+
+    // 2. Discard d1 and recreate explicit d1 with radius 7.
+    store
+        .apply(
+            DraftRequest::Discard {
+                draft_id: "d1".into(),
+            },
+            0.001,
+        )
+        .expect("discard d1");
+
+    let recreated = store
+        .apply(
+            DraftRequest::Create {
+                draft_id: Some("d1".into()),
+                batch: cylinder_draft_batch(7.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("recreate d1 radius 7");
+    let new_rev = recreated["revision"].as_u64().expect("u64 revision");
+    assert!(
+        new_rev > old_rev,
+        "recreated draft must advance revision past retired {old_rev}, got {new_rev}"
+    );
+    assert_eq!(recreated["batch"]["steps"][0]["action"]["radius"], 7.0);
+
+    // 3. Stale rev-1 Update, Get, and Fork MUST all be rejected as stale_draft.
+    let stale_update = store
+        .apply(
+            DraftRequest::Update {
+                draft_id: "d1".into(),
+                expected_revision: old_rev,
+                operations: vec![DraftOperation::SetField {
+                    step_id: "profile".into(),
+                    update: StepFieldUpdate::Radius { value: 3.0 },
+                }],
+            },
+            0.001,
+        )
+        .expect_err("stale rev-1 update after discard/recreate must fail");
+    assert_eq!(stale_update, "stale_draft");
+
+    let stale_get = store
+        .apply(
+            DraftRequest::Get {
+                draft_id: "d1".into(),
+                expected_revision: Some(old_rev),
+            },
+            0.001,
+        )
+        .expect_err("stale rev-1 get after discard/recreate must fail");
+    assert_eq!(stale_get, "stale_draft");
+
+    let stale_fork = store
+        .apply(
+            DraftRequest::Fork {
+                source_draft_id: "d1".into(),
+                draft_id: Some("d_from_stale".into()),
+                expected_revision: Some(old_rev),
+            },
+            0.001,
+        )
+        .expect_err("stale rev-1 fork after discard/recreate must fail");
+    assert_eq!(stale_fork, "stale_draft");
+    assert_eq!(
+        store
+            .apply(
+                DraftRequest::Get {
+                    draft_id: "d_from_stale".into(),
+                    expected_revision: None,
+                },
+                0.001,
+            )
+            .expect_err("failed stale fork must not create target draft"),
+        "draft_not_found"
+    );
+
+    // Recreated d1 MUST remain unchanged at radius 7 and new_rev.
+    let current = store
+        .apply(
+            DraftRequest::Get {
+                draft_id: "d1".into(),
+                expected_revision: None,
+            },
+            0.001,
+        )
+        .expect("get recreated d1");
+    assert_eq!(current["revision"], new_rev);
+    assert_eq!(current["batch"]["steps"][0]["action"]["radius"], 7.0);
+    assert_eq!(current["batch"]["steps"][1]["action"]["distance"], 5.0);
+
+    // 4. Recreating a discarded ID via Fork MUST also advance revision past retired revisions.
+    store
+        .apply(
+            DraftRequest::Create {
+                draft_id: Some("src".into()),
+                batch: cylinder_draft_batch(9.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("create src");
+    store
+        .apply(
+            DraftRequest::Discard {
+                draft_id: "d1".into(),
+            },
+            0.001,
+        )
+        .expect("discard d1 second time");
+    let forked_into_d1 = store
+        .apply(
+            DraftRequest::Fork {
+                source_draft_id: "src".into(),
+                draft_id: Some("d1".into()),
+                expected_revision: Some(1),
+            },
+            0.001,
+        )
+        .expect("fork into discarded d1");
+    let fork_rev = forked_into_d1["revision"].as_u64().expect("u64 revision");
+    assert!(fork_rev > new_rev);
+    for past_rev in [old_rev, new_rev] {
+        assert_eq!(
+            store
+                .apply(
+                    DraftRequest::Update {
+                        draft_id: "d1".into(),
+                        expected_revision: past_rev,
+                        operations: vec![DraftOperation::SetField {
+                            step_id: "profile".into(),
+                            update: StepFieldUpdate::Radius { value: 4.0 },
+                        }],
+                    },
+                    0.001,
+                )
+                .expect_err("all prior revisions must remain rejected after fork-recreate"),
+            "stale_draft"
+        );
+    }
+    let after_fork_recreate = store
+        .apply(
+            DraftRequest::Get {
+                draft_id: "d1".into(),
+                expected_revision: None,
+            },
+            0.001,
+        )
+        .expect("get fork-recreated d1");
+    assert_eq!(after_fork_recreate["revision"], fork_rev);
+    assert_eq!(
+        after_fork_recreate["batch"]["steps"][0]["action"]["radius"],
+        9.0
+    );
+
+    // 5. Evicting > 256 retired IDs MUST preserve the monotonic floor so ABA cannot return.
+    store
+        .apply(
+            DraftRequest::Create {
+                draft_id: Some("a_evict".into()),
+                batch: cylinder_draft_batch(11.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("create a_evict");
+    let a_v2 = store
+        .apply(
+            DraftRequest::Update {
+                draft_id: "a_evict".into(),
+                expected_revision: 1,
+                operations: vec![DraftOperation::SetField {
+                    step_id: "profile".into(),
+                    update: StepFieldUpdate::Radius { value: 12.0 },
+                }],
+            },
+            0.001,
+        )
+        .expect("update a_evict to rev 2");
+    assert_eq!(a_v2["revision"], 2);
+    store
+        .apply(
+            DraftRequest::Discard {
+                draft_id: "a_evict".into(),
+            },
+            0.001,
+        )
+        .expect("discard a_evict");
+    for i in 0..270 {
+        let id = format!("pad_{i:03}");
+        store
+            .apply(
+                DraftRequest::Create {
+                    draft_id: Some(id.clone()),
+                    batch: cylinder_draft_batch(1.0, 2.0),
+                },
+                0.001,
+            )
+            .expect("create pad");
+        store
+            .apply(DraftRequest::Discard { draft_id: id }, 0.001)
+            .expect("discard pad");
+    }
+    let a_recreated = store
+        .apply(
+            DraftRequest::Create {
+                draft_id: Some("a_evict".into()),
+                batch: cylinder_draft_batch(15.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("recreate a_evict after eviction");
+    let a_new_rev = a_recreated["revision"].as_u64().expect("u64 revision");
+    assert!(
+        a_new_rev > 2,
+        "evicted ID must still exceed prior revision 2, got {a_new_rev}"
+    );
+    assert_eq!(
+        store
+            .apply(
+                DraftRequest::Update {
+                    draft_id: "a_evict".into(),
+                    expected_revision: 2,
+                    operations: vec![DraftOperation::SetField {
+                        step_id: "profile".into(),
+                        update: StepFieldUpdate::Radius { value: 99.0 },
+                    }],
+                },
+                0.001,
+            )
+            .expect_err("stale rev 2 after eviction must fail"),
+        "stale_draft"
+    );
+    let a_final = store
+        .apply(
+            DraftRequest::Get {
+                draft_id: "a_evict".into(),
+                expected_revision: None,
+            },
+            0.001,
+        )
+        .expect("get a_evict");
+    assert_eq!(a_final["batch"]["steps"][0]["action"]["radius"], 15.0);
+}
+
+#[test]
+fn discard_recreate_auto_and_explicit_id_collisions_and_stale_staging() {
+    // Part A: Auto-allocated ID discarded then explicitly recreated.
+    let mut store = Store::default();
+    let auto_d1 = store
+        .apply(
+            DraftRequest::Create {
+                draft_id: None,
+                batch: cylinder_draft_batch(2.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("auto-create d1");
+    assert_eq!(auto_d1["draft_id"], "d1");
+    assert_eq!(auto_d1["revision"], 1);
+    store
+        .apply(
+            DraftRequest::Discard {
+                draft_id: "d1".into(),
+            },
+            0.001,
+        )
+        .expect("discard auto d1");
+
+    // Explicit recreate of auto-allocated "d1" must advance revision past 1.
+    let explicit_d1 = store
+        .apply(
+            DraftRequest::Create {
+                draft_id: Some("d1".into()),
+                batch: cylinder_draft_batch(7.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("explicit recreate d1");
+    assert!(explicit_d1["revision"].as_u64().unwrap() > 1);
+    assert_eq!(
+        store
+            .apply(
+                DraftRequest::Update {
+                    draft_id: "d1".into(),
+                    expected_revision: 1,
+                    operations: vec![DraftOperation::SetField {
+                        step_id: "profile".into(),
+                        update: StepFieldUpdate::Radius { value: 3.0 },
+                    }],
+                },
+                0.001,
+            )
+            .expect_err("stale rev 1 on explicit recreate of auto d1 must fail"),
+        "stale_draft"
+    );
+
+    // Part B: Explicit "d1" discarded on a fresh store -> auto-allocation skips retired "d1".
+    let mut fresh = Store::default();
+    fresh
+        .apply(
+            DraftRequest::Create {
+                draft_id: Some("d1".into()),
+                batch: cylinder_draft_batch(2.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("explicit create d1");
+    fresh
+        .apply(
+            DraftRequest::Discard {
+                draft_id: "d1".into(),
+            },
+            0.001,
+        )
+        .expect("discard explicit d1");
+    let auto_after_explicit = fresh
+        .apply(
+            DraftRequest::Create {
+                draft_id: None,
+                batch: cylinder_draft_batch(5.0, 5.0),
+            },
+            0.001,
+        )
+        .expect("auto-create after explicit discard");
+    assert_eq!(
+        auto_after_explicit["draft_id"], "d2",
+        "auto-allocation must skip retired explicit ID d1"
+    );
+    assert_eq!(
+        fresh
+            .apply(
+                DraftRequest::Update {
+                    draft_id: "d1".into(),
+                    expected_revision: 1,
+                    operations: vec![DraftOperation::SetField {
+                        step_id: "profile".into(),
+                        update: StepFieldUpdate::Radius { value: 3.0 },
+                    }],
+                },
+                0.001,
+            )
+            .expect_err("stale update to retired explicit d1 must fail"),
+        "draft_not_found"
+    );
+
+    // Part C: Full Conversation tool flow with stale Get/Fork/Update and staged ticket isolation.
+    let doc = "00000000000000000000000000000654";
+    let b = binding(doc);
+    let ctx = modeling_context(doc);
+    let mut conv = Conversation::new(9, b.clone()).expect("conversation");
+
+    let created = conv
+        .candidate_draft(
+            b.clone(),
+            Some("aba_create_1".into()),
+            DraftRequest::Create {
+                draft_id: Some("d1".into()),
+                batch: cylinder_draft_batch(2.0, 5.0),
+            },
+        )
+        .expect("create d1 r=2");
+    assert_eq!(created["revision"], 1);
+    let rev1_batch = created["batch"].clone();
+
+    // Discard d1 and recreate d1 with r=7.
+    conv.candidate_draft(
+        b.clone(),
+        Some("aba_discard".into()),
+        DraftRequest::Discard {
+            draft_id: "d1".into(),
+        },
+    )
+    .expect("discard d1");
+    let recreated = conv
+        .candidate_draft(
+            b.clone(),
+            Some("aba_recreate".into()),
+            DraftRequest::Create {
+                draft_id: Some("d1".into()),
+                batch: cylinder_draft_batch(7.0, 5.0),
+            },
+        )
+        .expect("recreate d1 r=7");
+    let new_rev = recreated["revision"].as_u64().unwrap();
+    assert!(new_rev > 1);
+
+    // Submit stale rev-1 Update, Get, and Fork through provider narwhal_draft tool calls.
+    let tok_stale = begin_turn(&mut conv, &b, "stale tool calls");
+    let stale_update_args = json!({
+        "op": "update",
+        "draft_id": "d1",
+        "expected_revision": 1,
+        "operations": [{"op": "set_field", "step_id": "profile", "update": {"field": "radius", "value": 3.0}}],
+    });
+    let stale_get_args = json!({
+        "op": "get",
+        "draft_id": "d1",
+        "expected_revision": 1,
+    });
+    let stale_fork_args = json!({
+        "op": "fork",
+        "source_draft_id": "d1",
+        "draft_id": "d_stale_fork",
+        "expected_revision": 1,
+    });
+    let multi_reply = json!({
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {"id": "c_upd", "type": "function", "function": {"name": "narwhal_draft", "arguments": stale_update_args.to_string()}},
+                    {"id": "c_get", "type": "function", "function": {"name": "narwhal_draft", "arguments": stale_get_args.to_string()}},
+                    {"id": "c_frk", "type": "function", "function": {"name": "narwhal_draft", "arguments": stale_fork_args.to_string()}}
+                ]
+            }
+        }]
+    })
+    .to_string();
+    let multi_out = conv.complete(tok_stale.clone(), b.clone(), Some(multi_reply), None);
+    assert_eq!(multi_out["status"], "tool_calls");
+
+    let mut stale_results = Vec::new();
+    for call_id in ["c_upd", "c_get", "c_frk"] {
+        let res = conv
+            .resolve_call(&tok_stale, b.clone(), call_id)
+            .expect("resolve stale call");
+        assert_eq!(res["is_error"], true, "{call_id} must fail closed");
+        assert_eq!(res["output"]["code"], "stale_draft");
+        assert_eq!(res["output"]["applied"], false);
+        stale_results.push(ToolResult {
+            call_id: call_id.into(),
+            is_error: true,
+            output: res["output"].clone(),
+        });
+    }
+    conv.results(tok_stale, b.clone(), stale_results)
+        .expect("submit stale tool error results");
+
+    // Recreated d1 remains untouched at radius 7 and new_rev.
+    let d1_now = conv
+        .candidate_draft(
+            b.clone(),
+            Some("aba_check_now".into()),
+            DraftRequest::Get {
+                draft_id: "d1".into(),
+                expected_revision: Some(new_rev),
+            },
+        )
+        .expect("get recreated d1");
+    assert_eq!(d1_now["batch"]["steps"][0]["action"]["radius"], 7.0);
+    assert_eq!(
+        conv.candidate_draft(
+            b.clone(),
+            Some("aba_check_no_fork".into()),
+            DraftRequest::Get {
+                draft_id: "d_stale_fork".into(),
+                expected_revision: None,
+            },
+        )
+        .expect_err("stale fork must not create draft"),
+        "draft_not_found"
+    );
+
+    // Stage the earlier rev-1 batch, then discard/recreate d1 again and verify stale CAS + ticket isolation.
+    let tok_stage = begin_turn(&mut conv, &b, "stage old rev 1 batch");
+    let staged_out = conv.complete(
+        tok_stage.clone(),
+        b.clone(),
+        Some(raw_tool_reply("stage_old", "narwhal_model", &rev1_batch)),
+        None,
+    );
+    assert_eq!(staged_out["status"], "tool_calls");
+    let staged = conv
+        .stage_modeling(tok_stage, b.clone(), "stage_old".into(), ctx.clone())
+        .expect("stage rev 1");
+    let ticket_old: Ticket = serde_json::from_value(staged["ticket"].clone()).expect("ticket");
+
+    conv.candidate_draft(
+        b.clone(),
+        Some("aba_discard_2".into()),
+        DraftRequest::Discard {
+            draft_id: "d1".into(),
+        },
+    )
+    .expect("discard d1 second time");
+    let recreated_2 = conv
+        .candidate_draft(
+            b.clone(),
+            Some("aba_recreate_2".into()),
+            DraftRequest::Create {
+                draft_id: Some("d1".into()),
+                batch: cylinder_draft_batch(8.0, 5.0),
+            },
+        )
+        .expect("recreate d1 r=8");
+    let rev_3 = recreated_2["revision"].as_u64().unwrap();
+    assert!(rev_3 > new_rev);
+
+    // Stale CAS against new_rev or rev 1 fails; recreated d1 stays at radius 8.
+    assert_eq!(
+        conv.candidate_draft(
+            b.clone(),
+            Some("aba_stale_after_stage".into()),
+            DraftRequest::Update {
+                draft_id: "d1".into(),
+                expected_revision: new_rev,
+                operations: vec![DraftOperation::SetField {
+                    step_id: "profile".into(),
+                    update: StepFieldUpdate::Radius { value: 3.0 },
+                }],
+            },
+        )
+        .expect_err("stale update after stage/discard/recreate must fail"),
+        "stale_draft"
+    );
+
+    // Consuming ticket_old only delivers radius=2, never radius=7, 8, or 3.
+    conv.decide_modeling(ticket_old.clone(), b.clone(), ctx.clone(), true)
+        .expect("approve old staged ticket");
+    let consumed = conv
+        .consume_modeling(ticket_old, b.clone(), ctx)
+        .expect("consume old staged ticket");
+    assert_eq!(consumed["batch"]["steps"][0]["action"]["radius"], 2.0);
+    let d1_after_consume = conv
+        .candidate_draft(
+            b,
+            Some("aba_check_after_consume".into()),
+            DraftRequest::Get {
+                draft_id: "d1".into(),
+                expected_revision: Some(rev_3),
+            },
+        )
+        .expect("recreated d1 must remain intact after consuming old ticket");
+    assert_eq!(
+        d1_after_consume["batch"]["steps"][0]["action"]["radius"],
+        8.0
+    );
+}
