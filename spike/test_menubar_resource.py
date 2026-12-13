@@ -73,7 +73,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Edit": 52,
     "View": 14,
     "Curve": 48,
-    "Surface": 14,
+    "Surface": 15,
     "SubD": 0,
     "Solid": 19,
     "Mesh": 0,
