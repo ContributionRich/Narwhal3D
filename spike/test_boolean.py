@@ -201,9 +201,10 @@ check(raised and "INTERSECT" in msg,
 #        untrimmed spheres accurately without a Python grid density heuristic.
 check(abs(analysis.solid_volume(box_a) - 8.0) < 1e-9,
       f"a box volume should be 8, got {analysis.solid_volume(box_a)}")
-check(abs(analysis.solid_volume(u) - 12.0) < 0.2,
-      f"box UNION volume should be ~12, got {analysis.solid_volume(u)}")
-sph_r = 2.0
+# (0,0,0)-(2,2,2) UNION (1,1,0)-(3,3,2): 8 + 8 - 1*1*2 overlap = 14, exactly (all planar).
+check(abs(analysis.solid_volume(u) - 14.0) < 1e-9,
+      f"box UNION volume should be 14, got {analysis.solid_volume(u)}")
+sph_r = 5.0                                           # make_sphere((0, 0, 0), 5.0) above
 check(abs(analysis.surface_area(sph) - 4.0 * math.pi * sph_r * sph_r) / (4.0 * math.pi * sph_r * sph_r) < 1e-10,
       f"sphere area matches 4*pi*r^2 within 1e-10, got {analysis.surface_area(sph)}")
 
