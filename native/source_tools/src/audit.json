@@ -1847,6 +1847,7 @@
       "native/pure_core/src/preview_compute_exact_admission.rs",
       "native/pure_core/tests/preview_compute_exact_admission.rs",
       "native/pure_core/src/preview_compute_srfpt.rs",
+      "native/pure_core/tests/preview_compute_srfpt.rs",
       "native/pure_core/src/preview_compute_torus.rs",
       "native/pure_core/tests/preview_compute_torus.rs",
       "native/pure_core/src/preview_compute_arraypolar.rs",
@@ -1854,7 +1855,9 @@
       "native/pure_core/src/preview_compute_revolve.rs",
       "native/pure_core/tests/preview_compute_revolve.rs",
       "native/pure_core/src/preview_compute_rotate3d.rs",
-      "native/pure_core/src/preview_compute_catenary.rs"
+      "native/pure_core/tests/preview_compute_rotate3d.rs",
+      "native/pure_core/src/preview_compute_catenary.rs",
+      "native/pure_core/tests/preview_compute_catenary.rs"
     ]
   },
   "FORBIDDEN_EXACT": {
