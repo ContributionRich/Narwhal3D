@@ -484,6 +484,49 @@ check(done_n and g_n is not None
       and near(xyz(g_n.PointAtEnd), (3, 4, 0)),
       f"Line Normal on X-axis curve at x=3, length 4 -> (3,0,0)-(3,4,0) ({msg_n!r})")
 
+# ---------------------------------------------------------------- 12. Rectangle / Plane EdgeMidpoint (#450)
+print("\n-- 12. Rectangle / Plane EdgeMidpoint --")
+g_em, msg_em, _c_em = draw("rectangle", ["EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"],
+                           plane=cplane.WORLD_TOP)
+v_em = verts(g_em)
+check(g_em is not None and g_em.IsClosed
+      and v_em == [(-5.0, 0.0, 0.0), (5.0, 0.0, 0.0), (5.0, 3.0, 0.0),
+                   (-5.0, 3.0, 0.0), (-5.0, 0.0, 0.0)],
+      f"Rectangle EdgeMidpoint World Top positive side -> (-5,0)-(5,0)-(5,3)-(-5,3) ({v_em})")
+
+g_neg, msg_neg, _c_neg = draw("rectangle", ["EdgeMidpoint", "0,0,0", "5,0,0", "2,-3,0"],
+                              plane=cplane.WORLD_TOP)
+v_neg = verts(g_neg)
+check(g_neg is not None and g_neg.IsClosed
+      and v_neg == [(-5.0, 0.0, 0.0), (5.0, 0.0, 0.0), (5.0, -3.0, 0.0),
+                    (-5.0, -3.0, 0.0), (-5.0, 0.0, 0.0)],
+      f"Rectangle EdgeMidpoint side below edge -> negative side ({v_neg})")
+
+g_pl, msg_pl, _c_pl = draw("plane", ["EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"],
+                           plane=cplane.WORLD_TOP)
+check(g_pl is not None and abs(analysis.surface_area(g_pl) - 30.0) < 1e-9,
+      f"Plane EdgeMidpoint -> planar surface with area 30 ({msg_pl!r})")
+
+for key in ("rectangle", "plane"):
+    g_zero, msg_zero, _ = draw(key, ["EdgeMidpoint", "0,0,0", "0,0,0", "2,3,0"],
+                               plane=cplane.WORLD_TOP)
+    check(g_zero is None and "EdgeMidpoint" in (msg_zero or ""),
+          f"{key} EdgeMidpoint zero-length edge refused by name ({msg_zero!r})")
+    g_col, msg_col, _ = draw(key, ["EdgeMidpoint", "0,0,0", "5,0,0", "8,0,0"],
+                             plane=cplane.WORLD_TOP)
+    check(g_col is None and "EdgeMidpoint" in (msg_col or ""),
+          f"{key} EdgeMidpoint side point on edge line refused by name ({msg_col!r})")
+
+ang30 = math.radians(30.0)
+rot30 = cplane.CPlane((0, 0, 0), (math.cos(ang30), math.sin(ang30), 0),
+                      (-math.sin(ang30), math.cos(ang30), 0))
+g_rot, msg_rot, _ = draw("rectangle", ["EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"], plane=rot30)
+v_rot = bridge._polyline_vertices(g_rot) if g_rot is not None else []
+exp_rot = [rot30.to_world(-5, 0, 0), rot30.to_world(5, 0, 0),
+           rot30.to_world(5, 3, 0), rot30.to_world(-5, 3, 0), rot30.to_world(-5, 0, 0)]
+check(len(v_rot) == 5 and all(near(a, b, 1e-12) for a, b in zip(v_rot, exp_rot)),
+      f"Rectangle EdgeMidpoint on 30-deg rotated CPlane rotates corners cleanly ({msg_rot!r})")
+
 # ---------------------------------------------------------------- the rest stay honest
 print("\n-- unbuilt options still say so --")
 # Circle/Arc Tangent are covered in spike/test_tangent_circle.py; Circle AroundCurve,
@@ -491,7 +534,8 @@ print("\n-- unbuilt options still say so --")
 # Arc Midpoint and Line Normal are built and checked above.
 # Line Tangent and Polygon Star are now built from their measured flows
 # (research_preview_14 R10; covered in spike/test_research13_commands.py).
-for key, opt in (("rectangle", "EdgeMidpoint"),):
+# Rectangle/Plane EdgeMidpoint are now built (#450); AroundCurve remains unbuilt (#451).
+for key, opt in (("rectangle", "AroundCurve"), ("plane", "AroundCurve")):
     cmd = type(commands.COMMANDS[key])()
     m, _d = cmd.feed(opt, None)
     check("not implemented yet" in (m or ""), f"{key} {opt}: {m!r}")
