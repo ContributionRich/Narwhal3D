@@ -307,29 +307,39 @@ def execute_probe(command, **kwargs):
 
 
 def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1, viewport_chrome=1, object_properties=1, grid_settings=1, orbit_pivot=1, rebuild_popup=1, report_panel=1):
-    """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
-    data = bytearray(0x5200)
+    """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code.
+
+    The table layout is sized from the export list, so adding exports never needs a
+    hand-edited capacity: name pointers, functions and ordinals follow the directory,
+    then 64-byte names, 16-byte code stubs and the import directory."""
+    symbols = [name for name in EXPORTS if name not in missing]
+    assert symbols and max(map(len, symbols)) < 0x40
+    count = len(symbols)
+    align = lambda value: (value + 0xff) & ~0xff
+    names_rva, functions_rva = 0x1040, 0x1040 + 4 * count
+    ordinals_rva = functions_rva + 4 * count
+    strings_rva = align(ordinals_rva + 2 * count)
+    export_end = strings_rva + 0x40 * count
+    code_rva = align(export_end + 0x100)
+    import_rva = align(code_rva + 0x10 * count + 0x100)
+    section_size = align(import_rva + 0x100 - 0x1000) + 0x200
+    data = bytearray(0x200 + section_size)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3c, 0x80)
     data[0x80:0x84] = b"PE\0\0"
     struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x2002)
     struct.pack_into("<H", data, 0x98, 0x20b)
     struct.pack_into("<I", data, 0x98 + 60, 0x200)
-    struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, 0x2600, 0x4800, 40)
-    struct.pack_into("<IIII", data, 0x188 + 8, 0x5000, 0x1000, 0x5000, 0x200)
+    struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, export_end - 0x1000, import_rva, 40)
+    struct.pack_into("<IIII", data, 0x188 + 8, section_size, 0x1000, section_size, 0x200)
     def at(rva):
         return rva - 0x1000 + 0x200
-    symbols = [name for name in EXPORTS if name not in missing]
-    # Room for 128 exports: name pointers 0x1040, functions 0x1240, ordinals 0x1440,
-    # 64-byte name strings from 0x1600 (< 0x3600, the end of the export directory),
-    # 16-byte code stubs from 0x3800 (< 0x4800, the import directory).
-    assert len(symbols) <= 128 and max(map(len, symbols)) < 0x40
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1240, 0x1040, 0x1440)
+    struct.pack_into("<IIIII", data, at(0x1000) + 20, count, count, functions_rva, names_rva, ordinals_rva)
     for i, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1600 + i * 0x40, 0x3800 + i * 0x10
-        struct.pack_into("<I", data, at(0x1040) + 4 * i, name_rva)
-        struct.pack_into("<I", data, at(0x1240) + 4 * i, function_rva)
-        struct.pack_into("<H", data, at(0x1440) + 2 * i, i)
+        name_rva, function_rva = strings_rva + i * 0x40, code_rva + i * 0x10
+        struct.pack_into("<I", data, at(names_rva) + 4 * i, name_rva)
+        struct.pack_into("<I", data, at(functions_rva) + 4 * i, function_rva)
+        struct.pack_into("<H", data, at(ordinals_rva) + 2 * i, i)
         name = symbol.encode() + b"\0"
         data[at(name_rva):at(name_rva) + len(name)] = name
         value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
@@ -349,9 +359,9 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
         if unknown and symbol == "narwhal_popup_abi":
             data[at(function_rva)] = 0x90
-    struct.pack_into("<IIIII", data, at(0x4800), 0x4840, 0, 0, 0x4880, 0x4840)
-    struct.pack_into("<QQ", data, at(0x4840), 0x48a0, 0)
-    for rva, value in ((0x4880, b"KERNEL32.dll\0"), (0x48a2, b"Sleep\0")):
+    struct.pack_into("<IIIII", data, at(import_rva), import_rva + 0x40, 0, 0, import_rva + 0x80, import_rva + 0x40)
+    struct.pack_into("<QQ", data, at(import_rva + 0x40), import_rva + 0xa0, 0)
+    for rva, value in ((import_rva + 0x80, b"KERNEL32.dll\0"), (import_rva + 0xa2, b"Sleep\0")):
         data[at(rva):at(rva) + len(value)] = value
     return bytes(data)
 
@@ -531,7 +541,11 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 122)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), len(set(common.UI_CORE_REQUIRED_SOURCE)))
+            # Derived from the tree, not a pinned count: every top-level crate file is required.
+            crate = ROOT / "native/ui_core"
+            top = {p.name for p in crate.iterdir() if p.is_file() and not p.name.startswith(".")}
+            self.assertLessEqual(top, set(common.UI_CORE_REQUIRED_SOURCE))
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()
