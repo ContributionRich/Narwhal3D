@@ -111,6 +111,37 @@ pub fn safe_name(name: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(name))
 }
 
+/// Maximum number of names in a single `safe_names` batch request.
+pub const MAX_NAMES: usize = 100_000;
+/// Maximum total serialized size of the admitted names in one `safe_names` reply.
+/// Names are arbitrary length, so this output bound is independent of the input count.
+pub const MAX_NAMES_OUTPUT: usize = 16 * 1024 * 1024;
+
+/// Validate a batch of names with the exact per-name semantics of [`safe_name`].
+/// The batch is atomic: the first refusal aborts the whole request carrying the
+/// same error text the scalar call produces, so a bulk input containing one
+/// unsafe name never yields a partial success.
+pub fn safe_names(names: &[&str]) -> Result<Vec<String>, String> {
+    if names.len() > MAX_NAMES {
+        return Err(format!(
+            "too many names in batch: {} exceeds {MAX_NAMES}",
+            names.len()
+        ));
+    }
+    let mut admitted: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        safe_name(name)?;
+        admitted.push((*name).to_string());
+    }
+    let serialized = serde_json::to_string(&admitted).map_err(|e| e.to_string())?;
+    if serialized.len() > MAX_NAMES_OUTPUT {
+        return Err(format!(
+            "safe_names batch output exceeds {MAX_NAMES_OUTPUT} bytes"
+        ));
+    }
+    Ok(admitted)
+}
+
 /// Read a single admitted input with symlink, existence and size checks.
 pub fn read_input(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
     safe_name(rel)?;
@@ -271,6 +302,25 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             safe_name(name)?;
             json!({"ok": true})
         }
+        "safe_names" => {
+            let names = request["names"]
+                .as_array()
+                .ok_or("names missing or not an array")?;
+            if names.len() > MAX_NAMES {
+                return Err(format!(
+                    "too many names in batch: {} exceeds {MAX_NAMES}",
+                    names.len()
+                ));
+            }
+            let mut checked: Vec<&str> = Vec::with_capacity(names.len());
+            for (index, item) in names.iter().enumerate() {
+                checked.push(item.as_str().ok_or_else(|| {
+                    format!("names[{index}] missing or not a string")
+                })?);
+            }
+            let admitted = safe_names(&checked)?;
+            json!({"ok": true, "names": admitted})
+        }
         "read_input" => {
             let rel = request["rel"]
                 .as_str()
@@ -374,5 +424,37 @@ mod tests {
             .unwrap_err()
             .contains("unsafe"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn safe_names_batch_admits_in_input_order() {
+        let names = ["narwhal3d/icons/box.png", "artwork/a.svg", "x/y/z.md"];
+        assert_eq!(safe_names(&names).unwrap(), names);
+        assert!(safe_names(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn safe_names_bulk_unsafe_is_atomic_no_partial_success() {
+        // One unsafe name anywhere refuses the entire batch, carrying the exact
+        // error text the scalar call produces for that name.
+        let names = ["a.png", "b.png", "../escape", "c.png"];
+        let error = safe_names(&names).unwrap_err();
+        assert_eq!(error, safe_name("../escape").unwrap_err());
+        assert!(error.contains("unsafe/excluded bundle path: ../escape"), "{error}");
+        let error = safe_names(&["ok.png", "source/vendor/font.woff2"]).unwrap_err();
+        assert!(error.contains("source/vendor/font.woff2"), "{error}");
+    }
+
+    #[test]
+    fn safe_names_enforces_input_and_output_bounds() {
+        let too_many: Vec<String> = (0..=MAX_NAMES).map(|i| format!("icon{i}.png")).collect();
+        let refs: Vec<&str> = too_many.iter().map(String::as_str).collect();
+        let error = safe_names(&refs).unwrap_err();
+        assert!(error.contains(&MAX_NAMES.to_string()), "{error}");
+        // Individually admissible names whose total serialized size exceeds the
+        // output bound are refused as one batch.
+        let fat = format!("{}.png", "x".repeat(MAX_NAMES_OUTPUT));
+        let error = safe_names(&[fat.as_str()]).unwrap_err();
+        assert!(error.contains("output exceeds"), "{error}");
     }
 }

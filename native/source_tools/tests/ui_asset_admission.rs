@@ -257,3 +257,28 @@ fn dispatch_boundary_handles_all_kinds() {
     .unwrap();
     assert_eq!(dest["destination"], "assets/artwork/icons/3dface.png");
 }
+
+#[test]
+fn safe_names_dispatch_batch_is_atomic_and_bounded() {
+    let root_str = root().to_string_lossy().to_string();
+    // A bulk input containing one unsafe name refuses the whole batch with the
+    // scalar refusal text naming the first offending spelling; no partial
+    // success is ever returned.
+    let bad = dispatch(&json!({"kind": "safe_names", "root": root_str,
+                               "names": ["a.png", "More_Data/private.png", "../escape"]}));
+    let err = bad.unwrap_err();
+    assert!(err.contains("More_Data/private.png"), "{err}");
+    // Well-formed bulk input echoes every admitted name in input order.
+    let good = dispatch(&json!({"kind": "safe_names", "root": root_str,
+                                "names": ["a.png", "b/c.svg"]})).unwrap();
+    assert!(good["ok"] == true);
+    assert_eq!(good["names"], json!(["a.png", "b/c.svg"]));
+    // Malformed batches fail closed.
+    for request in [
+        json!({"kind": "safe_names", "root": root_str}),
+        json!({"kind": "safe_names", "root": root_str, "names": "a.png"}),
+        json!({"kind": "safe_names", "root": root_str, "names": ["a.png", 5]}),
+    ] {
+        assert!(dispatch(&request).is_err(), "malformed batch must be refused: {request}");
+    }
+}

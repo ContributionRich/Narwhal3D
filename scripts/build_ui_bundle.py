@@ -98,6 +98,17 @@ def safe_name(name):
     return name
 
 
+def safe_names(names):
+    # One batched request for the whole bulk input; never one process per name.
+    names = [str(name) for name in names]
+    result = _rust("safe_names", names=names)
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("names"), list) \
+            or result["names"] != names:
+        raise _malformed("safe_names")
+    return names
+
+
 def read_input(root, rel):
     result = _rust("read_input", root=str(root), rel=rel)
     if not isinstance(result, (bytes, bytearray)):
@@ -258,22 +269,23 @@ def validate_stage(stage, expected_inputs):
     if manifest["inputs"] != expected_inputs:
         raise ValueError("source/asset input coverage mismatch")
     total = 0
+    safe_names(entries)
     for name, record in entries.items():
-        safe_name(name)
         data = (stage / name).read_bytes()
         total += len(data)
         if len(data) > MAX_FILE or record != {"sha256": digest(data), "bytes": len(data)}:
             raise ValueError(f"hash/size mismatch: {name}")
     if total > MAX_TOTAL:
         raise ValueError("bundle size limit exceeded")
+    safe_names(expected_inputs)
     for origin, record in expected_inputs.items():
-        safe_name(origin)
         dest = record["bundle_path"]
         if dest not in entries or entries[dest]["sha256"] != record["sha256"]:
             raise ValueError(f"required source/asset omitted or altered: {origin}")
     data = json.loads((stage / "data/ui_data.json").read_text())
-    for icon in icon_names(data):
-        safe_name(icon)
+    icons = sorted(icon_names(data))
+    safe_names(icons)
+    for icon in icons:
         if "assets/icons/" + icon not in entries:
             raise ValueError(f"required UI icon missing: {icon}")
     coverage = json.loads((stage / "data/coverage.json").read_text())
@@ -285,22 +297,23 @@ def validate_stage(stage, expected_inputs):
     browser_files = {"index.html", "playground/style.css", "playground/app.js"}
     browser_files.update(name for name in entries
                          if name.startswith("playground/") and Path(name).suffix in {".css", ".js"})
+    references = []
     for rel in sorted(browser_files):
         text = (stage / rel).read_text()
         if re.search(r"\b(?:fetch|XMLHttpRequest|WebSocket|sendBeacon)\s*\(", text):
             raise ValueError(f"network API in playground: {rel}")
         refs = re.findall(r'(?:src|href)=["\']([^"\']+)', text)
         refs += re.findall(r'url\(["\']?([^\)"\']+)', text)
-        for ref in refs:
-            if ref.startswith(("#", "data:")):
-                continue
-            safe_name(ref)
-            # CSS URLs are stylesheet-relative. DOM src/href assigned by JS,
-            # like HTML attributes, resolve against index.html's document URL.
-            parent = PurePosixPath(rel).parent if rel.endswith('.css') else PurePosixPath('.')
-            target = str(parent / ref)
-            if target not in entries:
-                raise ValueError(f"missing/offline-unsafe browser resource: {target}")
+        # Fragment and data: references are never paths and skip admission.
+        references += [(rel, ref) for ref in refs if not ref.startswith(("#", "data:"))]
+    safe_names(ref for _, ref in references)
+    for rel, ref in references:
+        # CSS URLs are stylesheet-relative. DOM src/href assigned by JS,
+        # like HTML attributes, resolve against index.html's document URL.
+        parent = PurePosixPath(rel).parent if rel.endswith('.css') else PurePosixPath('.')
+        target = str(parent / ref)
+        if target not in entries:
+            raise ValueError(f"missing/offline-unsafe browser resource: {target}")
     return len(entries)
 
 
@@ -315,8 +328,8 @@ def validate_zip(path, stage):
             raise ValueError("ZIP coverage mismatch")
         if sum(i.file_size for i in archive.infolist()) > MAX_TOTAL:
             raise ValueError("ZIP uncompressed size limit")
+        safe_names(info.filename for info in archive.infolist())
         for info in archive.infolist():
-            safe_name(info.filename)
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError("ZIP symlink refused")
             rel = info.filename.removeprefix(NAME + "/")

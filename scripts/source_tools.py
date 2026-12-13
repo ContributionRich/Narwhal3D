@@ -180,7 +180,8 @@ def commit_root(paths, message, timestamp):
 def ui_asset_admission(kind, **arguments):
     """Route a ui_asset_admission request through the Rust CLI.
 
-    kind is one of: safe_name, read_input, asset_inventory, asset_destination.
+    kind is one of: safe_name, safe_names, read_input, asset_inventory,
+    asset_destination.
     AuditError propagates as ValueError to callers that convert it.
     """
     return _rpc('ui_asset_admission', kind=kind, **arguments)
