@@ -115,6 +115,7 @@
       "preview_compute_array",
       "preview_compute_extrudesrf",
       "preview_compute_truncatedcone",
+      "preview_compute_pyramid",
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
@@ -428,13 +429,15 @@
       "native/pure_core/tests/nurbs_record_host_cases.rs",
       "native/pure_core/tests/preview_compute_polycurve_stitch.rs",
       "native/pure_core/tests/preview_compute_exact_admission.rs",
-      "native/pure_core/tests/preview_compute_extrudesrf.rs"
+      "native/pure_core/tests/preview_compute_extrudesrf.rs",
+      "native/pure_core/tests/preview_compute_pyramid.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
     "$tuple": [
       "native/pure_core/src/remove_join_cv.rs",
       "native/pure_core/src/preview_compute_truncatedcone.rs",
+      "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_array.rs",
       "native/pure_core/src/preview_compute_extrudesrf.rs",
