@@ -451,6 +451,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/picture_metadata.rs",
             "native/pure_core/src/pipe_options.rs",
             "native/pure_core/src/planar_area.rs",
+            "native/pure_core/src/preview_compute_plane_loop_projection.rs",
             "native/pure_core/src/pointdisplay.rs",
             "native/pure_core/src/polyline_helpers.rs",
             "native/pure_core/src/preview_compute_polycurve_stitch.rs",

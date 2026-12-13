@@ -108,6 +108,7 @@ pub mod preview_compute_revolve;
 pub mod preview_compute_rotate3d;
 pub mod preview_compute_catenary;
 pub mod preview_compute_extrudecrv;
+pub mod preview_compute_plane_loop_projection;
 pub mod preview_primitives;
 pub mod primitive_modes;
 pub mod print2d;
