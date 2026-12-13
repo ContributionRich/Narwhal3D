@@ -37,6 +37,7 @@ Nothing else needs to change because `ui.py` dispatches through that table.
 """
 from __future__ import annotations
 
+import logging
 import math
 
 #: how many segments a previewed full circle is drawn with. Enough to read as a
@@ -1964,6 +1965,27 @@ PREVIEWS_WITH_DOC = {
 }
 
 
+_preview_refusal = None
+_PREVIEW_LOG = logging.getLogger("narwhal3d.preview")
+
+
+def last_preview_refusal():
+    """Why the last `segments(...)` call refused to build a preview, or None."""
+    return _preview_refusal
+
+
+def _native_preview_error_type():
+    try:
+        from .native_preview import NativePreviewError, PreviewInputError
+        return (NativePreviewError, PreviewInputError)
+    except ImportError:
+        try:
+            from native_preview import NativePreviewError, PreviewInputError
+            return (NativePreviewError, PreviewInputError)
+        except ImportError:
+            return None
+
+
 def segments(name, args, cursor, plane, resolve=None, cmd=None):
     """The wireframe to draw for command `name`. Always returns a list.
 
@@ -1972,8 +1994,12 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
 
     Unknown commands, a missing cursor, or a command with no preview all yield
     ``[]`` -- "draw nothing" -- so adding previews can never break a command that
-    does not have one.
+    does not have one. Required-native failures (`NativePreviewError` / `PreviewInputError`) also return
+    ``[]`` to preserve command safety, while recording a named diagnostic in
+    ``last_preview_refusal()`` (reset on every call) and logging a warning.
     """
+    global _preview_refusal
+    _preview_refusal = None
     if not name or cursor is None or plane is None:
         return []
     key = str(name).lower()
@@ -1997,7 +2023,11 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
             out = doc_fn(args or [], tuple(cursor), plane, resolve, cmd=cmd)
         else:
             out = fn(args or [], tuple(cursor), plane)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        native_err = _native_preview_error_type()
+        if native_err is not None and isinstance(exc, native_err):
+            _preview_refusal = f"{key}: {exc}"
+            _PREVIEW_LOG.warning("required native preview failed for %s: %s", key, exc)
         # A preview is cosmetic: never let it break the command it is previewing.
         return []
     return [p for p in (out or []) if p and len(p) >= 2]

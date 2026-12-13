@@ -152,5 +152,41 @@ class PreviewBoundaries(unittest.TestCase):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
 
+    def test_segments_surfaces_curve_native_refusals_without_breaking_command(self):
+        plane = cplane.WORLD_TOP
+        cursor = (0., 0., 4.)
+        args = [(0., 0., 0.), (1., 0., 0.)]
+        # Missing required native library on the actual segments route: the refusal
+        # must stay visible and must never masquerade as an ordinary empty stage.
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
+            with self.assertRaises(native.NativePreviewError):
+                preview.preview_curve(args, cursor, plane)
+            with self.assertLogs("narwhal3d.preview", level="WARNING"):
+                self.assertEqual(preview.segments("curve", args, cursor, plane), [])
+            refusal = preview.last_preview_refusal() or ""
+            self.assertIn("curve", refusal)
+            self.assertIn("missing or stale", refusal)
+            # A cosmetic unknown command still draws nothing and clears the state.
+            self.assertEqual(preview.segments("definitely-no-such-preview", args, cursor, plane), [])
+            self.assertIsNone(preview.last_preview_refusal())
+        # Real library: a native input refusal stays visible; a legitimate empty
+        # stage stays silent; a valid stage recovers and clears the state.
+        nan_args = [(float("nan"), 0., 0.), (1., 0., 0.)]
+        with self.assertRaises(native.PreviewInputError):
+            preview.preview_curve(nan_args, cursor, plane)
+        with self.assertLogs("narwhal3d.preview", level="WARNING"):
+            self.assertEqual(preview.segments("curve", nan_args, cursor, plane), [])
+        refusal = preview.last_preview_refusal() or ""
+        self.assertIn("curve", refusal)
+        self.assertIn("refused", refusal)
+        self.assertEqual(preview.segments("curve", [], cursor, plane), [])
+        self.assertIsNone(preview.last_preview_refusal())
+        before = native._native_calls
+        rows = preview.segments("curve", args, cursor, plane)
+        self.assertEqual(native._native_calls, before + 1)
+        self.assertTrue(rows)
+        self.assertIsNone(preview.last_preview_refusal())
+
+
 if __name__ == "__main__":
     unittest.main()
