@@ -5,3 +5,4 @@
 //! Production activation requires separately qualified host integration.
 pub mod edgesrf;
 pub mod srfpt;
+pub mod planarsrf;
