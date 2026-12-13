@@ -1054,7 +1054,7 @@ class WorkflowSession:
             except WorkflowUnavailable as exc:
                 code = exc.args[0] if exc.args else "parameter_resolution_failed"
                 return {"call_id": call_id, "output": {"code": code, "resolved": False, "batch": None, "authority_carried": False}, "is_error": True}
-        if plan['kind'] == 'modeling_batch':
+        if plan['kind'] in ('modeling_batch', 'negative_space_design'):
             raise WorkflowUnavailable('modeling_requires_review')
         if plan["kind"] == "proposal_only":
             raise WorkflowUnavailable("proposal_requires_review")

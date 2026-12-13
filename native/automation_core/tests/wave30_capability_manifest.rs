@@ -105,7 +105,9 @@ fn metadata_only_manifest_is_read_only_with_modeling_unavailable() {
 
 #[test]
 fn modeling_manifest_generates_variants_from_live_schema() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
+    let manifest =
+        capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+            .unwrap();
     assert_eq!(manifest["reader_scope"], "modeling");
     assert_eq!(manifest["read_only"], false);
     assert_eq!(manifest["modeling_available"], true);
@@ -188,7 +190,9 @@ fn modeling_manifest_generates_variants_from_live_schema() {
 
 #[test]
 fn knot_conventions_and_limits_are_pinned_from_schema() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
+    let manifest =
+        capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+            .unwrap();
     let knots = &manifest["knot_conventions"];
     let curve = knots["nurbs_curve_knots"].as_str().unwrap();
     assert!(curve.contains("point_count+degree-1"), "{curve}");
@@ -235,7 +239,9 @@ fn knot_conventions_and_limits_are_pinned_from_schema() {
 
 #[test]
 fn separate_batch_restrictions_are_pinned_and_enforced() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
+    let manifest =
+        capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+            .unwrap();
     let variants = entry(&manifest, "narwhal_model")["action_variants"]
         .as_array()
         .unwrap();
@@ -322,14 +328,18 @@ fn missing_host_hook_is_a_named_blocker() {
 
 #[test]
 fn local_review_requirement_follows_mode_but_not_consent_tools() {
-    let review = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
+    let review =
+        capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+            .unwrap();
     assert_eq!(review["local_review_required_for_modeling"], true);
     assert_eq!(
         entry(&review, "narwhal_model")["requires_local_review"],
         true
     );
 
-    let build = capability_manifest::manifest(&ManifestRequest::modeling_build(HostHooks::present())).unwrap();
+    let build =
+        capability_manifest::manifest(&ManifestRequest::modeling_build(HostHooks::present()))
+            .unwrap();
     assert_eq!(build["local_review_required_for_modeling"], false);
     assert_eq!(
         entry(&build, "narwhal_model")["requires_local_review"],
@@ -408,7 +418,9 @@ fn schema_digest_is_sha256_of_modeling_schema_only() {
         capability_manifest::sha256_hex(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
+    let manifest =
+        capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+            .unwrap();
     let canonical = serde_json::to_string(&modeling::schema()).unwrap();
     assert_eq!(
         manifest["schema_digest"],
@@ -598,7 +610,9 @@ fn typed_dispatch_op_returns_manifest_and_refuses_unknown_version() {
 
 #[test]
 fn manifest_entries_cover_agent_surface_exactly() {
-    let manifest = capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present())).unwrap();
+    let manifest =
+        capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+            .unwrap();
     let names: Vec<&str> = manifest["entries"]
         .as_array()
         .unwrap()
@@ -608,7 +622,7 @@ fn manifest_entries_cover_agent_surface_exactly() {
     let agent_defs = catalog::agent_definitions();
     let agent_names: Vec<&str> = agent_defs.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, agent_names);
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 25);
     // No arbitrary command surface is exposed.
     assert!(
         !names
@@ -651,10 +665,7 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
     // (tool, its missing-hook blocker) for every hook-gated entry.
     let gated = [
         ("narwhal_model", "host_modeling_review_hook_unavailable"),
-        (
-            "narwhal_export",
-            "host_export_destination_hook_unavailable",
-        ),
+        ("narwhal_export", "host_export_destination_hook_unavailable"),
         (
             "narwhal_capture_view",
             "host_viewport_capture_hook_unavailable",
@@ -696,7 +707,13 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
     //    Python UI hooks, so the same named refusal, never present assumed.
     let mut conv = Conversation::new(1, binding()).unwrap();
     let ready = conv
-        .begin(binding(), Some("What can you do?".into()), Value::Null, 30_000, 4096)
+        .begin(
+            binding(),
+            Some("What can you do?".into()),
+            Value::Null,
+            30_000,
+            4096,
+        )
         .unwrap();
     let token: Token = serde_json::from_value(ready["token"].clone()).unwrap();
     let complete = conv.complete(
@@ -763,7 +780,10 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
     assert_eq!(entry(manifest, "narwhal_model")["executable"], true);
     for (name, blocker) in [
         ("narwhal_export", "host_export_destination_hook_unavailable"),
-        ("narwhal_capture_view", "host_viewport_capture_hook_unavailable"),
+        (
+            "narwhal_capture_view",
+            "host_viewport_capture_hook_unavailable",
+        ),
     ] {
         let e = entry(manifest, name);
         assert_eq!(e["executable"], false, "Build+missing hook {name}");
@@ -773,10 +793,30 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
 
 #[test]
 fn new_modeling_tools_are_not_advertised_as_metadata_authority() {
-    let manifest = narwhal_automation::capability_manifest::manifest(&narwhal_automation::capability_manifest::ManifestRequest::metadata_only()).unwrap();
-    for name in ["narwhal_parameter_template", "narwhal_parameter_answers", "narwhal_receipt_timeline", "narwhal_pinned_read", "narwhal_recipe_lineage"] {
-        let entry = manifest["entries"].as_array().unwrap().iter().find(|v| v["name"] == name).unwrap();
+    let manifest = narwhal_automation::capability_manifest::manifest(
+        &narwhal_automation::capability_manifest::ManifestRequest::metadata_only(),
+    )
+    .unwrap();
+    for name in [
+        "narwhal_parameter_template",
+        "narwhal_parameter_answers",
+        "narwhal_receipt_timeline",
+        "narwhal_pinned_read",
+        "narwhal_recipe_lineage",
+    ] {
+        let entry = manifest["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap();
         assert_eq!(entry["executable"], false, "{name}");
-        assert!(entry["blockers"].as_array().unwrap().iter().any(|v| v == "modeling_reader_not_opted_in"));
+        assert!(
+            entry["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "modeling_reader_not_opted_in")
+        );
     }
 }

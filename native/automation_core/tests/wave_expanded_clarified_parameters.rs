@@ -1186,7 +1186,10 @@ fn angle_box_and_boolean_kind_slots_resolve_and_partial_publication_failure_is_h
     let failed = conv.modeling_result(ticket).unwrap();
     assert_eq!(failed["result"]["is_error"], true);
     assert_eq!(failed["result"]["output"]["applied"], Value::Null);
-    assert_eq!(failed["result"]["output"]["rollback_state"], "rollback_unconfirmed");
+    assert_eq!(
+        failed["result"]["output"]["rollback_state"],
+        "rollback_unconfirmed"
+    );
     assert_eq!(failed["result"]["output"]["retry_safe"], false);
     assert_eq!(
         failed["result"]["output"]["code"],
@@ -1300,55 +1303,192 @@ fn external_parameters_require_reads_and_revocation_clears_the_draft() {
     denied.allow_reads = false;
     let mut conv = Conversation::new(90, denied.clone()).unwrap();
     let answers = AnswersRequest {
-        template_id: "vase_profile".into(), template_revision: 1,
-        units: "Millimeters".into(), answers: BTreeMap::new(),
+        template_id: "vase_profile".into(),
+        template_revision: 1,
+        units: "Millimeters".into(),
+        answers: BTreeMap::new(),
     };
-    assert_eq!(conv.external_parameter_template(denied.clone(), "denied".into(), vase_template(1.0), Some("Millimeters".into())), Err("tools_not_authorized"));
-    assert_eq!(conv.external_parameter_answers(denied.clone(), "denied-answers".into(), answers.clone(), Some("Millimeters".into())), Err("tools_not_authorized"));
+    assert_eq!(
+        conv.external_parameter_template(
+            denied.clone(),
+            "denied".into(),
+            vase_template(1.0),
+            Some("Millimeters".into())
+        ),
+        Err("tools_not_authorized")
+    );
+    assert_eq!(
+        conv.external_parameter_answers(
+            denied.clone(),
+            "denied-answers".into(),
+            answers.clone(),
+            Some("Millimeters".into())
+        ),
+        Err("tools_not_authorized")
+    );
     conv.rebind(b.clone()).unwrap();
-    assert_eq!(conv.external_parameter_answers(b.clone(), "not-stored".into(), answers.clone(), Some("Millimeters".into())), Err("unknown_template"));
-    conv.external_parameter_template(b.clone(), "allowed".into(), vase_template(1.0), Some("Millimeters".into())).unwrap();
-    assert_eq!(conv.external_parameter_answers(denied.clone(), "revoke".into(), answers.clone(), Some("Millimeters".into())), Err("stale"));
-    assert_eq!(conv.external_parameter_answers(denied, "still-denied".into(), answers.clone(), Some("Millimeters".into())), Err("tools_not_authorized"));
+    assert_eq!(
+        conv.external_parameter_answers(
+            b.clone(),
+            "not-stored".into(),
+            answers.clone(),
+            Some("Millimeters".into())
+        ),
+        Err("unknown_template")
+    );
+    conv.external_parameter_template(
+        b.clone(),
+        "allowed".into(),
+        vase_template(1.0),
+        Some("Millimeters".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        conv.external_parameter_answers(
+            denied.clone(),
+            "revoke".into(),
+            answers.clone(),
+            Some("Millimeters".into())
+        ),
+        Err("stale")
+    );
+    assert_eq!(
+        conv.external_parameter_answers(
+            denied,
+            "still-denied".into(),
+            answers.clone(),
+            Some("Millimeters".into())
+        ),
+        Err("tools_not_authorized")
+    );
     conv.rebind(b.clone()).unwrap();
-    assert_eq!(conv.external_parameter_answers(b, "after-regrant".into(), answers, Some("Millimeters".into())), Err("unknown_template"));
+    assert_eq!(
+        conv.external_parameter_answers(
+            b,
+            "after-regrant".into(),
+            answers,
+            Some("Millimeters".into())
+        ),
+        Err("unknown_template")
+    );
 }
 
 #[test]
 fn cancel_invalidates_external_parameter_templates_and_replay_cache() {
     let b = binding_for("00000000000000000000000000000001");
     let mut conv = Conversation::new(91, b.clone()).unwrap();
-    conv.external_parameter_template(b.clone(), "before-cancel".into(), vase_template(1.0), Some("Millimeters".into())).unwrap();
+    conv.external_parameter_template(
+        b.clone(),
+        "before-cancel".into(),
+        vase_template(1.0),
+        Some("Millimeters".into()),
+    )
+    .unwrap();
     assert_eq!(conv.cancel()["status"], "cancelled");
     let answers = AnswersRequest {
-        template_id: "vase_profile".into(), template_revision: 1,
-        units: "Millimeters".into(), answers: BTreeMap::new(),
+        template_id: "vase_profile".into(),
+        template_revision: 1,
+        units: "Millimeters".into(),
+        answers: BTreeMap::new(),
     };
-    assert_eq!(conv.external_parameter_answers(b.clone(), "after-cancel".into(), answers, Some("Millimeters".into())), Err("unknown_template"));
+    assert_eq!(
+        conv.external_parameter_answers(
+            b.clone(),
+            "after-cancel".into(),
+            answers,
+            Some("Millimeters".into())
+        ),
+        Err("unknown_template")
+    );
     let mut replacement = vase_template(6.0);
     replacement.label = "Fresh generation".into();
-    let fresh = conv.external_parameter_template(b, "before-cancel".into(), replacement, Some("Millimeters".into())).unwrap();
+    let fresh = conv
+        .external_parameter_template(
+            b,
+            "before-cancel".into(),
+            replacement,
+            Some("Millimeters".into()),
+        )
+        .unwrap();
     assert_eq!(fresh["template_revision"], 1);
 }
 
 #[test]
 fn document_units_and_current_revision_are_required_even_for_cached_resolutions() {
-    use narwhal_automation::clarified_parameters::{ExternalTemplateRequest, ExternalAnswersRequest};
+    use narwhal_automation::clarified_parameters::{
+        ExternalAnswersRequest, ExternalTemplateRequest,
+    };
     let mut store = Store::default();
     let template = vase_template(1.0);
-    assert_eq!(store.upsert_template(template.clone(), None).unwrap_err(), "document_units_unavailable");
-    let request = ExternalTemplateRequest { request_id: "template-replay".into(), template: template.clone() };
-    store.external_template(request.clone(), Some("Millimeters")).unwrap();
-    assert_eq!(store.external_template(request.clone(), None).unwrap_err(), "document_units_unavailable");
-    assert_eq!(store.external_template(request.clone(), Some("Inches")).unwrap_err(), "units_mismatch");
-    let answers = AnswersRequest { template_id: "vase_profile".into(), template_revision: 1, units: "Millimeters".into(),
-        answers: BTreeMap::from([("radius".into(), AnswerValue::Number(2.0)), ("height".into(), AnswerValue::Number(5.0))]) };
-    assert_eq!(store.apply_answers(answers.clone(), None).unwrap_err(), "document_units_unavailable");
-    let answer_request = ExternalAnswersRequest { request_id: "answers-replay".into(), answers };
-    assert_eq!(store.external_answers(answer_request.clone(), Some("Millimeters")).unwrap()["resolved"], true);
-    assert_eq!(store.external_answers(answer_request.clone(), None).unwrap_err(), "document_units_unavailable");
-    assert_eq!(store.external_answers(answer_request.clone(), Some("Inches")).unwrap_err(), "units_mismatch");
-    store.upsert_template(vase_template(6.0), Some("Millimeters")).unwrap();
-    assert_eq!(store.external_answers(answer_request, Some("Millimeters")).unwrap_err(), "stale_template_revision");
-    assert_eq!(store.external_template(request, Some("Millimeters")).unwrap_err(), "stale_template_revision");
+    assert_eq!(
+        store.upsert_template(template.clone(), None).unwrap_err(),
+        "document_units_unavailable"
+    );
+    let request = ExternalTemplateRequest {
+        request_id: "template-replay".into(),
+        template: template.clone(),
+    };
+    store
+        .external_template(request.clone(), Some("Millimeters"))
+        .unwrap();
+    assert_eq!(
+        store.external_template(request.clone(), None).unwrap_err(),
+        "document_units_unavailable"
+    );
+    assert_eq!(
+        store
+            .external_template(request.clone(), Some("Inches"))
+            .unwrap_err(),
+        "units_mismatch"
+    );
+    let answers = AnswersRequest {
+        template_id: "vase_profile".into(),
+        template_revision: 1,
+        units: "Millimeters".into(),
+        answers: BTreeMap::from([
+            ("radius".into(), AnswerValue::Number(2.0)),
+            ("height".into(), AnswerValue::Number(5.0)),
+        ]),
+    };
+    assert_eq!(
+        store.apply_answers(answers.clone(), None).unwrap_err(),
+        "document_units_unavailable"
+    );
+    let answer_request = ExternalAnswersRequest {
+        request_id: "answers-replay".into(),
+        answers,
+    };
+    assert_eq!(
+        store
+            .external_answers(answer_request.clone(), Some("Millimeters"))
+            .unwrap()["resolved"],
+        true
+    );
+    assert_eq!(
+        store
+            .external_answers(answer_request.clone(), None)
+            .unwrap_err(),
+        "document_units_unavailable"
+    );
+    assert_eq!(
+        store
+            .external_answers(answer_request.clone(), Some("Inches"))
+            .unwrap_err(),
+        "units_mismatch"
+    );
+    store
+        .upsert_template(vase_template(6.0), Some("Millimeters"))
+        .unwrap();
+    assert_eq!(
+        store
+            .external_answers(answer_request, Some("Millimeters"))
+            .unwrap_err(),
+        "stale_template_revision"
+    );
+    assert_eq!(
+        store
+            .external_template(request, Some("Millimeters"))
+            .unwrap_err(),
+        "stale_template_revision"
+    );
 }

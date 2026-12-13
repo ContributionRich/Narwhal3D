@@ -44,9 +44,9 @@ class CadTests(unittest.TestCase):
     def test_catalog_discloses_real_execution_blocker(self):
         with workflow.workflow() as (_state, session):
             catalog = session.operation_catalog()
-            self.assertEqual(len(catalog["tools"]), 31)
+            self.assertEqual(len(catalog["tools"]), 32)
             self.assertTrue(any(tool["name"] == "narwhal_groups" for tool in catalog["tools"]))
-            self.assertEqual([tool['name'] for tool in catalog['tools'][-19:]], ['narwhal_plan', 'narwhal_verify', 'narwhal_model', 'narwhal_inspect', 'narwhal_measure', 'narwhal_capture_view', 'narwhal_export', 'narwhal_frame', 'narwhal_curve_samples', 'narwhal_compare_curves', 'narwhal_receipt_timeline', 'narwhal_pinned_read', 'narwhal_recipe_lineage', 'narwhal_surface_net_variation', 'narwhal_reconcile_resume', 'narwhal_draft', 'narwhal_parameter_template', 'narwhal_parameter_answers', 'narwhal_capabilities'])
+            self.assertEqual([tool['name'] for tool in catalog['tools'][-20:]], ['narwhal_plan', 'narwhal_verify', 'narwhal_model', 'narwhal_inspect', 'narwhal_measure', 'narwhal_capture_view', 'narwhal_export', 'narwhal_frame', 'narwhal_curve_samples', 'narwhal_compare_curves', 'narwhal_receipt_timeline', 'narwhal_pinned_read', 'narwhal_recipe_lineage', 'narwhal_surface_net_variation', 'narwhal_reconcile_resume', 'narwhal_draft', 'narwhal_parameter_template', 'narwhal_parameter_answers', 'narwhal_capabilities', 'narwhal_negative_space_design'])
             batch = catalog['operations']['batch_executor']
             self.assertTrue(batch['execution_available'])
             self.assertTrue(batch['mcp_requires_explicit_opt_in_and_local_batch_review'])

@@ -26,6 +26,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
             "narwhal.model"
                 | "narwhal.model_result"
                 | "narwhal.model_cancel"
+                | "narwhal.negative_space_design"
                 | "narwhal.inspect"
                 | "narwhal.measure"
                 | "narwhal.frame"
@@ -139,6 +140,10 @@ fn tool_list() -> Vec<Tool> {
                 "Cancel this MCP session's pending local modeling review by request_id before it is consumed. Returns cancelled when stopped before publication, or too_late/poll_result if already consumed or finished; never interrupts kernel execution or rolls back applied changes.",
             ),
             (
+                "narwhal.negative_space_design",
+                "Compile 1-8 explicit world-Z cylindrical cutters in an existing analytic solid into a reviewable exact Boolean Difference batch staged for local human approval. Poll narwhal.model_result with the original request_id; never replay mutations.",
+            ),
+            (
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
             ),
@@ -182,6 +187,7 @@ fn tool_list() -> Vec<Tool> {
                             name,
                             "narwhal.model"
                                 | "narwhal.model_cancel"
+                                | "narwhal.negative_space_design"
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
@@ -197,6 +203,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.capture_view"
                                 | "narwhal.pinned_read"
                                 | "narwhal.draft"
+                                | "narwhal.negative_space_design"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

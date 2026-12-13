@@ -65,9 +65,13 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "approval_required"
         | "box_approval_required"
         | "resume_reads_not_authorized" => ("permission_denied", "request_consent"),
-        "capsule_authority_forbidden" | "capsule_forbidden_field" | "tool_not_negotiated"
-        | "modeling_scope_not_authorized" | "modeling_scope_source_denied"
-        | "modeling_scope_replacement_denied" | "modeling_scope_operation_denied" => ("permission_denied", "correct_request"),
+        "capsule_authority_forbidden"
+        | "capsule_forbidden_field"
+        | "tool_not_negotiated"
+        | "modeling_scope_not_authorized"
+        | "modeling_scope_source_denied"
+        | "modeling_scope_replacement_denied"
+        | "modeling_scope_operation_denied" => ("permission_denied", "correct_request"),
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"

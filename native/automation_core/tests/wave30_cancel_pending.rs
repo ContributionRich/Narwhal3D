@@ -317,17 +317,20 @@ fn cancel_after_consume_reports_too_late_and_preserves_partial_failure_rollback(
     assert_eq!(polled["status"], "finished");
     assert_eq!(polled["result"]["is_error"], true);
     // The raw publisher spelling is projected into the strict canonical receipt.
-    assert_eq!(polled["result"]["output"], json!({
-        "code": "modeling_partial_publication_failed",
-        "applied": false, "failed_step": "s1", "phase": "publishing",
-        "rollback_confirmed": true, "rollback_state": "rollback_confirmed", "retry_safe": false,
-        "step_report": {
-            "failed_step": "s1", "phase": "publishing", "rollback_state": "rollback_confirmed",
-            "untouched_descendants": [], "not_executed_steps": [],
-            "steps": [{"step_id": "s1", "name": "Box1", "publish": true,
-                       "status": "failed", "blocked_by": null, "direct_dependencies": []}]
-        }
-    }));
+    assert_eq!(
+        polled["result"]["output"],
+        json!({
+            "code": "modeling_partial_publication_failed",
+            "applied": false, "failed_step": "s1", "phase": "publishing",
+            "rollback_confirmed": true, "rollback_state": "rollback_confirmed", "retry_safe": false,
+            "step_report": {
+                "failed_step": "s1", "phase": "publishing", "rollback_state": "rollback_confirmed",
+                "untouched_descendants": [], "not_executed_steps": [],
+                "steps": [{"step_id": "s1", "name": "Box1", "publish": true,
+                           "status": "failed", "blocked_by": null, "direct_dependencies": []}]
+            }
+        })
+    );
 
     // Case C: finished error receipt with unknown applied status (applied: null)
     // must preserve applied: null rather than fabricating applied: false.

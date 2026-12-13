@@ -340,13 +340,18 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         matches!(tool.name.as_str(), "narwhal_inspect" | "narwhal_measure");
                     (tool_blockers.is_empty(), tool_blockers, false, kernel)
                 }
-                name if crate::catalog::canonical(name).is_some() || name == TOOL_NAME =>
-                    (true, Vec::new(), false, false),
+                name if crate::catalog::canonical(name).is_some() || name == TOOL_NAME => {
+                    (true, Vec::new(), false, false)
+                }
                 // New modeling-reader tools are never metadata opt-in by default.
                 _ => {
-                    let denied = if modeling_scope { Vec::new() } else { scope_blocker() };
+                    let denied = if modeling_scope {
+                        Vec::new()
+                    } else {
+                        scope_blocker()
+                    };
                     (denied.is_empty(), denied, false, false)
-                },
+                }
             };
         for blocker in &tool_blockers {
             blockers.insert(blocker.clone());

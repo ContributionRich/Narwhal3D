@@ -986,7 +986,10 @@ impl Store {
         let fingerprint =
             serde_json::to_value(&request).map_err(|_| "invalid_parameter_template")?;
         if let Some((prev_req, prev_res)) = self.replay_cache.get(&request.request_id) {
-            let stored = self.templates.get(&request.template.template_id).ok_or("unknown_template")?;
+            let stored = self
+                .templates
+                .get(&request.template.template_id)
+                .ok_or("unknown_template")?;
             if prev_res["template_revision"].as_u64() != Some(stored.revision) {
                 return Err("stale_template_revision");
             }
@@ -1018,7 +1021,10 @@ impl Store {
         let fingerprint =
             serde_json::to_value(&request).map_err(|_| "invalid_parameter_answers")?;
         if let Some((prev_req, prev_res)) = self.replay_cache.get(&request.request_id) {
-            let stored = self.templates.get(&request.answers.template_id).ok_or("unknown_template")?;
+            let stored = self
+                .templates
+                .get(&request.answers.template_id)
+                .ok_or("unknown_template")?;
             if prev_res["template_revision"].as_u64() != Some(stored.revision) {
                 return Err("stale_template_revision");
             }
@@ -1039,7 +1045,10 @@ impl Store {
     }
 }
 
-fn require_document_units(document_units: Option<&str>, template_units: &str) -> Result<(), &'static str> {
+fn require_document_units(
+    document_units: Option<&str>,
+    template_units: &str,
+) -> Result<(), &'static str> {
     match document_units {
         None => Err("document_units_unavailable"),
         Some(units) if units != template_units => Err("units_mismatch"),

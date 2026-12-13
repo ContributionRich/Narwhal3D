@@ -253,6 +253,93 @@ class ModelingHost(unittest.TestCase):
             self.assertTrue(facts['airtight'])
             self.assertAlmostEqual(facts['bounds'][0][0], 80, places=5)
 
+    def negative_space(self, source_id, centers, mode='copy'):
+        # Host-only SDK/Undo coverage: arithmetic and compiler policy stay in Rust.
+        self.w.modeling_exchange("modeling_mode", DOC, mode="review")
+        self.call += 1
+        prepared = self.w.prepare(DOC, user_text='Cut explicitly dimensioned cylindrical holes')
+        design = dict(label='Negative space', source_id=source_id, output_name='drilled',
+                      output_mode=mode, cutters=[dict(kind='cylinder', center=center,
+                      radius=1, height=12) for center in centers])
+        call_id = 'negative_' + str(self.call)
+        reply = self.w.finish(base.send(prepared, base.payload('openai_compatible', '',
+                              [(call_id, 'narwhal_negative_space_design', design)])), DOC)
+        self.assertEqual(reply['status'], 'tool_calls', reply)
+        descriptor = self.w.modeling_exchange('stage_modeling', DOC, owner=reply['token'],
+                         call_id=call_id, context=ai_modeling.context(self.app, DOC))
+        self.assertEqual(descriptor['status'], 'modeling_review_required')
+        self.w.modeling_exchange('decide_modeling', DOC, ticket=descriptor['ticket'],
+                         current=ai_modeling.context(self.app, DOC), allow=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(reply['token'], [result], DOC)
+        return result
+
+    def _negative_space_exact_case(self, mode):
+        import math
+        source = self.apply([step('stock', dict(op='cylinder', center=[20, 0, 0],
+                                     radius=10, height=10))])[0]['object_id']
+        before = len(self.ctx.undo.undo_names())
+        result = self.negative_space(source, [[17, 0, -1], [23, 0, -1]], mode)
+        self.assertFalse(result['is_error'], result)
+        row = result['output']['objects'][0]
+        oid = row['object_id']
+        self.assertEqual(oid == source, mode == 'replace')
+        self.assertEqual(len(self.ctx.undo.undo_names()), before + 1)
+        self.assertEqual(self.ctx.undo.current_serial, 0)
+        self.assertEqual(self.m.object_count(), 2 if mode == 'copy' else 1)
+        def exact(geom):
+            facts = ai_modeling.inspect_geometry(geom, .001)
+            self.assertTrue(facts['airtight'])
+            self.assertEqual(facts['face_types'], {'CYLINDER': 3, 'PLANE': 2})
+            self.assertAlmostEqual(facts['volume'], 980 * math.pi, places=6)
+            self.assertIsNotNone(kernel.recipe_of(geom))
+            self.assertIsNone(kernel.honesty_problem(geom))
+        exact(self.m.file.Objects.FindId(oid).Geometry)
+        self.ctx.undo_last()
+        stock = ai_modeling.inspect_object(self.app, source)
+        self.assertAlmostEqual(stock['volume'], 1000 * math.pi, places=6)
+        self.assertEqual(self.m.file.Objects.FindId(oid) is None, mode == 'copy')
+        self.ctx.redo_last()
+        exact(self.m.file.Objects.FindId(oid).Geometry)
+        with tempfile.TemporaryDirectory(prefix='negative-space-') as folder:
+            path = str(Path(folder) / 'drilled.3dm')
+            self.assertTrue(self.m.save(path))
+            kernel.forget_masters()
+            reopened = model.NarwhalModel.load(path)
+            exact(reopened.file.Objects.FindId(oid).Geometry)
+
+    def test_negative_space_exact_copy_history_reload(self):
+        self._negative_space_exact_case('copy')
+
+    def test_negative_space_exact_replace_history_reload(self):
+        self._negative_space_exact_case('replace')
+
+    def test_negative_space_disjoint_cylinder_is_not_reported_as_hole(self):
+        source = self.apply([step('stock', dict(op='cylinder', center=[20, 0, 0],
+                                     radius=10, height=10))])[0]['object_id']
+        before = len(self.ctx.undo.undo_names())
+        snapshot = self.m.file.Encode()
+        result = self.negative_space(source, [[100, 0, -1]])
+        self.assertTrue(result['is_error'], result)
+        self.assertEqual(result['output']['reason'], 'absent_subtraction_not_reported_as_hole')
+        self.assertFalse(result['output']['applied'])
+        self.assertEqual(len(self.ctx.undo.undo_names()), before)
+        self.assertEqual(self.m.object_count(), 1)
+        self.assertEqual(self.m.file.Encode(), snapshot)
+
+    def test_negative_space_disjoint_first_cutter_cannot_hide_behind_later_hole(self):
+        source = self.apply([step('stock', dict(op='cylinder', center=[20, 0, 0],
+                                     radius=10, height=10))])[0]['object_id']
+        before = len(self.ctx.undo.undo_names())
+        snapshot = self.m.file.Encode()
+        result = self.negative_space(source, [[100, 0, -1], [23, 0, -1]])
+        self.assertTrue(result['is_error'], result)
+        self.assertEqual(result['output']['reason'], 'absent_subtraction_not_reported_as_hole')
+        self.assertFalse(result['output']['applied'])
+        self.assertEqual(len(self.ctx.undo.undo_names()), before)
+        self.assertEqual(self.m.object_count(), 1)
+        self.assertEqual(self.m.file.Encode(), snapshot)
+
     def export_call(self,oid,format,chooser):
         from narwhal3d import filedialog
         self.call+=1

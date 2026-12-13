@@ -740,7 +740,7 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
 
     // Compact discovery matches full catalog count without enabling anything.
     let disc = compact_discovery();
-    assert_eq!(disc.tool_count, 24);
+    assert_eq!(disc.tool_count, 25);
     assert!(!disc.enables_tools);
 }
 
@@ -751,7 +751,7 @@ fn ffi_dispatch_roundtrip_enforces_subset_and_discovery_contracts() {
     // Stateless compact discovery & tool schema lookup (handle 0).
     let disc = ffi_call(0, json!({"op": "compact_tool_discovery"}));
     assert_eq!(disc["status"], json!("compact_tool_discovery"));
-    assert_eq!(disc["tool_count"], json!(24));
+    assert_eq!(disc["tool_count"], json!(25));
     assert_eq!(disc["enables_tools"], json!(false));
     let digest = disc["catalog_digest"].as_str().unwrap().to_string();
 
@@ -915,4 +915,46 @@ fn unknown_fields_and_stale_binding_are_rejected() {
 
     let closed = ffi_call(handle, json!({"op": "close"}));
     assert_eq!(closed["status"], json!("closed"));
+}
+
+#[test]
+fn default_envelope_is_bounded_without_hiding_discovery_or_explicit_access() {
+    let b = binding(DOC_A);
+    let mut conv = Conversation::new(79, b.clone()).unwrap();
+    let discovery = compact_discovery();
+    assert_eq!(discovery.tool_count, 25);
+    let ready = conv
+        .begin(b.clone(), Some("inspect".into()), Value::Null, 30_000, 512)
+        .unwrap();
+    let tools = ready["body"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 24);
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t["function"]["name"] == "narwhal_capabilities")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|t| t["function"]["name"] == "narwhal_negative_space_design")
+    );
+    conv.cancel();
+    let ready = conv
+        .begin_with_tool_subset(
+            b,
+            Some("discover".into()),
+            Value::Null,
+            30_000,
+            512,
+            narwhal_automation::schema_sessions::TurnSchemaRequest {
+                tool_subset: Some(vec!["narwhal_capabilities".into()]),
+                expected_catalog_digest: Some(discovery.catalog_digest),
+            },
+        )
+        .unwrap();
+    assert_eq!(ready["body"]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ready["body"]["tools"][0]["function"]["name"],
+        "narwhal_capabilities"
+    );
 }

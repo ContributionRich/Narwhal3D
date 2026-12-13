@@ -23,6 +23,7 @@ pub mod modeling;
 pub mod modeling_cancel;
 pub mod modeling_constraints;
 pub mod modeling_quality;
+pub mod negative_space_design;
 pub mod pinned_reads;
 pub mod plan;
 pub mod plan_review;
@@ -32,12 +33,12 @@ pub mod provider;
 pub mod receipt_timeline;
 pub mod recipe_lineage;
 pub mod resume_capsule;
-pub mod retry_guidance;
-pub mod step_feedback;
-pub mod surface_net_variation;
 pub mod resume_reconciliation;
+pub mod retry_guidance;
 pub mod schema_sessions;
 pub mod scoped_authority;
+pub mod step_feedback;
+pub mod surface_net_variation;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -74,6 +75,25 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::ClassifyRetryGuidance { input } = request {
         let advice = retry_guidance::classify(&input)?;
         return Ok(json!({"status": "retry_guidance", "advice": advice}));
+    }
+    if let Input::CheckModelingStep {
+        batch,
+        step_id,
+        fact,
+        tolerance,
+    } = request
+    {
+        if !tolerance.is_finite() || tolerance <= 0.0 {
+            return Err("invalid_tolerance");
+        }
+        batch.validate(tolerance)?;
+        let step = batch
+            .steps
+            .iter()
+            .find(|step| step.id == step_id)
+            .ok_or("unknown_modeling_step")?;
+        batch.check_cylinder_subtraction(step, &Value::Null, &fact, tolerance, None)?;
+        return Ok(json!({"status":"modeling_step_checked"}));
     }
     if let Input::CheckModelingReceipt {
         batch,
@@ -112,6 +132,30 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
         return Ok(json!({"status":"valid_modeling_mcp"}));
+    }
+    if let Input::CompileNegativeSpaceDesign { design, tolerance } = request {
+        let tol = tolerance.unwrap_or(0.0);
+        let batch = design.compile(tol)?;
+        let targets = batch.targets();
+        return Ok(json!({
+            "status": "negative_space_compiled",
+            "batch": batch,
+            "targets": targets,
+        }));
+    }
+    if let Input::VerifyNegativeSpaceReceipt {
+        batch,
+        source_volume,
+        output,
+        tolerance,
+    } = request
+    {
+        return negative_space_design::verify_subtraction_receipt(
+            &batch,
+            source_volume,
+            &output,
+            tolerance,
+        );
     }
     if let Input::ValidateCreateGroup {
         groups,
@@ -417,6 +461,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                 None => Err(code),
             },
         },
+        Input::ExternalNegativeSpaceDesign {
+            binding,
+            request_id,
+            design,
+            context,
+        } => conversation.external_negative_space_design(binding, request_id, design, context),
         Input::ExternalModelingResult {
             binding,
             request_id,
@@ -812,7 +862,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             request_id,
             template,
             document_units,
-        } => conversation.external_parameter_template(binding, request_id, template, document_units),
+        } => {
+            conversation.external_parameter_template(binding, request_id, template, document_units)
+        }
         Input::ExternalParameterAnswers {
             binding,
             request_id,
