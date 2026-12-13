@@ -19533,11 +19533,8 @@ def draw_command_preview():
             getattr(cmd, "name", ""), _layer_rgb, WIRE_COLOR, PREVIEW_COLOR,
         )
         for _kind, _rgba, coords in strokes:
-            # Host GPU paint: uniform upload and AA stroke draw require Blender gpu API.
-            if _kind == _npp.STROKE_EXACT:
-                shader.uniform_float("color", _rgba)
-            else:
-                shader.uniform_float("color", command_preview_color(cmd))
+            # Host GPU paint: upload the packet's Rust-decided colour; never recompute it here.
+            shader.uniform_float("color", _rgba)
             _line_batch(shader, aa, coords).draw(shader)
     except Exception as e:  # noqa: BLE001
         # A preview is cosmetic; never let it break the viewport draw.
