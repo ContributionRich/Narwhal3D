@@ -983,6 +983,7 @@ impl Conversation {
                                 | "narwhal_draft"
                                 | "narwhal_parameter_template"
                                 | "narwhal_parameter_answers"
+                                | "narwhal_surface_samples"
                                 | "narwhal_clearance_report"
                                 | "narwhal_curve_detail_page"
                                 | "narwhal_select"
@@ -1867,6 +1868,9 @@ impl Conversation {
         }
         if call.name == "narwhal_curve_detail_page" {
             return Ok(json!({"kind":"curve_detail_page","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_surface_samples" {
+            return Ok(json!({"kind":"surface_samples","arguments":call.arguments}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -2962,6 +2966,19 @@ pub enum Input {
         after_context: crate::clearance_report::DocumentPin,
         #[serde(default)]
         cancelled: bool,
+    },
+    SurfaceSamplePlan {
+        arguments: serde_json::Map<String, Value>,
+        domain_u: [f64; 2],
+        domain_v: [f64; 2],
+    },
+    SurfaceSamplesAssemble {
+        object_id: String,
+        domain_u: [f64; 2],
+        domain_v: [f64; 2],
+        normalized_uvs: Vec<[f64; 2]>,
+        raw_samples: Vec<f64>,
+        units: String,
     },
     Activity {
         status: String,
@@ -4265,7 +4282,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 36);
+        assert_eq!(tools.len(), 37);
         assert!(
             tools
                 .iter()

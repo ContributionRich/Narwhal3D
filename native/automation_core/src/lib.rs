@@ -44,6 +44,7 @@ pub mod retry_guidance;
 pub mod schema_sessions;
 pub mod scoped_authority;
 pub mod step_feedback;
+pub mod surface_inspection;
 pub mod surface_net_variation;
 pub mod verification;
 pub mod visual;
@@ -386,6 +387,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             after_context,
             cancelled,
         });
+    }
+    if let Input::SurfaceSamplePlan {
+        arguments,
+        domain_u,
+        domain_v,
+    } = request
+    {
+        return surface_inspection::plan_raw_uvs(&arguments, domain_u, domain_v);
+    }
+    if let Input::SurfaceSamplesAssemble {
+        object_id,
+        domain_u,
+        domain_v,
+        normalized_uvs,
+        raw_samples,
+        units,
+    } = request
+    {
+        return surface_inspection::assemble_samples(
+            &object_id,
+            domain_u,
+            domain_v,
+            &normalized_uvs,
+            &raw_samples,
+            &units,
+        );
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());

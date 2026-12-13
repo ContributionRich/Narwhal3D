@@ -109,6 +109,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_compare_candidates".into(),description:"Compare two validated narwhal_model batches without executing, staging, or approving either; syntactic diff only.".into(),parameters:crate::candidate_diff::schema()});
     tools.push(ToolDefinition{name:"narwhal_curve_detail_page".into(),description:"Page curve homogeneous control points or openNURBS knots (2 end knots omitted). Pin subsequent pages with revision_token. Read-only.".into(),parameters:crate::curve_inspection::detail_page_schema()});
     tools.push(ToolDefinition{name:"narwhal_clearance_report".into(),description:"Measure exact minimum distances for 1-16 distinct object UUID pairs against a clearance threshold in document units. Zero means touching/overlapping, never a unified solid. Duplicate/self pairs, meshes and missing objects are refused.".into(),parameters:crate::clearance_report::schema()});
+    tools.push(ToolDefinition{name:"narwhal_surface_samples".into(),description:"Sample up to 32 normalized (u,v) pairs on one untrimmed exact surface: points, raw dP/du & dP/dv, unit tangents, and normal. Read-only.".into(),parameters:crate::surface_inspection::samples_schema()});
     tools
 }
 pub fn frame_schema() -> Value {
@@ -164,6 +165,7 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     "narwhal_select",
     "narwhal_curve_detail_page",
     "narwhal_clearance_report",
+    "narwhal_surface_samples",
 ];
 
 /// Current agent surface. Legacy Box/proposal/plan schemas remain available to
@@ -194,6 +196,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_compare_candidates"
                         | "narwhal_curve_detail_page"
                         | "narwhal_clearance_report"
+                        | "narwhal_surface_samples"
                 )
         })
         .collect()
@@ -210,7 +213,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 30);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -376,6 +379,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_curve_detail_page" {
         return crate::curve_inspection::validate_detail_page(&call.arguments);
+    }
+    if call.name == "narwhal_surface_samples" {
+        return crate::surface_inspection::validate_samples(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);
