@@ -427,6 +427,14 @@ impl Content {
                     json!("distribute"),
                 ]));
             }
+            if menu == "Surface" && registered.contains("planethroughpt") {
+                rows.push(tup(vec![
+                    json!("item"),
+                    json!("Plane Through Points"),
+                    json!(""),
+                    json!("planethroughpt"),
+                ]));
+            }
             let mut additions = match field(self.menu("_SERVICE_GROUPS")?, menu) {
                 Ok(v) => tuple(v)?.clone(),
                 Err(_) => Vec::new(),

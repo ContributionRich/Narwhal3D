@@ -73,7 +73,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Edit": 52,
     "View": 14,
     "Curve": 48,
-    "Surface": 13,
+    "Surface": 14,
     "SubD": 0,
     "Solid": 19,
     "Mesh": 0,
@@ -294,7 +294,7 @@ def _():
         "menus": len(EXPECTED_MENUS),
         "source": "original",
     }, (data.REPORT, counts)
-    assert counts == {"items": 558, "separators": 21, "popups": 57}, counts
+    assert counts == {"items": 559, "separators": 21, "popups": 57}, counts
 
 
 @check("resource source retains original provenance")

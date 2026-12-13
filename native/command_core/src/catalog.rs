@@ -65,7 +65,7 @@ impl Provider {
 pub const BASE: &[&str] = &[
     "Line", "Point", "Points", "Circle", "Polyline", "Lines", "Curve", "HandleCurve",
     "InterpCrv", "CurveThroughPolyline", "CurveThroughPt", "CurveThroughSrfControlPt",
-    "TweenCurves", "Box", "Sphere", "Cylinder", "Cone", "Rectangle", "Plane", "Ellipse",
+    "TweenCurves", "Box", "Sphere", "Cylinder", "Cone", "Rectangle", "Plane", "PlaneThroughPt", "Ellipse",
     "Polygon", "Arc", "Conic", "Parabola", "Parabola3Pt", "Hyperbola", "Catenary", "Helix",
     "Spiral", "ExtrudeCrv", "Revolve", "Loft", "Offset", "Move", "Rotate", "Scale", "Copy",
     "Array", "CopyToClipboard", "Cut", "Paste", "Rotate3D", "Scale1D", "Scale2D", "Orient",

@@ -19,6 +19,7 @@ cylinder	Cylinder	CylinderCmd	commands
 cone	Cone	ConeCmd	commands
 rectangle	Rectangle	RectangleCmd	commands
 plane	Plane	PlaneCmd	commands
+planethroughpt	PlaneThroughPt	PlaneThroughPtCmd	commands
 ellipse	Ellipse	EllipseCmd	commands
 polygon	Polygon	PolygonCmd	commands
 arc	Arc	ArcCmd	commands

@@ -19,6 +19,7 @@ cylinder	Cylinder	CylinderCmd
 cone	Cone	ConeCmd
 rectangle	Rectangle	RectangleCmd
 plane	Plane	PlaneCmd
+planethroughpt	PlaneThroughPt	PlaneThroughPtCmd
 ellipse	Ellipse	EllipseCmd
 polygon	Polygon	PolygonCmd
 arc	Arc	ArcCmd
