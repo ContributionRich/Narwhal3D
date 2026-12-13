@@ -720,6 +720,160 @@ fn plan_v1_validate_catches_version_and_invariant_violations() {
 }
 
 #[test]
+fn plan_v1_validate_rejects_invalid_mode_transitions_for_both_operations() {
+    let make_plan = |operation: ModeSwapOperationV1, patch: ModePatchV1| PlanV1 {
+        schema_version: SCHEMA_VERSION,
+        correlation: corr(41, 1, DOC_D, 7),
+        expected_operands: Vec::new(),
+        consume_ids: Vec::new(),
+        history_intent: HistoryIntentV1::ExistingSingleRecordOnApply,
+        family: FamilyPlanV1::ModeSwap {
+            operation,
+            patches: vec![patch],
+        },
+    };
+
+    // Valid literal transitions for both operations.
+    for (op, old_mode, new_mode) in [
+        (
+            ModeSwapOperationV1::HideSwap,
+            ObjectModeV1::Normal,
+            ObjectModeV1::Hidden,
+        ),
+        (
+            ModeSwapOperationV1::HideSwap,
+            ObjectModeV1::Hidden,
+            ObjectModeV1::Normal,
+        ),
+        (
+            ModeSwapOperationV1::LockSwap,
+            ObjectModeV1::Normal,
+            ObjectModeV1::Locked,
+        ),
+        (
+            ModeSwapOperationV1::LockSwap,
+            ObjectModeV1::Locked,
+            ObjectModeV1::Normal,
+        ),
+    ] {
+        make_plan(
+            op,
+            ModePatchV1 {
+                id: ID_A,
+                expected_old_mode: old_mode,
+                new_mode,
+            },
+        )
+        .validate()
+        .expect("valid transition must validate");
+    }
+
+    // Invalid HideSwap transitions: excluded Locked mode and wrong Locked destination.
+    for (id, old_mode, new_mode, label) in [
+        (
+            [1u8; 16],
+            ObjectModeV1::Locked,
+            ObjectModeV1::Hidden,
+            "HideSwap excluded Locked -> Hidden",
+        ),
+        (
+            ID_C,
+            ObjectModeV1::Locked,
+            ObjectModeV1::Normal,
+            "HideSwap excluded Locked -> Normal",
+        ),
+        (
+            ID_C,
+            ObjectModeV1::Locked,
+            ObjectModeV1::Locked,
+            "HideSwap excluded Locked -> Locked",
+        ),
+        (
+            ID_A,
+            ObjectModeV1::Normal,
+            ObjectModeV1::Locked,
+            "HideSwap wrong destination Normal -> Locked",
+        ),
+        (
+            ID_B,
+            ObjectModeV1::Hidden,
+            ObjectModeV1::Locked,
+            "HideSwap wrong destination Hidden -> Locked",
+        ),
+        (
+            ID_B,
+            ObjectModeV1::Hidden,
+            ObjectModeV1::Hidden,
+            "HideSwap no-op Hidden -> Hidden",
+        ),
+    ] {
+        let err = make_plan(
+            ModeSwapOperationV1::HideSwap,
+            ModePatchV1 {
+                id,
+                expected_old_mode: old_mode,
+                new_mode,
+            },
+        )
+        .validate()
+        .expect_err(label);
+        assert_eq!(err.code, ErrorCodeV1::InvalidIdentity, "{label}");
+    }
+
+    // Invalid LockSwap transitions: excluded Hidden mode and wrong Hidden destination.
+    for (id, old_mode, new_mode, label) in [
+        (
+            [1u8; 16],
+            ObjectModeV1::Hidden,
+            ObjectModeV1::Locked,
+            "LockSwap excluded Hidden -> Locked",
+        ),
+        (
+            ID_B,
+            ObjectModeV1::Hidden,
+            ObjectModeV1::Normal,
+            "LockSwap excluded Hidden -> Normal",
+        ),
+        (
+            ID_B,
+            ObjectModeV1::Hidden,
+            ObjectModeV1::Hidden,
+            "LockSwap excluded Hidden -> Hidden",
+        ),
+        (
+            ID_A,
+            ObjectModeV1::Normal,
+            ObjectModeV1::Hidden,
+            "LockSwap wrong destination Normal -> Hidden",
+        ),
+        (
+            ID_C,
+            ObjectModeV1::Locked,
+            ObjectModeV1::Hidden,
+            "LockSwap wrong destination Locked -> Hidden",
+        ),
+        (
+            ID_C,
+            ObjectModeV1::Locked,
+            ObjectModeV1::Locked,
+            "LockSwap no-op Locked -> Locked",
+        ),
+    ] {
+        let err = make_plan(
+            ModeSwapOperationV1::LockSwap,
+            ModePatchV1 {
+                id,
+                expected_old_mode: old_mode,
+                new_mode,
+            },
+        )
+        .validate()
+        .expect_err(label);
+        assert_eq!(err.code, ErrorCodeV1::InvalidIdentity, "{label}");
+    }
+}
+
+#[test]
 fn resource_bounds_exact_admission_and_plus_one_rejection() {
     // 1. Exact record bound (MAX_RECORDS = 65_536) succeeds, MAX_RECORDS + 1 fails.
     let mut exact_objects: Vec<DocumentObjectFactV1> = (0..MAX_RECORDS)

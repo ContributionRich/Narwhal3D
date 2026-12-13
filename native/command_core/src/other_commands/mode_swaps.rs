@@ -641,7 +641,7 @@ pub mod v1 {
                 ));
             }
 
-            let FamilyPlanV1::ModeSwap { patches, .. } = &self.family;
+            let FamilyPlanV1::ModeSwap { operation, patches } = &self.family;
             if patches.is_empty() {
                 return Err(ErrorV1::new(
                     ErrorCodeV1::InvalidIdentity,
@@ -702,12 +702,15 @@ pub mod v1 {
                         false,
                     ));
                 }
-                if patch.expected_old_mode == patch.new_mode {
+                if target_mode(*operation, patch.expected_old_mode) != Some(patch.new_mode) {
                     return Err(ErrorV1::new(
                         ErrorCodeV1::InvalidIdentity,
                         Some(self.correlation),
                         FamilyFieldV1::Patches,
-                        "mode patch expected_old_mode and new_mode must differ",
+                        format!(
+                            "mode patch {:?} -> {:?} is invalid for {:?}",
+                            patch.expected_old_mode, patch.new_mode, operation
+                        ),
                         false,
                     ));
                 }
