@@ -1128,6 +1128,21 @@ impl Conversation {
         lookup["recovery_advice"] = json!(advice);
         Ok(lookup)
     }
+    pub fn cancel_external_modeling(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || !binding.allow_reads {
+            return Err("modeling_context_stale");
+        }
+        crate::modeling_cancel::validate_request_id(&request_id)?;
+        let outcome = self
+            .modeling
+            .cancel_pending(self.id, self.generation, &request_id)?;
+        self.sync_receipt_timeline();
+        Ok(outcome.to_json())
+    }
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)
     }
@@ -2236,6 +2251,10 @@ pub enum Input {
         context: crate::modeling::Context,
     },
     ExternalModelingResult {
+        binding: Binding,
+        request_id: String,
+    },
+    CancelExternalModeling {
         binding: Binding,
         request_id: String,
     },

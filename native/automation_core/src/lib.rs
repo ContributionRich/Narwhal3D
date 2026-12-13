@@ -16,6 +16,7 @@ pub mod http_transport;
 pub mod json;
 pub mod mcp_launch_resolution;
 pub mod modeling;
+pub mod modeling_cancel;
 pub mod modeling_quality;
 pub mod pinned_reads;
 pub mod plan;
@@ -326,6 +327,10 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_modeling_result(binding, request_id),
+        Input::CancelExternalModeling {
+            binding,
+            request_id,
+        } => conversation.cancel_external_modeling(binding, request_id),
         Input::ModelingMode { mode } => conversation.modeling_mode(mode),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),

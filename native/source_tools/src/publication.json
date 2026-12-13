@@ -823,8 +823,8 @@
       "native/ui_core/src/sidebar_layout.rs",
       "native/ui_core/src/sidebar_layout_ffi.rs",
       "native/ui_core/src/sidebar_layout_tests.rs",
-    "native/ui_core/src/ui_subobject_preview_snapshot.rs",
-    "native/ui_core/tests/ui_subobject_preview_snapshot.rs",
+      "native/ui_core/src/ui_subobject_preview_snapshot.rs",
+      "native/ui_core/tests/ui_subobject_preview_snapshot.rs",
       "native/ui_core/tests/data/curve_pass_golden.json",
       "native/ui_core/tests/data/curve_pass_golden.provenance.json",
       "native/ui_core/src/rebuild_popup.rs",
@@ -2433,7 +2433,9 @@
       "native/pure_core/src/preview_compute_rotate3d.rs",
       "native/pure_core/tests/preview_compute_rotate3d.rs",
       "native/pure_core/tests/preview_compute_catenary.rs",
-      "native/pure_core/src/preview_compute_catenary.rs"
+      "native/pure_core/src/preview_compute_catenary.rs",
+      "native/automation_core/src/modeling_cancel.rs",
+      "native/automation_core/tests/wave30_cancel_pending.rs"
     ]
   },
   "RUNTIME_FILES": {
