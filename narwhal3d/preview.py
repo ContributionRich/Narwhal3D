@@ -37,6 +37,7 @@ Nothing else needs to change because `ui.py` dispatches through that table.
 """
 from __future__ import annotations
 
+import logging
 import math
 
 #: how many segments a previewed full circle is drawn with. Enough to read as a
@@ -1963,6 +1964,14 @@ PREVIEWS_WITH_DOC = {
 }
 
 
+_preview_refusal = None
+
+
+def last_preview_refusal():
+    """Why the last `segments(...)` call refused/failed to build a preview, or None."""
+    return _preview_refusal
+
+
 def segments(name, args, cursor, plane, resolve=None, cmd=None):
     """The wireframe to draw for command `name`. Always returns a list.
 
@@ -1971,8 +1980,14 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
 
     Unknown commands, a missing cursor, or a command with no preview all yield
     ``[]`` -- "draw nothing" -- so adding previews can never break a command that
-    does not have one.
+    does not have one. Any preview exception (including required-native
+    ``NativePreviewError`` / ``PreviewInputError``) is still safely caught as ``[]`` while recording a named
+    diagnostic in :func:`last_preview_refusal` and logging a warning on
+    ``narwhal3d.preview`` so an active failure is distinguishable from an ordinary
+    empty stage.
     """
+    global _preview_refusal
+    _preview_refusal = None
     if not name or cursor is None or plane is None:
         return []
     key = str(name).lower()
@@ -1981,6 +1996,10 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
     doc_fn = PREVIEWS_WITH_DOC.get(key)
     if fn is None and cmd_fn is None and doc_fn is None:
         return []
+    try:
+        from .native_preview import NativePreviewError
+    except ImportError:          # loaded standalone (tests / probes)
+        from native_preview import NativePreviewError
     try:
         variant = (_variant_preview(key, list(args or []), cursor, plane, cmd, resolve=resolve)
                    if cmd is not None else None)
@@ -1996,8 +2015,13 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
             out = doc_fn(args or [], tuple(cursor), plane, resolve, cmd=cmd)
         else:
             out = fn(args or [], tuple(cursor), plane)
-    except Exception:  # noqa: BLE001
-        # A preview is cosmetic: never let it break the command it is previewing.
+    except Exception as exc:  # noqa: BLE001
+        # A preview is cosmetic: never let it break the command it is previewing,
+        # but record and log named refusals/failures so an active failed preview
+        # is never indistinguishable from an ordinary empty stage.
+        reason = f"{key}: {type(exc).__name__}: {exc}"
+        _preview_refusal = reason
+        logging.getLogger("narwhal3d.preview").warning("%s", reason)
         return []
     return [p for p in (out or []) if p and len(p) >= 2]
 
