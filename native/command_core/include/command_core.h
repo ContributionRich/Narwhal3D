@@ -47,6 +47,9 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end, 3Point, Copy, XAxis/YAxis/ZAxis, Object */
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
+/* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
+ * 14 Box, 15 Cylinder, 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 19 Polygon, 20 BooleanUnion,
+ * 21 BooleanDifference, 22 BooleanIntersection, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -81,6 +84,10 @@ extern "C" {
  * bounding-box centre rather than scaling its geometry. */
 #define NC_EFFECT_RIGID_TRANSFORM_OBJECTS 13u /* in place; APPLIED as TRANSLATE ("Moved <n> object(s) rigidly") */
 #define NC_EFFECT_COPY_RIGID_TRANSFORMED 14u  /* copies; APPLIED as COPY_OBJECTS ("Moved <n> copy(ies) rigidly: <names>") */
+/* RESERVED effect kinds, never emitted yet: 15 CREATE_BOX, 16 CREATE_CYLINDER, 17 CREATE_ARC,
+ * 18 CREATE_ELLIPSE, 19 EXTRUDE_CRV, 20 CREATE_POLYGON, 21 CREATE_POLYGON_POLYLINE,
+ * 22 BOOLEAN_UNION, 23 BOOLEAN_DIFFERENCE, 24 BOOLEAN_INTERSECTION, 25 CREATE_LOFT,
+ * 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 

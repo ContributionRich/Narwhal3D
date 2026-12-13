@@ -425,6 +425,42 @@ pub enum Transition {
     Failed = 5,
 }
 
+/// C ABI numbers RESERVED for command families still under review (gate 31, OURS). They are
+/// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
+/// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
+/// moves its row out of these tables; the numbering is written down in the crate README.
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
+    (14, "Box"),
+    (15, "Cylinder"),
+    (16, "Arc"),
+    (17, "Ellipse"),
+    (18, "ExtrudeCrv"),
+    (19, "Polygon"),
+    (20, "BooleanUnion"),
+    (21, "BooleanDifference"),
+    (22, "BooleanIntersection"),
+    (23, "Loft"),
+    (24, "FilletEdge"),
+    (25, "ChamferEdge"),
+];
+
+/// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
+    (15, "CreateBox"),
+    (16, "CreateCylinder"),
+    (17, "CreateArc"),
+    (18, "CreateEllipse"),
+    (19, "ExtrudeCrv"),
+    (20, "CreatePolygon"),
+    (21, "CreatePolygonPolyline"),
+    (22, "BooleanUnion"),
+    (23, "BooleanDifference"),
+    (24, "BooleanIntersection"),
+    (25, "CreateLoft"),
+    (26, "FilletEdges"),
+    (27, "ChamferEdges"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum EffectKind {

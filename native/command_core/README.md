@@ -250,6 +250,31 @@ for `preview.segments`, so the rubber-band preview renders in native mode too. O
 non-finite circle (a radius that overflows) is refused ("Circle: the circle is not finite");
 Python builds a non-finite curve.
 
+## Reserved ABI numbers (gate 31)
+
+Several command-family PRs (#562/#610 Box, #563/#611 Cylinder, #607 Arc, #608 Ellipse,
+#609 ExtrudeCrv, #612 Polygon, #613 Boolean, #617 Loft, #618 Fillet/Chamfer) each claimed
+`NC_COMMAND` 14 and `NC_EFFECT` 13, and effect kinds 13 and 14 already belong to the
+base's rigid transforms. The numbers below are reserved so they can land in any order. They
+are **not implemented**: `CommandId::from_raw` refuses them, so `nc_session_create` returns
+`NC_UNSUPPORTED`, and no session emits a reserved effect kind. A PR that implements a
+family adds its variant with exactly this value and removes its rows from
+`RESERVED_COMMAND_IDS` / `RESERVED_EFFECT_KINDS` in `src/engine.rs`.
+
+| Family | `NC_COMMAND_*` | `NC_EFFECT_*` |
+|---|---|---|
+| Box | 14 `BOX` | 15 `CREATE_BOX` |
+| Cylinder | 15 `CYLINDER` | 16 `CREATE_CYLINDER` |
+| Arc | 16 `ARC` | 17 `CREATE_ARC` |
+| Ellipse | 17 `ELLIPSE` | 18 `CREATE_ELLIPSE` |
+| ExtrudeCrv | 18 `EXTRUDE_CRV` | 19 `EXTRUDE_CRV` |
+| Polygon | 19 `POLYGON` | 20 `CREATE_POLYGON`, 21 `CREATE_POLYGON_POLYLINE` |
+| Boolean | 20 `BOOLEAN_UNION`, 21 `BOOLEAN_DIFFERENCE`, 22 `BOOLEAN_INTERSECTION` | 22 `BOOLEAN_UNION`, 23 `BOOLEAN_DIFFERENCE`, 24 `BOOLEAN_INTERSECTION` |
+| Loft | 23 `LOFT` | 25 `CREATE_LOFT` |
+| Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
+
+The next free values are command 26 and effect kind 28.
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

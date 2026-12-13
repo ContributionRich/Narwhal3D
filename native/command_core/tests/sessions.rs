@@ -3579,3 +3579,52 @@ fn mirror_object_prompts_refusals_and_resolves_via_host_plane() {
 // MEASURED in the reference CAD application (#397): each step lists only its own options.
 
 // The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+
+// ------------------------------------------------------------------ Reserved ABI numbers
+// OURS (gate 31): command IDs and effect kinds reserved for families still under review.
+// Each is refused until implemented, none collides with a value the header defines, and the
+// two tables are strictly increasing and contiguous from the first free value.
+#[test]
+fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
+    use narwhal_command_core::engine::{CommandId, RESERVED_COMMAND_IDS, RESERVED_EFFECT_KINDS};
+    let header = include_str!("../include/command_core.h");
+    let defined = |prefix: &str| -> Vec<u32> {
+        header
+            .lines()
+            .filter_map(|l| l.strip_prefix("#define "))
+            .filter(|l| l.starts_with(prefix))
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .filter_map(|v| v.strip_suffix('u').and_then(|v| v.parse().ok()))
+            .collect()
+    };
+    let commands = defined("NC_COMMAND_");
+    let effects = defined("NC_EFFECT_");
+    // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
+    // implemented family keeps its reserved number and nobody can claim a reserved one.
+    for (table, used, last) in [
+        (RESERVED_COMMAND_IDS, &commands, 25),
+        (RESERVED_EFFECT_KINDS, &effects, 27),
+    ] {
+        let mut all: Vec<u32> = used.clone();
+        for &(value, name) in table {
+            assert!(
+                !used.contains(&value),
+                "{name}={value} collides with the header"
+            );
+            all.push(value);
+        }
+        all.sort_unstable();
+        assert_eq!(all, (1..=last).collect::<Vec<u32>>());
+    }
+    for &(id, name) in RESERVED_COMMAND_IDS {
+        assert_eq!(
+            CommandId::from_raw(id),
+            None,
+            "{name} is reserved, not implemented"
+        );
+        let mut b = Buffers::new(256);
+        let mut r = b.record();
+        let result = unsafe { nc_session_create(&config(id, 1), &mut r) };
+        assert_eq!(result.status, UNSUPPORTED, "{name} ({id})");
+    }
+}
