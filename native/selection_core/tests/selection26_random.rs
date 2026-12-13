@@ -1287,7 +1287,6 @@ const NEAREST_CURVE_CAPTURE_SHA256: &str =
     "e3ac5c4eb95dfc6372fa778f2b958f6a44ea38b0419bd2e9ee1d75b0f6fbc130";
 const NEAREST_CURVE_CAPTURE_ROWS: usize = 100;
 
-
 fn parse_and_verify_nearest_curve_capture(raw: &[u8]) -> Result<Vec<(i64, f64)>, String> {
     if raw.len() != NEAREST_CURVE_CAPTURE_LEN {
         return Err(format!(
