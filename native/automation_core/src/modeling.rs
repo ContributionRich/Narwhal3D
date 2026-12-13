@@ -1152,7 +1152,10 @@ impl Gate {
                 });
             return Err("modeling_context_stale");
         }
-        let record = self.records.get_mut(&ticket.call_id).ok_or("unknown_modeling_ticket")?;
+        let record = self
+            .records
+            .get_mut(&ticket.call_id)
+            .ok_or("unknown_modeling_ticket")?;
         if matches!(record.state, State::Awaiting | State::Approved)
             && let Err(violation) =
                 self.scope
@@ -1165,11 +1168,17 @@ impl Gate {
                 is_error: true,
                 output: violation.to_tool_output(),
             });
-            self.timeline_events.push(crate::receipt_timeline::ModelingTransition {
-                call_id: ticket.call_id.clone(), state: State::Finished, confirmed: false,
-                transition: "scope_refused", code: Some(code), object_ids: Vec::new(),
-                undo_performed: false, undo_serial: None,
-            });
+            self.timeline_events
+                .push(crate::receipt_timeline::ModelingTransition {
+                    call_id: ticket.call_id.clone(),
+                    state: State::Finished,
+                    confirmed: false,
+                    transition: "scope_refused",
+                    code: Some(code),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
             self.last_scope_violation = Some(*violation);
             return Err(code);
         }
@@ -1696,6 +1705,9 @@ pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 pub fn mcp_schema(name: &str) -> Value {
+    if name == "narwhal.revolved_profile_design" {
+        return crate::revolved_profile_design::mcp_schema();
+    }
     match name {
         "narwhal.capture_view" => crate::visual::mcp_schema(false),
         "narwhal.capture_view_result" => crate::visual::mcp_schema(true),
@@ -1728,6 +1740,9 @@ pub fn mcp_schema(name: &str) -> Value {
     }
 }
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if name == "narwhal.revolved_profile_design" {
+        return crate::revolved_profile_design::validate_mcp(args);
+    }
     if name == "narwhal.receipt_timeline" {
         return crate::receipt_timeline::validate_arguments(args);
     }

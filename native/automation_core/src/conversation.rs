@@ -130,6 +130,7 @@ pub struct Conversation {
     provider_recovery_enabled: bool,
     compatible_short_reasoning: bool,
     provider_retries_spent: u8,
+    design_derivations: std::collections::HashMap<String, Value>,
     modeling_failures: std::collections::BTreeMap<String, ToolResult>,
     visual_permits: HashSet<String>,
     exports: crate::export_action::Gate,
@@ -182,6 +183,7 @@ impl Conversation {
             provider_recovery_enabled: false,
             compatible_short_reasoning: false,
             provider_retries_spent: 0,
+            design_derivations: std::collections::HashMap::new(),
             modeling_failures: std::collections::BTreeMap::new(),
             visual_permits: HashSet::new(),
             exports: crate::export_action::Gate::default(),
@@ -242,6 +244,7 @@ impl Conversation {
         self.box_gate.clear();
         self.modeling.clear();
         self.modeling_failures.clear();
+        self.design_derivations.clear();
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
@@ -550,6 +553,11 @@ impl Conversation {
         let (tools, schema_pin) = if self.fixture_primitives && reads_allowed {
             let mut tools = tools;
             let mut schema_pin = schema_pin;
+            tools.retain(|tool| tool.name != crate::revolved_profile_design::TOOL_NAME);
+            schema_pin.tool_count = tools.len();
+            schema_pin
+                .allowed_tools
+                .retain(|name| name != crate::revolved_profile_design::TOOL_NAME);
             let fixtures = catalog::primitive_fixture_definitions();
             schema_pin.tool_count = schema_pin.tool_count.saturating_add(fixtures.len());
             if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
@@ -835,6 +843,7 @@ impl Conversation {
                     || !matches!(
                         call.name.as_str(),
                         "narwhal_model"
+                            | "narwhal_revolved_profile_design"
                             | "narwhal_inspect"
                             | "narwhal_measure"
                             | "narwhal_capture_view"
@@ -924,6 +933,20 @@ impl Conversation {
             self.calls_schema_pin = Some(schema_pin.clone());
         }
         Ok(reply)
+    }
+    pub fn external_revolved_profile_design(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        design: crate::revolved_profile_design::MeridianDesign,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        let batch = design.compile(context.tolerance)?;
+        let derivation = design.derivation();
+        let mut descriptor = self.external_modeling(binding, request_id.clone(), batch, context)?;
+        descriptor["derivation"] = derivation.clone();
+        self.design_derivations.insert(request_id, derivation);
+        Ok(descriptor)
     }
     pub fn external_modeling(
         &mut self,
@@ -1371,11 +1394,23 @@ impl Conversation {
         if let Some(result) = self.modeling_failures.get(&call_id) {
             return Ok(json!({"status":"modeling_rejected","result":result}));
         }
-        if resolved["kind"] != "modeling_batch" {
+        let (batch, derivation) = if resolved["kind"] == "revolved_profile_design" {
+            let design: crate::revolved_profile_design::MeridianDesign =
+                serde_json::from_value(resolved["arguments"].clone())
+                    .map_err(|_| "invalid_meridian_design")?;
+            (
+                design.compile(context.tolerance)?,
+                Some(design.derivation()),
+            )
+        } else if resolved["kind"] == "modeling_batch" {
+            (
+                serde_json::from_value(resolved["arguments"].clone())
+                    .map_err(|_| "invalid_modeling_batch")?,
+                None,
+            )
+        } else {
             return Err("not_a_modeling_call");
-        }
-        let batch = serde_json::from_value(resolved["arguments"].clone())
-            .map_err(|_| "invalid_modeling_batch")?;
+        };
         match self.modeling.stage_with_constraints(
             owner,
             call_id.clone(),
@@ -1383,7 +1418,11 @@ impl Conversation {
             context,
             constraints,
         ) {
-            Ok(descriptor) => {
+            Ok(mut descriptor) => {
+                if let Some(derivation) = derivation {
+                    descriptor["derivation"] = derivation.clone();
+                    self.design_derivations.insert(call_id, derivation);
+                }
                 self.sync_receipt_timeline();
                 Ok(descriptor)
             }
@@ -1464,7 +1503,11 @@ impl Conversation {
             .modeling
             .consume_with_constraints(&ticket, &current, expected_constraints);
         self.sync_receipt_timeline();
-        out
+        let mut out = out?;
+        if let Some(derivation) = self.design_derivations.get(&ticket.call_id) {
+            out["derivation"] = derivation.clone();
+        }
+        Ok(out)
     }
     pub fn modeling_publication(
         &mut self,
@@ -1474,7 +1517,14 @@ impl Conversation {
         is_error: bool,
     ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &ticket.owner)?;
+        if !is_error
+            && let Some(derivation) = self.design_derivations.get(&ticket.call_id)
+            && output.get("derivation") != Some(derivation)
+        {
+            return Err("modeling_derivation_mismatch");
+        }
         let out = self.modeling.publication(&ticket, output, is_error);
+
         self.sync_receipt_timeline();
         out
     }
@@ -1558,6 +1608,9 @@ impl Conversation {
         }
         if call.name == "narwhal_propose_circle" {
             return Ok(json!({"kind":"proposal_only","arguments":call.arguments}));
+        }
+        if call.name == crate::revolved_profile_design::TOOL_NAME {
+            return Ok(json!({"kind":"revolved_profile_design","arguments":call.arguments}));
         }
         if call.name == "narwhal_model" {
             return Ok(json!({"kind":"modeling_batch","arguments":call.arguments}));
@@ -2098,7 +2151,10 @@ impl Conversation {
                 if result.output != expected.output || result.is_error != expected.is_error {
                     return Err("modeling_result_mismatch");
                 }
-            } else if call.name == "narwhal_model" {
+            } else if matches!(
+                call.name.as_str(),
+                "narwhal_model" | "narwhal_revolved_profile_design"
+            ) {
                 self.modeling.check_result(&token, result)?;
             } else if call.name == "narwhal_export" {
                 self.exports.verify(&token, result)?;
@@ -2600,6 +2656,16 @@ pub enum Input {
     ValidateModelingMcp {
         name: String,
         arguments: serde_json::Map<String, Value>,
+    },
+    ExternalRevolvedProfileDesign {
+        binding: Binding,
+        request_id: String,
+        design: crate::revolved_profile_design::MeridianDesign,
+        context: crate::modeling::Context,
+    },
+    CompileRevolvedProfileDesign {
+        design: crate::revolved_profile_design::MeridianDesign,
+        tolerance: f64,
     },
     ExternalModeling {
         binding: Binding,
@@ -3780,7 +3846,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 28);
+        assert_eq!(tools.len(), 29);
         assert!(
             tools
                 .iter()

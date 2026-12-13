@@ -100,6 +100,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(crate::surface_net_variation::definition());
     tools.push(ToolDefinition{name:"narwhal_reconcile_resume".into(),description:"Read-only reconciliation report for a stale resume capsule against current reads; never carries authority or proves unchanged geometry.".into(),parameters:crate::resume_reconciliation::tool_schema()});
     tools.push(ToolDefinition{name:"narwhal_draft".into(),description:"Edit, fork, inspect, list or discard session-owned modeling batch drafts (max 8, 48 KiB) with compare-and-swap revisions. Never approves or mutates document; submit Batch to narwhal_model.".into(),parameters:crate::candidate_workspace::schema()});
+    tools.push(crate::revolved_profile_design::definition());
     tools
 }
 pub fn frame_schema() -> Value {
@@ -155,6 +156,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                     tool.name.as_str(),
                     "narwhal_export"
                         | "narwhal_model"
+                        | "narwhal_revolved_profile_design"
                         | "narwhal_inspect"
                         | "narwhal_measure"
                         | "narwhal_capture_view"
@@ -180,7 +182,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 22);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
@@ -291,6 +293,11 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_measure" {
         return validate_measurement(&call.arguments);
+    }
+    if call.name == crate::revolved_profile_design::TOOL_NAME {
+        return crate::revolved_profile_design::parse(&call.arguments)?
+            .compile(0.0)
+            .map(|_| ());
     }
     if call.name == "narwhal_model" {
         let batch: crate::modeling::Batch =

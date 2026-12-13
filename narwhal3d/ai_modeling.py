@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft'))
+    modeling_tools = frozenset(('narwhal.revolved_profile_design', 'narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -166,7 +166,8 @@ class ModelingReader:
                                         request_id=arguments.get('request_id'), status='busy')
             return dict(status='busy', applied=False, recovery_advice=advice)
         try:
-            descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
+            descriptor = workflow._exchange(dict(op=('external_revolved_profile_design'
+                if tool == 'narwhal.revolved_profile_design' else 'external_modeling'), binding=binding,
                 context=context(self._app, doc), **arguments))
         except ai_assistant.WorkflowUnavailable as exc:
             native_code = str(exc) or 'modeling_replayed_or_unavailable'
@@ -1463,6 +1464,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         output = dict(applied=True, label=batch['label'], objects=output_objects,
                       units=expected['units'], undo='AI ' + batch['label'], undo_serial=serial,
                       assembly=len(output_objects) > 1, visual_quality_evaluated=False)
+        if 'derivation' in consumed:
+            output['derivation'] = consumed['derivation']
         receipt_check = dict(op='check_modeling_receipt', batch=batch, output=output,
                              tolerance=expected['tolerance'], require_planar=consumed['require_planar'])
         if consumed.get('constraints') is not None:
