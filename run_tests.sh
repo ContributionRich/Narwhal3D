@@ -749,6 +749,7 @@ PURE_SUITES=(
     spike/test_pipe_options.py
     spike/test_purge_groups.py
     spike/test_matchcrvdir.py
+    spike/test_flip_dir.py
     spike/test_gumball_align_object.py
     spike/test_gumball_rotate_view.py
     spike/test_loft_closed_point.py

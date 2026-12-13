@@ -131,6 +131,8 @@ RECIPE_KINDS = {
     # A shape extruded straight (ExtrudeSrf): `a` is the operand's recipe, `dir` the
     # full extrusion vector; `both` = BothSides, `solid` = Solid (a face -> a closed solid).
     "prism": ("a", "dir"),
+    # Flip / Dir: reverse an open surface/polysurface or curve natively, refusing closed solids.
+    "reverse": ("a",),
     # Intersect InfinitePlane: the unbounded face on the plane of `a`'s ONE planar face.
     "infinite_plane": ("a",),
     # ExtrudeCrv / ExtrudeSrf ToBoundary: exact OCCT boolean split against `boundary`.
@@ -838,6 +840,19 @@ def transform(shape, matrix, *, recognise=True):
         raise
     except Exception as e:  # noqa: BLE001
         raise KernelError(f"could not transform the solid: {e}") from e
+
+
+def reverse(shape):
+    """Reverse an open OCCT surface/polysurface or curve natively, refusing closed solids.
+
+    NATIVE: the operand travels as an exact `native_master` snapshot inside a transient
+    `reverse` recipe, so live reversal, save/reload replay, and topology refusal run the
+    exact same C++ code.
+    """
+    _need()
+    if shape is None:
+        raise KernelError("has no exact shape to reverse")
+    return from_recipe({"kind": "reverse", "a": native_master_recipe(shape)})
 
 
 def is_similarity(m, tol=1e-12):
