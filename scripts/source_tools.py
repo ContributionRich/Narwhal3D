@@ -81,6 +81,11 @@ _CONFIG = _rpc('config')
 globals().update(_CONFIG)
 
 
+def rpc(op, **arguments):
+    # Generic transport for callers whose portable engine already lives in Rust.
+    return _rpc(op, **arguments)
+
+
 def public_files():
     return _rpc('public_files')
 
