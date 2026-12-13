@@ -233,6 +233,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_automation_mcp.py",
     "spike/test_automation_modern.py",
     "spike/test_mcp_visual_consent.py",
+    "spike/test_ai_organic_control_net.py",
     "spike/test_automation_native.py",
     "spike/test_automation_startup.py",
     "spike/test_group_discovery.py",
