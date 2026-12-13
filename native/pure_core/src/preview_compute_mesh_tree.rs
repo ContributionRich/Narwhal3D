@@ -5,7 +5,7 @@
 //!
 //! Builds `MeshPart`-compatible preorder arrays and flat owned payload buffers
 //! matching `native/host_core/src/scene.rs` (`MeshPart` / `nh_scene_mesh_check`).
-//! Python retains only the ctypes handoff and caller-buffer lifetime handle.
+//! Python retains only the ctypes hand-over and caller-buffer lifetime handle.
 
 use std::mem::size_of;
 use std::ptr;
