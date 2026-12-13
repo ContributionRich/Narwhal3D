@@ -45,13 +45,16 @@ def add_circle(ctx, center, radius):
     return ctx.add_geometry(bridge.make_circle(center, radius), "Circle")[1]
 
 
-def extrusion_state(names, distance=5.0):
-    return {
+def extrusion_state(names, distance=5.0, mode=None):
+    st = {
         "total": float(distance),
         "axis_dir": (0.0, 0.0, 1.0),
         "extrude": ("objects", list(names)),
         "ext_t": 0.0,
     }
+    if mode is not None:
+        st["mode"] = mode
+    return st
 
 
 print("-- nested selected curves become one hollow Gumball extrusion --")
@@ -283,6 +286,121 @@ for error in (bridge.NonUniformTransformError("synthetic exact-scale refusal"),
           "failed commit restores preview display and leaves document/profile unchanged")
     check(ui._gumball_drag is None and not ctx.undo.recording,
           "failed release clears drag and closes undo transaction")
+
+print("\n-- issue #347: Gumball extrude handle Ctrl-drag open extrude --")
+import rhino3dm as r3  # noqa: E402
+
+check(gumball.drag_mode(gumball.EXTRUDE_HANDLE, ctrl=True) == gumball.EXTRUDE_OPEN
+      and gumball.mode_is_implemented(gumball.EXTRUDE_OPEN),
+      "EXTRUDE_HANDLE + Ctrl routes to implemented EXTRUDE_OPEN")
+check(gumball.drag_mode(gumball.EXTRUDE_HANDLE, shift=True) == gumball.EXTRUDE_BOTH
+      and not gumball.mode_is_implemented(gumball.EXTRUDE_BOTH),
+      "EXTRUDE_HANDLE + Shift (Both Sides) stays refused")
+
+ctx = reset()
+circle = add_circle(ctx, (0.0, 0.0, 0.0), 2.0)
+circle_before = curve_points(ctx, circle)
+ctx.select_by_names([circle])
+ctx.undo.clear()
+st_open = extrusion_state([circle], distance=5.0, mode=gumball.EXTRUDE_OPEN)
+ctx.begin_undo("Gumball open extrude")
+msg_open = ui._extrude_commit(st_open)
+ctx.end_undo()
+made_open = [f.Attributes.Name for f in ctx.model.file.Objects if f.Attributes.Name != circle]
+check(len(made_open) == 1 and curve_points(ctx, circle) == circle_before,
+      "Ctrl-drag circle adds one object and leaves circle unchanged", msg_open)
+open_geom = ctx.geom_by_name(made_open[0])
+open_master = kernel.master_of(open_geom)
+open_recipe = kernel.recipe_of(open_geom)
+expected_open_area = 2.0 * math.pi * 2.0 * 5.0
+check(open_master is not None
+      and occt.face_types(open_master) == {"CYLINDER": 1}
+      and not getattr(open_geom, "IsSolid", False)
+      and not occt.is_airtight(open_master)
+      and abs(occt.mass_properties(open_master, False)["area"] - expected_open_area) < 1e-6,
+      "Ctrl-drag circle r=2 by 5 gives open {CYLINDER:1}, IsSolid False, area 20*pi")
+check(open_recipe is not None and open_recipe.get("solid") is False,
+      "open circle extrusion recipe records solid=False", open_recipe)
+rebuilt_open = occt.from_recipe(open_recipe) if open_recipe else None
+check(rebuilt_open is not None
+      and occt.face_types(rebuilt_open) == {"CYLINDER": 1}
+      and not occt.is_airtight(rebuilt_open)
+      and abs(occt.mass_properties(rebuilt_open, False)["area"] - expected_open_area) < 1e-6,
+      "save/reload recipe replay preserves open cylinder and area 20*pi")
+ctx.undo_last()
+check([f.Attributes.Name for f in ctx.model.file.Objects] == [circle],
+      "one Undo removes the open extrusion")
+ctx.redo_last()
+redo_names = [f.Attributes.Name for f in ctx.model.file.Objects if f.Attributes.Name != circle]
+redo_geom = ctx.geom_by_name(redo_names[0]) if redo_names else None
+redo_master = kernel.master_of(redo_geom) if redo_geom is not None else None
+check(len(redo_names) == 1 and redo_master is not None
+      and occt.face_types(redo_master) == {"CYLINDER": 1}
+      and not getattr(redo_geom, "IsSolid", False)
+      and abs(occt.mass_properties(redo_master, False)["area"] - expected_open_area) < 1e-6,
+      "Redo restores the exact open extrusion")
+
+# Regression: same circle without Ctrl produces airtight capped cylinder of volume 20*pi
+ctx = reset()
+circle2 = add_circle(ctx, (0.0, 0.0, 0.0), 2.0)
+ctx.select_by_names([circle2])
+st_solid = extrusion_state([circle2], distance=5.0, mode=gumball.EXTRUDE_AXIS)
+ctx.begin_undo("Gumball solid extrude")
+ui._extrude_commit(st_solid)
+ctx.end_undo()
+made_solid = [f.Attributes.Name for f in ctx.model.file.Objects if f.Attributes.Name != circle2]
+solid_master = kernel.master_of(ctx.geom_by_name(made_solid[0])) if made_solid else None
+check(len(made_solid) == 1 and solid_master is not None
+      and occt.face_types(solid_master) == {"CYLINDER": 1, "PLANE": 2}
+      and occt.is_airtight(solid_master)
+      and abs(occt.volume(solid_master) - math.pi * 4.0 * 5.0) < 1e-6,
+      "plain drag on circle r=2 by 5 gives airtight {CYLINDER:1, PLANE:2}, volume 20*pi")
+
+# Planar 2x2 surface, Ctrl-drag by 3 -> 4 open PLANE side faces, total area 24, no caps
+ctx = reset()
+sq_curve = r3.PolylineCurve([
+    r3.Point3d(0.0, 0.0, 0.0),
+    r3.Point3d(2.0, 0.0, 0.0),
+    r3.Point3d(2.0, 2.0, 0.0),
+    r3.Point3d(0.0, 2.0, 0.0),
+    r3.Point3d(0.0, 0.0, 0.0),
+])
+srf_name = ctx.add_geometry(bridge.make_planar_srf([sq_curve])[0], "Surface")[1]
+ctx.select_by_names([srf_name])
+st_srf = extrusion_state([srf_name], distance=3.0, mode=gumball.EXTRUDE_OPEN)
+ctx.begin_undo("Gumball open srf extrude")
+ui._extrude_commit(st_srf)
+ctx.end_undo()
+made_srf = [f.Attributes.Name for f in ctx.model.file.Objects if f.Attributes.Name != srf_name]
+srf_geom = ctx.geom_by_name(made_srf[0]) if made_srf else None
+srf_master = kernel.master_of(srf_geom) if srf_geom is not None else None
+srf_recipe = kernel.recipe_of(srf_geom) if srf_geom is not None else None
+check(len(made_srf) == 1 and srf_master is not None
+      and occt.face_types(srf_master) == {"PLANE": 4}
+      and not getattr(srf_geom, "IsSolid", False)
+      and not occt.is_airtight(srf_master)
+      and abs(occt.mass_properties(srf_master, False)["area"] - 24.0) < 1e-6
+      and srf_recipe is not None and srf_recipe.get("solid") is False,
+      "Ctrl-drag 2x2 planar surface by 3 gives 4 open PLANE faces, area 24, solid=False")
+
+# Ctrl-drag on a solid's face is refused by name; document unchanged
+ctx = reset()
+box_name = ctx.add_geometry(bridge.make_box((0.0, 0.0, 0.0), (2.0, 2.0, 0.0), 2.0), "Box")[1]
+box_before = occt.volume(kernel.master_of(ctx.geom_by_name(box_name)))
+st_face = {
+    "total": 3.0,
+    "axis_dir": (0.0, 0.0, 1.0),
+    "extrude": ("part", (box_name, 1)),
+    "mode": gumball.EXTRUDE_OPEN,
+    "ext_t": 0.0,
+}
+ctx.begin_undo("Gumball open face refusal")
+face_msg = ui._extrude_commit(st_face)
+ctx.end_undo()
+check("Open Extrude" in (face_msg or "") and "face" in (face_msg or "")
+      and len(list(ctx.model.file.Objects)) == 1
+      and abs(occt.volume(kernel.master_of(ctx.geom_by_name(box_name))) - box_before) < 1e-9,
+      "Ctrl-drag on a solid face is refused by name and leaves document unchanged", face_msg)
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
