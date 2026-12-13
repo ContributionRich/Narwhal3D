@@ -10,6 +10,7 @@ pub mod capability_manifest;
 pub mod catalog;
 pub mod clarified_parameters;
 pub mod clearance_report;
+pub mod context_pack;
 pub mod conversation;
 pub mod curve_detail_page;
 pub mod curve_inspection;
@@ -456,6 +457,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             }
         }
         return Ok(output);
+    }
+    if let Input::ValidateContextPackSelection { arguments } = request {
+        // Sole owner of selection policy: strict ContextPackSelection
+        // deserialization (unknown/forged fact fields rejected) plus
+        // validate() (UUIDs, duplicates, limits, minimum budget). Returns
+        // the normalized selection so Python need not mirror any rule.
+        let selection: context_pack::ContextPackSelection =
+            serde_json::from_value(arguments).map_err(|_| "invalid_context_pack_arguments")?;
+        selection.validate().map_err(|code| match code {
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            _ => "invalid_context_pack_arguments",
+        })?;
+        return Ok(json!({"status":"context_pack_selection_validated","selection":selection}));
+    }
+    if let Input::BuildContextPack { request } = request {
+        // Host-only op: both Python consumers (MCP ModelingReader and the
+        // in-app WorkflowSession.read_tool_result) call this with reads they
+        // gathered from trusted SDK readers plus a local document
+        // fingerprint bracket. Provider tool arguments never reach here.
+        let pack = context_pack::build(&request).map_err(|code| match code {
+            context_pack::PackError::InvalidArguments => "invalid_context_pack_arguments",
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            context_pack::PackError::StaleDocument => "context_pack_stale_document",
+            context_pack::PackError::MixedRevisions => "context_pack_mixed_revisions",
+        })?;
+        return Ok(json!({"status":"context_pack_built","pack":pack}));
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());

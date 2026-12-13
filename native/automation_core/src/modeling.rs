@@ -1837,6 +1837,7 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.receipt_timeline" => crate::receipt_timeline::schema(),
         "narwhal.model_cancel" => crate::catalog::modeling_cancel_schema(),
         "narwhal.negative_space_design" => crate::negative_space_design::mcp_schema(),
+        "narwhal.context_pack" => crate::catalog::schema("narwhal.context_pack"),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
@@ -1915,6 +1916,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == crate::negative_space_design::MCP_TOOL_NAME {
         return crate::negative_space_design::validate_mcp(args);
+    }
+    if name == "narwhal.context_pack" {
+        return crate::catalog::validate_read("narwhal.context_pack", args);
     }
     if !matches!(name, "narwhal.model" | "narwhal.model_result") {
         return Err("tool_not_allowed");

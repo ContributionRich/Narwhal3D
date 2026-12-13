@@ -543,7 +543,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 11);
+        assert_eq!(tool_list().len(), 12);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(
             validate_arguments(

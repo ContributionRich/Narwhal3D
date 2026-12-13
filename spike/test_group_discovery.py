@@ -400,15 +400,15 @@ class GroupDiscoveryTests(unittest.TestCase):
                     )
                     self.assertEqual(fp1["groups"][0]["member_object_ids"], [str(uuid.UUID(int=0x7402))])
 
-        # Verify catalog op from native DLL matches expected 10-read tool surface
+        # Verify catalog op from native DLL matches expected 11-read tool surface
         raw = json.dumps({"op": "catalog"}).encode("utf-8")
         lib = self.ai._load_workflow_library(self.library_path)
         out = ctypes.create_string_buffer(524_288)
         size = lib.narwhal_workflow_json(0, raw, len(raw), out, len(out))
         self.assertGreater(size, 0)
         catalog = json.loads(out.raw[:size])
-        self.assertEqual(len(catalog["tools"]), 39)
-        self.assertEqual(len(catalog["operations"]["read_tools"]), 10)
+        self.assertEqual(len(catalog["tools"]), 40)
+        self.assertEqual(len(catalog["operations"]["read_tools"]), 11)
         self.assertTrue(any(t["name"] == "narwhal_groups" for t in catalog["tools"]))
 
 
