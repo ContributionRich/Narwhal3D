@@ -487,6 +487,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/svg_import.rs",
             "native/pure_core/src/svgpath.rs",
             "native/pure_core/src/sweep_options.rs",
+            "native/pure_core/src/tangent_circle.rs",
             "native/pure_core/src/transform_normal.rs",
             "native/pure_core/src/tween.rs",
             "native/pure_core/src/user_text_policy.rs",
@@ -574,6 +575,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_cut_policy.py",
             "spike/test_fillet_chamfer_options.py",
             "spike/test_rebuild_surface.py",
+            "spike/test_tangent_circle.py",
         ],
     ),
     (

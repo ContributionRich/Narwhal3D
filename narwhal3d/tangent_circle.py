@@ -1,24 +1,42 @@
 """Exact circles tangent to curves for ``Circle Tangent`` and ``Arc Tangent``.
 
-Two curves plus a radius use the fillet kernel: closed-form solutions for lines and arcs,
-and Newton iteration for general curves. A corner can have several valid circles, so the
-solution whose tangent points are nearest the user's picks is selected.
+All tangent-circle computation (closed-form two-primitive offset loci, general
+NURBS multi-seed Newton refinement, three-line incircle/excircle 3x3 linear
+systems, extent validation, and pick-nearest selection) runs in Rust
+(`native/pure_core/src/tangent_circle.rs`). Missing or ABI-mismatched native
+library raises `TangentCircleError(RuntimeError)` with no Python fallback.
 
-Three lines use the incircle/excircle closed form. The centre ``c`` and radius ``r`` solve
-``n_i. (c - p_i) = s_i r`` for the three in-plane normals, one linear 3x3 system per sign
-pattern; the candidate nearest the picks wins.
-
-Tangent points must lie within the picked curves' extents. Three-curve cases that are not
-all lines, and configurations with no solution, are refused rather than approximated.
+Python keeps only SDK reads of the picked curves, flat-buffer C ABI marshaling,
+and returning `TangentCircle`.
 """
 from __future__ import annotations
 
-import math
+import array
+import ctypes as C
+import os
+from pathlib import Path
+import sys
+import threading
+from typing import NamedTuple
 
 try:                                  # normal import, inside the addon package
-    from . import fillet
+    from . import fillet, native_fillet
 except ImportError:                   # support direct module loading
     import fillet
+    import native_fillet
+
+_ENV = "NARWHAL_PURE_CORE"
+_ABI_VERSION = 1
+_D = C.POINTER(C.c_double)
+
+OK = 0
+ERR_NULL, ERR_INPUT, ERR_NONPOSITIVE_RADIUS = -1, -2, -3
+ERR_SAME_LINE, ERR_NOT_COPLANAR, ERR_DEGENERATE_LINE = -4, -5, -6
+ERR_NO_PLANE, ERR_NO_SOLUTION, ERR_NO_THREE_LINE_SOLUTION = -7, -8, -9
+
+
+class TangentCircleError(RuntimeError):
+    """Required pure_core tangent_circle library missing, stale, or protocol failure."""
 
 
 class TangentCircle:
@@ -37,160 +55,164 @@ class TangentCircle:
         return f"TangentCircle(c={self.center}, r={self.radius:g})"
 
 
-def _pt(p):
+_Bindings = NamedTuple("_Bindings", [
+    ("signature", tuple[str, str | None]),
+    ("library", C.CDLL),
+    ("two_primitives", object),
+    ("two_nurbs", object),
+    ("three_lines", object),
+])
+
+_lock = threading.Lock()
+_cache: _Bindings | None = None
+
+
+def _reset_for_tests() -> None:
+    global _cache
+    with _lock:
+        _cache = None
+
+
+def _library_name() -> str:
+    return "narwhal_pure_core.dll" if sys.platform == "win32" else "libnarwhal_pure_core.so"
+
+
+def _bind_fn(lib: C.CDLL, name: str, argtypes: list, restype=C.c_int32):
+    fn = getattr(lib, name)
+    fn.argtypes, fn.restype = argtypes, restype
+    return fn
+
+
+def _bindings() -> _Bindings:
+    global _cache
+    explicit = os.environ.get(_ENV)
+    sig = ("packaged", None) if explicit is None else ("env", explicit)
+    if _cache is not None and _cache.signature == sig:
+        return _cache
+    with _lock:
+        if _cache is not None and _cache.signature == sig:
+            return _cache
+        path = (
+            Path(__file__).resolve().parent / "native" / _library_name()
+            if explicit is None
+            else Path(explicit).expanduser()
+        )
+        try:
+            lib = C.CDLL(str(path))
+            if int(_bind_fn(lib, "narwhal_pure_core_abi_version", [], C.c_uint32)()) != _ABI_VERSION:
+                raise TangentCircleError(f"required pure_core tangent_circle ABI version mismatch at {path}")
+            na = [C.c_size_t, _D, C.c_size_t, _D, C.c_size_t, C.c_ubyte, C.c_ubyte]
+            rec = _Bindings(
+                sig,
+                lib,
+                _bind_fn(
+                    lib,
+                    "narwhal_pure_core_tangent_circle_two_primitives_v1",
+                    [C.c_uint32, _D, C.c_uint32, _D, C.c_double, _D, _D, C.c_double, _D],
+                ),
+                _bind_fn(
+                    lib,
+                    "narwhal_pure_core_tangent_circle_two_nurbs_v1",
+                    na + na + [C.c_double, _D, _D, C.c_double, _D],
+                ),
+                _bind_fn(
+                    lib,
+                    "narwhal_pure_core_tangent_circle_three_lines_v1",
+                    [_D, _D, C.c_double, _D],
+                ),
+            )
+        except TangentCircleError:
+            raise
+        except (OSError, AttributeError) as exc:
+            raise TangentCircleError(
+                f"required pure_core tangent_circle library missing or stale: {path}: {exc}"
+            ) from exc
+        _cache = rec
+        return rec
+
+
+def _pt(p) -> tuple[float, float, float]:
     return (float(p[0]), float(p[1]), float(p[2])) if not hasattr(p, "X") \
         else (float(p.X), float(p.Y), float(p.Z))
 
 
-def _score(tangents, picks):
-    return sum(math.dist(t, p) for t, p in zip(tangents, picks))
+def _c3(p):
+    return (C.c_double * 3)(*_pt(p))
+
+
+def _doubles(values):
+    buf = array.array("d", values)
+    return buf, (C.c_double * len(buf)).from_buffer(buf)
+
+
+def _raise_err(rc: int, op: str, radius: float | None = None) -> None:
+    if rc == ERR_NONPOSITIVE_RADIUS:
+        raise ValueError("the radius must be positive")
+    if rc == ERR_SAME_LINE:
+        raise ValueError("the two lines are the same line")
+    if rc == ERR_NOT_COPLANAR:
+        raise ValueError("the three lines are not in one plane" if op == "three_lines"
+                         else "the curves are not in one plane")
+    if rc == ERR_DEGENERATE_LINE:
+        raise ValueError("a line has zero length")
+    if rc == ERR_NO_PLANE:
+        raise ValueError("the curves give no plane for a tangent circle")
+    if rc == ERR_NO_SOLUTION:
+        raise ValueError(f"no circle of radius {radius:g} is tangent to both curves "
+                         f"within their extents")
+    if rc == ERR_NO_THREE_LINE_SOLUTION:
+        raise ValueError("no circle is tangent to all three lines within their extents "
+                         "(two may be parallel, or the lines do not bound a corner)")
+    if rc == ERR_INPUT:
+        raise ValueError(f"tangent circle ({op}): malformed or non-finite input")
+    raise TangentCircleError(f"native tangent_circle_{op} protocol error {rc}")
 
 
 def circle_tangent_to_two(curve_a, curve_b, radius, pick_a, pick_b, tol=1e-7):
     """The circle of `radius` tangent to `curve_a` and `curve_b`, nearest the picks."""
     if not radius > 0:
         raise ValueError("the radius must be positive")
-    pick_a, pick_b = _pt(pick_a), _pt(pick_b)
+    pa_pick, pb_pick = _c3(pick_a), _c3(pick_b)
     pa, pb = fillet._primitive(curve_a), fillet._primitive(curve_b)
+    out = (C.c_double * 13)()
     if pa is not None and pb is not None:
-        cands = _closed_form_two(pa, pb, radius, tol)
+        ka, da = native_fillet._pack_primitive(pa)
+        kb, db = native_fillet._pack_primitive(pb)
+        rc = _bindings().two_primitives(ka, da, kb, db, float(radius), pa_pick, pb_pick, float(tol), out)
+        op = "two_primitives"
     else:
-        cands = _general_two(curve_a, curve_b, radius, pick_a, pick_b, tol)
-    if not cands:
-        raise ValueError(f"no circle of radius {radius:g} is tangent to both curves "
-                         f"within their extents")
-    best = min(cands, key=lambda c: _score(c.tangents, (pick_a, pick_b)))
-    return best
-
-
-def _closed_form_two(pa, pb, radius, tol):
-    O, e1, e2, n = _plane_of(pa, pb)
-    la, lb = fillet._to_plane(pa, O, e1, e2), fillet._to_plane(pb, O, e1, e2)
-    out = []
-    for ca in fillet._offset_loci(la, radius):
-        for cb in fillet._offset_loci(lb, radius):
-            for c in fillet._locus_intersections(ca, cb):
-                ta, tb = fillet._tangent_point(la, c), fillet._tangent_point(lb, c)
-                if ta is None or tb is None:
-                    continue
-                if abs(math.dist(c, ta) - radius) > 1e-6 or \
-                        abs(math.dist(c, tb) - radius) > 1e-6:
-                    continue
-                ta3, tb3 = fillet._from_plane(ta, O, e1, e2), fillet._from_plane(tb, O, e1, e2)
-                if not fillet._on_input(pa, ta3, tol) or not fillet._on_input(pb, tb3, tol):
-                    continue
-                out.append(TangentCircle(fillet._from_plane(c, O, e1, e2), radius, n,
-                                         [ta3, tb3]))
-    return out
-
-
-def _plane_of(pa, pb):
-    """The plane both primitives lie in. Two PARALLEL lines are handled here (the fillet's
-    `_common_plane` falls back to World Z for them, which is wrong off the XY plane)."""
-    if pa[0] == "line" and pb[0] == "line":
-        da = fillet._unit(fillet._sub(pa[2], pa[1]))
-        db = fillet._unit(fillet._sub(pb[2], pb[1]))
-        n = fillet._unit(fillet._cross(da, db))
-        if n == (0.0, 0.0, 0.0):
-            n = fillet._unit(fillet._cross(da, fillet._sub(pb[1], pa[1])))
-        if n == (0.0, 0.0, 0.0):
-            raise ValueError("the two lines are the same line")
-        e2 = fillet._unit(fillet._cross(n, da))
-        return pa[1], da, e2, n
-    return fillet._common_plane(pa, pb)
-
-
-def _general_two(a, b, radius, pick_a, pick_b, tol):
-    """Newton solve seeded at the picks, returning every converged on-curve circle."""
-    near = fillet._nearest()
-    fa = near.closest_point_on_curve(a, pick_a)
-    fb = near.closest_point_on_curve(b, pick_b)
-    tan_a, tan_b = fillet._curve_tangent(a, fa.t), fillet._curve_tangent(b, fb.t)
-    n = fillet._unit(fillet._cross(tan_a, tan_b))
-    if n == (0.0, 0.0, 0.0):
-        n = fillet._unit(fillet._cross(tan_a, fillet._sub(fb.point, fa.point)))
-    if n == (0.0, 0.0, 0.0):
-        raise ValueError("the curves give no plane for a tangent circle")
-    e1 = fillet._unit(tan_a)
-    e2 = fillet._unit(fillet._cross(n, e1))
-    O = tuple((fa.point[i] + fb.point[i]) / 2.0 for i in range(3))
-    na2 = fillet._rot90(fillet._proj2(tan_a, e1, e2))
-    nb2 = fillet._rot90(fillet._proj2(tan_b, e1, e2))
-    out = []
-    for origin in (O, fa.point, fb.point):
-        base = fillet._proj(origin, O, e1, e2)
-        for sa in (1.0, -1.0):
-            for sb in (1.0, -1.0):
-                seed = (base[0] + radius * (sa * na2[0] + sb * nb2[0]),
-                        base[1] + radius * (sa * na2[1] + sb * nb2[1]))
-                sol = fillet._fillet_newton(a, b, radius, O, e1, e2, seed, near, tol)
-                if sol is None:
-                    continue
-                c3, f1, f2 = sol
-                if all(math.dist(c3, k.center) > 1e-7 for k in out):
-                    out.append(TangentCircle(c3, radius, n, [f1, f2]))
-    return out
+        aa, _ka = native_fillet._pack_nurbs(*fillet._nurbs_pack(curve_a))
+        ab, _kb = native_fillet._pack_nurbs(*fillet._nurbs_pack(curve_b))
+        rc = _bindings().two_nurbs(*aa, *ab, float(radius), pa_pick, pb_pick, float(tol), out)
+        op = "two_nurbs"
+    if rc != OK:
+        _raise_err(rc, op, float(radius))
+    return TangentCircle(
+        (out[0], out[1], out[2]),
+        out[3],
+        (out[4], out[5], out[6]),
+        [(out[7], out[8], out[9]), (out[10], out[11], out[12])],
+    )
 
 
 def circle_tangent_to_three_lines(lines, picks, tol=1e-9):
     """The incircle / excircle tangent to three coplanar LINES, nearest the picks."""
+    if len(lines) != 3 or len(picks) != 3:
+        raise ValueError("circle_tangent_to_three_lines requires exactly three lines and three picks")
     prims = [fillet._primitive(c) for c in lines]
     if any(p is None or p[0] != "line" for p in prims):
         raise ValueError("a circle tangent to THREE curves is built for three lines; "
                          "curves and arcs need the general (Apollonius) solver, which "
                          "is not implemented yet")
-    picks = [_pt(p) for p in picks]
-    O, e1, e2, n = _plane_of(prims[0], prims[1])
-    for p in prims[2:]:
-        for q in (p[1], p[2]):
-            if abs(fillet._dot(fillet._sub(q, O), n)) > 1e-9 * max(1.0, math.dist(q, O)):
-                raise ValueError("the three lines are not in one plane")
-    rows = []
-    for p in prims:
-        a, b = fillet._proj(p[1], O, e1, e2), fillet._proj(p[2], O, e1, e2)
-        d = (b[0] - a[0], b[1] - a[1])
-        L = math.hypot(*d)
-        if L < 1e-15:
-            raise ValueError("a line has zero length")
-        nrm = (-d[1] / L, d[0] / L)
-        rows.append((nrm, nrm[0] * a[0] + nrm[1] * a[1]))
-    cands = []
-    for s in ((1, 1, 1), (1, 1, -1), (1, -1, 1), (-1, 1, 1),
-              (1, -1, -1), (-1, 1, -1), (-1, -1, 1), (-1, -1, -1)):
-        # n_i. c - s_i r = k_i  ->  [n_ix, n_iy, -s_i] [cx, cy, r]^T = k_i
-        M = [[rows[i][0][0], rows[i][0][1], -s[i]] for i in range(3)]
-        k = [rows[i][1] for i in range(3)]
-        sol = _solve3(M, k)
-        if sol is None or sol[2] <= 1e-12:
-            continue
-        c2, r = (sol[0], sol[1]), sol[2]
-        tans = [fillet._from_plane((c2[0] - s[i] * r * rows[i][0][0],
-                                    c2[1] - s[i] * r * rows[i][0][1]), O, e1, e2)
-                for i in range(3)]
-        if not all(fillet._on_input(prims[i], tans[i], 1e-9) for i in range(3)):
-            continue
-        c3 = fillet._from_plane(c2, O, e1, e2)
-        if all(math.dist(c3, k_.center) > 1e-9 for k_ in cands):
-            cands.append(TangentCircle(c3, r, n, tans))
-    if not cands:
-        raise ValueError("no circle is tangent to all three lines within their extents "
-                         "(two may be parallel, or the lines do not bound a corner)")
-    return min(cands, key=lambda c: _score(c.tangents, picks))
-
-
-def _solve3(M, k):
-    """Cramer's rule; None when singular (two lines parallel for that sign pattern)."""
-    def det(A):
-        return (A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1])
-                - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0])
-                + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]))
-    D = det(M)
-    if abs(D) < 1e-12:
-        return None
-    out = []
-    for j in range(3):
-        A = [row[:] for row in M]
-        for i in range(3):
-            A[i][j] = k[i]
-        out.append(det(A) / D)
-    return out
+    _bl, cl = _doubles(v for p in prims for pt in (p[1], p[2]) for v in pt)
+    _bp, cp = _doubles(v for p in picks for v in _pt(p))
+    out = (C.c_double * 16)()
+    rc = _bindings().three_lines(cl, cp, float(tol), out)
+    if rc != OK:
+        _raise_err(rc, "three_lines")
+    return TangentCircle(
+        (out[0], out[1], out[2]),
+        out[3],
+        (out[4], out[5], out[6]),
+        [(out[7], out[8], out[9]), (out[10], out[11], out[12]), (out[13], out[14], out[15])],
+    )
