@@ -741,3 +741,26 @@ fn c_abi_supports_uninitialized_maybe_uninit_outputs() {
         }
     );
 }
+
+/// A singleton valid triangle (or quad) in nonascending/cyclic/reversed order is one face:
+/// only the identity key is canonicalized, the recorded index order is kept (#908 review).
+#[test]
+fn singleton_nonascending_faces_count_once_and_keep_recorded_order() {
+    for tri in [[2u32, 0, 1], [1, 2, 0], [2, 1, 0], [1, 0, 2]] {
+        let norm = normalize_raw_polygons(3, &[3], &tri).expect("valid raw triangle");
+        assert_eq!(norm.unique_valid_faces, 1, "raw {tri:?}");
+        assert_eq!(norm.indices, tri.to_vec());
+        assert_eq!(norm.offsets, vec![0, 3]);
+        let counted = count_unique_valid_raw_polygons(3, &[3], &tri).expect("count raw");
+        assert_eq!(counted.unique_valid_faces, 1, "raw count {tri:?}");
+        let bulk = normalize_bulk_triangles(3, 1, &tri).expect("valid bulk triangle");
+        assert_eq!(bulk.unique_valid_faces, 1, "bulk {tri:?}");
+        assert_eq!(bulk.indices, tri.to_vec());
+        let counted = count_unique_valid_bulk_triangles(3, 1, &tri).expect("count bulk");
+        assert_eq!(counted.unique_valid_faces, 1, "bulk count {tri:?}");
+    }
+    let quad = [3u32, 1, 0, 2];
+    let norm = normalize_raw_polygons(4, &[4], &quad).expect("valid raw quad");
+    assert_eq!(norm.unique_valid_faces, 1);
+    assert_eq!(norm.indices, quad.to_vec());
+}
