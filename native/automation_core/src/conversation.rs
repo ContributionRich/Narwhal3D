@@ -942,6 +942,7 @@ impl Conversation {
         context: crate::modeling::Context,
         constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         if binding != self.binding
             || context.document_session != binding.document_context
             || !binding.allow_reads
@@ -1300,6 +1301,41 @@ impl Conversation {
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)
     }
+    pub fn set_modeling_scope(
+        &mut self,
+        binding: Binding,
+        grant: crate::scoped_authority::ScopeGrantSpec,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || grant.context.document_session != binding.document_context {
+            return Err("modeling_context_stale");
+        }
+        if !binding.allow_reads {
+            return Err("modeling_scope_not_authorized");
+        }
+        self.modeling.set_scope(grant)
+    }
+    pub fn revoke_modeling_scope(&mut self, binding: Binding) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            return Err("modeling_context_stale");
+        }
+        Ok(self.modeling.revoke_scope())
+    }
+    pub fn modeling_scope_state(&self) -> Value {
+        self.modeling.scope_state()
+    }
+    pub fn last_modeling_scope_violation(
+        &self,
+    ) -> Option<&crate::scoped_authority::ScopeViolation> {
+        self.modeling.last_scope_violation()
+    }
+    pub fn take_modeling_scope_violation(
+        &mut self,
+        code: &str,
+    ) -> Option<crate::scoped_authority::ScopeViolation> {
+        self.modeling
+            .take_scope_violation()
+            .filter(|v| v.code == code)
+    }
     fn modeling_binding(&self, binding: &Binding, owner: &Token) -> Result<(), &'static str> {
         if binding != &self.binding
             || owner.conversation != self.id
@@ -1326,6 +1362,7 @@ impl Conversation {
         context: crate::modeling::Context,
         constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &owner)?;
         if context.document_session != binding.document_context {
             return Err("modeling_context_stale");
@@ -1354,15 +1391,30 @@ impl Conversation {
                 Err(code)
             }
             Err(code) => {
+                let violation = self
+                    .modeling
+                    .take_scope_violation()
+                    .filter(|v| v.code == code);
+                let output = match &violation {
+                    Some(v) => v.to_tool_output(),
+                    None => {
+                        json!({"code":code,"applied":false,"guidance":"Inspect current context and correct the typed batch; do not replay this call."})
+                    }
+                };
                 let result = ToolResult {
                     call_id: call_id.clone(),
                     is_error: true,
-                    output: json!({"code":code,"applied":false,"guidance":"Inspect current context and correct the typed batch; do not replay this call."}),
+                    output,
                 };
                 self.receipt_timeline
                     .record_modeling_refusal(&call_id, code);
                 self.modeling_failures.insert(call_id, result.clone());
-                Ok(json!({"status":"modeling_rejected","result":result}))
+                match violation {
+                    Some(v) => Ok(
+                        json!({"status":"modeling_rejected","result":result,"violation":v.to_json()}),
+                    ),
+                    None => Ok(json!({"status":"modeling_rejected","result":result})),
+                }
             }
         }
     }
@@ -1383,6 +1435,7 @@ impl Conversation {
         allow: bool,
         expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &ticket.owner)?;
         let out =
             self.modeling
@@ -1405,6 +1458,7 @@ impl Conversation {
         current: crate::modeling::Context,
         expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
     ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &ticket.owner)?;
         let out = self
             .modeling
@@ -2566,6 +2620,14 @@ pub enum Input {
     ModelingMode {
         mode: crate::modeling::Mode,
     },
+    SetModelingScope {
+        binding: Binding,
+        grant: crate::scoped_authority::ScopeGrantSpec,
+    },
+    RevokeModelingScope {
+        binding: Binding,
+    },
+    ModelingScopeState,
     ExternalExport {
         binding: Binding,
         request_id: String,

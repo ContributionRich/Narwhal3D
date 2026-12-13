@@ -30,7 +30,10 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "resume_current_read_required"
         | "stale_document_revision"
         | "stale_pin"
-        | "stale_catalog_digest" => ("stale_context", "refresh_scope"),
+        | "stale_catalog_digest"
+        | "modeling_scope_revision_changed"
+        | "modeling_scope_revoked"
+        | "modeling_scope_context_mismatch" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -43,7 +46,11 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "normalized_output_limit"
         | "response_size_limit"
         | "tool_call_limit"
-        | "pin_limit" => ("policy_limit", "reduce_scope"),
+        | "pin_limit"
+        | "modeling_scope_output_limit"
+        | "scope_source_limit"
+        | "scope_replacement_limit"
+        | "scope_operation_limit" => ("policy_limit", "reduce_scope"),
         // Distinct from tool_call_limit: too many calls in ONE reply (split the
         // batch across replies) vs. one call's arguments too large (shrink them).
         "tool_argument_limit" => ("policy_limit", "reduce_arguments"),
@@ -58,9 +65,9 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "approval_required"
         | "box_approval_required"
         | "resume_reads_not_authorized" => ("permission_denied", "request_consent"),
-        "capsule_authority_forbidden" | "capsule_forbidden_field" | "tool_not_negotiated" => {
-            ("permission_denied", "correct_request")
-        }
+        "capsule_authority_forbidden" | "capsule_forbidden_field" | "tool_not_negotiated"
+        | "modeling_scope_not_authorized" | "modeling_scope_source_denied"
+        | "modeling_scope_replacement_denied" | "modeling_scope_operation_denied" => ("permission_denied", "correct_request"),
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"

@@ -34,6 +34,7 @@ pub mod step_feedback;
 pub mod surface_net_variation;
 pub mod resume_reconciliation;
 pub mod schema_sessions;
+pub mod scoped_authority;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -378,13 +379,19 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             batch,
             context,
             constraints,
-        } => conversation.external_modeling_with_constraints(
+        } => match conversation.external_modeling_with_constraints(
             binding,
             request_id,
             batch,
             context,
             constraints,
-        ),
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ExternalModelingResult {
             binding,
             request_id,
@@ -394,6 +401,11 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             request_id,
         } => conversation.cancel_external_modeling(binding, request_id),
         Input::ModelingMode { mode } => conversation.modeling_mode(mode),
+        Input::SetModelingScope { binding, grant } => {
+            conversation.set_modeling_scope(binding, grant)
+        }
+        Input::RevokeModelingScope { binding } => conversation.revoke_modeling_scope(binding),
+        Input::ModelingScopeState => Ok(conversation.modeling_scope_state()),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),
         Input::ExternalExport {
@@ -500,24 +512,36 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
             allow,
             constraints,
-        } => conversation.decide_modeling_with_constraints(
+        } => match conversation.decide_modeling_with_constraints(
             ticket,
             binding,
             current,
             allow,
             constraints.as_ref(),
-        ),
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ConsumeModeling {
             ticket,
             binding,
             current,
             constraints,
-        } => conversation.consume_modeling_with_constraints(
+        } => match conversation.consume_modeling_with_constraints(
             ticket,
             binding,
             current,
             constraints.as_ref(),
-        ),
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ModelingPublication {
             ticket,
             binding,
