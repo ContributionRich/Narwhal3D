@@ -140,9 +140,8 @@ def _():
 
 
 # --- Dynamic option checks (#471) -----------------------------------------
-@check("Zoom Dynamic +100 px drag in Perspective shrinks distance by Rust factor within 1e-9, preserves target, and pushes one view-undo entry")
+@check("Zoom Dynamic +100 px drag in Perspective shrinks distance by Rust factor within 1e-9, preserves target, and reports view Undo as not implemented")
 def _():
-    views_mod.clear_view_undo()
     start_dist = 146.058
     start_target = (10.0, -5.0, 2.5)
     start_rot = views_mod.VIEW_PERSP
@@ -172,18 +171,16 @@ def _():
         assert tuple(r3d.view_location) == start_target, r3d.view_location
         assert out_target == start_target
 
-        # Commit on release -> exactly ONE view-undo entry despite multiple drag updates
+        # Release commits; the view-undo it cannot record is named, not faked.
         rel_msg, rel_done = cmd.on_dynamic_release()
         assert rel_done is True and "complete" in rel_msg, (rel_msg, rel_done)
+        assert "view Undo is not implemented yet" in rel_msg, rel_msg
         assert not cmd.is_dynamic_active()
-        stack = views_mod.view_undo_stack("Perspective")
-        assert len(stack) == 1, stack
-        assert abs(stack[0]["distance"] - start_dist) < 1e-12
-        assert stack[0]["location"] == start_target
-        assert stack[0]["perspective"] == "PERSP"
+        assert not any(hasattr(views_mod, n) for n in
+                       ("push_view_undo", "pop_view_undo", "view_undo_stack")), \
+            "a write-only view-undo stack must not come back"
     finally:
-        views_mod.clear_view_undo()
-        sys.modules.pop("bpy", None)
+            sys.modules.pop("bpy", None)
 
 
 @check("Zoom Dynamic -100 px drag uses reciprocal factor and grows distance")
@@ -193,7 +190,6 @@ def _():
     assert f_pos > 1.0 and 0.0 < f_neg < 1.0
     assert abs(f_pos * f_neg - 1.0) < 1e-12, (f_pos, f_neg)
 
-    views_mod.clear_view_undo()
     start_dist = 100.0
     area = FakeArea(1920, 1080, "PERSP", start_dist, location=(1.0, 2.0, 3.0))
     sys.modules["bpy"] = FakeBpy([area])
@@ -206,13 +202,11 @@ def _():
         assert abs(area.spaces.active.region_3d.view_distance - expected_dist) < 1e-9
         assert tuple(area.spaces.active.region_3d.view_location) == (1.0, 2.0, 3.0)
     finally:
-        views_mod.clear_view_undo()
-        sys.modules.pop("bpy", None)
+            sys.modules.pop("bpy", None)
 
 
-@check("Zoom Dynamic Esc restores the starting view and does not push a view-undo entry")
+@check("Zoom Dynamic Esc restores the starting view ")
 def _():
-    views_mod.clear_view_undo()
     start_dist = 146.058
     start_target = (3.0, -7.0, 1.5)
     start_rot = views_mod.VIEW_PERSP
@@ -233,10 +227,8 @@ def _():
         assert tuple(r3d.view_location) == start_target
         assert tuple(r3d.view_rotation) == start_rot
         assert r3d.view_perspective == "PERSP"
-        assert len(views_mod.view_undo_stack("Perspective")) == 0
     finally:
-        views_mod.clear_view_undo()
-        sys.modules.pop("bpy", None)
+            sys.modules.pop("bpy", None)
 
 
 @check("Zoom Dynamic refuses camera views without modifying view state")

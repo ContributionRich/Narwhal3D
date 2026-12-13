@@ -21889,15 +21889,9 @@ class ZoomCmd(Command):
         if not (math.isfinite(dist) and dist > 0.0 and len(loc) == 3
                 and all(math.isfinite(v) for v in loc)):
             return None, "Zoom Dynamic: invalid viewport camera state; view unchanged"
-        try:
-            from . import ui
-            pane_key = ui.pane_label(area)
-        except Exception:  # noqa: BLE001
-            pane_key = views.quat_to_label(rot, persp) if len(rot) == 4 else persp
         return {
             "area": area,
             "r3d": r3d,
-            "pane_key": pane_key,
             "start_distance": dist,
             "start_location": loc,
             "start_rotation": rot,
@@ -21956,26 +21950,23 @@ class ZoomCmd(Command):
         return new_dist, factor, target
 
     def on_dynamic_release(self):
-        """Commit an interactive dynamic zoom and record one view-undo entry."""
-        from . import views
+        """Commit an interactive dynamic zoom.
 
+        OURS: a per-view Undo (the reference UndoView) does not exist in this
+        application yet, so the release says so instead of recording a
+        snapshot nothing could ever restore.
+        """
         st = getattr(self, "_dynamic_state", None)
         self._dynamic_state = None
         if st is None:
             return None, True
-        if st["moved"]:
-            views.push_view_undo(st["pane_key"], {
-                "location": st["start_location"],
-                "distance": st["start_distance"],
-                "rotation": st["start_rotation"],
-                "perspective": st["start_perspective"],
-            })
-        msg = "Zoom Dynamic complete" if st["moved"] else "Zoom Dynamic: view unchanged"
+        msg = ("Zoom Dynamic complete (view Undo is not implemented yet)"
+               if st["moved"] else "Zoom Dynamic: view unchanged")
         self._dynamic_done_msg = msg
         return msg, True
 
     def on_cancel(self):
-        """Esc restores the starting view without pushing a view-undo entry."""
+        """Esc restores the starting view."""
         st = getattr(self, "_dynamic_state", None)
         self._dynamic_state = None
         self._dynamic_done_msg = None

@@ -670,12 +670,10 @@ def display_mode_for_shading(shading_type, lit=False, show_xray=False, xray_alph
 
 
 # ---------------------------------------------------------------------------
-# ZOOM DYNAMIC (Rust pure_core FFI + per-viewport view-undo stack, #471)
+# ZOOM DYNAMIC (Rust pure_core FFI, #471)
 # ---------------------------------------------------------------------------
 
 _zoom_dynamic_cache = None
-_VIEW_UNDO_LIMIT = 64
-_view_undo_stacks: dict[str, list[dict]] = {}
 
 
 def _zoom_dynamic_binding():
@@ -771,36 +769,3 @@ def zoom_dynamic_step(
         float(out.factor),
         (float(out.target[0]), float(out.target[1]), float(out.target[2])),
     )
-
-
-def push_view_undo(pane_key: str, state: dict) -> int:
-    """Record one pre-change viewport snapshot on `pane_key`'s view-undo stack."""
-    stack = _view_undo_stacks.setdefault(str(pane_key), [])
-    stack.append({
-        "location": tuple(float(v) for v in state["location"]),
-        "distance": float(state["distance"]),
-        "rotation": tuple(float(v) for v in state["rotation"]),
-        "perspective": str(state["perspective"]),
-    })
-    if len(stack) > _VIEW_UNDO_LIMIT:
-        del stack[:len(stack) - _VIEW_UNDO_LIMIT]
-    return len(stack)
-
-
-def pop_view_undo(pane_key: str) -> dict | None:
-    """Pop and return the most recent view-undo snapshot for `pane_key`, or None."""
-    stack = _view_undo_stacks.get(str(pane_key))
-    return stack.pop() if stack else None
-
-
-def view_undo_stack(pane_key: str) -> tuple[dict, ...]:
-    """Return an immutable snapshot of `pane_key`'s view-undo stack."""
-    return tuple(_view_undo_stacks.get(str(pane_key), ()))
-
-
-def clear_view_undo(pane_key: str | None = None) -> None:
-    """Clear the view-undo stack for one pane or all panes."""
-    if pane_key is None:
-        _view_undo_stacks.clear()
-    else:
-        _view_undo_stacks.pop(str(pane_key), None)
