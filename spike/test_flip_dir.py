@@ -141,22 +141,13 @@ class _MiniCtx:
         pass
 
 
-_USING_REAL_MODEL = True
-
-
 def real_ctx():
-    global _USING_REAL_MODEL
-    try:
-        ctx = commands.NarwhalContext(model.NarwhalModel())
-        ctx.selected_objects = lambda: []
-        ctx.rebuild_display = lambda: None
-        ctx.select_by_names = lambda names: None
-        return ctx
-    except Exception as exc:  # noqa: BLE001
-        if type(exc).__name__ != "ObservationUnavailable":
-            raise
-        _USING_REAL_MODEL = False
-        return _MiniCtx()
+    """The real NarwhalModel with its native master store; never a silent stand-in."""
+    ctx = commands.NarwhalContext(model.NarwhalModel())
+    ctx.selected_objects = lambda: []
+    ctx.rebuild_display = lambda: None
+    ctx.select_by_names = lambda names: None
+    return ctx
 
 
 def run_cmd(ctx, cmd_name, names):
@@ -327,7 +318,10 @@ try:
     bridge._occt = lambda: _fake_occt
     bridge._proxy_from_occt = _fake_proxy
 
-    ctx2 = real_ctx()
+    # Fake masters live only in this harness's monkeypatched store, so the real model's
+    # native master registry cannot snapshot them: section 2 uses the deterministic
+    # mini context explicitly. Section 3 covers the real model and native store.
+    ctx2 = _MiniCtx()
     open_srf = make_open_plane()
     orig_recipe = {"kind": "extrusion", "profile": {"ctype": "arc"}, "dir": [0, 0, 4], "solid": False}
     kernel.record_recipe(open_srf, orig_recipe)
@@ -452,6 +446,19 @@ else:
         mag = n.Magnitude()
         return (n.X() / mag, n.Y() / mag, n.Z() / mag)
 
+    def proxy_master_agreement(brep, shape):
+        """Dot of the proxy's oriented normal and the exact master normal at the SAME point.
+
+        The proxy's domain midpoint and the master's UV midpoint are different points on a
+        curved face, so comparing those two normals measures position, not orientation.
+        """
+        face = brep.Faces[0]
+        u = 0.5 * (face.Domain(0).T0 + face.Domain(0).T1)
+        v = 0.5 * (face.Domain(1).T0 + face.Domain(1).T1)
+        pt = face.PointAt(u, v)
+        _dist, _foot, mn = occt.closest_point_and_normal_on_shape(shape, (pt.X, pt.Y, pt.Z))
+        return dot3(proxy_face_normal(brep), mn)
+
     def master_edge_endpoints(shape):
         exp = TopExp_Explorer(shape, TopAbs_EDGE)
         edge = TopoDS.Edge(exp.Current())
@@ -475,11 +482,13 @@ else:
     g1 = ctx3.geom_by_name("ArcExtrusion")
     m1 = kernel.master_of(g1)
     n1 = master_center_normal(m1)
-    pn1 = proxy_face_normal(g1)
     check(done and "1 object flipped" in msg and dot3(n0, n1) < -0.999999,
           f"OCCT open arc extrusion Flip negates master normal (dot={dot3(n0, n1):.6f})")
-    check(dot3(n1, pn1) > 0.999999,
-          f"Proxy oriented normal agrees with flipped master normal (dot={dot3(n1, pn1):.6f})")
+    agree1 = proxy_master_agreement(g1, m1)
+    # The proxy is the display mesh: its facet normal deviates by the chord angle (~2 deg
+    # measured), while a wrong orientation reads ~-1. Orientation, not tessellation, is checked.
+    check(agree1 > 0.99,
+          f"Proxy oriented normal agrees with flipped master normal (dot={agree1:.6f})")
     check((kernel.recipe_of(g1) or {}).get("kind") == "reverse",
           f"Recipe wraps in reverse ({kernel.recipe_of(g1)!r})")
 
@@ -524,7 +533,7 @@ else:
     ctx3_3.undo_last()
     g3_u = ctx3_3.geom_by_name("ArcExtrusion3")
     check(dot3(n3_0, master_center_normal(kernel.master_of(g3_u))) > 0.999999
-          and dot3(n3_0, proxy_face_normal(g3_u)) > 0.999999
+          and proxy_master_agreement(g3_u, kernel.master_of(g3_u)) > 0.99
           and kernel.recipe_of(g3_u) == rec3_0,
           "One Undo restores original OCCT master, proxy, and recipe")
 
