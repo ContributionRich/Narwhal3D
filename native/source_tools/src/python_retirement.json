@@ -3864,6 +3864,31 @@
       },
       "issue": 827,
       "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+    },
+    {
+      "id": "polyhedron-signed-volume-inline",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_polyhedron_signed_volume"
+      ],
+      "bytes": 245,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/preview_compute_polyhedron_winding.rs narwhal_pure_core_polyhedron_signed_volume_v1 via narwhal3d/native_preview.py",
+      "status": "retired",
+      "reachable": "none: bridge._polyhedron_signed_volume delegates strictly to native_preview.polyhedron_signed_volume (fail-closed NativePreviewError/PreviewInputError on missing/stale library or invalid input; no Python numeric fallback)",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/preview_compute_polyhedron_winding.rs",
+          "native/pure_core/tests/preview_compute_polyhedron_winding.rs",
+          "spike/test_bug104_subobject_move.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_polyhedron_winding.rs normalize Newell vector before dot product: literal_unit_tetrahedron_outward_inward_translated_and_scaled RED (expected 1/6, got 1/(6*sqrt(3)))"
+        ]
+      },
+      "issue": 753,
+      "note": "Inline retirement: deleted the Python 1-based face-loop gathering, occt._newell dot product, and signed sum body inside bridge._polyhedron_signed_volume; retained the thin host wrapper and move_subobject's tol*size*size guard, and kept shared occt._newell for its other callers.",
+      "inline": true
     }
   ]
 }
