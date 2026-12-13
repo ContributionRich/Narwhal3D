@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.pinned_read"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -106,6 +107,10 @@ fn tool_list() -> Vec<Tool> {
                 "narwhal.receipt_timeline",
                 "Read the bounded last-32-event native lifecycle receipt timeline for the current conversation, separating staged/reviewed/unconfirmed intent from publisher-confirmed effects and historical export outcomes. Read-only; no paths, images, or live authority.",
             ),
+            (
+                "narwhal.pinned_read",
+                "Open, page through, or close a bounded session-local object-context read pin over at most 64 explicit UUIDs with document-equality checks and stale-pin refusal.",
+            ),
         ] {
             tools.push(
                 Tool::new(
@@ -128,7 +133,10 @@ fn tool_list() -> Vec<Tool> {
                         .destructive(false)
                         .idempotent(!matches!(
                             name,
-                            "narwhal.model" | "narwhal.export" | "narwhal.capture_view"
+                            "narwhal.model"
+                                | "narwhal.export"
+                                | "narwhal.capture_view"
+                                | "narwhal.pinned_read"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

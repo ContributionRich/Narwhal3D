@@ -95,6 +95,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         description: "Read last-32 native modeling/export receipt timeline (read-only).".into(),
         parameters: crate::receipt_timeline::schema(),
     });
+    tools.push(ToolDefinition{name:"narwhal_pinned_read".into(),description:"Bounded consistent read pin (open/read/close) over <=64 UUIDs; explicit coverage, stale-pin refusal, read-only.".into(),parameters:crate::pinned_reads::schema()});
     tools
 }
 pub fn frame_schema() -> Value {
@@ -154,6 +155,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
                         | "narwhal_receipt_timeline"
+                        | "narwhal_pinned_read"
                 )
         })
         .collect()
@@ -163,7 +165,8 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
+    assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
         tools
@@ -288,6 +291,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_receipt_timeline" {
         return crate::receipt_timeline::validate_arguments(&call.arguments);
+    }
+    if call.name == "narwhal_pinned_read" {
+        return crate::pinned_reads::validate_tool_args(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);

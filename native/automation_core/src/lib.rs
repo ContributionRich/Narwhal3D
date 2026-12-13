@@ -17,6 +17,7 @@ pub mod json;
 pub mod mcp_launch_resolution;
 pub mod modeling;
 pub mod modeling_quality;
+pub mod pinned_reads;
 pub mod plan;
 pub mod plan_review;
 pub mod plan_schema;
@@ -578,6 +579,28 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
         } => resume_capsule::ResumeCapsule::parse_json(&capsule_json)
             .and_then(|capsule| conversation.resume_from_capsule(binding, capsule, current)),
+        Input::OpenPinnedRead {
+            binding,
+            object_ids,
+            read_kinds,
+            page_limit,
+            context,
+        } => conversation.open_pinned_read(binding, object_ids, read_kinds, page_limit, context),
+        Input::BeginPinnedReadPage {
+            binding,
+            pin_id,
+            cursor,
+            context,
+        } => conversation.begin_pinned_read_page(binding, pin_id, cursor, context),
+        Input::CommitPinnedReadChunk {
+            binding,
+            pin_id,
+            rows,
+            context,
+        } => conversation.commit_pinned_read_chunk(binding, pin_id, rows, context),
+        Input::ClosePinnedRead { binding, pin_id } => {
+            conversation.close_pinned_read(binding, pin_id)
+        }
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
@@ -908,6 +931,8 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // Adding both receipt-timeline and pinned-read tools across 3 `begin`
+            // envelopes requires the bounded combined catalog profile below.
             assert!(
                 io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",

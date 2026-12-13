@@ -149,6 +149,7 @@ pub struct Conversation {
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
     receipt_timeline: crate::receipt_timeline::Timeline,
+    pinned_reads: crate::pinned_reads::Store,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -195,6 +196,7 @@ impl Conversation {
 
             verified_outputs: std::collections::BTreeMap::new(),
             receipt_timeline: crate::receipt_timeline::Timeline::default(),
+            pinned_reads: crate::pinned_reads::Store::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -212,6 +214,7 @@ impl Conversation {
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.pinned_reads.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -337,6 +340,7 @@ impl Conversation {
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.pinned_reads.clear();
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -732,6 +736,7 @@ impl Conversation {
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_pinned_read"
                 ) {
                     return Err(code);
                 }
@@ -1183,6 +1188,9 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_pinned_read" {
+            return Ok(json!({"kind":"pinned_read","arguments":call.arguments}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -1966,6 +1974,79 @@ impl Conversation {
             "spent_call_ids": self.used_call_ids.len(),
         }))
     }
+    pub fn open_pinned_read(
+        &mut self,
+        binding: Binding,
+        object_ids: Vec<String>,
+        read_kinds: Vec<crate::pinned_reads::ReadKind>,
+        page_limit: usize,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        if context.document_session != self.binding.document_context {
+            return Err("stale");
+        }
+        self.pinned_reads.open(
+            self.id,
+            self.generation,
+            &object_ids,
+            &read_kinds,
+            page_limit,
+            &context,
+        )
+    }
+    pub fn begin_pinned_read_page(
+        &mut self,
+        binding: Binding,
+        pin_id: String,
+        cursor: usize,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.pinned_reads.begin_page(&pin_id, cursor, &context)
+    }
+    pub fn commit_pinned_read_chunk(
+        &mut self,
+        binding: Binding,
+        pin_id: String,
+        rows: Vec<crate::pinned_reads::ChunkRow>,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.pinned_reads.commit_chunk(&pin_id, rows, &context)
+    }
+    pub fn close_pinned_read(
+        &mut self,
+        binding: Binding,
+        pin_id: String,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.pinned_reads.close(&pin_id)
+    }
 }
 
 #[derive(Deserialize)]
@@ -2186,6 +2267,29 @@ pub enum Input {
         binding: Binding,
         capsule_json: String,
         current: crate::resume_capsule::ResumeDocumentState,
+    },
+    OpenPinnedRead {
+        binding: Binding,
+        object_ids: Vec<String>,
+        read_kinds: Vec<crate::pinned_reads::ReadKind>,
+        page_limit: usize,
+        context: crate::modeling::Context,
+    },
+    BeginPinnedReadPage {
+        binding: Binding,
+        pin_id: String,
+        cursor: usize,
+        context: crate::modeling::Context,
+    },
+    CommitPinnedReadChunk {
+        binding: Binding,
+        pin_id: String,
+        rows: Vec<crate::pinned_reads::ChunkRow>,
+        context: crate::modeling::Context,
+    },
+    ClosePinnedRead {
+        binding: Binding,
+        pin_id: String,
     },
     CheckPrimitiveGeometry {
         arguments: crate::primitives::Arguments,
@@ -3097,7 +3201,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 24);
         assert!(
             tools
                 .iter()
