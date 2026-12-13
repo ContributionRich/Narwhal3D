@@ -1363,6 +1363,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 left_id = action['left']
                 left_fact = facts.get(left_id) or inspect_geometry(resolve(left_id), expected['tolerance'])
                 facts[step['id']]['source_volume'] = left_fact['volume']
+                workflow._exchange(dict(op='check_modeling_step', batch=batch,
+                    step_id=step['id'], fact=facts[step['id']], tolerance=expected['tolerance']))
             if step['action']['op'] in ('circle', 'curve', 'nurbs') and step['action'].get('closed', True):
                 if not facts[step['id']].get('closed'):
                     raise ValueError('closed_curve_required')

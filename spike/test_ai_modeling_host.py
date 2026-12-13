@@ -209,6 +209,19 @@ class ModelingHost(unittest.TestCase):
         self.assertEqual(self.m.object_count(), 1)
         self.assertEqual(self.m.file.Encode(), snapshot)
 
+    def test_negative_space_disjoint_first_cutter_cannot_hide_behind_later_hole(self):
+        source = self.apply([step('stock', dict(op='cylinder', center=[20, 0, 0],
+                                     radius=10, height=10))])[0]['object_id']
+        before = len(self.ctx.undo.undo_names())
+        snapshot = self.m.file.Encode()
+        result = self.negative_space(source, [[100, 0, -1], [23, 0, -1]])
+        self.assertTrue(result['is_error'], result)
+        self.assertEqual(result['output']['reason'], 'absent_subtraction_not_reported_as_hole')
+        self.assertFalse(result['output']['applied'])
+        self.assertEqual(len(self.ctx.undo.undo_names()), before)
+        self.assertEqual(self.m.object_count(), 1)
+        self.assertEqual(self.m.file.Encode(), snapshot)
+
     def export_call(self,oid,format,chooser):
         from narwhal3d import filedialog
         self.call+=1

@@ -1146,3 +1146,21 @@ fn accepted_call_lifecycle_stale_cancel_replay_failure_and_capsule_controls() {
     assert_eq!(resumed_ext["status"], "modeling_review_required");
     assert_eq!(resumed_ext["mode"], "review");
 }
+
+#[test]
+fn unpublished_boolean_step_requires_its_own_material_removal_evidence() {
+    let batch = two_hole_design(OutputMode::Copy).compile(0.001).unwrap();
+    assert!(!batch.steps.iter().find(|s| s.id == "diff_1").unwrap().publish);
+    let check = |step_id: &str, fact: Value, tolerance: f64| {
+        workflow_json(0, json!({"op":"check_modeling_step", "batch":batch,
+            "step_id":step_id, "fact":fact, "tolerance":tolerance})).unwrap()
+    };
+    assert_eq!(check("diff_1", json!({"source_volume":1000.0,"volume":1000.0}),0.001)["code"],
+        "absent_subtraction_not_reported_as_hole");
+    assert_eq!(check("diff_1", json!({"volume":990.0}),0.001)["code"],
+        "subtraction_evidence_unavailable");
+    assert_eq!(check("diff_1", json!({"source_volume":1000.0,"volume":990.0}),0.001)["status"],
+        "modeling_step_checked");
+    assert_eq!(check("unknown", json!({}),0.001)["code"], "unknown_modeling_step");
+    assert_eq!(check("diff_1", json!({}),0.0)["code"], "invalid_tolerance");
+}

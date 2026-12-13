@@ -2628,6 +2628,12 @@ pub enum Input {
         #[serde(default)]
         is_error: bool,
     },
+    CheckModelingStep {
+        batch: crate::modeling::Batch,
+        step_id: String,
+        fact: Value,
+        tolerance: f64,
+    },
     CheckModelingReceipt {
         batch: crate::modeling::Batch,
         output: Value,

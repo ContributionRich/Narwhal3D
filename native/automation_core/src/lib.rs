@@ -73,7 +73,18 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         let advice = retry_guidance::classify(&input)?;
         return Ok(json!({"status": "retry_guidance", "advice": advice}));
     }
+    if let Input::CheckModelingStep { batch, step_id, fact, tolerance } = request {
+        if !tolerance.is_finite() || tolerance <= 0.0 {
+            return Err("invalid_tolerance");
+        }
+        batch.validate(tolerance)?;
+        let step = batch.steps.iter().find(|step| step.id == step_id)
+            .ok_or("unknown_modeling_step")?;
+        batch.check_cylinder_subtraction(step, &Value::Null, &fact, tolerance, None)?;
+        return Ok(json!({"status":"modeling_step_checked"}));
+    }
     if let Input::CheckModelingReceipt {
+
         batch,
         output,
         tolerance,
