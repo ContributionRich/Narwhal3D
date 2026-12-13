@@ -332,8 +332,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "3cdaab55d423677940420c9e77b26413c5458da94d20d9fa2778332ffd3528af";
-const REVIEWED_ADDITIONS: [&str; 96] = [
+    "47469984c17f8c829a3c3dd525ec77ceb9150cbf0c8803938dd1cbf7aefcc7db";
+const REVIEWED_ADDITIONS: [&str; 97] = [
+    // Keep this complete inserted entry separate from the existing adjacency witnesses.
+    r#"    spike/test_changedegree_lower.py
+"#,
     r#"run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
 "#,
