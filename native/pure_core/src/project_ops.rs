@@ -2746,8 +2746,9 @@ mod tests {
 
     #[test]
     fn direction_cplane_z_normalizes_and_view_validates() {
-        let d = resolve_project_direction(DirectionMode::CPlaneZ, [0.0, 0.0, 5.0], None, true, false)
-            .expect("CPlaneZ should normalize");
+        let d =
+            resolve_project_direction(DirectionMode::CPlaneZ, [0.0, 0.0, 5.0], None, true, false)
+                .expect("CPlaneZ should normalize");
         assert!((d[2] - 1.0).abs() < 1e-12);
 
         assert_eq!(
