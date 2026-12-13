@@ -1176,22 +1176,9 @@ def preview_extrudesrf(args, cursor, plane, resolve, cmd=None):
     if origin is None:
         v = geom.Vertices[0].Location
         origin = (v.X, v.Y, v.Z)
-    dist = dot(_sub(cursor, origin), direction)
-    if abs(dist) < 1e-12:
-        return edges
     both = bool((getattr(cmd, "opt", None) or {}).get("BothSides"))
-    lo = -dist if both else 0.0
-
-    def shifted(poly, t):
-        return [(p[0] + direction[0] * t, p[1] + direction[1] * t, p[2] + direction[2] * t)
-                for p in poly]
-
-    out = list(edges) if not both else []
-    if both:
-        out += [shifted(e, lo) for e in edges]
-    out += [shifted(e, dist) for e in edges]
-    out += [[shifted([c], lo)[0], shifted([c], dist)[0]] for c in corners]
-    return out
+    from .native_preview import extrudesrf
+    return extrudesrf(edges, corners, direction, origin, cursor, both_sides=both)
 
 
 # ---------------------------------------------------------------------------
@@ -1999,6 +1986,10 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
     doc_fn = PREVIEWS_WITH_DOC.get(key)
     if fn is None and cmd_fn is None and doc_fn is None:
         return []
+    try:
+        from .native_preview import NativePreviewError
+    except ImportError:          # loaded standalone (tests / probes)
+        from native_preview import NativePreviewError
     try:
         variant = (_variant_preview(key, list(args or []), cursor, plane, cmd, resolve=resolve)
                    if cmd is not None else None)

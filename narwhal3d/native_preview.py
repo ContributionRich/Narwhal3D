@@ -25,7 +25,15 @@ class Metadata(C.Structure):
                 ("lengths", C.c_size_t * 3)]
 
 
+class ExtrudeSrfMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_EXTRUDESRF_MAX_ROWS = 300_000
+_EXTRUDESRF_MAX_VALUES = 6_600_000
+
 _cache = None
+_extrudesrf_cache = None
 _lock = threading.Lock()
 _native_calls = 0
 
@@ -166,6 +174,7 @@ def ellipsoid(args, cursor, plane, segments):
     return rows
 
 
+<<<<<<< HEAD
 _EXACT_MAX_DEGREE = 31
 _EXACT_MAX_CURVE_CVS = 1 << 20
 _EXACT_MAX_SURFACE_CVS = 1 << 22
@@ -257,11 +266,19 @@ def _exact_admission_binding():
     key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
     if _exact_admission_cache is not None and _exact_admission_cache[0] == key:
         return _exact_admission_cache[1]
+=======
+def _extrudesrf_binding():
+    global _extrudesrf_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _extrudesrf_cache is not None and _extrudesrf_cache[0] == key:
+        return _extrudesrf_cache[1]
+>>>>>>> refs/integration/898
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
             "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
+<<<<<<< HEAD
         if _exact_admission_cache is not None and _exact_admission_cache[0] == key:
             return _exact_admission_cache[1]
         try:
@@ -486,12 +503,17 @@ def _array_binding():
     with _lock:
         if _array_cache is not None and _array_cache[0] == key:
             return _array_cache[1]
+=======
+        if _extrudesrf_cache is not None and _extrudesrf_cache[0] == key:
+            return _extrudesrf_cache[1]
+>>>>>>> refs/integration/898
         try:
             lib = C.CDLL(str(path))
             version = lib.narwhal_pure_core_abi_version
             version.argtypes, version.restype = [], C.c_uint32
             if version() != 1:
                 raise NativePreviewError("required preview ABI version mismatch")
+<<<<<<< HEAD
             fn = lib.narwhal_pure_core_preview_array_v1
             fn.argtypes = [
                 C.c_uint32,
@@ -572,5 +594,111 @@ def array_repeated_wires(wires, offsets, stage=ARRAY_STAGE_ACCEPT):
         s, e = prev * 3, end * 3
         rows.append(list(zip(out_vals[s:e:3], out_vals[s + 1:e:3], out_vals[s + 2:e:3])))
         prev = end
+=======
+            fn = lib.narwhal_pure_core_preview_extrudesrf_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.c_uint32,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(ExtrudeSrfMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required ExtrudeSrf preview library missing or stale: {path}: {exc}") from exc
+        _extrudesrf_cache = key, fn
+        return fn
+
+
+def extrudesrf(edges, corners, direction, origin, cursor, *, both_sides=False):
+    """Display-only ExtrudeSrf edge-and-corner preview packet via pure_core."""
+    global _native_calls
+    fn = _extrudesrf_binding()
+    edge_data = []
+    edge_offsets = []
+    if edges:
+        edge_offsets.append(0)
+        total_pts = 0
+        for edge in edges:
+            pts = [_point(p) for p in edge]
+            if len(pts) < 2:
+                raise PreviewInputError("ExtrudeSrf preview edge must contain at least two points")
+            total_pts += len(pts)
+            edge_offsets.append(total_pts)
+            for p in pts:
+                edge_data.extend(p)
+    corner_data = []
+    for c in corners:
+        corner_data.extend(_point(c))
+    params_arr = array.array("d", _point(direction) + _point(origin) + _point(cursor))
+    edge_arr = array.array("d", edge_data)
+    corner_arr = array.array("d", corner_data)
+    edge_ptr = (C.c_double * len(edge_arr)).from_buffer(edge_arr) if edge_arr else None
+    offset_arr = (C.c_size_t * len(edge_offsets))(*edge_offsets) if edge_offsets else None
+    corner_ptr = (C.c_double * len(corner_arr)).from_buffer(corner_arr) if corner_arr else None
+    params_ptr = (C.c_double * 9).from_buffer(params_arr)
+    flags = 1 if both_sides else 0
+
+    meta = ExtrudeSrfMetadata()
+    code = fn(
+        edge_ptr, len(edge_arr),
+        offset_arr, len(edge_offsets),
+        corner_ptr, len(corner_arr),
+        params_ptr, 9,
+        flags,
+        None, 0,
+        None, 0,
+        C.byref(meta),
+    )
+    if code == -2:
+        raise PreviewInputError("native ExtrudeSrf preview refused nonfinite, malformed or excessive input/output")
+    if code == 0:
+        if meta.rows != 0 or meta.values != 0:
+            raise NativePreviewError("native ExtrudeSrf preview returned inconsistent empty metadata")
+        _native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native ExtrudeSrf preview protocol status {code}")
+    if (meta.rows == 0 or meta.rows > _EXTRUDESRF_MAX_ROWS or
+            meta.values == 0 or meta.values > _EXTRUDESRF_MAX_VALUES or
+            meta.values % 3 != 0):
+        raise NativePreviewError("native ExtrudeSrf preview returned out-of-bounds or invalid metadata")
+
+    out_coords = array.array("d", bytes(meta.values * 8))
+    out_offsets = (C.c_size_t * (meta.rows + 1))()
+    meta2 = ExtrudeSrfMetadata()
+    code2 = fn(
+        edge_ptr, len(edge_arr),
+        offset_arr, len(edge_offsets),
+        corner_ptr, len(corner_arr),
+        params_ptr, 9,
+        flags,
+        (C.c_double * meta.values).from_buffer(out_coords), meta.values,
+        out_offsets, meta.rows + 1,
+        C.byref(meta2),
+    )
+    if code2 == -2:
+        raise PreviewInputError("native ExtrudeSrf preview refused nonfinite, malformed or excessive input/output")
+    if code2 != 0:
+        raise NativePreviewError(f"native ExtrudeSrf preview pass-2 protocol status {code2}")
+    if meta2.rows != meta.rows or meta2.values != meta.values:
+        raise NativePreviewError("native ExtrudeSrf preview pass-2 metadata mismatch")
+    total_pts = meta2.values // 3
+    if out_offsets[0] != 0 or out_offsets[meta2.rows] != total_pts:
+        raise NativePreviewError("native ExtrudeSrf preview returned invalid row offsets")
+
+    rows = []
+    prev = 0
+    for i in range(meta2.rows):
+        stop = out_offsets[i + 1]
+        if stop < prev or stop > total_pts:
+            raise NativePreviewError("native ExtrudeSrf preview returned non-monotonic row offsets")
+        c0, c1 = prev * 3, stop * 3
+        rows.append(list(zip(out_coords[c0:c1:3], out_coords[c0 + 1:c1:3], out_coords[c0 + 2:c1:3])))
+        prev = stop
+>>>>>>> refs/integration/898
     _native_calls += 1
     return rows

@@ -94,6 +94,7 @@ pub mod polyline_helpers;
 pub mod preview_compute_exact_admission;
 pub mod preview_compute_polycurve_stitch;
 pub mod preview_compute_array;
+pub mod preview_compute_extrudesrf;
 pub mod preview_primitives;
 pub mod primitive_modes;
 pub mod print2d;

@@ -113,6 +113,7 @@
       "earclip24_golden",
       "preview24_golden",
       "preview_compute_array",
+      "preview_compute_extrudesrf",
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
@@ -425,6 +426,7 @@
       "native/pure_core/tests/nurbs_record_host_cases.rs",
       "native/pure_core/tests/preview_compute_polycurve_stitch.rs",
       "native/pure_core/tests/preview_compute_exact_admission.rs"
+      "native/pure_core/tests/preview_compute_extrudesrf.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -432,6 +434,7 @@
       "native/pure_core/src/remove_join_cv.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_array.rs",
+      "native/pure_core/src/preview_compute_extrudesrf.rs",
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
       "native/pure_core/src/options_prompt.rs",

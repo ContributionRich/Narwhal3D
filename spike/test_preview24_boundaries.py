@@ -141,6 +141,106 @@ class PreviewBoundaries(unittest.TestCase):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
+    def test_extrudesrf_ctypes_route_and_protocol_bounds(self):
+        corners = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)]
+        edges = [(0, [corners[0], corners[1]]), (1, [corners[1], corners[2]]),
+                 (2, [corners[2], corners[3]]), (3, [corners[3], corners[0]])]
+        fake_geom = types.SimpleNamespace(
+            Vertices=[types.SimpleNamespace(Location=types.SimpleNamespace(X=0.0, Y=0.0, Z=0.0))])
+        fake_bridge = types.SimpleNamespace(
+            subobject_parts=lambda _g: {"edges": edges, "vertices": list(enumerate(corners))})
+        cmd = types.SimpleNamespace(opt={"BothSides": True})
+        before = native._native_calls
+        with patch.dict(sys.modules, {"narwhal3d.bridge": fake_bridge}):
+            rows = preview.preview_extrudesrf(["srf"], (9, 8, -3), cplane.WORLD_TOP, lambda _n: fake_geom, cmd=cmd)
+        self.assertEqual(native._native_calls, before + 1)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(rows[0], [(0.0, 0.0, 3.0), (2.0, 0.0, 3.0)])
+        self.assertEqual(rows[4], [(0.0, 0.0, -3.0), (2.0, 0.0, -3.0)])
+        self.assertEqual(rows[8], [(0.0, 0.0, 3.0), (0.0, 0.0, -3.0)])
+        for bad_rows, bad_values in ((native._EXTRUDESRF_MAX_ROWS + 1, 6), (1, native._EXTRUDESRF_MAX_VALUES + 3)):
+            def oversize(*args, _r=bad_rows, _v=bad_values):
+                m = C.cast(args[-1], C.POINTER(native.ExtrudeSrfMetadata)).contents
+                m.rows, m.values = _r, _v
+                return -3
+            with patch.object(native, "_extrudesrf_binding", return_value=oversize):
+                with self.assertRaises(native.NativePreviewError):
+                    native.extrudesrf([[(0, 0, 0), (1, 0, 0)]], [(0, 0, 0)], (0, 0, 1), (0, 0, 0), (0, 0, 2))
+
+    def test_segments_surfaces_native_preview_error_without_crashing(self):
+        corners = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)]
+        edges = [(0, [corners[0], corners[1]]), (1, [corners[1], corners[2]]),
+                 (2, [corners[2], corners[3]]), (3, [corners[3], corners[0]])]
+        fake_geom = types.SimpleNamespace(
+            Vertices=[types.SimpleNamespace(Location=types.SimpleNamespace(X=0.0, Y=0.0, Z=0.0))])
+        fake_bridge = types.SimpleNamespace(
+            subobject_parts=lambda _g: {"edges": edges, "vertices": list(enumerate(corners))})
+        cmd = types.SimpleNamespace(opt={"BothSides": True})
+
+        with patch.dict(sys.modules, {"narwhal3d.bridge": fake_bridge}):
+            # Healthy call establishes baseline and clears any prior refusal.
+            healthy = preview.segments(
+                "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
+                resolve=lambda _n: fake_geom, cmd=cmd)
+            self.assertEqual(len(healthy), 12)
+            self.assertIsNone(preview.last_preview_refusal())
+
+            # 1. Missing library surfaces named refusal via segments + warning log.
+            with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")), \
+                 patch.object(native, "_extrudesrf_cache", None):
+                with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
+                    out = preview.segments(
+                        "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
+                        resolve=lambda _n: fake_geom, cmd=cmd)
+                self.assertEqual(out, [])
+                refusal = preview.last_preview_refusal()
+                self.assertIsNotNone(refusal)
+                self.assertIn("extrudesrf", refusal)
+                self.assertIn("missing or stale", refusal)
+                self.assertTrue(any("extrudesrf" in msg for msg in cm.output))
+
+            # 2. Ordinary empty stage clears prior refusal and stays distinguishable (None).
+            empty = preview.segments(
+                "extrudesrf", ["missing"], (9, 8, -3), cplane.WORLD_TOP,
+                resolve=lambda _n: None, cmd=cmd)
+            self.assertEqual(empty, [])
+            self.assertIsNone(preview.last_preview_refusal())
+
+            # 3. Stale library (ABI mismatch) surfaces named refusal through segments.
+            stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
+            with patch.object(native, "_extrudesrf_cache", None), \
+                 patch.object(native.C, "CDLL", return_value=stale):
+                with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
+                    out = preview.segments(
+                        "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
+                        resolve=lambda _n: fake_geom, cmd=cmd)
+                self.assertEqual(out, [])
+                refusal = preview.last_preview_refusal()
+                self.assertIsNotNone(refusal)
+                self.assertIn("extrudesrf", refusal)
+                self.assertIn("ABI version mismatch", refusal)
+                self.assertTrue(any("extrudesrf" in msg for msg in cm.output))
+
+            # 4. Malformed native reply (bad protocol status) surfaces named refusal through segments.
+            with patch.object(native, "_extrudesrf_binding", return_value=lambda *a: -1):
+                with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
+                    out = preview.segments(
+                        "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
+                        resolve=lambda _n: fake_geom, cmd=cmd)
+                self.assertEqual(out, [])
+                refusal = preview.last_preview_refusal()
+                self.assertIsNotNone(refusal)
+                self.assertIn("extrudesrf", refusal)
+                self.assertIn("protocol status -1", refusal)
+                self.assertTrue(any("extrudesrf" in msg for msg in cm.output))
+
+            # 5. Subsequent healthy call succeeds and clears refusal.
+            recovered = preview.segments(
+                "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
+                resolve=lambda _n: fake_geom, cmd=cmd)
+            self.assertEqual(len(recovered), 12)
+            self.assertIsNone(preview.last_preview_refusal())
+
 
 if __name__ == "__main__":
     unittest.main()
