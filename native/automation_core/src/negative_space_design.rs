@@ -272,7 +272,7 @@ pub fn verify_subtraction_receipt(
         return Err("invalid_source_volume");
     }
     batch.validate(tolerance)?;
-    batch.check_output(output, tolerance)?;
+    batch.check_output_with_source_volume(output, tolerance, Some(source_volume))?;
 
     let objects = output["objects"]
         .as_array()

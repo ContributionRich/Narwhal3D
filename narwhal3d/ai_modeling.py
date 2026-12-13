@@ -1169,7 +1169,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                         'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
             'solid_validation_failed', 'exact_geometry_required',
             'join_connected_group_required', 'cap_planar_closure_refused',
-            'absent_subtraction_not_reported_as_hole') else 'exact_operation_or_publication_failed'
+            'absent_subtraction_not_reported_as_hole',
+            'subtraction_evidence_unavailable') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.

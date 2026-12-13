@@ -361,6 +361,7 @@ fn absent_subtraction_is_refused_and_valid_two_hole_receipt_passes() {
             "solid": true,
             "airtight": true,
             "bounds": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]],
+            "source_volume": 1000.0,
             "volume": 1000.0,
             "face_types": {"PLANE": 6}
         }]
@@ -384,6 +385,28 @@ fn absent_subtraction_is_refused_and_valid_two_hole_receipt_passes() {
     .unwrap();
     assert_eq!(miss_ffi["status"], "failed");
     assert_eq!(miss_ffi["code"], "absent_subtraction_not_reported_as_hole");
+
+    let box_missing_source_vol_receipt = json!({
+        "applied": true,
+        "label": "Non-intersecting cutter",
+        "objects": [{
+            "step": "diff_1",
+            "object_id": OUTPUT_UUID,
+            "name": "Missed Box",
+            "valid": true,
+            "solid": true,
+            "airtight": true,
+            "bounds": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]],
+            "volume": 1000.0,
+            "face_types": {"PLANE": 6}
+        }]
+    });
+    assert_eq!(
+        miss_batch
+            .check_output(&box_missing_source_vol_receipt, 0.001)
+            .unwrap_err(),
+        "subtraction_evidence_unavailable"
+    );
 
     let hit_design = NegativeSpaceDesign {
         label: "Intersecting cutter".into(),
@@ -479,6 +502,171 @@ fn absent_subtraction_is_refused_and_valid_two_hole_receipt_passes() {
     assert!(
         hit_batch
             .check_output(&planar_cap_trim_receipt, 0.001)
+            .is_ok()
+    );
+
+    let run_gate_publication = |id_base: u64, design: NegativeSpaceDesign, receipt: Value| {
+        let b = binding("doc-sub-gate");
+        let ctx = context("doc-sub-gate", 'c', id_base);
+        let mut conv = Conversation::new(id_base, b.clone()).unwrap();
+        let staged = conv
+            .external_negative_space_design(
+                b.clone(),
+                format!("req_sub_{id_base}"),
+                design,
+                ctx.clone(),
+            )
+            .unwrap();
+        let tk: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+        conv.decide_modeling(tk.clone(), b.clone(), ctx.clone(), true)
+            .unwrap();
+        conv.consume_modeling(tk.clone(), b.clone(), ctx).unwrap();
+        conv.modeling_publication(tk, b, receipt, false)
+    };
+
+    // Regression (c): cylindrical stock (already has CYLINDER:1) + disjoint cutter with
+    // missing source_volume MUST fail closed across check_output, FFI, and Gate::publication.
+    let cyl_stock_missing_source_vol = json!({
+        "applied": true,
+        "label": "Non-intersecting cutter",
+        "objects": [{
+            "step": "diff_1",
+            "object_id": OUTPUT_UUID,
+            "name": "Missed Cylinder Stock",
+            "valid": true,
+            "solid": true,
+            "airtight": true,
+            "bounds": [[-5.0, -5.0, 0.0], [5.0, 5.0, 4.0]],
+            "volume": 100.0 * PI,
+            "face_types": {"PLANE": 2, "CYLINDER": 1}
+        }]
+    });
+    assert_eq!(
+        miss_batch
+            .check_output(&cyl_stock_missing_source_vol, 0.001)
+            .unwrap_err(),
+        "subtraction_evidence_unavailable"
+    );
+    let cyl_missing_sv_ffi = workflow_json(
+        0,
+        json!({
+            "op": "check_modeling_receipt",
+            "batch": miss_batch,
+            "output": cyl_stock_missing_source_vol,
+            "tolerance": 0.001,
+            "require_planar": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(cyl_missing_sv_ffi["status"], "failed");
+    assert_eq!(
+        cyl_missing_sv_ffi["code"],
+        "subtraction_evidence_unavailable"
+    );
+    assert_eq!(
+        run_gate_publication(101, miss_design.clone(), cyl_stock_missing_source_vol).unwrap_err(),
+        "subtraction_evidence_unavailable"
+    );
+
+    // Regression (d): cylindrical stock + disjoint cutter with missing source_volume AND
+    // missing face_types MUST fail closed across check_output, FFI, and Gate::publication.
+    let cyl_stock_missing_all_evidence = json!({
+        "applied": true,
+        "label": "Non-intersecting cutter",
+        "objects": [{
+            "step": "diff_1",
+            "object_id": OUTPUT_UUID,
+            "name": "Missed Cylinder Stock No Faces",
+            "valid": true,
+            "solid": true,
+            "airtight": true,
+            "bounds": [[-5.0, -5.0, 0.0], [5.0, 5.0, 4.0]],
+            "volume": 100.0 * PI
+        }]
+    });
+    assert_eq!(
+        miss_batch
+            .check_output(&cyl_stock_missing_all_evidence, 0.001)
+            .unwrap_err(),
+        "subtraction_evidence_unavailable"
+    );
+    let cyl_missing_all_ffi = workflow_json(
+        0,
+        json!({
+            "op": "check_modeling_receipt",
+            "batch": miss_batch,
+            "output": cyl_stock_missing_all_evidence,
+            "tolerance": 0.001,
+            "require_planar": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(cyl_missing_all_ffi["status"], "failed");
+    assert_eq!(
+        cyl_missing_all_ffi["code"],
+        "subtraction_evidence_unavailable"
+    );
+    assert_eq!(
+        run_gate_publication(102, miss_design, cyl_stock_missing_all_evidence).unwrap_err(),
+        "subtraction_evidence_unavailable"
+    );
+
+    // Genuine material-removal controls on cylindrical stock (with and without face_types):
+    let cyl_stock_genuine_removal = json!({
+        "applied": true,
+        "label": "Intersecting cutter",
+        "objects": [{
+            "step": "diff_1",
+            "object_id": OUTPUT_UUID,
+            "name": "Drilled Cylinder Stock",
+            "valid": true,
+            "solid": true,
+            "airtight": true,
+            "bounds": [[-5.0, -5.0, 0.0], [5.0, 5.0, 4.0]],
+            "source_volume": 100.0 * PI,
+            "volume": 90.0 * PI,
+            "face_types": {"PLANE": 2, "CYLINDER": 2}
+        }]
+    });
+    assert!(
+        hit_batch
+            .check_output(&cyl_stock_genuine_removal, 0.001)
+            .is_ok()
+    );
+    assert_eq!(
+        workflow_json(
+            0,
+            json!({
+                "op": "check_modeling_receipt",
+                "batch": hit_batch,
+                "output": cyl_stock_genuine_removal,
+                "tolerance": 0.001,
+                "require_planar": false
+            }),
+        )
+        .unwrap()["status"],
+        "modeling_geometry_checked"
+    );
+    assert!(run_gate_publication(103, hit_design, cyl_stock_genuine_removal).is_ok());
+
+    let cyl_stock_genuine_removal_no_faces = json!({
+        "applied": true,
+        "label": "Intersecting cutter",
+        "objects": [{
+            "step": "diff_1",
+            "object_id": OUTPUT_UUID,
+            "name": "Drilled Cylinder Stock No Faces",
+            "valid": true,
+            "solid": true,
+            "airtight": true,
+            "bounds": [[-5.0, -5.0, 0.0], [5.0, 5.0, 4.0]],
+            "source_volume": 100.0 * PI,
+            "volume": 90.0 * PI
+        }]
+    });
+    assert!(
+        hit_batch
+            .check_output(&cyl_stock_genuine_removal_no_faces, 0.001)
             .is_ok()
     );
 }
@@ -783,6 +971,7 @@ fn accepted_call_lifecycle_stale_cancel_replay_failure_and_capsule_controls() {
             "solid": true,
             "airtight": true,
             "bounds": [[0.0, 0.0, 0.0], [10.0, 10.0, 4.0]],
+            "source_volume": 400.0 - 4.0 * PI,
             "volume": expected_volume
         }]
     });
