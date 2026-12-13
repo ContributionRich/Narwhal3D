@@ -2392,6 +2392,8 @@
       "native/source_tools/tests/release_pdf_closure.rs",
       "native/source_tools/tests/windows_preclose_release.rs",
       "native/source_tools/tests/windows_transport.rs",
+      "native/source_tools/src/geometry_artifact_receipt.rs",
+      "native/source_tools/tests/geometry_artifact_receipt.rs",
       "native/pure_core/tests/aci_colors_host_cases.rs",
       "native/pure_core/tests/metadata_host_cases.rs",
       "native/pure_core/tests/printwidths_host_cases.rs",

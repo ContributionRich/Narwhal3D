@@ -77,25 +77,37 @@ class AutomationPackaging(unittest.TestCase):
                          operand_count=3, recipe_verified=True)
         good = dict(abi=4, capabilities=8191, exports=list(builder.GEOMETRY_CORE_EXPORTS),
                     join_semantics=semantics, cap_semantics=self.cap_semantics())
-        with patch.object(builder.subprocess, "run", return_value=types.SimpleNamespace(stdout=json.dumps(good))) as run:
-            self.assertEqual(builder.probe_geometry_core_join(Path("candidate.so"), ROOT), good)
-            self.assertIn("check_geometry_consumers", run.call_args.args[0][3])
-        variants = [dict(good, capabilities=4095), dict(good, capabilities=2047), dict(good, capabilities=1023),
-                    dict(good, cap_semantics=None),
-                    dict(good, cap_semantics=dict(self.cap_semantics(), supervised=False)),
-                    dict(good, cap_semantics=dict(self.cap_semantics(), recipe_verified=False)),
-                    dict(good, capabilities=511), dict(good, exports=good["exports"][:-1]),
-                    dict(good, join_semantics=None),
-                    dict(good, join_semantics=dict(semantics, exact_faces=4)),
-                    dict(good, join_semantics=dict(semantics, closed=False)),
-                    dict(good, join_semantics=dict(semantics, recipe_verified=False))]
-        for invalid in variants:
-            with self.subTest(invalid=invalid), patch.object(builder.subprocess, "run",
-                    return_value=types.SimpleNamespace(stdout=json.dumps(invalid))):
-                with self.assertRaises(ValueError):
-                    builder.probe_geometry_core_join(Path("candidate.so"), ROOT)
-        with patch.object(builder.subprocess, "run", return_value=types.SimpleNamespace(stdout=json.dumps(good))):
-            self.assertEqual(builder.probe_geometry_core_join(Path("candidate.so"), ROOT), good)
+        # Rust orchestrates the host child and owns admission; a fake
+        # interpreter emitting the packet exercises that production route
+        # (offline contract only). The host glue naming
+        # check_geometry_consumers/check_cap_consumers is asserted in the
+        # Rust host_probe_glue_names_the_real_producers test.
+        with tempfile.TemporaryDirectory(prefix="geometry-join-probe-") as folder:
+            def fake_python(packet):
+                script = Path(folder) / "fake-python"
+                script.write_text("#!/usr/bin/env python3\nimport sys\n"
+                                  f"sys.stdout.write({json.dumps(packet)!r})\n")
+                script.chmod(0o755)
+                return script
+            self.assertEqual(
+                builder.probe_geometry_core_join(Path("candidate.so"), ROOT, fake_python(good)), good)
+            variants = [dict(good, capabilities=4095), dict(good, capabilities=2047), dict(good, capabilities=1023),
+                        dict(good, cap_semantics=None),
+                        dict(good, cap_semantics=dict(self.cap_semantics(), supervised=False)),
+                        dict(good, cap_semantics=dict(self.cap_semantics(), recipe_verified=False)),
+                        dict(good, cap_semantics=dict(self.cap_semantics(), shifted_cone=False)),
+                        dict(good, capabilities=511), dict(good, exports=good["exports"][:-1]),
+                        dict(good, join_semantics=None),
+                        dict(good, join_semantics=dict(semantics, exact_faces=4)),
+                        dict(good, join_semantics=dict(semantics, closed=False)),
+                        dict(good, join_semantics=dict(semantics, operand_count=2)),
+                        dict(good, join_semantics=dict(semantics, recipe_verified=False))]
+            for invalid in variants:
+                with self.subTest(invalid=invalid):
+                    with self.assertRaises(ValueError):
+                        builder.probe_geometry_core_join(Path("candidate.so"), ROOT, fake_python(invalid))
+            self.assertEqual(
+                builder.probe_geometry_core_join(Path("candidate.so"), ROOT, fake_python(good)), good)
 
     def test_geometry_source_receipt_binds_native_include_and_join_probe(self):
         with tempfile.TemporaryDirectory(prefix="geometry-source-receipt-") as folder:
@@ -131,6 +143,10 @@ class AutomationPackaging(unittest.TestCase):
             receipt.write_text(json.dumps(dict(record, geometry_core=dict(probe, capabilities=511))))
             with self.assertRaisesRegex(ValueError, "Join qualification"):
                 builder.verify_geometry_core_source(root, root)
+            receipt.write_text(json.dumps(dict(record, geometry_core=dict(
+                probe, cap_semantics=dict(self.cap_semantics(), shifted_cone=False)))))
+            with self.assertRaisesRegex(ValueError, "supervised exact Cap qualification"):
+                builder.verify_geometry_core_source(root, root)
             receipt.write_text(json.dumps(record))
             self.assertEqual(builder.verify_geometry_core_source(root, root), record)
 
@@ -145,6 +161,15 @@ class AutomationPackaging(unittest.TestCase):
             del damaged[key]
             with self.assertRaises(linux_verify.VerificationError):
                 linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": damaged})
+        for damaged_probe in (
+                dict(record["geometry_core"],
+                     cap_semantics=dict(self.cap_semantics(), shifted_cone=False)),
+                dict(record["geometry_core"], capabilities=511),
+                dict(record["geometry_core"],
+                     join_semantics=dict(record["geometry_core"]["join_semantics"], operand_count=2))):
+            with self.assertRaises(linux_verify.VerificationError):
+                linux_verify.verify_geometry_core_manifest(
+                    {"libnarwhal_geometry_core.so": dict(record, geometry_core=damaged_probe)})
         linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": record})
 
     def test_windows_automation_exports_are_required(self):
