@@ -8,6 +8,22 @@
 #include <cassert>
 #include <cstdio>
 using namespace blender;
+static void set_env(const char *name, const char *value)
+{
+#ifdef _WIN32
+  _putenv_s(name, value);
+#else
+  setenv(name, value, 1);
+#endif
+}
+static void unset_env(const char *name)
+{
+#ifdef _WIN32
+  _putenv_s(name, "");
+#else
+  unsetenv(name);
+#endif
+}
 bool test_main_thread = true;
 static unsigned fake_frees = 0;
 static unsigned redraw_calls = 0;
@@ -17,6 +33,7 @@ void blender::WM_event_add_notifier_ex(wmWindowManager *wm, const wmWindow *win,
   assert(test_main_thread && wm && win && type == NC_WINDOW && !reference);
   ++redraw_calls;
 }
+#ifndef _WIN32
 static unsigned poll_busy = 0, release_busy = 0;
 static unsigned register_busy = 0, close_busy = 0, destroy_busy = 0;
 extern "C" NhCallbackResult __real_nh_callback_register(NhSessionHandle, NhCallback, uintptr_t);
@@ -97,6 +114,7 @@ static void contention_case(bContext &c)
   WM_narwhal_host_core_exit();
   assert(nh_tasks_pump(session, 1).status == NH_STALE);
 }
+#endif
 static void fake_destructive_boundary()
 {
   NarwhalHostCoreLifetimeGuard guard;
@@ -113,7 +131,7 @@ extern "C" void busy_callback(uintptr_t, NhEvent) noexcept
 }
 static void redraw_case(bContext &c)
 {
-  setenv("NARWHAL_HOST_CORE_REDRAW_PILOT", "1", 1);
+  set_env("NARWHAL_HOST_CORE_REDRAW_PILOT", "1");
   c.wm->windows.first = c.win;
   c.win = nullptr; // Match real WM main-loop context outside window handlers.
   WM_narwhal_host_core_tick(&c);
@@ -222,11 +240,11 @@ static void input_case(bContext &c)
   const wmEvent f24 = make_event(EVT_F24KEY, KM_PRESS);
   // Input probe off: events are published to the default session, but no probe
   // observer or capture receiver exists, so nothing is consumed or logged.
-  unsetenv("NARWHAL_HOST_CORE_INPUT_PILOT");
+  unset_env("NARWHAL_HOST_CORE_INPUT_PILOT");
   WM_narwhal_host_core_tick(&c);
   assert(!WM_narwhal_host_core_input(&c, c.win, &f24));
   std::fprintf(stderr, "WITNESS input-disabled-end\n");
-  setenv("NARWHAL_HOST_CORE_INPUT_PILOT", "1", 1);
+  set_env("NARWHAL_HOST_CORE_INPUT_PILOT", "1");
   c.win->active = 1;
   const wmEvent motion = make_event(MOUSEMOVE, KM_NOTHING);
   assert(!WM_narwhal_host_core_input(&c, c.win, &motion));  // focus gain + motion
@@ -283,7 +301,7 @@ static void service_case(bContext &c)
   assert(narwhal_host_core_service_register(service_callback, 77, nullptr) == NH_MALFORMED);
   // A7 flip: the session is on by default. Without the probe flag the export
   // registers, the callback receives the tick, and nothing is logged.
-  unsetenv("NARWHAL_HOST_CORE_PILOT");
+  unset_env("NARWHAL_HOST_CORE_PILOT");
   assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_OK && h.slot != 0);
   WM_narwhal_host_core_tick(&c);
   assert(service_ticks == 1);
@@ -291,7 +309,7 @@ static void service_case(bContext &c)
   service_ticks = 0;
   service_other = 0;
   h = {};
-  setenv("NARWHAL_HOST_CORE_PILOT", "1", 1);
+  set_env("NARWHAL_HOST_CORE_PILOT", "1");
   test_main_thread = false;
   assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_FAILED);
   test_main_thread = true;
@@ -321,23 +339,79 @@ static void service_case(bContext &c)
   assert(service_ticks == before + 1);
   std::fprintf(stderr, "service ticks %u other %u\n", service_ticks, service_other);
 }
+static unsigned primary_close_callbacks = 0;
+extern "C" void primary_close_observer(uintptr_t userdata, NhEvent) noexcept
+{
+  assert(userdata == 91 && test_main_thread);
+  ++primary_close_callbacks;
+}
+// Issue #233: primary-window close cancels queued tasks strictly inside close
+// before nested WM_exit teardown, and zero callbacks run after teardown.
+static void primary_close_case(bContext &c)
+{
+  NhCallbackHandle svc{};
+  assert(narwhal_host_core_service_register(primary_close_observer, 91, &svc) == NH_OK);
+  WM_narwhal_host_core_tick(&c);
+  const NhSessionHandle session = WM_narwhal_host_core_test_session();
+  const NhObjectHandle obj = WM_narwhal_host_core_test_object();
+  const NhWindowHandle win = WM_narwhal_host_core_test_window();
+  assert(session.slot != 0 && obj.slot != 0 && win.slot != 0);
+  const NhTaskResult queued = nh_task_submit(
+      session, {NH_ABI_VERSION, sizeof(NhEvent), obj, 2, 0, 4242});
+  assert(queued.status == NH_OK);
+  assert(nh_task_poll(session, queued.handle).state == NH_TASK_QUEUED);
+  assert(nh_redraw_request(session, win) == NH_OK);
+  const unsigned callbacks_before_close = primary_close_callbacks;
+  assert(callbacks_before_close == 1);
+  {
+    // Simulate wm_window_close on the primary (last) window: guard invalidates
+    // scopes and cancels queued tasks strictly inside close before WM_exit_ex.
+    NarwhalHostCoreLifetimeGuard close_guard;
+    assert(close_guard);
+    assert(nh_task_poll(session, queued.handle).state == NH_TASK_CANCELLED);
+    assert(nh_redraw_request(session, win) == NH_STALE);
+    assert(nh_tasks_pump(session, 4).completed == 0);
+    // Ticks and input during close must not execute any callback.
+    WM_narwhal_host_core_tick(&c);
+    const wmEvent key = make_event(EVT_AKEY, KM_PRESS, "a");
+    assert(!WM_narwhal_host_core_input(&c, c.win, &key));
+    assert(primary_close_callbacks == callbacks_before_close);
+    // Nested WM_exit_ex inside primary-window close tears down the session.
+    assert(WM_narwhal_host_core_exit());
+    assert(nh_task_poll(session, queued.handle).status == NH_STALE);
+    assert(nh_tasks_pump(session, 1).status == NH_STALE);
+  }
+  // Post-teardown ticks, inputs, service calls and exit must invoke zero callbacks.
+  for (int i = 0; i < 4; ++i) {
+    WM_narwhal_host_core_tick(&c);
+  }
+  const wmEvent key = make_event(EVT_AKEY, KM_PRESS, "a");
+  assert(!WM_narwhal_host_core_input(&c, c.win, &key));
+  NhCallbackHandle post_svc{};
+  assert(narwhal_host_core_service_register(primary_close_observer, 91, &post_svc) == NH_CLOSED);
+  assert(narwhal_host_core_service_unregister(svc) == NH_CLOSED);
+  assert(WM_narwhal_host_core_exit());
+  assert(primary_close_callbacks == callbacks_before_close);
+}
 int main(int argc, char **argv) {
   wmWindowManager wm{};
   wmWindow win{};
   bContext c{nullptr, &wm, &win, nullptr};
-  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0 || std::strcmp(argv[1], "redraw") == 0 || std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0 || std::strcmp(argv[1], "input") == 0 || std::strcmp(argv[1], "service") == 0)) {
-    setenv("NARWHAL_HOST_CORE_PILOT", "1", 1);
+  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0 || std::strcmp(argv[1], "redraw") == 0 || std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0 || std::strcmp(argv[1], "input") == 0 || std::strcmp(argv[1], "service") == 0 || std::strcmp(argv[1], "primary_close") == 0)) {
+    set_env("NARWHAL_HOST_CORE_PILOT", "1");
   } else {
-    unsetenv("NARWHAL_HOST_CORE_PILOT");
+    unset_env("NARWHAL_HOST_CORE_PILOT");
   }
   test_main_thread = false;
   blender::WM_narwhal_host_core_tick(&c);
   blender::WM_narwhal_host_core_exit();
   test_main_thread = true;
+#ifndef _WIN32
   if (argc == 2 && (std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0)) {
     lifecycle_retry_case(c, std::strcmp(argv[1], "destroy_retry") == 0);
     return 0;
   }
+#endif
   if (argc == 2 && std::strcmp(argv[1], "default") == 0) {
     // A3: no probe flag at all. The session must still start on the first main tick.
     for (int i = 0; i < 3; ++i) { blender::WM_narwhal_host_core_tick(&c); }
@@ -348,6 +422,10 @@ int main(int argc, char **argv) {
     service_case(c);
     return 0;
   }
+  if (argc == 2 && std::strcmp(argv[1], "primary_close") == 0) {
+    primary_close_case(c);
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "input") == 0) {
     input_case(c);
     return 0;
@@ -356,10 +434,12 @@ int main(int argc, char **argv) {
     redraw_case(c);
     return 0;
   }
+#ifndef _WIN32
   if (argc == 2 && std::strcmp(argv[1], "contention") == 0) {
     contention_case(c);
     return 0;
   }
+#endif
   if (argc == 2 && std::strcmp(argv[1], "lifetime") == 0) {
     lifetime_case(c, wm);
     return 0;

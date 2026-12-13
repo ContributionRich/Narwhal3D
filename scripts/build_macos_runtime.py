@@ -22,7 +22,7 @@ BLENDER_REMOTE = "https://projects.blender.org/blender/blender.git"
 PATCHES = (
     "apply_narwhal3d_branding.py", "apply_app_drawn.py",
     "boundary_wire_patcher.rs", "apply_deferred_first_present.py",
-    "apply_statusbar_height.py", "apply_window_overlay.py",
+    "apply_statusbar_height.rs", "apply_window_overlay.rs",
     "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json",
 )
 
@@ -61,7 +61,7 @@ def patch_boundary_wires(root: Path, source: Path) -> None:
 
 
 def patch(root: Path, source: Path) -> None:
-    for index, name in enumerate(PATCHES[:6]):
+    for index, name in enumerate(PATCHES[:4]):
         if name == "boundary_wire_patcher.rs":
             patch_boundary_wires(root, source)
             continue
@@ -72,11 +72,15 @@ def patch(root: Path, source: Path) -> None:
         spec.loader.exec_module(module)
         if index == 0:
             module.apply(str(source), str(root / "blender_patches/narwhal3d_app_icon.svg"))
-        elif index < 4:
+        else:
             module.SRC = str(source / "source/blender")
             module.main()
-        else:
-            module.apply(source / "source/blender")
+    with tempfile.TemporaryDirectory(prefix="narwhal-mac-patches-") as tool_dir:
+        for name in PATCHES[4:6]:
+            src_rs = root / "blender_patches" / name
+            tool = Path(tool_dir) / src_rs.stem
+            run("rustc", "--edition", "2024", str(src_rs), "-o", str(tool))
+            run(str(tool), str(source / "source/blender"))
 
 
 def main() -> None:

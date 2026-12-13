@@ -296,6 +296,11 @@ row("make_cone(solid=False)", "1 curved, open",
     lambda: bridge.make_cone((0, 0, 0), 2.0, 5.0, solid=False), closure="open")
 row("make_pyramid(solid=False)", "5 planes, open",
     lambda: bridge.make_pyramid((0, 0, 0), 2.0, 5, 3.0, solid=False), closure="open")
+row("make_truncated_pyramid", "7 planes",
+    lambda: bridge.make_truncated_pyramid((0, 0, 0), 2.0, 1.0, 5, 3.0))
+row("make_truncated_pyramid(solid=False)", "5 planes, open",
+    lambda: bridge.make_truncated_pyramid((0, 0, 0), 2.0, 1.0, 5, 3.0, solid=False),
+    closure="open")
 
 # --- constructed solids ---------------------------------------------------
 row("make_extrusion(circle)", "3 faces, 1 curved",

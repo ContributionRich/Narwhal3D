@@ -119,6 +119,8 @@ def _validate(op, reply):
         token = reply.get('revision_token')
         valid = (keys == {'revision_token'} and type(token) is str
                  and token.startswith('docobs:') and len(token) <= 256)
+    elif op == 'masters':
+        valid = keys == {'bound', 'released'} and _uint(reply['bound']) and _uint(reply['released'])
     elif op == 'find_name':
         valid = (keys == {'revision', 'id'} and _uint(reply['revision'])
                  and (reply['id'] is None or _uuid(reply['id'])))
@@ -352,6 +354,11 @@ class Registry:
 
     def sync_index(self, data):
         return self._observed('index', data, revision=self.info()['revision'])
+
+    def publish_masters(self, ids, data, *, complete=False):
+        """A1 step 4: application_core binds exactly `ids` from the observer's NWIDX02
+        witness of them; `complete` (no ids): the witness is the whole document."""
+        return self._observed('masters', data, ids=list(ids), complete=complete)
 
     def capture(self, observation, *, rebuild=False):
         reply = self._observed('capture', observation, revision=self.info()['revision'], rebuild=rebuild)

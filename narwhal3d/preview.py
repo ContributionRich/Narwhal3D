@@ -178,12 +178,18 @@ def preview_line(args, cursor, plane):
     return [[pts[0], cursor]]
 
 
-def preview_polyline(args, cursor, plane):
-    """`Polyline`: the chain so far, plus a segment to the cursor."""
+def preview_polyline(args, cursor, plane, cmd=None):
+    """`Polyline`: the chain so far, a segment to the cursor, and optional helper tracking lines."""
     pts = points_only(args)
     if not pts:
         return []
-    return [pts + [cursor]]
+    out = [pts + [cursor]]
+    if cmd is not None and len(pts) >= 2 and getattr(cmd, "opt", {}).get("Helpers", False):
+        from . import native_pickconstraint
+        res = native_pickconstraint.polyline_helpers(pts[-2], pts[-1], cursor, plane, 0.0)
+        if res is not None:
+            out.extend([list(seg) for seg in res[2]])
+    return out
 
 
 def preview_srfpt(args, cursor, plane):
@@ -1513,44 +1519,35 @@ def preview_hyperbola(args, cursor, plane, cmd=None):
         return []
     if len(points) < 2:
         return [points + [tuple(cursor)]]
-    center, focus = points[:2]
+    p_a, p_b = points[:2]
     end = tuple(cursor)
-    axis = _unit3(_sub(focus, center))
-    if axis is None:
-        return [[center, focus, end]]
-    c = _length(_sub(focus, center))
-    delta = _sub(end, center)
-    x = dot(delta, axis)
-    side_vector = _sub(delta, tuple(x * axis[k] for k in range(3)))
-    y = _length(side_vector)
-    side = _unit3(side_vector)
-    total = x * x + y * y + c * c
-    discriminant = total * total - 4.0 * x * x * c * c
-    if side is None or discriminant <= 0.0:
-        return [[center, focus, end]]
-    a2 = (total - math.sqrt(discriminant)) / 2.0
-    b2 = c * c - a2
-    if a2 <= 0.0 or b2 <= 0.0:
-        return [[center, focus, end]]
-    a, b = math.sqrt(a2), math.sqrt(b2)
-    u_end = math.acosh(max(1.0, x / a))
-    branch = []
-    # The created branch is symmetric about the axis (MEASURED, Research13 #71), so
-    # the preview spans the mirrored end through the vertex to the cursor.
-    for index in range(65):
-        u = u_end * (2.0 * index / 64.0 - 1.0)
-        branch.append(tuple(center[k] + a * math.cosh(u) * axis[k]
-                            + b * math.sinh(u) * side[k] for k in range(3)))
+    opt = getattr(cmd, "opt", {}) or {}
+    mode = getattr(cmd, "_mode", "Default")
+    try:
+        from . import native_conic_modes
+        sol = native_conic_modes.solve_hyperbola_mode(
+            mode, p_a, p_b, end,
+            coeff_a=float(opt.get("A", 1.0)),
+            coeff_b=float(opt.get("B", 1.0)),
+        )
+        center, axis, a, b, _c, p0, p1, p2, weight, _f1, _f2 = sol
+        branch = native_conic_modes.sample_conic(p0, p1, p2, weight, 64)
+    except (ValueError, RuntimeError, ImportError):
+        return [[p_a, p_b, end]]
     out = [branch]
-    if bool(getattr(cmd, "opt", {}).get("BothBranches")):
+    if bool(opt.get("BothBranches")):
         out.append([tuple(2.0 * center[k] - point[k] for k in range(3))
                     for point in branch])
-    if bool(getattr(cmd, "opt", {}).get("ShowAsymptotes")):
-        extent = max(a, abs(x))
-        for sign in (-1.0, 1.0):
-            direction = tuple(axis[k] + sign * (b / a) * side[k] for k in range(3))
-            out.append([tuple(center[k] - extent * direction[k] for k in range(3)),
-                        tuple(center[k] + extent * direction[k] for k in range(3))])
+    if bool(opt.get("ShowAsymptotes")):
+        delta = _sub(p2, center)
+        x = dot(delta, axis)
+        side = _unit3(_sub(delta, tuple(x * axis[k] for k in range(3))))
+        if side is not None:
+            extent = max(a, abs(x))
+            for sign in (-1.0, 1.0):
+                direction = tuple(axis[k] + sign * (b / a) * side[k] for k in range(3))
+                out.append([tuple(center[k] - extent * direction[k] for k in range(3)),
+                            tuple(center[k] + extent * direction[k] for k in range(3))])
     return out
 
 
@@ -1812,6 +1809,7 @@ PREVIEWS = {
 PREVIEWS_WITH_CMD = {
     "arc": preview_arc,
     "curve": preview_curve,
+    "polyline": preview_polyline,
     "polygon": preview_polygon,
     "pyramid": preview_pyramid,
     "catenary": preview_catenary,

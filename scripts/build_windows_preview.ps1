@@ -290,8 +290,8 @@ foreach ($OwnedPath in @($NarwhalSource, $BlenderSource, $OcctSource, $BuildDire
 $RuntimeMarker = Join-Path $BuildDirectory "bin\.narwhal3d-native-runtime.json"
 $NativeInputNames = @(
     "apply_narwhal3d_branding.py", "apply_app_drawn.py", "boundary_wire_patcher.rs",
-    "apply_deferred_first_present.py", "apply_statusbar_height.py",
-    "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.py",
+    "apply_deferred_first_present.py", "apply_statusbar_height.rs",
+    "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.rs",
     "apply_preclose.rs"
 )
 
@@ -341,6 +341,37 @@ function Invoke-BoundaryWirePatch([switch]$Check) {
     $BoundaryArguments = @((Join-Path $BlenderSource 'source\blender'))
     if ($Check) { $BoundaryArguments += '--check' }
     Run-Native $BoundaryTool $BoundaryArguments 'apply or verify current native CAD boundary-wire source'
+}
+function Invoke-StatusbarAndOverlayPatches([switch]$Check) {
+    if (-not $Check) {
+        foreach ($Relative in @(
+            'editors\screen\screen_edit.cc',
+            'windowmanager\intern\wm_draw.cc',
+            'python\intern\bpy_rna_callback.cc',
+            'python\intern\bpy_rna_types_capi.cc'
+        )) {
+            $SourceFile = Join-Path (Join-Path $BlenderSource 'source\blender') $Relative
+            $OriginalText = [IO.File]::ReadAllText($SourceFile)
+            $CanonicalText = $OriginalText.Replace("`r`n", "`n")
+            if ($OriginalText -ne $CanonicalText) {
+                [IO.File]::WriteAllText($SourceFile, $CanonicalText, (New-Object Text.UTF8Encoding($false)))
+            }
+        }
+    }
+    $RustupCommand = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $PinnedRustup = if ($RustupCommand) { $RustupCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe' }
+    if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw 'rustup.exe is required for the native statusbar/overlay patches' }
+    foreach ($Spec in @(
+        @('apply_statusbar_height.rs', 'apply_narwhal_statusbar_height.exe', 'statusbar-height'),
+        @('apply_window_overlay.rs', 'apply_narwhal_window_overlay.exe', 'window-overlay')
+    )) {
+        $Tool = Join-Path $Workspace $Spec[1]
+        Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
+            (Join-Path $PatchDirectory $Spec[0]), '-o', $Tool) "compile source-bound $($Spec[2]) patch tool"
+        $ToolArgs = @((Join-Path $BlenderSource 'source\blender'))
+        if ($Check) { $ToolArgs += '--check' }
+        Run-Native $Tool $ToolArgs "apply or verify current native $($Spec[2]) source"
+    }
 }
 if ($RebuildRuntime) {
     # Fail before resetting either clone or touching the retained build tree.
@@ -521,15 +552,11 @@ for name in ("apply_app_drawn.py", "apply_deferred_first_present.py"):
     module = load("narwhal_" + name.replace(".py", ""), patch_dir / name)
     module.SRC = str(source / "source" / "blender")
     module.main()
-# These newer entry points parse argv; never pass build-driver arguments to main().
-for name in ("apply_statusbar_height.py", "apply_window_overlay.py"):
-    module = load("narwhal_" + name.replace(".py", ""), patch_dir / name)
-    changed = module.apply(source / "source" / "blender")
-    print(f"{name} changed {len(changed)} path(s)")
 '@ | Set-Content -LiteralPath $PatchDriver -Encoding UTF8
 # Invalidate successful-build provenance BEFORE patching, including failed rebuilds.
 Remove-Item -LiteralPath $RuntimeMarker -Force -ErrorAction SilentlyContinue
 Run-Native $Python @('-B', $PatchDriver, $BlenderSource, $PatchDirectory) "apply Narwhal native patches"
+Invoke-StatusbarAndOverlayPatches
 Invoke-PreclosePatch
 Invoke-BoundaryWirePatch
 
@@ -655,10 +682,6 @@ def inspect(source, patch_dir, binary, commit, names):
                 text = regular(source / 'source/blender' / relative).read_text(encoding='utf-8')
                 if text.count(new) != 1 or text.count(old) != new.count(old):
                     raise SystemExit(f'current native patch missing from source: {name}: {relative}')
-            if name == 'apply_window_overlay.py':
-                header = regular(source / 'source/blender' / module.HEADER)
-                if header.read_text(encoding='utf-8') != module.HEADER_TEXT:
-                    raise SystemExit('current window-overlay header missing from source')
     data = regular(binary).read_bytes()
     for marker in NATIVE_MARKERS:
         if marker not in data:
@@ -733,6 +756,7 @@ print(json.dumps({'native_ui_api': 'ok', 'ui_scale': scale, 'background': bpy.ap
 '@ | Set-Content -LiteralPath $RuntimeApiProbe -Encoding UTF8
 $NativeRuntimeDirectory = Join-Path $BuildDirectory 'bin'
 Invoke-BoundaryWirePatch -Check
+Invoke-StatusbarAndOverlayPatches -Check
 Invoke-PreclosePatch -Check
 $ProvenanceArguments = @('-B', $ProvenanceDriver, 'check', $BlenderSource, $PatchDirectory,
                         $NativeRuntimeDirectory, $BlenderRevision) + $NativeInputNames
