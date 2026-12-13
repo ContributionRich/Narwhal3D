@@ -461,7 +461,8 @@
       "native/pure_core/src/preview_compute_polycurve_stitch.rs",
       "native/pure_core/src/preview_compute_exact_admission.rs",
       "native/pure_core/src/preview_compute_srfpt.rs",
-      "native/pure_core/src/preview_compute_cone.rs"
+      "native/pure_core/src/preview_compute_cone.rs",
+      "native/pure_core/src/preview_compute_torus.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
