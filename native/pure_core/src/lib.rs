@@ -105,6 +105,7 @@ pub mod preview_compute_tube;
 pub mod preview_compute_arraypolar;
 pub mod preview_compute_revolve;
 pub mod preview_compute_rotate3d;
+pub mod preview_compute_catenary;
 pub mod preview_primitives;
 pub mod primitive_modes;
 pub mod print2d;
