@@ -123,6 +123,7 @@ pub mod stl;
 pub mod subcrv;
 pub mod surface;
 pub mod surface_display;
+pub mod surface_mass;
 pub mod surface_offset;
 pub(crate) mod surface_record;
 pub mod svg_import;
