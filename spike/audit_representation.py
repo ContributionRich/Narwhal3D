@@ -488,6 +488,8 @@ crow("make_interpolated_curve", True,
 crow("make_rectangle", False, lambda: bridge.make_rectangle((0, 0, 0), (4, 3, 0)))
 crow("make_rectangle_3point", False,
      lambda: bridge.make_rectangle_3point((0, 0, 0), (4, 0, 0), (4, 3, 0)))
+crow("make_rectangle_edge_midpoint", False,
+     lambda: bridge.make_rectangle_edge_midpoint((0, 0, 0), (5, 0, 0), (2, 3, 0)))
 crow("make_polygon(6)", False, lambda: bridge.make_polygon((0, 0, 0), 5.0, 6))
 # Rounded-rectangle sides are lines, but each corner must be a true arc.
 # The polycurve as a whole has no single degree, so the corner segment is what is
