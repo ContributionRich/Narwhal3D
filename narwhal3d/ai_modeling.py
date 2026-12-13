@@ -31,6 +31,31 @@ class ModelingReader:
                 raise ReadError('capability_manifest_unsupported_version') from None
             raise ReadError('invalid_arguments') from None
 
+    @staticmethod
+    def _operator_registered(bpy_mod, rna_idname, category, name):
+        """Probe actual Blender operator registration without invoking it.
+
+        `hasattr(bpy.ops.<category>, <name>)` is not a registration check
+        because Blender's `bpy.ops` dynamically constructs a callable wrapper
+        for any attribute name. Require both the registered `bpy.types` class
+        and a live RNA lookup via `get_rna_type()`, failing closed on absence.
+        """
+        try:
+            types = getattr(bpy_mod, 'types', None)
+            if types is None or getattr(types, rna_idname, None) is None:
+                return False
+            ops = getattr(bpy_mod, 'ops', None)
+            sub = getattr(ops, category, None) if ops is not None else None
+            op = getattr(sub, name, None) if sub is not None else None
+            if op is None:
+                return False
+            get_rna = getattr(op, 'get_rna_type', None)
+            if not callable(get_rna):
+                return False
+            return get_rna() is not None
+        except Exception:
+            return False
+
     def _host_hooks(self):
         """Observe actual current-session host hooks; unobserved = unavailable.
 
@@ -48,8 +73,12 @@ class ModelingReader:
             from . import filedialog
             hooks['export_destination'] = (not background
                                            and filedialog.backend() is not None)
-            hooks['modeling_review'] = (not background
-                                        and hasattr(bpy.ops.narwhal, 'ai_modeling_approval'))
+            hooks['modeling_review'] = (
+                not background
+                and self._operator_registered(
+                    bpy, 'NARWHAL_OT_ai_modeling_approval', 'narwhal', 'ai_modeling_approval'
+                )
+            )
             if not background:
                 from . import ui
                 area_of = getattr(ui, 'active_pane_area', None)
