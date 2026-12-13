@@ -821,6 +821,16 @@ impl Conversation {
         batch: crate::modeling::Batch,
         context: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.external_modeling_with_constraints(binding, request_id, batch, context, None)
+    }
+    pub fn external_modeling_with_constraints(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        batch: crate::modeling::Batch,
+        context: crate::modeling::Context,
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
+    ) -> Result<Value, &'static str> {
         if binding != self.binding
             || context.document_session != binding.document_context
             || !binding.allow_reads
@@ -845,7 +855,7 @@ impl Conversation {
         // External metadata consent is never Build authority. Every MCP batch is reviewed locally.
         self.modeling.set_mode(crate::modeling::Mode::Review)?;
         self.sequence += 1;
-        let result = self.modeling.stage(
+        let result = self.modeling.stage_with_constraints(
             Token {
                 conversation: self.id,
                 generation: self.generation,
@@ -854,6 +864,7 @@ impl Conversation {
             request_id.clone(),
             batch,
             context,
+            constraints,
         )?;
         self.used_call_ids.insert(request_id);
         self.sync_receipt_timeline();
@@ -1163,6 +1174,16 @@ impl Conversation {
         call_id: String,
         context: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.stage_modeling_with_constraints(owner, binding, call_id, context, None)
+    }
+    pub fn stage_modeling_with_constraints(
+        &mut self,
+        owner: Token,
+        binding: Binding,
+        call_id: String,
+        context: crate::modeling::Context,
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
+    ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &owner)?;
         if context.document_session != binding.document_context {
             return Err("modeling_context_stale");
@@ -1176,7 +1197,13 @@ impl Conversation {
         }
         let batch = serde_json::from_value(resolved["arguments"].clone())
             .map_err(|_| "invalid_modeling_batch")?;
-        match self.modeling.stage(owner, call_id.clone(), batch, context) {
+        match self.modeling.stage_with_constraints(
+            owner,
+            call_id.clone(),
+            batch,
+            context,
+            constraints,
+        ) {
             Ok(descriptor) => {
                 self.sync_receipt_timeline();
                 Ok(descriptor)
@@ -1204,8 +1231,20 @@ impl Conversation {
         current: crate::modeling::Context,
         allow: bool,
     ) -> Result<Value, &'static str> {
+        self.decide_modeling_with_constraints(ticket, binding, current, allow, None)
+    }
+    pub fn decide_modeling_with_constraints(
+        &mut self,
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        allow: bool,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &ticket.owner)?;
-        let out = self.modeling.decide(&ticket, &current, allow);
+        let out =
+            self.modeling
+                .decide_with_constraints(&ticket, &current, allow, expected_constraints);
         self.sync_receipt_timeline();
         out
     }
@@ -1215,8 +1254,19 @@ impl Conversation {
         binding: Binding,
         current: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.consume_modeling_with_constraints(ticket, binding, current, None)
+    }
+    pub fn consume_modeling_with_constraints(
+        &mut self,
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &ticket.owner)?;
-        let out = self.modeling.consume(&ticket, &current);
+        let out = self
+            .modeling
+            .consume_with_constraints(&ticket, &current, expected_constraints);
         self.sync_receipt_timeline();
         out
     }
@@ -2244,6 +2294,8 @@ pub enum Input {
         output: Value,
         tolerance: f64,
         require_planar: bool,
+        #[serde(default)]
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     },
     ValidateModelingError {
         batch: crate::modeling::Batch,
@@ -2259,6 +2311,8 @@ pub enum Input {
         request_id: String,
         batch: crate::modeling::Batch,
         context: crate::modeling::Context,
+        #[serde(default)]
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     },
     ExternalModelingResult {
         binding: Binding,
@@ -2358,17 +2412,29 @@ pub enum Input {
         binding: Binding,
         call_id: String,
         context: crate::modeling::Context,
+        #[serde(default)]
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     },
     DecideModeling {
         ticket: crate::modeling::Ticket,
         binding: Binding,
         current: crate::modeling::Context,
         allow: bool,
+        #[serde(
+            default,
+            deserialize_with = "crate::modeling_constraints::deserialize_optional_envelope"
+        )]
+        constraints: Option<Option<crate::modeling_constraints::ConstraintEnvelope>>,
     },
     ConsumeModeling {
         ticket: crate::modeling::Ticket,
         binding: Binding,
         current: crate::modeling::Context,
+        #[serde(
+            default,
+            deserialize_with = "crate::modeling_constraints::deserialize_optional_envelope"
+        )]
+        constraints: Option<Option<crate::modeling_constraints::ConstraintEnvelope>>,
     },
     ModelingPublication {
         ticket: crate::modeling::Ticket,
