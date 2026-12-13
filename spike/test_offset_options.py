@@ -271,6 +271,76 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
         with self.assertRaises(native_offset_corners.NativeOffsetCornersError):
             native_offset_corners.available()
 
+    def test_issue_499_l_polyline_10x10_round_and_closed_square_area_abi(self):
+        verts = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0)]
+        corner = (10.0, 0.0, 0.0)
+        segs = native_offset_corners.offset_polyline(
+            verts, (0.0, 0.0, 1.0), -1.0, corner="Round", trim=True, closed=False
+        )
+        self.assertEqual([s[0] for s in segs], ["line", "arc", "line"])
+        _, start, mid, end = segs[1]
+        for pt in (start, mid, end):
+            self.assertLess(abs(_dist(pt, corner) - 1.0), 1e-9)
+        self.assertLess(_dist(segs[0][2], start), 1e-12)
+        self.assertLess(_dist(end, segs[2][1]), 1e-12)
+        inside_round = native_offset_corners.offset_polyline(
+            verts, (0.0, 0.0, 1.0), 1.0, corner="Round", trim=True, closed=False
+        )
+        inside_sharp = native_offset_corners.offset_polyline(
+            verts, (0.0, 0.0, 1.0), 1.0, corner="Sharp", trim=True, closed=False
+        )
+        self.assertEqual(inside_round, inside_sharp)
+
+    def test_polycurve_line_arc_round_convex_concave_and_refusals_abi(self):
+        line_arc = [
+            ("line", (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)),
+            ("arc", (4.0, 0.0, 0.0), (5.0, 2.0, 0.0), (4.0, 4.0, 0.0)),
+        ]
+        # Convex outside offset (-1): [line, corner_arc@(4,0) r=1, offset_arc(r=3.5)]
+        out = native_offset_corners.offset_polycurve(
+            line_arc, (0.0, 0.0, 1.0), -1.0, corner="Round", trim=True, closed=False
+        )
+        self.assertEqual([s[0] for s in out], ["line", "arc", "arc"])
+        _, cs, cm, ce = out[1]
+        for pt in (cs, cm, ce):
+            self.assertLess(abs(_dist(pt, (4.0, 0.0, 0.0)) - 1.0), 1e-9)
+        self.assertLess(_dist(out[0][2], cs), 1e-12)
+        self.assertLess(_dist(ce, out[2][1]), 1e-12)
+
+        # Concave inside offset (+0.5): trimmed Sharp at line-circle intersection, no extra arc
+        inner = native_offset_corners.offset_polycurve(
+            line_arc, (0.0, 0.0, 1.0), 0.5, corner="Round", trim=True, closed=False
+        )
+        self.assertEqual([s[0] for s in inner], ["line", "arc"])
+        expected_ix = (2.5 + math.sqrt(1.75), 0.5, 0.0)
+        self.assertLess(_dist(inner[0][2], expected_ix), 1e-12)
+        self.assertLess(_dist(inner[1][1], expected_ix), 1e-12)
+
+        # Closed D-shape outside offset (-1): 4 segments (1 line + 3 arcs)
+        d_shape = [
+            ("line", (0.0, 4.0, 0.0), (0.0, 0.0, 0.0)),
+            ("arc", (0.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 4.0, 0.0)),
+        ]
+        d_out = native_offset_corners.offset_polycurve(
+            d_shape, (0.0, 0.0, 1.0), -1.0, corner="Round", trim=True, closed=True
+        )
+        self.assertEqual([s[0] for s in d_out], ["line", "arc", "arc", "arc"])
+
+        # Refusals: Smooth, Chamfer, trim=False
+        for bad_style in ("Smooth", "Chamfer"):
+            with self.assertRaises(ValueError):
+                native_offset_corners.offset_polycurve(
+                    line_arc, (0.0, 0.0, 1.0), -1.0, corner=bad_style, trim=True, closed=False
+                )
+        with self.assertRaises(ValueError):
+            native_offset_corners.offset_polycurve(
+                line_arc, (0.0, 0.0, 1.0), -1.0, corner="Round", trim=False, closed=False
+            )
+        with self.assertRaises(ValueError):
+            native_offset_corners.offset_polycurve(
+                [()], (0.0, 0.0, 1.0), -1.0, corner="Round", trim=True, closed=False
+            )
+
 
 @unittest.skipUnless(HAS_RHINO3DM, "rhino3dm not installed on this host")
 class TestOffsetOptionsRhino3dm(unittest.TestCase):
@@ -336,7 +406,79 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertEqual(blend.Degree, 3)
         self.assertEqual(len(blend.Points), 4)
 
-    def test_round_smooth_chamfer_refused_on_line_arc_polycurve(self):
+    def test_issue_499_l_polyline_and_closed_square_round_exact(self):
+        def _tan_angle(t0, t1):
+            a = (t0.X, t0.Y, t0.Z)
+            b = (t1.X, t1.Y, t1.Z)
+            c = _cross(a, b)
+            cn = math.sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2])
+            dp = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+            return math.atan2(cn, dp)
+
+        pl = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(10.0, 0.0, 0.0),
+            r3.Point3d(10.0, 10.0, 0.0),
+        ])
+        res = self.offset.curve_offset(pl, -1.0, corner="Round")
+        self.assertIsNotNone(res.curve)
+        self.assertTrue(res.exact)
+        self.assertIsInstance(res.curve, r3.PolyCurve)
+        self.assertEqual(res.curve.SegmentCount, 3)
+        l0 = res.curve.SegmentCurve(0)
+        arc_seg = res.curve.SegmentCurve(1)
+        l1 = res.curve.SegmentCurve(2)
+        self.assertTrue(l0.IsLinear())
+        self.assertTrue(l1.IsLinear())
+        self.assertEqual(arc_seg.Degree, 2)
+        self.assertTrue(arc_seg.IsRational)
+        arc = arc_seg.TryGetArc()
+        self.assertIsNotNone(arc)
+        self.assertLess(_dist((arc.Center.X, arc.Center.Y, arc.Center.Z), (10.0, 0.0, 0.0)), 1e-9)
+        self.assertLess(abs(float(arc.Radius) - 1.0), 1e-9)
+        self.assertLess(abs(float(arc.AngleRadians) - math.pi / 2.0), 1e-9)
+        self.assertLess(_tan_angle(l0.TangentAtEnd, arc_seg.TangentAtStart), 1e-9)
+        self.assertLess(_tan_angle(arc_seg.TangentAtEnd, l1.TangentAtStart), 1e-9)
+
+        # Inside offset matches Sharp exactly (no arc).
+        in_round = self.offset.curve_offset(pl, 1.0, corner="Round")
+        in_sharp = self.offset.curve_offset(pl, 1.0, corner="Sharp")
+        self.assertIsInstance(in_round.curve, r3.PolylineCurve)
+        self.assertEqual(in_round.curve.PointCount, in_sharp.curve.PointCount)
+        for i in range(in_round.curve.PointCount):
+            pr = in_round.curve.Point(i)
+            ps = in_sharp.curve.Point(i)
+            self.assertLess(_dist((pr.X, pr.Y, pr.Z), (ps.X, ps.Y, ps.Z)), 1e-12)
+
+        # Closed 10x10 square outside offset: 4 arcs, closed, exact area 100 + 4*10*1 + pi.
+        sq = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(10.0, 0.0, 0.0),
+            r3.Point3d(10.0, 10.0, 0.0),
+            r3.Point3d(0.0, 10.0, 0.0),
+            r3.Point3d(0.0, 0.0, 0.0),
+        ])
+        sq_res = self.offset.curve_offset(sq, -1.0, corner="Round")
+        self.assertIsNotNone(sq_res.curve)
+        self.assertTrue(sq_res.curve.IsClosed)
+        self.assertEqual(sq_res.curve.SegmentCount, 8)
+        arc_count = 0
+        signed_area = 0.0
+        for i in range(sq_res.curve.SegmentCount):
+            seg = sq_res.curve.SegmentCurve(i)
+            p0 = seg.PointAtStart
+            p1 = seg.PointAtEnd
+            signed_area += 0.5 * (p0.X * p1.Y - p0.Y * p1.X)
+            a = seg.TryGetArc()
+            if a is not None:
+                arc_count += 1
+                r = float(a.Radius)
+                ang = float(a.AngleRadians)
+                signed_area += 0.5 * r * r * (ang - math.sin(ang))
+        self.assertEqual(arc_count, 4)
+        self.assertLess(abs(abs(signed_area) - (100.0 + 40.0 + math.pi)), 1e-9)
+
+    def test_round_on_joined_line_arc_polycurve_and_refusals(self):
         pc = r3.PolyCurve()
         pc.Append(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)))
         arc = r3.Arc(
@@ -345,12 +487,47 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
             r3.Point3d(4.0, 4.0, 0.0),
         )
         pc.Append(r3.NurbsCurve.CreateFromArc(arc))
-        for style in ("Round", "Smooth", "Chamfer"):
+
+        # Corner=Round outside (-1): exact [Line, CornerArc@(4,0) r=1, OffsetArc(r=3.5)] with G1.
+        out = self.offset.curve_offset(pc, -1.0, corner="Round")
+        self.assertIsNotNone(out.curve)
+        self.assertTrue(out.exact)
+        self.assertIsInstance(out.curve, r3.PolyCurve)
+        self.assertEqual(out.curve.SegmentCount, 3)
+        corner_seg = out.curve.SegmentCurve(1)
+        self.assertEqual(corner_seg.Degree, 2)
+        self.assertTrue(corner_seg.IsRational)
+        corner_arc = corner_seg.TryGetArc()
+        self.assertIsNotNone(corner_arc)
+        self.assertLess(_dist((corner_arc.Center.X, corner_arc.Center.Y, corner_arc.Center.Z), (4.0, 0.0, 0.0)), 1e-9)
+        self.assertLess(abs(float(corner_arc.Radius) - 1.0), 1e-9)
+
+        # Corner=Round inside (+0.5): concave corner trimmed Sharp, no extra arc.
+        inner = self.offset.curve_offset(pc, 0.5, corner="Round")
+        self.assertIsNotNone(inner.curve)
+        self.assertTrue(inner.exact)
+        self.assertEqual(inner.curve.SegmentCount, 2)
+
+        # Smooth and Chamfer remain refused on line/arc polycurves; Round refused on free-form NURBS.
+        for style in ("Smooth", "Chamfer"):
             for dist in (1.0, -1.0):
                 res = self.offset.curve_offset(pc, dist, corner=style)
                 self.assertIsNone(res.curve)
                 self.assertIn(style, res.warning)
                 self.assertIn("not implemented yet", res.warning)
+        nurbs = r3.NurbsCurve.CreateControlPointCurve(
+            [
+                r3.Point3d(0.0, 0.0, 0.0),
+                r3.Point3d(1.0, 2.0, 0.0),
+                r3.Point3d(3.0, 2.0, 0.0),
+                r3.Point3d(4.0, 0.0, 0.0),
+            ],
+            3,
+        )
+        nurbs_refused = self.offset.curve_offset(nurbs, 0.5, corner="Round")
+        self.assertIsNone(nurbs_refused.curve)
+        self.assertIn("Round", nurbs_refused.warning)
+        self.assertIn("not implemented yet", nurbs_refused.warning)
 
     def test_trim_no_refused_by_name_on_line_arc_polycurve(self):
         pc = r3.PolyCurve()
