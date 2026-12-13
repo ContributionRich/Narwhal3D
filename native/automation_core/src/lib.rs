@@ -43,6 +43,7 @@ pub mod resume_reconciliation;
 pub mod retry_guidance;
 pub mod schema_sessions;
 pub mod scoped_authority;
+pub mod section_curve_family;
 pub mod step_feedback;
 pub mod surface_inspection;
 pub mod surface_net_variation;
@@ -412,6 +413,16 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             &normalized_uvs,
             &raw_samples,
             &units,
+        );
+    }
+    if let Input::CompileSectionCurveFamily {
+        arguments,
+        approved_replacements,
+    } = request
+    {
+        return section_curve_family::compile_draft_args_with_approved(
+            &arguments,
+            &approved_replacements,
         );
     }
     if matches!(request, Input::HttpState) {

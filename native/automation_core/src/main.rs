@@ -41,6 +41,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.compare_candidates"
                 | "narwhal.curve_detail_page"
                 | "narwhal.surface_samples"
+                | "narwhal.section_curve_family"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -135,6 +136,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.surface_samples",
                 "Read bounded exact surface points, raw partial derivatives dP/du and dP/dv, separately normalized unit U/V tangents, and oriented unit normals at up to 32 normalized (u,v) pairs on a single untrimmed exact surface. No geometry change.",
+            ),
+            (
+                "narwhal.section_curve_family",
+                "Compile 2..8 section curves specified by explicit homogeneous control rows, shared degree and openNURBS knot vector, plus section translations into a draft narwhal.model Batch. Draft only: never approves, stages or publishes.",
             ),
             (
                 "narwhal.frame",

@@ -983,6 +983,7 @@ impl Conversation {
                                 | "narwhal_draft"
                                 | "narwhal_parameter_template"
                                 | "narwhal_parameter_answers"
+                                | "narwhal_section_curve_family"
                                 | "narwhal_surface_samples"
                                 | "narwhal_clearance_report"
                                 | "narwhal_curve_detail_page"
@@ -1871,6 +1872,10 @@ impl Conversation {
         }
         if call.name == "narwhal_surface_samples" {
             return Ok(json!({"kind":"surface_samples","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_section_curve_family" {
+            let output = crate::section_curve_family::compile_draft_args(&call.arguments)?;
+            return Ok(json!({"kind":"result","output":output}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -2979,6 +2984,11 @@ pub enum Input {
         normalized_uvs: Vec<[f64; 2]>,
         raw_samples: Vec<f64>,
         units: String,
+    },
+    CompileSectionCurveFamily {
+        arguments: serde_json::Map<String, Value>,
+        #[serde(default)]
+        approved_replacements: Vec<String>,
     },
     Activity {
         status: String,
@@ -4282,7 +4292,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 37);
+        assert_eq!(tools.len(), 38);
         assert!(
             tools
                 .iter()
