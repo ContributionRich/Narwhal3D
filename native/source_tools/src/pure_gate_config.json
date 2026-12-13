@@ -160,7 +160,8 @@
       "preview_compute_rotate3d",
       "preview_compute_catenary",
       "preview_compute_polyhedron_winding",
-      "preview_compute_affine_coordination"
+      "preview_compute_affine_coordination",
+      "preview_compute_coil"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -452,7 +453,8 @@
       "native/pure_core/tests/preview_compute_revolve.rs",
       "native/pure_core/tests/preview_compute_rotate3d.rs",
       "native/pure_core/tests/preview_compute_catenary.rs",
-      "native/pure_core/tests/preview_compute_affine_coordination.rs"
+      "native/pure_core/tests/preview_compute_affine_coordination.rs",
+      "native/pure_core/tests/preview_compute_coil.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -480,7 +482,8 @@
       "native/pure_core/src/preview_compute_rotate3d.rs",
       "native/pure_core/src/preview_compute_catenary.rs",
       "native/pure_core/src/preview_compute_polyhedron_winding.rs",
-      "native/pure_core/src/preview_compute_affine_coordination.rs"
+      "native/pure_core/src/preview_compute_affine_coordination.rs",
+      "native/pure_core/src/preview_compute_coil.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

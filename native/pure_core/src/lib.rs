@@ -109,6 +109,7 @@ pub mod preview_compute_rotate3d;
 pub mod preview_compute_catenary;
 pub mod preview_compute_polyhedron_winding;
 pub mod preview_compute_affine_coordination;
+pub mod preview_compute_coil;
 pub mod preview_primitives;
 pub mod primitive_modes;
 pub mod print2d;

@@ -381,6 +381,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "narwhal3d/file_preview.py",
             "launch/narwhal3d.thumbnailer.in",
             "scripts/build_document_core.py",
+            "native/pure_core/src/preview_compute_coil.rs",
             "scripts/verify_document_core.py",
             "spike/test_document_core_artifacts.py",
             "spike/test_narwhal_document.py",

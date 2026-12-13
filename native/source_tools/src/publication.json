@@ -949,6 +949,8 @@
       "native/pure_core/tests/fixtures/dxf_reader24/capture.json",
       "native/pure_core/tests/fixtures/dxf_reader24/corpus.bin",
       "native/pure_core/tests/fixtures/dxf_reader24/manifest.tsv",
+      "native/pure_core/src/preview_compute_coil.rs",
+      "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/src/preview_compute_affine_coordination.rs",
       "native/pure_core/tests/preview_compute_affine_coordination.rs",
       "native/pure_core/src/preview_compute_polyhedron_winding.rs",
