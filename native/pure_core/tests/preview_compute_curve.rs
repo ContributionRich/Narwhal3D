@@ -3,6 +3,7 @@
 //! Independent literal controls, refusal, aliasing, and transactional C ABI tests
 //! for `preview_compute_curve` (Curve command-shape preview packet).
 
+use std::mem::MaybeUninit;
 use std::ptr;
 
 use narwhal_pure_core::preview_compute_curve::{
@@ -392,4 +393,185 @@ fn c_abi_rejects_null_misaligned_and_aliasing_pointers() {
         )
     };
     assert_eq!(rc, ERR_NULL);
+}
+
+#[test]
+fn c_abi_supports_uninitialized_maybeuninit_outputs_and_sentinel_controls() {
+    let picks = [0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0];
+    let cursor = [2.0, 0.0, 0.0];
+    let controls = [
+        [0.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+    ];
+
+    // 1) Size query into uninitialized MaybeUninit metadata.
+    let mut query_meta = MaybeUninit::<CurvePreviewMetadata>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_preview_curve_packet_v1(
+            picks.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            3,
+            12,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            0,
+            query_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_SIZE);
+    let query_meta = unsafe { query_meta.assume_init() };
+    assert_eq!(
+        query_meta,
+        CurvePreviewMetadata {
+            position_values: 39,
+            row_count: 1,
+            row_offsets_len: 2,
+        }
+    );
+
+    // 2) Short-buffer sentinel controls: undersized positions (cap=38) and undersized
+    //    row_offsets (cap=1) must return ERR_SIZE, populate MaybeUninit metadata, and
+    //    leave sentinel output buffers untouched.
+    let mut pos_sentinel = [-777.0_f64; 39];
+    let mut off_sentinel = [0xBEEF_usize; 2];
+    let mut short_meta = MaybeUninit::<CurvePreviewMetadata>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_preview_curve_packet_v1(
+            picks.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            3,
+            12,
+            pos_sentinel.as_mut_ptr(),
+            38,
+            off_sentinel.as_mut_ptr(),
+            off_sentinel.len(),
+            short_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_SIZE);
+    assert_eq!(unsafe { short_meta.assume_init() }, query_meta);
+    assert!(pos_sentinel.iter().all(|&v| v == -777.0));
+    assert!(off_sentinel.iter().all(|&v| v == 0xBEEF));
+
+    // 3) Error sentinel controls: ERR_INPUT and output-output overlap (ERR_NULL) must
+    //    not modify sentinel metadata or sentinel output buffers.
+    let sentinel_meta = CurvePreviewMetadata {
+        position_values: 555,
+        row_count: 444,
+        row_offsets_len: 333,
+    };
+    let mut err_meta = sentinel_meta;
+    let rc = unsafe {
+        narwhal_pure_core_preview_curve_packet_v1(
+            picks.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            3,
+            1025,
+            pos_sentinel.as_mut_ptr(),
+            pos_sentinel.len(),
+            off_sentinel.as_mut_ptr(),
+            off_sentinel.len(),
+            &mut err_meta,
+        )
+    };
+    assert_eq!(rc, ERR_INPUT);
+    assert_eq!(err_meta, sentinel_meta);
+    assert!(pos_sentinel.iter().all(|&v| v == -777.0));
+    assert!(off_sentinel.iter().all(|&v| v == 0xBEEF));
+
+    // Output-output overlap: row_offsets_out overlaps positions_out.
+    let overlapping_off = pos_sentinel.as_mut_ptr().cast::<usize>();
+    let rc = unsafe {
+        narwhal_pure_core_preview_curve_packet_v1(
+            picks.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            3,
+            12,
+            pos_sentinel.as_mut_ptr(),
+            pos_sentinel.len(),
+            overlapping_off,
+            2,
+            &mut err_meta,
+        )
+    };
+    assert_eq!(rc, ERR_NULL);
+    assert_eq!(err_meta, sentinel_meta);
+    assert!(pos_sentinel.iter().all(|&v| v == -777.0));
+
+    // 4) Successful ERR_OK write directly into uninitialized MaybeUninit storage.
+    let mut uninit_pos = [MaybeUninit::<f64>::uninit(); 39];
+    let mut uninit_off = [MaybeUninit::<usize>::uninit(); 2];
+    let mut uninit_meta = MaybeUninit::<CurvePreviewMetadata>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_preview_curve_packet_v1(
+            picks.as_ptr(),
+            3,
+            cursor.as_ptr(),
+            3,
+            12,
+            uninit_pos.as_mut_ptr().cast::<f64>(),
+            uninit_pos.len(),
+            uninit_off.as_mut_ptr().cast::<usize>(),
+            uninit_off.len(),
+            uninit_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_OK);
+
+    let meta = unsafe { uninit_meta.assume_init() };
+    assert_eq!(meta, query_meta);
+    let off: Vec<usize> = uninit_off
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(off, vec![0, 13]);
+
+    let pos: Vec<f64> = uninit_pos
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    for (i, chunk) in pos.chunks_exact(3).enumerate() {
+        let expected = cubic_bezier(controls, i as f64 / 12.0);
+        for axis in 0..3 {
+            assert!(
+                (chunk[axis] - expected[axis]).abs() <= 1e-12,
+                "MaybeUninit sample {i} axis {axis}: got {} expected {}",
+                chunk[axis],
+                expected[axis]
+            );
+        }
+    }
+
+    // 5) Empty picks (pick_count == 0) succeeds with MaybeUninit metadata and null buffers.
+    let mut empty_meta = MaybeUninit::<CurvePreviewMetadata>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_preview_curve_packet_v1(
+            ptr::null(),
+            0,
+            cursor.as_ptr(),
+            3,
+            12,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            0,
+            empty_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, ERR_OK);
+    assert_eq!(
+        unsafe { empty_meta.assume_init() },
+        CurvePreviewMetadata {
+            position_values: 0,
+            row_count: 0,
+            row_offsets_len: 0,
+        }
+    );
 }
