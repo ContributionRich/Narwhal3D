@@ -538,8 +538,7 @@ fn conversation_accepted_call_route_and_full_lifecycle_controls() {
             "applied": false,
             "code": "modeling_preparation_failed",
             "reason": "analytic_pipe_unavailable",
-            "rollback_confirmed": true,
-            "objects": []
+            "rollback_confirmed": true
         }),
         true,
     )
