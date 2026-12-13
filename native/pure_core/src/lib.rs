@@ -97,6 +97,7 @@ pub mod preview_compute_exact_admission;
 pub mod preview_compute_extrudesrf;
 pub mod preview_compute_polycurve_stitch;
 pub mod preview_compute_pyramid;
+pub mod preview_compute_srfpt;
 pub mod preview_compute_truncatedcone;
 pub mod preview_compute_tube;
 pub mod preview_primitives;
