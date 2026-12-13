@@ -973,6 +973,22 @@ class RevolveExactKernelTests(unittest.TestCase):
         self.assertEqual(ctx_no.redo_last(), "Revolve")
         self.assertIsNotNone(ctx_no.geom_by_name("Revolved1"))
 
+        # Real .3dm save + reload: the merged face rehydrates from its recipe, exactly.
+        import tempfile
+        import rhino3dm as r3
+        with tempfile.TemporaryDirectory(prefix="revolve-split-") as tmp:
+            path = os.path.join(tmp, "split.3dm")
+            out = r3.File3dm()
+            out.Objects.Add(ctx_no.geom_by_name("Revolved1"), None)
+            self.assertTrue(out.Write(path, 8))
+            self.kernel.forget_masters()
+            back = r3.File3dm.Read(path).Objects[0].Geometry
+            self.assertEqual(self.bridge.rehydrate_document([back]), (1, 0))
+        master_back = self.kernel.master_of(back)
+        self.assertIsNotNone(master_back)
+        self.assertEqual(self.ob.face_types(master_back), ft_no)
+        _assert_tangent_revolve_geometry_exact(self, master_back)
+
         # Kinked join keeps an edge at the kink in both modes.
         for tok in ("SplitAtTangents=No", "SplitAtTangents=Yes"):
             ctx_k = self._new_ctx()
