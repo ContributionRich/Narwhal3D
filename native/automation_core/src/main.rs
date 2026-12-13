@@ -31,6 +31,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
                 | "narwhal.capture_view_result"
+                | "narwhal.receipt_timeline"
         )
     {
         return narwhal_automation::modeling::validate_mcp(name, args);
@@ -100,6 +101,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
+            ),
+            (
+                "narwhal.receipt_timeline",
+                "Read the bounded last-32-event native lifecycle receipt timeline for the current conversation, separating staged/reviewed/unconfirmed intent from publisher-confirmed effects and historical export outcomes. Read-only; no paths, images, or live authority.",
             ),
         ] {
             tools.push(

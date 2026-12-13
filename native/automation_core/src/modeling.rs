@@ -796,8 +796,8 @@ pub struct Ticket {
     pub call_id: String,
     pub serial: u64,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum State {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum State {
     Awaiting,
     Approved,
     Consumed,
@@ -820,6 +820,7 @@ pub struct Gate {
     last_undo_serial: Option<u64>,
     serial: u64,
     records: BTreeMap<String, Record>,
+    timeline_events: Vec<crate::receipt_timeline::ModelingTransition>,
 }
 impl Gate {
     pub fn request_intent(&mut self, text: &str) {
@@ -871,27 +872,49 @@ impl Gate {
             "current_geometry_verified":false,"visual_quality_evaluated":false})
     }
     pub fn lookup(&mut self, call_id: &str) -> Result<Value, &'static str> {
-        let r = self
-            .records
-            .get_mut(call_id)
-            .ok_or("unknown_modeling_ticket")?;
-        if r.state != State::Finished && Instant::now() > r.deadline {
-            let consumed = r.state == State::Consumed;
-            r.state = State::Finished;
-            r.result = Some(ToolResult {
-                call_id: call_id.into(),
-                is_error: true,
-                output: json!({"code":"modeling_expired","applied":if consumed {Value::Null}else{json!(false)},"retry_safe":false}),
-            });
+        let mut expired_event = None;
+        let reply = {
+            let r = self
+                .records
+                .get_mut(call_id)
+                .ok_or("unknown_modeling_ticket")?;
+            if r.state != State::Finished && Instant::now() > r.deadline {
+                let consumed = r.state == State::Consumed;
+                r.state = State::Finished;
+                r.result = Some(ToolResult {
+                    call_id: call_id.into(),
+                    is_error: true,
+                    output: json!({"code":"modeling_expired","applied":if consumed {Value::Null}else{json!(false)},"retry_safe":false}),
+                });
+                expired_event = Some(crate::receipt_timeline::ModelingTransition {
+                    call_id: call_id.to_owned(),
+                    state: if consumed {
+                        State::Consumed
+                    } else {
+                        State::Finished
+                    },
+                    confirmed: false,
+                    transition: "expired",
+                    code: Some("modeling_expired"),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
+            }
+            if let Some(result) = &r.result {
+                json!({"status":"finished","result":result})
+            } else {
+                json!({"status":"pending","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
+            }
+        };
+        if let Some(event) = expired_event {
+            self.timeline_events.push(event);
         }
-        Ok(if let Some(result) = &r.result {
-            json!({"status":"finished","result":result})
-        } else {
-            json!({"status":"pending","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
-        })
+        Ok(reply)
     }
     pub fn clear(&mut self) {
         self.records.clear();
+        self.timeline_events.clear();
         self.require_planar = false;
         self.undo_requested = false;
         self.last_undo_serial = None;
@@ -940,7 +963,7 @@ impl Gate {
         let result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
             "ticket":ticket,"batch":batch,"context":context,"mode":self.mode,"require_planar":self.require_planar});
         self.records.insert(
-            call_id,
+            call_id.clone(),
             Record {
                 ticket,
                 batch,
@@ -951,32 +974,67 @@ impl Gate {
                 require_planar: self.require_planar,
             },
         );
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id,
+                state,
+                confirmed: false,
+                transition: if state == State::Approved {
+                    "approved_build_mode"
+                } else {
+                    "staged"
+                },
+                code: None,
+                object_ids: Vec::new(),
+                undo_performed: false,
+                undo_serial: None,
+            });
         Ok(result)
     }
     fn checked(&mut self, ticket: &Ticket, current: &Context) -> Result<&mut Record, &'static str> {
-        let record = self
-            .records
-            .get_mut(&ticket.call_id)
-            .ok_or("unknown_modeling_ticket")?;
-        if &record.ticket != ticket {
-            return Err("stale_modeling_ticket");
-        }
-        if record.state == State::Finished {
-            return Err("modeling_ticket_spent");
-        }
-        if Instant::now() > record.deadline
-            || &record.context != current
-            || current.validate().is_err()
-        {
-            record.state = State::Finished;
-            record.result = Some(ToolResult {
-                call_id: ticket.call_id.clone(),
-                is_error: true,
-                output: json!({"code":"modeling_context_stale","applied":false}),
-            });
+        let stale = {
+            let record = self
+                .records
+                .get_mut(&ticket.call_id)
+                .ok_or("unknown_modeling_ticket")?;
+            if &record.ticket != ticket {
+                return Err("stale_modeling_ticket");
+            }
+            if record.state == State::Finished {
+                return Err("modeling_ticket_spent");
+            }
+            if Instant::now() > record.deadline
+                || &record.context != current
+                || current.validate().is_err()
+            {
+                record.state = State::Finished;
+                record.result = Some(ToolResult {
+                    call_id: ticket.call_id.clone(),
+                    is_error: true,
+                    output: json!({"code":"modeling_context_stale","applied":false}),
+                });
+                true
+            } else {
+                false
+            }
+        };
+        if stale {
+            self.timeline_events
+                .push(crate::receipt_timeline::ModelingTransition {
+                    call_id: ticket.call_id.clone(),
+                    state: State::Finished,
+                    confirmed: false,
+                    transition: "stale_context",
+                    code: Some("modeling_context_stale"),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
             return Err("modeling_context_stale");
         }
-        Ok(record)
+        self.records
+            .get_mut(&ticket.call_id)
+            .ok_or("unknown_modeling_ticket")
     }
     pub fn decide(
         &mut self,
@@ -998,17 +1056,48 @@ impl Gate {
                 output: json!({"code":"modeling_rejected","applied":false}),
             });
         }
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id: ticket.call_id.clone(),
+                state: if allow {
+                    State::Approved
+                } else {
+                    State::Finished
+                },
+                confirmed: false,
+                transition: if allow { "approved" } else { "rejected" },
+                code: if allow {
+                    None
+                } else {
+                    Some("modeling_rejected")
+                },
+                object_ids: Vec::new(),
+                undo_performed: false,
+                undo_serial: None,
+            });
         Ok(json!({"status":if allow{"modeling_approved"}else{"modeling_rejected"}}))
     }
     pub fn consume(&mut self, ticket: &Ticket, current: &Context) -> Result<Value, &'static str> {
-        let record = self.checked(ticket, current)?;
-        if record.state != State::Approved {
-            return Err("modeling_approval_required");
-        }
-        record.state = State::Consumed;
-        Ok(
-            json!({"status":"modeling_consumed","batch":record.batch,"context":record.context,"ticket":record.ticket,"require_planar":record.require_planar}),
-        )
+        let reply = {
+            let record = self.checked(ticket, current)?;
+            if record.state != State::Approved {
+                return Err("modeling_approval_required");
+            }
+            record.state = State::Consumed;
+            json!({"status":"modeling_consumed","batch":record.batch,"context":record.context,"ticket":record.ticket,"require_planar":record.require_planar})
+        };
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id: ticket.call_id.clone(),
+                state: State::Consumed,
+                confirmed: false,
+                transition: "consumed",
+                code: None,
+                object_ids: Vec::new(),
+                undo_performed: false,
+                undo_serial: None,
+            });
+        Ok(reply)
     }
     pub fn publication(
         &mut self,
@@ -1102,6 +1191,24 @@ impl Gate {
                 }
             }
         }
+        let confirmed = !is_error && output["applied"] == true;
+        let undo_performed = confirmed && output["undo_performed"] == true;
+        let undo_serial = if confirmed {
+            output["undo_serial"].as_u64()
+        } else {
+            None
+        };
+        let mut object_ids = Vec::new();
+        if confirmed
+            && !undo_performed
+            && let Some(objects) = output["objects"].as_array()
+        {
+            for fact in objects {
+                if let Some(id) = fact["object_id"].as_str().filter(|id| catalog::uuid(id)) {
+                    object_ids.push(id.to_ascii_lowercase());
+                }
+            }
+        }
         if !is_error {
             self.last_undo_serial = if output["undo_performed"] == true {
                 None
@@ -1115,6 +1222,25 @@ impl Gate {
             output,
             is_error,
         });
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id: ticket.call_id.clone(),
+                state: State::Finished,
+                confirmed,
+                transition: if confirmed {
+                    "publisher_confirmed"
+                } else {
+                    "publication_failed"
+                },
+                code: if confirmed {
+                    None
+                } else {
+                    Some("modeling_publication_failed")
+                },
+                object_ids,
+                undo_performed,
+                undo_serial,
+            });
         Ok(json!({"status":"modeling_recorded"}))
     }
     pub fn result(&self, ticket: &Ticket) -> Result<ToolResult, &'static str> {
@@ -1143,6 +1269,29 @@ impl Gate {
     }
     pub(crate) fn has_in_flight(&self) -> bool {
         self.records.values().any(|r| r.state != State::Finished)
+    }
+    pub(crate) fn consumed_count(&self) -> usize {
+        self.records
+            .values()
+            .filter(|r| r.state == State::Consumed)
+            .count()
+    }
+    pub(crate) fn in_flight_call_ids(&self) -> Vec<String> {
+        let mut active: Vec<_> = self
+            .records
+            .values()
+            .filter(|r| r.state != State::Finished)
+            .collect();
+        active.sort_by_key(|r| r.ticket.serial);
+        active
+            .into_iter()
+            .map(|r| r.ticket.call_id.clone())
+            .collect()
+    }
+    pub(crate) fn drain_timeline_events(
+        &mut self,
+    ) -> Vec<crate::receipt_timeline::ModelingTransition> {
+        std::mem::take(&mut self.timeline_events)
     }
     pub(crate) fn capsule_snapshot(&self) -> ModelingCapsuleSnapshot {
         let mut records: Vec<_> = self.records.values().collect();
@@ -1273,10 +1422,14 @@ pub fn mcp_schema(name: &str) -> Value {
             json!({"request_id":{"type":"string","maxLength":96}}),
             vec!["request_id"],
         ),
+        "narwhal.receipt_timeline" => crate::receipt_timeline::schema(),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if name == "narwhal.receipt_timeline" {
+        return crate::receipt_timeline::validate_arguments(args);
+    }
     if matches!(name, "narwhal.capture_view" | "narwhal.capture_view_result") {
         return crate::visual::validate_mcp(args);
     }
