@@ -567,6 +567,8 @@
       "native/ui_core/src/sidebar_layout.rs",
       "native/ui_core/src/sidebar_layout_ffi.rs",
       "native/ui_core/src/sidebar_layout_tests.rs",
+    "native/ui_core/src/ui_subobject_preview_snapshot.rs",
+    "native/ui_core/tests/ui_subobject_preview_snapshot.rs",
       "native/ui_core/src/keymap_policy.rs",
       "native/ui_core/src/keymap_policy_ffi.rs",
       "native/ui_core/src/keymap_policy_tests.rs",
