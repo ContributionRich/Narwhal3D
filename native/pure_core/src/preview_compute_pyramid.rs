@@ -6,6 +6,9 @@
 //! must never be saved, measured, or exported as authoritative document
 //! geometry.
 
+use std::mem::size_of;
+use std::ptr;
+
 use crate::preview_primitives;
 
 pub const PYRAMID_PREVIEW_MIN_SIDES: usize = 3;
@@ -204,19 +207,23 @@ pub fn compute_pyramid_preview(
     Ok(rows)
 }
 
-fn range<T>(p: *const T, n: usize) -> Option<(usize, usize)> {
-    if p.is_null() || !(p as usize).is_multiple_of(std::mem::align_of::<T>()) {
+#[inline]
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if len == 0 {
         return None;
     }
-    let bytes = n.checked_mul(std::mem::size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
-    }
-    Some((p as usize, (p as usize).checked_add(bytes)?))
+    let start = ptr as usize;
+    let bytes = len.checked_mul(size_of::<T>())?;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
 }
 
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+#[inline]
+fn ranges_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
+    match (a, b) {
+        (Some((a0, a1)), Some((b0, b1))) => a0 < b1 && b0 < a1,
+        _ => false,
+    }
 }
 
 /// Caller-buffer two-pass size-query / write C ABI for `Pyramid` live preview.
@@ -226,7 +233,8 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 /// must not overlap.
 ///
 /// # Safety
-/// All non-empty spans must reference live readable/writable allocations.
+/// All non-empty spans must reference live readable/writable allocations
+/// (uninitialized output buffers such as `MaybeUninit` are supported).
 /// `metadata` must be writable for one `PyramidPreviewMetadata`.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_pyramid_v1(
@@ -241,37 +249,23 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_pyramid_v1(
     offsets_cap: usize,
     metadata: *mut PyramidPreviewMetadata,
 ) -> i32 {
-    let Some(mr) = range(metadata, 1) else {
-        return STATUS_POINTER_OR_LAYOUT;
-    };
-    let Some(dr) = range(data, data_len) else {
-        return STATUS_POINTER_OR_LAYOUT;
-    };
-    if overlaps(mr, dr) {
+    if !crate::raw_span_is_valid(metadata.cast_const(), 1)
+        || !crate::raw_span_is_valid(data, data_len)
+        || !crate::raw_span_is_valid(positions.cast_const(), positions_cap)
+        || !crate::raw_span_is_valid(row_offsets.cast_const(), offsets_cap)
+    {
         return STATUS_POINTER_OR_LAYOUT;
     }
 
-    let pos_range = if positions_cap != 0 {
-        let Some(pr) = range(positions, positions_cap) else {
-            return STATUS_POINTER_OR_LAYOUT;
-        };
-        if overlaps(pr, mr) || overlaps(pr, dr) {
-            return STATUS_POINTER_OR_LAYOUT;
-        }
-        Some(pr)
-    } else {
-        None
-    };
-
-    if offsets_cap != 0 {
-        let Some(or) = range(row_offsets, offsets_cap) else {
-            return STATUS_POINTER_OR_LAYOUT;
-        };
-        if overlaps(or, mr) || overlaps(or, dr) {
-            return STATUS_POINTER_OR_LAYOUT;
-        }
-        if let Some(pr) = pos_range {
-            if overlaps(or, pr) {
+    let spans = [
+        byte_range(metadata.cast_const(), 1),
+        byte_range(data, data_len),
+        byte_range(positions.cast_const(), positions_cap),
+        byte_range(row_offsets.cast_const(), offsets_cap),
+    ];
+    for (i, &a) in spans.iter().enumerate() {
+        for &b in &spans[i + 1..] {
+            if ranges_overlap(a, b) {
                 return STATUS_POINTER_OR_LAYOUT;
             }
         }
@@ -284,7 +278,11 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_pyramid_v1(
         return STATUS_INVALID_INPUT;
     }
 
-    let d = std::slice::from_raw_parts(data, data_len);
+    // SAFETY: `data` was validated by `raw_span_is_valid` and checked disjoint from
+    // all output spans; caller guarantees `data_len` readable initialized `f64`s.
+    let Some(d) = (unsafe { crate::checked_slice(data, data_len) }) else {
+        return STATUS_POINTER_OR_LAYOUT;
+    };
     let rows = match compute_pyramid_preview(stage, sides, flags, d) {
         Ok(v) => v,
         Err(code) => return code,
@@ -319,28 +317,38 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_pyramid_v1(
     };
 
     if positions_cap < meta.values || offsets_cap < meta.offsets_len {
-        *metadata = meta;
+        // SAFETY: `metadata` was validated for 1 aligned, writable `PyramidPreviewMetadata`
+        // slot disjoint from all other buffers; `ptr::write` avoids reading uninitialized storage.
+        unsafe { ptr::write(metadata, meta) };
         return STATUS_CAPACITY;
     }
 
     if meta.values != 0 {
-        let out = std::slice::from_raw_parts_mut(positions, meta.values);
-        for (dst, value) in out.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *value;
+        let mut out_idx: usize = 0;
+        for pt in rows.iter().flatten() {
+            for &coord in pt {
+                // SAFETY: `positions` was validated for `positions_cap >= meta.values` aligned,
+                // writable `f64` slots disjoint from all other buffers, and `out_idx < meta.values`.
+                unsafe { ptr::write(positions.add(out_idx), coord) };
+                out_idx += 1;
+            }
         }
     }
     if meta.offsets_len != 0 {
-        let offs = std::slice::from_raw_parts_mut(row_offsets, meta.offsets_len);
-        let mut cursor_pt: usize = 0;
-        if let Some(first) = offs.first_mut() {
-            *first = 0;
-        }
-        for (dst, row) in offs.iter_mut().skip(1).zip(&rows) {
-            cursor_pt += row.len();
-            *dst = cursor_pt;
+        // SAFETY: `row_offsets` was validated for `offsets_cap >= meta.offsets_len` aligned,
+        // writable `usize` slots disjoint from all other buffers, and `meta.offsets_len == rows.len() + 1`.
+        unsafe {
+            ptr::write(row_offsets, 0);
+            let mut cursor_pt: usize = 0;
+            for (i, row) in rows.iter().enumerate() {
+                cursor_pt += row.len();
+                ptr::write(row_offsets.add(i + 1), cursor_pt);
+            }
         }
     }
 
-    *metadata = meta;
+    // SAFETY: `metadata` was validated for 1 aligned, writable `PyramidPreviewMetadata`
+    // slot disjoint from all other buffers; `ptr::write` avoids reading uninitialized storage.
+    unsafe { ptr::write(metadata, meta) };
     STATUS_OK
 }

@@ -3,6 +3,8 @@
 //! Independent literal controls, refusal cases, and transactional C ABI tests
 //! for `preview_compute_pyramid`.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_pyramid::{
     compute_pyramid_preview, narwhal_pure_core_preview_pyramid_v1, PyramidPreviewMetadata,
     PYRAMID_DATA_LEN, PYRAMID_FLAG_HAS_CORNER, PYRAMID_FLAG_HAS_LOCKED_RADIUS,
@@ -595,5 +597,248 @@ fn c_abi_two_pass_transactional_and_aliasing_contract() {
                 offsets_len: 0,
             }
         );
+    }
+}
+
+#[test]
+fn c_abi_accepts_uninitialized_maybe_uninit_outputs_and_preserves_sentinels() {
+    let data = pack(
+        [0.0, 0.0, 0.0],
+        WORLD_TOP_X,
+        WORLD_TOP_Y,
+        WORLD_TOP_Z,
+        [7.0, 8.0, -3.0],
+        [2.0, 0.0, 0.0],
+        2.0,
+    );
+    let flags = PYRAMID_FLAG_INSCRIBED | PYRAMID_FLAG_HAS_CORNER;
+    let expected_rows = compute_pyramid_preview(PYRAMID_STAGE_APEX, 4, flags, &data)
+        .expect("reference compute should succeed");
+    let expected_flat: Vec<f64> = expected_rows.iter().flatten().flatten().copied().collect();
+    assert_eq!(expected_flat.len(), 39);
+
+    unsafe {
+        // 1. Pass-1 capacity query into uninitialized MaybeUninit<PyramidPreviewMetadata>.
+        let mut uninit_meta_q = MaybeUninit::<PyramidPreviewMetadata>::uninit();
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_APEX,
+            4,
+            flags,
+            data.as_ptr(),
+            data.len(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            uninit_meta_q.as_mut_ptr(),
+        );
+        assert_eq!(rc, STATUS_CAPACITY);
+        assert_eq!(
+            uninit_meta_q.assume_init(),
+            PyramidPreviewMetadata {
+                values: 39,
+                rows: 5,
+                offsets_len: 6,
+            }
+        );
+
+        // 2. Pass-2 OK into genuinely uninitialized MaybeUninit buffers (exact size).
+        let mut uninit_pos = [MaybeUninit::<f64>::uninit(); 39];
+        let mut uninit_offs = [MaybeUninit::<usize>::uninit(); 6];
+        let mut uninit_meta = MaybeUninit::<PyramidPreviewMetadata>::uninit();
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_APEX,
+            4,
+            flags,
+            data.as_ptr(),
+            data.len(),
+            uninit_pos.as_mut_ptr().cast::<f64>(),
+            uninit_pos.len(),
+            uninit_offs.as_mut_ptr().cast::<usize>(),
+            uninit_offs.len(),
+            uninit_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc, STATUS_OK);
+        assert_eq!(
+            uninit_meta.assume_init(),
+            PyramidPreviewMetadata {
+                values: 39,
+                rows: 5,
+                offsets_len: 6,
+            }
+        );
+        for (i, slot) in uninit_pos.iter().enumerate() {
+            assert_eq!(slot.assume_init(), expected_flat[i]);
+        }
+        let expected_offs = [0usize, 5, 7, 9, 11, 13];
+        for (i, slot) in uninit_offs.iter().enumerate() {
+            assert_eq!(slot.assume_init(), expected_offs[i]);
+        }
+
+        // 3. Oversized capacity writes only `meta.values` / `meta.offsets_len`, leaving trailing
+        // sentinel slots untouched.
+        const POS_SENTINEL_BITS: u64 = 0x7FF8_0000_0000_1234;
+        const OFF_SENTINEL: usize = 0xDEAD_BEEF;
+        let mut padded_pos = [MaybeUninit::<f64>::uninit(); 45];
+        for slot in &mut padded_pos[39..] {
+            slot.write(f64::from_bits(POS_SENTINEL_BITS));
+        }
+        let mut padded_offs = [MaybeUninit::<usize>::uninit(); 8];
+        for slot in &mut padded_offs[6..] {
+            slot.write(OFF_SENTINEL);
+        }
+        let mut padded_meta = MaybeUninit::<PyramidPreviewMetadata>::uninit();
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_APEX,
+            4,
+            flags,
+            data.as_ptr(),
+            data.len(),
+            padded_pos.as_mut_ptr().cast::<f64>(),
+            padded_pos.len(),
+            padded_offs.as_mut_ptr().cast::<usize>(),
+            padded_offs.len(),
+            padded_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc, STATUS_OK);
+        assert_eq!(padded_meta.assume_init().values, 39);
+        for (i, slot) in padded_pos[..39].iter().enumerate() {
+            assert_eq!(slot.assume_init(), expected_flat[i]);
+        }
+        for slot in &padded_pos[39..] {
+            assert_eq!(slot.assume_init().to_bits(), POS_SENTINEL_BITS);
+        }
+        for (i, slot) in padded_offs[..6].iter().enumerate() {
+            assert_eq!(slot.assume_init(), expected_offs[i]);
+        }
+        for slot in &padded_offs[6..] {
+            assert_eq!(slot.assume_init(), OFF_SENTINEL);
+        }
+
+        // 4. Short-buffer sentinel controls (STATUS_CAPACITY writes metadata, leaves outputs untouched).
+        let mut sent_pos = [f64::from_bits(POS_SENTINEL_BITS); 39];
+        let mut sent_offs = [OFF_SENTINEL; 6];
+        let mut short_meta = MaybeUninit::<PyramidPreviewMetadata>::uninit();
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_APEX,
+            4,
+            flags,
+            data.as_ptr(),
+            data.len(),
+            sent_pos.as_mut_ptr(),
+            38,
+            sent_offs.as_mut_ptr(),
+            6,
+            short_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc, STATUS_CAPACITY);
+        assert_eq!(
+            short_meta.assume_init(),
+            PyramidPreviewMetadata {
+                values: 39,
+                rows: 5,
+                offsets_len: 6,
+            }
+        );
+        assert!(sent_pos.iter().all(|v| v.to_bits() == POS_SENTINEL_BITS));
+        assert!(sent_offs.iter().all(|&v| v == OFF_SENTINEL));
+
+        let mut short_meta2 = MaybeUninit::<PyramidPreviewMetadata>::uninit();
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_APEX,
+            4,
+            flags,
+            data.as_ptr(),
+            data.len(),
+            sent_pos.as_mut_ptr(),
+            39,
+            sent_offs.as_mut_ptr(),
+            5,
+            short_meta2.as_mut_ptr(),
+        );
+        assert_eq!(rc, STATUS_CAPACITY);
+        assert_eq!(short_meta2.assume_init().offsets_len, 6);
+        assert!(sent_pos.iter().all(|v| v.to_bits() == POS_SENTINEL_BITS));
+        assert!(sent_offs.iter().all(|&v| v == OFF_SENTINEL));
+
+        // 5. Error sentinel controls (STATUS_INVALID_INPUT and partial byte-range overlap
+        // STATUS_POINTER_OR_LAYOUT leave outputs and metadata sentinels completely untouched).
+        let sentinel_meta = PyramidPreviewMetadata {
+            values: 11,
+            rows: 13,
+            offsets_len: 17,
+        };
+        let mut err_meta = sentinel_meta;
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_APEX,
+            2,
+            flags,
+            data.as_ptr(),
+            data.len(),
+            sent_pos.as_mut_ptr(),
+            39,
+            sent_offs.as_mut_ptr(),
+            6,
+            &mut err_meta,
+        );
+        assert_eq!(rc, STATUS_INVALID_INPUT);
+        assert_eq!(err_meta, sentinel_meta);
+        assert!(sent_pos.iter().all(|v| v.to_bits() == POS_SENTINEL_BITS));
+        assert!(sent_offs.iter().all(|&v| v == OFF_SENTINEL));
+
+        // Partial interior overlap: `row_offsets` points 8 bytes inside `sent_pos`.
+        let overlap_offs = (sent_pos.as_mut_ptr() as *mut u8).add(8) as *mut usize;
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_APEX,
+            4,
+            flags,
+            data.as_ptr(),
+            data.len(),
+            sent_pos.as_mut_ptr(),
+            39,
+            overlap_offs,
+            1,
+            &mut err_meta,
+        );
+        assert_eq!(rc, STATUS_POINTER_OR_LAYOUT);
+        assert_eq!(err_meta, sentinel_meta);
+        assert!(sent_pos.iter().all(|v| v.to_bits() == POS_SENTINEL_BITS));
+        assert!(sent_offs.iter().all(|&v| v == OFF_SENTINEL));
+
+        // 6. Empty preview stage (rows == 0) writes zero metadata into MaybeUninit and leaves
+        // provided output buffers untouched.
+        let zero_cursor = pack(
+            [0.0, 0.0, 0.0],
+            WORLD_TOP_X,
+            WORLD_TOP_Y,
+            WORLD_TOP_Z,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            0.0,
+        );
+        let mut empty_meta = MaybeUninit::<PyramidPreviewMetadata>::uninit();
+        let rc = narwhal_pure_core_preview_pyramid_v1(
+            PYRAMID_STAGE_BASE,
+            4,
+            PYRAMID_FLAG_INSCRIBED,
+            zero_cursor.as_ptr(),
+            zero_cursor.len(),
+            sent_pos.as_mut_ptr(),
+            39,
+            sent_offs.as_mut_ptr(),
+            6,
+            empty_meta.as_mut_ptr(),
+        );
+        assert_eq!(rc, STATUS_OK);
+        assert_eq!(
+            empty_meta.assume_init(),
+            PyramidPreviewMetadata {
+                values: 0,
+                rows: 0,
+                offsets_len: 0,
+            }
+        );
+        assert!(sent_pos.iter().all(|v| v.to_bits() == POS_SENTINEL_BITS));
+        assert!(sent_offs.iter().all(|&v| v == OFF_SENTINEL));
     }
 }
