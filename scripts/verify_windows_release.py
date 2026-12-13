@@ -466,6 +466,7 @@ def verify_ui_core_identity(path: Path) -> dict[str, object]:
         "narwhal_ui_picture_ghost_abi": 1,
         "narwhal_ui_preview_pass_abi": 1,
         "narwhal_ui_grip_visibility_abi": 1,
+        "narwhal_ui_hover_highlight_abi": 1,
         "narwhal_ui_text_layout_abi": 1,
         "narwhal_ui_theme_abi": 1, "narwhal_ui_ai_panel_abi": 1,
         "narwhal_ui_nav_abi": 1, "narwhal_ui_text_layout_abi": 1,

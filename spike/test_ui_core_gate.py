@@ -97,6 +97,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grip_visibility_create',
  'narwhal_ui_grip_visibility_destroy',
  'narwhal_ui_grip_visibility_update',
+ 'narwhal_ui_hover_highlight_abi',
+ 'narwhal_ui_hover_highlight_snapshot',
  'narwhal_ui_keymap_policy_abi',
  'narwhal_ui_keymap_policy_eval_v1',
  'narwhal_ui_keymap_policy_tables_v1',
@@ -198,6 +200,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_picture_ghost_abi = lambda: 1
     lib.narwhal_ui_preview_pass_abi = lambda: 1
     lib.narwhal_ui_grip_visibility_abi = lambda: 1
+    lib.narwhal_ui_hover_highlight_abi = lambda: 1
     lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1

@@ -265,6 +265,8 @@ Picture placement ghost corners/UVs/outline add `narwhal_ui_picture_ghost_abi`,
 Grip visibility / automatic single-selection / suppression / marker classification adds
 `narwhal_ui_grip_visibility_abi`, `narwhal_ui_grip_visibility_create`, `narwhal_ui_grip_visibility_destroy`,
 `narwhal_ui_grip_visibility_update` (grip-visibility ABI1, `#825`).
+Viewport hover highlight choice precedence, validity masks and geometry assembly add
+`narwhal_ui_hover_highlight_abi`, `narwhal_ui_hover_highlight_snapshot` (hover-highlight ABI1, `#826`).
 Command preview-pass ordered stroke geometry + layer-colour decision add
 `narwhal_ui_preview_pass_abi`, `narwhal_ui_preview_pass_color`,
 `narwhal_ui_preview_pass_build` (preview-pass ABI1, `#824`).
