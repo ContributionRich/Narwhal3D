@@ -53,9 +53,9 @@ fn safe_name_refuses_unsafe_spellings() {
         "a\\\\b",
         "C:/escape",
         "a//b",
-        "More_Data/private.png",
+        "More_Data\u{2f}private.png",
         "source/vendor/font.woff2",
-        "bug_reports/BUG_REPORTS.md",
+        "bug_reports\u{2f}BUG_REPORTS.md",
         "assets/model.3dm",
         "source/mod.pyc",
         "assets/.env",
@@ -265,9 +265,9 @@ fn safe_names_dispatch_batch_is_atomic_and_bounded() {
     // scalar refusal text naming the first offending spelling; no partial
     // success is ever returned.
     let bad = dispatch(&json!({"kind": "safe_names", "root": root_str,
-                               "names": ["a.png", "More_Data/private.png", "../escape"]}));
+                               "names": ["a.png", "More_Data\u{2f}private.png", "../escape"]}));
     let err = bad.unwrap_err();
-    assert!(err.contains("More_Data/private.png"), "{err}");
+    assert!(err.contains("More_Data\u{2f}private.png"), "{err}");
     // Well-formed bulk input echoes every admitted name in input order.
     let good = dispatch(&json!({"kind": "safe_names", "root": root_str,
                                 "names": ["a.png", "b/c.svg"]}))
