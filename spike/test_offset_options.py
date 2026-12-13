@@ -501,12 +501,31 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertIsNotNone(corner_arc)
         self.assertLess(_dist((corner_arc.Center.X, corner_arc.Center.Y, corner_arc.Center.Z), (4.0, 0.0, 0.0)), 1e-9)
         self.assertLess(abs(float(corner_arc.Radius) - 1.0), 1e-9)
+        # The source arc through (4,0),(5,2),(4,4) is centre (2.5,2) radius 2.5, so its
+        # outside offset is the concentric TRUE arc of radius 3.5 -- not a sampled fit.
+        line_seg, off_seg = out.curve.SegmentCurve(0), out.curve.SegmentCurve(2)
+        off_arc = off_seg.TryGetArc()
+        self.assertIsNotNone(off_arc)
+        self.assertTrue(off_seg.IsRational)
+        self.assertLess(_dist((off_arc.Center.X, off_arc.Center.Y, off_arc.Center.Z), (2.5, 2.0, 0.0)), 1e-9)
+        self.assertLess(abs(float(off_arc.Radius) - 3.5), 1e-9)
+        self.assertLess(abs(float(off_arc.AngleRadians) - float(arc.AngleRadians)), 1e-9)
+        for t0, t1 in ((line_seg.TangentAtEnd, corner_seg.TangentAtStart),
+                       (corner_seg.TangentAtEnd, off_seg.TangentAtStart)):
+            a, b = (t0.X, t0.Y, t0.Z), (t1.X, t1.Y, t1.Z)
+            c = _cross(a, b)
+            self.assertLess(math.atan2(math.sqrt(sum(x * x for x in c)),
+                                       sum(x * y for x, y in zip(a, b))), 1e-9)
 
         # Corner=Round inside (+0.5): concave corner trimmed Sharp, no extra arc.
         inner = self.offset.curve_offset(pc, 0.5, corner="Round")
         self.assertIsNotNone(inner.curve)
         self.assertTrue(inner.exact)
         self.assertEqual(inner.curve.SegmentCount, 2)
+        inner_arc = inner.curve.SegmentCurve(1).TryGetArc()
+        self.assertIsNotNone(inner_arc)
+        self.assertLess(_dist((inner_arc.Center.X, inner_arc.Center.Y, inner_arc.Center.Z), (2.5, 2.0, 0.0)), 1e-9)
+        self.assertLess(abs(float(inner_arc.Radius) - 2.0), 1e-9)
 
         # Smooth and Chamfer remain refused on line/arc polycurves; Round refused on free-form NURBS.
         for style in ("Smooth", "Chamfer"):
