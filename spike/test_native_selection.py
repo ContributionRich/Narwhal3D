@@ -499,6 +499,19 @@ try:
     check(first_nested == ((0.0, 0.0, 0.0),)
           and changed_nested == ((0.75, 0.0, 0.0),),
           "tuple polylines containing mutable points are never cached")
+    empty_snap_distances = native_selection.projected_snap_distances(
+        np.empty((0, 3), dtype=np.float64), identity, 800, 600,
+        (400.0, 300.0), 1.0)
+    check(empty_snap_distances is not None
+          and len(empty_snap_distances) == 2
+          and empty_snap_distances[0].shape == (0,)
+          and empty_snap_distances[1].shape == (0,)
+          and empty_snap_distances[0].dtype == np.uint64
+          and empty_snap_distances[1].dtype == np.float64,
+          "empty snap-distance output preserves compact index/distance dtypes and shape",
+          repr(None if empty_snap_distances is None else (
+              empty_snap_distances[0].shape, empty_snap_distances[0].dtype,
+              empty_snap_distances[1].shape, empty_snap_distances[1].dtype)))
     check(native_selection.screen_boxes_from_clip(
         clip_values, np.array((0, 4, 3), dtype=np.uint64), clip_flags,
         800, 600) is None,
