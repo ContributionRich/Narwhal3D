@@ -1989,32 +1989,6 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         nc_session_destroy(s);
     }
     // Options the host performs are Unsupported (unchanged); declared ones refuse natively.
-    for (command, typed, at_step) in [
-        (10, "c", 0),
-        (10, "UseLastCenter", 0),
-        (10, "Copy=Yes", 1),
-        (11, "r", 0),
-        (11, "Copy", 1),
-        (12, "3Point", 0),
-        (12, "c", 0),
-        (12, "x", 1),
-        (12, "y", 0),
-        (12, "z", 0),
-        (12, "Object", 0),
-    ] {
-        let (s, _) = create_command(command, 0, &ctx);
-        let mut request = 1;
-        if at_step == 1 {
-            feed(s, &with_context(text(1, 0, "1,1,0"), &ctx)).unwrap();
-            request = 2;
-        }
-        assert_eq!(
-            feed(s, &with_context(text(request, 0, typed), &ctx)).err(),
-            Some(UNSUPPORTED),
-            "{command} {typed}"
-        );
-        nc_session_destroy(s);
-    }
     for (command, name) in [(11, "Scale"), (12, "Mirror")] {
         let (s, _) = create_command(command, 0, &ctx);
         let r = feed(s, &with_context(text(1, 0, "s"), &ctx)).unwrap();
@@ -2024,18 +1998,6 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         );
         nc_session_destroy(s);
     }
-    // Enter at Scale's factor step takes the host's last factor: Unsupported, unchanged.
-    let (s, _) = create_command(11, 0, &ctx);
-    feed(s, &with_context(text(1, 0, "1,2,0"), &ctx)).unwrap();
-    assert_eq!(
-        feed(s, &with_context(input(2, 0, INPUT_ENTER), &ctx)).err(),
-        Some(UNSUPPORTED)
-    );
-    assert_eq!(
-        feed(s, &with_context(text(2, 0, " "), &ctx)).err(),
-        Some(UNSUPPORTED)
-    );
-    nc_session_destroy(s);
     // Outcomes: in-place transforms resolve by count, Mirror's copies by names.
     for (command, text_, revision, message) in [
         (10, "1", 3, "Rotated 1 object(s)"),
@@ -2079,6 +2041,213 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
     }
 }
 
+#[test]
+fn scale_copy_rigid_and_enter_factor_traces_match_python() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+
+    // 1. Scale Copy=Yes (Rigid=No): COPY_TRANSFORMED (11), exact same matrix, "Scaled N copy(ies): ...".
+    let (s, e) = transform(11, &["1,2,0", "Copy", "2.5"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    let scale_matrix = effect_points(s, e.request, e.effect).unwrap();
+    assert_eq!(scale_matrix.len(), 4);
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "Scale1")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "a created copy must advance the revision"
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Scale1, Scale2")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "at most one copy per selected name"
+    );
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Scale1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Scaled 1 copy(ies): Scale1")
+    );
+    nc_session_destroy(s);
+
+    // 2. Scale Rigid=Yes (Copy=No): RIGID_TRANSFORM_OBJECTS (13), exact matrix, "Moved N object(s) rigidly".
+    let (s, e) = transform(11, &["r", "1,2,0", "2.5"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    assert_eq!(
+        effect_points(s, e.request, e.effect).unwrap(),
+        scale_matrix,
+        "Rigid carries the exact same scale matrix bitwise"
+    );
+    let c = claim(s, e.request, e.effect, 3).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (13, 3, [0.0; 3])
+    );
+    assert_eq!(
+        resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "2")).unwrap_err(),
+        MALFORMED,
+        "count bounded by selected names"
+    );
+    let done = resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Moved 1 object(s) rigidly")
+    );
+    nc_session_destroy(s);
+
+    // 3. Scale Copy=Yes + Rigid=Yes: COPY_RIGID_TRANSFORMED (14), "Moved N copy(ies) rigidly: ...".
+    let (s, e) = transform(11, &["Copy=Yes", "1,2,0", "Rigid=Yes", "2.5"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 14));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    assert_eq!(effect_points(s, e.request, e.effect).unwrap(), scale_matrix);
+    let c = claim(s, e.request, e.effect, 3).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (14, 3, [0.0; 3])
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "Scale1")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "a rigid copy must advance the revision"
+    );
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Scale1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Moved 1 copy(ies) rigidly: Scale1")
+    );
+    nc_session_destroy(s);
+
+    // 4. Toggling Copy/Rigid back to No returns to TRANSFORM_OBJECTS (10); toggling at Second reference point works.
+    let (s, begin) = create_command(11, 3, &ctx);
+    assert_eq!(
+        begin.prompt,
+        "Base point. Press Enter for automatic. ( Copy=No  Rigid=No  SubCrv ):"
+    );
+    let tog_c = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            tog_c.transition,
+            tog_c.message.as_str(),
+            tog_c.prompt.as_str()
+        ),
+        (
+            1,
+            "Copy=Yes",
+            "Base point. Press Enter for automatic. ( Copy=Yes  Rigid=No  SubCrv ):"
+        )
+    );
+    let tog_c_off = feed(s, &with_context(text(2, 3, "Copy=No"), &ctx)).unwrap();
+    assert_eq!(tog_c_off.message, "Copy=No");
+    feed(s, &with_context(text(3, 3, "1,2,0"), &ctx)).unwrap();
+    // First reference point enters "Second reference point" step.
+    let second = feed(s, &with_context(text(4, 3, "3,2,0"), &ctx)).unwrap();
+    assert_eq!(
+        (second.transition, second.prompt.as_str()),
+        (1, "Second reference point ( Copy=No  Rigid=No  SubCrv ):")
+    );
+    // Toggling Copy and Rigid at the added Second reference point step matches Python.
+    let at_second_c = feed(s, &with_context(text(5, 3, "Copy"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            at_second_c.transition,
+            at_second_c.message.as_str(),
+            at_second_c.prompt.as_str()
+        ),
+        (
+            1,
+            "Copy=Yes",
+            "Second reference point ( Copy=Yes  Rigid=No  SubCrv ):"
+        )
+    );
+    let at_second_r = feed(s, &with_context(text(6, 3, "r"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            at_second_r.transition,
+            at_second_r.message.as_str(),
+            at_second_r.prompt.as_str()
+        ),
+        (
+            1,
+            "Rigid=Yes",
+            "Second reference point ( Copy=Yes  Rigid=Yes  SubCrv ):"
+        )
+    );
+    let at_second_s = feed(s, &with_context(text(7, 3, "s"), &ctx)).unwrap();
+    assert_eq!(
+        (at_second_s.transition, at_second_s.message.as_str()),
+        (1, "Scale: the SubCrv option is not implemented yet")
+    );
+    // New size "5" -> factor 5/2 = 2.5, with Copy=Yes + Rigid=Yes -> effect 14, same matrix!
+    let eff = feed(s, &with_context(text(8, 3, "5"), &ctx)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 14));
+    assert_eq!(
+        effect_points(s, eff.request, eff.effect).unwrap(),
+        scale_matrix
+    );
+    nc_session_destroy(s);
+
+    // 5. Enter (and blank text) at Scale's factor prompt uses default factor 1.0 natively (identity matrix).
+    let identity = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ];
+    for (use_enter, with_copy, want_kind) in
+        [(true, false, 10), (false, false, 10), (true, true, 11)]
+    {
+        let (s, _) = create_command(11, 3, &ctx);
+        let mut req = 1;
+        if with_copy {
+            feed(s, &with_context(text(req, 3, "Copy"), &ctx)).unwrap();
+            req += 1;
+        }
+        feed(s, &with_context(text(req, 3, "1,2,0"), &ctx)).unwrap();
+        req += 1;
+        let inp = if use_enter {
+            with_context(input(req, 3, INPUT_ENTER), &ctx)
+        } else {
+            with_context(text(req, 3, "   "), &ctx)
+        };
+        let eff = feed(s, &inp).unwrap();
+        assert_eq!((eff.transition, eff.effect_kind), (2, want_kind));
+        assert_eq!(effect_points(s, eff.request, eff.effect).unwrap(), identity);
+        nc_session_destroy(s);
+    }
+
+    // 6. Enter at Scale's Second reference point still cancels.
+    let (s, _) = create_command(11, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "1,2,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 3, "3,2,0"), &ctx)).unwrap();
+    let cancel = feed(s, &with_context(input(3, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(
+        (cancel.transition, cancel.message.as_str()),
+        (4, "Scale cancelled")
+    );
+    nc_session_destroy(s);
+}
+
 // ------------------------------------------------------------------ Circle (#220)
 // MEASURED in the Blender host (2026-12-04, commands.py CircleCmd through app_state): the
 // prompts below are Python's without the host's sticky "<r>" default, which the host owns
@@ -2106,7 +2275,7 @@ fn circle(revision: u64) -> SessionHandle {
     s
 }
 
-/// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
 fn tilted() -> ContextRecord {
     ContextRecord {
         origin: [1.0, -2.0, 0.5],
@@ -2349,51 +2518,27 @@ fn circle_refuses_a_circle_that_is_not_finite() {
 }
 
 /// Abbreviations that are NOT offered at a step because they only abbreviate an option the step
-/// does not list (MEASURED by feeding each; the options' full names, and `o` / `a`, which also
-/// abbreviate a listed option, still reach the host at both steps).
+/// does not list (MEASURED by feeding each; the options' full names still reach the host at
+/// both steps).
 fn offered_at_step(typed: &str, at_radius: bool) -> bool {
-    let hidden_abbreviations: &[&str] = if at_radius {
-        &["d", "2p", "3P", "f", "t", "v"]
-    } else {
-        &["r", "c"]
-    };
+    let hidden_abbreviations: &[&str] = if at_radius { &["d", "f", "t"] } else { &[] };
     !hidden_abbreviations.contains(&typed)
 }
 
 #[test]
 fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
-    // Every hosted option, by name or prefix (MEASURED: opts.match("o") branches 3Point and
-    // "r" asks for Radius/Diameter's value), at either step; and Python's bare
-    // "diameter"/"radius" words. Nothing changes: the same request id is accepted again.
+    // The options still left to the host compatibility path (Deformable, AroundCurve,
+    // FitPoints, Tangent) return UNSUPPORTED and leave the session untouched: the same
+    // request id is accepted again.
     for typed in [
         "Deformable",
         "d",
         "Deformable=Yes",
-        "2Point",
-        "2p",
-        "3Point",
-        "3P",
         "AroundCurve",
-        "a",
         "FitPoints",
         "f",
-        "o",
         "Tangent",
         "t",
-        "Vertical",
-        "v",
-        "Radius/Diameter",
-        "Radius/Diameter=Diameter",
-        "r",
-        "Circumference",
-        "c",
-        "Circumference=10",
-        "Area",
-        "Area=3",
-        "diameter",
-        " Diameter ",
-        "radius",
-        "RADIUS",
     ] {
         for at_radius in [false, true] {
             let s = circle(0);
@@ -2435,6 +2580,267 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
             nc_session_destroy(s);
         }
     }
+    // At step 0, "a" abbreviates AroundCurve (hosted -> UNSUPPORTED); at step 1, "a"
+    // abbreviates Area (native -> opens the Area: value sub-prompt).
+    let s = circle(0);
+    assert_eq!(feed(s, &text(1, 0, "a")).err(), Some(UNSUPPORTED));
+    nc_session_destroy(s);
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(2, 0, "a")).unwrap();
+    assert_eq!((r.transition, r.prompt.as_str()), (1, "Area:"));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_diameter_mode_and_bare_words_halve_the_value() {
+    // Bare "diameter" after centre switches step 1 to "Diameter" and halves the typed value.
+    let s = circle(0);
+    feed(s, &text(1, 0, "w1,2,3")).unwrap();
+    let r = feed(s, &text(2, 0, " Diameter ")).unwrap();
+    assert_eq!(
+        r.message,
+        "Circle: Radius/Diameter set -- the size step now accepts a diameter value."
+    );
+    assert!(r.prompt.starts_with("Diameter ("), "{}", r.prompt);
+    assert!(
+        r.prompt.contains("Radius/Diameter=Diameter"),
+        "{}",
+        r.prompt
+    );
+    let e = feed(s, &text(3, 0, "10")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    assert_eq!(effect_points(s, 3, e.effect).unwrap()[3], [5.0, 0.0, 0.0]);
+    let done = resolve(s, &outcome(3, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=5)");
+    nc_session_destroy(s);
+
+    // Sub-prompt via "r" -> "d", then bare "radius" toggles back to the narrowed Radius prompt.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let sub = feed(s, &text(2, 0, "r")).unwrap();
+    assert_eq!(sub.prompt, "Radius/Diameter ( Radius  Diameter ):");
+    let set = feed(s, &text(3, 0, "d")).unwrap();
+    assert_eq!(
+        set.message,
+        "Circle: Radius/Diameter set -- the size step now accepts a diameter value."
+    );
+    let back = feed(s, &text(4, 0, "RADIUS")).unwrap();
+    assert_eq!(
+        back.message,
+        "Circle: Radius/Diameter set -- the size step now accepts a radius value."
+    );
+    assert_eq!(back.prompt, circle_prompt("Radius"));
+    let e = feed(s, &text(5, 0, "4")).unwrap();
+    assert_eq!(effect_points(s, 5, e.effect).unwrap()[3], [4.0, 0.0, 0.0]);
+    nc_session_destroy(s);
+
+    // Inline Radius/Diameter=Diameter and non-positive diameter refusal.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "Radius/Diameter=Diameter")).unwrap();
+    let bad = feed(s, &text(3, 0, "-4")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (4, "Radius must be positive")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_circumference_and_area_run_after_centre_and_park_before_centre() {
+    // Inline Circumference after centre executes immediately.
+    let s = circle(0);
+    feed(s, &text(1, 0, "w1,0,0")).unwrap();
+    let c_val = 2.0 * std::f64::consts::PI * 3.0;
+    let e = feed(s, &text(2, 0, &format!("Circumference={c_val:.17}"))).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 2, e.effect).unwrap();
+    assert_eq!(pts[0], [1.0, 0.0, 0.0]);
+    assert!((pts[3][0] - 3.0).abs() < 1e-12, "{pts:?}");
+    let done = resolve(s, &outcome(2, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=3)");
+    nc_session_destroy(s);
+
+    // Sub-prompt "c" -> value after centre.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let sub = feed(s, &text(2, 0, "c")).unwrap();
+    assert_eq!(sub.prompt, "Circumference:");
+    let e = feed(s, &text(3, 0, &format!("{c_val:.17}"))).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    assert!((effect_points(s, 3, e.effect).unwrap()[3][0] - 3.0).abs() < 1e-12);
+    nc_session_destroy(s);
+
+    // Parked Area BEFORE centre: noted, then executes immediately when centre is picked.
+    let s = circle(0);
+    let area_val = std::f64::consts::PI * 4.0; // r = 2
+    let parked = feed(s, &text(1, 0, &format!("Area={area_val:.17}"))).unwrap();
+    assert_eq!(parked.transition, 1);
+    assert!(
+        parked.message.starts_with("Circle: Area=")
+            && parked.message.ends_with(" noted -- now pick the centre."),
+        "{}",
+        parked.message
+    );
+    let e = feed(s, &text(2, 0, "w2,3,4")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 2, e.effect).unwrap();
+    assert_eq!(pts[0], [2.0, 3.0, 4.0]);
+    assert!((pts[3][0] - 2.0).abs() < 1e-12, "{pts:?}");
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_two_point_builds_exact_diameter_circle_and_refuses_coincident_or_late() {
+    let s = circle(0);
+    let mode = feed(s, &text(1, 0, "2p")).unwrap();
+    assert_eq!(mode.message, "Circle: 2Point mode");
+    assert!(
+        mode.prompt.starts_with("Start of diameter ("),
+        "{}",
+        mode.prompt
+    );
+    let p1 = feed(s, &text(2, 0, "w0,0,0")).unwrap();
+    assert!(p1.prompt.starts_with("End of diameter ("), "{}", p1.prompt);
+    // Size option refused in 2Point mode.
+    let no_size = feed(s, &text(3, 0, "Area=10")).unwrap();
+    assert_eq!(
+        no_size.message,
+        "Circle: Area sets the size of a centre-and-radius circle; in 2Point mode the points fix the size"
+    );
+    let e = feed(s, &text(4, 0, "w6,0,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts[0], [3.0, 0.0, 0.0]);
+    assert_eq!(pts[3], [3.0, 0.0, 0.0]);
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=3)");
+    nc_session_destroy(s);
+
+    // Coincident endpoints refuse.
+    let s = circle(0);
+    feed(s, &text(1, 0, "2Point")).unwrap();
+    feed(s, &text(2, 0, "w1,1,1")).unwrap();
+    let bad = feed(s, &text(3, 0, "w1,1,1")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (4, "Circle: the two ends of the diameter are the same point")
+    );
+    nc_session_destroy(s);
+
+    // Choosing 2Point after the first point is refused.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let late = feed(s, &text(2, 0, "2Point")).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Circle: 2Point is chosen before the first point")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_three_point_builds_exact_circumcircle_and_refuses_collinear_or_late() {
+    let s = circle(0);
+    let mode = feed(s, &text(1, 0, "3P")).unwrap();
+    assert_eq!(mode.message, "Circle: 3Point mode");
+    assert!(mode.prompt.starts_with("First point ("), "{}", mode.prompt);
+    let p1 = feed(s, &text(2, 0, "w3,0,5")).unwrap();
+    assert!(p1.prompt.starts_with("Second point ("), "{}", p1.prompt);
+    let p2 = feed(s, &text(3, 0, "w0,3,5")).unwrap();
+    assert!(p2.prompt.starts_with("Third point ("), "{}", p2.prompt);
+    let e = feed(s, &text(4, 0, "w-3,0,5")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    for k in 0..3 {
+        assert!((pts[0][k] - [0.0, 0.0, 5.0][k]).abs() < 1e-12, "{pts:?}");
+    }
+    assert!((pts[3][0] - 3.0).abs() < 1e-12, "{pts:?}");
+    // Frame x/y must be orthonormal and lie in z = 5.
+    assert!(
+        pts[1][2].abs() < 1e-12 && pts[2][2].abs() < 1e-12,
+        "{pts:?}"
+    );
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (r=3)");
+    nc_session_destroy(s);
+
+    // Collinear points refuse.
+    let s = circle(0);
+    feed(s, &text(1, 0, "3Point")).unwrap();
+    feed(s, &text(2, 0, "w0,0,0")).unwrap();
+    feed(s, &text(3, 0, "w1,1,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "w2,2,0")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Circle: the three points are in a line, so no circle passes through them"
+        )
+    );
+    nc_session_destroy(s);
+
+    // 3Point after first point is refused.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let late = feed(s, &text(2, 0, "3Point")).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Circle: 3Point is chosen before the first point")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_vertical_mode_locks_radius_keeps_prompt_on_enter_and_builds_vertical_plane() {
+    let s = circle(0);
+    let mode = feed(s, &text(1, 0, "v")).unwrap();
+    assert_eq!((mode.transition, mode.message.as_str()), (1, ""));
+    let c = feed(s, &text(2, 0, "w1,2,0")).unwrap();
+    assert_eq!((c.transition, c.prompt), (1, circle_prompt("Radius")));
+    // Enter at step 1 keeps the prompt in Vertical mode.
+    let keep = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((keep.transition, keep.message.as_str()), (1, ""));
+    // Pick on the CPlane normal through the centre refuses and stays.
+    let bad_dir = feed(s, &text(4, 0, "w1,2,5")).unwrap();
+    assert_eq!(
+        (bad_dir.transition, bad_dir.message.as_str()),
+        (
+            1,
+            "Circle: pick away from the centre to set the circle's direction"
+        )
+    );
+    // Typed number locks the radius and stays; then a pick sets only the direction.
+    let locked = feed(s, &text(5, 0, "2.5")).unwrap();
+    assert_eq!((locked.transition, locked.message.as_str()), (1, ""));
+    let e = feed(s, &text(6, 0, "w1,10,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 12));
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    assert_eq!(pts[0], [1.0, 2.0, 0.0]);
+    assert_eq!(pts[1], [0.0, 1.0, 0.0], "x axis along pick direction +Y");
+    assert_eq!(pts[2], [0.0, 0.0, 1.0], "y axis along CPlane normal +Z");
+    assert_eq!(pts[3], [2.5, 0.0, 0.0], "locked radius preserved");
+    let done = resolve(s, &outcome(6, e.effect, 1, OUTCOME_APPLIED, "Circle1")).unwrap();
+    assert_eq!(done.message, "Created Circle1 (vertical, r=2.5)");
+    nc_session_destroy(s);
+
+    // Vertical + Diameter halves the locked value; Orientation in Vertical mode is refused.
+    let s = circle(0);
+    feed(s, &text(1, 0, "Vertical")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let ori = feed(s, &text(3, 0, "Orientation")).unwrap();
+    assert_eq!(
+        ori.message,
+        "Circle: Orientation is only available at the Radius prompt after picking the center"
+    );
+    feed(s, &text(4, 0, "Diameter")).unwrap();
+    feed(s, &text(5, 0, "6")).unwrap();
+    let e = feed(s, &text(6, 0, "w10,0,0")).unwrap();
+    assert_eq!(effect_points(s, 6, e.effect).unwrap()[3], [3.0, 0.0, 0.0]);
+    let done = resolve(s, &outcome(6, e.effect, 1, OUTCOME_APPLIED, "Circle2")).unwrap();
+    assert_eq!(done.message, "Created Circle2 (vertical, r=3)");
+    nc_session_destroy(s);
 }
 
 #[test]
@@ -2505,3 +2911,671 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }
+
+#[test]
+fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+
+    // Toggle Copy=Yes at the centre prompt, verify prompt updates, bitwise matrix + centre,
+    // COPY_TRANSFORMED (11), and Rotated copy(ies) outcome wording.
+    let (s, _) = create_command(10, 3, &ctx);
+    let on = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (on.transition, on.message.as_str(), on.prompt.as_str()),
+        (
+            1,
+            "Copy=Yes",
+            "Center of rotation ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    let bad = feed(s, &with_context(text(2, 3, "Copy=maybe"), &ctx)).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (1, "Copy expects Yes or No (got 'maybe')")
+    );
+    feed(s, &with_context(text(3, 3, "1,1,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 3, "30"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    let want_30 = columns([
+        ["0x1.bb67ae8584cabp-1", "0x1.fffffffffffffp-2", ZERO],
+        ["-0x1.fffffffffffffp-2", "0x1.bb67ae8584cabp-1", ZERO],
+        [ZERO, ZERO, ONE],
+        ["0x1.4498517a7b354p-1", "-0x1.76cf5d0b09954p-2", ZERO],
+    ]);
+    assert_eq!(bits(&pts[..4]), bits(&want_30));
+    assert_eq!(
+        pts.len(),
+        5,
+        "Rotate Copy carries its centre for UseLastCenter"
+    );
+    assert_eq!(pts[4], [1.0, 1.0, 0.0]);
+    assert_eq!(effect_names(s, 4, e.effect).unwrap(), ["P"]);
+    assert_eq!(
+        resolve(s, &outcome(4, e.effect, 3, OUTCOME_APPLIED, "Rotate1")).unwrap_err(),
+        MALFORMED,
+        "created copy must advance revision"
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(4, e.effect, 4, OUTCOME_APPLIED, "Rotate1, Rotate2")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "at most one copy per name"
+    );
+    let done = resolve(s, &outcome(4, e.effect, 4, OUTCOME_APPLIED, "Rotate1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Rotated 1 copy(ies): Rotate1")
+    );
+    nc_session_destroy(s);
+
+    // Toggling Copy on then off returns to TRANSFORM_OBJECTS (10).
+    let (s, _) = create_command(10, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "Copy=Yes"), &ctx)).unwrap();
+    let off = feed(s, &with_context(text(2, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (off.transition, off.message.as_str(), off.prompt.as_str()),
+        (
+            1,
+            "Copy=No",
+            "Center of rotation ( Copy=No  UseLastCenter ):"
+        )
+    );
+    feed(s, &with_context(text(3, 3, "1,1,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 3, "30"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let done = resolve(s, &outcome(4, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(done.message, "Rotated 1 object(s)");
+    nc_session_destroy(s);
+
+    // Toggling Copy at the added "Second reference point" step works identically.
+    let (s, second) = transform(10, &["1,1,0", "2,1,0"]);
+    assert_eq!(
+        second.prompt,
+        "Second reference point ( Copy=No  UseLastCenter ):"
+    );
+    let toggled = feed(s, &with_context(text(3, 3, "c"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            toggled.transition,
+            toggled.message.as_str(),
+            toggled.prompt.as_str()
+        ),
+        (
+            1,
+            "Copy=Yes",
+            "Second reference point ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    let bad = feed(s, &with_context(text(4, 3, "Copy=bad"), &ctx)).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (1, "Copy expects Yes or No (got 'bad')")
+    );
+    let e = feed(s, &with_context(text(5, 3, "1,3,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let pts = effect_points(s, 5, e.effect).unwrap();
+    let want_90 = columns([
+        ["0x1.1a62633145c07p-54", ONE, ZERO],
+        ["-0x1.0p+0", "0x1.1a62633145c07p-54", ZERO],
+        [ZERO, ZERO, ONE],
+        ["0x1.0p+1", ZERO, ZERO],
+    ]);
+    assert_eq!(bits(&pts[..4]), bits(&want_90));
+    assert_eq!(pts[4], [1.0, 1.0, 0.0]);
+    // Zero copies resolved at base revision.
+    let done = resolve(s, &outcome(5, e.effect, 3, OUTCOME_APPLIED, "")).unwrap();
+    assert_eq!(done.message, "Rotated 0 copy(ies): ");
+    nc_session_destroy(s);
+
+    // Toggling Copy at step 0 (Select objects to rotate) works before objects are confirmed.
+    let (s, _) = create_command(10, 0, ptr::null());
+    let on = feed(s, &text(1, 0, "Copy=Yes")).unwrap();
+    assert_eq!(
+        (on.transition, on.message.as_str(), on.prompt.as_str()),
+        (
+            1,
+            "Copy=Yes",
+            "Select objects to rotate ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    feed(s, &text(2, 0, "P")).unwrap();
+    feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    feed(s, &text(4, 0, "1,1,0")).unwrap();
+    let e = feed(s, &text(5, 0, "30")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rotate_use_last_center_refuses_at_wrong_step_or_without_history_and_takes_host_point() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+
+    // At step 0 (Select objects to rotate): refused as wrong step.
+    let (s, _) = create_command(10, 0, ptr::null());
+    let wrong0 = feed(s, &text(1, 0, "u")).unwrap();
+    assert_eq!(
+        (
+            wrong0.transition,
+            wrong0.message.as_str(),
+            wrong0.prompt.as_str()
+        ),
+        (
+            1,
+            "Rotate: UseLastCenter answers the center of rotation prompt",
+            "Select objects to rotate ( Copy=No  UseLastCenter ):"
+        )
+    );
+    nc_session_destroy(s);
+
+    // At step 1 (Center of rotation) with no host-supplied point: no previous center yet.
+    let (s, _) = create_command(10, 0, &ctx);
+    for (req, typed) in [(1, "UseLastCenter"), (2, "u")] {
+        let none = feed(s, &with_context(text(req, 0, typed), &ctx)).unwrap();
+        assert_eq!(
+            (none.transition, none.message.as_str(), none.prompt.as_str()),
+            (
+                1,
+                "Rotate: there is no previous center of rotation yet",
+                "Center of rotation ( Copy=No  UseLastCenter ):"
+            )
+        );
+    }
+    let val = feed(s, &with_context(text(3, 0, "UseLastCenter=Yes"), &ctx)).unwrap();
+    assert_eq!(
+        (val.transition, val.message.as_str()),
+        (1, "UseLastCenter does not take a value")
+    );
+    // Host supplies the previous centre as INPUT_POINT (just like Move/Scale Enter defaults).
+    let accepted = feed(s, &with_context(point(4, 0, [5.0, 5.0, 0.0]), &ctx)).unwrap();
+    assert_eq!(
+        (
+            accepted.transition,
+            accepted.message.as_str(),
+            accepted.prompt.as_str()
+        ),
+        (
+            1,
+            "",
+            "Angle or first reference point ( Copy=No  UseLastCenter ):"
+        )
+    );
+    // At step 2 (Angle or first reference point): refused as wrong step.
+    let wrong2 = feed(s, &with_context(text(5, 0, "UseLastCenter"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            wrong2.transition,
+            wrong2.message.as_str(),
+            wrong2.prompt.as_str()
+        ),
+        (
+            1,
+            "Rotate: UseLastCenter answers the center of rotation prompt",
+            "Angle or first reference point ( Copy=No  UseLastCenter ):"
+        )
+    );
+    // Relative reference point uses the reused centre (5, 5, 0) as base -> (6, 5, 0).
+    let first = feed(s, &with_context(text(6, 0, "r1,0,0"), &ctx)).unwrap();
+    assert_eq!(
+        first.prompt,
+        "Second reference point ( Copy=No  UseLastCenter ):"
+    );
+    // At step 3 (Second reference point): refused as wrong step; =value still refused.
+    let wrong3 = feed(s, &with_context(text(7, 0, "u"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            wrong3.transition,
+            wrong3.message.as_str(),
+            wrong3.prompt.as_str()
+        ),
+        (
+            1,
+            "Rotate: UseLastCenter answers the center of rotation prompt",
+            "Second reference point ( Copy=No  UseLastCenter ):"
+        )
+    );
+    let val3 = feed(s, &with_context(text(8, 0, "UseLastCenter=1"), &ctx)).unwrap();
+    assert_eq!(
+        (val3.transition, val3.message.as_str()),
+        (1, "UseLastCenter does not take a value")
+    );
+    // Complete with second reference point (5, 6, 0) -> +90 deg about (5, 5, 0).
+    let e = feed(s, &with_context(text(9, 0, "5,6,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let pts = effect_points(s, 9, e.effect).unwrap();
+    assert_eq!(pts[4], [5.0, 5.0, 0.0]);
+    // Rotation by +90 about (5,5,0) maps (6,5,0) -> (5,6,0): col3 = [10, 0, 0].
+    assert!((pts[3][0] - 10.0).abs() < 1e-12 && pts[3][1].abs() < 1e-12);
+    nc_session_destroy(s);
+}
+
+// ------------------------------------------------------------------ Circle (#220)
+// MEASURED in the Blender host (2026-12-04, commands.py CircleCmd through app_state): the
+// prompts below are Python's without the host's sticky "<r>" default, which the host owns
+// (it shows it and feeds it as typed text on Enter, as Scale's factor default).
+// MEASURED in the reference CAD application (#397): each step lists only its own options.
+
+// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+
+#[test]
+fn mirror_copy_toggles_between_copy_and_in_place_transform() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, begin) = create_command(12, 3, &ctx);
+    assert_eq!(
+        begin.prompt,
+        "Start of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    // Toggle off with abbreviation `c`.
+    let off = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
+    assert_eq!((off.transition, off.message.as_str()), (1, "Copy=No"));
+    assert_eq!(
+        off.prompt,
+        "Start of mirror plane ( 3Point  Copy=No  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    // Invalid Copy value re-prompts.
+    let bad = feed(s, &with_context(text(2, 3, "Copy=maybe"), &ctx)).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (1, "Copy expects Yes or No (got 'maybe')")
+    );
+    // Complete in-place mirror -> TRANSFORM_OBJECTS (10), bitwise identical matrix.
+    feed(s, &with_context(text(3, 3, "0.3,0.7,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 3, "2.1,-1.9,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let points = effect_points(s, e.request, e.effect).unwrap();
+    let want = columns([
+        ["-0x1.6872b020c49b4p-2", "-0x1.df3b645a1cac0p-1", ZERO],
+        ["-0x1.df3b645a1cac0p-1", "0x1.6872b020c49b8p-2", ZERO],
+        [ZERO, ZERO, ONE],
+        ["0x1.0f9096bb98c7dp+0", "0x1.780346dc5d639p-1", ZERO],
+    ]);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&points), bits(&want));
+    assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+    // In-place mirror resolves by count with "Mirrored <n> object(s)".
+    assert_eq!(
+        resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "2")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Mirrored 1 object(s)")
+    );
+    nc_session_destroy(s);
+
+    // Toggle Copy=No then Copy=Yes back on -> COPY_TRANSFORMED (11).
+    let (s, e) = transform(12, &["Copy=No", "Copy=Yes", "0,0,0", "1,1,0"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Mirror1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Mirrored 1 copy(ies): Mirror1")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn mirror_three_point_prompts_matrices_refusals_and_third_step_options() {
+    // Chosen BEFORE selection: allowed at step 0, then prompts First/Second/Third point.
+    let empty_ctx = top(&[]);
+    let (s, begin) = create_command(12, 3, &empty_ctx);
+    assert!(begin.prompt.starts_with("Select objects to mirror"));
+    let r = feed(s, &with_context(text(1, 3, "3Point"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Mirror: 3Point -- pick three points on the mirror plane")
+    );
+    assert!(r.prompt.starts_with("Select objects to mirror"));
+    feed(s, &with_context(text(2, 3, "Box1"), &empty_ctx)).unwrap();
+    let p1_prompt = feed(s, &with_context(input(3, 3, INPUT_ENTER), &empty_ctx)).unwrap();
+    assert_eq!(
+        p1_prompt.prompt,
+        "First point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    let p2_prompt = feed(s, &with_context(text(4, 3, "0.3,0.7,0.2"), &empty_ctx)).unwrap();
+    assert_eq!(
+        p2_prompt.prompt,
+        "Second point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    // Refused after the first plane point.
+    let late = feed(s, &with_context(text(5, 3, "3Point"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Mirror: 3Point is chosen before the first plane point")
+    );
+    let p3_prompt = feed(s, &with_context(text(6, 3, "2.1,-1.9,1.4"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (
+            p3_prompt.transition,
+            p3_prompt.message.as_str(),
+            p3_prompt.prompt.as_str()
+        ),
+        (
+            1,
+            "",
+            "Third point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        )
+    );
+    // Options still work at the Third point prompt (Copy toggle + late 3Point refusal + SubCrv).
+    let toggle = feed(s, &with_context(text(7, 3, "Copy=No"), &empty_ctx)).unwrap();
+    assert_eq!((toggle.transition, toggle.message.as_str()), (1, "Copy=No"));
+    assert_eq!(
+        toggle.prompt,
+        "Third point of mirror plane ( 3Point  Copy=No  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+    );
+    let late3 = feed(s, &with_context(text(8, 3, "3Point"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (late3.transition, late3.message.as_str()),
+        (1, "Mirror: 3Point is chosen before the first plane point")
+    );
+    let subcrv = feed(s, &with_context(text(9, 3, "SubCrv"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (subcrv.transition, subcrv.message.as_str()),
+        (1, "Mirror: the SubCrv option is not implemented yet")
+    );
+    // Third point -> exact Python bitwise matrix, Copy=No -> TRANSFORM_OBJECTS (10).
+    let e = feed(s, &with_context(text(10, 3, "-0.5,1.1,3.3"), &empty_ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let points = effect_points(s, e.request, e.effect).unwrap();
+    let want = columns([
+        [
+            "-0x1.ed38fd2d07d18p-3",
+            "-0x1.e685aa2d0af07p-1",
+            "-0x1.94b0f1c2d314ap-3",
+        ],
+        [
+            "-0x1.e685aa2d0af07p-1",
+            "0x1.16d5c0008eb8ap-2",
+            "-0x1.35ea6d99fe931p-3",
+        ],
+        [
+            "-0x1.94b0f1c2d314ap-3",
+            "-0x1.35ea6d99fe931p-3",
+            "0x1.efe35f4afa981p-1",
+        ],
+        [
+            "0x1.13b224b31fcc8p+0",
+            "0x1.a6429bbb6adbap-1",
+            "0x1.5f3ce29d75d9dp-3",
+        ],
+    ]);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&points), bits(&want));
+    nc_session_destroy(s);
+
+    // Collinear 3Point points refuse with Python's exact wording.
+    let (s, done) = transform(12, &["3Point", "0,0,0", "1,0,0", "2,0,0"]);
+    assert_eq!(
+        (done.transition, done.effect, done.message.as_str()),
+        (4, 0, "Mirror: those points do not define a mirror plane")
+    );
+    nc_session_destroy(s);
+
+    // Enter at the third point cancels; relative coordinate reads from the second point.
+    let (s, _) = transform(12, &["3Point", "0,0,0", "1,0,0"]);
+    let cancel = feed(s, &input(4, 3, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (cancel.transition, cancel.message.as_str()),
+        (4, "Mirror cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Relative @0,0,1 from (1,0,0) -> (1,0,1), xz plane (y -> -y).
+    let (s, e) = transform(12, &["3Point", "0,0,0", "1,0,0", "@0,0,1"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let pts = effect_points(s, e.request, e.effect).unwrap();
+    assert_eq!(pts[0], [1.0, 0.0, 0.0]);
+    assert_eq!(pts[1], [0.0, -1.0, 0.0]);
+    assert_eq!(pts[2], [0.0, 0.0, 1.0]);
+    assert_eq!(pts[3], [0.0, 0.0, 0.0]);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn mirror_axes_use_active_cplane_and_refuse_before_selection() {
+    let empty_ctx = top(&[]);
+    let (s, _) = create_command(12, 3, &empty_ctx);
+    for (req, axis, expected) in [
+        (1, "XAxis", "Mirror: select the objects before XAxis"),
+        (2, "YAxis", "Mirror: select the objects before YAxis"),
+        (3, "ZAxis", "Mirror: select the objects before ZAxis"),
+    ] {
+        let r = feed(s, &with_context(text(req, 3, axis), &empty_ctx)).unwrap();
+        assert_eq!((r.transition, r.message.as_str()), (1, expected));
+    }
+    nc_session_destroy(s);
+
+    // Tilted CPlane (measured from Python cplane.CPlane((1.5,-2,0.5), (0.6,0.8,0), (-0.48,0.36,0.8))).
+    let selected = ["P"];
+    let r = refs(&selected);
+    let tilted = ContextRecord {
+        origin: [1.5, -2.0, 0.5],
+        xaxis: [
+            hex("0x1.3333333333333p-1"),
+            hex("0x1.999999999999ap-1"),
+            0.0,
+        ],
+        yaxis: [
+            hex("-0x1.eb851eb851eb8p-2"),
+            hex("0x1.70a3d70a3d70ap-2"),
+            hex("0x1.999999999999ap-1"),
+        ],
+        zaxis: [
+            hex("0x1.47ae147ae147cp-1"),
+            hex("-0x1.eb851eb851eb8p-2"),
+            hex("0x1.3333333333333p-1"),
+        ],
+        ..top(&r)
+    };
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let cases = [
+        (
+            "XAxis",
+            11u32,
+            false,
+            [
+                [
+                    "0x1.141205bc01a37p-1",
+                    "0x1.61e4f765fd8adp-2",
+                    "0x1.89374bc6a7efap-1",
+                ],
+                [
+                    "0x1.61e4f765fd8adp-2",
+                    "0x1.7b4a2339c0ebfp-1",
+                    "-0x1.26e978d4fdf3bp-1",
+                ],
+                [
+                    "0x1.89374bc6a7efap-1",
+                    "-0x1.26e978d4fdf3bp-1",
+                    "-0x1.1eb851eb851f0p-2",
+                ],
+                [
+                    "0x1.ff2e48e8a71dep-1",
+                    "-0x1.7f62b6ae7d566p-1",
+                    "-0x1.a9fbe76c8b43ap+0",
+                ],
+            ],
+        ),
+        (
+            "YAxis",
+            10u32,
+            true,
+            [
+                ["0x1.1eb851eb851ecp-2", "-0x1.eb851eb851eb8p-1", ZERO],
+                ["-0x1.eb851eb851eb8p-1", "-0x1.1eb851eb851f0p-2", ZERO],
+                [ZERO, ZERO, ONE],
+                ["-0x1.ae147ae147ae0p-1", "-0x1.1eb851eb851eep+0", ZERO],
+            ],
+        ),
+        (
+            "ZAxis",
+            11u32,
+            false,
+            [
+                [
+                    "0x1.72474538ef340p-3",
+                    "0x1.3a92a30553262p-1",
+                    "-0x1.89374bc6a7efbp-1",
+                ],
+                [
+                    "0x1.3a92a30553262p-1",
+                    "0x1.141205bc01a37p-1",
+                    "0x1.26e978d4fdf3bp-1",
+                ],
+                [
+                    "-0x1.89374bc6a7efbp-1",
+                    "0x1.26e978d4fdf3bp-1",
+                    "0x1.1eb851eb851ecp-2",
+                ],
+                [
+                    "0x1.6bb98c7e28242p+1",
+                    "-0x1.10cb295e9e1b1p+1",
+                    "0x1.54fdf3b645a1dp+1",
+                ],
+            ],
+        ),
+    ];
+    for (axis, expected_kind, copy_no, want) in cases {
+        let (s, _) = create_command(12, 3, &tilted);
+        let mut req = 1;
+        if copy_no {
+            feed(s, &with_context(text(req, 3, "Copy=No"), &tilted)).unwrap();
+            req += 1;
+        }
+        let e = feed(s, &with_context(text(req, 3, axis), &tilted)).unwrap();
+        assert_eq!((e.transition, e.effect_kind), (2, expected_kind), "{axis}");
+        let points = effect_points(s, e.request, e.effect).unwrap();
+        assert_eq!(bits(&points), bits(&columns(want)), "{axis}");
+        assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+        nc_session_destroy(s);
+    }
+    // Axis option also works after the first plane point is already picked.
+    let (s, e) = transform(12, &["5,5,0", "ZAxis"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn mirror_object_prompts_refusals_and_resolves_via_host_plane() {
+    // Before selection: refused by name.
+    let empty_ctx = top(&[]);
+    let (s, _) = create_command(12, 3, &empty_ctx);
+    let r = feed(s, &with_context(text(1, 3, "Object"), &empty_ctx)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Mirror: select the objects before Object")
+    );
+    nc_session_destroy(s);
+
+    // After first plane point: refused by name.
+    let (s, late) = transform(12, &["0,0,0", "Object"]);
+    assert_eq!(
+        (late.transition, late.message.as_str()),
+        (1, "Mirror: Object is chosen before the first plane point")
+    );
+    nc_session_destroy(s);
+
+    // At step 1: switches to planar-surface prompt; options and empty Enter run natively;
+    // a surface name returns UNSUPPORTED (unchanged) so the host resolves the OCCT plane and
+    // feeds INPUT_POINT(origin) with cplane.z = normal.
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, _) = create_command(12, 3, &ctx);
+    let obj_step = feed(s, &with_context(text(1, 3, "Object"), &ctx)).unwrap();
+    assert_eq!(
+        (
+            obj_step.transition,
+            obj_step.message.as_str(),
+            obj_step.prompt.as_str()
+        ),
+        (
+            1,
+            "",
+            "Select planar surface for the mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        )
+    );
+    // Empty Enter with empty selection says "Nothing selected".
+    let nothing = feed(s, &with_context(input(2, 3, INPUT_ENTER), &empty_ctx)).unwrap();
+    assert_eq!(
+        (nothing.transition, nothing.message.as_str()),
+        (1, "Nothing selected")
+    );
+    // Toggle Copy=No while in Object mode.
+    let toggle = feed(s, &with_context(text(3, 3, "Copy=No"), &ctx)).unwrap();
+    assert_eq!((toggle.transition, toggle.message.as_str()), (1, "Copy=No"));
+    assert!(toggle
+        .prompt
+        .starts_with("Select planar surface for the mirror plane ( 3Point  Copy=No"));
+    // Typed surface name -> UNSUPPORTED (session untouched).
+    assert_eq!(
+        feed(s, &with_context(text(4, 3, "Wall"), &ctx)).unwrap_err(),
+        UNSUPPORTED
+    );
+    // Host resolves Wall's plane: origin=(0, 2.5, -1), normal=(0, 1, 0) -> y' = 5 - y.
+    let wall_plane = ContextRecord {
+        origin: [0.0, 2.5, -1.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 0.0, -1.0],
+        zaxis: [0.0, 1.0, 0.0],
+        ..top(&r)
+    };
+    let e = feed(s, &with_context(point(5, 3, [0.0, 2.5, -1.0]), &wall_plane)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    let points = effect_points(s, e.request, e.effect).unwrap();
+    let want = columns([
+        [ONE, ZERO, ZERO],
+        [ZERO, "-0x1.0p+0", ZERO],
+        [ZERO, ZERO, ONE],
+        [ZERO, "0x1.4000000000000p+2", ZERO],
+    ]);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&points), bits(&want));
+    let done = resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Mirrored 1 object(s)")
+    );
+    nc_session_destroy(s);
+
+    // Degenerate plane normal on INPUT_POINT refuses cleanly without panicking.
+    let (s, _) = create_command(12, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "Object"), &ctx)).unwrap();
+    let bad_plane = ContextRecord {
+        zaxis: [0.0, 0.0, 0.0],
+        ..top(&r)
+    };
+    let cancelled = feed(s, &with_context(point(2, 3, [0.0, 0.0, 0.0]), &bad_plane)).unwrap();
+    assert_eq!(
+        (
+            cancelled.transition,
+            cancelled.effect,
+            cancelled.message.as_str()
+        ),
+        (4, 0, "Mirror: those points do not define a mirror plane")
+    );
+    nc_session_destroy(s);
+}
+
+// ------------------------------------------------------------------ Circle (#220)
+// MEASURED in the Blender host (2026-12-04, commands.py CircleCmd through app_state): the
+// prompts below are Python's without the host's sticky "<r>" default, which the host owns
+// (it shows it and feeds it as typed text on Enter, as Scale's factor default).
+// MEASURED in the reference CAD application (#397): each step lists only its own options.
+
+// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).

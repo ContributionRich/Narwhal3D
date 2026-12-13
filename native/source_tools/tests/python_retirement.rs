@@ -124,9 +124,10 @@ fn dropping_any_adapter_entry_is_red() {
     }
     // Each retirement removes an adapter's fallback; pin the exact count so the loop is
     // never vacuous and a new fallback adapter is noticed (6 -> 5 -> 4 -> 3: native_display, native_arclength, native_intersect retired;
-    // 3 -> 4: native_nearest's curve-sampling fallback recorded as a twin at gate29).
+    // 3 -> 4: native_nearest's curve-sampling fallback recorded as a twin at gate29;
+    // 4 -> 3: that fallback retired, Rust samples ArcCurve, PolyCurve and BrepEdge).
     assert_eq!(
-        adapters_seen, 4,
+        adapters_seen, 3,
         "fallback adapters exercised: {adapters_seen}"
     );
 }
@@ -308,4 +309,25 @@ fn inline_retirement_needs_its_hosts_and_a_note() {
         },
         "retired symbol",
     );
+}
+
+#[test]
+fn reviewed_ui_inline_policy_is_ledgered() {
+    let value = ledger();
+    let entries = value["entries"].as_array().unwrap();
+    for (id, issue) in [
+        ("library-panel-inline-policy", 388),
+        ("ai-panel-inline-policy", 378),
+        ("ai-transcript-inline-layout", 378),
+    ] {
+        let found = entries.iter().find(|e| e["id"] == id);
+        assert!(
+            found.is_some(),
+            "reviewed inline retirement {id} must remain inventoried"
+        );
+        let entry = found.unwrap();
+        assert_eq!(entry["status"], "retired");
+        assert_eq!(entry["inline"], true);
+        assert_eq!(entry["issue"], issue);
+    }
 }

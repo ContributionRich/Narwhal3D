@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 58 editor/popup/transcript/content/route/modal/glyph/grid-render/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports.
+The source/package contract requires all 111 editor/popup/transcript/content/route/modal/glyph/grid-render/sidebar-layout/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass/library-panel/ai-panel exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -137,9 +137,9 @@ All four default production Python layout helpers in `narwhal3d/textfield.py` re
 unchanged until Linux/Blender BLF host qualification passes. They retain exact
 non-additive substring measurements, soft-wrap/caret ties, earlier hit-test ties,
 newline highlight behavior, negative/zero-width behavior and NoProgress refusal.
-`spike/test_ui_core_layout.py` compares results **and callback sequence/errors** with
-frozen pre-retirement DATA in `spike/test_ui_core_golden.py`, including stateful and
-failing callbacks. Public tests do not import the archived executable reference.
+`native/ui_core/tests/text_metrics_layout.rs` compares results against
+frozen pre-retirement DATA in `native/ui_core/tests/data/host_ui31.json`,
+and `spike/test_ui_core_editor.py` retains the host-adapter boundary smoke.
 
 `layout_algorithm.rs`, `text_metrics.rs` and `text_metrics_ffi.rs` expose Text Layout
 ABI 1 (`narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,
@@ -177,8 +177,7 @@ From repository root, with at least 4 GiB available desktop RAM, one worker:
 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_editor.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_callers.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_layout.py
+NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_failure.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_mutations.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_benchmark.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_textfield.py
@@ -249,12 +248,16 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_theme_abi`, `narwhal_ui_scale_compute`, `narwhal_ui_color_convert`,
 `narwhal_ui_theme_query` (theme ABI1, `#386`), keymap/shortcut-competition policy adds
 `narwhal_ui_keymap_policy_abi`, `narwhal_ui_keymap_policy_eval_v1`,
-`narwhal_ui_keymap_policy_tables_v1` (keymap-policy ABI1, `#366`), and viewport curve-pass
+`narwhal_ui_keymap_policy_tables_v1` (keymap-policy ABI1, `#366`), viewport curve-pass
 fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_abi`,
 `narwhal_ui_curve_pass_create`, `narwhal_ui_curve_pass_destroy`, `narwhal_ui_curve_pass_call`
-(curve-pass ABI1, `#387`), and CPlane grid parameter/coverage/fade/ink math adds
+(curve-pass ABI1, `#387`), CPlane grid parameter/coverage/fade/ink math adds
 `narwhal_ui_grid_render_abi`, `narwhal_ui_grid_render_parameters` (grid-render ABI1,
-`#477`): **58 total exports** besides the 17 painter draw-list exports.
+`#477`), and the left tool palette layout/hit tests (sidebar grid, flyout corner,
+floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
+`narwhal_ui_sidebar_layout_query` (sidebar-layout ABI1, A4), while Library panel policy adds `narwhal_ui_library_panel_abi`,
+`narwhal_ui_library_panel_create`, `narwhal_ui_library_panel_destroy`,
+`narwhal_ui_library_panel_call` (library-panel ABI1): **111 total exports** besides the 17 painter draw-list exports, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

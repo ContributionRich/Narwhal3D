@@ -118,7 +118,7 @@ pub fn read_input(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
 
     // Walk from root up to the filesystem root, checking that no ancestor is a symlink.
     // Establishes a validated no-symlink root before joining/reading.
-    let mut current = root.as_path();
+    let mut current = root;
     loop {
         if current.is_symlink() {
             return Err(format!("symlink input refused: {rel}"));

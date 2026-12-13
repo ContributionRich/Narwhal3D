@@ -250,6 +250,92 @@ class CmdbarLayoutParityTests(unittest.TestCase):
         )
         self.assertLess(elapsed_ms, 10_000.0)
 
+    def test_console_layout_items_and_option_clicks_at_scale_1_and_2(self):
+        segments = [
+            ("Radius ( ", None),
+            ("Deformable=No", "Deformable"),
+            ("  ", None),
+            ("2Point", "2Point"),
+            ("  ", None),
+            ("3Point", "3Point"),
+            (" ):", None),
+        ]
+        for scale in (1.0, 2.0):
+            measure = lambda text, s=scale: 7.0 * s * len(text)
+            snap = self.layout.publish_console(
+                width=800.0 * scale,
+                height=(78.0 + 65.0) * scale,
+                scale=scale,
+                tab_row_h=78.0 * scale,
+                console_margin=5.0 * scale,
+                input_font=14.0 * scale,
+                option_band_h=16.0 * scale,
+                history_count=4,
+                segments=segments,
+                measure=measure,
+                active_modes=("2Point",),
+                hovered_option="3Point",
+                trailing_space=measure(" "),
+                input_active=True,
+                selection_range=(14.0 * scale, 42.0 * scale),
+                caret_x=28.0 * scale,
+            )
+            items = snap.read_items()
+            cbox = next(it for it in items if it["kind"] == native_cmdbar.ITEM_CONSOLE_BOX)
+            bx0, by0, bx1, by1 = cbox["rect"]
+
+            # Focus line, history row, input text, selection, and caret are all emitted.
+            for kind in (
+                native_cmdbar.ITEM_FOCUS_LINE,
+                native_cmdbar.ITEM_HISTORY_ROW,
+                native_cmdbar.ITEM_INPUT_TEXT,
+                native_cmdbar.ITEM_SELECTION_RECT,
+                native_cmdbar.ITEM_CARET_RECT,
+            ):
+                found = [it for it in items if it["kind"] == kind]
+                self.assertEqual(len(found), 1, (scale, kind))
+
+            # Every option hit rect lies inside the console box and clicks resolve at center & below baseline.
+            opt_items = [it for it in items if it["kind"] == native_cmdbar.ITEM_OPTION_SEGMENT]
+            self.assertEqual(len(opt_items), 3)
+            for it, expected_name in zip(opt_items, ("Deformable", "2Point", "3Point")):
+                x0, y0, x1, y1 = it["rect"]
+                self.assertGreaterEqual(x0, bx0)
+                self.assertGreaterEqual(y0, by0)
+                self.assertLessEqual(x1, bx1)
+                self.assertLessEqual(y1, by1)
+                cx = (x0 + x1) * 0.5
+                # Center click selects the option.
+                hit_mid = snap.hit(cx, (y0 + y1) * 0.5)
+                self.assertEqual(hit_mid["kind"], native_cmdbar.HIT_OPTION)
+                self.assertEqual(hit_mid["name"], expected_name)
+                # Below-baseline click (within hit slack) selects the option.
+                hit_below = snap.hit(cx, snap.prompt_y - 1.0 * scale)
+                self.assertEqual(hit_below["kind"], native_cmdbar.HIT_OPTION)
+                self.assertEqual(hit_below["name"], expected_name)
+
+            # Active-mode underline sits directly under "2Point".
+            underlines = [it for it in items if it["kind"] == native_cmdbar.ITEM_MODE_UNDERLINE]
+            self.assertEqual(len(underlines), 1)
+            u = underlines[0]
+            self.assertEqual(snap.option_names[u["index"]], "2Point")
+            self.assertEqual(u["rect"][0], opt_items[1]["rect"][0])
+            self.assertEqual(u["rect"][2], opt_items[1]["rect"][2])
+            self.assertLess(u["rect"][3], snap.prompt_y)
+
+    def test_console_layout_omits_box_below_minimum_height(self):
+        snap = self.layout.publish_console(
+            width=600.0,
+            height=78.0 + 10.0 + 8.0,  # console_h == 8.0 == minimum -> omitted
+            scale=1.0,
+            tab_row_h=78.0,
+            console_margin=5.0,
+            input_font=14.0,
+            option_band_h=16.0,
+        )
+        items = snap.read_items()
+        self.assertFalse(any(it["kind"] == native_cmdbar.ITEM_CONSOLE_BOX for it in items))
+
 
 if __name__ == "__main__":
     unittest.main()

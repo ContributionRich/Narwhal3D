@@ -30,6 +30,8 @@ _ERR_INVALID = -1
 _ERR_NO_VIEW_CAMERA = -2
 _ERR_PARALLEL_TO_PLANE = -3
 _ERR_MISS = -4
+_ERR_ZERO_NORMAL = -6
+_ERR_ZERO_DIRECTION = -7
 
 TRIM_STATUS_MISS = 0
 TRIM_STATUS_HIT = 1
@@ -43,7 +45,14 @@ _REQUIRED_MSG = (
     "narwhal_pure_core_project_output_layer_v2 / "
     "narwhal_pure_core_project_points_nurbs_surface_v1 / "
     "narwhal_pure_core_project_points_brep_faces_v1 / "
-    "narwhal_pure_core_project_loose_deviation_v1)"
+    "narwhal_pure_core_project_loose_deviation_v1 / "
+    "narwhal_pure_core_project_plane_transform_v1 / "
+    "narwhal_pure_core_project_point_plane_v1 / "
+    "narwhal_pure_core_project_check_bbox_collapse_v1 / "
+    "narwhal_pure_core_pull_foot_ambiguity_v1 / "
+    "narwhal_pure_core_pull_sample_params_v1 / "
+    "narwhal_pure_core_pull_analyze_locus_v1 / "
+    "narwhal_pure_core_pull_evaluate_deviations_v1)"
 )
 
 _native_calls = 0
@@ -170,16 +179,68 @@ def _load(path: str):
         ]
         fn_dev.restype = ctypes.c_int32
 
-        return lib, fn_dir, fn_layer, fn_srf, fn_brep, fn_dev
+        d_ptr = ctypes.POINTER(ctypes.c_double)
+        u8_ptr = ctypes.POINTER(ctypes.c_uint8)
+        sz_ptr = ctypes.POINTER(ctypes.c_size_t)
+
+        fn_plane_xf = lib.narwhal_pure_core_project_plane_transform_v1
+        fn_plane_xf.argtypes = [d_ptr, d_ptr, ctypes.c_uint8, d_ptr, d_ptr]
+        fn_plane_xf.restype = ctypes.c_int32
+
+        fn_plane_pt = lib.narwhal_pure_core_project_point_plane_v1
+        fn_plane_pt.argtypes = [d_ptr, d_ptr, d_ptr, ctypes.c_uint8, d_ptr, d_ptr]
+        fn_plane_pt.restype = ctypes.c_int32
+
+        fn_collapse = lib.narwhal_pure_core_project_check_bbox_collapse_v1
+        fn_collapse.argtypes = [
+            d_ptr, d_ptr, d_ptr, d_ptr, ctypes.c_double, d_ptr, d_ptr, u8_ptr
+        ]
+        fn_collapse.restype = ctypes.c_int32
+
+        fn_pull_amb = lib.narwhal_pure_core_pull_foot_ambiguity_v1
+        fn_pull_amb.argtypes = [ctypes.c_double, ctypes.c_uint8, u8_ptr, d_ptr]
+        fn_pull_amb.restype = ctypes.c_int32
+
+        fn_pull_params = lib.narwhal_pure_core_pull_sample_params_v1
+        fn_pull_params.argtypes = [
+            ctypes.c_double, ctypes.c_double, ctypes.c_size_t, d_ptr, ctypes.c_size_t
+        ]
+        fn_pull_params.restype = ctypes.c_int32
+
+        fn_pull_locus = lib.narwhal_pure_core_pull_analyze_locus_v1
+        fn_pull_locus.argtypes = [
+            d_ptr, d_ptr, u8_ptr, ctypes.c_size_t, u8_ptr, sz_ptr, d_ptr, d_ptr
+        ]
+        fn_pull_locus.restype = ctypes.c_int32
+
+        fn_pull_dev = lib.narwhal_pure_core_pull_evaluate_deviations_v1
+        fn_pull_dev.argtypes = [
+            d_ptr, ctypes.c_size_t, ctypes.c_double, d_ptr, u8_ptr
+        ]
+        fn_pull_dev.restype = ctypes.c_int32
+
+        return (
+            lib, fn_dir, fn_layer, fn_srf, fn_brep, fn_dev,
+            fn_plane_xf, fn_plane_pt, fn_collapse,
+            fn_pull_amb, fn_pull_params, fn_pull_locus, fn_pull_dev,
+        )
     except (OSError, ValueError, AttributeError):
         return None
 
 
-def _bindings():
+def _all_bindings():
     loaded = _load(os.environ.get("NARWHAL_PURE_CORE") or _PACKAGED_LIBRARY)
     if loaded is None:
         raise RuntimeError(f"{_REQUIRED_MSG}: export unavailable")
     return loaded
+
+
+def _bindings():
+    return _all_bindings()[:6]
+
+
+def _plane_pull_bindings():
+    return _all_bindings()[6:]
 
 
 def _reset_for_tests():
@@ -224,7 +285,7 @@ def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_a
         has_view = 1
         v_ptr = v_arr
 
-    _, fn_dir, _, _, _, _ = _bindings()
+    fn_dir = _bindings()[1]
     out = (ctypes.c_double * 3)()
     code = fn_dir(
         mode_code,
@@ -288,7 +349,7 @@ def resolve_output_layer(mode, input_layer=None, target_layer=None, layer_names=
     if len(names_bytes) > _MAX_LAYER_NAME_BYTES:
         raise ValueError("Project: layer table exceeds maximum size")
 
-    _, _, fn_layer, _, _, _ = _bindings()
+    fn_layer = _bindings()[2]
     out_layer = ctypes.c_int32(-999)
     code = fn_layer(
         mode_bytes,
@@ -360,7 +421,7 @@ def project_points_onto_nurbs_surface(
     out_arr = (ctypes.c_double * len(pts_flat))()
     miss_idx = ctypes.c_size_t(0)
 
-    _, _, _, fn_srf, _, _ = _bindings()
+    fn_srf = _bindings()[3]
     code = fn_srf(
         int(degree_u),
         int(degree_v),
@@ -465,7 +526,7 @@ def project_points_onto_brep_faces(faces, points, direction, tolerance):
     status_arr = (ctypes.c_uint8 * len(pts_list))()
     face_arr = (ctypes.c_int32 * len(pts_list))()
 
-    _, _, _, _, fn_brep, _ = _bindings()
+    fn_brep = _bindings()[4]
     code = fn_brep(
         len(faces_list),
         _arr(ctypes.c_size_t, f_deg_u),
@@ -549,7 +610,7 @@ def measure_loose_deviation(
     dir_arr = (ctypes.c_double * 3)(float(direction[0]), float(direction[1]), float(direction[2]))
     out_dev = ctypes.c_double(0.0)
 
-    _, _, _, _, _, fn_dev = _bindings()
+    fn_dev = _bindings()[5]
     code = fn_dev(
         int(curve_degree),
         ck_arr,
@@ -578,4 +639,141 @@ def measure_loose_deviation(
         return val
     if code == _ERR_INVALID:
         raise ValueError("Project: invalid curve or surface for deviation measurement")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def _cvec3(v):
+    return (ctypes.c_double * 3)(float(v[0]), float(v[1]), float(v[2]))
+
+
+def _raise_plane_err(code):
+    if code == _ERR_ZERO_NORMAL:
+        raise ValueError("the plane's normal is zero-length")
+    if code == _ERR_ZERO_DIRECTION:
+        raise ValueError("the projection direction is zero-length")
+    if code == _ERR_PARALLEL_TO_PLANE:
+        raise ValueError(
+            "the projection direction lies in the plane; nothing projects along it"
+        )
+    if code == _ERR_INVALID:
+        raise ValueError("Project: invalid plane projection inputs")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def plane_projection_matrix(origin, normal, direction=None):
+    """Exact 4x4 row-major affine projection matrix from Rust pure_core."""
+    global _native_calls
+    o_arr, n_arr = _cvec3(origin), _cvec3(normal)
+    has_d, d_ptr = (0, None) if direction is None else (1, _cvec3(direction))
+    out = (ctypes.c_double * 16)()
+    code = _plane_pull_bindings()[0](o_arr, n_arr, has_d, d_ptr, out)
+    _native_calls += 1
+    if code == _OK:
+        return tuple(float(out[i]) for i in range(16))
+    _raise_plane_err(code)
+
+
+def project_point_to_plane(point, origin, normal, direction=None):
+    """Project one 3D point onto a plane via Rust pure_core."""
+    global _native_calls
+    p_arr, o_arr, n_arr = _cvec3(point), _cvec3(origin), _cvec3(normal)
+    has_d, d_ptr = (0, None) if direction is None else (1, _cvec3(direction))
+    out = (ctypes.c_double * 3)()
+    code = _plane_pull_bindings()[1](p_arr, o_arr, n_arr, has_d, d_ptr, out)
+    _native_calls += 1
+    if code == _OK:
+        return (float(out[0]), float(out[1]), float(out[2]))
+    _raise_plane_err(code)
+
+
+def check_bbox_collapse(before_min, before_max, after_min, after_max, tolerance):
+    """Return `(before_diag, after_diag, collapsed)` from Rust pure_core."""
+    global _native_calls
+    out_b, out_a = ctypes.c_double(0.0), ctypes.c_double(0.0)
+    out_c = ctypes.c_uint8(0)
+    code = _plane_pull_bindings()[2](
+        _cvec3(before_min), _cvec3(before_max),
+        _cvec3(after_min), _cvec3(after_max),
+        float(tolerance),
+        ctypes.byref(out_b), ctypes.byref(out_a), ctypes.byref(out_c),
+    )
+    _native_calls += 1
+    if code == _OK:
+        return float(out_b.value), float(out_a.value), bool(out_c.value)
+    if code == _ERR_INVALID:
+        raise ValueError("Project: invalid bounding box or tolerance")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def pull_foot_ambiguity(distance, ambiguous):
+    """Return ambiguity separation (`2 * distance`) or `None` via Rust pure_core."""
+    global _native_calls
+    out_amb, out_sep = ctypes.c_uint8(0), ctypes.c_double(0.0)
+    code = _plane_pull_bindings()[3](
+        float(distance), 1 if ambiguous else 0,
+        ctypes.byref(out_amb), ctypes.byref(out_sep),
+    )
+    _native_calls += 1
+    if code == _OK:
+        return float(out_sep.value) if out_amb.value else None
+    if code == _ERR_INVALID:
+        raise ValueError("Pull: invalid closest-point distance")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def pull_sample_params(t0, t1, samples):
+    """Generate `samples + 1` uniform curve parameters via Rust pure_core."""
+    global _native_calls
+    n = int(samples)
+    if n < 1:
+        raise ValueError("Pull: samples must be >= 1")
+    out = (ctypes.c_double * (n + 1))()
+    code = _plane_pull_bindings()[4](float(t0), float(t1), n, out, n + 1)
+    _native_calls += 1
+    if code == _OK:
+        return [float(out[i]) for i in range(n + 1)]
+    if code == _ERR_INVALID:
+        raise ValueError("Pull: invalid curve domain or sample count")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def pull_analyze_locus(params, distances, ambiguous_flags):
+    """Return `(index, t, separation)` for the first coarse ambiguous foot, or `None`."""
+    global _native_calls
+    n = len(params)
+    p_arr = (ctypes.c_double * n)(*[float(v) for v in params])
+    d_arr = (ctypes.c_double * n)(*[float(v) for v in distances])
+    a_arr = (ctypes.c_uint8 * n)(*[1 if v else 0 for v in ambiguous_flags])
+    out_amb = ctypes.c_uint8(0)
+    out_idx = ctypes.c_size_t(0)
+    out_t, out_sep = ctypes.c_double(0.0), ctypes.c_double(0.0)
+    code = _plane_pull_bindings()[5](
+        p_arr, d_arr, a_arr, n,
+        ctypes.byref(out_amb), ctypes.byref(out_idx),
+        ctypes.byref(out_t), ctypes.byref(out_sep),
+    )
+    _native_calls += 1
+    if code == _OK:
+        if out_amb.value:
+            return int(out_idx.value), float(out_t.value), float(out_sep.value)
+        return None
+    if code == _ERR_INVALID:
+        raise ValueError("Pull: invalid locus samples")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def pull_evaluate_deviations(deviations, tolerance):
+    """Return `(max_dev, within_tol)` for pull-fit deviations via Rust pure_core."""
+    global _native_calls
+    n = len(deviations)
+    d_arr = (ctypes.c_double * n)(*[float(v) for v in deviations])
+    out_max, out_ok = ctypes.c_double(0.0), ctypes.c_uint8(0)
+    code = _plane_pull_bindings()[6](
+        d_arr, n, float(tolerance), ctypes.byref(out_max), ctypes.byref(out_ok)
+    )
+    _native_calls += 1
+    if code == _OK:
+        return float(out_max.value), bool(out_ok.value)
+    if code == _ERR_INVALID:
+        raise ValueError("Pull: invalid deviation values or tolerance")
     raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")

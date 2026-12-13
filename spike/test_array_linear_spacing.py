@@ -150,21 +150,13 @@ def _load_commands_module(test_case):
     bridge_stub.note_display_changed = lambda name: None
     _set_mod("narwhal3d.bridge", bridge_stub)
 
-    native_cmd_stub = types.ModuleType("narwhal3d.native_command")
-    native_cmd_stub.Unsupported = type("Unsupported", (RuntimeError,), {})
-    for attr in (
-        "COMMAND_MOVE", "COMMAND_ROTATE", "COMMAND_SCALE", "COMMAND_MIRROR",
-        "COMMAND_LINE", "COMMAND_CIRCLE", "COMMAND_COPY", "COMMAND_POINT",
-        "COMMAND_DELETE", "COMMAND_HIDE", "COMMAND_LOCK", "COMMAND_SHOW",
-        "COMMAND_UNLOCK", "EFFECT_TRANSLATE_OBJECTS", "EFFECT_TRANSFORM_OBJECTS",
-        "EFFECT_COPY_TRANSFORMED", "EFFECT_CREATE_LINE", "EFFECT_CREATE_CIRCLE",
-        "EFFECT_COPY_OBJECTS", "EFFECT_CREATE_POINT", "EFFECT_DELETE_OBJECTS",
-        "EFFECT_HIDE_OBJECTS", "EFFECT_LOCK_OBJECTS", "EFFECT_SHOW_HIDDEN",
-        "EFFECT_UNLOCK_LOCKED", "INPUT_TEXT", "INPUT_POINT", "APPLIED",
-        "PROMPT", "EFFECT", "DONE",
-    ):
-        setattr(native_cmd_stub, attr, 1)
-    _set_mod("narwhal3d.native_command", native_cmd_stub)
+    for module_name in ("native_document_session", "native_command"):
+        spec = importlib.util.spec_from_file_location(
+            f"narwhal3d.{module_name}", ROOT / "narwhal3d" / f"{module_name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        _set_mod(f"narwhal3d.{module_name}", module)
+        spec.loader.exec_module(module)
 
     nda_stub = types.ModuleType("narwhal3d.native_document_adapter")
     nda_stub.configured = lambda: False
@@ -348,6 +340,11 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
     def tearDown(self):
         self.commands.ArrayLinearCmd._last_counts[:] = [2, 1, 1]
         native_array_linear._reset_for_tests()
+
+    def test_native_protocol_is_source_bound(self):
+        self.assertEqual(Path(self.commands.native_command.__file__).resolve(),
+                         (ROOT / "narwhal3d/native_command.py").resolve())
+        self.assertEqual(self.commands.ScaleCmd._native_effects, (10, 11, 13, 14))
 
     def test_01_native_offsets_3x2x1_x5_y7_exact(self):
         before = native_array_linear._native_calls

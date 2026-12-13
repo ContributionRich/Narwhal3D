@@ -251,7 +251,7 @@ check(ac is not None and abs(ac[0] - (60 - (4 - math.pi))) < 1e-9 and near(ac[2]
 
 # ------------------------------------------- 3b. Rectangle keeps its elevation (#151)
 print("\n-- 3b. Rectangle elevation (report #151) --")
-# The owner's own picks: both corners object-snapped at z=4.5, and the rectangle was
+# The holder's own picks: both corners object-snapped at z=4.5, and the rectangle was
 # created at z=0 -- "pushed to cplane, even though the snap was not on cplane".
 g, msg, c = draw("rectangle", ["w-6.275389785766601,-10.82041358947754,4.500000476837158",
                                "w-12.2753897857666,-16.820413589477536,4.500000476837158"])
