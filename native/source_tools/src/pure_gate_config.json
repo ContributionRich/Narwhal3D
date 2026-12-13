@@ -153,7 +153,8 @@
       "preview_compute_polycurve_stitch",
       "preview_compute_exact_admission",
       "preview_compute_srfpt",
-      "preview_compute_torus"
+      "preview_compute_torus",
+      "preview_compute_cone"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -438,7 +439,8 @@
       "native/pure_core/tests/preview_compute_pyramid.rs",
       "native/pure_core/tests/preview_compute_curve.rs",
       "native/pure_core/tests/preview_compute_srfpt.rs",
-      "native/pure_core/tests/preview_compute_torus.rs"
+      "native/pure_core/tests/preview_compute_torus.rs",
+      "native/pure_core/tests/preview_compute_cone.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -458,7 +460,8 @@
       "native/pure_core/src/coords_message.rs",
       "native/pure_core/src/preview_compute_polycurve_stitch.rs",
       "native/pure_core/src/preview_compute_exact_admission.rs",
-      "native/pure_core/src/preview_compute_srfpt.rs"
+      "native/pure_core/src/preview_compute_srfpt.rs",
+      "native/pure_core/src/preview_compute_cone.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

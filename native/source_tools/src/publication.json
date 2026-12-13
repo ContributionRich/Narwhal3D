@@ -2414,7 +2414,9 @@
       "native/pure_core/tests/preview_compute_srfpt.rs",
       "native/pure_core/src/preview_compute_srfpt.rs",
       "native/pure_core/src/preview_compute_torus.rs",
-      "native/pure_core/tests/preview_compute_torus.rs"
+      "native/pure_core/tests/preview_compute_torus.rs",
+      "native/pure_core/tests/preview_compute_cone.rs",
+      "native/pure_core/src/preview_compute_cone.rs"
     ]
   },
   "RUNTIME_FILES": {

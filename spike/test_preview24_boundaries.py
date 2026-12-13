@@ -567,6 +567,99 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(preview.segments("torus", [], (4, 0, 0), cplane.WORLD_TOP), [])
         self.assertIsNone(preview.last_preview_refusal())
 
+    def test_cone_segments_happy_path_and_empty_stage_clear_refusal(self):
+        # Stage 1: base circle (65 pts) + radius guide.
+        s1 = preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 2.0, 0.0), cplane.WORLD_TOP)
+        self.assertEqual(len(s1), 2)
+        self.assertEqual(len(s1[0]), 65)
+        self.assertEqual(s1[1], [(0.0, 0.0, 0.0), (0.0, 2.0, 0.0)])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # Stage 2: explicit radius 2, cursor (3,0,4) -> Euclidean height 5, apex (0,0,5).
+        s2 = preview.segments("cone", [(0.0, 0.0, 0.0), 2.0], (3.0, 0.0, 4.0), cplane.WORLD_TOP)
+        self.assertEqual(len(s2), 5)
+        self.assertEqual(s2[1], [(2.0, 0.0, 0.0), (0.0, 0.0, 5.0)])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # Ordinary empty stage: returns [] with no refusal.
+        empty = preview.segments("cone", [], (3.0, 0.0, 4.0), cplane.WORLD_TOP)
+        self.assertEqual(empty, [])
+        self.assertIsNone(preview.last_preview_refusal())
+
+    def test_cone_segments_surfaces_native_failure_without_crashing(self):
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        logger = logging.getLogger("narwhal3d.preview")
+        handler = Grab()
+        logger.addHandler(handler)
+        try:
+            # Missing library through production segments() dispatcher.
+            with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
+                self.assertEqual(
+                    preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 2.0, 0.0), cplane.WORLD_TOP),
+                    [],
+                )
+            refusal = preview.last_preview_refusal()
+            self.assertIsNotNone(refusal)
+            self.assertIn("NativePreviewError", refusal)
+            self.assertIn("missing or stale", refusal)
+            self.assertTrue(any("NativePreviewError" in m for m in records))
+
+            # Ordinary empty stage clears the previous refusal.
+            self.assertEqual(
+                preview.segments("cone", [], (0.0, 2.0, 0.0), cplane.WORLD_TOP),
+                [],
+            )
+            self.assertIsNone(preview.last_preview_refusal())
+
+            # Protocol error status from native cone binding through segments().
+            with patch.object(native, "_cone_binding", return_value=lambda *a: -1):
+                self.assertEqual(
+                    preview.segments("cone", [(0.0, 0.0, 0.0), 2.0], (3.0, 0.0, 4.0), cplane.WORLD_TOP),
+                    [],
+                )
+            refusal = preview.last_preview_refusal()
+            self.assertIsNotNone(refusal)
+            self.assertIn("NativePreviewError", refusal)
+            self.assertIn("status -1", refusal)
+
+            # Malformed metadata reply through segments().
+            def bad_meta(*args):
+                meta = C.cast(args[-1], C.POINTER(native.ConePacketMeta)).contents
+                meta.rows = 99
+                return -3
+
+            with patch.object(native, "_cone_binding", return_value=bad_meta):
+                self.assertEqual(
+                    preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 2.0, 0.0), cplane.WORLD_TOP),
+                    [],
+                )
+            refusal = preview.last_preview_refusal()
+            self.assertIsNotNone(refusal)
+            self.assertIn("NativePreviewError", refusal)
+            self.assertIn("invalid cone packet metadata", refusal)
+
+            # Input error through segments() also records a named diagnostic and clears on next empty call.
+            self.assertEqual(
+                preview.segments("cone", [(0.0, 0.0, 0.0)], (float("nan"), 0.0, 0.0), cplane.WORLD_TOP),
+                [],
+            )
+            refusal = preview.last_preview_refusal()
+            self.assertIsNotNone(refusal)
+            self.assertIn("PreviewInputError", refusal)
+
+            self.assertEqual(
+                preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 0.0, 0.0), cplane.WORLD_TOP),
+                [],
+            )
+            self.assertIsNone(preview.last_preview_refusal())
+        finally:
+            logger.removeHandler(handler)
+
 
 if __name__ == "__main__":
     unittest.main()
