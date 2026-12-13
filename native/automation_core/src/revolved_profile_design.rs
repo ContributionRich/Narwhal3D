@@ -37,8 +37,8 @@ type MeridianControl = ([f64; 2], f64); // ((radius, height), weight)
 ///
 /// The meridian is defined by:
 /// - `degree`: the NURBS degree (must be 3 for cubic, currently enforced)
-/// - `controls`: degree+1 control points as (radius, height) pairs with weights
-/// - `knots`: the NURBS knot vector, length = point_count + degree - 1
+/// - `controls`: 4..=64 control points as (radius, height) pairs with weights
+/// - `knots`: the NURBS knot vector, SDK-shortened length = point_count + degree - 1
 /// - `axis_start`, `axis_end`: the revolution axis start and end points
 /// - `start_degrees`, `end_degrees`: sweep angle in degrees
 /// - `solid`: whether the revolved result should be a solid (closed volume)
@@ -48,7 +48,7 @@ type MeridianControl = ([f64; 2], f64); // ((radius, height), weight)
 /// 2. An `Action::Revolve` step revolving the profile around the specified axis
 ///
 /// Validation enforced:
-/// - Control point count must be exactly degree+1 (4 for cubic)
+/// - Control point count must be 4..=64 for cubic
 /// - Knot vector length must match point_count + degree - 1
 /// - Knots must be non-decreasing with valid domain boundaries
 /// - No negative radius values in meridian controls
@@ -58,6 +58,8 @@ type MeridianControl = ([f64; 2], f64); // ((radius, height), weight)
 ///   even a closed profile only forwards solid intent, which the exact kernel
 ///   must validate as an airtight solid.
 /// - Nonunit weights are passed through to the NURBS homogeneous controls
+// Preserve the original helper API; production requests use the typed MeridianDesign.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_meridian_design(
     degree: usize,
     controls: &[MeridianControl],
@@ -75,8 +77,8 @@ pub fn compile_meridian_design(
         return Err("unsupported_degree");
     }
 
-    // Must have exactly degree+1 = 4 control points for cubic
-    if point_count != 4 {
+    // Bounded cubic profile; multiple spans permit smooth closed meridians.
+    if !(4..=64).contains(&point_count) {
         return Err("invalid_control_point_count");
     }
 
@@ -177,7 +179,10 @@ pub fn compile_meridian_design(
             degree,
             points: points.clone(),
             knots: knots.to_vec(),
-            closed: false,
+            closed: controls
+                .first()
+                .zip(controls.last())
+                .is_some_and(|(a, b)| a.0 == b.0),
         },
     };
 
@@ -201,4 +206,86 @@ pub fn compile_meridian_design(
         label: "revolved_profile_design".into(),
         steps: vec![nurbs_step, revolve_step],
     })
+}
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub const TOOL_NAME: &str = "narwhal_revolved_profile_design";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeridianDesign {
+    pub degree: usize,
+    pub controls: Vec<MeridianControl>,
+    pub knots: Vec<f64>,
+    pub axis_start: [f64; 3],
+    pub axis_end: [f64; 3],
+    pub start_degrees: f64,
+    pub end_degrees: f64,
+    pub solid: bool,
+}
+impl MeridianDesign {
+    pub fn compile(&self, tolerance: f64) -> Result<Batch, &'static str> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err("invalid_tolerance");
+        }
+        let batch = compile_meridian_design(
+            self.degree,
+            &self.controls,
+            &self.knots,
+            self.axis_start,
+            self.axis_end,
+            self.start_degrees,
+            self.end_degrees,
+            self.solid,
+        )?;
+        batch.validate(tolerance)?;
+        Ok(batch)
+    }
+    pub fn derivation(&self) -> Value {
+        json!({"compiler":"revolved_profile_design_v1","specification":self,
+            "geometry_authority":"exact_kernel_required","approximation":false})
+    }
+}
+pub fn parse(args: &serde_json::Map<String, Value>) -> Result<MeridianDesign, &'static str> {
+    serde_json::from_value(Value::Object(args.clone())).map_err(|_| "invalid_meridian_design")
+}
+pub fn definition() -> crate::provider::ToolDefinition {
+    let number = json!({"type":"number"});
+    let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":number});
+    let axis = json!({"type":"array","minItems":3,"maxItems":3,"items":number});
+    crate::provider::ToolDefinition {name:TOOL_NAME.into(),
+        description:"Compile dimensioned cubic meridian controls [[radius,height],weight] into an exact NURBS profile and revolution around the supplied axis. 4-64 controls, SDK-shortened knots. Solid intent requires a closed profile and actual kernel airtightness; no primitive substitution or mesh geometry. Existing Review/Build authority applies.".into(),
+        parameters:json!({"type":"object","additionalProperties":false,
+            "required":["degree","controls","knots","axis_start","axis_end","start_degrees","end_degrees","solid"],
+            "properties":{"degree":{"type":"integer","enum":[3]},
+                "controls":{"type":"array","minItems":4,"maxItems":64,"items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[pair,number]}},
+                "knots":{"type":"array","maxItems":66,"items":number},
+                "axis_start":axis,"axis_end":axis,"start_degrees":number,"end_degrees":number,"solid":{"type":"boolean"}}})}
+}
+
+pub fn mcp_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["request_id","design"],
+        "properties":{"request_id":{"type":"string","maxLength":96},"design":definition().parameters}})
+}
+pub fn validate_mcp(args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if args.len() != 2
+        || !args
+            .get("request_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| {
+                !id.is_empty()
+                    && id.len() <= 96
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            })
+    {
+        return Err("invalid_arguments");
+    }
+    let design: MeridianDesign =
+        serde_json::from_value(args.get("design").cloned().ok_or("invalid_arguments")?)
+            .map_err(|_| "invalid_meridian_design")?;
+    design.compile(0.0).map(|_| ())
 }

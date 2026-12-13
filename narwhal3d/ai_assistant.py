@@ -758,11 +758,14 @@ class WorkflowSession:
         if result.get("status") == "failed" and "token" not in result:
             error = WorkflowUnavailable(result.get("code", "workflow_backend_failed"))
             error.diagnostic = result.get("diagnostic", {"category": "local_rejection", "automatic_retry": False})
+            if result.get("violation") is not None:
+                error.violation = result["violation"]
             raise error
         return result
 
     def prepare(self, document_context, *, user_text=None, context=None,
-                timeout_ms=None, max_tokens=8192, continuation=False):
+                timeout_ms=None, max_tokens=8192, continuation=False,
+                tool_subset=None, catalog_digest=None):
         from .ai_transport import PreparedTurn
         from dataclasses import replace
         import threading
@@ -784,8 +787,13 @@ class WorkflowSession:
         text = None if continuation else (self._state.input_text if user_text is None else user_text)
         if not self._state.include_selection:
             context = None
-        ready = self._exchange({"op": "begin", "binding": self._binding(), "text": text,
-                                "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens})
+        request = {"op": "begin", "binding": self._binding(), "text": text,
+                   "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens}
+        if tool_subset is not None:
+            request["tool_subset"] = list(tool_subset) if isinstance(tool_subset, tuple) else tool_subset
+        if catalog_digest is not None:
+            request["catalog_digest"] = catalog_digest
+        ready = self._exchange(request)
         self._cancel_event = threading.Event()
         self._active_binding = ready["binding"]
         if text is not None:
@@ -864,12 +872,18 @@ class WorkflowSession:
     def modeling_exchange(self, op, document_context, **fields):
         """Trusted main-thread batch authority/receipt adapter, not a model tool."""
         self._main_thread()
+        scope_ops = ('set_modeling_scope', 'revoke_modeling_scope', 'modeling_scope_state')
         if op not in ('modeling_mode', 'stage_modeling', 'decide_modeling',
-                      'consume_modeling', 'modeling_publication', 'modeling_result'):
+                      'consume_modeling', 'modeling_publication', 'modeling_result') + scope_ops:
             raise WorkflowUnavailable('unsupported_modeling_exchange')
-        if op not in ('modeling_mode', 'modeling_result'):
+        if op not in ('modeling_mode', 'modeling_result', 'modeling_scope_state'):
             fields['binding'] = self._binding(document_context)
-        return self._exchange(dict(op=op, **fields))
+        try:
+            return self._exchange(dict(op=op, **fields))
+        except WorkflowUnavailable as exc:
+            if op in scope_ops and str(exc) == 'invalid_request':
+                raise WorkflowUnavailable('scoped_authority_unavailable') from exc
+            raise
 
     def stage_primitive_prototype(self, owner, document_context, arguments, context):
         """Development-only gate; not registered in any live tool catalog."""
@@ -980,6 +994,33 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='viewport_capture_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'pinned_read':
+            from .ai_modeling import execute_pinned_read
+            app = getattr(reader, '_app', None)
+            if app is None:
+                return dict(call_id=call_id, output=dict(code='pinned_read_unavailable', available=False), is_error=True)
+            try:
+                output = execute_pinned_read(app, self, document_context, plan['arguments'])
+            except Exception:
+                output = dict(code='pinned_read_unavailable', available=False)
+            return dict(call_id=call_id, output=output, is_error=output.get('status') not in ('ok', 'closed'))
+        if plan['kind'] == 'recipe_lineage':
+            from .ai_modeling import read_recipe_lineage
+            try:
+                output = read_recipe_lineage(reader._app, self, plan['arguments']['object_id'])
+            except Exception:
+                output = {'available': False, 'code': 'recipe_lineage_unavailable'}
+            return {'call_id': call_id, 'output': output, 'is_error': not output.get('available', False)}
+        if plan['kind'] == 'resume_reconciliation':
+            from .ai_modeling import reconcile_resume
+            try:
+                output = reconcile_resume(
+                    reader._app, self, document_context, plan['arguments']['capsule_json'],
+                    read_budget=plan['arguments'].get('read_budget'),
+                    object_ids=plan['arguments'].get('object_ids'))
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='resume_reconciliation_unavailable', available=False), is_error=True)
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:

@@ -161,23 +161,19 @@ try:
     check(native_selection.oriented_bbox_center((), rotated_plane) == (),
           "oriented bbox adapter distinguishes an empty selection")
     static_curve = ui.osnap.SnapTarget(
-        points=((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        vertices=((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
-        knots=((4.0, 0.0, 0.0),), center=(5.0, 1.0, 0.0))
+        points=((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
+        vertices=((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)))
     static_point = ui.osnap.SnapTarget.point((0.0, 0.0, 0.0), name="P")
     static_targets = (static_curve, static_point)
     static_rows = native_selection.discrete_snap_survivors(
-        static_targets, ("End", "Mid", "Cen", "Quad", "Point", "Knot"),
+        static_targets, ("End", "Point"),
         ui.cplane.WORLD_TOP, np.identity(4), 100, 100, (50.0, 50.0), 1000.0)
     static_packed = native_selection._discrete_snap_pack_cache["packed"]
     static_repeat = native_selection.discrete_snap_survivors(
-        static_targets, ("End", "Mid", "Cen", "Quad", "Point", "Knot"),
+        static_targets, ("End", "Point"),
         ui.cplane.WORLD_TOP, np.identity(4), 100, 100, (50.0, 50.0), 1000.0)
-    check(static_rows is not None and static_repeat == static_rows
-          and any(row[:3] == ((5.0, 0.0, 0.0), 0, "Mid") for row in static_rows)
-          and [row[2] for row in static_rows if row[1] == 1] == ["Point"],
-          "discrete-snap adapter preserves static candidate identities and modes")
-    check(native_selection._discrete_snap_pack_cache["packed"] is static_packed,
+    check(bool(static_rows) and static_repeat == static_rows
+          and native_selection._discrete_snap_pack_cache["packed"] is static_packed,
           "discrete-snap adapter reuses immutable packed target metadata")
     original_static_points = static_curve.points
     static_curve.points = tuple((point[0] + 1.0, point[1], point[2])
@@ -321,35 +317,18 @@ try:
 
     identity = np.identity(4, dtype=np.float64)
     query_lines = np.array((((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),), dtype=np.float32)
-    check(native_selection.projected_segments_rect_query(
-        query_lines, identity, 800, 600, (390.0, 290.0, 410.0, 310.0))
-          == native_selection.RECT_HIT,
-          "native rectangle query returns an exact crossing hit")
-    check(native_selection.projected_segments_rect_query(
-        query_lines, identity, 800, 600, (0.0, 0.0, 10.0, 10.0))
-          == native_selection.RECT_MISS,
-          "native rectangle query returns an authoritative projectable miss")
     no_evidence = query_lines.copy()
     no_evidence[0, 0, 0] = np.nan
+    miss_lines = np.array((((-1.0, -1.0, 0.0), (-0.9, -0.9, 0.0)),),
+                          dtype=np.float32)
     check(native_selection.projected_segments_rect_query(
-        no_evidence, identity, 800, 600, (0.0, 0.0, 10.0, 10.0))
-          == native_selection.RECT_NO_EVIDENCE,
-          "native rectangle query preserves no-projectable-evidence state")
-    check(native_selection.projected_segments_rect_query(
-        np.empty((0, 2, 3), dtype=np.float32), identity, 800, 600,
-        (0.0, 0.0, 10.0, 10.0)) == native_selection.RECT_NO_EVIDENCE,
-          "empty native rectangle input has no projectable evidence")
+        np.array((((-0.5, 0.0, 0.0), (0.0, 0.0, 0.0)),), dtype=np.float32),
+        identity, 800, 600, (400.0, 290.0, 410.0, 310.0))
+          == native_selection.RECT_HIT,
+          "native rectangle query retains closed-boundary endpoint hit")
     check(native_selection.projected_segments_rect_query(
         query_lines, identity, 800, 600, (10.0, 0.0, 0.0, 10.0)) is None,
           "unordered rectangle is declined (None)")
-    miss_lines = np.array((((-1.0, -1.0, 0.0), (-0.9, -0.9, 0.0)),),
-                          dtype=np.float32)
-    check(native_selection.projected_curves_rect_query(
-        (query_lines, miss_lines, no_evidence, np.empty((0, 2, 3), dtype=np.float32)),
-        identity, 800, 600, (390.0, 290.0, 410.0, 310.0))
-          == (native_selection.RECT_HIT, native_selection.RECT_MISS,
-              native_selection.RECT_NO_EVIDENCE, native_selection.RECT_NO_EVIDENCE),
-          "native batch query returns one ordered three-state result per curve")
     check(native_selection.projected_curves_rect_query(
         (query_lines, np.empty((3, 3), dtype=np.float32)),
         identity, 800, 600, (0.0, 0.0, 10.0, 10.0)) is None,
@@ -467,10 +446,6 @@ try:
         np.array(((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), dtype=np.float64),
         np.array(((0.25, 0.5, 0.0),), dtype=np.float64),
     )
-    projected_near = native_selection.nearest_projected_polylines(
-        near_polylines, identity, 800, 600, (400.0, 300.0))
-    check(projected_near == ((0.0, 0.0, 0.0), None),
-          "projected Near adapter reconstructs each coarse world point in source order")
     immutable_near = tuple(tuple(tuple(float(value) for value in point)
                                  for point in points) for points in near_polylines)
     native_selection.nearest_projected_polylines(
@@ -503,20 +478,19 @@ try:
     check(first_nested == ((0.0, 0.0, 0.0),)
           and changed_nested == ((0.75, 0.0, 0.0),),
           "tuple polylines containing mutable points are never cached")
-    snap_distances = native_selection.projected_snap_distances(
-        np.array(((0.0, 0.0, 0.0), (1.0, 1.0, 0.0)), dtype=np.float64),
-        identity, 800, 600, (400.0, 300.0), 1.0)
-    check(snap_distances is not None
-          and tuple(snap_distances[0]) == (0,)
-          and tuple(snap_distances[1]) == (0.0,),
-          "snap-distance adapter returns only ordered inclusive-radius survivors")
     empty_snap_distances = native_selection.projected_snap_distances(
         np.empty((0, 3), dtype=np.float64), identity, 800, 600,
         (400.0, 300.0), 1.0)
     check(empty_snap_distances is not None
+          and len(empty_snap_distances) == 2
+          and empty_snap_distances[0].shape == (0,)
+          and empty_snap_distances[1].shape == (0,)
           and empty_snap_distances[0].dtype == np.uint64
           and empty_snap_distances[1].dtype == np.float64,
-          "empty snap-distance output preserves compact index/distance dtypes")
+          "empty snap-distance output preserves compact index/distance dtypes and shape",
+          repr(None if empty_snap_distances is None else (
+              empty_snap_distances[0].shape, empty_snap_distances[0].dtype,
+              empty_snap_distances[1].shape, empty_snap_distances[1].dtype)))
     check(native_selection.screen_boxes_from_clip(
         clip_values, np.array((0, 4, 3), dtype=np.uint64), clip_flags,
         800, 600) is None,

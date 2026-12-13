@@ -21,16 +21,24 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
         && matches!(
             name,
             "narwhal.model"
+                | "narwhal.revolved_profile_design"
                 | "narwhal.model_result"
+                | "narwhal.model_cancel"
                 | "narwhal.inspect"
                 | "narwhal.measure"
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.pinned_read"
+                | "narwhal.recipe_lineage"
+                | "narwhal.surface_net_variation"
+                | "narwhal.reconcile_resume"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
                 | "narwhal.capture_view_result"
+                | "narwhal.receipt_timeline"
+                | "narwhal.draft"
         )
     {
         return narwhal_automation::modeling::validate_mcp(name, args);
@@ -82,6 +90,14 @@ fn tool_list() -> Vec<Tool> {
                 "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
             ),
             (
+                "narwhal.surface_net_variation",
+                "OURS: Author a reviewable untrimmed NURBS surface control-net variation draft (<=8x8, degree 1-3) from explicit homogeneous control points [x*w,y*w,z*w,w], full knot vectors, bounded Cartesian deltas, and preserve_boundary. Draft-only: never modifies the document, alters mesh vertices, or claims G2 continuity, airtightness, or automatic aesthetic improvement. Separate normal narwhal.model review/build is required to publish.",
+            ),
+            (
+                "narwhal.reconcile_resume",
+                "Read-only reconciliation report comparing a stale resume capsule's retained object IDs and historical receipts against explicitly authorized current reads. Never bypasses resume refusal or carries authority.",
+            ),
+            (
                 "narwhal.frame",
                 "Select and frame explicit existing UUIDs together in the active viewport. Selection/view side effects only, no document mutation. Hidden or unavailable display targets are refused.",
             ),
@@ -94,12 +110,36 @@ fn tool_list() -> Vec<Tool> {
                 "Stage a typed exact-CAD batch for local human review. Returns pending; never authorizes itself. Unique request_id is mandatory; retries must poll model_result, never replay mutations.",
             ),
             (
+                "narwhal.revolved_profile_design",
+                "Compile explicit dimensioned cubic meridian into an exact reviewed revolution with preserved source derivation. Poll model_result with original request_id; never infer solid validity.",
+            ),
+            (
                 "narwhal.model_result",
                 "Poll the canonical pending/final result by request_id. Errors include rollback/unknown outcomes; never infer completion from timeout.",
             ),
             (
+                "narwhal.model_cancel",
+                "Cancel this MCP session's pending local modeling review by request_id before it is consumed. Returns cancelled when stopped before publication, or too_late/poll_result if already consumed or finished; never interrupts kernel execution or rolls back applied changes.",
+            ),
+            (
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
+            ),
+            (
+                "narwhal.receipt_timeline",
+                "Read the bounded last-32-event native lifecycle receipt timeline for the current conversation, separating staged/reviewed/unconfirmed intent from publisher-confirmed effects and historical export outcomes. Read-only; no paths, images, or live authority.",
+            ),
+            (
+                "narwhal.pinned_read",
+                "Open, page through, or close a bounded session-local object-context read pin over at most 64 explicit UUIDs with document-equality checks and stale-pin refusal.",
+            ),
+            (
+                "narwhal.recipe_lineage",
+                "Read a bounded, redacted exact recipe lineage summary by UUID: known kind tree, operation nesting, normalized transform annotation and current exactness status. Explanatory provenance only, not proof of replayability.",
+            ),
+            (
+                "narwhal.draft",
+                "Create, fork, compare-and-swap update, inspect, list, or discard session-owned immutable-revision modeling batch drafts (up to 8 drafts, 48 KiB each). Never stages, approves, or mutates document geometry; submit the retrieved Batch explicitly to narwhal.model.",
             ),
         ] {
             tools.push(
@@ -116,14 +156,22 @@ fn tool_list() -> Vec<Tool> {
                         .read_only(!matches!(
                             name,
                             "narwhal.model"
+                                | "narwhal.revolved_profile_design"
+                                | "narwhal.model_cancel"
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
+                                | "narwhal.draft"
                         ))
                         .destructive(false)
                         .idempotent(!matches!(
                             name,
-                            "narwhal.model" | "narwhal.export" | "narwhal.capture_view"
+                            "narwhal.model"
+                                | "narwhal.revolved_profile_design"
+                                | "narwhal.export"
+                                | "narwhal.capture_view"
+                                | "narwhal.pinned_read"
+                                | "narwhal.draft"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),
@@ -328,14 +376,32 @@ impl ServerHandler for Server {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
-    let code = run().await;
-    // No unbounded runtime wait on a blocking stdio fallback after pipe closure.
-    if let Err(code) = code {
-        eprintln!("narwhal automation: {code}");
-        std::process::exit(1);
+fn main() {
+    // Bounded launcher-policy mode: the Python host launcher asks the bundled
+    // binary for a fixed runtime/environment plan (one JSON packet on stdin,
+    // one JSON reply on stdout) before supervising the MCP server. This mode
+    // never connects the bridge and never reads the process environment.
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == narwhal_automation::mcp_launch_resolution::CLI_FLAG)
+    {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let code = narwhal_automation::mcp_launch_resolution::run_cli(stdin.lock(), stdout.lock());
+        std::process::exit(code);
     }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let code = run().await;
+        // No unbounded runtime wait on a blocking stdio fallback after pipe closure.
+        if let Err(code) = code {
+            eprintln!("narwhal automation: {code}");
+            std::process::exit(1);
+        }
+    });
 }
 
 async fn run() -> Result<(), &'static str> {

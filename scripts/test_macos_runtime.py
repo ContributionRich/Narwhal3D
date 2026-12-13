@@ -112,6 +112,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_every_patch_runs_with_its_correct_source_contract(self):
         calls = []
+        rust_calls = []
         def module(spec):
             name = Path(spec.origin).name
             obj = SimpleNamespace()
@@ -121,14 +122,20 @@ class RuntimeTests(unittest.TestCase):
         def spec(name, path):
             return SimpleNamespace(origin=str(path), loader=SimpleNamespace(exec_module=lambda _: None))
         with patch.object(runtime.importlib.util, "spec_from_file_location", spec), \
-             patch.object(runtime.importlib.util, "module_from_spec", module):
+             patch.object(runtime.importlib.util, "module_from_spec", module), \
+             patch.object(runtime, "run", side_effect=lambda *a, **kw: rust_calls.append(a)):
             runtime.patch(Path("/source"), Path("/runtime"))
-        self.assertEqual([name for name, _ in calls], list(runtime.PATCHES[:6]))
+        self.assertEqual([name for name, _ in calls], list(runtime.PATCHES[:4]))
         self.assertEqual(calls[0][1], ("/runtime", "/source/blender_patches/narwhal3d_app_icon.svg"))
         for _, args in calls[1:4]:
             self.assertEqual(args, ("/runtime/source/blender",))
-        for _, args in calls[4:]:
-            self.assertEqual(args, (Path("/runtime/source/blender"),))
+        self.assertEqual(len(rust_calls), 4)
+        self.assertEqual(rust_calls[0][:3], ("rustc", "--edition", "2024"))
+        self.assertTrue(rust_calls[0][3].endswith("apply_statusbar_height.rs"))
+        self.assertEqual(rust_calls[1][1], str(Path("/runtime/source/blender")))
+        self.assertEqual(rust_calls[2][:3], ("rustc", "--edition", "2024"))
+        self.assertTrue(rust_calls[2][3].endswith("apply_window_overlay.rs"))
+        self.assertEqual(rust_calls[3][1], str(Path("/runtime/source/blender")))
 
     def test_native_host_is_required_before_any_work(self):
         with patch("sys.argv", ["build", "--work", "/unused"]), \

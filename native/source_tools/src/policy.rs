@@ -410,12 +410,12 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let exports = assignment(&t, "UI_CORE_EXPORTS")?;
             let sources = assignment(&t, "UI_CORE_REQUIRED_SOURCE")?;
             check(
-                exports.as_array().is_some_and(|a| a.len() == 75),
-                "75 UI exports",
+                exports.as_array().is_some_and(|a| a.len() == 128),
+                "128 UI exports",
             );
             check(
-                sources.as_array().is_some_and(|a| a.len() == 77),
-                "77 required UI sources",
+                sources.as_array().is_some_and(|a| a.len() == 122),
+                "122 required UI sources",
             );
             for p in strings(&sources) {
                 let p = format!("native/ui_core/{p}");
@@ -483,7 +483,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let s = source(root, files, "native/ui_core/README.md")?;
             for p in [
                 "Editor, popup and transcript require native support",
-                "all 58 editor/popup/transcript/content/route/modal/glyph/grid-render/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports",
+                "all 111 editor/popup/transcript/content/route/modal/glyph/grid-render/sidebar-layout/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass/library-panel/ai-panel exports",
                 "invalidates an older source-pinned receipt",
             ] {
                 check(s.contains(p), p)
@@ -506,7 +506,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let ui = pos("# UI core source qualification")?;
             for marker in [
                 "scripts/source_tools.sh pure-gate",
-                "scripts/check_application_core.py --stage-dev",
+                "scripts/source_tools.sh app-gate --stage-dev",
                 "export NARWHAL_PURE_CORE=",
                 "export NARWHAL_APPLICATION_CORE=",
             ] {
@@ -591,7 +591,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 check(s.find(m).is_some_and(|i| i < first), m)
             }
             check(
-                s.matches("scripts/check_application_core.py --stage-dev")
+                s.matches("scripts/source_tools.sh app-gate --stage-dev")
                     .count()
                     == 1,
                 "single application core admission",

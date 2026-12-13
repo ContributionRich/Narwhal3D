@@ -90,6 +90,17 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_frame".into(),description:"Select and frame explicit existing object UUIDs together in the active viewport. Changes selection/view only, not document geometry. Before visual inspection frame all design components, not just the most recently created eye or marker. Hidden/unavailable objects are refused.".into(),parameters:frame_schema()});
     tools.push(ToolDefinition{name:"narwhal_curve_samples".into(),description:"Study an existing curve's actual shape through bounded normalized-parameter point/tangent/curvature samples, degree and control-point count. Works even when full NURBS inspection exceeds its point limit. Fractions refer to curve domain, not arc length. Start with 24 or32 samples; refine interesting fractional intervals. This does not rebuild or change the curve.".into(),parameters:crate::curve_inspection::samples_schema()});
     tools.push(ToolDefinition{name:"narwhal_compare_curves".into(),description:"Compare two existing curves by bidirectional sampled point-to-exact-curve distances and actual control-point counts. Use after synthesizing a simpler curve with curve/nurbs tools. The sampled maximum is approximate, NOT a certified global tolerance or Hausdorff bound; curves remain exact NURBS geometry. Original and candidate are not modified.".into(),parameters:crate::curve_inspection::compare_schema()});
+    tools.push(ToolDefinition {
+        name: "narwhal_receipt_timeline".into(),
+        description: "Read last-32 native modeling/export receipt timeline (read-only).".into(),
+        parameters: crate::receipt_timeline::schema(),
+    });
+    tools.push(ToolDefinition{name:"narwhal_pinned_read".into(),description:"Bounded consistent read pin (open/read/close) over <=64 UUIDs; explicit coverage, stale-pin refusal, read-only.".into(),parameters:crate::pinned_reads::schema()});
+    tools.push(ToolDefinition{name:"narwhal_recipe_lineage".into(),description:"Read a bounded, redacted recipe lineage tree and exactness status by UUID. Provenance only, not replay proof.".into(),parameters:crate::recipe_lineage::schema()});
+    tools.push(crate::surface_net_variation::definition());
+    tools.push(ToolDefinition{name:"narwhal_reconcile_resume".into(),description:"Read-only reconciliation report for a stale resume capsule against current reads; never carries authority or proves unchanged geometry.".into(),parameters:crate::resume_reconciliation::tool_schema()});
+    tools.push(ToolDefinition{name:"narwhal_draft".into(),description:"Edit, fork, inspect, list or discard session-owned modeling batch drafts (max 8, 48 KiB) with compare-and-swap revisions. Never approves or mutates document; submit Batch to narwhal_model.".into(),parameters:crate::candidate_workspace::schema()});
+    tools.push(crate::revolved_profile_design::definition());
     tools
 }
 pub fn frame_schema() -> Value {
@@ -121,6 +132,9 @@ pub fn validate_frame(args: &Map<String, Value>) -> Result<(), &'static str> {
 pub fn measurement_schema() -> Value {
     json!({"type":"object","properties":{"left":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"right":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"required":["left","right"],"additionalProperties":false})
 }
+pub fn modeling_cancel_schema() -> Value {
+    crate::modeling_cancel::mcp_schema()
+}
 pub fn validate_measurement(args: &Map<String, Value>) -> Result<(), &'static str> {
     if args.len() != 2
         || !["left", "right"]
@@ -142,22 +156,34 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                     tool.name.as_str(),
                     "narwhal_export"
                         | "narwhal_model"
+                        | "narwhal_revolved_profile_design"
                         | "narwhal_inspect"
                         | "narwhal_measure"
                         | "narwhal_capture_view"
                         | "narwhal_frame"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
+                        | "narwhal_receipt_timeline"
+                        | "narwhal_pinned_read"
+                        | "narwhal_recipe_lineage"
                 )
         })
         .collect()
+}
+
+/// Reuse the live agent catalog as the single source of truth for per-tool schema lookup.
+pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
+    agent_definitions()
+        .into_iter()
+        .find(|tool| tool.name == name)
 }
 
 #[cfg(test)]
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 22);
+    assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
         tools
@@ -268,6 +294,11 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     if call.name == "narwhal_measure" {
         return validate_measurement(&call.arguments);
     }
+    if call.name == crate::revolved_profile_design::TOOL_NAME {
+        return crate::revolved_profile_design::parse(&call.arguments)?
+            .compile(0.0)
+            .map(|_| ());
+    }
     if call.name == "narwhal_model" {
         let batch: crate::modeling::Batch =
             serde_json::from_value(Value::Object(call.arguments.clone()))
@@ -279,6 +310,24 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_compare_curves" {
         return crate::curve_inspection::validate_compare(&call.arguments);
+    }
+    if call.name == "narwhal_receipt_timeline" {
+        return crate::receipt_timeline::validate_arguments(&call.arguments);
+    }
+    if call.name == "narwhal_pinned_read" {
+        return crate::pinned_reads::validate_tool_args(&call.arguments);
+    }
+    if call.name == "narwhal_recipe_lineage" {
+        return crate::recipe_lineage::validate_arguments(&call.arguments);
+    }
+    if call.name == "narwhal_surface_net_variation" {
+        return crate::surface_net_variation::validate(&call.arguments);
+    }
+    if call.name == "narwhal_reconcile_resume" {
+        return crate::resume_reconciliation::validate_tool_arguments(&call.arguments);
+    }
+    if call.name == "narwhal_draft" {
+        return crate::candidate_workspace::validate_call(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);

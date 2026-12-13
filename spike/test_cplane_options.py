@@ -172,75 +172,41 @@ def _run_native_and_history_tests():
     with _isolated_narwhal_modules() as (_pkg, cplane, native_ops):
         native_ops.reload_binding()
 
-        # 1. 3Point parity & degenerate refusal
+        # 1. 3Point & Rotate host-boundary wiring (portable numeric & refusal matrices
+        #    live in native/pure_core/src/cplane_ops.rs::tests::test_10_*).
         p_3pt = native_ops.cplane_from_3point((1, 2, 3), (4, 2, 3), (1, 2, 8))
         check(
-            _is_orthonormal(p_3pt)
-            and _vec_close(p_3pt.origin, (1.0, 2.0, 3.0))
-            and _vec_close(p_3pt.xaxis, (1.0, 0.0, 0.0))
-            and _vec_close(p_3pt.yaxis, (0.0, 0.0, 1.0))
-            and _vec_close(p_3pt.zaxis, (0.0, -1.0, 0.0)),
-            "DLL 3Point builds right-handed frame at p1->p2->p3",
+            isinstance(p_3pt, cplane.CPlane)
+            and _vec_close(p_3pt.zaxis, (0.0, -1.0, 0.0))
+            and abs(p_3pt.from_world((1.0, 2.0, 8.0))[2]) < 1e-9,
+            "DLL 3Point returns CPlane with wired zaxis and from_world",
         )
-        # Non-axis-aligned 3Point: third point lies on the plane with v > 0 and w == 0.
-        tilted = native_ops.cplane_from_3point((2, 1, 0), (5, 5, 0), (3, 1, 4))
-        u3, v3, w3 = tilted.from_world((3, 1, 4))
-        check(
-            _is_orthonormal(tilted) and abs(w3) < 1e-9 and v3 > 0 and u3 > 0,
-            "DLL 3Point places third point on +Y half-plane with local w == 0",
-        )
-        for label, bad_pts in (
-            ("coincident p1==p2", ((0, 0, 0), (0, 0, 0), (0, 1, 0))),
-            ("collinear p1,p2,p3", ((0, 0, 0), (1, 0, 0), (4, 0, 0))),
-            ("non-finite coordinate", ((0, 0, 0), (1, 0, 0), (0, float("nan"), 0))),
-        ):
-            raised = False
-            try:
-                native_ops.cplane_from_3point(*bad_pts)
-            except ValueError:
-                raised = True
-            check(raised, f"DLL 3Point refuses {label}")
-
-        # 2. Rotate parity around two-point axis (typed angle, offset axis, two ref points)
         rz = native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (0, 0, 0), (0, 0, 5), 90.0)
-        check(
-            _is_orthonormal(rz)
-            and _vec_close(rz.origin, (0.0, 0.0, 0.0))
-            and _vec_close(rz.xaxis, (0.0, 1.0, 0.0))
-            and _vec_close(rz.yaxis, (-1.0, 0.0, 0.0)),
-            "DLL Rotate about two-point Z axis +90 turns World Top X->Y, Y->-X",
-        )
-        r_off = native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (10, 0, 0), (10, 0, 1), 90.0)
-        check(
-            _is_orthonormal(r_off)
-            and _vec_close(r_off.origin, (10.0, -10.0, 0.0))
-            and _vec_close(r_off.xaxis, (0.0, 1.0, 0.0)),
-            "DLL Rotate about offset two-point axis rigidly rotates CPlane origin",
-        )
         r_ref = native_ops.cplane_rotate_axis_ref(
             cplane.WORLD_TOP, (0, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1)
         )
         check(
-            _is_orthonormal(r_ref)
-            and _vec_close(r_ref.xaxis, (1.0, 0.0, 0.0))
-            and _vec_close(r_ref.yaxis, (0.0, 0.0, 1.0))
+            isinstance(rz, cplane.CPlane)
+            and isinstance(r_ref, cplane.CPlane)
             and _vec_close(r_ref.zaxis, (0.0, -1.0, 0.0)),
-            "DLL Rotate with two reference points about +X matches World Front",
+            "DLL Rotate axis and ref return CPlane with wired zaxis",
         )
-        bad_axis = False
-        try:
-            native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (1, 2, 3), (1, 2, 3), 45.0)
-        except ValueError:
-            bad_axis = True
-        check(bad_axis, "DLL Rotate refuses coincident axis start/end points")
-        bad_ref = False
-        try:
-            native_ops.cplane_rotate_axis_ref(
-                cplane.WORLD_TOP, (0, 0, 0), (0, 0, 1), (0, 0, 5), (1, 0, 0)
-            )
-        except ValueError:
-            bad_ref = True
-        check(bad_ref, "DLL Rotate refuses reference point lying on the rotation axis")
+        for label, call in (
+            ("3Point", lambda: native_ops.cplane_from_3point((0, 0, 0), (0, 0, 0), (0, 1, 0))),
+            ("Rotate axis", lambda: native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (1, 2, 3), (1, 2, 3), 45.0)),
+            (
+                "Rotate ref",
+                lambda: native_ops.cplane_rotate_axis_ref(
+                    cplane.WORLD_TOP, (0, 0, 0), (0, 0, 1), (0, 0, 5), (1, 0, 0)
+                ),
+            ),
+        ):
+            raised = False
+            try:
+                call()
+            except ValueError:
+                raised = True
+            check(raised, f"DLL {label} maps native degenerate refusal to ValueError")
 
         # 3. Curve perpendicular frame
         c_perp = native_ops.cplane_curve_perp((3, 4, 5), (1, 0, 0), hint_x=(1, 0, 0))
@@ -329,12 +295,81 @@ def _run_native_and_history_tests():
                 missing_hist,
                 "Missing native library refuses CPlaneHistory without Python fallback",
             )
+            cplane.reload_binding()
+            missing_math = False
+            try:
+                cplane.from_camera((0, 0, -1), (0, 1, 0))
+            except cplane.CPlaneCoreUnavailable:
+                missing_math = True
+            check(
+                missing_math,
+                "Missing native library raises CPlaneCoreUnavailable for cplane math",
+            )
         finally:
             if saved_env is None:
                 os.environ.pop("NARWHAL_PURE_CORE", None)
             else:
                 os.environ["NARWHAL_PURE_CORE"] = saved_env
             native_ops.reload_binding()
+            cplane.reload_binding()
+
+        # 6b. Direct Rust cplane math via narwhal3d/cplane.py
+        cam_cases = (
+            ("Top", (0, 0, -1), (0, 1, 0), cplane.WORLD_TOP),
+            ("Bottom", (0, 0, 1), (0, 1, 0), cplane.WORLD_BOTTOM),
+            ("Front", (0, 1, 0), (0, 0, 1), cplane.WORLD_FRONT),
+            ("Back", (0, -1, 0), (0, 0, 1), cplane.WORLD_BACK),
+            ("Right", (-1, 0, 0), (0, 0, 1), cplane.WORLD_RIGHT),
+            ("Left", (1, 0, 0), (0, 0, 1), cplane.WORLD_LEFT),
+        )
+        cam_ok = all(
+            (p := cplane.from_camera(d, u)) is not None
+            and p == want
+            and _is_orthonormal(p, 1e-15)
+            and _dot(_cross(p.xaxis, p.yaxis), p.zaxis) > 0.999999999999999
+            for _, d, u, want in cam_cases
+        )
+        skew = cplane.from_camera((-1.2, 2.3, -1.7), (0.35, -0.15, 1.0), (3.5, -2.25, 7.0))
+        d_u = _unit((-1.2, 2.3, -1.7))
+        skew_ok = (
+            skew is not None
+            and _is_orthonormal(skew, 1e-15)
+            and _dot(_cross(skew.xaxis, skew.yaxis), (-d_u[0], -d_u[1], -d_u[2])) > 0.999999999999999
+            and cplane.from_camera((0, 0, 1), (0, 0, 1)) is None
+        )
+        check(cam_ok and skew_ok, "DLL cplane.from_camera matches 6 standard views + skewed perspective")
+
+        rp_hit = cplane.ray_plane_intersect((1, 2, 10), (0.5, -1, -2.5), (0, 0, 5), (0, 0, 1))
+        rp_par = cplane.ray_plane_intersect((0, 0, 5), (1, 0, 0), (0, 0, 0), (0, 0, 1))
+        rp_near_par_toward = cplane.ray_plane_intersect((0, 0, 5), (1, 0, -1e-12), (0, 0, 0), (0, 0, 1))
+        rp_beh = cplane.ray_plane_intersect((0, 0, 10), (0, 0, 1), (0, 0, 0), (0, 0, 1))
+        check(
+            rp_hit is not None
+            and _vec_close(rp_hit, (2, 0, 5), 1e-12)
+            and rp_par is None
+            and rp_near_par_toward is None
+            and rp_beh is None,
+            "DLL cplane.ray_plane_intersect handles hit, parallel/near-parallel miss, and behind-origin miss",
+        )
+
+        ra_pt = cplane.ray_axis_point((0, -20, 7), (0, 1, 0), (0, 0, 0), (0, 0, 1))
+        ra_par = cplane.ray_axis_point((1, 0, 0), (0, 0, 2), (0, 0, 0), (0, 0, 1))
+        check(
+            ra_pt is not None and _vec_close(ra_pt, (0, 0, 7), 1e-12) and ra_par is None,
+            "DLL cplane.ray_axis_point handles skew-line closest approach and parallel miss",
+        )
+
+        wp = (-12.5, 7.25, 3.125)
+        rt_ok = (
+            _vec_close(skew.to_world(*skew.from_world(wp)), wp, 1e-12)
+            and _vec_close(
+                skew.moved_to((0, 0, 0)).from_world(skew.vector_to_world(2.0, -3.0, 4.0)),
+                (2.0, -3.0, 4.0),
+                1e-12,
+            )
+            and _vec_close(cplane.WORLD_TOP.elevated(3.5).origin, (0, 0, 3.5), 1e-12)
+        )
+        check(rt_ok, "DLL cplane to_world/from_world/vector_to_world/elevated round-trip within 1e-12")
 
         # 7. Rust-owned bounded per-viewport CPlaneHistory
         hist = cplane.CPlaneHistory(max_entries=3)

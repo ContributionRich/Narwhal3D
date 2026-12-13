@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
+    modeling_tools = frozenset(('narwhal.revolved_profile_design', 'narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -24,10 +24,23 @@ class ModelingReader:
         from .automation_tools import ReadError, validate_arguments
         if tool not in self.modeling_tools:
             return validate_arguments(tool,arguments)
+        if not self._workflow._handle:
+            raise ReadError('read_failed')
         try:
             self._workflow._exchange(dict(op='validate_modeling_mcp', name=tool, arguments=arguments))
         except ai_assistant.WorkflowUnavailable:
             raise ReadError('invalid_arguments') from None
+
+    def _retry_advice(self, *, domain, binding, request_id=None, status=None, code=None, is_error=False):
+        return self._workflow._exchange(dict(
+            op='resolve_retry_guidance',
+            binding=binding,
+            domain=domain,
+            request_id=request_id,
+            status=status,
+            code=code,
+            is_error=is_error,
+        ))['advice']
 
     def read(self, tool, arguments):
         from .automation_tools import ReadError
@@ -35,6 +48,26 @@ class ModelingReader:
         if tool not in self.modeling_tools:
             return self._reader.read(tool, arguments)
         self.validate(tool, arguments)
+        if tool == 'narwhal.receipt_timeline':
+            return self._workflow._exchange(dict(op='receipt_timeline'))
+        if tool == 'narwhal.surface_net_variation':
+            try:
+                result = self._workflow._exchange(dict(op='surface_net_variation', request=arguments))
+                self._scope_check()
+                return result
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('invalid_arguments') from None
+        if tool == 'narwhal.draft':
+            try:
+                return self._workflow._exchange(dict(
+                    op='candidate_draft',
+                    binding=self._workflow._binding(self._document_session),
+                    request_id=arguments['request_id'],
+                    request=arguments['draft'],
+                ))
+            except ai_assistant.WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'draft_unavailable'
+                return dict(status='refused', applied=False, code=code)
         if tool == 'narwhal.capture_view_result':
             try:
                 return self._workflow._exchange(dict(op='external_visual_result',binding=self._workflow._binding(self._document_session),**arguments))
@@ -66,6 +99,26 @@ class ModelingReader:
                 raise ReadError('read_failed') from None
         if tool == 'narwhal.inspect':
             return inspect_object(self._app, arguments['object_id'])
+        if tool == 'narwhal.pinned_read':
+            result = execute_pinned_read(self._app, self._workflow, self._document_session, arguments)
+            self._scope_check()
+            return result
+        if tool == 'narwhal.recipe_lineage':
+            try:
+                result = read_recipe_lineage(self._app, self._workflow, arguments['object_id'])
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.reconcile_resume':
+            try:
+                result = reconcile_resume(
+                    self._app, self._workflow, self._document_session,
+                    arguments['capsule_json'], read_budget=arguments.get('read_budget'))
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
         workflow = self._workflow
@@ -76,15 +129,54 @@ class ModelingReader:
                 return workflow._exchange(dict(op='external_modeling_result', binding=binding, **arguments))
             except ai_assistant.WorkflowUnavailable:
                 raise ReadError('object_not_found') from None
+        if tool == 'narwhal.model_cancel':
+            try:
+                outcome = workflow._exchange(dict(op='cancel_external_modeling', binding=binding, **arguments))
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('object_not_found') from None
+            if outcome.get('status') == 'cancelled':
+                from . import ui
+                pending = ui._ai.get('modeling_pending')
+                if (pending is not None and pending.get('external')
+                        and pending.get('workflow') is workflow
+                        and pending.get('descriptor', {}).get('ticket', {}).get('call_id') == arguments['request_id']):
+                    # Rust reports cancelled only before consume (consumed is
+                    # too_late), so an approved-but-unpolled job has not run
+                    # consume yet; closing it cannot interrupt publication,
+                    # and detaching it prevents the poll timer from failing
+                    # consume and invalidating unrelated chat state.
+                    job = pending.get('job')
+                    if job is not None:
+                        try:
+                            job.close()
+                        except Exception:
+                            pass
+                    # Identity-guarded detach (cf. ui._ai_finish_modeling): a
+                    # job.close() side effect must not lose a newer pending
+                    # entry, and only an approved job set state to 'sending'.
+                    if ui._ai.get('modeling_pending') is pending:
+                        ui._ai.pop('modeling_pending', None)
+                        state = ui._ai.get('state')
+                        if job is not None and state is not None and getattr(state, 'status', None) == 'sending':
+                            state.status = 'connected'
+            return outcome
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
-            return dict(status='busy', applied=False)
+            advice = self._retry_advice(domain='modeling', binding=binding,
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy', applied=False, recovery_advice=advice)
         try:
-            descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
+            descriptor = workflow._exchange(dict(op=('external_revolved_profile_design'
+                if tool == 'narwhal.revolved_profile_design' else 'external_modeling'), binding=binding,
                 context=context(self._app, doc), **arguments))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'modeling_replayed_or_unavailable'
+            advice = self._retry_advice(domain='modeling', binding=binding,
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused', applied=False, code='modeling_replayed_or_unavailable',
-                        guidance='Poll model_result using the original request_id; do not retry applied mutations.')
+                        guidance='Poll model_result using the original request_id; do not retry applied mutations.',
+                        recovery_advice=advice)
         pending = dict(external=True, descriptor=descriptor, workflow=workflow,
                        document_session=doc, scope_check=self._scope_check)
         ui._ai['modeling_pending'] = pending
@@ -94,16 +186,23 @@ class ModelingReader:
 
     def _stage_export(self,arguments):
         from . import ui
+        binding=self._workflow._binding(self._document_session)
         if self._export_timer is not None or any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')):
-            return dict(status='busy',exported=False)
-        binding=self._workflow._binding(self._document_session)
+            advice = self._retry_advice(domain='export', binding=binding,
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy',exported=False,recovery_advice=advice)
         try:
             descriptor=self._workflow._exchange(dict(op='external_export',binding=binding,
                 request_id=arguments['request_id'],request=arguments['export'],context=context(self._app,self._document_session)))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'export_replayed_or_unavailable'
+            advice = self._retry_advice(domain='export', binding=binding,
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused',exported=False,code='export_replayed_or_unavailable',
-                        guidance='Poll export_result with the original request_id; never retry an export after timeout.')
+                        guidance='Poll export_result with the original request_id; never retry an export after timeout.',
+                        recovery_advice=advice)
         pending=dict(reader=self,request_id=arguments['request_id'])
         ui._ai['external_export_pending']=pending
         def run_export():
@@ -135,18 +234,25 @@ class ModelingReader:
     def _stage_visual(self,arguments):
         from . import ui
         state=ui._ai.get('state')
+        binding=self._workflow._binding(self._document_session)
         if any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')) or (
                 state is not None and state.status=='sending'):
-            return dict(status='busy',shared=False)
-        binding=self._workflow._binding(self._document_session)
+            advice = self._retry_advice(domain='visual', binding=binding,
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy',shared=False,recovery_advice=advice)
         ctx=context(self._app,self._document_session)
         try:
             descriptor=self._workflow._exchange(dict(op='external_visual',binding=binding,
                 request_id=arguments['request_id'],context=ctx))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'visual_replayed_or_unavailable'
+            advice = self._retry_advice(domain='visual', binding=binding,
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused',shared=False,code='visual_replayed_or_unavailable',
-                        guidance='Poll capture_view_result with the original request_id; never replay image requests.')
+                        guidance='Poll capture_view_result with the original request_id; never replay image requests.',
+                        recovery_advice=advice)
         pending=dict(external=True,reader=self,workflow=self._workflow,
             document_session=self._document_session,scope_check=self._scope_check,
             request_id=arguments['request_id'],context=ctx)
@@ -286,6 +392,219 @@ def inspect_object(app, object_id, *, surface_net=True):
                 attributes=dict(layer_id=str(layer.Id), color=list(obj.Attributes.ObjectColor),
                                 color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible)),
                 **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
+
+
+def execute_pinned_read(app, workflow, document_session, arguments):
+    """Thin SDK chunk getter around Rust-owned pinned read policy.
+
+    Captures persisted-document equality before and after each bounded SDK chunk.
+    Rust owns pin IDs, cursor progression, coverage, and terminal stale refusal.
+    """
+    from .automation_tools import read_object_summary_row
+    ai_assistant.WorkflowSession._main_thread()
+    binding = workflow._binding(document_session)
+    action = arguments.get('action')
+    try:
+        if action == 'close':
+            return workflow._exchange(dict(op='close_pinned_read', binding=binding, pin_id=arguments['pin_id']))
+        ctx_before = context(app, document_session)
+        if action == 'open':
+            plan = workflow._exchange(dict(
+                op='open_pinned_read', binding=binding, object_ids=arguments['object_ids'],
+                read_kinds=arguments['read_kinds'], page_limit=arguments['page_limit'], context=ctx_before))
+        elif action == 'read':
+            plan = workflow._exchange(dict(
+                op='begin_pinned_read_page', binding=binding, pin_id=arguments['pin_id'],
+                cursor=arguments['cursor'], context=ctx_before))
+        else:
+            return dict(status='refused', code='invalid_pinned_read_arguments',
+                        available=False, geometry_changed=False, undo_performed=False)
+        rows = []
+        read_kinds = plan['read_kinds']
+        for oid in plan['requested_ids']:
+            row = {'object_id': oid, 'available': True}
+            if 'object_summary' in read_kinds:
+                try:
+                    summary = read_object_summary_row(app, oid)
+                except Exception:
+                    summary = None
+                if summary is None:
+                    row['available'] = False
+                else:
+                    row['object_summary'] = summary
+            if 'inspect' in read_kinds and row['available']:
+                try:
+                    inspected = inspect_object(app, oid)
+                except Exception:
+                    inspected = None
+                if not inspected or not inspected.get('valid', inspected.get('available', False)):
+                    row['available'] = False
+                else:
+                    row['inspect'] = inspected
+            rows.append(row)
+        ctx_after = context(app, document_session)
+        return workflow._exchange(dict(
+            op='commit_pinned_read_chunk', binding=binding, pin_id=plan['pin_id'],
+            rows=rows, context=ctx_after))
+    except ai_assistant.WorkflowUnavailable as exc:
+        return dict(status='refused', code=str(exc), available=False,
+                    geometry_changed=False, undo_performed=False)
+def read_recipe_lineage(app, workflow, object_id):
+    """Read SDK object/recipe metadata and delegate bounded redaction to Rust."""
+    from . import kernel
+    ai_assistant.WorkflowSession._main_thread()
+    obj = app.model.file.Objects.FindId(object_id)
+    if obj is None:
+        return workflow._exchange(dict(op='summarize_recipe_lineage', object_id=object_id, object_found=False))
+    geom = obj.Geometry
+    valid = bool(geom is not None and geom.IsValid)
+    recipe = kernel.recipe_of(geom) if valid else None
+    has_master = bool(valid and kernel.master_of(geom) is not None)
+    honesty_issue = bool(valid and kernel.honesty_problem(geom))
+    return workflow._exchange(dict(
+        op='summarize_recipe_lineage', object_id=object_id, object_found=True,
+        geometry_valid=valid, has_exact_master=has_master,
+        honesty_problem_present=honesty_issue, recipe=recipe))
+def reconcile_resume(app, workflow, document_session, capsule_json, *, read_budget=None, object_ids=None):
+    """Host glue composing bounded UUID existence and detail reads for native Rust reconciliation."""
+    import json
+    ai_assistant.WorkflowSession._main_thread()
+    ctx = context(app, document_session)
+    try:
+        parsed = json.loads(capsule_json)
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    committed = parsed.get('committed_objects') if isinstance(parsed.get('committed_objects'), list) else []
+    if object_ids is None:
+        if isinstance(read_budget, int) and not isinstance(read_budget, bool):
+            cap = max(0, min(read_budget, 64))
+        else:
+            cap = 64
+        object_ids = [item['object_id'] for item in committed[:cap]
+                      if isinstance(item, dict) and isinstance(item.get('object_id'), str)]
+
+    # Bounded requested-ID existence reads via FindId rather than truncating the full object table.
+    requested_ids = []
+    seen_requested = set()
+    requested_truncated = False
+
+    def add_requested(oid):
+        nonlocal requested_truncated
+        if not isinstance(oid, str) or not oid:
+            return
+        lower = oid.lower()
+        if lower in seen_requested:
+            return
+        if len(requested_ids) >= 1024:
+            requested_truncated = True
+            return
+        seen_requested.add(lower)
+        requested_ids.append(oid)
+
+    for oid in object_ids:
+        add_requested(oid)
+    for item in committed:
+        if isinstance(item, dict):
+            add_requested(item.get('object_id'))
+    receipts = parsed.get('receipts') if isinstance(parsed.get('receipts'), list) else []
+    for receipt in receipts:
+        if isinstance(receipt, dict) and isinstance(receipt.get('object_ids'), list):
+            for oid in receipt['object_ids']:
+                add_requested(oid)
+
+    objects_table = getattr(getattr(getattr(app, 'model', None), 'file', None), 'Objects', None)
+    find_id = getattr(objects_table, 'FindId', None)
+    existing_ids = []
+    exists_by_id = {}
+    existence_reads_ok = callable(find_id)
+    if callable(find_id):
+        for oid in requested_ids:
+            try:
+                found = find_id(oid)
+            except Exception:
+                exists_by_id[oid.lower()] = None
+                existence_reads_ok = False
+                continue
+            if found is not None:
+                exists_by_id[oid.lower()] = True
+                attrs = getattr(found, 'Attributes', None)
+                found_id = getattr(attrs, 'Id', None)
+                existing_ids.append(str(found_id) if found_id is not None else oid)
+            else:
+                exists_by_id[oid.lower()] = False
+
+    observations = []
+    seen_obs = set()
+    for oid in object_ids:
+        if not isinstance(oid, str) or oid.lower() in seen_obs:
+            continue
+        seen_obs.add(oid.lower())
+        exists = exists_by_id.get(oid.lower())
+        if callable(find_id) and exists is None:
+            observations.append(dict(
+                object_id=oid,
+                available=False,
+                unavailable_reason='existence_read_failed',
+            ))
+            continue
+        try:
+            info = inspect_object(app, oid, surface_net=False)
+        except Exception:
+            observations.append(dict(
+                object_id=oid,
+                available=False,
+                present_in_document=True if exists is True else None,
+                unavailable_reason='inspection_failed',
+            ))
+            continue
+        if not info.get('available', True) or info.get('code') == 'object_not_found':
+            if info.get('code') == 'object_not_found' and exists is not True:
+                observations.append(dict(
+                    object_id=oid,
+                    available=False,
+                    present_in_document=False if exists is False else None,
+                    unavailable_reason='object_not_found',
+                ))
+            else:
+                code = info.get('code')
+                reason = 'inspection_failed' if code in (None, 'object_not_found') else str(code)[:64]
+                observations.append(dict(
+                    object_id=oid,
+                    available=False,
+                    present_in_document=True if exists is True else None,
+                    unavailable_reason=reason,
+                ))
+            continue
+        attrs = info.get('attributes') or {}
+        obs = dict(object_id=oid, available=True, present_in_document=True,
+                   name=info.get('name') or None,
+                   layer_id=attrs.get('layer_id'), visible=attrs.get('visible'))
+        if info.get('valid'):
+            geom = dict(geometry_type=info.get('type'), bounds=info.get('bounds'),
+                        solid=bool(info.get('solid', False)), airtight=bool(info.get('airtight', False)))
+            if info.get('volume') is not None:
+                geom['volume'] = info['volume']
+            if info.get('face_types') is not None:
+                geom['face_types'] = info['face_types']
+            if info.get('recipe_kind') is not None:
+                geom['recipe_kind'] = info['recipe_kind']
+            obs['geometry'] = geom
+        observations.append(obs)
+
+    scan_complete = bool(callable(find_id) and existence_reads_ok and not requested_truncated)
+    req = dict(op='reconcile_resume_capsule', binding=workflow._binding(document_session),
+               capsule_json=capsule_json,
+               current=dict(document_context=document_session, document_fingerprint=ctx['fingerprint'],
+                            units=ctx['units'], undo_top_serial=ctx['undo_top_serial'],
+                            existing_object_ids=existing_ids,
+                            existing_object_ids_complete=scan_complete,
+                            current_read_verified=callable(find_id)),
+               observations=observations)
+    if read_budget is not None:
+        req['read_budget'] = read_budget
+    return workflow._exchange(req)
 
 
 def _inspection_curve(app, object_id):
@@ -924,8 +1243,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
     ai_assistant.WorkflowSession._main_thread()
     ticket = descriptor['ticket']
     scope_check()
-    consumed = workflow.modeling_exchange('consume_modeling', document_session,
-                                         ticket=ticket, current=context(app, document_session))
+    consume_fields = dict(ticket=ticket, current=context(app, document_session))
+    if 'constraints' in descriptor:
+        consume_fields['constraints'] = descriptor['constraints']
+    consumed = workflow.modeling_exchange('consume_modeling', document_session, **consume_fields)
     if consumed['status'] != 'modeling_consumed':
         raise ai_assistant.WorkflowUnavailable('modeling_approval_required')
     batch = consumed['batch']
@@ -939,7 +1260,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=False)
         except Exception:
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket,
-                output=dict(code='undo_outcome_unknown', applied=None, retry_safe=False), is_error=True)
+                output=dict(code='undo_outcome_unknown', phase='undo', applied=None,
+                            rollback_confirmed=False, retry_safe=False), is_error=True)
         return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
     if batch['steps'][0]['action']['op'] == 'create_layer':
         return (yield from _publish_create_layer(
@@ -1142,8 +1464,13 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         output = dict(applied=True, label=batch['label'], objects=output_objects,
                       units=expected['units'], undo='AI ' + batch['label'], undo_serial=serial,
                       assembly=len(output_objects) > 1, visual_quality_evaluated=False)
-        workflow._exchange(dict(op='check_modeling_receipt', batch=batch, output=output,
-                                        tolerance=expected['tolerance'], require_planar=consumed['require_planar']))
+        if 'derivation' in consumed:
+            output['derivation'] = consumed['derivation']
+        receipt_check = dict(op='check_modeling_receipt', batch=batch, output=output,
+                             tolerance=expected['tolerance'], require_planar=consumed['require_planar'])
+        if consumed.get('constraints') is not None:
+            receipt_check['constraints'] = consumed['constraints']
+        workflow._exchange(receipt_check)
         try:
             ctx.undo.end()
         except Exception:
@@ -1162,20 +1489,33 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                         'replacement_unavailable', 'replacement_changed', 'target_layer_unavailable', 'object_name_collision',
                         'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
             'solid_validation_failed', 'exact_geometry_required',
-            'join_connected_group_required', 'cap_planar_closure_refused') else 'exact_operation_or_publication_failed'
+            'join_connected_group_required', 'cap_planar_closure_refused',
+            'constraint_solid_unmet', 'constraint_airtight_unmet',
+            'constraint_curve_closure_unmet', 'constraint_curve_degree_unmet',
+            'constraint_dimensions_unmet', 'constraint_receipt_missing_step',
+            'constraint_target_not_published', 'constraint_envelope_changed',
+            'constraint_unavailable_minimum_wall_thickness',
+            'constraint_unavailable_aesthetic', 'constraint_unavailable_global_continuity',
+            'unknown_constraint_check') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
-            reason = str(failure).split(':', 1)[0]
+            candidate = str(failure).split(':', 1)[0]
+            reason = (candidate if candidate and len(candidate) <= 96
+                      and all(c.isascii() and (c.isalnum() or c in '_-') for c in candidate)
+                      else 'display_preparation_failed')
         unchanged = False
         if code == 'modeling_display_preparation_failed' and not serial:
             # No publication has begun. In particular, never run tag-based rollback
             # against historical objects whose persisted ticket tags may coincide.
             unchanged = (ctx._same_publication_document(baseline, model.snapshot())
                          if model.file is file else file.Encode() == baseline_encoded)
-            output = dict(code=code, reason=reason, failed_step=active_step,
+            guidance = ('Display preparation stopped before publication; inspect current objects. Never replay this ticket.'
+                        if unchanged else
+                        'Rollback is unconfirmed and document state is unknown; inspect current objects before taking any action. Never replay this ticket.')
+            output = dict(code=code, reason=reason, phase='display_preparing', failed_step=active_step,
                           applied=False if unchanged else None, rollback_confirmed=unchanged,
-                          retry_safe=False, guidance='Display preparation stopped before publication; inspect current objects. Never replay this ticket.')
+                          retry_safe=False, guidance=guidance)
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
             return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
         try:
@@ -1229,9 +1569,15 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 ctx.undo.abandon()
             else:
                 ctx.undo.end()
-        output = dict(code=code, reason=reason, failed_step=active_step, applied=False if unchanged else None,
-                      rollback_confirmed=unchanged, retry_safe=False,
-                      guidance='Inspect current objects, then submit a corrected new batch with new call IDs. Never replay this ticket.')
+        phase = ('preparing' if code == 'modeling_preparation_failed'
+                 else 'display_preparing' if code == 'modeling_display_preparation_failed'
+                 else 'publishing')
+        guidance = ('Inspect current objects, then submit a corrected new batch with new call IDs. Never replay this ticket.'
+                    if unchanged else
+                    'Rollback is unconfirmed and document state is unknown; inspect current objects before taking any action. Never replay this ticket.')
+        output = dict(code=code, reason=reason, phase=phase, failed_step=active_step,
+                      applied=False if unchanged else None, rollback_confirmed=unchanged,
+                      retry_safe=False, guidance=guidance)
         workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
     finally:
         if ctx._make_display_object is tracked_display:

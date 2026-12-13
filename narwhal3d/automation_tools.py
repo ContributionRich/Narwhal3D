@@ -560,6 +560,25 @@ class ApplicationReader:
                 "integrity": "missing_master" if missing else "not_audited"}
 
 
+def read_object_summary_row(app_state, object_id):
+    """Bounded SDK delegation for one object summary row; Rust owns pin policy."""
+    require_main_thread()
+    if type(object_id) is not str or not _UUID.fullmatch(object_id):
+        raise ReadError("invalid_arguments")
+    objects = app_state.model.file.Objects
+    if len(objects) > MAX_SCAN:
+        raise ReadError("scan_limit")
+    wanted = object_id.lower()
+    finder = getattr(objects, "FindId", None)
+    if callable(finder):
+        obj = finder(wanted)
+        return None if obj is None else ApplicationReader._object(obj)
+    for obj in itertools.islice(objects, MAX_SCAN):
+        if _object_id(obj.Attributes) == wanted:
+            return ApplicationReader._object(obj)
+    return None
+
+
 def document_revision_token(app_state, object_id):
     """OURS: fresh existing-registry canonical observation plus exact input master.
 

@@ -107,6 +107,7 @@ struct Pending {
     token: Token,
     deadline: Instant,
     max_tokens: u64,
+    schema_pin: crate::schema_sessions::TurnSchemaPin,
 }
 
 pub struct Conversation {
@@ -129,6 +130,7 @@ pub struct Conversation {
     provider_recovery_enabled: bool,
     compatible_short_reasoning: bool,
     provider_retries_spent: u8,
+    design_derivations: std::collections::HashMap<String, Value>,
     modeling_failures: std::collections::BTreeMap<String, ToolResult>,
     visual_permits: HashSet<String>,
     exports: crate::export_action::Gate,
@@ -148,6 +150,13 @@ pub struct Conversation {
     retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
 
     verified_outputs: std::collections::BTreeMap<String, Value>,
+    receipt_timeline: crate::receipt_timeline::Timeline,
+    pinned_reads: crate::pinned_reads::Store,
+    candidate_workspace: crate::candidate_workspace::Store,
+    draft_results: std::collections::BTreeMap<String, ToolResult>,
+    external_draft_results: std::collections::BTreeMap<String, Value>,
+    schema_session: crate::schema_sessions::SchemaSession,
+    calls_schema_pin: Option<crate::schema_sessions::TurnSchemaPin>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -174,6 +183,7 @@ impl Conversation {
             provider_recovery_enabled: false,
             compatible_short_reasoning: false,
             provider_retries_spent: 0,
+            design_derivations: std::collections::HashMap::new(),
             modeling_failures: std::collections::BTreeMap::new(),
             visual_permits: HashSet::new(),
             exports: crate::export_action::Gate::default(),
@@ -193,6 +203,13 @@ impl Conversation {
             retained_unresolved_work: Vec::new(),
 
             verified_outputs: std::collections::BTreeMap::new(),
+            receipt_timeline: crate::receipt_timeline::Timeline::default(),
+            pinned_reads: crate::pinned_reads::Store::default(),
+            candidate_workspace: crate::candidate_workspace::Store::default(),
+            draft_results: std::collections::BTreeMap::new(),
+            external_draft_results: std::collections::BTreeMap::new(),
+            schema_session: crate::schema_sessions::SchemaSession::new(),
+            calls_schema_pin: None,
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -206,10 +223,16 @@ impl Conversation {
         self.generation += 1;
         self.pending = None;
         self.calls = None;
+        self.calls_schema_pin = None;
+        self.schema_session.reset();
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.pinned_reads.clear();
+        self.candidate_workspace.clear();
+        self.draft_results.clear();
+        self.external_draft_results.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -221,10 +244,12 @@ impl Conversation {
         self.box_gate.clear();
         self.modeling.clear();
         self.modeling_failures.clear();
+        self.design_derivations.clear();
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
         self.external_visuals.clear();
+        self.receipt_timeline.clear();
         self.provider_recovery_enabled = false;
         self.compatible_short_reasoning = false;
         self.provider_retries_spent = 0;
@@ -286,8 +311,34 @@ impl Conversation {
             self.retained_receipts.drain(..drop_count);
         }
     }
+    fn sync_receipt_timeline(&mut self) {
+        for event in self.modeling.drain_timeline_events() {
+            self.receipt_timeline.record_modeling(event);
+        }
+        for event in self.exports.drain_timeline_events() {
+            self.receipt_timeline.record_export(event);
+        }
+        for event in self.external_exports.drain_timeline_events() {
+            self.receipt_timeline.record_export(event);
+        }
+    }
+    pub fn receipt_timeline(&self) -> Value {
+        let live_authority = self.modeling.has_in_flight()
+            || self.exports.has_in_flight()
+            || self.external_exports.has_in_flight();
+        let unconfirmed_count = self.modeling.consumed_count();
+        self.receipt_timeline
+            .snapshot(live_authority, unconfirmed_count)
+    }
     fn abandon_turn(&mut self) {
         // Preserve confirmed publication provenance before clearing exchange-scoped gates.
+        self.sync_receipt_timeline();
+        let mut cancelled_ids = self.modeling.in_flight_call_ids();
+        cancelled_ids.extend(self.exports.in_flight_call_ids());
+        cancelled_ids.extend(self.external_exports.in_flight_call_ids());
+        if !cancelled_ids.is_empty() || self.pending.is_some() || self.calls.is_some() {
+            self.receipt_timeline.record_cancelled(cancelled_ids);
+        }
         self.archive_gate_provenance();
         self.plan_draft = crate::plan_review::Store::default();
         self.review_book.invalidate_all();
@@ -303,11 +354,13 @@ impl Conversation {
         self.generation += 1;
         self.pending = None;
         self.calls = None;
+        self.calls_schema_pin = None;
         // Do not retain half a tool exchange; start an empty transcript afterward.
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
         self.verified_outputs.clear();
+        self.pinned_reads.clear();
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -369,7 +422,54 @@ impl Conversation {
             "reported_tokens_spent":self.reported_tokens,"used_call_ids":self.used_call_ids.len(),
             "remaining_turns":MAX_TURNS.saturating_sub(self.turns),"remaining_calls":MAX_ACTIONS.saturating_sub(self.actions),
             "read_granted":self.binding.allow_reads && self.binding.config.include_selection,
-            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state()})
+            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state(),"schema_session":self.schema_session.public_summary()})
+    }
+
+    /// Trusted session-level tool-subset configuration for subsequent turns.
+    /// Any already-pending turn retains its original pinned subset.
+    pub fn set_tool_subset(
+        &mut self,
+        binding: Binding,
+        tool_names: Option<Vec<String>>,
+        expected_catalog_digest: Option<String>,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            return Err("stale");
+        }
+        self.schema_session
+            .set_subset(tool_names, expected_catalog_digest.as_deref())?;
+        let mut summary = self.schema_session.public_summary();
+        if let Some(obj) = summary.as_object_mut() {
+            obj.insert("status".into(), json!("tool_subset_updated"));
+            obj.insert(
+                "pending_turn_retained".into(),
+                json!(self.pending.is_some()),
+            );
+        }
+        Ok(summary)
+    }
+
+    /// Data-only per-tool schema lookup bound to this session's catalog digest.
+    /// Never modifies negotiated tools or host capability admission.
+    pub fn tool_schema(
+        &self,
+        name: &str,
+        expected_catalog_digest: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        if let Some(expected) = expected_catalog_digest
+            && expected != self.schema_session.catalog_digest()
+        {
+            return Err("stale_catalog_digest");
+        }
+        let record =
+            crate::schema_sessions::tool_schema(name, Some(self.schema_session.catalog_digest()))?;
+        Ok(json!({
+            "status": "tool_schema",
+            "catalog_digest": record.catalog_digest,
+            "schema_digest": record.schema_digest,
+            "tool": record.tool,
+            "enables_tool": false,
+        }))
     }
 
     pub fn begin(
@@ -379,6 +479,25 @@ impl Conversation {
         context: Value,
         timeout_ms: u64,
         max_tokens: u64,
+    ) -> Result<Value, &'static str> {
+        self.begin_with_tool_subset(
+            binding,
+            text,
+            context,
+            timeout_ms,
+            max_tokens,
+            crate::schema_sessions::TurnSchemaRequest::default(),
+        )
+    }
+
+    pub fn begin_with_tool_subset(
+        &mut self,
+        binding: Binding,
+        text: Option<String>,
+        context: Value,
+        timeout_ms: u64,
+        max_tokens: u64,
+        schema_request: crate::schema_sessions::TurnSchemaRequest,
     ) -> Result<Value, &'static str> {
         if binding != self.binding {
             self.rebind(binding)?;
@@ -402,11 +521,8 @@ impl Conversation {
                 crate::resume_capsule::MAX_INTENT_BYTES,
             )
         });
-        if let Some(ref request) = text {
-            self.modeling.request_intent(request);
-        }
         let mut history = self.history.clone();
-        if let Some(text) = text {
+        if let Some(ref text) = text {
             if text.trim().is_empty() || text.len() > 8000 {
                 return Err("invalid_input");
             }
@@ -427,21 +543,32 @@ impl Conversation {
         if history.len() > 192 || serde_json::to_vec(&history).unwrap().len() > MAX_CONTEXT {
             return Err("context_budget");
         }
-        let tools = if self.binding.allow_reads && self.binding.config.include_selection {
-            catalog::agent_definitions()
-        } else {
-            vec![]
-        };
+        let reads_allowed = self.binding.allow_reads && self.binding.config.include_selection;
+        let (tools, schema_pin, next_subset_revision) = self.schema_session.plan_turn(
+            reads_allowed,
+            schema_request.tool_subset.as_deref(),
+            schema_request.expected_catalog_digest.as_deref(),
+        )?;
         #[cfg(test)]
-        let tools = if self.fixture_primitives
-            && self.binding.allow_reads
-            && self.binding.config.include_selection
-        {
+        let (tools, schema_pin) = if self.fixture_primitives && reads_allowed {
             let mut tools = tools;
-            tools.extend(catalog::primitive_fixture_definitions());
-            tools
+            let mut schema_pin = schema_pin;
+            tools.retain(|tool| tool.name != crate::revolved_profile_design::TOOL_NAME);
+            schema_pin.tool_count = tools.len();
+            schema_pin
+                .allowed_tools
+                .retain(|name| name != crate::revolved_profile_design::TOOL_NAME);
+            let fixtures = catalog::primitive_fixture_definitions();
+            schema_pin.tool_count = schema_pin.tool_count.saturating_add(fixtures.len());
+            if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
+                for def in &fixtures {
+                    schema_pin.allowed_tools.push(def.name.clone());
+                }
+            }
+            tools.extend(fixtures);
+            (tools, schema_pin)
         } else {
-            tools
+            (tools, schema_pin)
         };
         let mut body = provider::build_request(
             self.binding.config.provider_id,
@@ -450,6 +577,9 @@ impl Conversation {
             &tools,
             max_tokens,
         )?;
+        if let Some(ref request) = text {
+            self.modeling.request_intent(request);
+        }
         if self.compatible_short_reasoning
             && self.binding.config.provider_id == Provider::OpenaiCompatible
         {
@@ -465,6 +595,8 @@ impl Conversation {
                 .unwrap()
                 .insert(0, json!({"role":"system","content":WORKFLOW_INSTRUCTIONS}));
         }
+        self.schema_session
+            .commit_turn_revision(next_subset_revision);
         self.sequence += 1;
         let token = Token {
             conversation: self.id,
@@ -475,6 +607,7 @@ impl Conversation {
             token: token.clone(),
             deadline: Instant::now() + Duration::from_millis(timeout_ms),
             max_tokens,
+            schema_pin: schema_pin.clone(),
         });
         self.history = history;
         if fresh_user_turn {
@@ -495,9 +628,11 @@ impl Conversation {
             self.verified_outputs.clear();
         }
         self.turns += 1;
-        Ok(
-            json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms}),
-        )
+        let mut ready = json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms});
+        if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
+            ready["schema_session"] = json!(schema_pin);
+        }
+        Ok(ready)
     }
     pub fn compatible_short_reasoning(&mut self, enabled: bool) -> Result<Value, &'static str> {
         if self.pending.is_some() || self.calls.is_some() {
@@ -583,7 +718,7 @@ impl Conversation {
         });
         let parser_limit = matches!(&parsed, Err("tool_call_limit" | "tool_argument_limit"));
         let result = match parsed {
-            Ok(reply) => self.accept_reply(&token, reply),
+            Ok(reply) => self.accept_reply(&token, reply, &pending.schema_pin),
             Err(code) => Err(code),
         };
         match result {
@@ -649,7 +784,12 @@ impl Conversation {
             }
         }
     }
-    fn validate_call(&self, call: &crate::provider::ToolCall) -> Result<(), &'static str> {
+    fn validate_call(
+        &self,
+        call: &crate::provider::ToolCall,
+        schema_pin: &crate::schema_sessions::TurnSchemaPin,
+    ) -> Result<(), &'static str> {
+        schema_pin.check_call(&call.name)?;
         #[cfg(test)]
         if self.fixture_primitives
             && matches!(
@@ -682,7 +822,13 @@ impl Conversation {
         assert_eq!(self.turns, 0);
         self.fixture_primitives = true;
     }
-    fn accept_reply(&mut self, token: &Token, reply: Reply) -> Result<Reply, &'static str> {
+    fn accept_reply(
+        &mut self,
+        token: &Token,
+        reply: Reply,
+        schema_pin: &crate::schema_sessions::TurnSchemaPin,
+    ) -> Result<Reply, &'static str> {
+        schema_pin.check_digest(self.schema_session.catalog_digest())?;
         if !(reply.tool_calls.is_empty()
             || self.binding.allow_reads && self.binding.config.include_selection)
         {
@@ -692,18 +838,26 @@ impl Conversation {
             return Err("action_budget");
         }
         for call in &reply.tool_calls {
-            if let Err(code) = self.validate_call(call) {
-                if !matches!(
-                    call.name.as_str(),
-                    "narwhal_model"
-                        | "narwhal_inspect"
-                        | "narwhal_measure"
-                        | "narwhal_capture_view"
-                        | "narwhal_export"
-                        | "narwhal_frame"
-                        | "narwhal_curve_samples"
-                        | "narwhal_compare_curves"
-                ) {
+            if let Err(code) = self.validate_call(call, schema_pin) {
+                if code == "tool_not_negotiated"
+                    || !matches!(
+                        call.name.as_str(),
+                        "narwhal_model"
+                            | "narwhal_revolved_profile_design"
+                            | "narwhal_inspect"
+                            | "narwhal_measure"
+                            | "narwhal_capture_view"
+                            | "narwhal_export"
+                            | "narwhal_frame"
+                            | "narwhal_curve_samples"
+                            | "narwhal_compare_curves"
+                            | "narwhal_pinned_read"
+                            | "narwhal_recipe_lineage"
+                            | "narwhal_surface_net_variation"
+                            | "narwhal_reconcile_resume"
+                            | "narwhal_draft"
+                    )
+                {
                     return Err(code);
                 }
                 let guidance = match code {
@@ -776,8 +930,23 @@ impl Conversation {
         }
         if !reply.tool_calls.is_empty() {
             self.calls = Some((token.clone(), reply.clone()));
+            self.calls_schema_pin = Some(schema_pin.clone());
         }
         Ok(reply)
+    }
+    pub fn external_revolved_profile_design(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        design: crate::revolved_profile_design::MeridianDesign,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        let batch = design.compile(context.tolerance)?;
+        let derivation = design.derivation();
+        let mut descriptor = self.external_modeling(binding, request_id.clone(), batch, context)?;
+        descriptor["derivation"] = derivation.clone();
+        self.design_derivations.insert(request_id, derivation);
+        Ok(descriptor)
     }
     pub fn external_modeling(
         &mut self,
@@ -786,6 +955,17 @@ impl Conversation {
         batch: crate::modeling::Batch,
         context: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.external_modeling_with_constraints(binding, request_id, batch, context, None)
+    }
+    pub fn external_modeling_with_constraints(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        batch: crate::modeling::Batch,
+        context: crate::modeling::Context,
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
+    ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         if binding != self.binding
             || context.document_session != binding.document_context
             || !binding.allow_reads
@@ -810,7 +990,7 @@ impl Conversation {
         // External metadata consent is never Build authority. Every MCP batch is reviewed locally.
         self.modeling.set_mode(crate::modeling::Mode::Review)?;
         self.sequence += 1;
-        let result = self.modeling.stage(
+        let result = self.modeling.stage_with_constraints(
             Token {
                 conversation: self.id,
                 generation: self.generation,
@@ -819,8 +999,10 @@ impl Conversation {
             request_id.clone(),
             batch,
             context,
+            constraints,
         )?;
         self.used_call_ids.insert(request_id);
+        self.sync_receipt_timeline();
         Ok(result)
     }
     fn external_export_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
@@ -851,6 +1033,7 @@ impl Conversation {
             .external_exports
             .stage(owner, request_id.clone(), request, context)?;
         self.used_call_ids.insert(request_id);
+        self.sync_receipt_timeline();
         Ok(result)
     }
     pub fn begin_external_export(
@@ -860,7 +1043,9 @@ impl Conversation {
         current: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports.begin(&owner, &request_id, &current)
+        let out = self.external_exports.begin(&owner, &request_id, &current);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn finish_external_export(
         &mut self,
@@ -871,8 +1056,11 @@ impl Conversation {
         file_bytes: u64,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports
-            .finish(&owner, &request_id, outcome, file_bytes, &current)
+        let out = self
+            .external_exports
+            .finish(&owner, &request_id, outcome, file_bytes, &current);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn abort_external_export(
         &mut self,
@@ -880,7 +1068,9 @@ impl Conversation {
         request_id: String,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports.abort(&owner, &request_id)
+        let out = self.external_exports.abort(&owner, &request_id);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn external_export_result(
         &mut self,
@@ -888,7 +1078,10 @@ impl Conversation {
         request_id: String,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports.lookup(&owner, &request_id)
+        let mut lookup = self.external_exports.lookup(&owner, &request_id)?;
+        let advice = crate::retry_guidance::for_export_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
     }
     fn external_visual_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
         if binding != &self.binding || !binding.allow_reads {
@@ -962,7 +1155,110 @@ impl Conversation {
         request_id: String,
     ) -> Result<Value, &'static str> {
         let owner = self.external_visual_owner(&binding)?;
-        self.external_visuals.lookup(&owner, &request_id)
+        let mut lookup = self.external_visuals.lookup(&owner, &request_id)?;
+        let advice = crate::retry_guidance::for_visual_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
+    }
+    pub fn resolve_retry_guidance(
+        &self,
+        binding: Binding,
+        domain: crate::retry_guidance::Domain,
+        request_id: Option<String>,
+        status: Option<String>,
+        code: Option<String>,
+        is_error: bool,
+    ) -> Result<Value, &'static str> {
+        let mut input = crate::retry_guidance::AdviceInput {
+            domain,
+            request_id: request_id.clone(),
+            publication: crate::retry_guidance::PublicationState::NotStaged,
+            status,
+            code,
+            outcome: None,
+            is_error,
+            provider_hint: None,
+        };
+        input.validate()?;
+        let stale_code = match domain {
+            crate::retry_guidance::Domain::Modeling => "modeling_context_stale",
+            crate::retry_guidance::Domain::Export => "export_context_stale",
+            crate::retry_guidance::Domain::Visual => "visual_context_stale",
+            crate::retry_guidance::Domain::Read => "context_stale",
+        };
+        if binding != self.binding
+            || (matches!(
+                domain,
+                crate::retry_guidance::Domain::Export | crate::retry_guidance::Domain::Visual
+            ) && !binding.allow_reads)
+        {
+            input.publication = crate::retry_guidance::PublicationState::NotApplied;
+            input.status = Some("refused".into());
+            input.code = Some(stale_code.into());
+            input.is_error = true;
+            let advice = crate::retry_guidance::classify(&input)?;
+            return Ok(json!({"status": "retry_guidance", "advice": advice}));
+        }
+        let Some(id) = request_id else {
+            let advice = crate::retry_guidance::classify(&input)?;
+            return Ok(json!({"status": "retry_guidance", "advice": advice}));
+        };
+        let refused = |input: &mut crate::retry_guidance::AdviceInput, refused_code: &str| {
+            input.publication = crate::retry_guidance::PublicationState::NotApplied;
+            input.status = Some("refused".into());
+            input.code = Some(refused_code.into());
+            input.is_error = true;
+        };
+        let advice = match domain {
+            crate::retry_guidance::Domain::Modeling => {
+                if let Some(lookup) = self.modeling.peek_lookup(&id) {
+                    if lookup.get("status").and_then(Value::as_str) == Some("consumed") {
+                        input.publication =
+                            crate::retry_guidance::PublicationState::ConsumedUnknown;
+                        input.status = Some("pending".into());
+                        input.code = None;
+                        input.is_error = false;
+                        crate::retry_guidance::classify(&input)?
+                    } else {
+                        crate::retry_guidance::for_modeling_lookup(&id, &lookup)
+                    }
+                } else if self.used_call_ids.contains(&id) {
+                    refused(&mut input, "modeling_call_replayed");
+                    crate::retry_guidance::classify(&input)?
+                } else {
+                    crate::retry_guidance::classify(&input)?
+                }
+            }
+            crate::retry_guidance::Domain::Export => {
+                let owner = self.external_export_owner(&binding)?;
+                match self.external_exports.lookup(&owner, &id) {
+                    Ok(lookup) => crate::retry_guidance::for_export_lookup(&id, &lookup),
+                    Err("export_not_found") => {
+                        if self.used_call_ids.contains(&id) {
+                            refused(&mut input, "export_replayed_or_budget");
+                        }
+                        crate::retry_guidance::classify(&input)?
+                    }
+                    Err(err) => {
+                        refused(&mut input, err);
+                        crate::retry_guidance::classify(&input)?
+                    }
+                }
+            }
+            crate::retry_guidance::Domain::Visual => {
+                let owner = self.external_visual_owner(&binding)?;
+                match self.external_visuals.peek_lookup(&owner, &id) {
+                    Ok(lookup) => crate::retry_guidance::for_visual_lookup(&id, &lookup),
+                    Err("visual_not_found") => crate::retry_guidance::classify(&input)?,
+                    Err(err) => {
+                        refused(&mut input, err);
+                        crate::retry_guidance::classify(&input)?
+                    }
+                }
+            }
+            crate::retry_guidance::Domain::Read => crate::retry_guidance::classify(&input)?,
+        };
+        Ok(json!({"status": "retry_guidance", "advice": advice}))
     }
     pub fn external_modeling_result(
         &mut self,
@@ -972,10 +1268,96 @@ impl Conversation {
         if binding != self.binding {
             return Err("modeling_context_stale");
         }
-        self.modeling.lookup(&request_id)
+        let lookup = self.modeling.lookup(&request_id);
+        self.sync_receipt_timeline();
+        let mut lookup = lookup?;
+        let advice = crate::retry_guidance::for_modeling_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
+    }
+    pub fn cancel_external_modeling(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || !binding.allow_reads {
+            return Err("modeling_context_stale");
+        }
+        crate::modeling_cancel::validate_request_id(&request_id)?;
+        let outcome = self
+            .modeling
+            .cancel_pending(self.id, self.generation, &request_id)?;
+        self.sync_receipt_timeline();
+        Ok(outcome.to_json())
+    }
+    pub fn candidate_draft(
+        &mut self,
+        binding: Binding,
+        request_id: Option<String>,
+        request: crate::candidate_workspace::DraftRequest,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            return Err("modeling_context_stale");
+        }
+        if let Some(ref rid) = request_id {
+            if rid.is_empty()
+                || rid.len() > 96
+                || !rid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err("invalid_arguments");
+            }
+            if let Some(cached) = self.external_draft_results.get(rid) {
+                return Ok(cached.clone());
+            }
+            if self.external_draft_results.len() >= 256 {
+                return Err("draft_history_budget");
+            }
+        }
+        let result = self.candidate_workspace.apply(request, 0.0)?;
+        if let Some(rid) = request_id {
+            self.external_draft_results.insert(rid, result.clone());
+        }
+        Ok(result)
     }
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)
+    }
+    pub fn set_modeling_scope(
+        &mut self,
+        binding: Binding,
+        grant: crate::scoped_authority::ScopeGrantSpec,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || grant.context.document_session != binding.document_context {
+            return Err("modeling_context_stale");
+        }
+        if !binding.allow_reads {
+            return Err("modeling_scope_not_authorized");
+        }
+        self.modeling.set_scope(grant)
+    }
+    pub fn revoke_modeling_scope(&mut self, binding: Binding) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            return Err("modeling_context_stale");
+        }
+        Ok(self.modeling.revoke_scope())
+    }
+    pub fn modeling_scope_state(&self) -> Value {
+        self.modeling.scope_state()
+    }
+    pub fn last_modeling_scope_violation(
+        &self,
+    ) -> Option<&crate::scoped_authority::ScopeViolation> {
+        self.modeling.last_scope_violation()
+    }
+    pub fn take_modeling_scope_violation(
+        &mut self,
+        code: &str,
+    ) -> Option<crate::scoped_authority::ScopeViolation> {
+        self.modeling
+            .take_scope_violation()
+            .filter(|v| v.code == code)
     }
     fn modeling_binding(&self, binding: &Binding, owner: &Token) -> Result<(), &'static str> {
         if binding != &self.binding
@@ -993,6 +1375,17 @@ impl Conversation {
         call_id: String,
         context: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.stage_modeling_with_constraints(owner, binding, call_id, context, None)
+    }
+    pub fn stage_modeling_with_constraints(
+        &mut self,
+        owner: Token,
+        binding: Binding,
+        call_id: String,
+        context: crate::modeling::Context,
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
+    ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &owner)?;
         if context.document_session != binding.document_context {
             return Err("modeling_context_stale");
@@ -1001,24 +1394,66 @@ impl Conversation {
         if let Some(result) = self.modeling_failures.get(&call_id) {
             return Ok(json!({"status":"modeling_rejected","result":result}));
         }
-        if resolved["kind"] != "modeling_batch" {
+        let (batch, derivation) = if resolved["kind"] == "revolved_profile_design" {
+            let design: crate::revolved_profile_design::MeridianDesign =
+                serde_json::from_value(resolved["arguments"].clone())
+                    .map_err(|_| "invalid_meridian_design")?;
+            (
+                design.compile(context.tolerance)?,
+                Some(design.derivation()),
+            )
+        } else if resolved["kind"] == "modeling_batch" {
+            (
+                serde_json::from_value(resolved["arguments"].clone())
+                    .map_err(|_| "invalid_modeling_batch")?,
+                None,
+            )
+        } else {
             return Err("not_a_modeling_call");
-        }
-        let batch = serde_json::from_value(resolved["arguments"].clone())
-            .map_err(|_| "invalid_modeling_batch")?;
-        match self.modeling.stage(owner, call_id.clone(), batch, context) {
-            Ok(descriptor) => Ok(descriptor),
+        };
+        match self.modeling.stage_with_constraints(
+            owner,
+            call_id.clone(),
+            batch,
+            context,
+            constraints,
+        ) {
+            Ok(mut descriptor) => {
+                if let Some(derivation) = derivation {
+                    descriptor["derivation"] = derivation.clone();
+                    self.design_derivations.insert(call_id, derivation);
+                }
+                self.sync_receipt_timeline();
+                Ok(descriptor)
+            }
             Err(code) if matches!(code, "modeling_call_replayed" | "modeling_history_budget") => {
                 Err(code)
             }
             Err(code) => {
+                let violation = self
+                    .modeling
+                    .take_scope_violation()
+                    .filter(|v| v.code == code);
+                let output = match &violation {
+                    Some(v) => v.to_tool_output(),
+                    None => {
+                        json!({"code":code,"applied":false,"guidance":"Inspect current context and correct the typed batch; do not replay this call."})
+                    }
+                };
                 let result = ToolResult {
                     call_id: call_id.clone(),
                     is_error: true,
-                    output: json!({"code":code,"applied":false,"guidance":"Inspect current context and correct the typed batch; do not replay this call."}),
+                    output,
                 };
+                self.receipt_timeline
+                    .record_modeling_refusal(&call_id, code);
                 self.modeling_failures.insert(call_id, result.clone());
-                Ok(json!({"status":"modeling_rejected","result":result}))
+                match violation {
+                    Some(v) => Ok(
+                        json!({"status":"modeling_rejected","result":result,"violation":v.to_json()}),
+                    ),
+                    None => Ok(json!({"status":"modeling_rejected","result":result})),
+                }
             }
         }
     }
@@ -1029,8 +1464,23 @@ impl Conversation {
         current: crate::modeling::Context,
         allow: bool,
     ) -> Result<Value, &'static str> {
+        self.decide_modeling_with_constraints(ticket, binding, current, allow, None)
+    }
+    pub fn decide_modeling_with_constraints(
+        &mut self,
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        allow: bool,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &ticket.owner)?;
-        self.modeling.decide(&ticket, &current, allow)
+        let out =
+            self.modeling
+                .decide_with_constraints(&ticket, &current, allow, expected_constraints);
+        self.sync_receipt_timeline();
+        out
     }
     pub fn consume_modeling(
         &mut self,
@@ -1038,8 +1488,26 @@ impl Conversation {
         binding: Binding,
         current: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
+        self.consume_modeling_with_constraints(ticket, binding, current, None)
+    }
+    pub fn consume_modeling_with_constraints(
+        &mut self,
+        ticket: crate::modeling::Ticket,
+        binding: Binding,
+        current: crate::modeling::Context,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
         self.modeling_binding(&binding, &ticket.owner)?;
-        self.modeling.consume(&ticket, &current)
+        let out = self
+            .modeling
+            .consume_with_constraints(&ticket, &current, expected_constraints);
+        self.sync_receipt_timeline();
+        let mut out = out?;
+        if let Some(derivation) = self.design_derivations.get(&ticket.call_id) {
+            out["derivation"] = derivation.clone();
+        }
+        Ok(out)
     }
     pub fn modeling_publication(
         &mut self,
@@ -1049,11 +1517,22 @@ impl Conversation {
         is_error: bool,
     ) -> Result<Value, &'static str> {
         self.modeling_binding(&binding, &ticket.owner)?;
-        self.modeling.publication(&ticket, output, is_error)
+        if !is_error
+            && let Some(derivation) = self.design_derivations.get(&ticket.call_id)
+            && output.get("derivation") != Some(derivation)
+        {
+            return Err("modeling_derivation_mismatch");
+        }
+        let out = self.modeling.publication(&ticket, output, is_error);
+
+        self.sync_receipt_timeline();
+        out
     }
     pub fn modeling_result(&self, ticket: crate::modeling::Ticket) -> Result<Value, &'static str> {
         self.modeling_binding(&self.binding, &ticket.owner)?;
-        Ok(json!({"status":"modeling_result","result":self.modeling.result(&ticket)?}))
+        let result = self.modeling.result(&ticket)?;
+        let advice = crate::retry_guidance::for_tool_result("narwhal_model", &result);
+        Ok(json!({"status":"modeling_result","result":result,"recovery_advice":advice}))
     }
     pub fn decide_visual(
         &mut self,
@@ -1093,8 +1572,14 @@ impl Conversation {
             .iter()
             .find(|c| c.id == call_id)
             .ok_or("unknown_call")?;
+        if let Some(pin) = self.calls_schema_pin.as_ref() {
+            pin.check_call(&call.name)?;
+        }
         if let Some(result) = self.modeling_failures.get(call_id) {
-            return Ok(json!({"kind":"result","output":result.output,"is_error":true}));
+            let advice = crate::retry_guidance::for_tool_result(&call.name, result);
+            return Ok(
+                json!({"kind":"result","output":result.output,"is_error":true,"recovery_advice":advice}),
+            );
         }
         if call.name == "narwhal_verify" {
             let input: crate::verification::ToolRequest =
@@ -1124,6 +1609,9 @@ impl Conversation {
         if call.name == "narwhal_propose_circle" {
             return Ok(json!({"kind":"proposal_only","arguments":call.arguments}));
         }
+        if call.name == crate::revolved_profile_design::TOOL_NAME {
+            return Ok(json!({"kind":"revolved_profile_design","arguments":call.arguments}));
+        }
         if call.name == "narwhal_model" {
             return Ok(json!({"kind":"modeling_batch","arguments":call.arguments}));
         }
@@ -1132,6 +1620,57 @@ impl Conversation {
         }
         if call.name == "narwhal_compare_curves" {
             return Ok(json!({"kind":"curve_comparison","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_pinned_read" {
+            return Ok(json!({"kind":"pinned_read","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_surface_net_variation" {
+            let request = crate::surface_net_variation::parse_and_validate(&call.arguments)?;
+            let draft = crate::surface_net_variation::author_draft(&request)?;
+            return Ok(json!({"kind":"result","output":draft}));
+        }
+        if call.name == "narwhal_reconcile_resume" {
+            let req = crate::resume_reconciliation::parse_tool_request(&call.arguments)?;
+            let object_ids: Vec<String> = req
+                .capsule
+                .committed_objects
+                .iter()
+                .take(req.read_budget)
+                .map(|o| o.object_id.clone())
+                .collect();
+            return Ok(json!({
+                "kind": "resume_reconciliation",
+                "arguments": {
+                    "capsule_json": req.capsule_json,
+                    "read_budget": req.read_budget,
+                    "object_ids": object_ids,
+                }
+            }));
+        }
+        if call.name == "narwhal_draft" {
+            if let Some(cached) = self.draft_results.get(call_id) {
+                return Ok(
+                    json!({"kind":"result","output":cached.output,"is_error":cached.is_error}),
+                );
+            }
+            let request: crate::candidate_workspace::DraftRequest =
+                serde_json::from_value(Value::Object(call.arguments.clone()))
+                    .map_err(|_| "invalid_draft_request")?;
+            let tool_result = match self.candidate_workspace.apply(request, 0.0) {
+                Ok(output) => ToolResult {
+                    call_id: call_id.to_owned(),
+                    is_error: false,
+                    output: crate::candidate_workspace::bound_provider_result(output),
+                },
+                Err(code) => ToolResult {
+                    call_id: call_id.to_owned(),
+                    is_error: true,
+                    output: json!({"code": code, "applied": false}),
+                },
+            };
+            let response = json!({"kind":"result","output":tool_result.output,"is_error":tool_result.is_error});
+            self.draft_results.insert(call_id.to_owned(), tool_result);
+            return Ok(response);
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -1150,8 +1689,14 @@ impl Conversation {
         if call.name == "narwhal_inspect" {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
         }
+        if call.name == "narwhal_recipe_lineage" {
+            return Ok(json!({"kind":"recipe_lineage","arguments":call.arguments}));
+        }
         if call.name == "narwhal_create_box" {
             return Ok(json!({"kind":"box_proposal","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_receipt_timeline" {
+            return Ok(json!({"kind":"result","output":self.receipt_timeline()}));
         }
         let tool = catalog::canonical(&call.name).ok_or("unsupported_tool")?;
         if tool == "narwhal.operations" {
@@ -1227,7 +1772,9 @@ impl Conversation {
         if call["kind"] != "local_export" {
             return Err("not_an_export_call");
         }
-        Ok(json!({"result":self.exports.finish(&token,&call_id,outcome,file_bytes)?}))
+        let result = self.exports.finish(&token, &call_id, outcome, file_bytes)?;
+        self.sync_receipt_timeline();
+        Ok(json!({"result":result}))
     }
     pub fn stage_box(
         &mut self,
@@ -1604,7 +2151,10 @@ impl Conversation {
                 if result.output != expected.output || result.is_error != expected.is_error {
                     return Err("modeling_result_mismatch");
                 }
-            } else if call.name == "narwhal_model" {
+            } else if matches!(
+                call.name.as_str(),
+                "narwhal_model" | "narwhal_revolved_profile_design"
+            ) {
                 self.modeling.check_result(&token, result)?;
             } else if call.name == "narwhal_export" {
                 self.exports.verify(&token, result)?;
@@ -1673,11 +2223,31 @@ impl Conversation {
             self.review_book.observe_read(token.request, call, result);
             self.review_book.mark_result_recorded(&token, &call.id);
         }
+        let recovery_advice: Vec<_> = reply
+            .tool_calls
+            .iter()
+            .zip(&results)
+            .filter(|(call, result)| {
+                result.is_error
+                    || matches!(
+                        call.name.as_str(),
+                        "narwhal_model" | "narwhal_export" | "narwhal_capture_view"
+                    )
+            })
+            .map(|(call, result)| crate::retry_guidance::for_tool_result(&call.name, result))
+            .collect();
         self.history.extend(messages);
         self.visual_permits.clear();
         self.verified_outputs.clear();
         self.calls = None;
-        Ok(json!({"status":"tool_results_recorded","count":results.len()}))
+        self.calls_schema_pin = None;
+        if recovery_advice.is_empty() {
+            Ok(json!({"status":"tool_results_recorded","count":results.len()}))
+        } else {
+            Ok(
+                json!({"status":"tool_results_recorded","count":results.len(),"recovery_advice":recovery_advice}),
+            )
+        }
     }
 
     /// Export a bounded, authority-free resume capsule capturing user intent,
@@ -1756,16 +2326,16 @@ impl Conversation {
         }
 
         let mut unresolved_work: Vec<UnresolvedItem> = self.retained_unresolved_work.clone();
-        if self.pending.is_some() || self.calls.is_some() {
-            if unresolved_work.len() < MAX_UNRESOLVED_ITEMS {
-                unresolved_work.push(UnresolvedItem {
+        if (self.pending.is_some() || self.calls.is_some())
+            && unresolved_work.len() < MAX_UNRESOLVED_ITEMS
+        {
+            unresolved_work.push(UnresolvedItem {
                     kind: UnresolvedKind::PendingToolCalls,
                     summary:
                         "In-flight provider turn or tool calls did not complete; re-read document and continue freshly."
                             .into(),
                     related_call_id: None,
                 });
-            }
         }
         for call_id in modeling.pending_review_call_ids {
             if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
@@ -1893,6 +2463,8 @@ impl Conversation {
         self.retained_committed_objects = capsule.committed_objects.clone();
         self.retained_receipts = capsule.receipts.clone();
         self.retained_unresolved_work = capsule.unresolved_work.clone();
+        self.receipt_timeline
+            .seed_resumed_receipts(&capsule.receipts);
         self.history.push(summary_message);
 
         Ok(json!({
@@ -1908,6 +2480,123 @@ impl Conversation {
             "spent_call_ids": self.used_call_ids.len(),
         }))
     }
+    pub fn open_pinned_read(
+        &mut self,
+        binding: Binding,
+        object_ids: Vec<String>,
+        read_kinds: Vec<crate::pinned_reads::ReadKind>,
+        page_limit: usize,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        if context.document_session != self.binding.document_context {
+            return Err("stale");
+        }
+        self.pinned_reads.open(
+            self.id,
+            self.generation,
+            &object_ids,
+            &read_kinds,
+            page_limit,
+            &context,
+        )
+    }
+    pub fn begin_pinned_read_page(
+        &mut self,
+        binding: Binding,
+        pin_id: String,
+        cursor: usize,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.pinned_reads.begin_page(&pin_id, cursor, &context)
+    }
+    pub fn commit_pinned_read_chunk(
+        &mut self,
+        binding: Binding,
+        pin_id: String,
+        rows: Vec<crate::pinned_reads::ChunkRow>,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.pinned_reads.commit_chunk(&pin_id, rows, &context)
+    }
+    pub fn close_pinned_read(
+        &mut self,
+        binding: Binding,
+        pin_id: String,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.pinned_reads.close(&pin_id)
+    }
+
+    /// Produce a read-only object reconciliation report for a resume capsule
+    /// against explicitly authorized current document reads. Preserves
+    /// `validate_for_resume` refusal, refuses cross-document sessions and
+    /// unauthorized/unverified reads, and never mutates session state or grants
+    /// any ticket, Build, image, or export authority.
+    pub fn reconcile_resume_capsule(
+        &self,
+        binding: Binding,
+        capsule: crate::resume_capsule::ResumeCapsule,
+        current: crate::resume_capsule::ResumeDocumentState,
+        observations: Vec<crate::resume_reconciliation::CurrentObjectObservation>,
+        prior_baselines: Vec<crate::resume_reconciliation::PriorObjectBaseline>,
+        read_budget: Option<usize>,
+    ) -> Result<Value, &'static str> {
+        binding.validate()?;
+        if !binding.allow_reads || !binding.config.include_selection {
+            return Err("resume_reads_not_authorized");
+        }
+        if binding.document_context != self.binding.document_context
+            || current.document_context != binding.document_context
+        {
+            return Err("resume_document_context_mismatch");
+        }
+        let report = crate::resume_reconciliation::reconcile(
+            &capsule,
+            &current,
+            &observations,
+            &prior_baselines,
+            read_budget,
+        )?;
+        Ok(json!({
+            "status": "resume_reconciliation_report",
+            "read_only": true,
+            "resumed": false,
+            "authority_carried": false,
+            "live_tickets_granted": false,
+            "build_authority_granted": false,
+            "image_consent_granted": false,
+            "export_consent_granted": false,
+            "edits_replayed": false,
+            "report": report,
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1915,6 +2604,7 @@ impl Conversation {
 pub enum Input {
     State,
     Diagnostics,
+    ReceiptTimeline {},
     ProviderLimitRecovery {
         enabled: bool,
     },
@@ -1925,35 +2615,85 @@ pub enum Input {
         forward: Vec<f64>,
         reverse: Vec<f64>,
     },
+    SummarizeRecipeLineage(crate::recipe_lineage::LineageInput),
+    SurfaceNetVariation {
+        request: crate::surface_net_variation::VariationRequest,
+    },
     Activity {
         status: String,
         modeling: bool,
         visual: bool,
         elapsed_ms: u64,
     },
+    ClassifyRetryGuidance {
+        input: crate::retry_guidance::AdviceInput,
+    },
+    ResolveRetryGuidance {
+        binding: Binding,
+        domain: crate::retry_guidance::Domain,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        is_error: bool,
+    },
     CheckModelingReceipt {
         batch: crate::modeling::Batch,
         output: Value,
         tolerance: f64,
         require_planar: bool,
+        #[serde(default)]
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
+    },
+    ValidateModelingError {
+        batch: crate::modeling::Batch,
+        output: Value,
+        tolerance: f64,
     },
     ValidateModelingMcp {
         name: String,
         arguments: serde_json::Map<String, Value>,
+    },
+    ExternalRevolvedProfileDesign {
+        binding: Binding,
+        request_id: String,
+        design: crate::revolved_profile_design::MeridianDesign,
+        context: crate::modeling::Context,
+    },
+    CompileRevolvedProfileDesign {
+        design: crate::revolved_profile_design::MeridianDesign,
+        tolerance: f64,
     },
     ExternalModeling {
         binding: Binding,
         request_id: String,
         batch: crate::modeling::Batch,
         context: crate::modeling::Context,
+        #[serde(default)]
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     },
     ExternalModelingResult {
+        binding: Binding,
+        request_id: String,
+    },
+    CancelExternalModeling {
         binding: Binding,
         request_id: String,
     },
     ModelingMode {
         mode: crate::modeling::Mode,
     },
+    SetModelingScope {
+        binding: Binding,
+        grant: crate::scoped_authority::ScopeGrantSpec,
+    },
+    RevokeModelingScope {
+        binding: Binding,
+    },
+    ModelingScopeState,
     ExternalExport {
         binding: Binding,
         request_id: String,
@@ -2041,17 +2781,29 @@ pub enum Input {
         binding: Binding,
         call_id: String,
         context: crate::modeling::Context,
+        #[serde(default)]
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     },
     DecideModeling {
         ticket: crate::modeling::Ticket,
         binding: Binding,
         current: crate::modeling::Context,
         allow: bool,
+        #[serde(
+            default,
+            deserialize_with = "crate::modeling_constraints::deserialize_optional_envelope"
+        )]
+        constraints: Option<Option<crate::modeling_constraints::ConstraintEnvelope>>,
     },
     ConsumeModeling {
         ticket: crate::modeling::Ticket,
         binding: Binding,
         current: crate::modeling::Context,
+        #[serde(
+            default,
+            deserialize_with = "crate::modeling_constraints::deserialize_optional_envelope"
+        )]
+        constraints: Option<Option<crate::modeling_constraints::ConstraintEnvelope>>,
     },
     ModelingPublication {
         ticket: crate::modeling::Ticket,
@@ -2128,6 +2880,40 @@ pub enum Input {
         capsule_json: String,
         current: crate::resume_capsule::ResumeDocumentState,
     },
+    OpenPinnedRead {
+        binding: Binding,
+        object_ids: Vec<String>,
+        read_kinds: Vec<crate::pinned_reads::ReadKind>,
+        page_limit: usize,
+        context: crate::modeling::Context,
+    },
+    BeginPinnedReadPage {
+        binding: Binding,
+        pin_id: String,
+        cursor: usize,
+        context: crate::modeling::Context,
+    },
+    CommitPinnedReadChunk {
+        binding: Binding,
+        pin_id: String,
+        rows: Vec<crate::pinned_reads::ChunkRow>,
+        context: crate::modeling::Context,
+    },
+    ClosePinnedRead {
+        binding: Binding,
+        pin_id: String,
+    },
+    ReconcileResumeCapsule {
+        binding: Binding,
+        capsule_json: String,
+        current: crate::resume_capsule::ResumeDocumentState,
+        #[serde(default)]
+        observations: Vec<crate::resume_reconciliation::CurrentObjectObservation>,
+        #[serde(default)]
+        prior_baselines: Vec<crate::resume_reconciliation::PriorObjectBaseline>,
+        #[serde(default)]
+        read_budget: Option<usize>,
+    },
     CheckPrimitiveGeometry {
         arguments: crate::primitives::Arguments,
         facts: crate::primitives::GeometryFacts,
@@ -2186,6 +2972,18 @@ pub enum Input {
         parent_id: Option<String>,
     },
     Catalog,
+    CompactToolDiscovery {},
+    ToolSchema {
+        name: String,
+        #[serde(default)]
+        expected_catalog_digest: Option<String>,
+    },
+    SetToolSubset {
+        binding: Binding,
+        tool_names: Option<Vec<String>>,
+        #[serde(default)]
+        expected_catalog_digest: Option<String>,
+    },
     Poll,
     ResolveCall {
         token: Token,
@@ -2239,6 +3037,10 @@ pub enum Input {
         context: Value,
         timeout_ms: u64,
         max_tokens: u64,
+        #[serde(default)]
+        tool_subset: Option<Vec<String>>,
+        #[serde(default)]
+        catalog_digest: Option<String>,
     },
     Complete {
         token: Token,
@@ -2270,6 +3072,12 @@ pub enum Input {
         token: Token,
         binding: Binding,
         results: Vec<ToolResult>,
+    },
+    CandidateDraft {
+        binding: Binding,
+        #[serde(default)]
+        request_id: Option<String>,
+        request: crate::candidate_workspace::DraftRequest,
     },
     Cancel,
     Close,
@@ -3038,7 +3846,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 29);
         assert!(
             tools
                 .iter()

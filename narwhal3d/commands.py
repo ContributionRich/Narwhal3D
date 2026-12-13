@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import types
 import uuid
 
 import rhino3dm as r3
@@ -3561,9 +3562,8 @@ class PolylineCmd(Command):
     autoclose = True
     # (the command behavior, "Command-line options"): "Close -- The Close
     # option appears only after three points have been placed. Closes the curve."
-    # `Helpers` is the other documented option (dynamic tangent/ortho tracking
-    # lines); it is declared so it is visible and reports honestly, since tracking
-    # lines are a separate feature we have not built.
+    # `Helpers` enables dynamic tangent and ortho tracking lines (computed in
+    # `native/pure_core/src/polyline_helpers.rs`) and persists for the session.
     options = (
         opts.Option("Close", opts.MODE,
                     help=("Closes the curve. Appears only after three points "
@@ -3580,6 +3580,36 @@ class PolylineCmd(Command):
                     help=("Removes the last point picked, without cancelling "
                           "the command.")),
     )
+
+    def begin(self, ctx):
+        self.opt["Helpers"] = bool(getattr(ctx, "_polyline_helpers", False))
+        return super().begin(ctx)
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Helpers":
+            enabled = bool(value)
+            self.opt["Helpers"] = enabled
+            if ctx is not None:
+                ctx._polyline_helpers = enabled
+            return None
+        return super().on_option_set(option, value, ctx)
+
+    def helper_snap_hit(self, point, plane, aperture):
+        """Return snapped point when cursor hits an active helper line, else None."""
+        if (point is None or plane is None or aperture is None or aperture <= 0.0
+                or not self.opt.get("Helpers", False) or len(self.args) < 2):
+            return None
+        from . import native_pickconstraint
+        result = native_pickconstraint.polyline_helpers(
+            self.args[-2], self.args[-1], point, plane, aperture)
+        if result is None or result[1] == 0:
+            return None
+        return result[0]
+
+    def apply_helper_snap(self, point, plane, aperture):
+        """Snap a cursor point onto active tangent/ortho tracking lines via Rust."""
+        hit = self.helper_snap_hit(point, plane, aperture)
+        return point if hit is None else hit
 
     def variable_prompt(self, n):
         # MEASURED (research_preview_14 P11): "Start of polyline", "Next point of polyline",
@@ -6570,11 +6600,25 @@ class HyperbolaCmd(Command):
     # MEASURED (research_all_13 note 071): the reference CAD application's prompt wording.
     steps = [("Hyperbola center:", POINT), ("Hyperbola focus:", POINT),
              ("Hyperbola end:", POINT)]
+    _MODE_STEPS = {
+        "Default": [("Hyperbola center:", POINT), ("Hyperbola focus:", POINT),
+                    ("Hyperbola end:", POINT)],
+        "FromCoefficient": [("Hyperbola center:", POINT), ("Hyperbola direction:", POINT),
+                            ("Hyperbola end:", POINT)],
+        "FromFoci": [("First focus:", POINT), ("Second focus:", POINT),
+                     ("Hyperbola end:", POINT)],
+        "FromVertex": [("Hyperbola vertex:", POINT), ("Hyperbola focus:", POINT),
+                       ("Hyperbola end:", POINT)],
+    }
     options = (
         opts.Option("Default", opts.MODE, help="Use center, focus and end."),
         opts.Option("FromCoefficient", opts.MODE, help="Use A and B coefficients."),
         opts.Option("FromFoci", opts.MODE, help="Start from both focus points."),
         opts.Option("FromVertex", opts.MODE, help="Start from a vertex and focus."),
+        opts.Option("A", opts.VALUE, default=1.0, value_kind="number",
+                    help="Distance from center to vertex (FromCoefficient)."),
+        opts.Option("B", opts.VALUE, default=1.0, value_kind="number",
+                    help="Conjugate semi-axis coefficient (FromCoefficient)."),
         opts.Option("MarkFoci", opts.TOGGLE, default=False,
                     help="Place point objects at both foci."),
         opts.Option("BothBranches", opts.TOGGLE, default=False,
@@ -6584,30 +6628,41 @@ class HyperbolaCmd(Command):
     )
 
     def on_mode(self, name, ctx):
-        if name == "Default":
-            return "Hyperbola: Center construction", False
-        if name in ("FromCoefficient", "FromFoci", "FromVertex"):
-            return f"Hyperbola: {name} is not implemented yet", False
+        if name in self._MODE_STEPS:
+            if self.args:
+                return f"Hyperbola: {name} is chosen before the first point", False
+            self._mode = name
+            self.steps = list(self._MODE_STEPS[name])
+            label = "Center" if name == "Default" else name
+            return f"Hyperbola: {label} construction", False
         return super().on_mode(name, ctx)
 
     def execute(self, ctx):
-        center, focus, end = self.args
+        mode = getattr(self, "_mode", "Default")
+        p_a, p_b, p_end = self.args
         try:
-            curve, a, b = conics.hyperbola_from_center(center, focus, end)
-        except conics.HyperbolaEndOnAxis:
-            return None, True      # MEASURED (#71 item 6): a silent return, nothing made
-        except ValueError as exc:
+            curve, sol = conics.hyperbola_from_mode(
+                mode, p_a, p_b, p_end,
+                coeff_a=float(self.opt.get("A", 1.0)),
+                coeff_b=float(self.opt.get("B", 1.0)),
+            )
+        except conics.HyperbolaEndOnAxis as exc:
+            if mode == "Default":
+                return None, True  # MEASURED (#71 item 6): a silent return, nothing made
             return f"Hyperbola: {exc}", True
+        except (ValueError, RuntimeError) as exc:
+            return f"Hyperbola: {exc}", True
+        center, _axis, a, b, _c, p0, p1, p2, weight, focus1, focus2 = sol
         displays = [ctx.add_geometry(curve, "Hyperbola")[1]]
         if self.opt.get("BothBranches"):
-            other_focus = tuple(2.0 * center[i] - focus[i] for i in range(3))
-            other_end = tuple(2.0 * center[i] - end[i] for i in range(3))
-            other, _a, _b = conics.hyperbola_from_center(center, other_focus, other_end)
+            ref = lambda pt: tuple(2.0 * center[i] - pt[i] for i in range(3))
+            other = conics.make_rational_quadratic(
+                ref(p0), ref(p1), ref(p2), (1.0, weight, 1.0)
+            )
             displays.append(ctx.add_geometry(other, "Hyperbola")[1])
         if self.opt.get("MarkFoci"):
-            ctx.add_geometry(bridge.make_point(focus), "Point")
-            other_focus = tuple(2.0 * center[i] - focus[i] for i in range(3))
-            ctx.add_geometry(bridge.make_point(other_focus), "Point")
+            ctx.add_geometry(bridge.make_point(focus1), "Point")
+            ctx.add_geometry(bridge.make_point(focus2), "Point")
         return (f"Created {len(displays)} hyperbola branch"
                 f"{'es' if len(displays) != 1 else ''} (A={a:g}, B={b:g}, exact rational)"), True
 
@@ -8524,10 +8579,12 @@ class ShellCmd(Command):
 
     OURS (`EditThickness`): Replays the durable `"shell"` recipe stored on a shelled solid
     with the new thickness, preserving its base solid recipe, removed face indices, and any
-    post-shell transform (`xform`). May be chosen either before selecting the shelled solid
-    (step 0) or at the face-removal prompt (step 1). Pressing Enter at the new-thickness
-    prompt uses the current `Thickness` option value. Non-shelled or recipe-less objects are
-    refused by name with no document change."""
+    post-shell transform (`xform`). Always replaces the edited object in place (keeping its
+    Id, name, layer, colour, and all other attributes) in a single Undo step, regardless of
+    `DeleteInput` (which governs shell creation only). May be chosen either before selecting
+    the shelled solid (step 0) or at the face-removal prompt (step 1). Pressing Enter at the
+    new-thickness prompt uses the current `Thickness` option value. Non-shelled or
+    recipe-less objects are refused by name with no document change."""
     name = "Shell"
     description = "Hollow a solid to a wall thickness, removing the picked faces."
     steps = [("Select the solid to shell:", OBJECTS),
@@ -8628,14 +8685,28 @@ class ShellCmd(Command):
                 out = bridge.edit_shell_thickness_occt(geom, thickness)
             except ValueError as e:
                 return f"Shell: {e}", True
-            if self.opt.get("DeleteInput", True):
-                ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
-                if ob is not None:
-                    _remove_object_from_scene(ob)
-                oid = ctx.model.object_id_by_name(name)
-                if oid is not None:
-                    ctx.model.remove_object(oid)
-            _, display = ctx.add_geometry(out, "Shell")
+            # OURS: EditThickness always replaces the shelled object in place, keeping its
+            # Id, name, layer, colour, and all other attributes in one Undo step;
+            # DeleteInput applies only to shell creation and is not consulted here.
+            oid = ctx.model.object_id_by_name(name)
+            if oid is None:
+                return f"Shell: no object named {name!r}", True
+            note = getattr(ctx, "note_change", None)
+            if callable(note):
+                note(self.name)
+            if not ctx.model.replace_geometry(oid, out):
+                return f"Shell: no object named {name!r}", True
+            display = name
+            file_objs = getattr(getattr(ctx.model, "file", None), "Objects", None)
+            if file_objs is not None and hasattr(file_objs, "FindId"):
+                fobj = file_objs.FindId(str(oid))
+                if fobj is not None and getattr(fobj.Attributes, "Name", None):
+                    display = fobj.Attributes.Name
+            try:
+                if not bridge.rebuild_object_mesh(display, out) and hasattr(ctx, "rebuild_display"):
+                    ctx.rebuild_display()
+            except ImportError:
+                pass                                   # headless: no display to update
             return f"Updated {display} (thickness {_num(thickness)})", True
         try:
             out = bridge.shell_occt(geom, self._picks, float(self.opt.get("Thickness", 1.0)),
@@ -9884,7 +9955,8 @@ class _NativeEffectCommand:
         if reply.transition != native_command.EFFECT:
             self._native.close()
             return reply.message or None, True
-        if reply.effect_kind != self._native_effect:
+        expected = self._native_effect if isinstance(self._native_effect, tuple) else (self._native_effect,)
+        if reply.effect_kind not in expected:
             self._native.close()
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
         return self._apply_native(ctx, reply), True
@@ -10030,16 +10102,18 @@ class _NativeLineCmd(_NativeEffectCommand, LineCmd):
 
 
 class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
-    """#220 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Circle`'s centre-and-radius circle in the active
-    CPlane runs in native/command_core and its CREATE_CIRCLE effect in native/document_adapter
-    (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add: the exact rational circle
-    `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, AroundCurve,
-    FitPoints, Tangent, Vertical, Orientation (at the Radius prompt) and the radius-equivalent
-    size options are refused natively; the circle is then handed to the Python `CircleCmd` below
-    (replaying the lines typed so far), never approximated.
+    """#220 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Circle`'s centre-and-radius (with
+    Radius/Diameter, Circumference and Area size modes), 2Point, 3Point and Vertical
+    constructions run in native/command_core and their CREATE_CIRCLE effect in
+    native/document_adapter (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add:
+    the exact rational circle `bridge.make_circle` stores, byte for byte). Deformable,
+    AroundCurve, FitPoints, Tangent, and Orientation (at the plain Radius prompt) are
+    refused natively; the circle is then handed to the Python `CircleCmd` below (replaying
+    the lines typed so far), never approximated.
     Host glue: the sticky `Radius <r>` default is `_StickySizeMixin` state Python shares with
     Sphere/Cylinder/Cone, so the host shows it and feeds it as typed text on Enter (as Scale's
-    factor). Not projected in the native mode yet: the rubber-band preview -- none shows.
+    factor). Accepted native inputs project into `args`/mode flags so `preview.segments`
+    renders the rubber-band preview in native mode.
     """
 
     _native_command_id = native_command.COMMAND_CIRCLE
@@ -10049,25 +10123,71 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
     _RADIUS = "Radius"
     _radius = None
 
+    def _reset_native_preview(self):
+        self._reset_circle_modes()
+        self.args = []
+        self.step_index = 0
+        self.steps = list(CircleCmd.steps)
+        self.size_mode = "radius"
+        self._pending_size_value = None
+        self.pending_option = None
+        self.opt = {o.name: o.default for o in self.options if o.kind != opts.MODE}
+
     def begin(self, ctx):
         if self._native_enabled():
             self._typed = []
+            self._reset_native_preview()
             return self._native_begin(ctx)
         return super().begin(ctx)
 
     @property
     def prompt(self):
-        # MEASURED: "Radius <5.000> ( Deformable=No ...": the default is host state.
+        # MEASURED: "Radius <5.000> ( ...": the default is host state (never on "Radius/Diameter").
         base = super().prompt
-        if self._native is not None and base.startswith(self._RADIUS):
+        if self._native is not None and (base.startswith("Radius (") or base == "Radius:"):
             return f"{self._RADIUS} <{self._sticky_store()[1]:.3f}>" + base[len(self._RADIUS):]
         return base
+
+    def _project_native_preview(self, line, ctx, prev_prompt, new_prompt, msg):
+        raw = (line or "").strip()
+        if new_prompt.startswith("Start of diameter"):
+            self._points_mode, self._vertical_circle, self._locked_radius, self.args = "2Point", False, None, []
+        elif new_prompt.startswith("First point"):
+            self._points_mode, self._vertical_circle, self._locked_radius, self.args = "3Point", False, None, []
+        elif (new_prompt.startswith("Center of circle") and msg is None and not self.args
+              and raw and "vertical".startswith(raw.lower())
+              and not prev_prompt.startswith(("Radius/Diameter", "Circumference", "Area"))):
+            self._points_mode, self._vertical_circle, self._locked_radius = None, True, None
+        for prefix, mode in (("Diameter (", "diameter"), ("Radius (", "radius"),
+                             ("Circumference (", "circumference"), ("Area (", "area")):
+            if new_prompt.startswith(prefix):
+                self.size_mode = mode
+                break
+        try:
+            if (prev_prompt.startswith("Center of circle")
+                    and new_prompt.startswith(("Radius (", "Diameter (", "Circumference (", "Area ("))):
+                self.args = [parse_point(line, self._active_cplane(ctx), None)]
+            elif prev_prompt.startswith("Start of diameter") and new_prompt.startswith("End of diameter"):
+                self.args = [parse_point(line, self._active_cplane(ctx), None)]
+            elif prev_prompt.startswith("First point") and new_prompt.startswith("Second point"):
+                self.args = [parse_point(line, self._active_cplane(ctx), None)]
+            elif prev_prompt.startswith("Second point") and new_prompt.startswith("Third point"):
+                self.args.append(parse_point(line, self._active_cplane(ctx), self.args[-1] if self.args else None))
+            elif (self._vertical_circle and len(self.args) == 1 and msg is None and raw
+                  and prev_prompt.startswith(("Radius (", "Diameter ("))
+                  and new_prompt.startswith(("Radius (", "Diameter ("))):
+                self._locked_radius = parse_number(raw)
+        except ValueError:
+            pass
 
     def feed(self, text, ctx):
         if self._native is None:
             return super().feed(text, ctx)
+        prev_prompt = self._native_prompt
         line = text
-        if not (text or "").strip() and self._native_prompt.startswith(self._RADIUS):
+        if (not (text or "").strip()
+                and not getattr(self, "_vertical_circle", False)
+                and (prev_prompt.startswith("Radius (") or prev_prompt == "Radius:")):
             line = repr(float(self._sticky_store()[1]))   # MEASURED: Enter takes the default
         try:
             msg, done = super().feed(line, ctx)
@@ -10075,11 +10195,15 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
             # An option the host performs: Python takes the circle over, state replayed.
             self._native.close()
             self._native = None
+            self._reset_native_preview()
             for typed in self._typed:
                 CircleCmd.feed(self, typed, ctx)
             return CircleCmd.feed(self, text, ctx)
         self._typed.append(text)
-        if done and str(msg or "").startswith("Created") and self._radius is not None:
+        if not done:
+            self._project_native_preview(line, ctx, prev_prompt, self._native_prompt, msg)
+        elif (str(msg or "").startswith("Created") and self._radius is not None
+              and not getattr(self, "_points_mode", None)):
             self._sticky_store()[1] = abs(self._radius)   # MEASURED `_StickySizeMixin._feed`
         return msg, done
 
@@ -10110,6 +10234,26 @@ class _NativeTransformCmd(_NativeEffectCommand):
     """
 
     _native_copies = False             # Mirror's default copies; Rotate/Scale act in place
+    _native_rigid = False              # Scale's Rigid translates each object by its bbox centre
+    _native_effects = None             # subclasses with multiple effect kinds set a tuple
+
+    def _native_step(self, ctx, reply):
+        if reply.transition == native_command.EFFECT and self._native_effects is not None:
+            if reply.effect_kind not in self._native_effects:
+                self._native.close()
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+            self._native_copies = reply.effect_kind in (
+                native_command.EFFECT_COPY_TRANSFORMED,
+                native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+            )
+            self._native_rigid = reply.effect_kind in (
+                native_command.EFFECT_RIGID_TRANSFORM_OBJECTS,
+                native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+            )
+            self._native_ids = "added" if self._native_copies else "moved"
+            self._native_moved = self._native_copies
+            return self._apply_native(ctx, reply), True
+        return super()._native_step(ctx, reply)
 
     def begin(self, ctx):
         if self._native_enabled():
@@ -10142,6 +10286,12 @@ class _NativeTransformCmd(_NativeEffectCommand):
         return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
 
     def _apply_native(self, ctx, reply):
+        self._native_copies = reply.effect_kind in (
+            native_command.EFFECT_COPY_TRANSFORMED,
+            native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+        )
+        self._native_ids = "added" if self._native_copies else "moved"
+        self._native_moved = self._native_copies
         return _keeping_last_created(ctx, lambda: super(_NativeTransformCmd, self)._apply_native(ctx, reply))
 
     def _native_execute(self, module, adapter, ctx, session, reply, names):
@@ -10152,26 +10302,34 @@ class _NativeTransformCmd(_NativeEffectCommand):
                 setattr(xform, f"M{r}{c}", column[r])
         self._xform, self._defining = xform, points[4:]
         owner = ctx.model.object_registry_revision()["owner"]
-        try:
-            if not self._native_copies:
-                return module.apply_transform_objects(adapter, ctx.model.file, *session.executor_args(reply),
-                                                      owner, xform)
-            first, layer = ctx.counters.get(self.name, 0) + 1, _native_copy_layer(ctx, names)
-            if layer is None:
-                raise module.NotNative("sources on several layers")
-            done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply), owner,
-                                             self.name, first, layer, xform)
-            if done["names"]:
-                ctx.counters[self.name] = first - 1 + len(done["names"])   # as next_name would
-            self._made = (list(zip(done["added"], done["names"])), layer)
-            return done
-        except module.NotNative:
-            pass
-        # Python-owned geometry: the existing transform path performs the claimed effect.
+        if not self._native_rigid:
+            try:
+                if not self._native_copies:
+                    return module.apply_transform_objects(adapter, ctx.model.file, *session.executor_args(reply),
+                                                          owner, xform)
+                first, layer = ctx.counters.get(self.name, 0) + 1, _native_copy_layer(ctx, names)
+                if layer is None:
+                    raise module.NotNative("sources on several layers")
+                done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply), owner,
+                                                 self.name, first, layer, xform)
+                if done["names"]:
+                    ctx.counters[self.name] = first - 1 + len(done["names"])   # as next_name would
+                self._made = (list(zip(done["added"], done["names"])), layer)
+                return done
+            except module.NotNative:
+                pass
+        # Python-owned geometry (or Rigid, which translates each object by its bbox centre):
+        # the existing transform path performs the claimed effect in the same Undo record.
         previous = self._selection_names(ctx)
         ctx.select_by_names(names)
         try:
-            if self._native_copies:
+            if self._native_rigid:
+                if self._native_copies:
+                    made = _copy_set(ctx, names, lambda nm: self._rigid(xform, ctx.geom_by_name(nm)), self.name)
+                else:
+                    made = _apply_transform_to_selection(ctx, xform,
+                                                         per_object=lambda g, o: self._rigid(xform, g, o))
+            elif self._native_copies:
                 made = _copy_set(ctx, names, lambda _nm: xform, self.name)
             else:
                 made = _apply_transform_to_selection(ctx, xform)
@@ -10767,8 +10925,17 @@ class RotateCmd(_NativeTransformCmd, _AngleCmd):
     _n_axis_args = 1
     _reuse_option, _reuse_noun = "UseLastCenter", "center of rotation"
     _native_command_id = native_command.COMMAND_ROTATE
-    _native_effect = native_command.EFFECT_TRANSFORM_OBJECTS
+    _native_effect = (native_command.EFFECT_TRANSFORM_OBJECTS, native_command.EFFECT_COPY_TRANSFORMED)
     _native_ids, _native_moved = "moved", False
+
+    def _native_input(self, text, ctx):
+        if self._native_prompt.startswith("Center of rotation"):
+            m = opts.match(text, self.options)
+            if m.status == opts.BRANCH and m.option.name == self._reuse_option:
+                last = _AngleCmd._last_axis_points.get(self.name)
+                if last is not None:
+                    return native_command.INPUT_POINT, last[0]
+        return super()._native_input(text, ctx)
 
     def _native_committed(self):
         # MEASURED `_AngleCmd._commit`: UseLastCenter answers with this Rotate's centre.
@@ -11028,6 +11195,12 @@ class ScaleCmd(_NativeTransformCmd, _ScaleBase):
 
     _native_command_id = native_command.COMMAND_SCALE
     _native_effect = native_command.EFFECT_TRANSFORM_OBJECTS
+    _native_effects = (
+        native_command.EFFECT_TRANSFORM_OBJECTS,
+        native_command.EFFECT_COPY_TRANSFORMED,
+        native_command.EFFECT_RIGID_TRANSFORM_OBJECTS,
+        native_command.EFFECT_COPY_RIGID_TRANSFORMED,
+    )
     _native_ids, _native_moved = "moved", False
 
     @property
@@ -11039,14 +11212,19 @@ class ScaleCmd(_NativeTransformCmd, _ScaleBase):
         return base
 
     def feed(self, text, ctx):
-        # MEASURED `_ScaleBase._feed`: a typed factor becomes the next Enter default.
-        factor = None
+        # MEASURED `_ScaleBase._feed`: a typed factor becomes the next Enter default;
+        # Enter at the factor prompt feeds that default natively.
+        line, factor = text, None
         if self._native is not None and self._native_prompt.startswith(self.FACTOR_PROMPT[:-1]):
-            try:
-                factor = float(parse_number((text or "").strip()))
-            except ValueError:
-                pass
-        result = super().feed(text, ctx)
+            stripped = (text or "").strip()
+            if not stripped:
+                line = repr(float(self._factor_default()))
+            else:
+                try:
+                    factor = float(parse_number(stripped))
+                except ValueError:
+                    pass
+        result = super().feed(line, ctx)
         if factor is not None:
             _ScaleBase._sticky_factor[self.name] = factor
         return result
@@ -12340,6 +12518,143 @@ def _mirror_xform(origin, normal):
     return _affine(m3, origin)
 
 
+class DistributeCmd(Command):
+    """`Distribute` -- evenly space objects along an active CPlane axis.
+
+    Supports ``XAxis``, ``YAxis``, and ``ZAxis`` along the active construction
+    plane, ``Mode=Gap|Center``, and ``Spacing=Automatic``. Free ``Direction``
+    pick and ``Spacing=Distance`` are declared and refuse by name.
+
+    OURS:
+    - Bounding boxes are measured in the active CPlane frame.
+    - Sort key is the unit's bounding-box centre along the chosen axis, ties
+      broken by document order.
+    - The first and last objects (or groups) do not move; only the chosen axis
+      component changes.
+    """
+
+    name = "Distribute"
+    description = "Evenly space selected objects along a CPlane axis."
+    preselect_names = 1
+    cancel_on_empty_set = True
+    steps = [
+        ("Select objects to distribute:", OBJECTS_MULTI),
+        ("Direction:", POINT),
+    ]
+    options = (
+        opts.Option("XAxis", opts.MODE,
+                    help="Distributes objects along the active CPlane x-axis."),
+        opts.Option("YAxis", opts.MODE,
+                    help="Distributes objects along the active CPlane y-axis."),
+        opts.Option("ZAxis", opts.MODE,
+                    help="Distributes objects along the active CPlane z-axis."),
+        opts.Option("Direction", opts.MODE,
+                    help="Pick two points to define a free distribution direction."),
+        opts.Option("Mode", opts.ENUM, default="Gap",
+                    choices=("Gap", "Center"),
+                    help="Spaces by Gap between bounding boxes or Center-to-center."),
+        opts.Option("Spacing", opts.ENUM, default="Automatic",
+                    choices=("Automatic", "Distance"),
+                    help="Calculates spacing automatically or uses a fixed distance."),
+    )
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Spacing" and value == "Distance":
+            return "Distribute: Spacing=Distance is not implemented yet", True
+        return None
+
+    def on_mode(self, name, ctx):
+        if name == "Direction":
+            return "Distribute: Direction pick is not implemented yet", True
+        if name in ("XAxis", "YAxis", "ZAxis"):
+            if not self.args:
+                return f"Distribute: select objects before {name}", False
+            return self._distribute_along(ctx, name)
+        return super().on_mode(name, ctx)
+
+    def execute(self, ctx: NarwhalContext):
+        if self.opt.get("Spacing", "Automatic") != "Automatic":
+            return "Distribute: Spacing=Distance is not implemented yet", True
+        # Reaching execute via the Direction: POINT step means a free Direction pick.
+        return "Distribute: free Direction pick is not implemented yet", True
+
+    def _distribute_along(self, ctx: NarwhalContext, axis_name: str):
+        from . import analysis, bounding_boxes
+
+        if self.opt.get("Spacing", "Automatic") != "Automatic":
+            return "Distribute: Spacing=Distance is not implemented yet", True
+
+        raw_names = list(self.args[0]) if self.args and isinstance(self.args[0], list) else []
+        if not raw_names:
+            return "Distribute: Nothing selected", True
+
+        doc_objects = list(ctx.model.file.Objects)
+        doc_index = _document_name_index(doc_objects)
+        for nm in raw_names:
+            if _first_document_object(doc_index, nm) is None:
+                return f"Distribute: no object named {nm!r}", True
+
+        expanded_names = _expanded_group_names(ctx.model, raw_names)
+        wanted_low = {nm.lower() for nm in expanded_names}
+        targets = [
+            fobj for fobj in doc_objects
+            if (fobj.Attributes.Name or "").lower() in wanted_low
+        ]
+        if len(targets) < 3:
+            return (
+                "Distribute: requires at least 3 objects "
+                f"(groups count as one; got {len(targets)})"
+            ), True
+
+        world_bounds = []
+        group_lists = []
+        for fobj in targets:
+            lo, hi = analysis.bounding_box(fobj.Geometry)
+            world_bounds.append(((float(lo.X), float(lo.Y), float(lo.Z)),
+                                 (float(hi.X), float(hi.Y), float(hi.Z))))
+            group_lists.append([int(g) for g in (fobj.Attributes.GetGroupList2() or [])])
+
+        frame = self._active_cplane(ctx)
+        mode = self.opt.get("Mode", "Gap")
+        try:
+            deltas, unit_count = bounding_boxes.distribute_offsets(
+                world_bounds, group_lists, frame, axis_name, mode=mode
+            )
+        except bounding_boxes.TooFewDistributeUnitsError as exc:
+            return f"Distribute: {exc}", True
+        except (ValueError, bounding_boxes.NativeBoundingBoxError) as exc:
+            return f"Distribute: {exc}", True
+
+        try:
+            from mathutils import Matrix
+        except ImportError:
+            Matrix = None
+
+        ctx.note_change(self.name)
+        moved = 0
+        for fobj, (dx, dy, dz) in zip(targets, deltas):
+            if dx == 0.0 and dy == 0.0 and dz == 0.0:
+                continue
+            xform = _translation((dx, dy, dz))
+            old = fobj.Geometry
+            new = bridge.transform_geometry(old, xform)
+            if new is not None and new is not old:
+                ctx.model.replace_geometry(fobj.Attributes.Id, new)
+            nm = fobj.Attributes.Name or ""
+            ob = ctx.object_by_name(nm) if nm else None
+            if Matrix is not None and ob is not None and hasattr(ob, "matrix_world"):
+                mm = Matrix([
+                    (xform.M00, xform.M01, xform.M02, xform.M03),
+                    (xform.M10, xform.M11, xform.M12, xform.M13),
+                    (xform.M20, xform.M21, xform.M22, xform.M23),
+                    (xform.M30, xform.M31, xform.M32, xform.M33),
+                ])
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
+                bridge.note_display_changed(nm)
+            moved += 1
+        return f"Distributed {unit_count} item(s) along {axis_name} ({mode}; moved {moved})", True
+
+
 class MirrorCmd(_NativeTransformCmd, _TransformCmd):
     """`Mirror` -- the command behavior.
 
@@ -12377,13 +12692,41 @@ class MirrorCmd(_NativeTransformCmd, _TransformCmd):
     )
 
     _native_command_id = native_command.COMMAND_MIRROR
-    _native_effect = native_command.EFFECT_COPY_TRANSFORMED
+    _native_effect = (native_command.EFFECT_COPY_TRANSFORMED, native_command.EFFECT_TRANSFORM_OBJECTS)
     _native_ids, _native_copies = "added", True
+    _OBJECT_PROMPT = "Select planar surface for the mirror plane"
 
     def __init__(self):
         super().__init__()
         self._three = False
         self._object = False
+
+    def feed(self, text, ctx):
+        if self._native is not None and self._native_prompt.startswith(self._OBJECT_PROMPT):
+            try:
+                return _NativeEffectCommand.feed(self, text, ctx)
+            except native_command.Unsupported:
+                sel = self._selection_names(ctx)
+                name = (text or "").strip() or (sel[0] if sel else "")
+                geom = ctx.geom_by_name(name)
+                face = bridge.planar_face_shape(geom) if geom is not None else None
+                frame = bridge._occt().face_plane(face) if face is not None else None
+                if frame is None:
+                    self._native.close()
+                    self._native = None
+                    return f"Mirror: {name} is not a planar surface, so it gives no mirror plane", True
+                origin, x, y, normal = frame
+                if cplane.normalize(normal) is None:
+                    self._native.close()
+                    self._native = None
+                    return f"Mirror: {name} gives no mirror plane", True
+                plane = types.SimpleNamespace(origin=origin, xaxis=x, yaxis=y, zaxis=normal)
+                reply = self._native.feed(
+                    native_command.INPUT_POINT, "", _registry_revision(ctx),
+                    plane, coords.MODEL_UNIT, sel, origin)
+                self._native_prompt = reply.prompt
+                return self._native_step(ctx, reply)
+        return super().feed(text, ctx)
 
     def on_mode(self, name, ctx):
         if name == "Object":
@@ -13239,8 +13582,8 @@ class ProjectCmd(Command):
                     )
                     result = bridge.make_point(pt)
             else:
-                # Plane projection (shared with CPlaneZ and Direction=View);
-                # migration of `project.project_curve` to Rust is tracked in #304.
+                # Plane projection (shared with CPlaneZ and Direction=View;
+                # backed by Rust pure_core via native_project).
                 proj_dir = direction if direction_mode == "View" else None
                 if is_curve:
                     result = project.project_curve(
@@ -13926,11 +14269,10 @@ class DivideCmd(Command):
         else:
             value = raw
 
-        # bridge.sample_curve returns rhino3dm Point3d objects; the pure
-        # `divide` functions operate on plain (x, y, z) tuples, so normalise
-        # here (the only place rhino3dm meets the pure math).
+        # The pure `divide` functions operate on plain (x, y, z) tuples, the form
+        # bridge.sample_curve_xyz (Rust) returns.
         def _samples(geom):
-            return [(p.X, p.Y, p.Z) for p in bridge.sample_curve(geom, 64)]
+            return bridge.sample_curve_xyz(geom, 64)
 
         split = bool(self.opt.get("Split"))
         if split and mode == "EqualChordLength":
@@ -15240,7 +15582,7 @@ class DupBorderCmd(_DupEdgesBase):
 class PurgeCmd(Command):
     """Purge -- remove unused entries from the document.
 
-    the `Layers`, `Groups` and `Materials` options. The other seven options are DECLARED (so
+    the `Layers`, `Groups`, `Linetypes` and `Materials` options. The other six options are DECLARED (so
     the command's option list is faithful) but NOT built: picking one REFUSES
     by name (the explicit-refusal policy -- an unimplemented thing must never look implemented) rather
     than silently purging nothing or purging the wrong thing.
@@ -15267,7 +15609,7 @@ class PurgeCmd(Command):
     """
 
     name = "Purge"
-    description = "Purge unused layers, groups or materials (the other unused types are not implemented)."
+    description = "Purge unused layers, groups, linetypes or materials (the other unused types are not implemented)."
     steps = []
     records_undo = True        # deleting layers is a document change
     options = (
@@ -15299,12 +15641,12 @@ class PurgeCmd(Command):
         return ("Purge: choose what to purge "
                 "(Annotation Styles / Bitmaps / Block Definitions / Environments / "
                 "Groups / Hatch Patterns / Layers / Linetypes / Materials / Textures). "
-                "Only Layers, Groups and Materials are implemented."), False
+                "Only Layers, Groups, Linetypes and Materials are implemented."), False
 
     def execute(self, ctx):
         # A bare Enter with no option: nothing was chosen. Say so by name rather
         # than guessing (the explicit-refusal policy) -- a bare `Purge` must not purge everything.
-        return ("Purge: no type chosen; only the Layers, Groups and Materials options are implemented "
+        return ("Purge: no type chosen; only the Layers, Groups, Linetypes and Materials options are implemented "
                 "(the other types are not built yet)"), True
 
     def on_mode(self, name, ctx):
@@ -15323,19 +15665,13 @@ class PurgeCmd(Command):
         return f"Purge: the {name} option is not implemented yet", True
 
     def _purge_linetypes(self, ctx):
-        """Detect unused linetypes (Rust); deleting them is refused by name, document untouched.
-
-        MEASURED (rhino3dm 8.35): `Linetypes.Delete` plus a rewrite keeps every surviving
-        reference correct, but reading a table entry's id needs a `Linetype` wrapper whose
-        release crashes the process, and the Undo snapshot carries no linetype table, so
-        one Undo could not bring a purged linetype back."""
-        unused = ctx.model.unused_linetype_indices()
-        if not unused:
+        """Delete the linetypes no object or layer uses (Rust decides which and reads/restores
+        the table without Python `Linetype` wrappers; see `model.purge_unused_linetypes`).
+        One Undo step; nothing unused records nothing."""
+        if not ctx.model.unused_linetype_indices():
             return "Purge Linetypes: no unused linetypes to delete", True
-        return (f"Purge Linetypes: {len(unused)} unused linetype(s) found, none deleted -- "
-                "deleting linetype table entries is not implemented yet (this rhino3dm build "
-                "crashes when a linetype entry is released, and the Undo snapshot cannot "
-                "restore the linetype table)"), True
+        ctx.note_change(self.name)
+        return f"Purged {ctx.model.purge_unused_linetypes()} unused linetype(s)", True
 
     def _purge_materials(self, ctx):
         """Delete the materials no object or layer uses (Rust decides which; see
@@ -16402,31 +16738,28 @@ def _degree_refusal(geom):
 
 
 class ChangeDegreeCmd(Command):
-    """`ChangeDegree` -- the command behavior. raise a curve's degree.
+    """`ChangeDegree` -- raise a curve's degree (exact) or lower it (tolerance-checked approximation).
 
-    (`the command reference ChangeDegree`): Steps: "Select the objects. Type a degree
-    value. For surfaces type values in the u and v directions." Options: `Deformable`
-    (Yes/No) and `SubCrv`. With `Deformable` OFF (the default), the reference CAD application: if the current
-    degree is LESS than requested it keeps the SAME geometry and parameterization and
-    just adds knot multiplicity (an exact raise); if the current degree is GREATER than
-    requested it is an APPROXIMATION. So raising is exact and lowering is not -- which
-    is why this command RAISES via `NurbsCurve.IncreaseDegree` (present, exact,
-    mutates in place) and REFUSES LOWERING BY NAME (the explicit-refusal policy: an unimplemented thing must
-    never look implemented).
+    (`the command reference ChangeDegree`, `commands/changedegree.htm`): Steps:
+    "Select the objects. Type a degree value. For surfaces type values in the u and v
+    directions." Options: `Deformable` (Yes/No) and `SubCrv`. With `Deformable` OFF
+    (the default): if the current degree is LESS than requested it keeps the SAME
+    geometry and parameterization and adds knot multiplicity (an exact raise via
+    `NurbsCurve.IncreaseDegree`); if the current degree is GREATER than requested, the
+    new curve is a tolerance-checked approximation with simple interior knots
+    (`native_curve_degree.lower_degree_approx`, implemented in Rust `pure_core`). If the
+    knot budget cannot meet the document tolerance, lowering is refused by name with no
+    document change.
 
-    THE MASTER RULE (as with ): a curve with an analytic master is refused
-    by name, because `IncreaseDegree` would change only the display proxy and leave the
-    OCCT master at the old degree -- the stale-master failure `bridge.transform_geometry`
-    exists to prevent (audit gate 5).
+    THE MASTER RULE: a curve with an analytic master is refused by name, because
+    changing only the display proxy would leave the OCCT master behind (audit gate 5).
 
-    The `SubCrv` option is not implemented (it degree-changes one span of a curve) and is
-    therefore not declared, so it reports "not implemented yet" instead of silently
-    ignoring it. The `Deformable` option is the approximation toggle, which this command
-    refuses by name, so it is likewise not declared.
+    The `SubCrv` and `Deformable` options are not implemented yet and are therefore not
+    declared, so they report "not implemented yet" instead of being silently ignored.
     """
 
     name = "ChangeDegree"
-    description = "Raise a curve's degree (exact); lowering is an approximation."
+    description = "Change a curve's degree (exact raise; tolerance-checked approximation when lowering)."
     # Step 0: the objects (a set, ). Step 1: the requested degree (a typed number).
     steps = [("Select the objects:", OBJECTS_MULTI), ("Degree:", NUMBER)]
     preselect_names = 1
@@ -16464,6 +16797,7 @@ class ChangeDegreeCmd(Command):
             plan.append((name, geom,
                          None if geom is None else _degree_refusal(geom)))
         changed = 0
+        replaced = []
         lines = []
         for name, geom, refusal in plan:
             if geom is None:
@@ -16473,10 +16807,29 @@ class ChangeDegreeCmd(Command):
             else:
                 current = int(geom.Degree)
                 if current > target:
-                    # LOWERING is an approximation (Deformable=No is the default, but the
-                    # approximation is the same) -- refuse by name, do not approximate.
-                    lines.append(f"{name}: lowering the degree from {current} to {target} "
-                                 f"is an approximation -- not implemented yet")
+                    from . import native_curve_degree
+
+                    tol = _document_tolerance(ctx)
+                    try:
+                        lowered, max_dev = native_curve_degree.lower_degree_approx(
+                            geom, target, tol
+                        )
+                    except ValueError as exc:
+                        lines.append(f"{name}: ChangeDegree: {exc}")
+                        continue
+                    oid = ctx.model.object_id_by_name(name)
+                    if oid is None:
+                        lines.append(f"{name}: no object by that name")
+                        continue
+                    if changed == 0:
+                        ctx.note_change(self.name)   # capture "before" before the 1st change
+                    ctx.model.replace_geometry(oid, lowered)
+                    replaced.append((oid, name))
+                    lines.append(
+                        f"{name}: ChangeDegree: degree {current} -> {target}, "
+                        f"max deviation {max_dev:g} (tolerance {tol:g})"
+                    )
+                    changed += 1
                 elif current == target:
                     lines.append(f"{name}: already degree {current} (nothing to raise)")
                 else:
@@ -16485,6 +16838,21 @@ class ChangeDegreeCmd(Command):
                     geom.IncreaseDegree(target)      # exact, in place,
                     lines.append(f"{name}: degree raised {current} -> {target}")
                     changed += 1
+        if replaced:
+            try:
+                selected = [ob.name for ob in ctx.selected_objects()]
+            except Exception:  # noqa: BLE001
+                selected = []
+            bridge.refresh_display_objects(
+                ctx,
+                {
+                    "removed": {oid: nm for oid, nm in replaced},
+                    "added": [oid for oid, _ in replaced],
+                },
+            )
+            bridge.note_display_changed([nm for _, nm in replaced])
+            if selected and hasattr(ctx, "select_by_names"):
+                ctx.select_by_names(selected)
         head = f"{changed} object{'s' if changed != 1 else ''} changed"
         if changed < len(names):
             head += f" -- {len(names) - changed} not changed"
@@ -19103,61 +19471,80 @@ class BlendCrvCmd(Command):
 
 
 # ---------------------------------------------------------------------------
-# Rebuild (curves)
+# Rebuild (curves and single untrimmed NURBS surfaces)
 # ---------------------------------------------------------------------------
 
 class RebuildCmd(Command):
-    """`Rebuild` (curves) -- the command behavior (`rebuild.py` holds the fit).
+    """`Rebuild` (curves and single untrimmed NURBS surfaces) -- the command behavior
+    (`rebuild.py` + `native/pure_core/src/fit.rs` hold the fit).
 
-    The graphical Rebuild opens a dialog after selection; -Rebuild retains these prompts. Prompt and report are
-    the command UI's: "Select curves to rebuild", "Maximum deviation = %g". Options:
-    `PointCount`, `Degree` (up to 11; "Point count = Degree + 1" kept automatically --
-    whichever was set last wins, as the help describes), `DeleteInput`, `CurrentLayer`,
-    `PreserveTangents`. Not filled from a preselection at start, so the options can be set
-    at the prompt first; Enter confirms the selection. Surfaces are REFUSED by name.
-
-    flagged: an option left unset takes the curve's OWN value (the reference CAD application's dialog starts
-    from its last-used values, which we do not keep); DeleteInput defaults to Yes.
+    The graphical Rebuild opens a dialog after selection; -Rebuild retains these prompts.
+    Options: `PointCount`/`Degree` for curves, `PointCountU`/`PointCountV`/`DegreeU`/`DegreeV`
+    for surfaces (up to 11; "Point count = Degree + 1" kept automatically -- whichever was
+    set last wins), `DeleteInput`, `CurrentLayer`, `PreserveTangents` (open curves).
+    Trimmed surfaces, polysurfaces, solids with analytic masters, and extrusions are
+    refused by name without modifying the document.
     """
 
     name = "Rebuild"
-    description = "Rebuild curves to a degree and control-point count."
-    steps = [("Select curves to rebuild:", OBJECTS_MULTI)]
+    description = "Rebuild curves or untrimmed NURBS surfaces to a degree and control-point count."
+    steps = [("Select curves or surfaces to rebuild:", OBJECTS_MULTI)]
     options = (
         opts.Option("PointCount", opts.VALUE, value_kind="number",
-                    help="The number of control points in the result."),
+                    help="The number of control points in the result (curves)."),
         opts.Option("Degree", opts.VALUE, value_kind="number",
-                    help="The degree of the result (up to 11)."),
+                    help="The degree of the result (up to 11; curves)."),
+        opts.Option("PointCountU", opts.VALUE, value_kind="number",
+                    help="The number of U control points in the result (surfaces)."),
+        opts.Option("PointCountV", opts.VALUE, value_kind="number",
+                    help="The number of V control points in the result (surfaces)."),
+        opts.Option("DegreeU", opts.VALUE, value_kind="number",
+                    help="The U degree of the result (up to 11; surfaces)."),
+        opts.Option("DegreeV", opts.VALUE, value_kind="number",
+                    help="The V degree of the result (up to 11; surfaces)."),
         opts.Option("DeleteInput", opts.TOGGLE, default=True,
                     help="Deletes the original geometry."),
         opts.Option("CurrentLayer", opts.TOGGLE, default=False,
                     help="Creates the new objects on the current layer."),
         opts.Option("PreserveTangents", opts.TOGGLE, default=False,
-                    help="Matches the input end tangents (open, degree >= 2, 4+ points)."),
+                    help="Matches the input end tangents (open curves, degree >= 2, 4+ points)."),
     )
+
+    _COUNT_PAIRS = {
+        "PointCount": ("PointCount", "Degree", "_last_set", "PointCount"),
+        "Degree": ("PointCount", "Degree", "_last_set", "Degree"),
+        "PointCountU": ("PointCountU", "DegreeU", "_last_set_u", "PointCount"),
+        "DegreeU": ("PointCountU", "DegreeU", "_last_set_u", "Degree"),
+        "PointCountV": ("PointCountV", "DegreeV", "_last_set_v", "PointCount"),
+        "DegreeV": ("PointCountV", "DegreeV", "_last_set_v", "Degree"),
+    }
 
     def __init__(self):
         super().__init__()
         self._last_set = "Degree"
+        self._last_set_u = "Degree"
+        self._last_set_v = "Degree"
 
     def on_option_set(self, option, value, ctx):
         from . import rebuild
 
-        if option.name not in ("PointCount", "Degree"):
+        spec = self._COUNT_PAIRS.get(option.name)
+        if spec is None:
             return None
+        count_key, deg_key, attr, role = spec
         if value is None or value != int(value) or value < 1:
             self.opt[option.name] = None
             return f"Rebuild: {option.name} must be a whole number of at least 1", False
-        if option.name == "Degree" and value > rebuild.MAX_DEGREE:
-            self.opt["Degree"] = None
+        if role == "Degree" and value > rebuild.MAX_DEGREE:
+            self.opt[option.name] = None
             return f"Rebuild: degree can be at most {rebuild.MAX_DEGREE}", False
-        self._last_set = option.name
-        n, p = self.opt.get("PointCount"), self.opt.get("Degree")
+        setattr(self, attr, role)
+        n, p = self.opt.get(count_key), self.opt.get(deg_key)
         if n is not None and p is not None:
-            n2, p2 = rebuild.normalize_counts(n, p, self._last_set)
-            self.opt["PointCount"], self.opt["Degree"] = n2, p2
+            n2, p2 = rebuild.normalize_counts(n, p, role)
+            self.opt[count_key], self.opt[deg_key] = n2, p2
             if (n2, p2) != (int(n), int(p)):
-                return (f"Rebuild: PointCount={n2} Degree={p2} (Point count = Degree + 1, "
+                return (f"Rebuild: {count_key}={n2} {deg_key}={p2} (Point count = Degree + 1, "
                         f"kept automatically)"), False
         return f"Rebuild: {option.name}={int(value)}", False
 
@@ -19169,6 +19556,46 @@ class RebuildCmd(Command):
             count -= n.Degree if n.IsPeriodic else 1     # "one less point"
         return count, n.Degree
 
+    @staticmethod
+    def _own_surface_counts(srf):
+        ns = srf if isinstance(srf, r3.NurbsSurface) else srf.ToNurbsSurface()
+        nu, nv = ns.Points.CountU, ns.Points.CountV
+        pu, pv = ns.Degree(0), ns.Degree(1)
+        if ns.IsClosed(0):
+            nu -= pu if ns.IsPeriodic(0) else 1
+        if ns.IsClosed(1):
+            nv -= pv if ns.IsPeriodic(1) else 1
+        return nu, pu, nv, pv
+
+    @staticmethod
+    def _classify_surface(geom):
+        """Return ``(NurbsSurface, None)`` for a single untrimmed surface, or ``(None, reason)``."""
+        if isinstance(geom, r3.Extrusion):
+            return None, "rebuilding extrusion objects is not implemented yet"
+        if isinstance(geom, r3.Brep):
+            kernel = bridge._kernel()
+            has_master = (kernel.master_of(geom) is not None
+                          or kernel.recipe_of(geom) is not None)
+            if has_master:
+                kind = "solids" if geom.IsSolid else "surfaces"
+                return None, f"rebuilding {kind} with an analytic master is not implemented yet"
+            if geom.IsSolid:
+                return None, "rebuilding solids is not implemented yet"
+            if len(geom.Faces) != 1:
+                return None, "rebuilding polysurfaces is not implemented yet"
+            if not geom.IsSurface:
+                return None, "rebuilding trimmed surfaces is not implemented yet"
+            ns = geom.Faces[0].ToNurbsSurface()
+            if ns is None:
+                return None, "this surface has no NURBS form to rebuild"
+            return ns, None
+        if isinstance(geom, r3.Surface):
+            ns = geom if isinstance(geom, r3.NurbsSurface) else geom.ToNurbsSurface()
+            if ns is None:
+                return None, "this surface has no NURBS form to rebuild"
+            return ns, None
+        return None, f"rebuilding {type(geom).__name__} is not implemented yet"
+
     def execute(self, ctx: NarwhalContext):
         from . import rebuild
 
@@ -19177,38 +19604,76 @@ class RebuildCmd(Command):
         if callable(opener):
             self._dialog_opener = None
             return opener(self, ctx)
-        done, worst, skipped, notes, made = 0, 0.0, [], [], []
+        done_curves, done_surfaces, worst = 0, 0, 0.0
+        skipped, notes, made = [], [], []
+        current = bool(self.opt.get("CurrentLayer"))
+        delete_input = bool(self.opt.get("DeleteInput", True))
         for nm in names:
             geom = ctx.geom_by_name(nm)
-            if not isinstance(geom, r3.Curve):
-                skipped.append(f"{nm} (rebuilding surfaces is not implemented yet)")
+            if geom is None:
+                skipped.append(f"{nm} (not found)")
                 continue
-            own_n, own_p = self._own_counts(geom)
-            n = self.opt.get("PointCount") or own_n
-            p = self.opt.get("Degree") or own_p
-            n, p = rebuild.normalize_counts(n, p, self._last_set)
+            if isinstance(geom, r3.Curve):
+                own_n, own_p = self._own_counts(geom)
+                n = self.opt.get("PointCount") or own_n
+                p = self.opt.get("Degree") or own_p
+                n, p = rebuild.normalize_counts(n, p, self._last_set)
+                try:
+                    out, info = rebuild.rebuild_curve(geom, n, p,
+                                                      bool(self.opt.get("PreserveTangents")))
+                except ValueError as e:
+                    skipped.append(f"{nm} ({e})")
+                    continue
+                notes += info["notes"]
+                worst = max(worst, info["deviation"])
+                if delete_input and not current:
+                    made += _replace_curve(ctx, nm, [out])
+                else:
+                    if delete_input:
+                        _replace_curve(ctx, nm, [])
+                    _n, new = ctx.add_geometry(out, "Curve",
+                                               None if current else _layer_index_of(ctx, nm))
+                    made.append(new)
+                done_curves += 1
+                continue
+            ns, reason = self._classify_surface(geom)
+            if reason is not None:
+                skipped.append(f"{nm} ({reason})")
+                continue
+            own_nu, own_pu, own_nv, own_pv = self._own_surface_counts(ns)
+            nu = self.opt.get("PointCountU") or own_nu
+            pu = self.opt.get("DegreeU") or own_pu
+            nv = self.opt.get("PointCountV") or own_nv
+            pv = self.opt.get("DegreeV") or own_pv
+            nu, pu = rebuild.normalize_counts(nu, pu, self._last_set_u)
+            nv, pv = rebuild.normalize_counts(nv, pv, self._last_set_v)
             try:
-                out, info = rebuild.rebuild_curve(geom, n, p,
-                                                  bool(self.opt.get("PreserveTangents")))
+                out_srf, info = rebuild.rebuild_surface(ns, nu, pu, nv, pv)
             except ValueError as e:
                 skipped.append(f"{nm} ({e})")
                 continue
+            out_geom = r3.Brep.CreateFromSurface(out_srf) if isinstance(geom, r3.Brep) else out_srf
+            if out_geom is None or not out_geom.IsValid:
+                skipped.append(f"{nm} (the rebuilt surface is not valid)")
+                continue
             notes += info["notes"]
             worst = max(worst, info["deviation"])
-            current = bool(self.opt.get("CurrentLayer"))
-            if self.opt.get("DeleteInput", True) and not current:
-                made += _replace_curve(ctx, nm, [out])      # the original's layer
+            if delete_input and not current:
+                made += _replace_curve(ctx, nm, [out_geom], base="Surface")
             else:
-                if self.opt.get("DeleteInput", True):
-                    _replace_curve(ctx, nm, [])
-                _n, new = ctx.add_geometry(out, "Curve",
+                if delete_input:
+                    _replace_curve(ctx, nm, [], base="Surface")
+                _n, new = ctx.add_geometry(out_geom, "Surface",
                                            None if current else _layer_index_of(ctx, nm))
                 made.append(new)
-            done += 1
+            done_surfaces += 1
+        done = done_curves + done_surfaces
         if not done:
             return "Rebuild: nothing rebuilt" + (
                 " -- " + "; ".join(skipped) if skipped else ""), True
-        msg = (f"Rebuilt {done} curve(s) -> {', '.join(made)}. Maximum deviation = "
+        kind_label = ("curve(s)" if done_surfaces == 0
+                      else "surface(s)" if done_curves == 0 else "object(s)")
+        msg = (f"Rebuilt {done} {kind_label} -> {', '.join(made)}. Maximum deviation = "
                f"{worst:g}")
         if notes:
             msg += " (" + "; ".join(sorted(set(notes))) + ")"
@@ -23561,7 +24026,7 @@ def _build_registry():
                 MoveCmd, RotateCmd, ScaleCmd, CopyCmd, ArrayLinearCmd,
                 CopyToClipboardCmd, CutCmd, PasteCmd,
                 Rotate3DCmd, Scale1DCmd, Scale2DCmd, OrientCmd, Orient3PtCmd,
-                ArrayPolarCmd, MirrorCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
+                ArrayPolarCmd, MirrorCmd, DistributeCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
                 ProjectCmd, ProjectToCPlaneCmd, ExtendCmd, DivideCmd, ExtractWireframeCmd,
                 SelectCmd, ZoomCmd,
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,

@@ -55,6 +55,7 @@ from . import ui_icon_data
 from . import ai_transport
 from . import ai_settings_popup
 from . import textfield
+from . import native_text_layout
 from . import glyphs
 from . import shell_popup
 from . import selection_menu
@@ -64,6 +65,7 @@ from . import grid_render
 from . import theme_bindings
 from . import preferences
 from . import native_curve_pass
+from . import native_cmdbar
 from . import edge_handles
 from . import extrude_preview
 from . import sessionlog
@@ -79,6 +81,7 @@ from . import select
 from . import native_selection
 from . import native_pure
 from . import native_keymap_policy as _keymap_policy
+from . import native_viewport_chrome as _vchrome
 # SUB-OBJECT selection (Ctrl+Shift+click). A different chord and a different rule
 # from object selection -- the same chord both selects and deselects, so it
 # TOGGLES -- which is why it is not folded into `select.py`.
@@ -99,6 +102,7 @@ from . import pointdisplay
 # so every row of the table is unit-testable without Blender
 # (spike/test_navigate.py).
 from . import navigate as nav
+from . import native_navigation as _native_nav
 # view quaternions + the pure quaternion->label mapping live in the
 # bpy-free `views` module so the label logic is unit-testable without Blender.
 # Re-exported here for existing callers (tests, _assign_four_views).
@@ -119,6 +123,7 @@ from . import osnap
 from . import bridge
 from . import kernel
 from . import native_gumball_frame
+from . import native_orbit_pivot
 from . import grid_settings as grid_store
 # the Gumball transform widget. Its placement, drawable geometry,
 # hit-testing and drag math are all pure and live in `gumball` (unit-tested by
@@ -387,6 +392,10 @@ def _draw_centered_panel_text(rect, text, size, color):
     width, height = blf.dimensions(_DEFAULT_FONT_ID, text)
     _draw_text((rect[0]+rect[2]-width)/2, (rect[1]+rect[3]-height)/2,
                text, size, color)
+
+
+#: Persistent native single-line text layout session for the command bar (#213).
+_command_field_layout = native_text_layout.SingleLineTextLayout()
 
 
 def _text_width(text, size=13.0, font_id=_DEFAULT_FONT_ID) -> float:
@@ -1452,8 +1461,26 @@ def _tag_redraw_viewports():
 
 _option_boxes = []        # [(option_name, x0, x1)] in bar-region coords
 _option_line_y = 0        # the y of the prompt line those boxes sit on
+_cmdbar_layout = None     # lazy native_cmdbar.CmdbarLayout
+_cmdbar_snapshot = None   # last published native console snapshot
 _completion_rows = []     # [(command_name, y)] in bar-region coords
 _completion_index = 0     # which candidate the highlight points at (row index)
+
+
+def _get_cmdbar_layout():
+    global _cmdbar_layout
+    if _cmdbar_layout is None:
+        _cmdbar_layout = native_cmdbar.CmdbarLayout()
+    return _cmdbar_layout
+
+
+def _hit_cmdbar_option(rx, ry):
+    """Hit-test an option on the last published native console snapshot."""
+    snap = _cmdbar_snapshot
+    if snap is None:
+        return None
+    hit = snap.hit(rx, ry)
+    return hit["name"] if hit["kind"] == native_cmdbar.HIT_OPTION else None
 
 
 def _set_option_boxes(boxes, line_y=0):
@@ -1534,15 +1561,13 @@ def _click_command_bar(win_x, win_y):
         app_state.feed_line(name)
         return True
 
-    # 2. an option on the prompt line? Require the click to be on that line
-    #  vertically as well, so a click far above cannot trigger an option.
-    if _option_line_y - 2 <= ry < _option_line_y + cmdbar.LINE_H:
-        opt_name = cmdbar.hit_option(rx, _option_boxes)
-        if opt_name is not None:
-            line = _option_click_line(app_state.active_command, opt_name)
-            app_state.history.append("> " + line)
-            app_state.feed_line(line)
-            return True
+    # 2. an option on the prompt line? Hit-test the immutable native console snapshot.
+    opt_name = _hit_cmdbar_option(rx, ry)
+    if opt_name is not None:
+        line = _option_click_line(app_state.active_command, opt_name)
+        app_state.history.append("> " + line)
+        app_state.feed_line(line)
+        return True
     return False
 
 
@@ -2211,146 +2236,95 @@ def draw_command_bar(context=None):
         # background: the design's dark frame
         fill(0, 0, w, h, CMD_BG)
 
-        line_h = cmdbar.LINE_H
-        pad_x, pad_y = cmdbar.PAD_X, cmdbar.PAD_Y
-        font_size = _fpx(13.0)        # the interface scale
-
+        scale = _ui_scale()
+        font_size = _fpx(13.0)
+        input_font = _fpx(design.CONSOLE_INPUT_FONT)
+        margin = _fpx(design.COMMAND_MARGIN)
         st = app_state
-        # THE TOOLBAR TAB ROW takes the top of this region. the reference CAD application draws all sixteen
-        # tab names on their own row with the button row against it. `INFO_HT_tool_header`
-        # is None, so Blender will
-        # not give this area a second header to put them in. The command bar's own
-        # layout is therefore computed against a REDUCED height, which costs it one
-        # history line and nothing else -- the prompt is pinned to the bottom.
-        #
-        # Keep `cmdbar.command_bar_layout` independent of toolbar chrome; passing it the
-        # reduced drawable height is sufficient.
-        #
-        # int is LOAD-BEARING. TAB_ROW_H is a float, and a float height makes
-        # `command_bar_layout`'s `usable // line_h` a float, which reaches `range`
-        # and raises TypeError. This draw handler is wrapped in try/finally, so the
-        # exception killed every line AFTER the tab row and the bar rendered as a
-        # blank white box with the tabs above it -- caught by the "command bar draws
-        # its text" pixel gate, not by anything structural.
         tab_row_h = _draw_toolbar_tab_row(shader, w, h, font_size)
-        # The console: a rounded, framed two-line panel inset below the category row
-        # (UI design: 65 px, 5 px margins, 6 px radius).
-        gap = _fpx(design.COMMAND_MARGIN) * 2
-        box_top = h - tab_row_h - gap / 2.0
-        if box_top - gap / 2.0 > 8:
-            _draw_round_rect(shader, gap / 2.0, gap / 2.0, w - gap / 2.0, box_top,
-                             _fpx(design.RADIUS), CMD_BOX_BG, border=CMD_BOX_BORDER)
-        pad_x = _fpx(10) + gap / 2.0
-        pad_y = pad_y + int(gap / 2.0) + 2
 
-        # The prompt is PINNED to the bottom line and history scrolls above it.
-        # Previously history was allowed every line that fit and the prompt was
-        # drawn one line below the last of them, so once history filled the bar
-        # the prompt fell off the bottom and the user could not see what they
-        # were typing. The arithmetic now lives in the bpy-free cmdbar module so
-        # a headless test can cover it (draw handlers never run under -b).
-        # Two real console lines, regardless of the amount of accumulated history.
-        console_h = max(0, box_top - gap / 2.0)
-        prompt_y = gap / 2.0 + console_h * 0.25 - _fpx(4)
-        history_ys = [gap / 2.0 + console_h * 0.75 - _fpx(4)]
-        max_history = 1
-        if _input_active:
-            shader.bind()
-            fill(gap, gap / 2.0 + 1, w - gap, gap / 2.0 + _fpx(2),
-                 design.rgb01(design.CONSOLE_FOCUS))
-
-        # ---- autocomplete candidates ---------------------------
-        # The list is NO LONGER DRAWN IN THE BAR. Verified: the bar's WINDOW region is
-        # 60 px, which fits exactly ONE candidate row, so a fuzzy list of four was
-        # being truncated to its first entry and the feature was invisible. the reference CAD application's
-        # list FLOATS over the viewport beside the command line, so ours does too --
-        # see `draw_completion_overlay`.
-        #
-        # `shown_names` survives as an empty set because the prompt block below still
-        # reads it. With the list gone from the bar it covers nothing, so empty is the
-        # correct value rather than a stub.
-        shown_names = set()
-
-        # ---- history --------------------------------------------------------
-        # the candidate list used to BORROW these rows, so any history line it
-        # covered was skipped. The list floats over the viewport now and covers
-        # nothing here, so every visible history line draws. Leaving the old
-        # `if rows and ...` guard behind was a NameError on every single draw -- the
-        # bar rendered as a plain white rectangle with no text at all, which is
-        # exactly what the "command bar draws its text" gate caught.
-        for line, line_y in zip(cmdbar.visible_history(st.history, max_history),
-                                history_ys):
-            _draw_text(pad_x, line_y, line, font_size, CMD_HISTORY)
-
-        # ---- the prompt line, drawn PIECE BY PIECE so options are clickable --
-        # the reference CAD application's bracketed options are buttons. Building the line from labelled
-        # segments (options.prompt_segments) means the boxes we hit-test are
-        # measured from the very same glyphs we draw -- they cannot drift.
         cmd = st.active_command
-        boxes = []
-        x = float(pad_x)
         if cmd is not None:
-            segments = _prompt_segments_for(cmd)
-            # the MODE options in effect are UNDERLINED
+            segments = list(_prompt_segments_for(cmd))
             try:
                 in_use = set(cmd.active_modes())
             except Exception:  # noqa: BLE001
                 in_use = set()
-            # Activation letters are AUTO-ASSIGNED per option set (first free
-            # alphabetic letter in each name: 2Point->P, 3Point->O, Diameter->I
-            # after Deformable took D). The matcher uses the SAME map, so the
-            # ambered letter is always the one that works. ENUM value-choices
-            # are not in the map and keep their first letter.
-            try:
-                opt_keys = opts.assign_keys(getattr(cmd, "options", ()))
-            except Exception:  # noqa: BLE001
-                opt_keys = {}
-            for text_part, opt_name in segments:
-                x0 = x
-                width = _text_width(text_part, font_size)
-                if opt_name is not None:
-                    boxes.append((opt_name, x0, x0 + width))
-                    # The activation letter in the accent colour: the option's
-                    # assigned key -- mid-word when an earlier sibling claimed
-                    # the first letter (the O in "3Point") -- or the segment's
-                    # first letter for value choices. The hit-box above still
-                    # covers the WHOLE segment, so clicking is unchanged.
-                    ink = design.rgb01(design.ACCENT) if opt_name == _option_hover else CMD_TEXT
-                    _draw_text(x0, prompt_y, text_part, font_size, ink)
-                    if opt_name in in_use:
-                        shader.bind()
-                        fill(x0, prompt_y - 3, x0 + width, prompt_y - 1.5, ink)
-                else:
-                    _draw_text(x0, prompt_y, text_part, font_size, CMD_TEXT)
-                x += width
-            # a trailing space before the typed text, as the old single-string
-            # prompt had (state.prompt appended one)
-            x += _text_width(" ", font_size)
+            trailing_space = _text_width(" ", font_size)
         else:
-            head = "Command: "
-            _draw_text(x, prompt_y, head, font_size, CMD_TEXT)
-            x += _text_width(head, font_size)
-        _set_option_boxes(boxes, prompt_y)
+            segments = [("Command: ", None)]
+            in_use = ()
+            trailing_space = 0.0
 
-        # Editing and paint share one caret/selection, even when autocomplete or
-        # command execution replaces the input buffer externally.
         field = shell_input.sync(st.input_buffer)
-        input_font = _fpx(design.CONSOLE_INPUT_FONT)
-        selected = field.selection()
-        if selected is not None:
-            left, right = selected
-            _alpha_blend()
-            shader.bind()
-            fill(x + _text_width(field.text[:left], input_font), prompt_y - 2,
-                 x + _text_width(field.text[:right], input_font), prompt_y + input_font,
-                 design.rgb01(design.ACCENT_SOFT))
-        _draw_text(x, prompt_y, field.text, input_font, design.rgb01(design.CONSOLE_INPUT))
-        x += _text_width(field.text[:field.caret], input_font)
+        caret_x, sel_range = _command_field_layout.layout_field(
+            field,
+            size=input_font,
+            dpi_scale=_ui_scale(),
+            font_id=_DEFAULT_FONT_ID,
+        )
 
-        # caret (block after the input text), placed by real measured width
-        if _input_active:
-            shader.bind()
-            fill(x + 1, prompt_y - 2, x + _fpx(1.5), prompt_y + _fpx(12), CMD_CURSOR)
+        global _cmdbar_snapshot
+        snap = _get_cmdbar_layout().publish_console(
+            width=w,
+            height=h,
+            scale=scale,
+            tab_row_h=tab_row_h,
+            console_margin=margin,
+            input_font=input_font,
+            option_band_h=float(cmdbar.LINE_H),
+            history_count=len(st.history),
+            segments=segments,
+            measure=lambda text: _text_width(text, font_size),
+            active_modes=in_use,
+            hovered_option=_option_hover,
+            trailing_space=trailing_space,
+            input_active=_input_active,
+            selection_range=sel_range,
+            caret_x=caret_x,
+        )
+        _cmdbar_snapshot = snap
+        items = snap.read_items()
+        boxes = [
+            (snap.option_names[it["index"]], it["rect"][0], it["rect"][2])
+            for it in items
+            if it["kind"] == native_cmdbar.ITEM_OPTION_SEGMENT
+        ]
+        _set_option_boxes(boxes, snap.prompt_y)
+
+        accent_ink = design.rgb01(design.ACCENT)
+        for it in items:
+            kind = it["kind"]
+            r = it["rect"]
+            if kind == native_cmdbar.ITEM_CONSOLE_BOX:
+                _draw_round_rect(shader, r[0], r[1], r[2], r[3],
+                                 _fpx(design.RADIUS), CMD_BOX_BG, border=CMD_BOX_BORDER)
+            elif kind == native_cmdbar.ITEM_FOCUS_LINE:
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], design.rgb01(design.CONSOLE_FOCUS))
+            elif kind == native_cmdbar.ITEM_HISTORY_ROW:
+                idx = it["index"]
+                if 0 <= idx < len(st.history):
+                    _draw_text(r[0], r[1], st.history[idx], font_size, CMD_HISTORY)
+            elif kind == native_cmdbar.ITEM_TEXT_SEGMENT:
+                idx = it["index"]
+                if 0 <= idx < len(segments):
+                    ink = accent_ink if (it["flags"] & native_cmdbar.ITEM_FLAG_HIGHLIGHTED) else CMD_TEXT
+                    ur = it["unclipped_rect"]
+                    _draw_text(ur[0], ur[1], segments[idx][0], font_size, ink)
+            elif kind == native_cmdbar.ITEM_MODE_UNDERLINE:
+                ink = accent_ink if (it["flags"] & native_cmdbar.ITEM_FLAG_HIGHLIGHTED) else CMD_TEXT
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], ink)
+            elif kind == native_cmdbar.ITEM_SELECTION_RECT:
+                _alpha_blend()
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], design.rgb01(design.ACCENT_SOFT))
+            elif kind == native_cmdbar.ITEM_INPUT_TEXT:
+                _draw_text(r[0], r[1], field.text, input_font, design.rgb01(design.CONSOLE_INPUT))
+            elif kind == native_cmdbar.ITEM_CARET_RECT:
+                shader.bind()
+                fill(r[0], r[1], r[2], r[3], CMD_CURSOR)
     finally:
         # never leak blend state back into Blender's own drawing
         gpu.state.blend_set(prev_blend)
@@ -2630,22 +2604,19 @@ def draw_viewport_label(context=None):
             text_w = LABEL_FONT_SIZE * 0.6 * len(label)
             text_h = LABEL_FONT_SIZE
 
-        # `_draw_text` takes the BASELINE, and glyphs grow upward from it, so the
-        # baseline must sit a full text height below the top or the label is
-        # clipped by the top of the region. It was previously `h - LABEL_PAD`,
-        # which cut the top off every pane label.
-        baseline_y = h - LABEL_PAD - text_h
-
-        rect = views.title_rect(text_w, text_h, h, label_pad=LABEL_PAD)
-        arrow_box = views.title_arrow_rect(rect)
-        # Design reference: every title is a rounded chip holding the label and its
-        # chevron; the active pane's chip is accent blue.
-        chip = views.title_menu_rect(rect)
-        if chip is not None and fill_rgba is not None:
+        # Publish ONE Rust snapshot for this pane's title chip, title arrow, and
+        # corner button so drawing and hit testing read the exact same geometry.
+        snap = _publish_pane_chrome_snapshot(area, region, label, text_w, text_h)
+        # `_draw_text` takes the BASELINE, and glyphs grow upward from it, so
+        # `snap.baseline_y` sits a full text height below the top (`h - LABEL_PAD - text_h`)
+        # rather than `h - LABEL_PAD`, avoiding top-edge clipping.
+        baseline_y = snap.baseline_y
+        arrow_box = snap.arrow_rect
+        chip = snap.menu_rect
+        if fill_rgba is not None:
             _draw_round_rect(shader, *chip, _fpx(design.CHIP_RADIUS), fill_rgba)
         # UI design: a maximize/restore button in the top-right corner.
-        corner = views.corner_button_rect(w, h, _fpx(views.CORNER_BUTTON),
-                                          _fpx(views.CORNER_INSET))
+        corner = snap.corner_rect
         _draw_round_rect(shader, *corner, _fpx(design.CHIP_RADIUS),
                          design.rgb01(design.TITLE_CHIP_BG))
         try:
@@ -2661,17 +2632,12 @@ def draw_viewport_label(context=None):
         _draw_rects(shader, [(0, 0, w, bw), (0, h - bw, w, h), (0, 0, bw, h), (w - bw, 0, w, h)],
                     frame)
         _draw_text(LABEL_PAD, baseline_y, label, LABEL_FONT_SIZE, text_rgba)
-        # Draw the drop-down arrow for every pane, active or not:
-        # it advertises the viewport title menu, which every pane has. Same
-        # `views.title_rect` that the chip and the hit-test share, so the arrow, the
-        # chip and the clickable box cannot drift apart.
-        tri = views.title_arrow_triangle(rect)
-        if tri is not None:
-            _alpha_blend()
-            shader.bind()
-            if _pane_key(area) == _title_arrow_hover_key:
-                _draw_round_rect(shader, *arrow_box, _fpx(design.CHIP_RADIUS), (1, 1, 1, .16))
-            _draw_tri(shader, tri, text_rgba)
+        tri = snap.arrow_triangle
+        _alpha_blend()
+        shader.bind()
+        if _pane_key(area) == _title_arrow_hover_key:
+            _draw_round_rect(shader, *arrow_box, _fpx(design.CHIP_RADIUS), (1, 1, 1, .16))
+        _draw_tri(shader, tri, text_rgba)
     finally:
         # never leak blend state back into Blender's own drawing
         gpu.state.blend_set(prev_blend)
@@ -2715,11 +2681,11 @@ def _view3d_areas():
 # repeatedly gone wrong.
 # ---------------------------------------------------------------------------
 
-#: Cached strip geometry, rebuilt every draw: (x0_window, y_window, [(label,x0,x1)]).
-#: The click and wheel handlers read it, so what is hit is exactly what was drawn --
-#: the same one-source rule `views.title_rect` exists for.
+#: Cached strip geometry and shared Rust snapshot, rebuilt every draw.
 _tab_boxes = []
 _tab_strip = None
+_tab_strip_layout = None
+_tab_strip_snapshot = None
 _tabs_visible = True
 
 
@@ -2802,7 +2768,7 @@ def draw_viewport_tabs():
         return
     import bpy
 
-    global _tab_boxes, _tab_strip
+    global _tab_boxes, _tab_strip, _tab_strip_layout, _tab_strip_snapshot
 
     if not _tabs_visible:
         return
@@ -2818,7 +2784,34 @@ def draw_viewport_tabs():
     # only the bottom row draws it, and only the region that owns that bottom edge
     if abs(region.y - sy) > 2:
         return
-    boxes = views.tab_boxes(labels, _measure_tab, x0=sx0, h=views.TAB_H)
+    active = pane_label(active_pane_area())
+    if _tab_strip_layout is None:
+        _tab_strip_layout = _vchrome.ViewportChromeLayout()
+    tab_inputs = [
+        _vchrome.ViewportChromeTabInput(
+            text_width=float(_measure_tab(lbl)),
+            flags=(
+                (_vchrome.TAB_FLAG_ADD if lbl == views.TAB_ADD else 0)
+                | (_vchrome.TAB_FLAG_ACTIVE if (lbl == active and lbl != views.TAB_ADD) else 0)
+            ),
+        )
+        for lbl in labels
+    ]
+    req = _vchrome.ViewportChromeRequest(
+        flags=_vchrome.REQ_HAS_TAB_STRIP,
+        tab_strip_x0=float(sx0),
+        tab_strip_y=float(sy),
+        tab_h=float(views.TAB_H),
+        tab_pad_x=float(views.TAB_PAD_X),
+        tab_gap=float(views.TAB_GAP),
+    )
+    snap = _tab_strip_layout.publish(req, tabs=tab_inputs, tab_labels=labels)
+    boxes = [
+        (labels[it["index"]], it["rect"][0], it["rect"][2])
+        for it in snap.read_items()
+        if it["kind"] == _vchrome.ITEM_TAB
+    ]
+    _tab_strip_snapshot = snap
     _tab_strip = geom
     _tab_boxes = boxes
 
@@ -2826,7 +2819,6 @@ def draw_viewport_tabs():
     shader = _paint_shader()
     if shader is None:
         return
-    active = pane_label(active_pane_area())
     band = views.gpu_rgba(views.TAB_BAND_BG)
     act_bg = views.gpu_rgba(views.TAB_ACTIVE_BG)
     border = views.gpu_rgba(views.TAB_BORDER)
@@ -2869,17 +2861,10 @@ def get_viewport_tab_boxes():
 
 
 def viewport_tab_at(win_x, win_y):
-    """The tab label at a WINDOW-space point, or None.
-
-    Reads the boxes the draw handler recorded, so a click can only ever land on a
-    tab that was actually drawn.
-    """
-    if not _tabs_visible or _tab_strip is None or not _tab_boxes:
+    """The tab label at a WINDOW-space point, or None (reads shared Rust snapshot)."""
+    if not _tabs_visible or _tab_strip_snapshot is None:
         return None
-    _sx0, _sx1, sy, _labels = _tab_strip
-    if not (sy <= win_y < sy + views.TAB_H):
-        return None
-    return views.hit_tab(win_x, _tab_boxes)
+    return _tab_strip_snapshot.hit_tab(win_x, win_y)
 
 
 def _pane_by_label(label):
@@ -2916,16 +2901,10 @@ def viewport_tab_click(label):
 
 
 def viewport_tab_wheel(delta):
-    """Wheel over the strip. Returns the line to log, or None.
-
-    Verified: "Scroll the mouse wheel when it is over the tabs to cycle through the
-    tabs." The Add tab is skipped -- `views.cycle_tab` does that, because scrolling
-    onto a button would switch you to no viewport at all.
-    """
-    if _tab_strip is None:
+    """Wheel over the strip. Returns the line to log, or None (reads shared Rust snapshot)."""
+    if _tab_strip_snapshot is None:
         return None
-    _sx0, _sx1, _sy, labels = _tab_strip
-    want = views.cycle_tab(labels, pane_label(active_pane_area()), delta)
+    want = _tab_strip_snapshot.cycle_tab(pane_label(active_pane_area()), delta)
     if want is None:
         return None
     return viewport_tab_click(want)
@@ -2952,9 +2931,11 @@ def viewport_tab_wheel(delta):
 #: OSnap dock bar in the reference layout description, and it is in both screenshots).
 _osnap_panel_visible = True
 
-#: Geometry the panel last DREW: (x0, y_bottom, [(label, x0,y0,x1,y1)]).
+#: Geometry the panel last DREW and shared Rust snapshot.
 _osnap_panel_boxes = []
 _osnap_panel_origin = None
+_osnap_panel_layout = None
+_osnap_panel_snapshot = None
 
 
 def osnap_panel_visible():
@@ -4375,7 +4356,6 @@ def _scene_extent():
             )
             for value in store.snapshot().values())
     extent = max(s.extent() for s in settings)
-    lo, hi = [-extent] * 3, [extent] * 3
     from mathutils import Vector
 
     # A curve's world box is already in its curve-pass record (cached, re-read only when
@@ -4418,6 +4398,7 @@ def _scene_extent():
         else:
             boxed.append(name)             # no edges (a point object): its box
     # everything else that has a box (surfaces, solids), found by NAME first
+    mins_flat, maxs_flat = [], []
     others = (objs.keys() - app_drawn) | set(boxed)
     for name in others:
         ob = objs.get(name)
@@ -4427,17 +4408,23 @@ def _scene_extent():
             corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
         except Exception:  # noqa: BLE001
             continue
-        for c in corners:
-            for i in range(3):
-                lo[i], hi[i] = min(lo[i], c[i]), max(hi[i], c[i])
+        if corners:
+            mins_flat.extend((
+                min(c[0] for c in corners),
+                min(c[1] for c in corners),
+                min(c[2] for c in corners),
+            ))
+            maxs_flat.extend((
+                max(c[0] for c in corners),
+                max(c[1] for c in corners),
+                max(c[2] for c in corners),
+            ))
     if rec_lo:
         rl = np.min(np.array(rec_lo, dtype=np.float64), axis=0)
         rh = np.max(np.array(rec_hi, dtype=np.float64), axis=0)
-        for i in range(3):
-            lo[i], hi[i] = min(lo[i], float(rl[i])), max(hi[i], float(rh[i]))
-    center = tuple((lo[i] + hi[i]) / 2 for i in range(3))
-    radius = 0.5 * sum((hi[i] - lo[i]) ** 2 for i in range(3)) ** 0.5
-    return center, radius
+        mins_flat.extend((float(rl[0]), float(rl[1]), float(rl[2])))
+        maxs_flat.extend((float(rh[0]), float(rh[1]), float(rh[2])))
+    return _native_nav.scene_extent_from_boxes(extent, mins_flat, maxs_flat)
 
 
 def _note_clip_range(area, space, rv3d):
@@ -4446,8 +4433,9 @@ def _note_clip_range(area, space, rv3d):
     try:
         center, radius = _scene_extent_cached()
         want = clip_range_for(rv3d.view_distance, rv3d.view_location, radius, center)
-        have = (space.clip_start, space.clip_end)
-        if all(0.5 <= w / max(h, 1e-12) <= 2.0 for w, h in zip(want, have)):
+        if not _native_nav.clip_range_needs_update(
+            want[0], want[1], space.clip_start, space.clip_end
+        ):
             return
         _clip_pending[_pane_key(area)] = want
         if not _clip_armed:
@@ -5776,15 +5764,12 @@ def _apply_ai_settings(config, *, short_reasoning=None):
 
 
 def _ai_settings_anchor(context):
-    region = _ai.get("region")
-    layout = _ai.get("lay")
-    if region and layout:
-        rect = next((rect for ident, rect in layout.get("buttons", ()) if ident == "settings"), None)
-        if rect is not None:
-            return region[0] + rect[0], region[1] + rect[3]
-    # Direct operator invocation still opens beside the existing right dock.
-    width, height = context.window.width, context.window.height
-    return width - _fpx(design.RIGHT_RAIL_W + design.RIGHT_PANEL_W), height - _fpx(100)
+    c = ai_presentation.panel_chrome(
+        scale=_ui_scale(), lay=_ai.get("lay"), region=_ai.get("region"),
+        window_size=(context.window.width, context.window.height),
+        fallback=(_fpx(design.RIGHT_RAIL_W + design.RIGHT_PANEL_W), _fpx(100)),
+    )
+    return c.settings_anchor_x, c.settings_anchor_y
 
 
 class NARWHAL_OT_ai_settings(Operator):
@@ -5869,44 +5854,37 @@ class NARWHAL_OT_ai_settings(Operator):
 
 
 def _ai_review_event(event):
-    """Blender focus/paint integration only; native code still decides authority."""
+    """Blender focus/paint integration only; Rust owns review-keyboard policy and authority."""
     pending = _ai.get('action_pending')
     if pending is None:
         return False
     view = _ai.get('review_view') or {}
     drawn = _ai.get('review_drawn_pending')
-    visible = drawn is pending and view.get('fits')
-    if not visible:
+    lay = _ai.get('lay')
+    rx, ry = _ai.get('region') or (0, 0)
+    inside = bool(lay and _inside_box(event.mouse_x - rx, event.mouse_y - ry, lay['transcript']))
+    handled, redraw, next_focus, clr_comp, clr_chat, decision = ai_presentation.review_event(
+        True, drawn is pending, bool(view.get('fits')), pending.get('keyboard_focus'),
+        view.get('drawn_focus'), bool(_ai['state'].focus), event.type, event.value,
+        bool(getattr(event, 'is_repeat', False)), inside,
+    )
+    if next_focus is None:
         pending.pop('keyboard_focus', None)
-    if event.type in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE'):
-        pending.pop('keyboard_focus', None)
-        _tag_redraw_bands()
-        return False
-    if event.type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE'):
-        lay = _ai.get('lay')
-        rx, ry = _ai.get('region') or (0, 0)
-        return bool(lay and _inside_box(event.mouse_x-rx, event.mouse_y-ry, lay['transcript']))
-    if event.type not in ('TAB', 'RET', 'NUMPAD_ENTER', 'ESC'):
-        return False
-    if event.value != 'PRESS' or getattr(event, 'is_repeat', False):
-        return True
-    if event.type == 'ESC':
-        pending.pop('keyboard_focus', None)
-        _ai_decide_action_review(False, drawn)
-    elif event.type == 'TAB':
-        if visible:
-            pending['keyboard_focus'] = 'approve' if pending.get('keyboard_focus') == 'reject' else 'reject'
-            _ai['state'].focus = False
-            _ai['chat_focus'] = False
-    elif not _ai['state'].focus:
-        focus = pending.get('keyboard_focus')
-        if visible and focus in ('approve', 'reject') and view.get('drawn_focus') == focus:
-            pending.pop('keyboard_focus', None)  # One fresh focus gesture per decision.
-            _ai_decide_action_review(focus == 'approve', pending)
     else:
-        return False
-    _tag_redraw_bands()
-    return True
+        pending['keyboard_focus'] = next_focus
+    if clr_comp:
+        _ai['state'].focus = False
+    if clr_chat:
+        _ai['chat_focus'] = False
+    if decision == 1:
+        _ai_decide_action_review(True, pending)
+    elif decision == 2:
+        _ai_decide_action_review(False, drawn)
+    elif decision == 3:
+        _ai_decide_action_review(False, pending)
+    if redraw:
+        _tag_redraw_bands()
+    return handled
 
 
 def _ai_transcript_event(event):
@@ -5921,33 +5899,20 @@ def _ai_transcript_event(event):
     rx, ry = _ai.get('region') or (0, 0)
     rect = lay['transcript']
     inside = _inside_box(event.mouse_x - rx, event.mouse_y - ry, rect)
-    if not inside and event.type in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE'):
-        _ai['chat_focus'] = False
-        _tag_redraw_bands()
-        return False
     view = _ai.get('chat_layout', {'height': 0})
-    offset = _ai.get('chat_offset', 0)
-    height = max(0, rect[3] - rect[1])
-    if event.type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE') and inside:
-        offset += (48 if event.type == 'WHEELUPMOUSE' else -48) * _ui_scale()
-    elif _ai.get('chat_focus'):
-        if event.type in ('ESC', 'TAB'):
-            _ai['chat_focus'] = False
-            _ai['state'].focus = event.type == 'TAB'
-            _tag_redraw_bands()
-            return True
-        result = ai_presentation.scroll_key(event.type, offset, view['height'], height,
-                                             _ui_scale())
-        if result is None:
-            # Pointer events still reach the actual controls; text cannot start a command.
-            return event.type not in ('LEFTMOUSE', 'RIGHTMOUSE', 'MIDDLEMOUSE',
-                                                  'WHEELUPMOUSE', 'WHEELDOWNMOUSE')
-        offset = result
-    else:
-        return False
-    _ai['chat_offset'] = ai_presentation.scroll_offset(offset, view['height'], height)
-    _tag_redraw_bands()
-    return True
+    handled, redraw, chat_focus, comp_op, offset = ai_presentation.transcript_event(
+        True, True, inside, bool(_ai.get('chat_focus')), event.type, event.value,
+        _ai.get('chat_offset', 0), view['height'], max(0, rect[3] - rect[1]), _ui_scale(),
+    )
+    _ai['chat_focus'] = chat_focus
+    if comp_op == 1:
+        _ai['state'].focus = False
+    elif comp_op == 2:
+        _ai['state'].focus = True
+    _ai['chat_offset'] = offset
+    if redraw:
+        _tag_redraw_bands()
+    return handled
 
 
 def _ai_activity_projection(st):
@@ -6005,8 +5970,8 @@ def _draw_ai_transcript(shader, rect, st, sc):
         _ai['chat_layout'], _ai['chat_cache'] = layout, key
     _ai['chat_rect'] = rect
     layout = _ai['chat_layout']
-    visible, _ai['chat_offset'] = ai_presentation.visible_items(
-        layout, rect, _ai.get('chat_offset', 0))
+    visible, _ai['chat_offset'], thumb_rect = ai_presentation.transcript_view(
+        layout, rect, _ai.get('chat_offset', 0), sc)
     clip = gpu.state.scissor_get()
     # Blender's POST_PIXEL boundary already enables scissoring; restore its box.
     gpu.state.scissor_test_set(True)
@@ -6066,13 +6031,9 @@ def _draw_ai_transcript(shader, rect, st, sc):
                            design.rgb01(design.TEXT_MUTED) if role == 'status' else ink)
     finally:
         gpu.state.scissor_set(*clip)
-    height = max(0, rect[3] - rect[1])
-    if height > 0 and layout['height'] > height:
-        thumb_h = min(height, max(18 * sc, height * height / layout['height']))
-        thumb_y = rect[1] + (height - thumb_h) * _ai['chat_offset'] / (layout['height'] - height)
+    if thumb_rect is not None:
         shader.bind()
-        _draw_round_rect(shader, rect[2] - 5 * sc, thumb_y, rect[2] - 2 * sc,
-                         thumb_y + thumb_h, 1.5 * sc, design.rgb01(design.BORDER_STRONG))
+        _draw_round_rect(shader, *thumb_rect, 1.5 * sc, design.rgb01(design.BORDER_STRONG))
 
 
 
@@ -6134,37 +6095,35 @@ def _draw_ai_panel(shader, region, box):
     prev = gpu.state.blend_get()
     gpu.state.blend_set("ALPHA")
     try:
+        building = st.extra.get('modeling_mode') == 'build'
+        chrome = ai_presentation.panel_chrome(
+            scale=sc, lay=lay, building=building, has_error=bool(st.error),
+            status=st.status, has_action_pending=_ai.get('action_pending') is not None,
+        )
         title = lay["title"]
-        if title[3] > title[1]:
+        if chrome.title_visible:
             mode = lay['mode_toggle']
-            mode_visible = mode[2] > mode[0] and mode[3] > mode[1]
-            heading_width = (mode[0] - 6*sc if mode_visible else title[2]) - title[0]
             _draw_text(title[0], title[1] + 2 * sc,
-                       _fit_panel_text('AI Assistant', heading_width, fs + 1), fs + 1, ink)
-            if mode_visible:
-                building = st.extra.get('modeling_mode') == 'build'
-                switch_left = mode[2] - 26*sc
-                cy = (mode[1] + mode[3]) / 2
-                _draw_centered_panel_text((mode[0], mode[1], switch_left - 4*sc, mode[3]),
+                       _fit_panel_text('AI Assistant', chrome.heading_width, fs + 1), fs + 1, ink)
+            if chrome.mode_visible:
+                _draw_centered_panel_text((mode[0], mode[1], chrome.switch_left - 4*sc, mode[3]),
                                           'Build', fs - 1, ink if building else muted)
                 shader.bind()
-                _draw_round_rect(shader, switch_left, cy - 5*sc, mode[2], cy + 5*sc,
-                                 5*sc, blue if building else design.rgb01(design.BORDER))
-                thumb_x = mode[2] - 9*sc if building else switch_left + sc
-                _draw_round_rect(shader, thumb_x, cy - 4*sc, thumb_x + 8*sc, cy + 4*sc,
-                                 4*sc, design.rgb01(design.BAR_TEXT_STRONG))
+                _draw_round_rect(shader, chrome.switch_left, chrome.switch_cy - 5*sc, mode[2],
+                                 chrome.switch_cy + 5*sc, 5*sc, blue if building else design.rgb01(design.BORDER))
+                _draw_round_rect(shader, chrome.thumb_x, chrome.switch_cy - 4*sc, chrome.thumb_x + 8*sc,
+                                 chrome.switch_cy + 4*sc, 4*sc, design.rgb01(design.BAR_TEXT_STRONG))
         connection = lay["connection"]
         connection_text = ai_assistant.connection_label(st)
-        if connection[3] > connection[1]:
+        if chrome.connection_visible:
             shader.bind()
             _draw_round_rect(shader, *connection, 6 * sc, design.rgb01(design.LIST_BG),
                              design.rgb01(design.BORDER))
-            dot_x, dot_y = connection[0] + 9 * sc, connection[1] + 10 * sc
-            _draw_round_rect(shader, dot_x, dot_y, dot_x + 7 * sc, dot_y + 7 * sc,
+            _draw_round_rect(shader, chrome.connection_dot_x, chrome.connection_dot_y,
+                             chrome.connection_dot_x + 7 * sc, chrome.connection_dot_y + 7 * sc,
                              3.5 * sc, blue if st.provider.model else muted)
-            _draw_text(connection[0] + 24 * sc, connection[1] + 8 * sc,
-                       _fit_panel_text(connection_text,
-                                       connection[2] - connection[0] - 30 * sc, fs - 1),
+            _draw_text(chrome.connection_text_x, connection[1] + 8 * sc,
+                       _fit_panel_text(connection_text, chrome.connection_text_w, fs - 1),
                        fs - 1, muted)
 
 
@@ -6174,7 +6133,7 @@ def _draw_ai_panel(shader, region, box):
             _draw_ai_transcript(shader, lay['transcript'], st, sc)
 
         input_box = lay["input"]
-        if input_box[3] - input_box[1] >= 34 * sc:
+        if chrome.input_visible:
             shader.bind()
             _draw_round_rect(shader, *input_box, 7 * sc, design.rgb01(design.FIELD_BG),
                              blue if st.focus else design.rgb01(design.BORDER_STRONG))
@@ -6218,22 +6177,15 @@ def _draw_ai_panel(shader, region, box):
             shader.bind()
             _draw_round_rect(shader, *rect, 6 * sc, blue if button_id == "send" else pale,
                              blue if button_id == "send" else design.rgb01(design.BORDER))
-            label = {"send": "Send", "new": "New Chat", "settings": "Settings"}[button_id]
-            if button_id == 'send' and (st.status == 'sending' or _ai.get('action_pending') is not None):
-                label = 'Cancel'
+            label = "Cancel" if (button_id == "send" and chrome.send_is_cancel) else {"send": "Send", "new": "New Chat", "settings": "Settings"}[button_id]
             _draw_centered_panel_text(rect, label, fs,
                        design.rgb01(design.BAR_TEXT_STRONG) if button_id == "send" else ink)
 
         status = lay["status"]
-        status_text = (st.error or {
-            "connected": ('Build on · requested modeling steps run automatically' if st.extra.get('modeling_mode') == 'build'
-                          else 'Review mode · approve each modeling batch before it runs'),
-            "sending": "Waiting for the provider...",
-            "awaiting_review": "Review one action above. Esc rejects; Cancel abandons the request.",
-        }.get(st.status, "Describe a design · Build off means review before applying"))
+        status_text = st.error or ai_presentation.status_message(chrome.status_text_key)
         for index, line in enumerate(bugreport.wrap(
                 status_text, status[2] - status[0],
-                lambda value: _text_width(value, fs - 1))[:max(0, int((status[3]-status[1]) // (12*sc)))]):
+                lambda value: _text_width(value, fs - 1))[:chrome.status_max_lines]):
             _draw_text(status[0], status[3] - (index + 1) * 12 * sc,
                        line, fs - 1, muted)
     finally:
@@ -6438,7 +6390,7 @@ def _ai_advance_review_batch(batch):
             _ai['state'].focus = False
             bpy.ops.narwhal.ai_visual_consent('INVOKE_DEFAULT')
             return False
-        if call['name'] == 'narwhal_model':
+        if call['name'] in ('narwhal_model', 'narwhal_revolved_profile_design'):
             from . import ai_modeling
             descriptor = workflow.modeling_exchange('stage_modeling', scope[0],
                 owner=batch['token'], call_id=call['id'], context=ai_modeling.context(app_state, scope[0]))
@@ -6581,7 +6533,7 @@ def _ai_poll_action_review(pending):
 
 
 def _ai_read_results(workflow, outcome, document_context):
-    if any(call['name'] in ('narwhal_model','narwhal_export','narwhal_capture_view','narwhal_create_sphere','narwhal_create_cylinder','narwhal_create_cone')
+    if any(call['name'] in ('narwhal_model','narwhal_revolved_profile_design','narwhal_export','narwhal_capture_view','narwhal_create_sphere','narwhal_create_cylinder','narwhal_create_cone')
            for call in outcome['response']['tool_calls']):
         return _ai_begin_review_batch(workflow, outcome, document_context)
     from .automation_tools import ApplicationReader
@@ -7138,39 +7090,48 @@ def ai_panel_click(win_x, win_y, shift=False):
         return None
     rx, ry = _ai.get("region") or (0, 0)
     x, y = win_x - rx, win_y - ry
-    hit = ai_assistant.panel_hit(lay, x, y)
     st = _ai["state"]
-    if _ai.get('action_pending') is not None and _inside_box(x, y, lay['transcript']):
-        view = _ai.get('review_view') or {}
-        for key in ('approve','reject'):
-            if view.get(key) is not None and _inside_box(x, y, view[key]):
-                _ai_decide_action_review(key == 'approve', _ai.get('review_drawn_pending'))
-                return 'review:' + key
-        return 'review'
-    _ai['chat_focus'] = _inside_box(x, y, lay['transcript'])
-    if _ai['chat_focus']:
+    view = _ai.get('review_view') or {}
+    r = ai_presentation.panel_click(
+        x, y, lay, _ai.get('action_pending') is not None,
+        view.get('approve'), view.get('reject'),
+        st.status == 'sending', bool(st.focus),
+        external_hit=ai_assistant.panel_hit(lay, x, y),
+    )
+    if r.update_chat_focus:
+        _ai['chat_focus'] = bool(r.next_chat_focus)
+    if r.clear_composer_focus:
         st.focus = False
+    if r.action == 1:
+        _ai_decide_action_review(True, _ai.get('review_drawn_pending'))
+        return 'review:approve'
+    if r.action == 2:
+        _ai_decide_action_review(False, _ai.get('review_drawn_pending'))
+        return 'review:reject'
+    if r.action == 3:
+        return 'review'
+    if r.action == 4:
         _tag_redraw_bands()
         return 'transcript'
-    if hit is None:
-        if st.focus:
-            st.focus = False
+    if r.action == 0:
+        if r.redraw:
             _tag_redraw_bands()
         return None
-    kind, ident = hit
-    if kind == "input":
-        ai_assistant.input_click(st, _ai["view"], x, y,
-                                 _bug_measure(11.0 * _ui_scale()), shift)
-
-    elif ident == "new":
+    if r.action == 5:
+        ai_assistant.input_click(st, _ai["view"], x, y, _bug_measure(11.0 * _ui_scale()), shift)
+        tag = "input:None"
+    elif r.action == 6:
         _ai_invalidate("new_chat")
         st.new_chat()
         _ai['chat_offset'] = 0
-    elif ident == "mode":
+        tag = "button:new"
+    elif r.action == 7:
         bpy.ops.narwhal.ai_modeling_mode('INVOKE_DEFAULT')
-    elif ident == "settings":
+        tag = "button:mode"
+    elif r.action == 8:
         bpy.ops.narwhal.ai_settings("INVOKE_DEFAULT")
-    elif ident == 'send' and (st.status == 'sending' or _ai.get('action_pending') is not None):
+        tag = "button:settings"
+    elif r.action == 9:
         cancelled = _ai_invalidate('cancelled')
         st.add_message(
             'status',
@@ -7178,10 +7139,12 @@ def ai_panel_click(win_x, win_y, shift=False):
             if isinstance(cancelled, dict) and cancelled.get('physical_http_cancelled')
             else 'Request cancelled. Physical HTTP cancellation is not guaranteed; no automatic retry.',
         )
+        tag = "button:send"
     else:
         _ai_send()
+        tag = "button:send"
     _tag_redraw_bands()
-    return f"{kind}:{ident}"
+    return tag
 
 
 def ai_panel_drag(win_x, win_y):
@@ -7273,8 +7236,7 @@ def _draw_bug_panel(shader, region, box):
             sel = fld.selection()
             if sel is not None and st.focus:
                 shader.bind()
-                for line, sx0, sx1 in textfield.selection_rects(view["spans"], fld.text,
-                                                                sel, measure):
+                for line, sx0, sx1 in bugreport.selection_rects(st, view, measure):
                     if first <= line < first + rows:
                         yb = view["top"] - (line - first + 1) * lh
                         _draw_rect(shader, view["x0"] + sx0, yb,
@@ -7283,8 +7245,7 @@ def _draw_bug_panel(shader, region, box):
             for i, (s0, s1) in enumerate(view["spans"][first:first + rows]):
                 _draw_text(view["x0"], base - i * lh, fld.text[s0:s1], fs, ink)
             if st.focus:
-                cxp, cline = textfield.caret_xy(view["spans"], fld.text, fld.caret,
-                                                measure, lh)
+                cxp, cline = bugreport.caret_xy(st, view, measure)
                 if first <= cline < first + rows:
                     cx = view["x0"] + cxp
                     cy = base - (cline - first) * lh
@@ -7414,21 +7375,16 @@ def _window_size_label():
 
 
 def _bug_measure(fs):
-    """Width of a string in the report font, trailing spaces INCLUDED (measured against
-    a guard glyph, so a caret after a space sits after it), memoised per draw size."""
-    cache = _bug.setdefault("measure_cache", {})
-    if cache.get("fs") != fs:
-        cache.clear()
-        cache["fs"] = fs
+    """Host BLF substring width provider with trailing-space guard glyph."""
+    cached = _bug.get("measure_fn")
+    if cached is not None and cached[0] == fs:
+        return cached[1]
     guard = _text_width("|", fs)
 
     def measure(t):
-        w = cache.get(t)
-        if w is None:
-            w = _text_width(t + "|", fs) - guard if t else 0.0
-            if len(cache) < 20000:
-                cache[t] = w
-        return w
+        return _text_width(t + "|", fs) - guard if t else 0.0
+
+    _bug["measure_fn"] = (fs, measure)
     return measure
 
 
@@ -7634,9 +7590,11 @@ def bug_panel_key(kind, char="", shift=False):
     if not bug_panel_open() or not _bug["state"].focus:
         return None
     view = _bug.get("view")
+    sc = _ui_scale()
     did = bugreport.key(_bug["state"], kind, char, shift=shift,
-                        measure=_bug_measure(11.0 * _ui_scale()),
-                        width=view["width"] if view else None)
+                        measure=_bug_measure(11.0 * sc),
+                        width=view["width"] if view else None,
+                        scale=sc)
     if did == "submit":
         submit_bug_report()
     _tag_redraw_bands()
@@ -9097,11 +9055,12 @@ def draw_osnap_panel():
     origin moves -- which is what made this a rehousing rather than a rewrite, and why
     the thirteen measured rows, their order and the colours all come through untouched.
     """
-    global _osnap_panel_boxes, _osnap_panel_origin
+    global _osnap_panel_boxes, _osnap_panel_origin, _osnap_panel_layout, _osnap_panel_snapshot
 
     if not _osnap_panel_visible:
         _osnap_panel_boxes = []
         _osnap_panel_origin = None
+        _osnap_panel_snapshot = None
         return
     context = bpy.context
     area = getattr(context, "area", None)
@@ -9121,8 +9080,35 @@ def draw_osnap_panel():
     # The Osnap panel uses the dock's live width.
     # The previous hard-coded 117 px left a dead strip whenever the divider widened.
     panel_w = max(0, region.width)
-    boxes = views.osnap_panel_boxes([r[0] for r in rows], x0, y_bottom,
-                                    width=panel_w)
+    if _osnap_panel_layout is None:
+        _osnap_panel_layout = _vchrome.ViewportChromeLayout()
+    row_labels = tuple(r[0] for r in rows)
+    osnap_inputs = [
+        _vchrome.ViewportChromeOsnapInput(
+            flags=(
+                (_vchrome.OSNAP_FLAG_ON if on else 0)
+                | (_vchrome.OSNAP_FLAG_IMPLEMENTED if implemented else 0)
+            )
+        )
+        for _lbl, on, implemented in rows
+    ]
+    req = _vchrome.ViewportChromeRequest(
+        flags=_vchrome.REQ_HAS_OSNAP_PANEL,
+        osnap_x0=float(x0),
+        osnap_y_bottom=float(y_bottom),
+        osnap_width=float(panel_w),
+        osnap_row_h=float(views.OSNAP_ROW_H),
+        osnap_title_h=float(views.OSNAP_TITLE_H),
+        osnap_pad=float(views.OSNAP_PAD),
+        osnap_box=float(views.OSNAP_BOX),
+    )
+    snap = _osnap_panel_layout.publish(req, osnap_rows=osnap_inputs, osnap_labels=row_labels)
+    row_items = [it for it in snap.read_items() if it["kind"] == _vchrome.ITEM_OSNAP_ROW]
+    boxes = [
+        (row_labels[it["index"]], it["rect"][0], it["rect"][1], it["rect"][2], it["rect"][3])
+        for it in row_items
+    ]
+    _osnap_panel_snapshot = snap
     _osnap_panel_origin = (x0, y_bottom)
     _osnap_panel_boxes = boxes
 
@@ -9133,7 +9119,7 @@ def draw_osnap_panel():
     shader = _uniform_color_shader()
     if shader is None:
         return
-    total = views.osnap_panel_height(len(rows))
+    total = snap.osnap_total_height
     bg = design.rgb01(design.OSNAP_BG)
     border = views.gpu_rgba(views.OSNAP_PANEL_BORDER)
     text_c = views.gpu_rgba(views.OSNAP_PANEL_TEXT)
@@ -9162,21 +9148,20 @@ def draw_osnap_panel():
         tick_c = design.rgb01(design.BAR_TEXT_STRONG)
         radius = max(1.0, views.OSNAP_BOX * 0.2)
         tick_specs = []
-        for (label, on, implemented), (_l, bx0, by0, bx1, _by1) in zip(rows, boxes):
-            cy = by0 - region.y + (views.OSNAP_ROW_H - views.OSNAP_BOX) // 2
-            cx = bx0 - region.x + views.OSNAP_PAD
+        for (label, on, implemented), item in zip(rows, row_items):
+            cbx0, cby0, cbx1, cby1 = item["aux_rect"]
+            cx = cbx0 - region.x
+            cy = cby0 - region.y
             shader.bind()
-            # a real checkbox: white with a strong outline when off, accent-filled
-            # with a white tick when on
-            _draw_round_rect(shader, cx, cy, cx + views.OSNAP_BOX, cy + views.OSNAP_BOX,
+            _draw_round_rect(shader, cx, cy, cbx1 - region.x, cby1 - region.y,
                              radius, box_on if on else box_off,
                              border=box_on if on else box_line)
             if on:
                 tick_specs.append(("tick", cx + views.OSNAP_BOX / 2.0,
                                    cy + views.OSNAP_BOX / 2.0,
                                    views.OSNAP_BOX * 0.62))
-            # a snap the reference CAD application offers that we do not COMPUTE keeps its row and is marked,
-            # rather than being hidden -- the same rule the menus follow
+            # A snap the reference CAD application offers that we do not compute
+            # keeps its row and is marked rather than hidden -- same rule as menus.
             name = label if implemented else f"{label} *"
             _draw_text(cx + views.OSNAP_BOX + 6,
                        cy + views.OSNAP_BOX / 2.0 - views.OSNAP_FONT_SIZE * 0.35,
@@ -9191,13 +9176,10 @@ def draw_osnap_panel():
 
 
 def osnap_panel_at(win_x, win_y):
-    """The panel row at a WINDOW-space point, or None.
-
-    Reads the boxes the draw recorded, so a click can only hit a row that was drawn.
-    """
-    if not _osnap_panel_visible or not _osnap_panel_boxes:
+    """The panel row at a WINDOW-space point, or None (reads shared Rust snapshot)."""
+    if not _osnap_panel_visible or _osnap_panel_snapshot is None:
         return None
-    return views.hit_osnap_panel_row(win_x, win_y, _osnap_panel_boxes)
+    return _osnap_panel_snapshot.hit_osnap_row(win_x, win_y)
 
 
 def _remember_snap_preferences():
@@ -9486,10 +9468,14 @@ def _command_hover(cmd, mouse_x, mouse_y, alt=False, shift=False):
         changed = set_active_snap(snapped,
                                   _pane_key(area) if area else None)
         # the preview should follow the SNAPPED point, or it would show
-        # a shape the click will not produce -- and the Ortho-restricted
+        # a shape the click will not produce -- and the helper/Ortho-restricted
         # one when no snap is in range (the click does the same)
-        effective = (snapped.point if snapped is not None
-                     else apply_ortho(cmd, pt, area, shift))
+        if snapped is not None:
+            effective = snapped.point
+        else:
+            helped = apply_polyline_helpers(cmd, pt, area, sp, region, suspend=alt)
+            effective = (helped if helped is not None
+                         else apply_ortho(cmd, pt, area, shift))
         # remember the unconstrained marker, then constrain it
         _constraint_cursor = effective
         effective = constrain_pick(cmd, effective)
@@ -10276,10 +10262,13 @@ class NARWHAL_OT_command_input(Operator):
                         if snapped is not None:
                             pt = snapped.point
                         else:
+                            helped = apply_polyline_helpers(
+                                cmd, pt, area, sp, region, suspend=event.alt)
                             # Shift (or the Ortho mode) restricts the
-                            # pick to ortho directions. Inferred: an object snap in
-                            # range wins -- it is an exact location on an object.
-                            pt = apply_ortho(cmd, pt, area, event.shift)
+                            # pick to ortho directions. Inferred: an object snap or
+                            # active helper snap in range wins.
+                            pt = (helped if helped is not None
+                                  else apply_ortho(cmd, pt, area, event.shift))
                         # the armed distance/angle/Tab constraint has the
                         # last word -- it is what the marker showed. A length still
                         # being TYPED counts too, and the click takes it with it.
@@ -10984,11 +10973,8 @@ def set_context_menu_delay_ms(ms):
     """Set the delay. 0 means "menu immediately, and no Enter", as documented."""
     global _context_menu_delay_ms
 
-    try:
-        value = int(ms)
-    except (TypeError, ValueError):
-        return None
-    if value < 0:
+    value = _native_nav.validate_context_menu_delay_ms(ms)
+    if value is None:
         return None
     _context_menu_delay_ms = value
     return _context_menu_delay_ms
@@ -11020,6 +11006,54 @@ def _right_click_enter():
     st.feed_line(line)
     redraw_cmdbar()
     return "submit"
+
+
+def _step_pivot_orbit(op, dx, dy):
+    """Advance an active Gumball-pivot orbit by pixel delta `(dx, dy)` via Rust."""
+    if not (dx or dy):
+        return
+    rv3d = op._orbit_rv3d
+    loc, rot = native_orbit_pivot.orbit_around_pivot(
+        tuple(rv3d.view_location), tuple(rv3d.view_rotation),
+        op._orbit_pivot, dx, dy)
+    rv3d.view_location = loc
+    rv3d.view_rotation = rot
+    op._orbit_area.tag_redraw()
+
+
+def _begin_pivot_orbit(op, area, sp, event, pivot, origin_xy=None):
+    """Initialize in-operator turntable orbit state around `pivot`."""
+    rv3d = sp.region_3d
+    op._orbit_pivot = pivot
+    op._orbit_area = area
+    op._orbit_rv3d = rv3d
+    op._orbit_start_loc = tuple(rv3d.view_location)
+    op._orbit_start_rot = tuple(rv3d.view_rotation)
+    op._orbit_last_xy = (event.mouse_x, event.mouse_y)
+    if origin_xy is not None:
+        _step_pivot_orbit(op, event.mouse_x - origin_xy[0], event.mouse_y - origin_xy[1])
+    return {"RUNNING_MODAL"}
+
+
+def _modal_pivot_orbit(op, event, release_event):
+    """Handle one modal event for an active Gumball-pivot orbit."""
+    if event.type in ("MOUSEMOVE", "INBETWEEN_MOUSEMOVE"):
+        note_user_interaction()
+        lx, ly = op._orbit_last_xy
+        dx, dy = event.mouse_x - lx, event.mouse_y - ly
+        op._orbit_last_xy = (event.mouse_x, event.mouse_y)
+        _step_pivot_orbit(op, dx, dy)
+        return {"RUNNING_MODAL"}
+    if event.type == release_event and event.value == "RELEASE":
+        op._orbit_pivot = None
+        return {"FINISHED"}
+    if event.type == "ESC" and event.value == "PRESS":
+        op._orbit_rv3d.view_location = op._orbit_start_loc
+        op._orbit_rv3d.view_rotation = op._orbit_start_rot
+        op._orbit_area.tag_redraw()
+        op._orbit_pivot = None
+        return {"CANCELLED"}
+    return {"RUNNING_MODAL"}
 
 
 class NARWHAL_OT_navigate(Operator):
@@ -11090,13 +11124,8 @@ class NARWHAL_OT_navigate(Operator):
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
 
-    def _moved_px(self, event):
-        dx = event.mouse_x - self._press[0]
-        dy = event.mouse_y - self._press[1]
-        return (dx * dx + dy * dy) ** 0.5
-
     def _start_drag(self, context, event):
-        """Hand the drag to Blender's navigation modal, as before."""
+        """Hand the drag to Blender's navigation modal, or orbit around Gumball pivot."""
         area, sp, region = _view3d_under_mouse(*self._press)
         if area is None or sp is None or region is None:
             return {"CANCELLED"}
@@ -11110,6 +11139,10 @@ class NARWHAL_OT_navigate(Operator):
             app_state.log(f"View {action}: not implemented yet")
             redraw_cmdbar()
             return {"CANCELLED"}
+        if action == nav.ROTATE:
+            use_gumball, pivot = _resolve_rotate_pivot(sp.region_3d)
+            if use_gumball:
+                return _begin_pivot_orbit(self, area, sp, event, pivot, origin_xy=self._press)
         module, func = op_id.split(".", 1)
         operator = getattr(getattr(bpy.ops, module), func)
         # The navigation modals act on the context's area/region, which is not
@@ -11122,13 +11155,17 @@ class NARWHAL_OT_navigate(Operator):
     def modal(self, context, event):
         import time
 
+        if getattr(self, "_orbit_pivot", None) is not None:
+            return _modal_pivot_orbit(self, event, "RIGHTMOUSE")
+
         if event.type == "MOUSEMOVE":
             note_user_interaction()
-            self._moved = max(self._moved, self._moved_px(event))
-            # Past the threshold this IS a drag, and it must start NOW rather than
-            # at release -- the user is already sweeping and expects the view to
-            # follow. Blender's navigation modal then owns the button.
-            if self._moved > nav.RMB_DRAG_THRESHOLD_PX:
+            self._moved, is_drag = _native_nav.rmb_move_step(
+                self._press[0], self._press[1],
+                event.mouse_x, event.mouse_y,
+                self._moved,
+            )
+            if is_drag:
                 return self._start_drag(context, event)
             return {"RUNNING_MODAL"}
 
@@ -11221,11 +11258,19 @@ class NARWHAL_OT_navigate_mmb(Operator):
             app_state.log(f"View {action}: not implemented yet")
             redraw_cmdbar()
             return {"CANCELLED"}
+        if action == nav.ROTATE:
+            use_gumball, pivot = _resolve_rotate_pivot(sp.region_3d)
+            if use_gumball:
+                context.window_manager.modal_handler_add(self)
+                return _begin_pivot_orbit(self, area, sp, event, pivot)
         module, func = op_id.split(".", 1)
         operator = getattr(getattr(bpy.ops, module), func)
         with context.temp_override(area=area, region=region):
             operator("INVOKE_DEFAULT")
         return {"FINISHED"}
+
+    def modal(self, context, event):
+        return _modal_pivot_orbit(self, event, "MIDDLEMOUSE")
 
 
 # ---------------------------------------------------------------------------
@@ -11332,6 +11377,7 @@ def user_preference_snapshot():
             'toolbar': toolbar_tab(), 'inspector': rightpanel.TABS[_right_tab].name,
             'grid_snap': grid_snap_on(), 'ortho': ortho_on(),
             'gumball': gumball_enabled(), 'gumball_alignment': gumball_alignment(),
+            'gumball_rotate_view_around': gumball_rotate_view_around(),
             'viewport_tabs': viewport_tabs_visible(),
             'osnap_modes': sorted(settings.enabled), 'osnap_disabled': settings.disabled,
             'osnap_project': settings.project, 'ai_include_selection': _ai['state'].include_selection,
@@ -11341,7 +11387,7 @@ def user_preference_snapshot():
 
 def _restore_user_preferences():
     global _preferences_ready, _toolbar_tab, _right_tab, _show_unavailable
-    global _grid_snap_on, _ortho_on, _gumball_enabled, _gumball_alignment, _tabs_visible
+    global _grid_snap_on, _ortho_on, _gumball_enabled, _gumball_alignment, _gumball_rotate_view_around, _tabs_visible
     if _preferences_ready or bpy.app.background:
         return
     try:
@@ -11355,6 +11401,7 @@ def _restore_user_preferences():
     _show_unavailable = stored['show_unavailable']
     _grid_snap_on, _ortho_on = stored['grid_snap'], stored['ortho']
     _gumball_enabled, _gumball_alignment = stored['gumball'], stored['gumball_alignment']
+    _gumball_rotate_view_around = stored['gumball_rotate_view_around']
     _tabs_visible = stored['viewport_tabs']
     settings = snap_settings()
     settings.enabled = set(stored['osnap_modes'])
@@ -12241,6 +12288,7 @@ TAB_ROW_ACTIVE_TEXT = design.rgb01(design.BAR_TEXT_STRONG)
 #: then measured from the very glyphs we drew and cannot drift from it.
 _toolbar_tab_boxes = []
 _toolbar_tab_row_top = 0.0
+_toolbar_tab_snapshot = None
 
 
 #: The compact category strip (UI design). True draws it in place of the old icon
@@ -12252,28 +12300,32 @@ _toolbar_tab_row_h = float(tbar.TAB_ROW_H)
 def _draw_toolbar_tab_row(shader, w, h, font_size):
     """Draw the category strip across the top of the command-bar region and return
     the height it used (0.0 when nothing fits).
-
-    UI design: one compact button per category -- icon over label, the selected one
-    filled with the accent -- choosing which tools the LEFT panel shows. It is a
-    category selector, deliberately not a ribbon of commands.
     """
     global _toolbar_tab_boxes, _toolbar_tab_row_top, _toolbar_tab_row_h
-    global _category_scroll, _category_scroll_max
+    global _category_scroll, _category_scroll_max, _toolbar_tab_snapshot
 
     names = tbar.tab_names()
     strip_h = float(_fpx(design.CATEGORY_H))
     if not names or h < strip_h + 20:
         _toolbar_tab_boxes = []
+        if _toolbar_tab_snapshot is not None:
+            _toolbar_tab_snapshot.close()
+            _toolbar_tab_snapshot = None
         return 0.0
     row_top = float(h)
     row_bot = row_top - strip_h
     pad = _fpx(5.0)
     button_w = float(_fpx(design.CATEGORY_BUTTON_W))
-    scrolling = tbar.category_scroll_layout(names, (0, row_bot, w, row_top),
-        _category_scroll, button_w=button_w, gap=_fpx(design.CATEGORY_GAP), pad=_fpx(design.CATEGORY_PAD_X))
-    _category_scroll, _category_scroll_max = scrolling['offset'], scrolling['max_offset']
-    boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in scrolling['cells']]
-    _toolbar_tab_boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in scrolling['hit_cells']]
+    if _toolbar_tab_snapshot is None:
+        _toolbar_tab_snapshot = tbar._native.ToolbarSnapshot()
+    draw_cells, hit_cells = _toolbar_tab_snapshot.publish_category_scroll(
+        names, (0, row_bot, w, row_top), _category_scroll,
+        button_w=button_w, gap=_fpx(design.CATEGORY_GAP), pad=_fpx(design.CATEGORY_PAD_X),
+    )
+    _category_scroll = _toolbar_tab_snapshot.reply.offset
+    _category_scroll_max = _toolbar_tab_snapshot.reply.max_offset
+    boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in draw_cells]
+    _toolbar_tab_boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in hit_cells]
     _toolbar_tab_row_top = row_top
     _toolbar_tab_row_h = strip_h
 
@@ -12335,8 +12387,9 @@ def toolbar_tab_row_at(mouse_x, mouse_y):
     if region is None or not (region.x <= mouse_x < region.x + region.width
                               and region.y <= mouse_y < region.y + region.height):
         return None
-    return tbar.hit_tab_row(mouse_x - region.x, mouse_y - region.y,
-                            _toolbar_tab_boxes, _toolbar_tab_row_top, _toolbar_tab_row_h)
+    if _toolbar_tab_snapshot is None:
+        return None
+    return _toolbar_tab_snapshot.hit_tab_name(mouse_x - region.x, mouse_y - region.y)
 
 
 #: The category button under the pointer, highlighted by the draw.
@@ -12647,30 +12700,32 @@ def _show_cmdbar_header():
 #: without padding the bar out. Too small clips text; too large wastes the strip.
 #: The gate that matters is not this number but that the row does not MOVE, which
 #: the live-window UI checks asserts from real pixels.
-STATUSBAR_UNITS_PER_CHAR = 0.42
-
-#: Panes whose MODE we have not built. Drawn, but clicking one says so.
-STATUSBAR_UNIMPLEMENTED = frozenset({
-    "planar", "smarttrack",
-    "auto_cplane", "record_history", "filter", "info",
+_STATUSBAR_LAZY_ATTRS = frozenset({
+    "STATUSBAR_UNITS_PER_CHAR",
+    "STATUSBAR_UNIMPLEMENTED",
+    "STATUSBAR_RIGHT_CLICK_MENUS",
+    "STATUS_UNIT_OPTIONS",
+    "STATUS_TOLERANCES",
 })
 
-#: True when the coordinate readout shows CPlane coordinates, False for world.
-#: "The construction plane/world coordinates toggle."
-_statusbar_cplane_mode = True
 
-#: The last cursor location seen in a viewport, in world coordinates, or None.
-#: "The x/y/z coordinates of the mouse cursor location."
+def __getattr__(name):
+    if name in _STATUSBAR_LAZY_ATTRS:
+        return getattr(sbar, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+_statusbar_cplane_mode = True
 _statusbar_cursor = None
 
 
 def statusbar_cplane_mode():
-    """True when the readout is in CPlane coordinates, False for World."""
+    """Host state accessor (Blender viewport/statusbar): True for CPlane, False for World."""
     return _statusbar_cplane_mode
 
 
 def set_statusbar_cursor(point):
-    """Record the cursor's world location for the readout. Returns True if changed."""
+    """Host state mutator (Blender modal pointer tracking): returns True if cursor changed."""
     global _statusbar_cursor
     new = tuple(point) if point is not None else None
     if new == _statusbar_cursor:
@@ -12679,19 +12734,11 @@ def set_statusbar_cursor(point):
     return True
 
 
-#: `_statusbar_layer_name`'s last answer for the selection: the rows it read (by
-#: identity -- a new document state is a new rows list), the selected names, the layer
-#: indices they are on.
 _statusbar_layer_cache = {"rows": None, "sel": None, "idxs": frozenset()}
 
 
 def _statusbar_layer_name():
-    """The layer the bar should show.
-
-    Verified: "If objects are selected, the Layer pane displays the layer of the
-    selected objects. If no objects are selected, the Layer pane displays the
-    current layer."
-    """
+    """Gather model layers + Blender display selection; resolve display name in Rust."""
     model = getattr(app_state, "model", None)
     if model is None:
         return None
@@ -12701,56 +12748,33 @@ def _statusbar_layer_name():
         return None
     if not layers:
         return None
-    names = [getattr(l, "name", None) or (l.get("name") if isinstance(l, dict) else None)
-             for l in layers]
-    names = [n for n in names if n]
+    names = [n for l in layers
+             if (n := getattr(l, "name", None) or (l.get("name") if isinstance(l, dict) else None))]
     if not names:
         return None
-    # the selected objects' layer, when they agree on one
     try:
         selected = [o.name for o in bridge.selected_display_objects()]
     except Exception:  # noqa: BLE001
         selected = []
+    idxs = []
     if selected:
-        # From the shared document rows, kept while rows / selection / layers stand.
-        # Large-document profiling showed that
-        # walking all 5,702 objects with a list lookup was 55 ms of EVERY status-bar
-        # redraw -- every Gumball move -- over half the time between moves.
         rows = _doc_rows()
         sel = frozenset(selected)
         c = _statusbar_layer_cache
         if c["rows"] is rows and c["sel"] == sel:
-            idxs = set(c["idxs"])
+            idxs = list(c["idxs"])
         else:
-            idxs = {r[2] for r in rows if r[0] in sel and r[2] is not None}
-            c.update(rows=rows, sel=sel, idxs=frozenset(idxs))
-        if len(idxs) == 1:
-            i = idxs.pop()
-            if 0 <= i < len(names):
-                return names[i]
-        elif len(idxs) > 1:
-            return "varies"
-    return names[0]
+            found = frozenset(r[2] for r in rows if r[0] in sel and r[2] is not None)
+            c.update(rows=rows, sel=sel, idxs=found)
+            idxs = list(found)
+    return sbar.resolve_layer_name(names, idxs)
 
 
 def statusbar_state():
-    """Live values for every pane, in the shape `statusbar.render` expects.
-
-    A pane we have no state for is left ABSENT rather than given a placeholder:
-    the pure model already renders an absent readout as its own label ("x y z",
-    "Units"), which is exactly how an idle the reference CAD application bar reads.
-    """
-    state = {}
-
-    # "The construction plane/world coordinates toggle."
-    state["cplane"] = "CPlane" if _statusbar_cplane_mode else "World"
-
-    # "The x/y/z coordinates of the mouse cursor location."
+    """Gather live host state (Blender CPlane, model, snap, gumball) for Rust rendering."""
+    state = {"cplane": "CPlane" if _statusbar_cplane_mode else "World"}
     if _statusbar_cursor is not None:
         point = _statusbar_cursor
-        # "The construction plane/world coordinates toggle" -- in CPlane mode the
-        # readout is in the ACTIVE pane's plane, which is the same transform a
-        # typed point goes through (`CPlane.from_world` is `to_world`'s inverse).
         if _statusbar_cplane_mode:
             plane = get_cplane(active_pane_area())
             if plane is not None:
@@ -12759,148 +12783,82 @@ def statusbar_state():
                 except Exception:  # noqa: BLE001
                     pass
         state["coordinates"] = point
-
-    # "The current units setting." -- the DOCUMENT's: an Inches file opened from real
-    # the reference CAD application showed "Millimeters" here (the app default was read instead).
     try:
         from . import units
-
         model = getattr(app_state, "model", None)
         doc_unit = model.unit_system() if model is not None else None
         state["units"] = doc_unit or units.default_tolerances()["unit"]
     except Exception:  # noqa: BLE001
         pass
-
     layer = _statusbar_layer_name()
     if layer:
         state["layer"] = layer
-
-    # Osnap: the pane is lit when snapping is in effect. `SnapSettings.disabled`
-    # is the reference CAD application's own Disable checkbox, so "in effect" is "not disabled".
     settings = snap_settings()
     if settings is not None:
         state["osnap"] = not settings.disabled
-
-    # Gumball is an ALIGNMENT pane: "Gumball (CPlane)" in the screenshot.
     state["gumball"] = {"on": gumball_enabled(), "alignment": gumball_alignment()}
-
     state["grid_snap"] = grid_snap_on()
-
-    # Ortho: lit while the persistent mode is on (Shift only flips it for a pick)
     state["ortho"] = bool(_ortho_on)
-
-    # the document's absolute tolerance (UI design)
     try:
         model = getattr(app_state, "model", None)
         if model is not None:
-            state["tolerance"] = (
-                f"Absolute Tolerance: {float(model.absolute_tolerance()):.6g}")
+            state["tolerance"] = sbar.format_tolerance(model.absolute_tolerance())["readout"]
     except Exception:  # noqa: BLE001
         pass
-
     return state
 
 
 def statusbar_click(pane_id):
-    """Act on a click in pane `pane_id`. Returns the message to log, or None.
-
-    Every branch either changes real state or says it cannot. Nothing here may
-    silently do nothing: a pane that looks like a button and answers nothing is
-    the exact failure mode rule 4 exists to prevent.
-    """
+    """Execute the host action decided by Rust for a left-click on `pane_id`."""
     global _statusbar_cplane_mode
-
-    if not sbar.is_clickable(pane_id):
+    settings = snap_settings() if pane_id == "osnap" else None
+    layer = _statusbar_layer_name() if pane_id == "layer" else None
+    decision = sbar.decide_click(
+        pane_id,
+        osnap_has_session=settings is not None,
+        osnap_panel_visible=osnap_panel_visible() if settings is not None else False,
+        layer_name=layer,
+        unimplemented=globals().get("STATUSBAR_UNIMPLEMENTED", sbar.STATUSBAR_UNIMPLEMENTED),
+    )
+    action = decision["action"]
+    if action == "none":
         return None
-
-    if pane_id in STATUSBAR_UNIMPLEMENTED:
-        label = sbar.pane(pane_id).label
-        return f"{label} is not implemented yet"
-
-    if pane_id == 'units':
+    if action == "message":
+        return decision["message"]
+    if action == "call_menu":
         if not bpy.app.background:
-            bpy.ops.wm.call_menu(name='NARWHAL_MT_status_units')
+            bpy.ops.wm.call_menu(name=decision["menu_name"])
         return None
-    if pane_id == "grid_snap":
+    if action == "toggle_grid_snap":
         return toggle_grid_snap()
-
-    if pane_id == 'tolerance':
-        if not bpy.app.background:
-            bpy.ops.wm.call_menu(name='NARWHAL_MT_status_tolerance')
-        return None
-
-    if pane_id == "cplane":
+    if action == "toggle_cplane":
         _statusbar_cplane_mode = not _statusbar_cplane_mode
-        mode = "CPlane" if _statusbar_cplane_mode else "World"
-        return f"Coordinate readout: {mode}"
-
-    if pane_id == "osnap":
-        settings = snap_settings()
-        if settings is None:
-            return "Osnap: no viewport session"
-        # Verified (the reference CAD application documentation, "Osnap pane"): "The Osnap controls
-        # let you select which object snaps are currently in effect. When the Osnap
-        # PANEL IS OFF, clicking the Osnap pane BRINGS UP THE PANEL. If the panel is
-        # already on, the DISABLE checkbox is toggled."
-        #
-        # We used to toggle Disable unconditionally, which is the second half of that
-        # rule applied in both cases -- so with the panel hidden the pane could never
-        # bring it back, the same shape of one-way door the Gumball had.
-        if not osnap_panel_visible():
-            set_osnap_panel_visible(True)
-            return "Osnap panel shown"
+        return f"Coordinate readout: {'CPlane' if _statusbar_cplane_mode else 'World'}"
+    if action == "show_osnap_panel":
+        set_osnap_panel_visible(True)
+        return decision["message"]
+    if action == "toggle_osnap_disabled":
         settings.disabled = not settings.disabled
         _remember_snap_preferences()
         _tag_redraw_viewports()
         return f"Osnap is {'off' if settings.disabled else 'on'}"
-
-    if pane_id == "gumball":
+    if action == "toggle_gumball":
         on = set_gumball(not gumball_enabled())
         return f"Gumball is {'on' if on else 'off'}"
-
-    if pane_id == "ortho":
-        # "clicking Ortho in the status bar ... [is a] toggle" (the reference CAD application documentation)
+    if action == "toggle_ortho":
         return toggle_ortho()
-
-    if pane_id == "layer":
-        # "Click the Layer pane to access quick controls for setting the selected
-        # objects' layer or to change layer visibility and status." That popup is
-        # not built; report the current layer rather than opening nothing.
-        return (f"Current layer: {_statusbar_layer_name() or 'none'} "
-                f"(the layer popup is not implemented yet)")
-
-    return f"{sbar.pane(pane_id).label}: not implemented yet"
-
-
-#: Which status-bar panes answer a RIGHT-click, and with what.
-#:
-#: Verified (the reference CAD application documentation): "Right-click the pane to show the
-#: Gumball menu" for the Gumball pane, and the SmartTrack / Grid Snap / Osnap panes
-#: each document their own right-click menu too. Only the Gumball one is built,
-#: because only the Gumball menu exists -- the rest report themselves.
-#:
-#: This is not a nicety. `Gumball Off` is reached FROM the menu ball, which is part
-#: of the widget, so switching the Gumball off removes the only thing that could
-#: switch it back on. the reference CAD application's answer is this pane: left-click toggles, right-click
-#: raises the menu.
-STATUSBAR_RIGHT_CLICK_MENUS = {
-    "gumball": "NARWHAL_MT_gumball",
-}
+    return decision.get("message")
 
 
 def statusbar_right_click(pane_id):
-    """Right-click on a status-bar pane. Returns the menu raised, or a message.
-
-    Returns the menu's class name when one opened, a string when the pane has no
-    built menu, and None when the pane is not clickable at all -- three distinct
-    answers, so a caller can tell "opened" from "said why not".
-    """
-    if not sbar.is_clickable(pane_id):
+    """Execute the host action decided by Rust for a right-click on `pane_id`."""
+    decision = sbar.decide_right_click(pane_id)
+    action = decision["action"]
+    if action == "none":
         return None
-    name = STATUSBAR_RIGHT_CLICK_MENUS.get(pane_id)
-    if name is None:
-        label = sbar.pane(pane_id).label
-        return f"the {label} pane's right-click menu is not implemented yet"
+    if action == "message":
+        return decision["message"]
+    name = decision["menu_name"]
     try:
         bpy.ops.wm.call_menu(name=name)
     except Exception as e:  # noqa: BLE001
@@ -12909,40 +12867,24 @@ def statusbar_right_click(pane_id):
 
 
 def _statusbar_button_context_menu(self, context):
-    """Appended to Blender's button right-click menu: the reference CAD application's pane menus.
-
-    Verified: "Right-click the pane to show the Gumball menu." A header button has
-    no right-click hook of its own, but Blender routes every button's right-click
-    through `UI_MT_button_context_menu`, and `context.button_operator` says WHICH
-    button. So the entry is added only when the button under the cursor really is
-    one of our panes -- other buttons' menus are untouched.
-
-    HONEST LIMIT, stated because it is visible: Blender's own entries (Copy Data
-    Path, Add to Quick Favourites, ...) still appear below ours. Replacing the menu
-    wholesale would mean overriding `UI_MT_button_context_menu.draw`, which would
-    strip those entries from every button in the application, not just ours. the reference CAD application's
-    pane menu has nothing under it; ours has Blender's tail.
-    """
+    """Host glue (`bpy.types.UI_MT_button_context_menu` draw hook) backed by Rust decision."""
     op = getattr(context, "button_operator", None)
     if op is None or getattr(op, "bl_rna", None) is None:
         return
     if op.bl_rna.identifier != "NARWHAL_OT_statusbar_click":
         return
     pane_id = getattr(op, "pane", "") or ""
-    menu = STATUSBAR_RIGHT_CLICK_MENUS.get(pane_id)
+    decision = sbar.decide_context_menu(pane_id)
+    action = decision["action"]
     layout = self.layout
-    if menu is None:
-        if sbar.is_clickable(pane_id):
-            row = layout.row()
-            row.enabled = False
-            row.label(text=f"{sbar.pane(pane_id).label} menu: not implemented yet")
-            layout.separator()
-        return
-    # Drawn INLINE rather than as a submenu: the reference CAD application's right-click puts you straight
-    # in the Gumball menu, and this is the path back when the widget (and therefore
-    # its menu ball) has been switched off.
-    _draw_gumball_menu_into(layout)
-    layout.separator()
+    if action == "disabled_label":
+        row = layout.row()
+        row.enabled = False
+        row.label(text=decision["label"])
+        layout.separator()
+    elif action == "inline_gumball_menu":
+        _draw_gumball_menu_into(layout)
+        layout.separator()
 
 
 def _install_statusbar_context_menu():
@@ -12982,9 +12924,7 @@ def _option_hover_update(mouse_x, mouse_y):
     region = _window_region(area) if area is not None else None
     hover = None
     if region is not None and region.x <= mouse_x < region.x + region.width:
-        y = mouse_y - region.y
-        if _option_line_y - 2 <= y < _option_line_y + cmdbar.LINE_H:
-            hover = cmdbar.hit_option(mouse_x - region.x, _option_boxes)
+        hover = _hit_cmdbar_option(mouse_x - region.x, mouse_y - region.y)
     if hover != _option_hover:
         _option_hover = hover
         redraw_cmdbar()
@@ -13346,7 +13286,8 @@ def _unit_items(self, context):
 # MEASURED: official Rebuild help and the captured Rebuild dialog (point count 10,
 # degree 3). Checkbox defaults below remain OURS; the capture did not record their state.
 _rebuild_window = None
-_rebuild_last = dict(PointCount=10, Degree=3, DeleteInput=True,
+_rebuild_last = dict(PointCount=10, Degree=3, PointCountU=10, DegreeU=3,
+                     PointCountV=10, DegreeV=3, DeleteInput=True,
                      CurrentLayer=False, PreserveTangents=False)
 
 
@@ -13356,8 +13297,17 @@ def _rebuild_counts_changed(self, context, last_set):
         return
     self._adjusting_counts = True
     try:
-        n, p = rebuild.normalize_counts(self.point_count, self.degree, last_set)
-        self.point_count, self.degree = n, p
+        if last_set in ("PointCountU", "DegreeU"):
+            role = "PointCount" if last_set == "PointCountU" else "Degree"
+            n, p = rebuild.normalize_counts(self.point_count_u, self.degree_u, role)
+            self.point_count_u, self.degree_u = n, p
+        elif last_set in ("PointCountV", "DegreeV"):
+            role = "PointCount" if last_set == "PointCountV" else "Degree"
+            n, p = rebuild.normalize_counts(self.point_count_v, self.degree_v, role)
+            self.point_count_v, self.degree_v = n, p
+        else:
+            n, p = rebuild.normalize_counts(self.point_count, self.degree, last_set)
+            self.point_count, self.degree = n, p
         if _rebuild_window is not None:
             _rebuild_window["preview"] = ()
             _rebuild_window["message"] = "Settings changed"
@@ -13367,9 +13317,13 @@ def _rebuild_counts_changed(self, context, last_set):
 
 
 def _rebuild_options(operator):
-    return dict(PointCount=operator.point_count, Degree=operator.degree,
-                DeleteInput=operator.delete_input, CurrentLayer=operator.current_layer,
-                PreserveTangents=operator.preserve_tangents)
+    out = dict(PointCount=operator.point_count, Degree=operator.degree,
+               DeleteInput=operator.delete_input, CurrentLayer=operator.current_layer,
+               PreserveTangents=operator.preserve_tangents)
+    if hasattr(operator, "point_count_u"):
+        out.update(PointCountU=operator.point_count_u, DegreeU=operator.degree_u,
+                   PointCountV=operator.point_count_v, DegreeV=operator.degree_v)
+    return out
 
 
 def _rebuild_source_current():
@@ -13389,12 +13343,27 @@ def _queue_rebuild_window(command, ctx):
     global _rebuild_window
     import rhino3dm as r3
     names = command.args[0] if command.args else []
-    if not names or any(not isinstance(ctx.geom_by_name(name), r3.Curve) for name in names):
-        return "Rebuild: the dialog supports curves only; rebuilding surfaces is not implemented yet", True
-    counts = [command._own_counts(ctx.geom_by_name(name)) for name in names]
-    _rebuild_window = dict(command=command, key=_doc_key(), preview=(),
-                           counts=counts, closed=all(ctx.geom_by_name(name).IsClosed for name in names),
-                           message="Click Preview to measure maximum deviation")
+    if not names:
+        return "Rebuild: nothing selected", True
+    geoms = [ctx.geom_by_name(name) for name in names]
+    if all(isinstance(g, r3.Curve) for g in geoms):
+        counts = [command._own_counts(g) for g in geoms]
+        _rebuild_window = dict(command=command, key=_doc_key(), preview=(), kind="curve",
+                               counts=counts, closed=all(g.IsClosed for g in geoms),
+                               message="Click Preview to measure maximum deviation")
+    else:
+        surfaces = []
+        for name, g in zip(names, geoms):
+            if isinstance(g, r3.Curve):
+                return "Rebuild: select either curves or surfaces for the dialog, not both", True
+            ns, reason = command._classify_surface(g)
+            if reason is not None:
+                return f"Rebuild: {name} ({reason})", True
+            surfaces.append(ns)
+        counts = [command._own_surface_counts(ns) for ns in surfaces]
+        _rebuild_window = dict(command=command, key=_doc_key(), preview=(), kind="surface",
+                               counts=counts, closed=False,
+                               message="Set U/V point counts and degrees, then click OK")
 
     def show():
         if _rebuild_source_current():
@@ -13468,6 +13437,14 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         update=lambda self, context: _rebuild_counts_changed(self, context, "PointCount"))
     degree: bpy.props.IntProperty(name="Degree", default=3, min=1, max=11,
         update=lambda self, context: _rebuild_counts_changed(self, context, "Degree"))
+    point_count_u: bpy.props.IntProperty(name="Point count U", default=10, min=2, max=256,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "PointCountU"))
+    degree_u: bpy.props.IntProperty(name="Degree U", default=3, min=1, max=11,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "DegreeU"))
+    point_count_v: bpy.props.IntProperty(name="Point count V", default=10, min=2, max=256,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "PointCountV"))
+    degree_v: bpy.props.IntProperty(name="Degree V", default=3, min=1, max=11,
+        update=lambda self, context: _rebuild_counts_changed(self, context, "DegreeV"))
     delete_input: BoolProperty(name="Delete input", default=True)
     current_layer: BoolProperty(name="Create new object on current layer", default=False)
     preserve_tangents: BoolProperty(name="Preserve end tangent directions", default=False)
@@ -13478,6 +13455,10 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         self._adjusting_counts = True
         self.point_count = _rebuild_last["PointCount"]
         self.degree = _rebuild_last["Degree"]
+        self.point_count_u = _rebuild_last["PointCountU"]
+        self.degree_u = _rebuild_last["DegreeU"]
+        self.point_count_v = _rebuild_last["PointCountV"]
+        self.degree_v = _rebuild_last["DegreeV"]
         self.delete_input = _rebuild_last["DeleteInput"]
         self.current_layer = _rebuild_last["CurrentLayer"]
         self.preserve_tangents = _rebuild_last["PreserveTangents"]
@@ -13491,6 +13472,19 @@ class NARWHAL_OT_rebuild_dialog(Operator):
             col.label(text="Rebuild was cancelled")
             return
         counts = _rebuild_window["counts"]
+        if _rebuild_window.get("kind") == "surface":
+            cur = [str(counts[0][i]) if all(c[i] == counts[0][i] for c in counts) else "varies"
+                   for i in range(4)]
+            col.prop(self, "point_count_u", text=f"Point count U ({cur[0]})")
+            col.prop(self, "degree_u", text=f"Degree U ({cur[1]})")
+            col.prop(self, "point_count_v", text=f"Point count V ({cur[2]})")
+            col.prop(self, "degree_v", text=f"Degree V ({cur[3]})")
+            col.prop(self, "delete_input")
+            col.prop(self, "current_layer")
+            col.label(text=_rebuild_window["message"])
+            col.label(text="Master curve / SubD-friendly / trimmed surface rebuild:")
+            col.label(text="Not implemented yet", icon="INFO")
+            return
         current_n = str(counts[0][0]) if all(c[0] == counts[0][0] for c in counts) else "varies"
         current_p = str(counts[0][1]) if all(c[1] == counts[0][1] for c in counts) else "varies"
         col.prop(self, "point_count", text=f"Point count ({current_n})")
@@ -13498,10 +13492,10 @@ class NARWHAL_OT_rebuild_dialog(Operator):
         col.prop(self, "delete_input")
         col.prop(self, "current_layer")
         col.prop(self, "preserve_tangents")
-        col.label(text=f"Span count: {self.point_count if _rebuild_window["closed"] else max(1, self.point_count - self.degree)}")
+        col.label(text="Span count: {}".format(self.point_count if _rebuild_window["closed"] else max(1, self.point_count - self.degree)))
         col.label(text=_rebuild_window["message"])
         col.operator("narwhal.rebuild_preview", text="Preview")
-        col.label(text="Master curve / SubD-friendly / surface rebuild:")
+        col.label(text="Master curve / SubD-friendly / trimmed surface rebuild:")
         col.label(text="Not implemented yet", icon="INFO")
 
     def execute(self, context):
@@ -13640,19 +13634,17 @@ class NARWHAL_OT_maximize_viewport(Operator):
         return {"FINISHED"}
 
 
-STATUS_UNIT_OPTIONS = ('Microns', 'Millimeters', 'Centimeters', 'Meters', 'Inches', 'Feet')
-
-
 def choose_status_units(unit):
-    """Use the existing document command, including its scale-model question."""
-    if unit not in STATUS_UNIT_OPTIONS:
-        return 'Unknown document unit'
-    if app_state.active_command is not None:
-        return 'Finish or cancel the current command before changing document units'
-    if app_state.model.unit_system() == unit:
+    """Host glue (`app_state.feed_line` + redraw) backed by Rust unit validation."""
+    model = getattr(app_state, "model", None)
+    current = model.unit_system() if (app_state.active_command is None and model is not None) else None
+    decision = sbar.decide_choose_units(unit, app_state.active_command is not None, current)
+    if decision["action"] == "message":
+        return decision["message"]
+    if decision["action"] == "none":
         return None
     app_state.feed_line('-Units')
-    app_state.feed_line(unit)
+    app_state.feed_line(decision["unit"])
     _tag_redraw_statusbar()
     redraw_cmdbar()
     return f'Document units: {app_state.model.unit_system()}'
@@ -13677,33 +13669,23 @@ class NARWHAL_MT_status_units(bpy.types.Menu):
 
     def draw(self, context):
         current = app_state.model.unit_system()
-        for unit in STATUS_UNIT_OPTIONS:
+        for unit in sbar.STATUS_UNIT_OPTIONS:
             op = self.layout.operator('narwhal.status_units', text=unit,
                 icon='CHECKMARK' if unit == current else 'BLANK1')
             op.unit = unit
 
 
-# OURS: convenient numeric choices; Custom retains the full positive-value domain.
-STATUS_TOLERANCES = (0.0001, 0.001, 0.01, 0.1, 1.0)
-
-
 def choose_status_tolerance(value):
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return 'Absolute tolerance must be a finite positive number'
-    if not math.isfinite(value) or value <= 0:
-        return 'Absolute tolerance must be a finite positive number'
-    if app_state.active_command is not None:
-        return 'Finish or cancel the current command before changing tolerance'
-    # Enter at Units' unit prompt keeps the unit; the existing command owns undo
-    # and document persistence. No model scaling or unrelated setting is changed.
+    """Host glue (`app_state.feed_line` + redraw) backed by Rust tolerance validation."""
+    decision = sbar.decide_choose_tolerance(value, app_state.active_command is not None)
+    if decision["action"] == "message":
+        return decision["message"]
     app_state.feed_line('-Units')
-    app_state.feed_line(f'AbsoluteTolerance={value:.12g}')
+    app_state.feed_line(decision["command_arg"])
     app_state.feed_line('')
     _tag_redraw_statusbar()
     redraw_cmdbar()
-    return f'Absolute tolerance: {app_state.model.absolute_tolerance():.12g}'
+    return sbar.format_tolerance(app_state.model.absolute_tolerance())["log"]
 
 
 class NARWHAL_OT_status_tolerance(Operator):
@@ -13733,7 +13715,7 @@ class NARWHAL_MT_status_tolerance(bpy.types.Menu):
 
     def draw(self, context):
         current = app_state.model.absolute_tolerance()
-        values = sorted(set(STATUS_TOLERANCES + (current,)))
+        values = sorted(set(sbar.STATUS_TOLERANCES + (current,)))
         self.layout.operator_context = 'EXEC_DEFAULT'
         for value in values:
             # Keep menu decimals exact instead of round-tripping through an RNA
@@ -13786,52 +13768,34 @@ class NARWHAL_OT_statusbar_click(Operator):
 
 
 def _draw_narwhal_statusbar(self, context):
-    """Replacement body for `STATUSBAR_HT_header.draw`.
-
-    Left-to-right in the model's canonical order. A clickable pane is an operator
-    button; a lit pane is
-    drawn `depress`ed, which is Blender's rendering of "this is on" and the
-    closest thing it has to the reference CAD application's "the pane lights up when the mode is turned
-    on".
-    """
+    """Host glue (`STATUSBAR_HT_header.draw` override) consuming Rust cell layout."""
     layout = self.layout
     try:
         state = statusbar_state()
+        cells = sbar.layout_cells(
+            state,
+            coordinate_slot_w=design.COORDINATE_SLOT_W,
+            units_per_char=globals().get("STATUSBAR_UNITS_PER_CHAR", sbar.STATUSBAR_UNITS_PER_CHAR),
+            unimplemented=globals().get("STATUSBAR_UNIMPLEMENTED", sbar.STATUSBAR_UNIMPLEMENTED),
+        )
     except Exception as exc:  # noqa: BLE001
         layout.label(text=f"status bar failed: {exc!r}")
         return
-    # Separate rounded chips with a small gap (UI design), not one fused strip.
     row = layout.row(align=False)
     row.scale_y = 0.9
-    for pane in sbar.panes():
-        try:
-            text = (sbar.compact_coordinates(state.get('coordinates')) if pane.id == 'coordinates'
-                    else sbar.render(pane.id, state))
-        except Exception:  # noqa: BLE001
-            continue
-        # Each pane gets its own fixed-width cell so changing coordinate digits cannot
-        # shift the rest of the bar.
-        #
-        # Padding the coordinate STRING to a constant character count was the first
-        # attempt and it was not enough: the status bar uses a PROPORTIONAL font, so
-        # equal character counts are not equal pixel widths ("1" is narrower than
-        # "8"). The row kept shifting. Pinning the CELL with `ui_units_x` is what
-        # actually fixes it, and it fixes every pane at once rather than only the
-        # readout -- a long layer name would have moved the row too.
+    for spec in cells:
         cell = row.row(align=True)
-        cell.ui_units_x = (design.COORDINATE_SLOT_W / 20.0 if pane.id == 'coordinates'
-                           else sbar.pane_width_chars(pane.id) * STATUSBAR_UNITS_PER_CHAR)
-        if pane.id == 'coordinates':
+        cell.ui_units_x = spec["ui_units_x"]
+        text = spec["text"]
+        if spec["clip"]:
             text = _clip_text(text, _fpx(design.COORDINATE_SLOT_W - 16), _fpx(12))
-        cell.active = pane.id not in STATUSBAR_UNIMPLEMENTED
-        if pane.id == 'units':
-            cell.menu('NARWHAL_MT_status_units', text=text + '  ▾')
-        elif pane.id == 'tolerance':
-            cell.menu('NARWHAL_MT_status_tolerance', text=text + '  ▾')
-        elif pane.clickable:
-            op = cell.operator("narwhal.statusbar_click", text=text,
-                               depress=sbar.is_active(pane.id, state))
-            op.pane = pane.id
+        cell.active = spec["active"]
+        widget = spec["widget"]
+        if widget == "menu":
+            cell.menu(spec["menu_name"], text=text)
+        elif widget == "operator":
+            op = cell.operator("narwhal.statusbar_click", text=text, depress=spec["depress"])
+            op.pane = spec["id"]
         else:
             cell.label(text=text)
 
@@ -14378,6 +14342,25 @@ def apply_ortho(cmd, point, area, shift_held):
     if base is None:
         return point
     return ortho.constrain(base, point, get_cplane(area), _ortho_angle)
+
+
+def apply_polyline_helpers(cmd, point, area, space, region, suspend=False):
+    """Host glue: return helper-snapped point within osnap aperture, or None."""
+    if suspend or point is None or cmd is None:
+        return None
+    hit_fn = getattr(cmd, "helper_snap_hit", None)
+    if not callable(hit_fn):
+        return None
+    rv3d = getattr(space, "region_3d", None) if space is not None else None
+    if rv3d is None or region is None:
+        return None
+    radius_px = getattr(_snap_settings, "radius_px", None)
+    if radius_px is None or radius_px <= 0.0:
+        return None
+    ppu = _pixels_per_unit(region, rv3d, point)
+    if ppu is None or ppu <= 0.0:
+        return None
+    return hit_fn(point, get_cplane(area), float(radius_px) / float(ppu))
 
 
 def constrain_pick(cmd, point):
@@ -15682,10 +15665,7 @@ def _pixels_per_unit(region, rv3d, depth_point):
         b = v3u.region_2d_to_location_3d(region, rv3d, (cx + span, cy), anchor)
         if a is None or b is None:
             return None
-        world = (a - b).length
-        if world <= 0.0:
-            return None
-        return span / world
+        return _native_nav.pixels_per_unit_from_points(a, b, span)
     except Exception:  # noqa: BLE001
         return None
 
@@ -20419,6 +20399,32 @@ def set_gumball_autoreset(on):
     return _gumball_autoreset
 
 
+#: "Rotate View Around Gumball -- When the Gumball widget is visible, rotate the view
+#: around the Gumball origin. Otherwise, rotate the view around the center."
+#: OURS: off by default (gumball.DEFAULT_ROTATE_VIEW_AROUND).
+_gumball_rotate_view_around = gumball.DEFAULT_ROTATE_VIEW_AROUND
+
+
+def gumball_rotate_view_around():
+    return _gumball_rotate_view_around
+
+
+def set_gumball_rotate_view_around(on):
+    global _gumball_rotate_view_around
+    _gumball_rotate_view_around = bool(on)
+    _remember_preferences({'gumball_rotate_view_around': _gumball_rotate_view_around})
+    _tag_redraw_viewports()
+    return _gumball_rotate_view_around
+
+
+def _resolve_rotate_pivot(rv3d):
+    """Ask the Rust orbit-pivot policy whether to orbit around the Gumball origin."""
+    frame = gumball_frame()
+    origin = frame[0] if frame is not None else (0.0, 0.0, 0.0)
+    return native_orbit_pivot.resolve_orbit_pivot(
+        _gumball_rotate_view_around, frame is not None, origin, tuple(rv3d.view_location))
+
+
 def _undo_serial():
     try:
         return app_state.ctx.undo.top_serial
@@ -20836,13 +20842,76 @@ def gumball_frame():
 # (house rule 4).
 # ---------------------------------------------------------------------------
 
-def _title_hit_rect(area, region=None):
-    """The title chip's rect in region pixels for `area`, or None.
+_pane_chrome_layouts = {}
+_pane_chrome_snapshots = {}
 
-    Measured with the same font the label is drawn with, then handed to
-    `views.title_rect` -- the SAME function the draw uses, so the box cannot drift
-    from the chip on screen.
-    """
+
+def _pane_chrome_sig(region, label):
+    return (
+        int(region.width),
+        int(region.height),
+        label,
+        float(LABEL_PAD),
+        float(views.TITLE_CHIP_PAD_X),
+        float(views.TITLE_CHIP_PAD_Y),
+        float(views.TITLE_ARROW_W),
+        float(_fpx(views.CORNER_BUTTON)),
+        bool(is_maximized()),
+    )
+
+
+def _prune_stale_pane_chrome(keep_key=None):
+    """Evict closed/split panes from `_pane_chrome_layouts` and `_pane_chrome_snapshots`."""
+    try:
+        areas = _view3d_areas()
+    except Exception:  # noqa: BLE001
+        return
+    if not areas:
+        return
+    live_keys = {_pane_key(a) for a in areas}
+    if keep_key is not None:
+        live_keys.add(keep_key)
+    stale = (set(_pane_chrome_layouts) | set(_pane_chrome_snapshots)) - live_keys
+    for k in stale:
+        _pane_chrome_snapshots.pop(k, None)
+        layout = _pane_chrome_layouts.pop(k, None)
+        if layout is not None:
+            layout.close()
+
+
+def _publish_pane_chrome_snapshot(area, region, label, text_w, text_h):
+    """Publish one immutable Rust viewport-chrome snapshot for `area`."""
+    key = _pane_key(area)
+    _prune_stale_pane_chrome(keep_key=key)
+    layout = _pane_chrome_layouts.get(key)
+    if layout is None:
+        layout = _vchrome.ViewportChromeLayout()
+        _pane_chrome_layouts[key] = layout
+    flags = _vchrome.REQ_HAS_TITLE | _vchrome.REQ_HAS_CORNER
+    if is_maximized():
+        flags |= _vchrome.REQ_MAXIMIZED
+    req = _vchrome.ViewportChromeRequest(
+        flags=flags,
+        region_w=float(region.width),
+        region_h=float(region.height),
+        text_w=float(text_w),
+        text_h=float(text_h),
+        label_pad=float(LABEL_PAD),
+        chip_pad_x=float(views.TITLE_CHIP_PAD_X),
+        chip_pad_y=float(views.TITLE_CHIP_PAD_Y),
+        arrow_w=float(views.TITLE_ARROW_W),
+        arrow_half=float(views.TITLE_ARROW_HALF),
+        arrow_h=float(views.TITLE_ARROW_H),
+        corner_size=float(_fpx(views.CORNER_BUTTON)),
+        corner_inset=float(_fpx(views.CORNER_INSET)),
+    )
+    snap = layout.publish(req)
+    _pane_chrome_snapshots[key] = (_pane_chrome_sig(region, label), snap)
+    return snap
+
+
+def _pane_chrome_snapshot(area, region=None):
+    """Return the pane's current Rust chrome snapshot, refreshing if size/label changed."""
     if area is None:
         return None
     if region is None:
@@ -20854,6 +20923,11 @@ def _title_hit_rect(area, region=None):
     if rv3d is None:
         return None
     label = quat_to_label(tuple(rv3d.view_rotation), rv3d.view_perspective)
+    key = _pane_key(area)
+    cached = _pane_chrome_snapshots.get(key)
+    sig = _pane_chrome_sig(region, label)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
     try:
         import blf
 
@@ -20862,7 +20936,13 @@ def _title_hit_rect(area, region=None):
     except Exception:  # noqa: BLE001
         text_w = LABEL_FONT_SIZE * 0.6 * len(label)
         text_h = LABEL_FONT_SIZE
-    return views.title_rect(text_w, text_h, region.height, label_pad=LABEL_PAD)
+    return _publish_pane_chrome_snapshot(area, region, label, text_w, text_h)
+
+
+def _title_hit_rect(area, region=None):
+    """The title chip's rect in region pixels for `area`, from its shared Rust snapshot."""
+    snap = _pane_chrome_snapshot(area, region)
+    return snap.title_rect if snap is not None else None
 
 
 def pane_title_at(mouse_x, mouse_y):
@@ -20870,21 +20950,19 @@ def pane_title_at(mouse_x, mouse_y):
     area, space, region = _view3d_under_mouse(mouse_x, mouse_y)
     if region is None:
         return None
-    rect = _title_hit_rect(area, region)
-    if views.hit_title(mouse_x - region.x, mouse_y - region.y, rect):
+    snap = _pane_chrome_snapshot(area, region)
+    if snap is not None and snap.hit_title_chip(mouse_x - region.x, mouse_y - region.y):
         return area, space, region
     return None
 
 
 def pane_corner_button_at(mouse_x, mouse_y):
-    """``(area, space, region)`` when the cursor is on a viewport's corner
-    maximize/restore button (UI design), else None."""
+    """``(area, space, region)`` when the cursor is on a viewport's corner button, else None."""
     area, space, region = _view3d_under_mouse(mouse_x, mouse_y)
     if region is None:
         return None
-    if views.hit_corner_button(mouse_x - region.x, mouse_y - region.y, region.width,
-                               region.height, _fpx(views.CORNER_BUTTON),
-                               _fpx(views.CORNER_INSET)):
+    snap = _pane_chrome_snapshot(area, region)
+    if snap is not None and snap.hit_corner_button(mouse_x - region.x, mouse_y - region.y):
         return area, space, region
     return None
 
@@ -20902,20 +20980,12 @@ def _title_arrow_hover_update(x, y):
 
 
 def pane_title_arrow_at(mouse_x, mouse_y):
-    """``(area, space, region)`` when the cursor is on a title's DROP-DOWN ARROW.
-
-    The title arrow exposes the existing viewport menu on left-click without changing
-    route, not a second menu.
-
-    Uses `_point_in_view3d`-style ownership through `_view3d_under_mouse` exactly as
-    `pane_title_at` does. Note the hit rect is the ARROW's, which sits just outside
-    the title chip, so a click can never be both.
-    """
+    """``(area, space, region)`` when the cursor is on a title's DROP-DOWN ARROW, else None."""
     area, space, region = _view3d_under_mouse(mouse_x, mouse_y)
     if region is None:
         return None
-    rect = _title_hit_rect(area, region)
-    if views.hit_title_arrow(mouse_x - region.x, mouse_y - region.y, rect):
+    snap = _pane_chrome_snapshot(area, region)
+    if snap is not None and snap.hit_title_arrow(mouse_x - region.x, mouse_y - region.y):
         return area, space, region
     return None
 
@@ -23301,6 +23371,8 @@ def _draw_gumball_menu_into(layout):
             text = f"{label}  *"
         elif key == "autoreset":
             text = f"{label}  {'*' if gumball_autoreset() else ''}".rstrip()
+        elif key == "rotate_view_around":
+            text = f"{label}  {'*' if gumball_rotate_view_around() else ''}".rstrip()
         op = layout.operator("narwhal.gumball_menu", text=text)
         op.entry = key
         if key in ("reset", "align_view", "smooth", "drag_strength"):
@@ -23537,6 +23609,10 @@ def _gumball_menu_action(key):
         on = set_gumball_autoreset(not gumball_autoreset())
         return ("AutoReset Gumball on: after a rotation the Gumball re-aligns" if on
                 else "AutoReset Gumball off: the Gumball keeps a rotation")
+    if key == "rotate_view_around":
+        on = set_gumball_rotate_view_around(not gumball_rotate_view_around())
+        return ("Rotate View Around Gumball on: orbiting uses the Gumball origin when visible" if on
+                else "Rotate View Around Gumball off: orbiting uses the view center")
     if key == "snappy":
         set_gumball_snappy(True)
         return "Snappy dragging: object snaps are used while dragging"

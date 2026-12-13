@@ -59,7 +59,7 @@ pub fn validate_samples(args: &Map<String, Value>) -> Result<(), &'static str> {
         || count_arg(args, "sample_count").is_none()
         || from.is_none()
         || to.is_none()
-        || !(from < to)
+        || from.partial_cmp(&to) != Some(std::cmp::Ordering::Less)
     {
         return Err("invalid_sample_arguments");
     }

@@ -59,7 +59,7 @@ fn test_basic_meridian_compile_and_validate() {
     let nurbs_action = &nurbs_step.action;
     assert!(nurbs_step.publish);
     let refs = nurbs_action.references();
-    assert!(!refs.iter().any(|r| *r == "revolved_vessel"));
+    assert!(!refs.contains(&"revolved_vessel"));
 
     // Check Revolve step references the Nurbs step
     let revolve_step = &batch.steps[1];
@@ -691,5 +691,121 @@ fn test_invalid_knot_domain_boundary() {
         result,
         Err("invalid_knot_domain_boundary"),
         "Invalid knot domain boundary should be refused"
+    );
+}
+
+fn smooth_closed_design() -> narwhal_automation::revolved_profile_design::MeridianDesign {
+    serde_json::from_value(serde_json::json!({"degree":3,
+        "controls":[[[5,-1],1],[[7,-1],1],[[7,1],1],[[5,1],1],[[3,1],1],[[3,-1],1],[[5,-1],1]],
+        "knots":[0,0,0,1,1,1,2,2,2],"axis_start":[12,20,30],"axis_end":[13,21,31],
+        "start_degrees":0,"end_degrees":360,"solid":true}))
+    .unwrap()
+}
+
+#[test]
+fn typed_compiler_bounds_refusals_closed_flag_and_source_derivation() {
+    use narwhal_automation::{catalog, provider::ToolCall};
+    let design = smooth_closed_design();
+    let batch = design.compile(0.001).unwrap();
+    assert!(matches!(
+        &batch.steps[0].action,
+        Action::Nurbs {
+            closed: true,
+            degree: 3,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &batch.steps[1].action,
+        Action::Revolve { solid: true, .. }
+    ));
+    assert_eq!(
+        design.derivation()["specification"],
+        serde_json::to_value(&design).unwrap()
+    );
+    let mut args = serde_json::to_value(&design)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .clone();
+    let call = |arguments| ToolCall {
+        id: "meridian".into(),
+        name: "narwhal_revolved_profile_design".into(),
+        arguments,
+    };
+    catalog::validate(&call(args.clone())).unwrap();
+    args.insert("approve".into(), serde_json::json!(true));
+    assert!(catalog::validate(&call(args)).is_err());
+    let mut wrong = design.clone();
+    wrong.degree = 2;
+    assert_eq!(wrong.compile(0.001).unwrap_err(), "unsupported_degree");
+    wrong = design.clone();
+    wrong.controls.truncate(3);
+    assert_eq!(
+        wrong.compile(0.001).unwrap_err(),
+        "invalid_control_point_count"
+    );
+    wrong = design;
+    wrong.controls.extend(vec![([5.0, 0.0], 1.0); 65]);
+    assert_eq!(
+        wrong.compile(0.001).unwrap_err(),
+        "invalid_control_point_count"
+    );
+}
+
+#[test]
+fn external_typed_consumer_review_consumption_and_derivation_cannot_be_laundered() {
+    use narwhal_automation::{
+        conversation::{Binding, Config, Conversation},
+        modeling::{Context, Ticket},
+        provider::Provider,
+    };
+    let b = Binding {
+        config: Config {
+            provider_id: Provider::OpenaiCompatible,
+            model: "fixture".into(),
+            endpoint: "http://localhost/v1".into(),
+            credential_env: "TEST_KEY".into(),
+            allow_insecure_remote: false,
+            include_selection: true,
+        },
+        document_context: "meridian-doc".into(),
+        allow_reads: true,
+    };
+    let ctx = Context {
+        document_session: "meridian-doc".into(),
+        fingerprint: "a".repeat(64),
+        units: "mm".into(),
+        tolerance: 0.001,
+        layer_available: true,
+        command_idle: true,
+        undo_ready: true,
+        undo_top_serial: 0,
+    };
+    let mut c = Conversation::new(9981, b.clone()).unwrap();
+    let design = smooth_closed_design();
+    let staged = c
+        .external_revolved_profile_design(b.clone(), "meridian".into(), design.clone(), ctx.clone())
+        .unwrap();
+    assert_eq!(staged["status"], "modeling_review_required");
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+    assert_eq!(
+        c.consume_modeling(ticket.clone(), b.clone(), ctx.clone())
+            .unwrap_err(),
+        "modeling_approval_required"
+    );
+    c.decide_modeling(ticket.clone(), b.clone(), ctx.clone(), true)
+        .unwrap();
+    let consumed = c.consume_modeling(ticket.clone(), b.clone(), ctx).unwrap();
+    assert_eq!(consumed["derivation"], design.derivation());
+    assert_eq!(
+        c.modeling_publication(
+            ticket,
+            b,
+            serde_json::json!({"applied":true,"derivation":{}}),
+            false
+        )
+        .unwrap_err(),
+        "modeling_derivation_mismatch"
     );
 }

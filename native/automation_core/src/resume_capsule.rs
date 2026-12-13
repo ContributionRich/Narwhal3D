@@ -160,6 +160,8 @@ pub struct ResumeDocumentState {
     pub undo_top_serial: Option<u64>,
     pub existing_object_ids: Vec<String>,
     pub current_read_verified: bool,
+    #[serde(default)]
+    pub existing_object_ids_complete: Option<bool>,
 }
 
 /// Sanitize free text into a single bounded, control-character-free summary.
@@ -389,7 +391,7 @@ impl ResumeCapsule {
     pub fn validate_for_resume(&self, current: &ResumeDocumentState) -> Result<(), &'static str> {
         self.validate()?;
         current.validate()?;
-        if !current.current_read_verified {
+        if !current.current_read_verified || current.existing_object_ids_complete == Some(false) {
             return Err("resume_current_read_required");
         }
         if current.document_context != self.document.document_context {
@@ -519,6 +521,7 @@ mod tests {
             undo_top_serial: Some(1),
             existing_object_ids: vec![UUID_A.into()],
             current_read_verified: true,
+            existing_object_ids_complete: None,
         }
     }
 
@@ -604,6 +607,13 @@ mod tests {
         assert_eq!(
             capsule.validate_for_resume(&deleted).unwrap_err(),
             "resume_committed_object_missing"
+        );
+
+        let mut incomplete = sample_doc_state();
+        incomplete.existing_object_ids_complete = Some(false);
+        assert_eq!(
+            capsule.validate_for_resume(&incomplete).unwrap_err(),
+            "resume_current_read_required"
         );
     }
 }

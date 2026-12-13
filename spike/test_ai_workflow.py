@@ -322,6 +322,215 @@ class WorkflowTests(unittest.TestCase):
             ai.WorkflowSession(state, "document-A", library_path="/nonexistent/narwhal-workflow.so")
         self.assertEqual(ai.build_request(state)["model"], "fixture")
 
+    def test_reconcile_resume_1025_object_table_and_failed_detail_read_remain_unverifiable(self):
+        ai_modeling = importlib.import_module("narwhal3d.ai_modeling")
+        target_1025 = "00000000-0000-0000-0000-000000001025"
+        known_existing = "00000000-0000-0000-0000-000000000001"
+        deleted_id = "00000000-0000-0000-0000-00000000dead"
+        unreadable_exists_id = "00000000-0000-0000-0000-00000000bad1"
+
+        class FakeBrokenGeometry:
+            @property
+            def IsValid(self):
+                raise RuntimeError("detail_inspection_failed")
+
+        class FakeObjectTable:
+            def __init__(self, items, *, failing_find_ids=()):
+                self._items = list(items)
+                self._by_id = {str(obj.Attributes.Id).lower(): obj for obj in self._items}
+                self._failing = {oid.lower() for oid in failing_find_ids}
+
+            def __iter__(self):
+                return iter(self._items)
+
+            def __len__(self):
+                return len(self._items)
+
+            def FindId(self, oid):
+                key = str(oid).lower()
+                if key in self._failing:
+                    raise RuntimeError("find_id_failed")
+                return self._by_id.get(key)
+
+        def make_fake_obj(oid):
+            return types.SimpleNamespace(
+                Attributes=types.SimpleNamespace(
+                    Id=oid,
+                    Name="Part",
+                    LayerIndex=0,
+                    ObjectColor=(0, 0, 0, 255),
+                    ColorSource="Layer",
+                    Visible=True,
+                ),
+                Geometry=FakeBrokenGeometry(),
+            )
+
+        filler = [
+            make_fake_obj(known_existing),
+            *[make_fake_obj(f"11111111-1111-4111-8111-{i:012x}") for i in range(2, 1025)],
+            make_fake_obj(target_1025),
+        ]
+        self.assertEqual(len(filler), 1025)
+
+        layer = types.SimpleNamespace(
+            Id="00000000-0000-0000-0000-000000000001",
+            ParentLayerId="00000000-0000-0000-0000-000000000000",
+            Visible=True,
+            Locked=False,
+        )
+        fake_file = types.SimpleNamespace(
+            Objects=FakeObjectTable(filler, failing_find_ids=(unreadable_exists_id,)),
+            Layers=[layer],
+            Encode=lambda: "fake-encoded-document-v2",
+        )
+        fake_app = types.SimpleNamespace(
+            model=types.SimpleNamespace(
+                file=fake_file,
+                current_layer_index=0,
+                unit_system=lambda: "Millimeters",
+                absolute_tolerance=lambda: 0.001,
+            ),
+            active_command=None,
+            ctx=types.SimpleNamespace(
+                undo=types.SimpleNamespace(enabled=True, current_serial=0, top_serial=5),
+            ),
+        )
+
+        capsule_obj = {
+            "schema": "narwhal.ai.resume_capsule.v1",
+            "version": 1,
+            "document": {
+                "document_context": "document-A",
+                "document_fingerprint": "a" * 64,
+                "units": "Millimeters",
+                "undo_top_serial": 4,
+            },
+            "user_intent": ["Check 1025-object reconciliation"],
+            "omitted_intents": 0,
+            "committed_objects": [
+                {"object_id": target_1025, "call_id": "c1", "step_id": "s1", "operation": "narwhal_model", "undo_serial": 4},
+                {"object_id": known_existing, "call_id": "c2", "step_id": "s2", "operation": "narwhal_model", "undo_serial": 4},
+                {"object_id": unreadable_exists_id, "call_id": "c3", "step_id": "s3", "operation": "narwhal_model", "undo_serial": 4},
+                {"object_id": deleted_id, "call_id": "c4", "step_id": "s4", "operation": "narwhal_model", "undo_serial": 4},
+            ],
+            "receipts": [],
+            "unresolved_work": [],
+            "spent_call_ids": ["c1", "c2", "c3", "c4"],
+            "authority_carried": False,
+            "requires_current_reads": True,
+            "requires_fresh_authority": True,
+        }
+        capsule_json = json.dumps(capsule_obj)
+
+        with workflow() as (_state, session):
+            result = ai_modeling.reconcile_resume(fake_app, session, "document-A", capsule_json)
+            self.assertEqual(result["status"], "resume_reconciliation_report")
+            self.assertFalse(result["resumed"])
+            self.assertFalse(result["authority_carried"])
+            self.assertFalse(result["live_tickets_granted"])
+            self.assertFalse(result["build_authority_granted"])
+            self.assertFalse(result["image_consent_granted"])
+            self.assertFalse(result["export_consent_granted"])
+            self.assertFalse(result["edits_replayed"])
+
+            report = result["report"]
+            self.assertEqual(report["summary"]["missing"], 1)
+            self.assertEqual(report["summary"]["unverifiable"], 3)
+            by_id = {entry["object_id"]: entry for entry in report["objects"]}
+
+            # Target at position 1025 whose detail inspection failed MUST remain Unverifiable.
+            self.assertEqual(by_id[target_1025]["category"], "unverifiable")
+            self.assertIs(by_id[target_1025]["present_in_document"], True)
+            self.assertFalse(by_id[target_1025]["read_completed"])
+            self.assertEqual(by_id[target_1025]["reason"], "inspection_failed")
+
+            # Known-existing object at position 1 whose detail inspection failed MUST remain Unverifiable.
+            self.assertEqual(by_id[known_existing]["category"], "unverifiable")
+            self.assertIs(by_id[known_existing]["present_in_document"], True)
+            self.assertFalse(by_id[known_existing]["read_completed"])
+            self.assertEqual(by_id[known_existing]["reason"], "inspection_failed")
+
+            # Failed existence check MUST remain Unverifiable.
+            self.assertEqual(by_id[unreadable_exists_id]["category"], "unverifiable")
+            self.assertIsNone(by_id[unreadable_exists_id]["present_in_document"])
+            self.assertFalse(by_id[unreadable_exists_id]["read_completed"])
+            self.assertEqual(by_id[unreadable_exists_id]["reason"], "existence_read_failed")
+
+            # Genuinely deleted control MUST classify as Missing.
+            self.assertEqual(by_id[deleted_id]["category"], "missing")
+            self.assertIs(by_id[deleted_id]["present_in_document"], False)
+            self.assertTrue(by_id[deleted_id]["read_completed"])
+            self.assertEqual(by_id[deleted_id]["reason"], "object_not_found")
+
+            # Cross-document reconciliation refuses both on foreign session and foreign capsule.
+            with self.assertRaisesRegex(ai.WorkflowUnavailable, "resume_reads_not_authorized"):
+                ai_modeling.reconcile_resume(fake_app, session, "document-B", capsule_json)
+        with ai.WorkflowSession(
+            ai.AssistantState(provider=ai.set_provider("openai_compatible", "fixture-model", credential_env="TEST_KEY")),
+            "document-B",
+            allow_reads=True,
+            library_path=LIBRARY,
+        ) as foreign_session:
+            with self.assertRaisesRegex(ai.WorkflowUnavailable, "resume_document_context_mismatch"):
+                ai_modeling.reconcile_resume(fake_app, foreign_session, "document-B", capsule_json)
+
+    def test_opted_in_draft_consumer_rejects_aba_without_receipt_or_authority_effects(self):
+        # Python is required to drive the real ModelingReader ctypes consumer.
+        from unittest.mock import patch
+        ai_modeling = importlib.import_module("narwhal3d.ai_modeling")
+        original_init = ai.WorkflowSession.__init__
+
+        def init_with_library(session, state, document, *, allow_reads=False, library_path=None):
+            original_init(session, state, document, allow_reads=allow_reads,
+                          library_path=LIBRARY if library_path is None else library_path)
+
+        with patch.object(ai.WorkflowSession, "__init__", init_with_library):
+            reader = ai_modeling.ModelingReader(types.SimpleNamespace(model=types.SimpleNamespace(file=None)), "sdk-fixture",
+                                               "document-A", lambda: None)
+        self.addCleanup(reader.close)
+        timeline = reader.read("narwhal.receipt_timeline", {})
+        batch = {"label": "Owned draft", "steps": [{
+            "id": "box", "name": "Box", "publish": True,
+            "action": {"op": "box", "origin": [0, 0, 0], "size": [1, 2, 3]}}]}
+        first = reader.read("narwhal.draft", {"request_id": "sdk_create", "draft": {
+            "op": "create", "draft_id": "sdk_draft", "batch": batch}})
+        self.assertFalse(first["applied"])
+        self.assertFalse(first["staged"])
+        self.assertFalse(first["authority_carried"])
+        reader.read("narwhal.draft", {"request_id": "sdk_discard", "draft": {
+            "op": "discard", "draft_id": "sdk_draft"}})
+        second = reader.read("narwhal.draft", {"request_id": "sdk_recreate", "draft": {
+            "op": "create", "draft_id": "sdk_draft", "batch": batch}})
+        self.assertGreater(second["revision"], first["revision"])
+        stale = reader.read("narwhal.draft", {"request_id": "sdk_stale", "draft": {
+            "op": "get", "draft_id": "sdk_draft", "expected_revision": first["revision"]}})
+        self.assertEqual(stale["status"], "refused")
+        self.assertEqual(stale["code"], "stale_draft")
+        self.assertFalse(stale["applied"])
+        self.assertEqual(reader.read("narwhal.receipt_timeline", {}), timeline)
+
+    def test_native_subset_prepare_cannot_accept_unnegotiated_model_or_enable_reads(self):
+        # Exercise Python transport of the pin through the real compiled backend.
+        with workflow() as (_state, session):
+            before = session._exchange({"op": "receipt_timeline"})
+            prepared = session.prepare("document-A", user_text="Inspect only",
+                                       tool_subset=["narwhal_inspect"])
+            self.assertEqual([tool["function"]["name"] for tool in prepared.data["body"]["tools"]],
+                             ["narwhal_inspect"])
+            batch = {"label": "Not negotiated", "steps": [{
+                "id": "box", "name": "Box", "publish": True,
+                "action": {"op": "box", "origin": [0, 0, 0], "size": [1, 2, 3]}}]}
+            outcome = session.finish(send(prepared, payload("openai_compatible", "", [
+                ("unnegotiated", "narwhal_model", batch)])),
+                "document-A")
+            self.assertEqual(outcome["status"], "failed")
+            self.assertEqual(outcome["code"], "tool_not_negotiated")
+            self.assertEqual(session._exchange({"op": "receipt_timeline"}), before)
+        with workflow(allow=False) as (_state, session):
+            with self.assertRaisesRegex(ai.WorkflowUnavailable, "tools_not_authorized"):
+                session.prepare("document-A", user_text="No grant",
+                                tool_subset=["narwhal_inspect"])
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

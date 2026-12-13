@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
+pub mod candidate_workspace;
 pub mod catalog;
 pub mod conversation;
 pub mod curve_inspection;
@@ -14,15 +15,27 @@ pub mod groups;
 pub mod host_service;
 pub mod http_transport;
 pub mod json;
+pub mod mcp_launch_resolution;
 pub mod modeling;
+pub mod modeling_cancel;
+pub mod modeling_constraints;
 pub mod modeling_quality;
+pub mod pinned_reads;
 pub mod plan;
 pub mod plan_review;
 pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
+pub mod receipt_timeline;
+pub mod recipe_lineage;
 pub mod resume_capsule;
+pub mod resume_reconciliation;
+pub mod retry_guidance;
 pub mod revolved_profile_design;
+pub mod schema_sessions;
+pub mod scoped_authority;
+pub mod step_feedback;
+pub mod surface_net_variation;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -56,11 +69,21 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     {
         return diagnostics::activity(&status, modeling, visual, elapsed_ms);
     }
+    if let Input::ClassifyRetryGuidance { input } = request {
+        let advice = retry_guidance::classify(&input)?;
+        return Ok(json!({"status": "retry_guidance", "advice": advice}));
+    }
+    if let Input::CompileRevolvedProfileDesign { design, tolerance } = request {
+        let batch = design.compile(tolerance)?;
+        return Ok(json!({"status":"revolved_profile_compiled", "batch":batch,
+            "derivation":design.derivation(),"applied":false}));
+    }
     if let Input::CheckModelingReceipt {
         batch,
         output,
         tolerance,
         require_planar,
+        constraints,
     } = request
     {
         if !tolerance.is_finite() || tolerance <= 0. {
@@ -71,7 +94,23 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         if require_planar {
             modeling::check_planar_output(&output)?;
         }
+        if let Some(ref envelope) = constraints {
+            envelope.validate(&batch, tolerance)?;
+            let report = envelope.evaluate(&batch, &output, tolerance)?;
+            return Ok(json!({
+                "status": "modeling_geometry_checked",
+                "constraints": report,
+            }));
+        }
         return Ok(json!({"status":"modeling_geometry_checked"}));
+    }
+    if let Input::ValidateModelingError {
+        batch,
+        output,
+        tolerance,
+    } = request
+    {
+        return step_feedback::validate_error_receipt_for_batch(&batch, tolerance, output);
     }
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
@@ -157,8 +196,39 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             json!({"status":"catalog","tools":catalog::definitions(),"operations":actions::operations()}),
         );
     }
+    if matches!(request, Input::CompactToolDiscovery {}) {
+        let discovery = schema_sessions::compact_discovery();
+        return Ok(json!({
+            "status": "compact_tool_discovery",
+            "catalog_digest": discovery.catalog_digest,
+            "tool_count": discovery.tool_count,
+            "tools": discovery.tools,
+            "enables_tools": discovery.enables_tools,
+        }));
+    }
+    if handle == 0
+        && let Input::ToolSchema {
+            ref name,
+            ref expected_catalog_digest,
+        } = request
+    {
+        let record = schema_sessions::tool_schema(name, expected_catalog_digest.as_deref())?;
+        return Ok(json!({
+            "status": "tool_schema",
+            "catalog_digest": record.catalog_digest,
+            "schema_digest": record.schema_digest,
+            "tool": record.tool,
+            "enables_tool": record.enables_tool,
+        }));
+    }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::SummarizeRecipeLineage(lineage_input) = request {
+        return recipe_lineage::summarize(&lineage_input);
+    }
+    if let Input::SurfaceNetVariation { request } = request {
+        return surface_net_variation::author_draft(&request);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -304,21 +374,50 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
     let result = match request {
         Input::Diagnostics => Ok(conversation.trace.snapshot()),
+        Input::ReceiptTimeline {} => Ok(conversation.receipt_timeline()),
         Input::ProviderLimitRecovery { enabled } => conversation.provider_limit_recovery(enabled),
         Input::CompatibleShortReasoning { enabled } => {
             conversation.compatible_short_reasoning(enabled)
         }
+        Input::ExternalRevolvedProfileDesign {
+            binding,
+            request_id,
+            design,
+            context,
+        } => conversation.external_revolved_profile_design(binding, request_id, design, context),
         Input::ExternalModeling {
             binding,
             request_id,
             batch,
             context,
-        } => conversation.external_modeling(binding, request_id, batch, context),
+            constraints,
+        } => match conversation.external_modeling_with_constraints(
+            binding,
+            request_id,
+            batch,
+            context,
+            constraints,
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ExternalModelingResult {
             binding,
             request_id,
         } => conversation.external_modeling_result(binding, request_id),
+        Input::CancelExternalModeling {
+            binding,
+            request_id,
+        } => conversation.cancel_external_modeling(binding, request_id),
         Input::ModelingMode { mode } => conversation.modeling_mode(mode),
+        Input::SetModelingScope { binding, grant } => {
+            conversation.set_modeling_scope(binding, grant)
+        }
+        Input::RevokeModelingScope { binding } => conversation.revoke_modeling_scope(binding),
+        Input::ModelingScopeState => Ok(conversation.modeling_scope_state()),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),
         Input::ExternalExport {
@@ -378,6 +477,16 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_visual_result(binding, request_id),
+        Input::ResolveRetryGuidance {
+            binding,
+            domain,
+            request_id,
+            status,
+            code,
+            is_error,
+        } => {
+            conversation.resolve_retry_guidance(binding, domain, request_id, status, code, is_error)
+        }
         Input::ConsumeExport {
             token,
             binding,
@@ -401,18 +510,50 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             call_id,
             context,
-        } => conversation.stage_modeling(owner, binding, call_id, context),
+            constraints,
+        } => conversation.stage_modeling_with_constraints(
+            owner,
+            binding,
+            call_id,
+            context,
+            constraints,
+        ),
         Input::DecideModeling {
             ticket,
             binding,
             current,
             allow,
-        } => conversation.decide_modeling(ticket, binding, current, allow),
+            constraints,
+        } => match conversation.decide_modeling_with_constraints(
+            ticket,
+            binding,
+            current,
+            allow,
+            constraints.as_ref(),
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ConsumeModeling {
             ticket,
             binding,
             current,
-        } => conversation.consume_modeling(ticket, binding, current),
+            constraints,
+        } => match conversation.consume_modeling_with_constraints(
+            ticket,
+            binding,
+            current,
+            constraints.as_ref(),
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ModelingPublication {
             ticket,
             binding,
@@ -420,6 +561,15 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             is_error,
         } => conversation.modeling_publication(ticket, binding, output, is_error),
         Input::ModelingResult { ticket } => conversation.modeling_result(ticket),
+        Input::ToolSchema {
+            name,
+            expected_catalog_digest,
+        } => conversation.tool_schema(&name, expected_catalog_digest.as_deref()),
+        Input::SetToolSubset {
+            binding,
+            tool_names,
+            expected_catalog_digest,
+        } => conversation.set_tool_subset(binding, tool_names, expected_catalog_digest),
         Input::Reset { binding } => conversation.rebind(binding),
         Input::Begin {
             binding,
@@ -427,7 +577,19 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             context,
             timeout_ms,
             max_tokens,
-        } => conversation.begin(binding, text, context, timeout_ms, max_tokens),
+            tool_subset,
+            catalog_digest,
+        } => conversation.begin_with_tool_subset(
+            binding,
+            text,
+            context,
+            timeout_ms,
+            max_tokens,
+            schema_sessions::TurnSchemaRequest {
+                tool_subset,
+                expected_catalog_digest: catalog_digest,
+            },
+        ),
         Input::Complete {
             token,
             binding,
@@ -576,6 +738,50 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
         } => resume_capsule::ResumeCapsule::parse_json(&capsule_json)
             .and_then(|capsule| conversation.resume_from_capsule(binding, capsule, current)),
+        Input::OpenPinnedRead {
+            binding,
+            object_ids,
+            read_kinds,
+            page_limit,
+            context,
+        } => conversation.open_pinned_read(binding, object_ids, read_kinds, page_limit, context),
+        Input::BeginPinnedReadPage {
+            binding,
+            pin_id,
+            cursor,
+            context,
+        } => conversation.begin_pinned_read_page(binding, pin_id, cursor, context),
+        Input::CommitPinnedReadChunk {
+            binding,
+            pin_id,
+            rows,
+            context,
+        } => conversation.commit_pinned_read_chunk(binding, pin_id, rows, context),
+        Input::ClosePinnedRead { binding, pin_id } => {
+            conversation.close_pinned_read(binding, pin_id)
+        }
+        Input::ReconcileResumeCapsule {
+            binding,
+            capsule_json,
+            current,
+            observations,
+            prior_baselines,
+            read_budget,
+        } => resume_capsule::ResumeCapsule::parse_json(&capsule_json).and_then(|capsule| {
+            conversation.reconcile_resume_capsule(
+                binding,
+                capsule,
+                current,
+                observations,
+                prior_baselines,
+                read_budget,
+            )
+        }),
+        Input::CandidateDraft {
+            binding,
+            request_id,
+            request,
+        } => conversation.candidate_draft(binding, request_id, request),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
@@ -906,8 +1112,11 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // Adding both receipt-timeline and pinned-read tools across 3 `begin`
+            // envelopes requires the bounded combined catalog profile below.
+            // 19 advertised tools (~318 B for narwhal_recipe_lineage across 4 begin calls -> ~100.9 KB).
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

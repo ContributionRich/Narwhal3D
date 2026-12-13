@@ -28,7 +28,7 @@ PURE_ADDITIONS = (
     'test_document_runtime_identity.py',
     'test_curve_inputs.py', 'test_curve_consumer_inputs.py',
     'test_variable_edge_fillet.py', 'test_solid_commands.py', 'test_fillet_handle_input.py',
-    'test_colordialog.py', 'test_preferences.py', 'test_window_overlay_patch.py',
+    'test_colordialog.py', 'test_preferences.py',
     'test_windows_build.py', 'test_release_harness.py', 'test_meshed_master_transform.py',
     'test_automation_bridge.py', 'test_automation_host.py', 'test_ai_settings_popup.py',
     'test_extrude_preview.py', 'test_fillet_preview_latency.py',
@@ -40,7 +40,7 @@ LIVE_SUITES = (
     'test_preferences_gui.py', 'test_window_overlay_gui.py', 'test_native_painter_gui.py',
     'test_gumball_extrude_scale_gui.py',
     'test_face_pick_gui.py',
-    'test_edge_pick_gui.py', 'test_workspace_dialogs_gui.py',
+    'test_edge_pick_gui.py', 'test_split_isocurve_pick_gui.py', 'test_workspace_dialogs_gui.py',
 )
 BUG_LIVE = ('test_right_dock_rmb_gui.py', 'test_project_to_cplane_gui.py',
             'test_report121_124_gui.py', 'test_trim_live_performance_gui.py')
@@ -144,6 +144,7 @@ NEW_SOURCES = (
 
     'native/automation_core/Cargo.toml', 'native/automation_core/Cargo.lock',
     'native/automation_core/src/main.rs', 'native/automation_core/src/protocol.rs',
+    'native/automation_core/src/mcp_launch_resolution.rs',
     'native/geometry_core/src/surfacing.rs', 'native/geometry_core/cpp/sweep_adapter.inc',
     'narwhal3d/automation_tools.py',
     'narwhal3d/automation_host.py', 'narwhal3d/ai_settings_popup.py',
@@ -319,7 +320,7 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(commands.count(gate), 1)
         self.assertEqual(commands.count(['pure-gate']), 1)
         self.assertLess(commands.index(['pure-gate']), commands.index(gate))
-        self.assertLess(commands.index(['scripts/check_application_core.py', '--stage-dev']), commands.index(gate))
+        self.assertLess(commands.index(['app-gate', '--stage-dev']), commands.index(gate))
         consumers = [row for row in rows if any(arg.startswith(('spike/test_ui_core_', 'spike/test_ui_transcript_',
                                                               'spike/test_desktop_native_startup.py'))
                                                and not arg.endswith('test_ui_core_gate.py') for arg in row['args'])]
@@ -440,7 +441,7 @@ class HarnessTests(unittest.TestCase):
         self.assert_host_contract(*self.execute('run_tests.sh', CARGO_BUILD_JOBS='2'))
 
     def test_source_failures_do_not_claim_success(self):
-        for name in ('pure-gate', 'scripts/check_application_core.py', 'scripts/check_ui_core.py',
+        for name in ('pure-gate', 'app-gate', 'scripts/check_ui_core.py',
                      'native/automation_core/Cargo.toml', 'spike/test_automation_mcp.py',
                      'spike/test_surfacing_integration.py'):
             with self.subTest(name=name):

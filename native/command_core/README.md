@@ -204,10 +204,13 @@ The matrix is computed here with Python's exact float evaluation order
 
 | outcome | effect |
 |---|---|
-| Rotate / Scale | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
-| Mirror (Copy=Yes, its default) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored <n> copy(ies): <names>" |
+| Rotate / Scale / Mirror (`Copy=No`, `Rigid=No`) | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
+| Rotate (`Copy=Yes`) / Mirror (`Copy=Yes`, default) / Scale (`Copy=Yes, Rigid=No`) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored/Scaled <n> copy(ies): <names>" |
+| Scale (`Rigid=Yes`, `Copy=No` / `Copy=Yes`) | `RIGID_TRANSFORM_OBJECTS` (13) / `COPY_RIGID_TRANSFORMED` (14); APPLIED: "Moved <n> object(s) rigidly" / "Moved <n> copy(ies) rigidly: <names>" |
+| Scale Enter at the factor prompt | default factor 1 natively (the host substitutes its sticky factor as text) |
 | zero factor, base-point reference, reference on the axis, degenerate plane | finishes with Python's refusal ("Scale: a scale factor of 0 would collapse the objects to a point", ...) |
-| Rotate Copy/UseLastCenter, Scale Copy/Rigid, Enter at the factor, Mirror 3Point/Copy/XAxis/YAxis/ZAxis/Object | `NC_UNSUPPORTED`: the host replays into the Python command |
+| Mirror 3Point / Copy / XAxis / YAxis / ZAxis / Object | Native mirror plane and copy policy; Object consumes a host-resolved exact planar surface frame |
+| Rotate `UseLastCenter` | host supplies its sticky centre as a picked point, or native policy reports the named missing-centre refusal |
 | SubCrv | "<Command>: the SubCrv option is not implemented yet" (as in Python) |
 
 `nc_session_effect_points` returns the matrix as four columns (the bottom row is 0 0 0 1),
@@ -225,22 +228,27 @@ Orientation Circumference Area`.
 | input | result |
 |---|---|
 | centre, then a typed number, a typed (absolute/relative/CPlane) point or a pick | `Effect CREATE_CIRCLE` (12) in the CPlane of the radius input |
+| `Radius/Diameter`, bare `"diameter"`/`"radius"`, `Circumference`, `Area` (inline, sub-prompt, or parked before centre) | native size conversion (`d/2`, `c/(2*pi)`, `sqrt(a/pi)`) into `CREATE_CIRCLE` |
+| `2Point` / `3Point` (before first point) | native diameter circle / 3-point circumcircle into `CREATE_CIRCLE`; coincident/collinear or late choice refused |
+| `Vertical` (before first point) | native vertical plane `[u, n]`, Enter keeps prompt, typed number locks radius, pick sets direction; `APPLIED` reports `"Created <label> (vertical, r=<_num>)"` |
 | "2" at the radius | the radius, never a prefix of 2Point; at the centre it is the distance-constraint refusal |
 | a typo / an out-of-range number | re-prompts with the parser's message |
 | radius <= 0 (typed, or a pick at the centre) | finishes "Radius must be positive", nothing created |
 | Enter at the centre / Esc | `Cancelled`, "Circle cancelled" |
-| Deformable, 2Point, 3Point, Tangent, Vertical, Radius/Diameter, Circumference, Area (any step), and the bare words "diameter"/"radius" | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python `CircleCmd` |
-| AroundCurve, FitPoints, Orientation | "Circle: the <mode> option is not implemented yet" (as in Python) |
-| outcome APPLIED(label) | `Done`, "Created <label> (r=<%g radius>)" (the revision must advance) |
+| Deformable, AroundCurve, FitPoints, Tangent (any step), and Orientation at the plain Radius step | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python `CircleCmd` |
+| Orientation before centre or in 2Point/3Point/Vertical | refused natively with Python's message |
+| outcome APPLIED(label) | `Done`, "Created <label> (r=<%g radius>)" (or `(vertical, r=...)` for Vertical; the revision must advance) |
 
 `nc_session_effect_points` gives `{centre, frame x, frame y, {radius, 0, 0}}`; the reply/claim
 `point` is the centre. The frame is the active CPlane's x and y axes at the input that
-supplied the radius (Python reads `_active_cplane(ctx)` in `execute`). The Enter default
-`Radius <r>` is `_StickySizeMixin` state the Python Sphere/Cylinder/Cone share, so the host
-shows it and feeds it as typed text on Enter (as Scale's factor default); Enter that reaches the
-session cancels. Measured parity of option resolution: `opts.match("o")` branches 3Point and
-`"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
-overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
+supplied the radius (Python reads `_active_cplane(ctx)` in `execute`), or the 3Point/Vertical
+frame for those modes. The Enter default `Radius <r>` is `_StickySizeMixin` state the Python
+Sphere/Cylinder/Cone share, so the host shows it and feeds it as typed text on Enter (as
+Scale's factor default, except in Vertical mode where Enter keeps the prompt); Enter that
+reaches the session cancels. `_NativeCircleCmd` projects accepted native points and mode flags
+for `preview.segments`, so the rubber-band preview renders in native mode too. OURS: a
+non-finite circle (a radius that overflows) is refused ("Circle: the circle is not finite");
+Python builds a non-finite curve.
 
 ## Base protocol (#205)
 
@@ -341,6 +349,23 @@ every copy after the first, hidden objects skipped, as before) and Select's type
 inference): SelLayer no longer selects hidden or locked objects and counts only what
 it selects; SelDup never selects a locked copy (a locked original still makes its
 copies duplicates). The Python host selected them.
+
+## Plane offline V1 foundation (#713)
+
+`src/other_commands/plane.rs` is a family-local Rust V1 session
+(`other_commands::plane::v1`), not a catalog entry, `CommandId`, C ABI
+export or host dispatch route; the Python `PlaneCmd` remains the only
+production route. It covers the `Default` branch (two opposite corners,
+or a typed length then a width or Enter-for-length), `ThreePoint` and
+`Vertical` (Enter at Height uses the edge length), refusing
+`EdgeMidpoint`, `Center` and `AroundCurve` by name. A completed session
+emits an immutable `PlanV1` carrying a `PlaneSurface` with the
+`ExactPlanarFace` producer tag (never `RectangleCurve`), empty
+`consume_ids` and an `ExistingSingleRecordOnApply` history intent; that
+is a planning intent only, not a document effect or Undo record.
+Corner resolution is a typed service request/reply input to the
+session, and `tests/other_commands_plane.rs` pins the literal traces,
+version/correlation controls and bounds.
 
 ## Not implemented yet (refused, never approximated)
 

@@ -49,11 +49,17 @@ fn fs(v: &[i32]) -> VectorFlagsV1 {
         len: v.len(),
     }
 }
+fn normalize_lf(text: &str) -> Vec<u8> {
+    text.replace("\r\n", "\n").into_bytes()
+}
+
 #[test]
 fn independent_original_bytes_all_744_cases() {
-    let fingerprint = DATA.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-    });
+    let fingerprint = normalize_lf(DATA)
+        .into_iter()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
     assert_eq!(fingerprint, 0x2e9aaa66a86dd39c); // replaced with the independently frozen fingerprint
     let mut count = 0;
     for (index, line) in DATA.lines().enumerate() {
@@ -992,4 +998,204 @@ fn svg_structure_y_flip_colors_and_layers() {
     let outside_paths = mixed_text[..g_start].matches("<path ").count()
         + mixed_text[g_end..].matches("<path ").count();
     assert_eq!(outside_paths, 1);
+}
+
+const TITLES_DATA: &str = include_str!("fixtures/vector23_titles.txt");
+const GOLDEN_SHA256: &str = "83cee4db03dec50a35f767881c399a7e917ab6e5b68b6374fdd186e001cf7e6a";
+const TITLES_SHA256: &str = "b0e3be1f468939ef0d57a7a924f74abe8e296b679b24e3bbda69fdcfe0346f3f";
+
+fn calibrate_fixture<'a>(
+    raw: &'a str,
+    expected_rows: usize,
+    expected_fields: usize,
+    expected_sha256: &str,
+) -> Result<Vec<Vec<&'a str>>, String> {
+    let digest = sha256_hex(&normalize_lf(raw));
+    if digest != expected_sha256 {
+        return Err(format!(
+            "fixture SHA-256 mismatch: got {digest}, expected {expected_sha256}"
+        ));
+    }
+    let rows: Vec<Vec<&'a str>> = raw
+        .lines()
+        .map(|line| line.split('|').collect::<Vec<_>>())
+        .collect();
+    if rows.len() != expected_rows {
+        return Err(format!(
+            "fixture row count mismatch: got {}, expected {expected_rows}",
+            rows.len()
+        ));
+    }
+    for (idx, row) in rows.iter().enumerate() {
+        if row.len() != expected_fields {
+            return Err(format!(
+                "fixture row {idx} field count mismatch: got {}, expected {expected_fields}",
+                row.len()
+            ));
+        }
+    }
+    Ok(rows)
+}
+
+#[test]
+fn test_23_golden_fixture_calibration_and_tamper_guards() {
+    let rows = calibrate_fixture(DATA, 744, 16, GOLDEN_SHA256)
+        .expect("canonical LF golden fixture must calibrate");
+    assert_eq!(rows.len(), 744);
+    for (idx, f) in rows.iter().enumerate() {
+        let format: u32 = f[0].parse().unwrap();
+        assert!(format == 0 || format == 1, "row {idx} format");
+        let stroke_count: usize = f[1].parse().unwrap();
+        let segment_count: usize = f[2].parse().unwrap();
+        let counts = ints(f[8]);
+        let closed = ints(f[9]);
+        let rgb = doubles(f[10]);
+        let widths = doubles(f[11]);
+        let bz = doubles(f[12]);
+        let lens = ints(f[13]);
+        assert_eq!(counts.len(), stroke_count, "row {idx} counts");
+        assert_eq!(closed.len(), stroke_count, "row {idx} closed");
+        assert_eq!(rgb.len(), 3 * stroke_count, "row {idx} rgb");
+        assert_eq!(widths.len(), stroke_count, "row {idx} widths");
+        assert_eq!(lens.len(), stroke_count, "row {idx} layer_lengths");
+        assert_eq!(
+            counts.iter().sum::<i64>() as usize,
+            segment_count,
+            "row {idx} segment_count"
+        );
+        assert_eq!(bz.len(), 8 * segment_count, "row {idx} beziers");
+    }
+
+    // Truncated copy (drop last row) must fail calibration.
+    let truncated: String = DATA.lines().take(743).collect::<Vec<_>>().join("\n") + "\n";
+    assert!(calibrate_fixture(&truncated, 744, 16, GOLDEN_SHA256).is_err());
+
+    // Edited copy (flip first character) must fail calibration.
+    let mut edited = DATA.to_string();
+    let replacement = if edited.starts_with('0') { "1" } else { "0" };
+    edited.replace_range(0..1, replacement);
+    assert!(calibrate_fixture(&edited, 744, 16, GOLDEN_SHA256).is_err());
+}
+
+#[test]
+fn test_23_title_fixture_calibration_and_exact_bytes() {
+    let rows = calibrate_fixture(TITLES_DATA, 6, 3, TITLES_SHA256)
+        .expect("canonical LF title fixture must calibrate");
+    assert_eq!(rows.len(), 6);
+
+    // Truncated copy (drop last row) must fail calibration.
+    let truncated: String = TITLES_DATA.lines().take(5).collect::<Vec<_>>().join("\n") + "\n";
+    assert!(calibrate_fixture(&truncated, 6, 3, TITLES_SHA256).is_err());
+
+    // Edited copy (flip one byte) must fail calibration.
+    let mut edited = TITLES_DATA.to_string();
+    let replacement = if edited.starts_with('4') { "5" } else { "4" };
+    edited.replace_range(0..1, replacement);
+    assert!(calibrate_fixture(&edited, 6, 3, TITLES_SHA256).is_err());
+
+    let expected_titles: [&[u8]; 6] = [
+        b"/Title (A(B))",
+        b"/Title (a\\b)",
+        b"/Title (\\(abc\\))",
+        b"/Title ()",
+        b"/Title (abc\xe9\\(\\))",
+        b"/Title (A\\(B)C)",
+    ];
+    for (idx, f) in rows.iter().enumerate() {
+        let lengths = ints(f[0]);
+        let title = hex(f[1]);
+        let expected = hex(f[2]);
+        assert_eq!(
+            lengths.iter().sum::<i64>() as usize,
+            title.len(),
+            "title row {idx} atom lengths must sum to title byte length"
+        );
+        let mut req = empty();
+        req.title = bs(&title);
+        req.title_parts = is(&lengths);
+        let out = unsafe {
+            let mut handle = ptr::null_mut();
+            assert_eq!(
+                narwhal_pure_core_vector_encode_v1(&req, &mut handle),
+                0,
+                "title row {idx}"
+            );
+            let n = narwhal_pure_core_vector_len_v1(handle);
+            assert_eq!(n, expected.len(), "title row {idx} byte length");
+            let mut buf = vec![0u8; n];
+            let mut written = 0;
+            assert_eq!(
+                narwhal_pure_core_vector_copy_v1(handle, buf.as_mut_ptr(), n, &mut written),
+                0,
+                "title row {idx}"
+            );
+            narwhal_pure_core_vector_free_v1(handle);
+            assert_eq!(written, n, "title row {idx} written");
+            buf
+        };
+        assert_eq!(out, expected, "title row {idx} exact PDF byte identity");
+        assert!(
+            out.windows(expected_titles[idx].len())
+                .any(|w| w == expected_titles[idx]),
+            "title row {idx} literal /Title atom"
+        );
+        let mediabox = b"/MediaBox [0 0 595.2756 841.8898]";
+        assert!(
+            out.windows(mediabox.len()).any(|w| w == mediabox),
+            "title row {idx} A4 MediaBox"
+        );
+        let (n_objs, offs, startxref) = parse_xref(&out);
+        assert_eq!(n_objs, 6, "title row {idx} xref count");
+        assert_eq!(&out[startxref..startxref + 4], b"xref");
+        for (objnum, off) in &offs {
+            let marker = format!("{objnum} 0 obj");
+            assert_eq!(&out[*off..*off + marker.len()], marker.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn test_23_svg_unicode_layer_escape_and_unicode_unit_precision() {
+    let bz = [[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]];
+    let svg = encode_doc(
+        false,
+        &[
+            TestStroke {
+                beziers: &bz,
+                closed: false,
+                rgb: [0.0, 0.0, 0.0],
+                width_mm: 0.25,
+                layer: "Ω & <\"é\">",
+            },
+            TestStroke {
+                beziers: &bz,
+                closed: true,
+                rgb: [1.0, 0.5, 0.0],
+                width_mm: 0.5,
+                layer: "Second",
+            },
+        ],
+        210.0,
+        297.0,
+        "",
+        Some(("微米", 0.001, 13)),
+    );
+    let text = std::str::from_utf8(&svg).expect("valid UTF-8 SVG");
+    assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg "));
+    assert!(text.ends_with("</svg>\n"));
+    assert!(text.contains(r#"width="210000.0000000000000微米""#));
+    assert!(text.contains(r#"height="297000.0000000000000微米""#));
+    assert!(text.contains(r#"viewBox="0 0 210000.0000000000000 297000.0000000000000""#));
+    assert!(text.contains(
+        r#"d="M 0.0000000000000 297000.0000000000000 C 1000.0000000000000 295000.0000000000000 3000.0000000000000 293000.0000000000000 5000.0000000000000 291000.0000000000000""#
+    ));
+    assert!(text.contains(r#"stroke="rgb(0,0,0)" stroke-width="250.0000000000000""#));
+    assert!(text.contains(r#"stroke="rgb(255,128,0)" stroke-width="500.0000000000000""#));
+    let g0 = text
+        .find(r#"<g id="layer-0" inkscape:groupmode="layer" inkscape:label="Ω &amp; &lt;&quot;é&quot;&gt;">"#)
+        .expect("escaped Unicode layer-0");
+    let g1 = text
+        .find(r#"<g id="layer-1" inkscape:groupmode="layer" inkscape:label="Second">"#)
+        .expect("layer-1");
+    assert!(g0 < g1, "SVG layers must appear in first-seen order");
 }

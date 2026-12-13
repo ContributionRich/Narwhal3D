@@ -521,7 +521,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 18] = [
+    let expected_agent_tools: [&str; 22] = [
         "narwhal_application_info",
         "narwhal_document_summary",
         "narwhal_selection_summary",
@@ -540,12 +540,19 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_frame",
         "narwhal_curve_samples",
         "narwhal_compare_curves",
+        "narwhal_revolved_profile_design",
+        "narwhal_receipt_timeline",
+        "narwhal_pinned_read",
+        "narwhal_recipe_lineage",
     ];
-    let legacy_compat_tools: [&str; 4] = [
+    let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
+    let host_gated_tools: [&str; 1] = ["narwhal_draft"];
+    let legacy_compat_tools: [&str; 5] = [
         "narwhal_propose_circle",
         "narwhal_create_box",
         "narwhal_plan",
         "narwhal_verify",
+        "narwhal_reconcile_resume",
     ];
     let disabled_or_internal_tools: [&str; 6] = [
         "narwhal_create_sphere",
@@ -568,7 +575,9 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
     let full_names: Vec<String> = full_defs.iter().map(|t| t.name.clone()).collect();
     let expected_full: Vec<&str> = expected_agent_tools
         .iter()
+        .chain(draft_only_tools.iter())
         .chain(legacy_compat_tools.iter())
+        .chain(host_gated_tools.iter())
         .copied()
         .collect();
     assert_exact_unique_set(&full_names, &expected_full, "catalog::definitions");
@@ -683,7 +692,9 @@ fn agent_operations_and_full_operations_separate_batch_from_legacy_proposals() {
             "narwhal_frame",
             "narwhal_capture_view",
             "narwhal_curve_samples",
-            "narwhal_compare_curves"
+            "narwhal_compare_curves",
+            "narwhal_pinned_read",
+            "narwhal_recipe_lineage"
         ])
     );
 

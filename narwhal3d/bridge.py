@@ -22,32 +22,15 @@ import rhino3dm as r3
 # Pure rhino3dm sampling (no bpy needed)
 # ---------------------------------------------------------------------------
 
-def sample_curve(curve, n: int = 64):
-    """Sample a curve to a list of Point3d along its domain."""
-    d = curve.Domain
-    return [curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n) for i in range(n + 1)]
-
-
 def sample_curve_xyz(curve, n: int = 64):
-    """`sample_curve` as ``(x, y, z)`` tuples, the form previews and wireframes draw.
-
-    With the pure-core library loaded a `NurbsCurve` is sampled in Rust
-    (`native_nearest.sample`), bit-identical to `PointAt`. MEASURED (i7-9700K): one
-    `PointAt` costs about 9 us, so a 10-point InterpCrv preview's 217 samples took
-    1.9 ms per redraw, 0.17 ms through Rust. So is a `LineCurve` where the loaded
-    rhino3dm passes the line parity check (`native_nearest.line_capability`), a
-    `PolylineCurve` where it passes the polyline one (`polyline_sample_capability`), and a
-    `PolyCurve` where it passes the polycurve one (`polycurve_sample_capability`). Other
-    curves keep `sample_curve`.
+    """``(x, y, z)`` display samples at ``T0 + (T1 - T0) * i / n``, the form previews and
+    wireframes draw: Rust (`native_nearest.sample`), bit-identical to ``PointAt`` for a
+    NurbsCurve, LineCurve, PolylineCurve, PolyCurve or ArcCurve. Any other curve is
+    refused by name (NativeNearestError); there is no PointAt route. MEASURED (i7-9700K):
+    one ``PointAt`` cost about 9 us, so a 10-point InterpCrv preview's 217 samples took
+    1.9 ms per redraw, 0.17 ms through Rust.
     """
-    try:
-        from . import native_nearest
-    except ImportError:          # loaded standalone (tests / probes)
-        import native_nearest
-    native = native_nearest.sample(curve, n)
-    if native is not None:
-        return native
-    return [(p.X, p.Y, p.Z) for p in sample_curve(curve, n)]
+    return _native_nearest().sample(curve, n)
 
 
 def distance_to_curve(curve, point, n: int = 256):
@@ -376,8 +359,7 @@ def curve_to_bmesh(curve, n: int = 64):
      and draws polylines through their exact corners.
     """
     bm = _new_bmesh()
-    pts = sample_curve(curve, n)
-    verts = [bm.verts.new((p.X, p.Y, p.Z)) for p in pts]
+    verts = [bm.verts.new(p) for p in sample_curve_xyz(curve, n)]
     for a, b in zip(verts[:-1], verts[1:]):
         bm.edges.new((a, b))
     return bm
@@ -419,11 +401,8 @@ def _curve_length_estimate(curve, samples: int = 64) -> float:
     try:
         return arclength.length_of(curve)
     except Exception:  # noqa: BLE001
-        pts = sample_curve(curve, samples)
-        total = 0.0
-        for a, b in zip(pts[:-1], pts[1:]):
-            total += _dist3((a.X, a.Y, a.Z), (b.X, b.Y, b.Z))
-        return total
+        pts = sample_curve_xyz(curve, samples)
+        return sum(_dist3(a, b) for a, b in zip(pts[:-1], pts[1:]))
 
 
 def curve_display_segments(curve, tolerance: float = CURVE_CHORD_TOL) -> int:
@@ -552,7 +531,7 @@ def _curve_display_points(curve, tolerance: float, seg_cache=None):
         return verts3d
     segments = _explode_to_segments(curve)
     if segments is not None and len(segments) > 1:
-        pts = []
+        seg_rows = []
         fresh = {} if seg_cache is not None else None
         for seg in segments:
             seg_pts = fp = None
@@ -570,12 +549,15 @@ def _curve_display_points(curve, tolerance: float, seg_cache=None):
                 seg_pts = _curve_display_points(seg, tolerance)
                 if fresh is not None and fp is not None:
                     fresh[fp] = (tolerance, seg_pts)
-            if pts and seg_pts and _dist3(pts[-1], seg_pts[0]) < 1e-9:
-                seg_pts = seg_pts[1:]        # the shared joint is one vertex
-            pts.extend(seg_pts)
+            seg_rows.append(seg_pts)
         if seg_cache is not None:
             seg_cache.clear()                # only the segments the curve has NOW
             seg_cache.update(fresh)
+        try:
+            from . import native_display
+        except ImportError:          # loaded standalone (tests / probes)
+            import native_display
+        pts = native_display.stitch_polycurve_display_points(seg_rows)
         if len(pts) >= 2:
             return pts
     return _display_samples(curve, tolerance)[1]
@@ -3300,6 +3282,71 @@ def make_pyramid(center, radius, side_count, height, inscribed=True, plane=None,
     return _occt_primitive("Pyramid", {"kind": "polyhedron", "vertices": pts, "faces": faces})
 
 
+def make_truncated_pyramid(center, base_radius, top_radius, side_count, height,
+                           inscribed=True, plane=None, solid=True):
+    """a TRUNCATED PYRAMID (exact planar-faced frustum): base polygon in `plane` at
+    `center` (Inscribed or Circumscribed), top polygon `height` along the plane normal.
+    OURS: the top polygon has the same side count, the same rotation, and the same
+    Inscribed/Circumscribed rule as the base, centred on the axis at `height`.
+
+    `solid=True`: `{PLANE: n + 2}`, airtight, volume h / 3 * (A_1 + A_2 + sqrt(A_1 A_2)).
+    `solid=False`: `{PLANE: n}`, open side band (no base or top face), recipe `polyhedron`
+    with `open: True`. Top radius 0 is refused with a pointer to `Pyramid`; equal radii
+    produce an exact prism (`{PLANE: n + 2}`)."""
+    n = int(side_count)
+    r1, r2, h = float(base_radius), float(top_radius), float(height)
+    if n < 3:
+        raise ValueError(f"TruncatedPyramid needs at least 3 sides (got {n})")
+    if not (math.isfinite(r1) and math.isfinite(r2) and math.isfinite(h)):
+        raise ValueError(
+            f"TruncatedPyramid needs finite radii and height (got {r1}, {r2}, {h})")
+    if r1 <= 0.0:
+        raise ValueError(f"TruncatedPyramid: base radius must be positive (got {r1})")
+    if r2 == 0.0:
+        raise ValueError(
+            "TruncatedPyramid: top radius must be positive; use Pyramid for a pointed apex")
+    if r2 < 0.0:
+        raise ValueError(f"TruncatedPyramid: top radius must be positive (got {r2})")
+    if h == 0.0:
+        raise ValueError("TruncatedPyramid: height must be non-zero")
+    c_base = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), r1)
+    pl_base = (r3.Polyline.CreateInscribedPolygon(c_base, n) if inscribed
+               else r3.Polyline.CreateCircumscribedPolygon(c_base, n))
+    c_top = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), r2)
+    pl_top = (r3.Polyline.CreateInscribedPolygon(c_top, n) if inscribed
+              else r3.Polyline.CreateCircumscribedPolygon(c_top, n))
+    xf = _plane_xform(center, plane)
+    pts = []
+    for i in range(n):                       # the polyline repeats its first point
+        p = r3.Point3d(pl_base[i].X, pl_base[i].Y, 0.0)
+        p.Transform(xf)
+        pts.append([p.X, p.Y, p.Z])
+    for i in range(n):
+        p = r3.Point3d(pl_top[i].X, pl_top[i].Y, h)
+        p.Transform(xf)
+        pts.append([p.X, p.Y, p.Z])
+    up = h > 0.0
+    base = list(range(n, 0, -1)) if up else list(range(1, n + 1))
+    top = list(range(n + 1, 2 * n + 1)) if up else list(range(2 * n, n, -1))
+    sides = ([[i + 1, (i + 1) % n + 1, n + (i + 1) % n + 1, n + i + 1]
+              if up else [(i + 1) % n + 1, i + 1, n + i + 1, n + (i + 1) % n + 1]
+              for i in range(n)])
+    if not solid:
+        occt = _occt()
+        if occt is None:
+            raise ValueError("TruncatedPyramid needs the OCCT kernel, which is not installed")
+        recipe = {"kind": "polyhedron", "vertices": pts, "faces": [[s] for s in sides],
+                  "open": True}
+        try:
+            shape = occt.from_recipe(recipe)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"TruncatedPyramid: {e}") from e
+        return occt_backed(shape, recipe)
+    faces = [[base], [top]] + [[s] for s in sides]
+    return _occt_primitive("TruncatedPyramid",
+                           {"kind": "polyhedron", "vertices": pts, "faces": faces})
+
+
 def make_rectangle(corner1, corner2, plane=None):
     """A closed rectangle from two OPPOSITE corners, lying in `plane`.
 
@@ -5874,58 +5921,62 @@ def _nurbs_curve_dict(nc):
     """A rhino3dm NurbsCurve as the kernel's nurbs dict (EUCLIDEAN poles: rhino3dm stores
     them premultiplied by W).
 
-    Each rhino3dm property read builds a new wrapper, so the point list, rational flag,
-    and knots are read only once."""
-    poles, weights = [], []
+    SDK property reads stay in Python; dehomogenization and knot validation run in
+    native pure_core via `native_preview.exact_admission_curve`."""
+    from . import native_preview
+
     points = nc.Points
-    rational = nc.IsRational
+    rational = bool(nc.IsRational)
+    controls = []
     for i in range(len(points)):
         cp = points[i]
-        w = cp.W if rational else 1.0
-        poles.append([cp.X / w, cp.Y / w, cp.Z / w])
-        weights.append(w)
-    return {"ctype": "nurbs", "degree": int(nc.Degree), "poles": poles,
-            "weights": weights, "knots": list(nc.Knots.ToList()),
-            "periodic": bool(nc.IsPeriodic)}
+        controls.extend((cp.X, cp.Y, cp.Z, cp.W if rational else 1.0))
+    return native_preview.exact_admission_curve(
+        int(nc.Degree), rational, bool(nc.IsPeriodic),
+        controls, list(nc.Knots.ToList()),
+    )
 
 
 def brep_data(brep):
     """An `r3.Brep`'s own faces, edges and loops as plain data for
     `occt_backend.shape_from_brep_data`. Nothing is resampled: every surface and
     edge travels as its exact NURBS form."""
+    from . import native_preview
+
     bedges = brep.Edges
-    edges = [_nurbs_curve_dict(bedges[i].ToNurbsCurve()) for i in range(len(bedges))]
+    edge_count = len(bedges)
+    edges = [_nurbs_curve_dict(bedges[i].ToNurbsCurve()) for i in range(edge_count)]
     faces = []
     bfaces = brep.Faces
     for fi in range(len(bfaces)):
         face = bfaces[fi]
         s = face.ToNurbsSurface()
         spts = s.Points
-        rational = s.IsRational
-        cu, cv = spts.CountU, spts.CountV
-        poles, weights = [], []
+        rational = bool(s.IsRational)
+        cu, cv = int(spts.CountU), int(spts.CountV)
+        controls = []
         for i in range(cu):
-            prow, wrow = [], []
             for j in range(cv):
                 p = spts[i, j]
-                w = p.W if rational else 1.0
-                prow.append([p.X / w, p.Y / w, p.Z / w])
-                wrow.append(w)
-            poles.append(prow)
-            weights.append(wrow)
-        loops = []
+                controls.extend((p.X, p.Y, p.Z, p.W if rational else 1.0))
+        loop_outer, loop_trim_counts, trim_edge_indices, trim_reversed = [], [], [], []
         floops = face.Loops
         for li in range(len(floops)):
             loop = floops[li]
             trims = loop.Trims
-            loops.append({"outer": loop.LoopType == r3.BrepLoopType.Outer,
-                          "trims": [[tr.EdgeIndex, bool(tr.IsReversed)]
-                                    for tr in (trims[t] for t in range(len(trims)))]})
-        faces.append({"surface": {"degree_u": s.Degree(0), "degree_v": s.Degree(1),
-                                  "poles": poles, "weights": weights,
-                                  "knots_u": list(s.KnotsU.ToList()),
-                                  "knots_v": list(s.KnotsV.ToList())},
-                      "reversed": bool(face.OrientationIsReversed), "loops": loops})
+            tcount = len(trims)
+            loop_outer.append(loop.LoopType == r3.BrepLoopType.Outer)
+            loop_trim_counts.append(tcount)
+            for t in range(tcount):
+                tr = trims[t]
+                trim_edge_indices.append(int(tr.EdgeIndex))
+                trim_reversed.append(bool(tr.IsReversed))
+        faces.append(native_preview.exact_admission_face(
+            int(s.Degree(0)), int(s.Degree(1)), cu, cv, rational,
+            bool(face.OrientationIsReversed), edge_count, controls,
+            list(s.KnotsU.ToList()), list(s.KnotsV.ToList()),
+            loop_outer, loop_trim_counts, trim_edge_indices, trim_reversed,
+        ))
     return {"edges": edges, "faces": faces}
 
 
@@ -7524,14 +7575,18 @@ def project_to_cplane_geometry(geom, plane):
             return out, "Projected curve to the construction plane."
         if isinstance(geom, r3.NurbsSurface):
             out = geom.Duplicate()
-            if out is None or not out.Transform(project.projection_transform(plane)) \
-                    or not out.IsValid:
+            if out is None:
+                return None, f"{label}: projection did not produce a valid surface"
+            out = transform_geometry(out, project.projection_transform(plane))
+            if not out.IsValid:
                 return None, f"{label}: projection did not produce a valid surface"
             return out, "Projected NURBS surface to the construction plane."
         if isinstance(geom, r3.Mesh):
             out = geom.Duplicate()
-            if out is None or not out.Transform(project.projection_transform(plane)) \
-                    or not out.IsValid:
+            if out is None:
+                return None, f"{label}: projection did not produce a valid mesh"
+            out = transform_geometry(out, project.projection_transform(plane))
+            if not out.IsValid:
                 return None, f"{label}: projection did not produce a valid mesh"
             return out, "Projected mesh to the construction plane."
     except ValueError as exc:
@@ -8215,9 +8270,12 @@ def make_planar_srf(curves):
             raise ValueError("a curve could not be carried to the kernel")
         loops.append([d])
     pieces = []
-    for face_loops in occt.planar_regions(loops):
-        face = occt.face_from_curve_loops(face_loops)
-        pieces.append(_piece_geometry(face, None))
+    try:
+        for face_loops in occt.planar_regions(loops):
+            face = occt.face_from_curve_loops(face_loops)
+            pieces.append(_piece_geometry(face, None))
+    except occt.KernelError as e:
+        raise ValueError(str(e)) from e
     return pieces
 
 
@@ -9371,8 +9429,10 @@ def _curve_center(curve, corners, closed):
     return None
 
 
-def curve_snap_target(curve, name="", samples=SNAP_SAMPLES):
+def curve_snap_target(curve, name="", samples=SNAP_SAMPLES, brep=None):
     """One curve -> an `osnap.SnapTarget`, or None if it cannot be read.
+
+    A Brep's edge needs its `brep` (a `native_nearest.BrepRecord`) for its samples.
 
     `vertices` is what the `End` snap uses, and the help is specific about what
     that includes: "the end of a curve,... interior vertices of polylines and
@@ -9381,23 +9441,14 @@ def curve_snap_target(curve, name="", samples=SNAP_SAMPLES):
     """
     from . import native_nearest, osnap
 
-    # A NurbsCurve is sampled in Rust, bit-identical to the `PointAt` loop below at
-    # the same parameters. MEASURED (i7-9700K, spike/test_native_curve_samples.py): a
-    # circle's target took 0.85 ms through PointAt, 0.19 ms through Rust. A LineCurve
-    # takes Rust too where it is qualified (0.82 ms -> 0.05 ms), equally bit-identical,
-    # and so does a PolylineCurve (a Rectangle's whole target 0.89 ms -> 0.11 ms) and a
-    # PolyCurve (a joined line, polyline and cubic 0.86 ms -> 0.09 ms).
-    pts = native_nearest.sample(curve, samples)
-    if pts is None:
-        try:
-            # Inline `_xyz` to avoid one Python call per sample during interactive moves.
-            d = curve.Domain
-            t0, span = d.T0, d.T1 - d.T0
-            at = curve.PointAt
-            pts = [(p.X, p.Y, p.Z) for p in (at(t0 + span * i / samples)
-                                             for i in range(samples + 1))]
-        except Exception:  # noqa: BLE001
-            return None
+    # Sampled in Rust only, bit-identical to `PointAt` at the same parameters (NurbsCurve,
+    # LineCurve, PolylineCurve, PolyCurve, ArcCurve, BrepEdge). MEASURED (i7-9700K): a circle's
+    # target took 0.85 ms through PointAt, 0.19 ms through Rust; a line 0.82 -> 0.05 ms; a
+    # Rectangle 0.89 -> 0.11 ms; a joined line, polyline and cubic 0.86 -> 0.09 ms.
+    try:
+        pts = native_nearest.sample(curve, samples, brep=brep)
+    except (native_nearest.SampleRefused, native_nearest.NearestInputError):
+        return None     # refused by name: this curve offers no target (never PointAt)
     if not pts:
         return None
 
@@ -9514,9 +9565,10 @@ def geometry_snap_targets(geom, name="", samples=SNAP_SAMPLES):
             count = len(edges)
         except Exception:  # noqa: BLE001
             count = 0
+        record = _native_nearest().BrepRecord(geom)
         for i in range(count):
             try:
-                target = curve_snap_target(edges[i], name=name, samples=samples)
+                target = curve_snap_target(edges[i], name=name, samples=samples, brep=record)
             except Exception:  # noqa: BLE001
                 target = None
             if target is not None:
@@ -10895,7 +10947,7 @@ def curve_segments(geom, samples=16):
                 seg = geom.SegmentCurve(i)
             except Exception:  # noqa: BLE001
                 continue
-            out.append((i, sample_curve(seg, samples), ()))
+            out.append((i, sample_curve_xyz(seg, samples), ()))
         return out
     return []
 
@@ -11002,24 +11054,36 @@ def object_snap_sources(geom):
         except Exception:  # noqa: BLE001
             count = 0
         out = []
+        record = _native_nearest().BrepRecord(geom)
         for i in range(count):
             try:
                 edge = edges[i]
             except Exception:  # noqa: BLE001
                 continue       # `geometry_snap_targets` skips it too
-            out.append((edge, True, _safe_extent(_curve_extent, edge)))
+            out.append((_EdgeSource(edge, record), True, _safe_extent(_curve_extent, edge)))
         return out
     if hasattr(geom, "Domain") and hasattr(geom, "PointAt"):
         return [(geom, False, _safe_extent(_curve_extent, geom))]
     return []
 
 
+class _EdgeSource:
+    """One Brep edge as an `object_snap_sources` source: the edge and its Brep's shared
+    `native_nearest.BrepRecord`, which its samples read."""
+    __slots__ = ("edge", "brep")
+
+    def __init__(self, edge, brep):
+        self.edge, self.brep = edge, brep
+
+
 def snap_source_targets(source, is_edge, name="", samples=SNAP_SAMPLES):
     """The `osnap.SnapTarget`s of one `object_snap_sources` entry."""
     if not is_edge:
         return geometry_snap_targets(source, name=name, samples=samples)
+    curve, brep = ((source.edge, source.brep) if isinstance(source, _EdgeSource)
+                   else (source, None))
     try:
-        target = curve_snap_target(source, name=name, samples=samples)
+        target = curve_snap_target(curve, name=name, samples=samples, brep=brep)
     except Exception:  # noqa: BLE001
         target = None
     return [target] if target is not None else []
