@@ -53,6 +53,7 @@ MAX_TOOL_SUMMARY_CHARS = 512
 STATUSES = frozenset((
     "disconnected", "configured", "connected", "sending", "error", "awaiting_approval",
 ))
+TURN_INTENTS = frozenset(("normal", "inspect"))
 _FORBIDDEN_COMMANDS = frozenset((
     "python", "exec", "eval", "runscript", "runpythonscript", "shell", "system",
 ))
@@ -114,6 +115,7 @@ class AssistantState:
     input_text: str = ""
     focus: bool = False
     include_selection: bool = True
+    turn_intent: str = "normal"
     status: str = "disconnected"
     error: str = ""
     pending_proposal: ToolProposal | None = None
@@ -122,6 +124,8 @@ class AssistantState:
     def __post_init__(self):
         if self.status not in STATUSES:
             raise ValueError(f"invalid assistant status: {self.status}")
+        if self.turn_intent not in TURN_INTENTS:
+            raise ValueError(f"invalid turn intent: {self.turn_intent}")
         self.input_text = _clean_text(self.input_text, MAX_INPUT_CHARS)
         if len(self.messages) > MAX_MESSAGES:
             self.extra['messages_omitted'] = True
@@ -763,9 +767,19 @@ class WorkflowSession:
             raise error
         return result
 
+    def set_turn_intent(self, intent):
+        """Trusted local turn intent choice; policy and invalidation live in Rust."""
+        self._main_thread()
+        result = self._exchange({"op": "turn_intent", "intent": intent})
+        if result.get("invalidated"):
+            self._cancel_event.set()
+            self._state.status = "configured" if self._state.provider.model else "disconnected"
+        self._state.turn_intent = result["intent"]
+        return result
+
     def prepare(self, document_context, *, user_text=None, context=None,
                 timeout_ms=None, max_tokens=8192, continuation=False,
-                tool_subset=None, catalog_digest=None):
+                tool_subset=None, catalog_digest=None, intent=None):
         from .ai_transport import PreparedTurn
         from dataclasses import replace
         import threading
@@ -787,13 +801,20 @@ class WorkflowSession:
         text = None if continuation else (self._state.input_text if user_text is None else user_text)
         if not self._state.include_selection:
             context = None
-        request = {"op": "begin", "binding": self._binding(), "text": text,
+        effective_intent = intent if intent is not None else (
+            None if continuation or self._state.turn_intent == "normal" else self._state.turn_intent
+        )
+        payload = {"op": "begin", "binding": self._binding(), "text": text,
                    "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens}
         if tool_subset is not None:
-            request["tool_subset"] = list(tool_subset) if isinstance(tool_subset, tuple) else tool_subset
+            payload["tool_subset"] = list(tool_subset) if isinstance(tool_subset, tuple) else tool_subset
         if catalog_digest is not None:
-            request["catalog_digest"] = catalog_digest
-        ready = self._exchange(request)
+            payload["catalog_digest"] = catalog_digest
+        if effective_intent is not None:
+            payload["intent"] = effective_intent
+        ready = self._exchange(payload)
+        if "turn_intent" in ready:
+            self._state.turn_intent = ready["turn_intent"]
         self._cancel_event = threading.Event()
         self._active_binding = ready["binding"]
         if text is not None:

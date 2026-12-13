@@ -33,7 +33,8 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "stale_catalog_digest"
         | "modeling_scope_revision_changed"
         | "modeling_scope_revoked"
-        | "modeling_scope_context_mismatch" => ("stale_context", "refresh_scope"),
+        | "modeling_scope_context_mismatch"
+        | "turn_intent_changed" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -72,6 +73,7 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "modeling_scope_source_denied"
         | "modeling_scope_replacement_denied"
         | "modeling_scope_operation_denied" => ("permission_denied", "correct_request"),
+        "inspection_only" => ("permission_denied", "use_normal_turn"),
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"

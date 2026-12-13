@@ -17,6 +17,7 @@ pub mod group_state;
 pub mod groups;
 pub mod host_service;
 pub mod http_transport;
+pub mod inspection_requests;
 pub mod json;
 pub mod mcp_launch_resolution;
 pub mod modeling;
@@ -481,6 +482,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         }
         Input::RevokeModelingScope { binding } => conversation.revoke_modeling_scope(binding),
         Input::ModelingScopeState => Ok(conversation.modeling_scope_state()),
+        Input::TurnIntent { intent } => conversation.set_turn_intent(intent),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),
         Input::ExternalExport {
@@ -642,7 +644,8 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             max_tokens,
             tool_subset,
             catalog_digest,
-        } => conversation.begin_with_tool_subset(
+            intent,
+        } => conversation.begin_with_options(
             binding,
             text,
             context,
@@ -652,6 +655,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                 tool_subset,
                 expected_catalog_digest: catalog_digest,
             },
+            intent,
         ),
         Input::Complete {
             token,
