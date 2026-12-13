@@ -737,6 +737,7 @@ impl Conversation {
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
                         | "narwhal_pinned_read"
+                        | "narwhal_recipe_lineage"
                 ) {
                     return Err(code);
                 }
@@ -1337,6 +1338,9 @@ impl Conversation {
         }
         if call.name == "narwhal_inspect" {
             return Ok(json!({"kind":"geometry_inspection","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_recipe_lineage" {
+            return Ok(json!({"kind":"recipe_lineage","arguments":call.arguments}));
         }
         if call.name == "narwhal_create_box" {
             return Ok(json!({"kind":"box_proposal","arguments":call.arguments}));
@@ -2213,6 +2217,7 @@ pub enum Input {
         forward: Vec<f64>,
         reverse: Vec<f64>,
     },
+    SummarizeRecipeLineage(crate::recipe_lineage::LineageInput),
     Activity {
         status: String,
         modeling: bool,
@@ -3368,7 +3373,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 25);
         assert!(
             tools
                 .iter()

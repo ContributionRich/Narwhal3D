@@ -96,6 +96,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         parameters: crate::receipt_timeline::schema(),
     });
     tools.push(ToolDefinition{name:"narwhal_pinned_read".into(),description:"Bounded consistent read pin (open/read/close) over <=64 UUIDs; explicit coverage, stale-pin refusal, read-only.".into(),parameters:crate::pinned_reads::schema()});
+    tools.push(ToolDefinition{name:"narwhal_recipe_lineage".into(),description:"Read a bounded, redacted recipe lineage tree and exactness status by UUID. Provenance only, not replay proof.".into(),parameters:crate::recipe_lineage::schema()});
     tools
 }
 pub fn frame_schema() -> Value {
@@ -159,6 +160,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_compare_curves"
                         | "narwhal_receipt_timeline"
                         | "narwhal_pinned_read"
+                        | "narwhal_recipe_lineage"
                 )
         })
         .collect()
@@ -168,7 +170,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 21);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
@@ -297,6 +299,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_pinned_read" {
         return crate::pinned_reads::validate_tool_args(&call.arguments);
+    }
+    if call.name == "narwhal_recipe_lineage" {
+        return crate::recipe_lineage::validate_arguments(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);

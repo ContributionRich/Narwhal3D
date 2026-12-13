@@ -29,6 +29,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
                 | "narwhal.pinned_read"
+                | "narwhal.recipe_lineage"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -115,6 +116,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.pinned_read",
                 "Open, page through, or close a bounded session-local object-context read pin over at most 64 explicit UUIDs with document-equality checks and stale-pin refusal.",
+            ),
+            (
+                "narwhal.recipe_lineage",
+                "Read a bounded, redacted exact recipe lineage summary by UUID: known kind tree, operation nesting, normalized transform annotation and current exactness status. Explanatory provenance only, not proof of replayability.",
             ),
         ] {
             tools.push(

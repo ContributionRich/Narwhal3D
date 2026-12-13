@@ -25,6 +25,7 @@ pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
 pub mod receipt_timeline;
+pub mod recipe_lineage;
 pub mod resume_capsule;
 pub mod retry_guidance;
 pub mod verification;
@@ -167,6 +168,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::SummarizeRecipeLineage(lineage_input) = request {
+        return recipe_lineage::summarize(&lineage_input);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -953,6 +957,7 @@ mod v4_tests {
             totals = (io.calls, io.input_bytes, io.output_bytes);
             // Adding both receipt-timeline and pinned-read tools across 3 `begin`
             // envelopes requires the bounded combined catalog profile below.
+            // 19 advertised tools (~318 B for narwhal_recipe_lineage across 4 begin calls -> ~100.9 KB).
             assert!(
                 io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
