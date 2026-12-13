@@ -48,9 +48,11 @@ extern "C" {
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end, 3Point, Copy, XAxis/YAxis/ZAxis, Object */
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
 #define NC_COMMAND_POLYGON 19u /* #321: Inscribed/Circumscribed, Edge/Flip, Star/Enter-auto; Vertical/AroundCurve unimplemented */
+#define NC_COMMAND_BOOLEAN_UNION 20u        /* #228: one set, DeleteInput=Yes */
+#define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
+#define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
- * 14 Box, 15 Cylinder, 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 20 BooleanUnion,
- * 21 BooleanDifference, 22 BooleanIntersection, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+ * 14 Box, 15 Cylinder, 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -92,9 +94,17 @@ extern "C" {
 /* One exact closed polygon polyline (#321, Edge or Star): nc_session_effect_points gives the
  * closed world vertices; point[] = first vertex. APPLIED as CREATE_POINT. */
 #define NC_EFFECT_CREATE_POLYGON_POLYLINE 21u
+/* Exact Boolean operations (#228): nc_session_effect_names gives the ordered, deduplicated
+ * operand object names (for DIFFERENCE: targets followed by cutters). point[] (and the single
+ * point from nc_session_effect_points) carries {target_count, delete_input ? 1.0 : 0.0,
+ * delete_cutters ? 1.0 : 0.0}. APPLIED: revision > effect_revision, text = created display
+ * names joined by ", "; message is "Created <text>". FAILED: revision == effect_revision,
+ * text = exact kernel/host refusal reason (verbatim). */
+#define NC_EFFECT_BOOLEAN_UNION 22u
+#define NC_EFFECT_BOOLEAN_DIFFERENCE 23u
+#define NC_EFFECT_BOOLEAN_INTERSECTION 24u
 /* RESERVED effect kinds, never emitted yet: 15 CREATE_BOX, 16 CREATE_CYLINDER, 17 CREATE_ARC,
- * 18 CREATE_ELLIPSE, 19 EXTRUDE_CRV, 22 BOOLEAN_UNION, 23 BOOLEAN_DIFFERENCE,
- * 24 BOOLEAN_INTERSECTION, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
+ * 18 CREATE_ELLIPSE, 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u

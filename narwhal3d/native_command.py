@@ -17,6 +17,7 @@ ABI = 1
 COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
 COMMAND_CIRCLE, COMMAND_POLYGON = 13, 19
+COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 # Other numbers up to 25, and effect kinds up to 27, are reserved: native/command_core/README.md.
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT = 1, 2, 3, 4
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
@@ -26,7 +27,9 @@ EFFECT_TRANSLATE_OBJECTS, EFFECT_CREATE_LINE, EFFECT_COPY_OBJECTS = 7, 8, 9
 EFFECT_TRANSFORM_OBJECTS, EFFECT_COPY_TRANSFORMED, EFFECT_CREATE_CIRCLE = 10, 11, 12
 EFFECT_RIGID_TRANSFORM_OBJECTS, EFFECT_COPY_RIGID_TRANSFORMED = 13, 14
 EFFECT_CREATE_POLYGON, EFFECT_CREATE_POLYGON_POLYLINE = 20, 21
+EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 22, 23, 24
 POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
+REPLY_CLEAR_SELECTION = 1
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
@@ -169,7 +172,7 @@ def _context(cplane, unit, selection=()):
 
 class Reply:
     __slots__ = ("request", "revision", "transition", "effect", "effect_kind",
-                 "effect_revision", "point", "prompt", "message")
+                 "effect_revision", "point", "prompt", "message", "clear_selection")
 
 
 def _call(fn, record_type, *args, again=None, **init):
@@ -202,6 +205,7 @@ def _reply(status, out, texts, what):
     reply.transition, reply.effect, reply.effect_kind = out.transition, out.effect, out.effect_kind
     reply.effect_revision, reply.point = out.effect_revision, tuple(out.point)
     reply.prompt, reply.message = texts[0], texts[1] or None
+    reply.clear_selection = bool(out.flags & REPLY_CLEAR_SELECTION)
     return reply
 
 

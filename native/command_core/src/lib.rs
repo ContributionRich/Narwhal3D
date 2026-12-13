@@ -392,6 +392,28 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CopyObjects(_, vectors) => {
                     vectors.first().copied().unwrap_or([0.0; 3])
                 }
+                engine::Payload::BooleanUnion {
+                    operands,
+                    delete_input,
+                }
+                | engine::Payload::BooleanIntersection {
+                    operands,
+                    delete_input,
+                } => [
+                    operands.len() as f64,
+                    f64::from(u8::from(*delete_input)),
+                    0.0,
+                ],
+                engine::Payload::BooleanDifference {
+                    target_count,
+                    delete_input,
+                    delete_cutters,
+                    ..
+                } => [
+                    *target_count as f64,
+                    f64::from(u8::from(*delete_input)),
+                    f64::from(u8::from(*delete_cutters)),
+                ],
                 _ => [0.0; 3],
             };
         }
@@ -658,6 +680,28 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CopyObjects(_, vectors) => {
                 vectors.first().copied().unwrap_or([0.0; 3])
             }
+            engine::Payload::BooleanUnion {
+                operands,
+                delete_input,
+            }
+            | engine::Payload::BooleanIntersection {
+                operands,
+                delete_input,
+            } => [
+                operands.len() as f64,
+                f64::from(u8::from(*delete_input)),
+                0.0,
+            ],
+            engine::Payload::BooleanDifference {
+                target_count,
+                delete_input,
+                delete_cutters,
+                ..
+            } => [
+                *target_count as f64,
+                f64::from(u8::from(*delete_input)),
+                f64::from(u8::from(*delete_cutters)),
+            ],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
