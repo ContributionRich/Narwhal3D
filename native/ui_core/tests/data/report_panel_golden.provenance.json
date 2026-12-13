@@ -1,0 +1,12 @@
+{
+  "capture": "pre-retirement Python outputs executed from HEAD narwhal3d/bugreport.py",
+  "command": "python capture_report_panel_golden.py",
+  "fixture_bytes": 27412,
+  "fixture_path": "native/ui_core/tests/data/report_panel_golden.json",
+  "fixture_sha256": "a74985737c3aaba456f39794db0d364c9777b79e8416e812eec83544fc30d9c8",
+  "issue": 363,
+  "source_commit": "dd82ccdd5a8a218df8fe0ed691bbb8f0d7853f61",
+  "sources": {
+    "narwhal3d/bugreport.py": "d668db4e7d0218ee453c1833f0a5e82d9350f8809f514f166a11df04e07d6d8a"
+  }
+}

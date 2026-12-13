@@ -124,10 +124,10 @@ expected_mapping = """logical_inputs = (
     ("blender_patches/apply_app_drawn.py", Path(sys.argv[7])),
     ("blender_patches/apply_cad_boundary_wires.py", Path(sys.argv[8])),
     ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[9])),
-    ("blender_patches/apply_statusbar_height.py", Path(sys.argv[10])),
+    ("blender_patches/apply_statusbar_height.rs", Path(sys.argv[10])),
     ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[11])),
     ("blender_patches/narwhal3d_window_icons.json", Path(sys.argv[15])),
-    ("blender_patches/apply_window_overlay.py", Path(sys.argv[12])),
+    ("blender_patches/apply_window_overlay.rs", Path(sys.argv[12])),
     ("blender_patches/apply_preclose.rs", Path(sys.argv[13])),
 )
 logical_inputs += tuple((str(path.relative_to(Path(sys.argv[14]))), path) for path in map(Path, sys.argv[16:]))"""

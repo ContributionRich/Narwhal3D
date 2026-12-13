@@ -117,7 +117,7 @@ def main():
     old = 'if measure(text[start:p1].rstrip(" ")) <= width:'
     new = 'if (measure(text[start:p1].rstrip(" ")), measure(text[start:p1].rstrip(" ")))[1] <= width:'
     assert old in original
-    layout_test = [sys.executable, "-B", str(ROOT / "spike/test_ui_core_layout.py")]
+    layout_test = [sys.executable, "-B", str(ROOT / "spike/test_ui_core_editor.py")]
     assert run("layout-control", layout_test) == 0
     try:
         path.write_text(original.replace(old, new, 1))

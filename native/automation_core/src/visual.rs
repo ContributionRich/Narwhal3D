@@ -199,7 +199,7 @@ enum ExternalState {
 }
 
 struct ExternalAttempt {
-    owner: Token,
+    session: Token,
     context: crate::modeling::Context,
     deadline: Instant,
     state: ExternalState,
@@ -233,7 +233,7 @@ impl ExternalGate {
 
     pub fn stage(
         &mut self,
-        owner: Token,
+        session: Token,
         id: String,
         context: crate::modeling::Context,
     ) -> Result<Value, &'static str> {
@@ -247,7 +247,7 @@ impl ExternalGate {
         self.attempts.insert(
             id.clone(),
             ExternalAttempt {
-                owner,
+                session,
                 context,
                 deadline: Instant::now() + Duration::from_secs(300),
                 state: ExternalState::Awaiting,
@@ -264,12 +264,12 @@ impl ExternalGate {
 
     fn checked(
         &mut self,
-        owner: &Token,
+        session: &Token,
         id: &str,
         current: &crate::modeling::Context,
     ) -> Result<&mut ExternalAttempt, &'static str> {
         let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
-        if &attempt.owner != owner {
+        if &attempt.session != session {
             return Err("visual_context_stale");
         }
         if attempt.state == ExternalState::Finished {
@@ -305,12 +305,12 @@ impl ExternalGate {
 
     pub fn decide(
         &mut self,
-        owner: &Token,
+        session: &Token,
         id: &str,
         current: &crate::modeling::Context,
         allow: bool,
     ) -> Result<Value, &'static str> {
-        let attempt = self.checked(owner, id, current)?;
+        let attempt = self.checked(session, id, current)?;
         if attempt.state != ExternalState::Awaiting {
             return Err("visual_decision_spent");
         }
@@ -344,11 +344,11 @@ impl ExternalGate {
 
     pub fn consume(
         &mut self,
-        owner: &Token,
+        session: &Token,
         id: &str,
         current: &crate::modeling::Context,
     ) -> Result<Value, &'static str> {
-        let attempt = self.checked(owner, id, current)?;
+        let attempt = self.checked(session, id, current)?;
         if attempt.state != ExternalState::Approved {
             return Err("visual_approval_required");
         }
@@ -364,13 +364,13 @@ impl ExternalGate {
 
     pub fn finish(
         &mut self,
-        owner: &Token,
+        session: &Token,
         id: &str,
         current: &crate::modeling::Context,
         output: Value,
     ) -> Result<Value, &'static str> {
         let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
-        if &attempt.owner != owner {
+        if &attempt.session != session {
             return Err("visual_context_stale");
         }
         if attempt.state != ExternalState::Consumed {
@@ -427,9 +427,9 @@ impl ExternalGate {
         }))
     }
 
-    pub fn abort(&mut self, owner: &Token, id: &str, code: &str) -> Result<Value, &'static str> {
+    pub fn abort(&mut self, session: &Token, id: &str, code: &str) -> Result<Value, &'static str> {
         let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
-        if &attempt.owner != owner {
+        if &attempt.session != session {
             return Err("visual_context_stale");
         }
         if attempt.state == ExternalState::Finished {
@@ -453,9 +453,9 @@ impl ExternalGate {
         }))
     }
 
-    pub fn lookup(&mut self, owner: &Token, id: &str) -> Result<Value, &'static str> {
+    pub fn lookup(&mut self, session: &Token, id: &str) -> Result<Value, &'static str> {
         let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
-        if &attempt.owner != owner {
+        if &attempt.session != session {
             return Err("visual_context_stale");
         }
         if attempt.state != ExternalState::Finished && Instant::now() > attempt.deadline {
@@ -721,7 +721,7 @@ mod tests {
         }
     }
 
-    fn owner(conversation: u64, generation: u64) -> Token {
+    fn session(conversation: u64, generation: u64) -> Token {
         Token {
             conversation,
             generation,
@@ -775,7 +775,7 @@ mod tests {
     #[test]
     fn external_gate_one_use_consent_lifecycle_and_replay_refusal() {
         let mut gate = ExternalGate::default();
-        let own = owner(1, 1);
+        let own = session(1, 1);
         let ctx = context();
 
         let staged = gate
@@ -862,9 +862,9 @@ mod tests {
     #[test]
     fn external_gate_owner_binding_staleness_decline_invalid_image_and_expiry() {
         let mut gate = ExternalGate::default();
-        let own = owner(1, 1);
-        let foreign = owner(2, 1);
-        let stale_gen = owner(1, 2);
+        let own = session(1, 1);
+        let foreign = session(2, 1);
+        let stale_gen = session(1, 2);
         let ctx = context();
         let mut changed_doc = context();
         changed_doc.fingerprint = "b".repeat(64);
@@ -984,7 +984,7 @@ mod tests {
     #[test]
     fn external_gate_enforces_attempt_budget() {
         let mut gate = ExternalGate::default();
-        let own = owner(1, 1);
+        let own = session(1, 1);
         let ctx = context();
         for i in 0..64 {
             gate.stage(own.clone(), format!("req_{i}"), ctx.clone())

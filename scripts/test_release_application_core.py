@@ -411,7 +411,7 @@ class ApplicationPackaging(unittest.TestCase):
 
     def test_command_session_probe_rejects_an_incompatible_library(self):
         # The positive probe runs against the real staged artifact in
-        # check_application_core.py; here: a library without nc_* must fail packaging.
+        # `source_tools.sh app-gate`; here: a library without nc_* must fail packaging.
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory) / SO
             fake.write_bytes(b"not a shared library")
