@@ -389,6 +389,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "the public allowlist includes pure-core source and never-slower route gates",
         &[
+            "native/pure_core/src/preview_compute_affine_coordination.rs",
             "native/pure_core/Cargo.toml",
             "native/pure_core/README.md",
             "native/pure_core/src/arclength.rs",
