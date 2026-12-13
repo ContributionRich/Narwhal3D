@@ -265,6 +265,9 @@ Picture placement ghost corners/UVs/outline add `narwhal_ui_picture_ghost_abi`,
 Grip visibility / automatic single-selection / suppression / marker classification adds
 `narwhal_ui_grip_visibility_abi`, `narwhal_ui_grip_visibility_create`, `narwhal_ui_grip_visibility_destroy`,
 `narwhal_ui_grip_visibility_update` (grip-visibility ABI1, `#825`).
+Popup paint snapshots + workspace region bounds add `narwhal_ui_popup_paint_abi`,
+`narwhal_ui_popup_paint_snapshot`, `narwhal_ui_popup_rect_intersect`, `narwhal_ui_popup_region_rect`,
+`narwhal_ui_workspace_bounds` (popup-paint ABI1, `#829`).
 Revisioned sweep orientation marker draw/hit snapshots add `narwhal_ui_sweep_marker_abi`,
 `narwhal_ui_sweep_marker_create`, `narwhal_ui_sweep_marker_destroy`, `narwhal_ui_sweep_marker_snapshot`,
 `narwhal_ui_sweep_marker_hit` (sweep-marker ABI1, `#828`).

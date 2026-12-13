@@ -206,6 +206,10 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_step',
  'narwhal_ui_picture_ghost_abi',
  'narwhal_ui_picture_ghost_layout',
+ 'narwhal_ui_popup_paint_abi',
+ 'narwhal_ui_popup_paint_snapshot',
+ 'narwhal_ui_popup_rect_intersect',
+ 'narwhal_ui_popup_region_rect',
  'narwhal_ui_preview_pass_abi',
  'narwhal_ui_preview_pass_build',
  'narwhal_ui_preview_pass_color',
@@ -254,7 +258,8 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_viewport_chrome_apply',
  'narwhal_ui_viewport_chrome_cycle_tab',
  'narwhal_ui_viewport_chrome_hit',
- 'narwhal_ui_viewport_chrome_read')
+ 'narwhal_ui_viewport_chrome_read',
+ 'narwhal_ui_workspace_bounds')
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
                     "transcript_request_bytes": 40, "transcript_reply_bytes": 56,
@@ -298,6 +303,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/view_math.rs',
     'src/toolbar.rs', 'src/toolbar_ffi.rs', 'src/toolbar_tests.rs',
     'src/viewport_chrome.rs', 'src/viewport_chrome_ffi.rs', 'src/viewport_chrome_tests.rs',
+    'src/ui_popup_paint_workspace_snapshot.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -315,6 +321,7 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/editor27_golden.rs",
     "tests/unicode28_golden.rs",
     "tests/popup28_native.rs",
+    "tests/ui_popup_paint_workspace_snapshot.rs",
     "tests/support/popup28_fixture.rs",
     "tests/data/popup28_golden.bin",
     "tests/data/popup28_golden.provenance.json",
@@ -507,6 +514,10 @@ lib.narwhal_ui_hover_highlight_abi.argtypes = []
 lib.narwhal_ui_hover_highlight_abi.restype = c.c_uint32
 if lib.narwhal_ui_hover_highlight_abi() != 1:
     raise RuntimeError("ui-core hover_highlight ABI mismatch")
+lib.narwhal_ui_popup_paint_abi.argtypes = []
+lib.narwhal_ui_popup_paint_abi.restype = c.c_uint32
+if lib.narwhal_ui_popup_paint_abi() != 1:
+    raise RuntimeError("ui-core popup_paint ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:

@@ -122,6 +122,10 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_step',
  'narwhal_ui_picture_ghost_abi',
  'narwhal_ui_picture_ghost_layout',
+ 'narwhal_ui_popup_paint_abi',
+ 'narwhal_ui_popup_paint_snapshot',
+ 'narwhal_ui_popup_rect_intersect',
+ 'narwhal_ui_popup_region_rect',
  'narwhal_ui_preview_pass_abi',
  'narwhal_ui_preview_pass_build',
  'narwhal_ui_preview_pass_color',
@@ -170,7 +174,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_viewport_chrome_apply',
  'narwhal_ui_viewport_chrome_cycle_tab',
  'narwhal_ui_viewport_chrome_hit',
- 'narwhal_ui_viewport_chrome_read')
+ 'narwhal_ui_viewport_chrome_read',
+ 'narwhal_ui_workspace_bounds')
 
 def load(source=SOURCE):
     spec = importlib.util.spec_from_file_location('ui_core_gate_under_test', SCRIPT)
@@ -206,6 +211,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_preview_pass_abi = lambda: 1
     lib.narwhal_ui_grip_visibility_abi = lambda: 1
     lib.narwhal_ui_hover_highlight_abi = lambda: 1
+    lib.narwhal_ui_popup_paint_abi = lambda: 1
     lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
