@@ -505,7 +505,11 @@ fn compiled_rpc_ui_export_refuses_recording_child_drift_then_accepts_restored_in
             .write_all(request.to_string().as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         serde_json::from_slice(&out.stdout).unwrap()
     }
     fn chmod_x(path: &Path) {
@@ -529,7 +533,10 @@ fn compiled_rpc_ui_export_refuses_recording_child_drift_then_accepts_restored_in
         &json!({"op": "ui_write_json", "path": written.to_str().unwrap(), "value": {"b": 2, "a": 1}}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(fs::read_to_string(&written).unwrap(), "{\n  \"a\": 1,\n  \"b\": 2\n}\n");
+    assert_eq!(
+        fs::read_to_string(&written).unwrap(),
+        "{\n  \"a\": 1,\n  \"b\": 2\n}\n"
+    );
 
     // Recording-child fixture: a probe python that re-reads the real files on
     // every call, and a fake Blender export child. Offline contract evidence
@@ -537,7 +544,10 @@ fn compiled_rpc_ui_export_refuses_recording_child_drift_then_accepts_restored_in
     let root = scratch.0.join("root");
     let source_rel = "narwhal3d/ui_drift.py";
     scratch.put("root/narwhal3d/ui_drift.py", b"# original\n");
-    scratch.put("root/scripts/build_ui_bundle.py", b"# probe target placeholder\n");
+    scratch.put(
+        "root/scripts/build_ui_bundle.py",
+        b"# probe target placeholder\n",
+    );
     let preview_rels = [
         "scripts/ui_bundle/index.html",
         "docs/UI_DESIGNER_BUNDLE.md",
@@ -633,7 +643,10 @@ print(json.dumps({"sources": packet(sources), "assets": packet(assets),
     let refused = prepare(&created_stage);
     assert_eq!(refused["ok"], false, "{refused}");
     assert!(
-        refused["error"].as_str().unwrap().contains("changed during export"),
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("changed during export"),
         "{refused}"
     );
     assert!(
@@ -651,7 +664,10 @@ print(json.dumps({"sources": packet(sources), "assets": packet(assets),
     let refused = prepare(&drift_stage);
     assert_eq!(refused["ok"], false, "{refused}");
     assert!(
-        refused["error"].as_str().unwrap().contains("changed during export"),
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("changed during export"),
         "{refused}"
     );
     assert!(
