@@ -440,7 +440,7 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
     patch_inputs = marker.get("patch_inputs")
     expected_names = sorted([
         "blender_patches/apply_app_drawn.py",
-        "blender_patches/apply_cad_boundary_wires.py",
+        "blender_patches/boundary_wire_patcher.rs",
         "blender_patches/apply_deferred_first_present.py",
         "blender_patches/apply_narwhal3d_branding.py",
         "blender_patches/apply_preclose.rs",

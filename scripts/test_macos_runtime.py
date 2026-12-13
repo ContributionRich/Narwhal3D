@@ -121,8 +121,11 @@ class RuntimeTests(unittest.TestCase):
             return obj
         def spec(name, path):
             return SimpleNamespace(origin=str(path), loader=SimpleNamespace(exec_module=lambda _: None))
+        def boundary(root, source):
+            calls.append(("boundary_wire_patcher.rs", (str(source / "source/blender"),)))
         with patch.object(runtime.importlib.util, "spec_from_file_location", spec), \
              patch.object(runtime.importlib.util, "module_from_spec", module), \
+             patch.object(runtime, "patch_boundary_wires", boundary), \
              patch.object(runtime, "run", side_effect=lambda *a, **kw: rust_calls.append(a)):
             runtime.patch(Path("/source"), Path("/runtime"))
         self.assertEqual([name for name, _ in calls], list(runtime.PATCHES[:4]))

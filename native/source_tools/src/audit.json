@@ -124,6 +124,7 @@
       "native/command_core/src/other_commands/plane.rs",
       "native/command_core/tests/other_commands_plane.rs",
       "blender_patches/apply_preclose.rs",
+      "blender_patches/boundary_wire_patcher.rs",
       "blender_patches/apply_statusbar_height.rs",
       "blender_patches/apply_window_overlay.rs",
       "docs/UI_DESIGNER_BUNDLE.md",

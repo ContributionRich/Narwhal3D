@@ -332,8 +332,13 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "deb01707870d9a2b2189fa56f037a8ef73a4de7d245754adbfab4857a3ae6935";
-const REVIEWED_ADDITIONS: [&str; 98] = [
+    "c0b1b6159b28d661593803c2fe1b297a7c5ad367f7365d21d16071d0f29d6b8d";
+const REVIEWED_ADDITIONS: [&str; 100] = [
+    r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
+"#,
+    r#"run "Rust CAD boundary-wire patcher tests" "$HOST_CORE_TEST_DIR/boundary-patcher"
+"#,
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
