@@ -113,6 +113,9 @@ pub struct RawErrorReceipt {
     pub applied: Option<bool>,
     #[serde(default)]
     pub rollback_confirmed: Option<bool>,
+    // Typed compatibility with the canonical partial-publication publisher.
+    #[serde(default)]
+    pub rolled_back: Option<bool>,
     #[serde(default)]
     pub rollback_state: Option<RollbackState>,
     #[serde(default)]
@@ -275,7 +278,9 @@ fn implied_phase(code: &str) -> Option<ExecutionPhase> {
     match code {
         "modeling_preparation_failed" => Some(ExecutionPhase::Preparing),
         "modeling_display_preparation_failed" => Some(ExecutionPhase::DisplayPreparing),
-        "modeling_publication_failed" => Some(ExecutionPhase::Publishing),
+        "modeling_publication_failed" | "modeling_partial_publication_failed" => {
+            Some(ExecutionPhase::Publishing)
+        }
         "undo_outcome_unknown" => Some(ExecutionPhase::Undo),
         _ => None,
     }
@@ -456,8 +461,20 @@ pub fn validate_error_receipt(
     let had_failed_step_key = output
         .as_object()
         .is_some_and(|obj| obj.contains_key("failed_step"));
-    let raw: RawErrorReceipt =
+    let mut raw: RawErrorReceipt =
         serde_json::from_value(output).map_err(|_| "modeling_error_receipt_invalid")?;
+    if let Some(rolled_back) = raw.rolled_back {
+        if raw.code != "modeling_partial_publication_failed"
+            || raw
+                .rollback_confirmed
+                .is_some_and(|confirmed| confirmed != rolled_back)
+        {
+            return Err("modeling_error_receipt_invalid");
+        }
+        // This is the same publisher assertion as rollback_confirmed, not
+        // independent restoration evidence; revision contradictions still win.
+        raw.rollback_confirmed = Some(rolled_back);
+    }
 
     if !valid_named_code(&raw.code) {
         return Err("modeling_error_receipt_invalid");

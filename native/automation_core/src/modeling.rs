@@ -1311,6 +1311,17 @@ impl Gate {
                 output: validated.output,
                 is_error: true,
             });
+            self.timeline_events
+                .push(crate::receipt_timeline::ModelingTransition {
+                    call_id: ticket.call_id.clone(),
+                    state: State::Finished,
+                    confirmed: false,
+                    transition: "publication_failed",
+                    code: Some("modeling_publication_failed"),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
             return Ok(json!({
                 "status": "modeling_recorded",
                 "phase": validated.phase,

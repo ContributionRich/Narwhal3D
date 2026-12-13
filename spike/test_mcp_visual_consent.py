@@ -706,7 +706,10 @@ class McpVisualConsentTests(unittest.TestCase):
             self.assertEqual(
                 again["result"]["output"]["code"],
                 "modeling_partial_publication_failed")
-            self.assertTrue(again["result"]["output"]["rolled_back"])
+            self.assertTrue(again["result"]["output"]["rollback_confirmed"])
+            self.assertEqual(again["result"]["output"]["rollback_state"], "rollback_confirmed")
+            self.assertEqual(again["result"]["output"]["phase"], "publishing")
+            self.assertNotIn("rolled_back", again["result"]["output"])
 
     def test_model_cancel_awaiting_preserves_unrelated_sending_state(self):
         harness = FakeUIHarness()

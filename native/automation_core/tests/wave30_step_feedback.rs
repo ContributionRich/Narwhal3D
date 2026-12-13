@@ -1062,3 +1062,109 @@ fn revision_privacy_boundary_rejects_nested_metadata_and_redacts_fingerprints_ac
     );
     gate.check_result(&owner(), &fp_only_result).unwrap();
 }
+
+#[test]
+fn typed_partial_failure_receipt_composes_with_cancel_redaction_and_timeline() {
+    let b = binding();
+    let ctx = context('a', 10);
+    let batch = abcd_batch();
+    let receipt = json!({
+        "code": "modeling_partial_publication_failed", "applied": false,
+        "rolled_back": true, "failed_step": "B"
+    });
+    let valid = validate_error_receipt(&batch, receipt.clone()).unwrap();
+    assert_eq!(valid.phase, ExecutionPhase::Publishing);
+    assert_eq!(valid.applied, Some(false));
+    assert!(valid.rollback_confirmed);
+    assert!(
+        !valid
+            .output
+            .as_object()
+            .unwrap()
+            .contains_key("rolled_back")
+    );
+    for invalid in [
+        {
+            let mut r = receipt.clone();
+            r["rolled_back"] = json!("true");
+            r
+        },
+        {
+            let mut r = receipt.clone();
+            r["rollback_confirmed"] = json!(false);
+            r
+        },
+        {
+            let mut r = receipt.clone();
+            r["code"] = json!("modeling_preparation_failed");
+            r
+        },
+        {
+            let mut r = receipt.clone();
+            r["private_path"] = json!("/tmp/not-public");
+            r
+        },
+        {
+            let mut r = receipt.clone();
+            r["before_revision"] =
+                json!({"fingerprint": "c".repeat(64), "private_path": "/tmp/not-public"});
+            r
+        },
+    ] {
+        assert_eq!(
+            validate_error_receipt(&batch, invalid).unwrap_err(),
+            "modeling_error_receipt_invalid"
+        );
+    }
+    let secret = "c".repeat(64);
+    let mut sensitive = receipt.clone();
+    sensitive["before_revision"] =
+        json!({"document_session": DOC_A, "fingerprint": secret, "undo_top_serial": 10});
+    sensitive["after_revision"] = sensitive["before_revision"].clone();
+    let projected = validate_error_receipt(&batch, sensitive.clone()).unwrap();
+    assert!(!projected.output.to_string().contains(&secret));
+    assert!(
+        !projected.output["before_revision"]
+            .as_object()
+            .unwrap()
+            .contains_key("fingerprint")
+    );
+    sensitive["after_revision"]["fingerprint"] = json!("d".repeat(64));
+    let uncertain = validate_error_receipt(&batch, sensitive).unwrap();
+    assert_eq!(uncertain.applied, None);
+    assert!(!uncertain.rollback_confirmed);
+    assert_eq!(uncertain.output["retry_safe"], false);
+
+    let mut conv = Conversation::new(71, b.clone()).unwrap();
+    let staged = conv
+        .external_modeling(b.clone(), "typed_cancel_failure".into(), batch, ctx.clone())
+        .unwrap();
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+    conv.decide_modeling(ticket.clone(), b.clone(), ctx.clone(), true)
+        .unwrap();
+    conv.consume_modeling(ticket.clone(), b.clone(), ctx)
+        .unwrap();
+    assert_eq!(
+        conv.cancel_external_modeling(b.clone(), "typed_cancel_failure".into())
+            .unwrap()["status"],
+        "too_late"
+    );
+    conv.modeling_publication(ticket.clone(), b.clone(), receipt.clone(), true)
+        .unwrap();
+    let result = conv
+        .external_modeling_result(b.clone(), "typed_cancel_failure".into())
+        .unwrap();
+    assert_eq!(result["status"], "finished");
+    assert_eq!(
+        result["result"]["output"]["code"],
+        "modeling_partial_publication_failed"
+    );
+    assert_eq!(conv.receipt_timeline()["last_state"], "refused");
+    assert_eq!(conv.receipt_timeline()["committed_count"], 0);
+    let late = conv
+        .cancel_external_modeling(b.clone(), "typed_cancel_failure".into())
+        .unwrap();
+    assert_eq!(late["status"], "too_late");
+    assert_eq!(late["applied"], false);
+    assert!(conv.modeling_publication(ticket, b, receipt, true).is_err());
+}
