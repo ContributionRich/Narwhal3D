@@ -10,7 +10,8 @@
 use crate::{
     catalog, evidence_contract,
     resume_capsule::{
-        MAX_CAPSULE_BYTES, MAX_COMMITTED_OBJECTS, ReceiptSource, ResumeCapsule, ResumeDocumentState,
+        MAX_CAPSULE_BYTES, MAX_COMMITTED_OBJECTS, MAX_EXISTING_OBJECTS, ReceiptSource,
+        ResumeCapsule, ResumeDocumentState,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -49,12 +50,16 @@ pub struct ObservedGeometry {
     pub recipe_kind: Option<String>,
 }
 
-/// Trusted-host observation of one current object UUID (composed from `inspect_object`).
+/// Trusted-host observation of one current object UUID (composed from bounded existence + `inspect_object`).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CurrentObjectObservation {
     pub object_id: String,
     pub available: bool,
+    #[serde(default)]
+    pub present_in_document: Option<bool>,
+    #[serde(default)]
+    pub unavailable_reason: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -134,6 +139,7 @@ pub struct DocumentComparison {
     pub units_matched: Option<bool>,
     pub undo_serial_matched: Option<bool>,
     pub current_read_verified: bool,
+    pub existing_object_ids_complete: bool,
     pub authoritative_content_revision_available: bool,
 }
 
@@ -318,7 +324,28 @@ impl CurrentObjectObservation {
         {
             return Err("reconcile_invalid_observation");
         }
+        if self
+            .unavailable_reason
+            .as_deref()
+            .is_some_and(|r| r.is_empty() || !valid_bounded_text(r, MAX_TYPE_BYTES))
+        {
+            return Err("reconcile_invalid_observation");
+        }
+        if self.available
+            && (self.unavailable_reason.is_some() || self.present_in_document == Some(false))
+        {
+            return Err("reconcile_invalid_observation");
+        }
         if !self.available && self.geometry.is_some() {
+            return Err("reconcile_invalid_observation");
+        }
+        if !self.available
+            && self.present_in_document == Some(false)
+            && self
+                .unavailable_reason
+                .as_deref()
+                .is_some_and(|r| r != "object_not_found")
+        {
             return Err("reconcile_invalid_observation");
         }
         if let Some(geom) = &self.geometry {
@@ -448,6 +475,77 @@ fn classify_present_object(
     )
 }
 
+fn classify_unavailable_observation(
+    obs: &CurrentObjectObservation,
+    in_existing_set: bool,
+) -> (ReconciliationCategory, Option<bool>, bool, String) {
+    // A known-existing object whose detail read failed must remain Unverifiable.
+    if in_existing_set || obs.present_in_document == Some(true) {
+        let reason = match obs.unavailable_reason.as_deref() {
+            None | Some("object_not_found") => "uuid_present_without_current_inspection".to_owned(),
+            Some(other) => other.to_owned(),
+        };
+        return (
+            ReconciliationCategory::Unverifiable,
+            Some(true),
+            false,
+            reason,
+        );
+    }
+    if matches!(
+        obs.unavailable_reason.as_deref(),
+        None | Some("object_not_found")
+    ) {
+        return (
+            ReconciliationCategory::Missing,
+            Some(false),
+            true,
+            "object_not_found".to_owned(),
+        );
+    }
+    (
+        ReconciliationCategory::Unverifiable,
+        None,
+        false,
+        obs.unavailable_reason
+            .clone()
+            .unwrap_or_else(|| "object_inspection_failed".to_owned()),
+    )
+}
+
+fn classify_unobserved_object(
+    in_existing_set: bool,
+    scan_proven_complete: bool,
+    scan_explicitly_incomplete: bool,
+) -> (ReconciliationCategory, Option<bool>, bool, &'static str) {
+    if in_existing_set {
+        return (
+            ReconciliationCategory::Unverifiable,
+            Some(true),
+            false,
+            "uuid_present_without_current_inspection",
+        );
+    }
+    if scan_proven_complete {
+        return (
+            ReconciliationCategory::Missing,
+            Some(false),
+            true,
+            "missing_from_current_document",
+        );
+    }
+    (
+        ReconciliationCategory::Unverifiable,
+        None,
+        false,
+        if scan_explicitly_incomplete {
+            "incomplete_object_scan_cannot_infer_missing"
+        } else {
+            "existence_unverified_without_observation"
+        },
+    )
+}
+
 /// Produce a bounded, read-only reconciliation report comparing a validated
 /// `ResumeCapsule` against explicitly authorized current document reads.
 ///
@@ -518,6 +616,10 @@ pub fn reconcile(
         .iter()
         .map(|id| id.to_ascii_lowercase())
         .collect();
+    let scan_explicitly_incomplete = current.existing_object_ids_complete == Some(false)
+        || current.existing_object_ids.len() >= MAX_EXISTING_OBJECTS;
+    let scan_proven_complete =
+        current.existing_object_ids_complete == Some(true) && !scan_explicitly_incomplete;
 
     let mut object_entries = Vec::with_capacity(capsule.committed_objects.len());
     let mut category_by_id: HashMap<String, ReconciliationCategory> =
@@ -554,23 +656,28 @@ pub fn reconcile(
             }
         } else {
             reads_attempted += 1;
+            let in_existing_set = existing_set.contains(&lower_id);
             match obs_map.get(&lower_id).copied() {
-                Some(obs) if !obs.available => ObjectReconciliationEntry {
-                    object_id: obj.object_id.clone(),
-                    call_id: obj.call_id.clone(),
-                    step_id: obj.step_id.clone(),
-                    operation: obj.operation.clone(),
-                    undo_serial: obj.undo_serial,
-                    category: ReconciliationCategory::Missing,
-                    present_in_document: Some(false),
-                    read_completed: true,
-                    comparable_baseline_present: baseline.is_some(),
-                    geometry_unchanged_proven: false,
-                    currently_named: None,
-                    previously_named,
-                    observed_changes: Vec::new(),
-                    reason: "object_not_found".into(),
-                },
+                Some(obs) if !obs.available => {
+                    let (category, present_in_document, read_completed, reason) =
+                        classify_unavailable_observation(obs, in_existing_set);
+                    ObjectReconciliationEntry {
+                        object_id: obj.object_id.clone(),
+                        call_id: obj.call_id.clone(),
+                        step_id: obj.step_id.clone(),
+                        operation: obj.operation.clone(),
+                        undo_serial: obj.undo_serial,
+                        category,
+                        present_in_document,
+                        read_completed,
+                        comparable_baseline_present: baseline.is_some(),
+                        geometry_unchanged_proven: false,
+                        currently_named: None,
+                        previously_named,
+                        observed_changes: Vec::new(),
+                        reason,
+                    }
+                }
                 Some(obs) => {
                     let (category, comparable_baseline_present, observed_changes, reason) =
                         classify_present_object(obs, baseline);
@@ -591,38 +698,30 @@ pub fn reconcile(
                         reason: reason.into(),
                     }
                 }
-                None if !existing_set.contains(&lower_id) => ObjectReconciliationEntry {
-                    object_id: obj.object_id.clone(),
-                    call_id: obj.call_id.clone(),
-                    step_id: obj.step_id.clone(),
-                    operation: obj.operation.clone(),
-                    undo_serial: obj.undo_serial,
-                    category: ReconciliationCategory::Missing,
-                    present_in_document: Some(false),
-                    read_completed: true,
-                    comparable_baseline_present: baseline.is_some(),
-                    geometry_unchanged_proven: false,
-                    currently_named: None,
-                    previously_named,
-                    observed_changes: Vec::new(),
-                    reason: "missing_from_current_document".into(),
-                },
-                None => ObjectReconciliationEntry {
-                    object_id: obj.object_id.clone(),
-                    call_id: obj.call_id.clone(),
-                    step_id: obj.step_id.clone(),
-                    operation: obj.operation.clone(),
-                    undo_serial: obj.undo_serial,
-                    category: ReconciliationCategory::Unverifiable,
-                    present_in_document: Some(true),
-                    read_completed: false,
-                    comparable_baseline_present: baseline.is_some(),
-                    geometry_unchanged_proven: false,
-                    currently_named: None,
-                    previously_named,
-                    observed_changes: Vec::new(),
-                    reason: "uuid_present_without_current_inspection".into(),
-                },
+                None => {
+                    let (category, present_in_document, read_completed, reason) =
+                        classify_unobserved_object(
+                            in_existing_set,
+                            scan_proven_complete,
+                            scan_explicitly_incomplete,
+                        );
+                    ObjectReconciliationEntry {
+                        object_id: obj.object_id.clone(),
+                        call_id: obj.call_id.clone(),
+                        step_id: obj.step_id.clone(),
+                        operation: obj.operation.clone(),
+                        undo_serial: obj.undo_serial,
+                        category,
+                        present_in_document,
+                        read_completed,
+                        comparable_baseline_present: baseline.is_some(),
+                        geometry_unchanged_proven: false,
+                        currently_named: None,
+                        previously_named,
+                        observed_changes: Vec::new(),
+                        reason: reason.into(),
+                    }
+                }
             }
         };
 
@@ -649,14 +748,17 @@ pub fn reconcile(
                 cat
             } else if let Some(obs) = obs_map.get(&lower).copied() {
                 if !obs.available {
-                    ReconciliationCategory::Missing
+                    classify_unavailable_observation(obs, existing_set.contains(&lower)).0
                 } else {
                     classify_present_object(obs, baseline_map.get(&lower).copied()).0
                 }
-            } else if !existing_set.contains(&lower) {
-                ReconciliationCategory::Missing
             } else {
-                ReconciliationCategory::Unverifiable
+                classify_unobserved_object(
+                    existing_set.contains(&lower),
+                    scan_proven_complete,
+                    scan_explicitly_incomplete,
+                )
+                .0
             };
             object_categories.insert(oid.clone(), cat);
         }
@@ -699,6 +801,7 @@ pub fn reconcile(
             .undo_top_serial
             .map(|s| current.undo_top_serial == Some(s)),
         current_read_verified: true,
+        existing_object_ids_complete: scan_proven_complete,
         authoritative_content_revision_available: false,
     };
 

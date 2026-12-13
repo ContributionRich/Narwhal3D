@@ -10,9 +10,9 @@ use narwhal_automation::narwhal_workflow_json;
 use narwhal_automation::plan::Plan;
 use narwhal_automation::provider::{Provider, ToolCall, ToolResult};
 use narwhal_automation::resume_capsule::{
-    CommittedObject, DocumentAnchor, MAX_CAPSULE_BYTES, ReceiptProvenance, ReceiptSource,
-    ResumeCapsule, ResumeDocumentState, SCHEMA as CAPSULE_SCHEMA, UnresolvedItem, UnresolvedKind,
-    VERSION as CAPSULE_VERSION,
+    CommittedObject, DocumentAnchor, MAX_CAPSULE_BYTES, MAX_EXISTING_OBJECTS, ReceiptProvenance,
+    ReceiptSource, ResumeCapsule, ResumeDocumentState, SCHEMA as CAPSULE_SCHEMA, UnresolvedItem,
+    UnresolvedKind, VERSION as CAPSULE_VERSION,
 };
 use narwhal_automation::resume_reconciliation::{
     CurrentObjectObservation, ObservedGeometry, PriorObjectBaseline, ReconciliationCategory,
@@ -144,6 +144,37 @@ fn stale_doc_state(existing_ids: Vec<&str>) -> ResumeDocumentState {
         undo_top_serial: Some(5),
         existing_object_ids: existing_ids.into_iter().map(str::to_owned).collect(),
         current_read_verified: true,
+        existing_object_ids_complete: Some(true),
+    }
+}
+
+fn obs_missing(id: &str) -> CurrentObjectObservation {
+    CurrentObjectObservation {
+        object_id: id.into(),
+        available: false,
+        present_in_document: None,
+        unavailable_reason: None,
+        name: None,
+        layer_id: None,
+        visible: None,
+        geometry: None,
+    }
+}
+
+fn obs_present(
+    id: &str,
+    name: Option<&str>,
+    geometry: Option<ObservedGeometry>,
+) -> CurrentObjectObservation {
+    CurrentObjectObservation {
+        object_id: id.into(),
+        available: true,
+        present_in_document: None,
+        unavailable_reason: None,
+        name: name.map(str::to_owned),
+        layer_id: None,
+        visible: Some(true),
+        geometry,
     }
 }
 
@@ -188,22 +219,12 @@ fn stale_capsule_delete_and_rename_without_baseline_marks_missing_and_unverifiab
     );
 
     let observations = vec![
-        CurrentObjectObservation {
-            object_id: UUID_A.into(),
-            available: false,
-            name: None,
-            layer_id: None,
-            visible: None,
-            geometry: None,
-        },
-        CurrentObjectObservation {
-            object_id: UUID_B.into(),
-            available: true,
-            name: Some("Bracket_Renamed".into()),
-            layer_id: None,
-            visible: Some(true),
-            geometry: Some(box_geometry(10.0, 20.0, 30.0)),
-        },
+        obs_missing(UUID_A),
+        obs_present(
+            UUID_B,
+            Some("Bracket_Renamed"),
+            Some(box_geometry(10.0, 20.0, 30.0)),
+        ),
     ];
 
     // No prior baseline was recorded in ResumeCapsule v1 -> present object MUST be unverifiable.
@@ -296,22 +317,12 @@ fn changed_geometry_and_name_against_baseline_must_classify_changed_not_unchange
     // UUID_A has matching comparable baseline geometry (still cannot prove global revision unchanged).
     // UUID_B has the SAME UUID but mismatched geometry (resized from 10x20x30 to 15x20x30) and renamed.
     let observations = vec![
-        CurrentObjectObservation {
-            object_id: UUID_A.into(),
-            available: true,
-            name: Some("Plate".into()),
-            layer_id: None,
-            visible: Some(true),
-            geometry: Some(box_geometry(4.0, 8.0, 12.0)),
-        },
-        CurrentObjectObservation {
-            object_id: UUID_B.into(),
-            available: true,
-            name: Some("Bracket_V2".into()),
-            layer_id: None,
-            visible: Some(true),
-            geometry: Some(box_geometry(15.0, 20.0, 30.0)),
-        },
+        obs_present(UUID_A, Some("Plate"), Some(box_geometry(4.0, 8.0, 12.0))),
+        obs_present(
+            UUID_B,
+            Some("Bracket_V2"),
+            Some(box_geometry(15.0, 20.0, 30.0)),
+        ),
     ];
     let baselines = vec![
         PriorObjectBaseline {
@@ -376,14 +387,11 @@ fn partial_read_budget_marks_unresolved_entries_unverifiable_never_unchanged() {
     capsule.spent_call_ids.push("call_model_3".into());
 
     let current = stale_doc_state(vec![UUID_A, UUID_B, UUID_C]);
-    let observations = vec![CurrentObjectObservation {
-        object_id: UUID_A.into(),
-        available: true,
-        name: Some("Plate".into()),
-        layer_id: None,
-        visible: Some(true),
-        geometry: Some(box_geometry(4.0, 8.0, 12.0)),
-    }];
+    let observations = vec![obs_present(
+        UUID_A,
+        Some("Plate"),
+        Some(box_geometry(4.0, 8.0, 12.0)),
+    )];
     let baselines = vec![PriorObjectBaseline {
         object_id: UUID_A.into(),
         name: Some("Plate".into()),
@@ -470,6 +478,8 @@ fn cross_document_unauthorized_unverified_and_strict_invalid_inputs_refuse() {
     let bad_obs = CurrentObjectObservation {
         object_id: UUID_A.into(),
         available: false,
+        present_in_document: None,
+        unavailable_reason: None,
         name: None,
         layer_id: None,
         visible: None,
@@ -555,22 +565,12 @@ fn report_preserves_session_state_allows_fresh_plan_and_works_via_tool_and_ffi()
 
     // Idempotent duplicate reconciliation call produces identical output and zero state mutation.
     let obs = vec![
-        CurrentObjectObservation {
-            object_id: UUID_A.into(),
-            available: false,
-            name: None,
-            layer_id: None,
-            visible: None,
-            geometry: None,
-        },
-        CurrentObjectObservation {
-            object_id: UUID_B.into(),
-            available: true,
-            name: Some("Bracket_New".into()),
-            layer_id: None,
-            visible: Some(true),
-            geometry: Some(box_geometry(10.0, 20.0, 30.0)),
-        },
+        obs_missing(UUID_A),
+        obs_present(
+            UUID_B,
+            Some("Bracket_New"),
+            Some(box_geometry(10.0, 20.0, 30.0)),
+        ),
     ];
     let first = conv
         .reconcile_resume_capsule(
@@ -716,4 +716,202 @@ fn report_preserves_session_state_allows_fresh_plan_and_works_via_tool_and_ffi()
 
     let closed = ffi_rpc(handle, json!({"op": "close"}));
     assert_eq!(closed["status"], "closed");
+}
+
+#[test]
+fn incomplete_or_truncated_scan_without_observation_never_promotes_to_missing() {
+    let capsule = sample_capsule_two_objects_and_export();
+    let filler_ids: Vec<String> = (1..=MAX_EXISTING_OBJECTS)
+        .map(|i| format!("11111111-1111-4111-8111-{i:012x}"))
+        .collect();
+
+    for completeness in [None, Some(false), Some(true)] {
+        let current = ResumeDocumentState {
+            document_context: DOC_A.into(),
+            document_fingerprint: fp('b'),
+            units: "Millimeters".into(),
+            undo_top_serial: Some(5),
+            existing_object_ids: filler_ids.clone(),
+            current_read_verified: true,
+            existing_object_ids_complete: completeness,
+        };
+        let report = reconcile(&capsule, &current, &[], &[], None).unwrap();
+        assert!(!report.resumed);
+        assert!(!report.authority_carried);
+        assert!(!report.live_tickets_granted);
+        assert!(!report.document.existing_object_ids_complete);
+        assert_eq!(report.summary.missing, 0);
+        assert_eq!(report.summary.unverifiable, 2);
+        for entry in &report.objects {
+            assert_eq!(entry.category, ReconciliationCategory::Unverifiable);
+            assert_eq!(entry.present_in_document, None);
+            assert!(!entry.read_completed);
+            assert_eq!(entry.reason, "incomplete_object_scan_cannot_infer_missing");
+        }
+        let export_receipt = report
+            .receipts
+            .iter()
+            .find(|r| r.call_id == "call_export_1")
+            .unwrap();
+        assert_eq!(
+            export_receipt.object_categories.get(UUID_A),
+            Some(&ReconciliationCategory::Unverifiable)
+        );
+        assert_eq!(
+            export_receipt.object_categories.get(UUID_B),
+            Some(&ReconciliationCategory::Unverifiable)
+        );
+    }
+
+    // Even below MAX_EXISTING_OBJECTS, omitting scan completeness without an explicit observation refuses Missing inference.
+    let unflagged = ResumeDocumentState {
+        document_context: DOC_A.into(),
+        document_fingerprint: fp('b'),
+        units: "Millimeters".into(),
+        undo_top_serial: Some(5),
+        existing_object_ids: vec![UUID_B.into()],
+        current_read_verified: true,
+        existing_object_ids_complete: None,
+    };
+    let report = reconcile(&capsule, &unflagged, &[], &[], None).unwrap();
+    assert_eq!(report.summary.missing, 0);
+    assert_eq!(report.summary.unverifiable, 2);
+    assert_eq!(
+        report.objects[0].category,
+        ReconciliationCategory::Unverifiable
+    );
+    assert_eq!(report.objects[0].present_in_document, None);
+    assert!(!report.objects[0].read_completed);
+    assert_eq!(
+        report.objects[0].reason,
+        "existence_unverified_without_observation"
+    );
+}
+
+#[test]
+fn failed_detail_read_of_known_existing_object_remains_unverifiable_with_deleted_control() {
+    let mut capsule = sample_capsule_two_objects_and_export();
+    capsule.committed_objects.push(CommittedObject {
+        object_id: UUID_C.into(),
+        call_id: "call_model_3".into(),
+        step_id: Some("rib".into()),
+        operation: "narwhal_model".into(),
+        undo_serial: Some(4),
+    });
+    capsule.spent_call_ids.push("call_model_3".into());
+    capsule.receipts.push(ReceiptProvenance {
+        call_id: "call_model_3".into(),
+        tool: "narwhal_model".into(),
+        source: ReceiptSource::ModelingPublication,
+        applied: true,
+        undo_performed: false,
+        undo_serial: Some(4),
+        object_ids: vec![UUID_C.into()],
+        confirmed: true,
+    });
+
+    // UUID_A exists in current document (position 1025 via bounded FindId), detail inspection failed.
+    // UUID_B had a failed existence read.
+    // UUID_C is genuinely deleted (confirmed object_not_found).
+    let current = stale_doc_state(vec![UUID_A]);
+    let observations = vec![
+        CurrentObjectObservation {
+            object_id: UUID_A.into(),
+            available: false,
+            present_in_document: Some(true),
+            unavailable_reason: Some("inspection_failed".into()),
+            name: None,
+            layer_id: None,
+            visible: None,
+            geometry: None,
+        },
+        CurrentObjectObservation {
+            object_id: UUID_B.into(),
+            available: false,
+            present_in_document: None,
+            unavailable_reason: Some("existence_read_failed".into()),
+            name: None,
+            layer_id: None,
+            visible: None,
+            geometry: None,
+        },
+        CurrentObjectObservation {
+            object_id: UUID_C.into(),
+            available: false,
+            present_in_document: Some(false),
+            unavailable_reason: Some("object_not_found".into()),
+            name: None,
+            layer_id: None,
+            visible: None,
+            geometry: None,
+        },
+    ];
+
+    let report = reconcile(&capsule, &current, &observations, &[], None).unwrap();
+    assert!(!report.resumed);
+    assert!(!report.authority_carried);
+    assert!(!report.live_tickets_granted);
+    assert!(!report.build_authority_granted);
+    assert!(!report.image_consent_granted);
+    assert!(!report.export_consent_granted);
+    assert!(!report.edits_replayed);
+    assert!(report.requires_fresh_plan_and_authority);
+    assert_eq!(report.summary.missing, 1);
+    assert_eq!(report.summary.unverifiable, 2);
+
+    let entry_a = &report.objects[0];
+    assert_eq!(entry_a.category, ReconciliationCategory::Unverifiable);
+    assert_eq!(entry_a.present_in_document, Some(true));
+    assert!(!entry_a.read_completed);
+    assert_eq!(entry_a.reason, "inspection_failed");
+
+    let entry_b = &report.objects[1];
+    assert_eq!(entry_b.category, ReconciliationCategory::Unverifiable);
+    assert_eq!(entry_b.present_in_document, None);
+    assert!(!entry_b.read_completed);
+    assert_eq!(entry_b.reason, "existence_read_failed");
+
+    let entry_c = &report.objects[2];
+    assert_eq!(entry_c.category, ReconciliationCategory::Missing);
+    assert_eq!(entry_c.present_in_document, Some(false));
+    assert!(entry_c.read_completed);
+    assert_eq!(entry_c.reason, "object_not_found");
+
+    // Cross-document refusal remains enforced.
+    let mut wrong_doc = current.clone();
+    wrong_doc.document_context = DOC_B.into();
+    assert_eq!(
+        reconcile(&capsule, &wrong_doc, &observations, &[], None),
+        Err("resume_document_context_mismatch")
+    );
+
+    // Contradictory observation states are rejected.
+    let contradictory = CurrentObjectObservation {
+        object_id: UUID_C.into(),
+        available: false,
+        present_in_document: Some(false),
+        unavailable_reason: Some("inspection_failed".into()),
+        name: None,
+        layer_id: None,
+        visible: None,
+        geometry: None,
+    };
+    assert_eq!(
+        reconcile(&capsule, &current, &[contradictory], &[], None),
+        Err("reconcile_invalid_observation")
+    );
+    let available_with_reason = CurrentObjectObservation {
+        object_id: UUID_A.into(),
+        available: true,
+        present_in_document: Some(true),
+        unavailable_reason: Some("inspection_failed".into()),
+        name: None,
+        layer_id: None,
+        visible: None,
+        geometry: None,
+    };
+    assert_eq!(
+        reconcile(&capsule, &current, &[available_with_reason], &[], None),
+        Err("reconcile_invalid_observation")
+    );
 }
