@@ -17,6 +17,9 @@ const MAX_FRAME: usize = 65_536;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str> {
+    if name == "narwhal.capabilities" {
+        return narwhal_automation::capability_manifest::validate_args(args);
+    }
     if modeling_enabled()
         && matches!(
             name,
@@ -24,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.revolved_profile_design"
                 | "narwhal.model_result"
                 | "narwhal.model_cancel"
+                | "narwhal.negative_space_design"
                 | "narwhal.inspect"
                 | "narwhal.measure"
                 | "narwhal.frame"
@@ -39,6 +43,8 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.capture_view_result"
                 | "narwhal.receipt_timeline"
                 | "narwhal.draft"
+                | "narwhal.parameter_template"
+                | "narwhal.parameter_answers"
         )
     {
         return narwhal_automation::modeling::validate_mcp(name, args);
@@ -63,6 +69,23 @@ fn tool_list() -> Vec<Tool> {
             )
         })
         .collect();
+    tools.push(
+        Tool::new(
+            "narwhal.capabilities",
+            "Read the truthful versioned capability manifest for this session: catalog availability versus actual host admission, executable modeling variants generated from the live schema, schema digest, resource limits, named blockers and whether local review is required. Read-only in every reader scope; grants no authority.",
+            narwhal_automation::capability_manifest::schema()
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        ),
+    );
     if modeling_enabled() {
         for (name, description) in [
             (
@@ -122,6 +145,10 @@ fn tool_list() -> Vec<Tool> {
                 "Cancel this MCP session's pending local modeling review by request_id before it is consumed. Returns cancelled when stopped before publication, or too_late/poll_result if already consumed or finished; never interrupts kernel execution or rolls back applied changes.",
             ),
             (
+                "narwhal.negative_space_design",
+                "Compile 1-8 explicit world-Z cylindrical cutters in an existing analytic solid into a reviewable exact Boolean Difference batch staged for local human approval. Poll narwhal.model_result with the original request_id; never replay mutations.",
+            ),
+            (
                 "narwhal.inspect",
                 "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
             ),
@@ -141,6 +168,14 @@ fn tool_list() -> Vec<Tool> {
                 "narwhal.draft",
                 "Create, fork, compare-and-swap update, inspect, list, or discard session-owned immutable-revision modeling batch drafts (up to 8 drafts, 48 KiB each). Never stages, approves, or mutates document geometry; submit the retrieved Batch explicitly to narwhal.model.",
             ),
+            (
+                "narwhal.parameter_template",
+                "Author or update a question-bearing draft modeling template with up to 16 typed numeric or explicit enum-choice slots bound to allowlisted Action fields. Explicit document units only; never guesses defaults or carries approval/execution authority.",
+            ),
+            (
+                "narwhal.parameter_answers",
+                "Bind explicit typed user answers to a draft parameter template at its current template_revision and explicit document units. Produces an ordinary Batch only when all required slots are answered; never approves or executes modeling.",
+            ),
         ] {
             tools.push(
                 Tool::new(
@@ -158,10 +193,13 @@ fn tool_list() -> Vec<Tool> {
                             "narwhal.model"
                                 | "narwhal.revolved_profile_design"
                                 | "narwhal.model_cancel"
+                                | "narwhal.negative_space_design"
                                 | "narwhal.frame"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
                                 | "narwhal.draft"
+                                | "narwhal.parameter_template"
+                                | "narwhal.parameter_answers"
                         ))
                         .destructive(false)
                         .idempotent(!matches!(
@@ -172,6 +210,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.capture_view"
                                 | "narwhal.pinned_read"
                                 | "narwhal.draft"
+                                | "narwhal.negative_space_design"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),
@@ -474,7 +513,8 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 10);
+        assert_eq!(tool_list().len(), 11);
+        assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(
             validate_arguments(
                 "narwhal.groups",

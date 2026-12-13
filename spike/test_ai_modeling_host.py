@@ -62,6 +62,124 @@ class ModelingHost(unittest.TestCase):
             reader.validate('narwhal.objects',{'offset':0,'limit':32,'shell':'forbidden'})
         self.assertEqual(reader.read('narwhal.objects',{'offset':0,'limit':32})['total_count'],0)
 
+    def test_mcp_capabilities_reflect_observed_host_hooks(self):
+        # Real ModelingReader consumer: the manifest must admit each gated
+        # tool only from a hook this host actually observed (in this
+        # background fixture: none), with the named blocker otherwise.
+        reader=ai_modeling.ModelingReader(self.app,'test',DOC,lambda:None)
+        self.addCleanup(reader.close)
+        hooks=reader._host_hooks()
+        manifest=reader.read('narwhal.capabilities',{})
+        self.assertEqual(manifest['reader_scope'],'modeling')
+        self.assertTrue(manifest['local_review_required_for_modeling'])
+        entries={e['name']:e for e in manifest['entries']}
+        self.assertEqual(manifest['modeling_available'],hooks['modeling_review'])
+        for name,field,blocker in (
+                ('narwhal_model','modeling_review','host_modeling_review_hook_unavailable'),
+                ('narwhal_export','export_destination','host_export_destination_hook_unavailable'),
+                ('narwhal_capture_view','viewport_capture','host_viewport_capture_hook_unavailable'),
+                ('narwhal_frame','frame_view','host_frame_view_hook_unavailable')):
+            self.assertEqual(entries[name]['executable'],hooks[field],name)
+            self.assertEqual(entries[name]['host_admitted'],hooks[field],name)
+            if not hooks[field]:
+                self.assertIn(blocker,entries[name]['blockers'],name)
+        self.assertTrue(entries['narwhal_model']['requires_local_review'])
+        self.assertTrue(entries['narwhal_capabilities']['executable'])
+
+    @unittest.skipIf(bpy.app.background, "registration hook proof requires an owned GUI host")
+    def test_real_bpy_operator_registration_controls_review_hook_without_invocation(self):
+        self.assertFalse(bpy.app.background, "run this registration proof in an owned GUI host")
+        invoked = []
+        class NARWHAL_OT_ai_modeling_approval(bpy.types.Operator):
+            bl_idname = "narwhal.ai_modeling_approval"
+            bl_label = "Disposable registration probe"
+            def execute(self, context):
+                invoked.append(True)
+                return {'FINISHED'}
+        reader = object.__new__(ai_modeling.ModelingReader)
+        reader._app = self.app
+        self.assertTrue(hasattr(bpy.ops.narwhal, "ai_modeling_approval"))
+        self.assertFalse(reader._host_hooks()['modeling_review'])
+        bpy.utils.register_class(NARWHAL_OT_ai_modeling_approval)
+        try:
+            self.assertIsNotNone(bpy.ops.narwhal.ai_modeling_approval.get_rna_type())
+            self.assertTrue(reader._host_hooks()['modeling_review'])
+        finally:
+            bpy.utils.unregister_class(NARWHAL_OT_ai_modeling_approval)
+        self.assertTrue(hasattr(bpy.ops.narwhal, "ai_modeling_approval"))
+        self.assertFalse(reader._host_hooks()['modeling_review'])
+        self.assertEqual(invoked, [], "discovery must not execute the operator")
+
+    def test_mcp_capabilities_reject_unregistered_dynamic_bpy_ops_wrapper(self):
+        # Model Blender's real bpy.ops.__getattr__ semantics: accessing
+        # bpy.ops.narwhal.ai_modeling_approval always yields a wrapper callable
+        # even when the operator is not registered, so hasattr() alone is a
+        # false positive. Removing registration must fail closed in the
+        # consumer manifest without mocking _host_hooks.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        registered = {'NARWHAL_OT_ai_modeling_approval': False}
+        invoked = []
+
+        class _DynamicOp:
+            def __init__(self, rna_idname):
+                self._rna_idname = rna_idname
+            def __call__(self, *args, **kwargs):
+                invoked.append((self._rna_idname, args, kwargs))
+                return {'FINISHED'}
+            def get_rna_type(self):
+                if not registered.get(self._rna_idname):
+                    raise KeyError(f"Operator {self._rna_idname} is not registered")
+                return SimpleNamespace(identifier=self._rna_idname)
+
+        class _DynamicSubMod:
+            def __getattr__(self, name):
+                return _DynamicOp(f"NARWHAL_OT_{name}")
+
+        class _DynamicTypes:
+            def __getattr__(self, name):
+                if registered.get(name):
+                    return type(name, (), {})
+                raise AttributeError(name)
+
+        fake_bpy = SimpleNamespace(
+            app=SimpleNamespace(background=False),
+            ops=SimpleNamespace(narwhal=_DynamicSubMod()),
+            types=_DynamicTypes(),
+        )
+        # Confirm the fake faithfully exhibits Blender's hasattr trap.
+        self.assertTrue(hasattr(fake_bpy.ops.narwhal, 'ai_modeling_approval'))
+
+        reader = ai_modeling.ModelingReader(self.app, 'test', DOC, lambda: None)
+        self.addCleanup(reader.close)
+
+        with patch.dict(sys.modules, {'bpy': fake_bpy}):
+            manifest_unreg = reader.read('narwhal.capabilities', {})
+            entries_unreg = {e['name']: e for e in manifest_unreg['entries']}
+            self.assertFalse(manifest_unreg['modeling_available'])
+            self.assertFalse(entries_unreg['narwhal_model']['host_admitted'])
+            self.assertFalse(entries_unreg['narwhal_model']['executable'])
+            self.assertIn('host_modeling_review_hook_unavailable', entries_unreg['narwhal_model']['blockers'])
+
+            # Now register the operator and verify admission flips to True without invoking it.
+            registered['NARWHAL_OT_ai_modeling_approval'] = True
+            manifest_reg = reader.read('narwhal.capabilities', {})
+            entries_reg = {e['name']: e for e in manifest_reg['entries']}
+            self.assertTrue(manifest_reg['modeling_available'])
+            self.assertTrue(entries_reg['narwhal_model']['host_admitted'])
+            self.assertTrue(entries_reg['narwhal_model']['executable'])
+            self.assertEqual(invoked, [])
+
+            # Unregistering again must fail closed immediately.
+            registered['NARWHAL_OT_ai_modeling_approval'] = False
+            manifest_after = reader.read('narwhal.capabilities', {})
+            entries_after = {e['name']: e for e in manifest_after['entries']}
+            self.assertFalse(manifest_after['modeling_available'])
+            self.assertFalse(entries_after['narwhal_model']['host_admitted'])
+            self.assertIn('host_modeling_review_hook_unavailable', entries_after['narwhal_model']['blockers'])
+            self.assertEqual(invoked, [])
+
     def stage(self, steps, continuation=False):
         self.call += 1
         prepared = self.w.prepare(DOC, user_text=None if continuation else getattr(self, 'prompt', 'Build the fixture'), continuation=continuation)
@@ -153,7 +271,7 @@ class ModelingHost(unittest.TestCase):
             facts = ai_modeling.inspect_geometry(geom, .001)
             self.assertTrue(facts['airtight'])
             print('MERIDIAN_EXACT', facts['face_types'], facts['volume'], design['axis_start'], flush=True)
-            self.assertNotIn('PLANE', facts['face_types'])
+            self.assertEqual(facts['face_types'], {'REVOLUTION': 1})
             self.assertAlmostEqual(facts['volume'], 48 * math.pi, places=5)
             master = kernel.master_of(geom)
             if master is None:
@@ -179,6 +297,61 @@ class ModelingHost(unittest.TestCase):
             self.assertGreater(a.X*b.X+a.Y*b.Y+a.Z*b.Z, 1-1e-10)
         with tempfile.TemporaryDirectory(prefix='meridian-design-') as folder:
             path = str(Path(folder) / 'vessel.3dm')
+            self.assertTrue(self.m.save(path))
+            kernel.forget_masters()
+            reopened = model.NarwhalModel.load(path)
+            exact(reopened.file.Objects.FindId(oid).Geometry)
+
+    def negative_space(self, source_id, centers, mode='copy'):
+        # Host-only SDK/Undo coverage: arithmetic and compiler policy stay in Rust.
+        self.w.modeling_exchange("modeling_mode", DOC, mode="review")
+        self.call += 1
+        prepared = self.w.prepare(DOC, user_text='Cut explicitly dimensioned cylindrical holes')
+        design = dict(label='Negative space', source_id=source_id, output_name='drilled',
+                      output_mode=mode, cutters=[dict(kind='cylinder', center=center,
+                      radius=1, height=12) for center in centers])
+        call_id = 'negative_' + str(self.call)
+        reply = self.w.finish(base.send(prepared, base.payload('openai_compatible', '',
+                              [(call_id, 'narwhal_negative_space_design', design)])), DOC)
+        self.assertEqual(reply['status'], 'tool_calls', reply)
+        descriptor = self.w.modeling_exchange('stage_modeling', DOC, owner=reply['token'],
+                         call_id=call_id, context=ai_modeling.context(self.app, DOC))
+        self.assertEqual(descriptor['status'], 'modeling_review_required')
+        self.w.modeling_exchange('decide_modeling', DOC, ticket=descriptor['ticket'],
+                         current=ai_modeling.context(self.app, DOC), allow=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(reply['token'], [result], DOC)
+        return result
+
+    def _negative_space_exact_case(self, mode):
+        import math
+        source = self.apply([step('stock', dict(op='cylinder', center=[20, 0, 0],
+                                     radius=10, height=10))])[0]['object_id']
+        before = len(self.ctx.undo.undo_names())
+        result = self.negative_space(source, [[17, 0, -1], [23, 0, -1]], mode)
+        self.assertFalse(result['is_error'], result)
+        row = result['output']['objects'][0]
+        oid = row['object_id']
+        self.assertEqual(oid == source, mode == 'replace')
+        self.assertEqual(len(self.ctx.undo.undo_names()), before + 1)
+        self.assertEqual(self.ctx.undo.current_serial, 0)
+        self.assertEqual(self.m.object_count(), 2 if mode == 'copy' else 1)
+        def exact(geom):
+            facts = ai_modeling.inspect_geometry(geom, .001)
+            self.assertTrue(facts['airtight'])
+            self.assertEqual(facts['face_types'], {'CYLINDER': 3, 'PLANE': 2})
+            self.assertAlmostEqual(facts['volume'], 980 * math.pi, places=6)
+            self.assertIsNotNone(kernel.recipe_of(geom))
+            self.assertIsNone(kernel.honesty_problem(geom))
+        exact(self.m.file.Objects.FindId(oid).Geometry)
+        self.ctx.undo_last()
+        stock = ai_modeling.inspect_object(self.app, source)
+        self.assertAlmostEqual(stock['volume'], 1000 * math.pi, places=6)
+        self.assertEqual(self.m.file.Objects.FindId(oid) is None, mode == 'copy')
+        self.ctx.redo_last()
+        exact(self.m.file.Objects.FindId(oid).Geometry)
+        with tempfile.TemporaryDirectory(prefix='negative-space-') as folder:
+            path = str(Path(folder) / 'drilled.3dm')
             self.assertTrue(self.m.save(path))
             kernel.forget_masters()
             reopened = model.NarwhalModel.load(path)
@@ -238,6 +411,38 @@ class ModelingHost(unittest.TestCase):
                 reader.read('narwhal.revolved_profile_design',dict(request_id='invalid_'+defect,design=design))
             self.assertEqual(self.m.object_count(),0)
             self.assertEqual(len(self.ctx.undo.undo_names()),0)
+
+    def test_negative_space_exact_copy_history_reload(self):
+        self._negative_space_exact_case('copy')
+
+    def test_negative_space_exact_replace_history_reload(self):
+        self._negative_space_exact_case('replace')
+
+    def test_negative_space_disjoint_cylinder_is_not_reported_as_hole(self):
+        source = self.apply([step('stock', dict(op='cylinder', center=[20, 0, 0],
+                                     radius=10, height=10))])[0]['object_id']
+        before = len(self.ctx.undo.undo_names())
+        snapshot = self.m.file.Encode()
+        result = self.negative_space(source, [[100, 0, -1]])
+        self.assertTrue(result['is_error'], result)
+        self.assertEqual(result['output']['reason'], 'absent_subtraction_not_reported_as_hole')
+        self.assertFalse(result['output']['applied'])
+        self.assertEqual(len(self.ctx.undo.undo_names()), before)
+        self.assertEqual(self.m.object_count(), 1)
+        self.assertEqual(self.m.file.Encode(), snapshot)
+
+    def test_negative_space_disjoint_first_cutter_cannot_hide_behind_later_hole(self):
+        source = self.apply([step('stock', dict(op='cylinder', center=[20, 0, 0],
+                                     radius=10, height=10))])[0]['object_id']
+        before = len(self.ctx.undo.undo_names())
+        snapshot = self.m.file.Encode()
+        result = self.negative_space(source, [[100, 0, -1], [23, 0, -1]])
+        self.assertTrue(result['is_error'], result)
+        self.assertEqual(result['output']['reason'], 'absent_subtraction_not_reported_as_hole')
+        self.assertFalse(result['output']['applied'])
+        self.assertEqual(len(self.ctx.undo.undo_names()), before)
+        self.assertEqual(self.m.object_count(), 1)
+        self.assertEqual(self.m.file.Encode(), snapshot)
 
     def export_call(self,oid,format,chooser):
         from narwhal3d import filedialog

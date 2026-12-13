@@ -347,7 +347,21 @@ impl SchemaSession {
 
         match self.mode {
             SubsetPinMode::FullCatalog => {
-                let tools = catalog::agent_definitions();
+                let mut tools = catalog::agent_definitions();
+                // OURS: keep the legacy FullCatalog admission contract, but bound
+                // its provider envelope. Discovery remains available via the host
+                // API or an explicit negotiated subset; do not raise the ceiling.
+                if tools.len() > MAX_SUBSET_TOOLS {
+                    tools.retain(|tool| tool.name != crate::capability_manifest::TOOL_NAME);
+                }
+                // The model schema already includes the complete operation schemas.
+                // Keep discovery negotiable without raising the provider ceiling.
+                if tools.len() > MAX_SUBSET_TOOLS {
+                    tools.retain(|tool| tool.name != "narwhal_operations");
+                }
+                if tools.len() > MAX_SUBSET_TOOLS {
+                    return Err("tool_subset_required");
+                }
                 let pin = TurnSchemaPin {
                     catalog_digest: self.catalog_digest.clone(),
                     subset_revision: self.subset_revision,
@@ -598,7 +612,7 @@ mod tests {
     #[test]
     fn compact_discovery_and_tool_schema_are_data_only() {
         let discovery = compact_discovery();
-        assert_eq!(discovery.tool_count, 22);
+        assert_eq!(discovery.tool_count, 26);
         assert!(!discovery.enables_tools);
         assert_eq!(discovery.catalog_digest.len(), 64);
         assert!(discovery.tools.windows(2).all(|w| w[0].name < w[1].name));

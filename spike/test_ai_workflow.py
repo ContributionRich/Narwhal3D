@@ -90,13 +90,78 @@ class WorkflowTests(unittest.TestCase):
             except ai.WorkflowUnavailable as exc:
                 failure=str(exc)
             self.assertIsNone(failure,'updated library on disk must be usable without unsafe dlclose or process restart')
-            self.assertEqual(refreshed.narwhal_workflow_api_revision(),11)
+            self.assertEqual(refreshed.narwhal_workflow_api_revision(),12)
             self.assertEqual(old.narwhal_workflow_api_revision(),9,'old native handles remain mapped and callable')
             self.assertIs(ai._load_workflow_library(installed),refreshed,'same installed inode reuses bounded refreshed handle')
             with ai.WorkflowSession(ai.AssistantState(provider=ai.set_provider('openai_compatible','fixture',credential_env='TEST_KEY')),
                                    'new-document',allow_reads=True,library_path=installed) as session:
                 request=session.prepare('new-document',user_text='Inspect')
                 self.assertIn('narwhal_export',[t['function']['name'] for t in request.data['body']['tools']])
+
+    @unittest.skipUnless(sys.platform == "linux", "real shared-library fixture is Linux-only")
+    def test_revision_12_is_atomic_for_assistant_and_transport_callers(self):
+        # ctypes consumer admission cannot be qualified by a Rust-only test.
+        import ctypes
+        import subprocess
+        import tempfile
+        library = ctypes.CDLL(str(LIBRARY))
+        self.assertEqual(library.narwhal_workflow_abi(), 1)
+        self.assertEqual(library.narwhal_workflow_api_revision(), 12)
+        self.assertEqual(http._native_workflow_rpc(library, 0, {
+            "op": "compact_tool_discovery"})["tool_count"], 26)
+        with tempfile.TemporaryDirectory(prefix="workflow-revision-contract-") as folder:
+            for revision in (None, 0, 11, 13):
+                with self.subTest(revision=revision):
+                    source = Path(folder) / f"revision-{revision}.rs"
+                    source.write_text(
+                        '#[unsafe(no_mangle)] pub extern "C" fn narwhal_workflow_abi()->u32{1}\n'
+                        + ('' if revision is None else
+                           '#[unsafe(no_mangle)] pub extern "C" fn narwhal_workflow_api_revision()->u32{'
+                           + str(revision) + '}\n'))
+                    fixture = source.with_suffix(".so")
+                    subprocess.run(["rustc", "--crate-type", "cdylib", "--edition", "2024",
+                                    str(source), "-o", str(fixture)], check=True,
+                                   capture_output=True, timeout=30)
+                    old = ctypes.CDLL(str(fixture))
+                    with self.assertRaisesRegex(ai.WorkflowUnavailable, "native_modeling_update_required"):
+                        ai._load_workflow_library(fixture)
+                    with self.assertRaisesRegex(http.TransportError, "native_modeling_update_required"):
+                        http._native_workflow_rpc(old, 0, {"op": "compact_tool_discovery"})
+
+    def test_parameter_routes_resolve_data_without_publication_or_authority(self):
+        # Actual Python/ctypes route and workspace-unit glue; resolver logic is tested in Rust.
+        template = dict(template_id="sdk-cylinder", label="SDK cylinder", units="Millimeters",
+                        slots=[dict(name="radius", prompt="Radius?", spec=dict(kind="radius", min=1, max=10))],
+                        bindings=[dict(step_id="body", field="radius", slot="radius")], constraints=[],
+                        steps=[dict(id="body", name="Body", publish=True, replace=None,
+                                    action=dict(op="cylinder", center=[0, 0, 0], height=5))])
+        answers = dict(template_id="sdk-cylinder", template_revision=1, units="Millimeters", answers=dict(radius=2))
+        reader = types.SimpleNamespace(read=lambda tool, arguments: {"unit_system": "Millimeters"})
+        def assert_data_only(result, resolved):
+            self.assertEqual(result["resolved"], resolved)
+            for key in ("authority_carried", "approval_carried", "published"):
+                self.assertIs(result[key], False)
+            self.assertEqual(result["undo_steps"], 0)
+            self.assertNotIn("ticket", result)
+        with workflow() as (_state, session):
+            for tool, arguments, resolved in (("narwhal_parameter_template", template, False),
+                                               ("narwhal_parameter_answers", answers, True)):
+                prepared = session.prepare("document-A", user_text="Clarify cylinder")
+                reply = send(prepared, payload("openai_compatible", text="", calls=[("parameter-" + tool, tool, arguments)]))
+                accepted = session.finish(reply, "document-A")
+                self.assertEqual(accepted["status"], "tool_calls")
+                result = session.read_tool_result(accepted["token"], "parameter-" + tool, reader, "document-A")
+                self.assertFalse(result["is_error"])
+                assert_data_only(result["output"], resolved)
+                if resolved:
+                    self.assertEqual(result["output"]["batch"]["steps"][0]["action"]["radius"], 2)
+                session.record_results(accepted["token"], [result], "document-A")
+            binding = session._binding("document-A")
+            for op, key, arguments, resolved in (("external_parameter_template", "template", template, True),
+                                                   ("external_parameter_answers", "answers", dict(answers, template_revision=2), True)):
+                result = session._exchange(dict(op=op, binding=binding, request_id=op,
+                                                document_units="Millimeters", **{key: arguments}))
+                assert_data_only(result, resolved)
 
     def test_text_preserves_provider_apis_and_secret_boundaries(self):
         for provider in ("openai", "openai_compatible", "anthropic"):

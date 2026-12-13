@@ -809,3 +809,80 @@ fn external_typed_consumer_review_consumption_and_derivation_cannot_be_laundered
         "modeling_derivation_mismatch"
     );
 }
+
+#[test]
+fn external_meridian_survives_cancel_and_stale_authority_after_api12_union() {
+    use narwhal_automation::{
+        conversation::{Binding, Config, Conversation},
+        modeling::{Context, Ticket},
+        provider::Provider,
+    };
+    let b = Binding {
+        config: Config {
+            provider_id: Provider::OpenaiCompatible,
+            model: "fixture".into(),
+            endpoint: "http://localhost/v1".into(),
+            credential_env: "TEST_KEY".into(),
+            allow_insecure_remote: false,
+            include_selection: true,
+        },
+        document_context: "meridian-cancel".into(),
+        allow_reads: true,
+    };
+    let ctx = Context {
+        document_session: "meridian-cancel".into(),
+        fingerprint: "b".repeat(64),
+        units: "mm".into(),
+        tolerance: 0.001,
+        layer_available: true,
+        command_idle: true,
+        undo_ready: true,
+        undo_top_serial: 0,
+    };
+    let mut c = Conversation::new(9982, b.clone()).unwrap();
+    let design = smooth_closed_design();
+
+    // A stale document context or read-revoked binding never stages a meridian.
+    let mut stale = ctx.clone();
+    stale.document_session = "other-doc".into();
+    assert_eq!(
+        c.external_revolved_profile_design(b.clone(), "m-stale".into(), design.clone(), stale)
+            .unwrap_err(),
+        "modeling_context_stale"
+    );
+    let mut no_reads = b.clone();
+    no_reads.allow_reads = false;
+    assert_eq!(
+        c.external_revolved_profile_design(
+            no_reads,
+            "m-noreads".into(),
+            design.clone(),
+            ctx.clone()
+        )
+        .unwrap_err(),
+        "modeling_context_stale"
+    );
+
+    let staged = c
+        .external_revolved_profile_design(b.clone(), "m-cancel".into(), design.clone(), ctx.clone())
+        .unwrap();
+    assert_eq!(staged["status"], "modeling_review_required");
+    assert_eq!(staged["derivation"], design.derivation());
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+    let cancelled = c
+        .cancel_external_modeling(b.clone(), "m-cancel".into())
+        .unwrap();
+    assert_eq!(cancelled["code"], "modeling_cancelled");
+    assert_eq!(cancelled["applied"], false);
+    assert_eq!(
+        c.decide_modeling(ticket.clone(), b.clone(), ctx.clone(), true),
+        Err("modeling_ticket_cancelled")
+    );
+    assert_eq!(
+        c.consume_modeling(ticket, b.clone(), ctx),
+        Err("modeling_ticket_cancelled")
+    );
+    let polled = c.external_modeling_result(b, "m-cancel".into()).unwrap();
+    assert_eq!(polled["result"]["output"]["code"], "modeling_cancelled");
+    assert_eq!(polled["result"]["output"]["applied"], false);
+}

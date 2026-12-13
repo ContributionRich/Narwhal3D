@@ -3,7 +3,10 @@ pub mod actions;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod candidate_workspace;
+
+pub mod capability_manifest;
 pub mod catalog;
+pub mod clarified_parameters;
 pub mod conversation;
 pub mod curve_inspection;
 pub mod diagnostics;
@@ -20,6 +23,7 @@ pub mod modeling;
 pub mod modeling_cancel;
 pub mod modeling_constraints;
 pub mod modeling_quality;
+pub mod negative_space_design;
 pub mod pinned_reads;
 pub mod plan;
 pub mod plan_review;
@@ -78,6 +82,25 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         return Ok(json!({"status":"revolved_profile_compiled", "batch":batch,
             "derivation":design.derivation(),"applied":false}));
     }
+    if let Input::CheckModelingStep {
+        batch,
+        step_id,
+        fact,
+        tolerance,
+    } = request
+    {
+        if !tolerance.is_finite() || tolerance <= 0.0 {
+            return Err("invalid_tolerance");
+        }
+        batch.validate(tolerance)?;
+        let step = batch
+            .steps
+            .iter()
+            .find(|step| step.id == step_id)
+            .ok_or("unknown_modeling_step")?;
+        batch.check_cylinder_subtraction(step, &Value::Null, &fact, tolerance, None)?;
+        return Ok(json!({"status":"modeling_step_checked"}));
+    }
     if let Input::CheckModelingReceipt {
         batch,
         output,
@@ -115,6 +138,30 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
         return Ok(json!({"status":"valid_modeling_mcp"}));
+    }
+    if let Input::CompileNegativeSpaceDesign { design, tolerance } = request {
+        let tol = tolerance.unwrap_or(0.0);
+        let batch = design.compile(tol)?;
+        let targets = batch.targets();
+        return Ok(json!({
+            "status": "negative_space_compiled",
+            "batch": batch,
+            "targets": targets,
+        }));
+    }
+    if let Input::VerifyNegativeSpaceReceipt {
+        batch,
+        source_volume,
+        output,
+        tolerance,
+    } = request
+    {
+        return negative_space_design::verify_subtraction_receipt(
+            &batch,
+            source_volume,
+            &output,
+            tolerance,
+        );
     }
     if let Input::ValidateCreateGroup {
         groups,
@@ -219,6 +266,28 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             "schema_digest": record.schema_digest,
             "tool": record.tool,
             "enables_tool": record.enables_tool,
+        }));
+    }
+    if let Input::CapabilityManifest {
+        scope,
+        expected_version,
+        hooks,
+        local_review_required,
+    } = request
+    {
+        let manifest_request = capability_manifest::ManifestRequest {
+            scope,
+            // Omitted hooks mean the caller did not observe the actual host:
+            // unavailable (named blockers), never present. A host may supply
+            // hooks only from its own current-session observation.
+            hooks: hooks.unwrap_or_else(capability_manifest::HostHooks::metadata_only),
+            local_review_required: local_review_required
+                .unwrap_or(scope == capability_manifest::ReaderScope::Modeling),
+            expected_version,
+        };
+        return Ok(json!({
+            "status": "capability_manifest",
+            "manifest": capability_manifest::manifest(&manifest_request)?,
         }));
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
@@ -404,6 +473,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
                 None => Err(code),
             },
         },
+        Input::ExternalNegativeSpaceDesign {
+            binding,
+            request_id,
+            design,
+            context,
+        } => conversation.external_negative_space_design(binding, request_id, design, context),
         Input::ExternalModelingResult {
             binding,
             request_id,
@@ -782,6 +857,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             request_id,
             request,
         } => conversation.candidate_draft(binding, request_id, request),
+        Input::ClarifiedParameterTemplate {
+            token,
+            binding,
+            call_id,
+            document_units,
+        } => conversation.clarified_parameter_template(token, binding, call_id, document_units),
+        Input::ClarifiedParameterAnswers {
+            token,
+            binding,
+            call_id,
+            document_units,
+        } => conversation.clarified_parameter_answers(token, binding, call_id, document_units),
+        Input::ExternalParameterTemplate {
+            binding,
+            request_id,
+            template,
+            document_units,
+        } => {
+            conversation.external_parameter_template(binding, request_id, template, document_units)
+        }
+        Input::ExternalParameterAnswers {
+            binding,
+            request_id,
+            answers,
+            document_units,
+        } => conversation.external_parameter_answers(binding, request_id, answers, document_units),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
@@ -796,20 +897,20 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
     1
 }
 
-/// JSON contract revision, independent of the unchanged buffer ABI. Revision 11
-/// combines group discovery/creation, layer creation, approved MCP viewport sharing,
-/// native HTTP transport with acknowledged physical TCP cancellation, and
-/// fresh authoritative input-scoped geometry verification (`verify_geometry`).
+/// JSON contract revision, independent of the unchanged buffer ABI. Revision 12
+/// adds clarified parameter draft templates and typed answer resolution
+/// (`clarified_parameter_template`, `clarified_parameter_answers`, and MCP
+/// `external_parameter_*` routes) on top of revision 11.
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
-    11
+    12
 }
 
 #[cfg(test)]
 #[test]
 fn workflow_modeling_contract_revision() {
     assert_eq!(narwhal_workflow_abi(), 1);
-    assert_eq!(narwhal_workflow_api_revision(), 11);
+    assert_eq!(narwhal_workflow_api_revision(), 12);
 }
 
 /// Caller owns valid nonoverlapping buffers. The full fixed output capacity is
@@ -1112,9 +1213,8 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
-            // Adding both receipt-timeline and pinned-read tools across 3 `begin`
-            // envelopes requires the bounded combined catalog profile below.
-            // 19 advertised tools (~318 B for narwhal_recipe_lineage across 4 begin calls -> ~100.9 KB).
+            // The legacy primitive fixture keeps its bounded schema set; new
+            // parameter tools are qualified independently on the production catalog.
             assert!(
                 io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",

@@ -157,6 +157,7 @@ pub struct Conversation {
     external_draft_results: std::collections::BTreeMap<String, Value>,
     schema_session: crate::schema_sessions::SchemaSession,
     calls_schema_pin: Option<crate::schema_sessions::TurnSchemaPin>,
+    clarified_parameters: crate::clarified_parameters::Store,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -210,6 +211,7 @@ impl Conversation {
             external_draft_results: std::collections::BTreeMap::new(),
             schema_session: crate::schema_sessions::SchemaSession::new(),
             calls_schema_pin: None,
+            clarified_parameters: crate::clarified_parameters::Store::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -233,6 +235,7 @@ impl Conversation {
         self.candidate_workspace.clear();
         self.draft_results.clear();
         self.external_draft_results.clear();
+        self.clarified_parameters.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -355,6 +358,7 @@ impl Conversation {
         self.pending = None;
         self.calls = None;
         self.calls_schema_pin = None;
+        self.clarified_parameters.clear();
         // Do not retain half a tool exchange; start an empty transcript afterward.
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
@@ -551,21 +555,25 @@ impl Conversation {
         )?;
         #[cfg(test)]
         let (tools, schema_pin) = if self.fixture_primitives && reads_allowed {
-            let mut tools = tools;
             let mut schema_pin = schema_pin;
-            tools.retain(|tool| tool.name != crate::revolved_profile_design::TOOL_NAME);
+            // Legacy primitive publisher fixtures do not exercise parameter drafts.
+            // Keep the real provider ceiling and bind admission to the exact fixture
+            // schemas instead of increasing production limits for test-only tools.
+            let mut tools: Vec<_> = catalog::definitions()
+                .into_iter()
+                .filter(|tool| {
+                    catalog::canonical(&tool.name).is_some()
+                        || matches!(
+                            tool.name.as_str(),
+                            "narwhal_create_box" | "narwhal_verify" | "narwhal_plan"
+                        )
+                })
+                .collect();
+            tools.extend(catalog::primitive_fixture_definitions());
+            schema_pin.mode = crate::schema_sessions::SubsetPinMode::ExplicitSubset;
             schema_pin.tool_count = tools.len();
-            schema_pin
-                .allowed_tools
-                .retain(|name| name != crate::revolved_profile_design::TOOL_NAME);
-            let fixtures = catalog::primitive_fixture_definitions();
-            schema_pin.tool_count = schema_pin.tool_count.saturating_add(fixtures.len());
-            if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
-                for def in &fixtures {
-                    schema_pin.allowed_tools.push(def.name.clone());
-                }
-            }
-            tools.extend(fixtures);
+            schema_pin.allowed_tools = tools.iter().map(|tool| tool.name.clone()).collect();
+            schema_pin.allowed_tools.sort();
             (tools, schema_pin)
         } else {
             (tools, schema_pin)
@@ -844,6 +852,7 @@ impl Conversation {
                         call.name.as_str(),
                         "narwhal_model"
                             | "narwhal_revolved_profile_design"
+                            | "narwhal_negative_space_design"
                             | "narwhal_inspect"
                             | "narwhal_measure"
                             | "narwhal_capture_view"
@@ -856,6 +865,8 @@ impl Conversation {
                             | "narwhal_surface_net_variation"
                             | "narwhal_reconcile_resume"
                             | "narwhal_draft"
+                            | "narwhal_parameter_template"
+                            | "narwhal_parameter_answers"
                     )
                 {
                     return Err(code);
@@ -947,6 +958,23 @@ impl Conversation {
         descriptor["derivation"] = derivation.clone();
         self.design_derivations.insert(request_id, derivation);
         Ok(descriptor)
+    }
+    pub fn external_negative_space_design(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        design: crate::negative_space_design::NegativeSpaceDesign,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding
+            || context.document_session != binding.document_context
+            || !binding.allow_reads
+        {
+            return Err("modeling_context_stale");
+        }
+        context.validate()?;
+        let batch = design.compile(context.tolerance)?;
+        self.external_modeling(binding, request_id, batch, context)
     }
     pub fn external_modeling(
         &mut self,
@@ -1394,20 +1422,38 @@ impl Conversation {
         if let Some(result) = self.modeling_failures.get(&call_id) {
             return Ok(json!({"status":"modeling_rejected","result":result}));
         }
-        let (batch, derivation) = if resolved["kind"] == "revolved_profile_design" {
-            let design: crate::revolved_profile_design::MeridianDesign =
-                serde_json::from_value(resolved["arguments"].clone())
-                    .map_err(|_| "invalid_meridian_design")?;
-            (
-                design.compile(context.tolerance)?,
-                Some(design.derivation()),
+        let meridian = if resolved["kind"] == "revolved_profile_design" {
+            Some(
+                serde_json::from_value::<crate::revolved_profile_design::MeridianDesign>(
+                    resolved["arguments"].clone(),
+                )
+                .map_err(|_| "invalid_meridian_design")?,
             )
+        } else {
+            None
+        };
+        let derivation = meridian.as_ref().map(|design| design.derivation());
+        let batch = if let Some(design) = meridian {
+            design.compile(context.tolerance)?
         } else if resolved["kind"] == "modeling_batch" {
-            (
+            serde_json::from_value(resolved["arguments"].clone())
+                .map_err(|_| "invalid_modeling_batch")?
+        } else if resolved["kind"] == "negative_space_design" {
+            let design: crate::negative_space_design::NegativeSpaceDesign =
                 serde_json::from_value(resolved["arguments"].clone())
-                    .map_err(|_| "invalid_modeling_batch")?,
-                None,
-            )
+                    .map_err(|_| "invalid_negative_space_design")?;
+            match design.compile(context.tolerance) {
+                Ok(batch) => batch,
+                Err(code) => {
+                    let result = ToolResult {
+                        call_id: call_id.clone(),
+                        is_error: true,
+                        output: json!({"code":code,"applied":false,"guidance":"Inspect current context and correct the negative-space design arguments; do not replay this call."}),
+                    };
+                    self.modeling_failures.insert(call_id, result.clone());
+                    return Ok(json!({"status":"modeling_rejected","result":result}));
+                }
+            }
         } else {
             return Err("not_a_modeling_call");
         };
@@ -1612,8 +1658,33 @@ impl Conversation {
         if call.name == crate::revolved_profile_design::TOOL_NAME {
             return Ok(json!({"kind":"revolved_profile_design","arguments":call.arguments}));
         }
+        if call.name == "narwhal_capabilities" {
+            let expected_version = match call.arguments.get("expected_version") {
+                None => None,
+                Some(version) => Some(
+                    u32::try_from(version.as_u64().ok_or("invalid_arguments")?)
+                        .map_err(|_| "invalid_arguments")?,
+                ),
+            };
+            // Rust core cannot observe the Python UI hooks (review operator,
+            // file dialog, viewport, frame), so the in-app consumer reports
+            // them unavailable with named blockers rather than assuming the
+            // host attached them. Build mode only waives modeling review.
+            let request = crate::capability_manifest::ManifestRequest {
+                scope: crate::capability_manifest::ReaderScope::Modeling,
+                hooks: crate::capability_manifest::HostHooks::metadata_only(),
+                local_review_required: self.modeling.mode() == crate::modeling::Mode::Review,
+                expected_version,
+            };
+            return Ok(
+                json!({"kind":"result","output":crate::capability_manifest::manifest(&request)?}),
+            );
+        }
         if call.name == "narwhal_model" {
             return Ok(json!({"kind":"modeling_batch","arguments":call.arguments}));
+        }
+        if call.name == crate::negative_space_design::TOOL_NAME {
+            return Ok(json!({"kind":"negative_space_design","arguments":call.arguments}));
         }
         if call.name == "narwhal_curve_samples" {
             return Ok(json!({"kind":"curve_samples","arguments":call.arguments}));
@@ -1671,6 +1742,16 @@ impl Conversation {
             let response = json!({"kind":"result","output":tool_result.output,"is_error":tool_result.is_error});
             self.draft_results.insert(call_id.to_owned(), tool_result);
             return Ok(response);
+        }
+        if call.name == "narwhal_parameter_template" {
+            return Ok(
+                json!({"kind":"clarified_parameter_template","call_id":call_id,"arguments":call.arguments}),
+            );
+        }
+        if call.name == "narwhal_parameter_answers" {
+            return Ok(
+                json!({"kind":"clarified_parameter_answers","call_id":call_id,"arguments":call.arguments}),
+            );
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -1745,6 +1826,100 @@ impl Conversation {
         }
         self.verified_outputs.insert(call_id, output.clone());
         Ok(output)
+    }
+    pub fn clarified_parameter_template(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        let resolved = self.resolve_call(&token, binding, &call_id)?;
+        if resolved["kind"] != "clarified_parameter_template" {
+            return Err("not_a_parameter_template_call");
+        }
+        let (_, reply) = self.calls.as_ref().ok_or("no_pending_tools")?;
+        let call = reply
+            .tool_calls
+            .iter()
+            .find(|c| c.id == call_id && c.name == "narwhal_parameter_template")
+            .ok_or("not_a_parameter_template_call")?;
+        let template: crate::clarified_parameters::DraftTemplate =
+            serde_json::from_value(Value::Object(call.arguments.clone()))
+                .map_err(|_| "invalid_parameter_template")?;
+        let resolution = self
+            .clarified_parameters
+            .upsert_template(template, document_units.as_deref())?;
+        serde_json::to_value(&resolution).map_err(|_| "serialization_failed")
+    }
+    pub fn clarified_parameter_answers(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        let resolved = self.resolve_call(&token, binding, &call_id)?;
+        if resolved["kind"] != "clarified_parameter_answers" {
+            return Err("not_a_parameter_answers_call");
+        }
+        let (_, reply) = self.calls.as_ref().ok_or("no_pending_tools")?;
+        let call = reply
+            .tool_calls
+            .iter()
+            .find(|c| c.id == call_id && c.name == "narwhal_parameter_answers")
+            .ok_or("not_a_parameter_answers_call")?;
+        let answers: crate::clarified_parameters::AnswersRequest =
+            serde_json::from_value(Value::Object(call.arguments.clone()))
+                .map_err(|_| "invalid_parameter_answers")?;
+        let resolution = self
+            .clarified_parameters
+            .apply_answers(answers, document_units.as_deref())?;
+        serde_json::to_value(&resolution).map_err(|_| "serialization_failed")
+    }
+    pub fn external_parameter_template(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        template: crate::clarified_parameters::DraftTemplate,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.clarified_parameters.external_template(
+            crate::clarified_parameters::ExternalTemplateRequest {
+                request_id,
+                template,
+            },
+            document_units.as_deref(),
+        )
+    }
+    pub fn external_parameter_answers(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        answers: crate::clarified_parameters::AnswersRequest,
+        document_units: Option<String>,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding {
+            self.rebind(binding)?;
+            return Err("stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        self.clarified_parameters.external_answers(
+            crate::clarified_parameters::ExternalAnswersRequest {
+                request_id,
+                answers,
+            },
+            document_units.as_deref(),
+        )
     }
     pub fn consume_export(
         &mut self,
@@ -2153,7 +2328,9 @@ impl Conversation {
                 }
             } else if matches!(
                 call.name.as_str(),
-                "narwhal_model" | "narwhal_revolved_profile_design"
+                "narwhal_model"
+                    | "narwhal_negative_space_design"
+                    | "narwhal_revolved_profile_design"
             ) {
                 self.modeling.check_result(&token, result)?;
             } else if call.name == "narwhal_export" {
@@ -2640,6 +2817,12 @@ pub enum Input {
         #[serde(default)]
         is_error: bool,
     },
+    CheckModelingStep {
+        batch: crate::modeling::Batch,
+        step_id: String,
+        fact: Value,
+        tolerance: f64,
+    },
     CheckModelingReceipt {
         batch: crate::modeling::Batch,
         output: Value,
@@ -2666,6 +2849,23 @@ pub enum Input {
     CompileRevolvedProfileDesign {
         design: crate::revolved_profile_design::MeridianDesign,
         tolerance: f64,
+    },
+    CompileNegativeSpaceDesign {
+        design: crate::negative_space_design::NegativeSpaceDesign,
+        #[serde(default)]
+        tolerance: Option<f64>,
+    },
+    VerifyNegativeSpaceReceipt {
+        batch: crate::modeling::Batch,
+        source_volume: f64,
+        output: Value,
+        tolerance: f64,
+    },
+    ExternalNegativeSpaceDesign {
+        binding: Binding,
+        request_id: String,
+        design: crate::negative_space_design::NegativeSpaceDesign,
+        context: crate::modeling::Context,
     },
     ExternalModeling {
         binding: Binding,
@@ -2914,6 +3114,34 @@ pub enum Input {
         #[serde(default)]
         read_budget: Option<usize>,
     },
+    ClarifiedParameterTemplate {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
+    ClarifiedParameterAnswers {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
+    ExternalParameterTemplate {
+        binding: Binding,
+        request_id: String,
+        template: crate::clarified_parameters::DraftTemplate,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
+    ExternalParameterAnswers {
+        binding: Binding,
+        request_id: String,
+        answers: crate::clarified_parameters::AnswersRequest,
+        #[serde(default)]
+        document_units: Option<String>,
+    },
     CheckPrimitiveGeometry {
         arguments: crate::primitives::Arguments,
         facts: crate::primitives::GeometryFacts,
@@ -2983,6 +3211,15 @@ pub enum Input {
         tool_names: Option<Vec<String>>,
         #[serde(default)]
         expected_catalog_digest: Option<String>,
+    },
+    CapabilityManifest {
+        scope: crate::capability_manifest::ReaderScope,
+        #[serde(default)]
+        expected_version: Option<u32>,
+        #[serde(default)]
+        hooks: Option<crate::capability_manifest::HostHooks>,
+        #[serde(default)]
+        local_review_required: Option<bool>,
     },
     Poll,
     ResolveCall {
@@ -3846,7 +4083,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 33);
         assert!(
             tools
                 .iter()

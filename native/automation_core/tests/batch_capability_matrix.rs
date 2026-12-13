@@ -521,7 +521,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 22] = [
+    let expected_agent_tools: [&str; 26] = [
         "narwhal_application_info",
         "narwhal_document_summary",
         "narwhal_selection_summary",
@@ -544,6 +544,10 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_receipt_timeline",
         "narwhal_pinned_read",
         "narwhal_recipe_lineage",
+        "narwhal_parameter_template",
+        "narwhal_parameter_answers",
+        "narwhal_capabilities",
+        "narwhal_negative_space_design",
     ];
     let draft_only_tools: [&str; 1] = ["narwhal_surface_net_variation"];
     let host_gated_tools: [&str; 1] = ["narwhal_draft"];
@@ -603,7 +607,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         );
     }
 
-    // Live Conversation::begin advertises exact agent_definitions, not legacy/disabled tools.
+    // The compatibility provider envelope is bounded; full discovery remains complete.
     let mut conv = Conversation::new(1, binding()).unwrap();
     let ready = conv
         .begin(
@@ -622,8 +626,44 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         .collect();
     assert_exact_unique_set(
         &advertised,
-        &expected_agent_tools,
-        "Conversation::begin advertised tools",
+        &expected_agent_tools
+            .iter()
+            .copied()
+            .filter(|name| !matches!(*name, "narwhal_capabilities" | "narwhal_operations"))
+            .collect::<Vec<_>>(),
+        "Conversation::begin bounded advertised tools",
+    );
+    assert!(advertised.len() <= 24, "provider ceiling stays 24");
+
+    // Both redundant discovery schemas omitted from the bounded envelope stay
+    // explicitly negotiable as a subset.
+    let mut negotiated = Conversation::new(2, binding()).unwrap();
+    let explicit = negotiated
+        .begin_with_tool_subset(
+            binding(),
+            Some("Discover".into()),
+            Value::Null,
+            30_000,
+            4096,
+            narwhal_automation::schema_sessions::TurnSchemaRequest {
+                tool_subset: Some(vec![
+                    "narwhal_capabilities".into(),
+                    "narwhal_operations".into(),
+                ]),
+                expected_catalog_digest: None,
+            },
+        )
+        .unwrap();
+    let explicit_names: Vec<String> = explicit["body"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_exact_unique_set(
+        &explicit_names,
+        &["narwhal_capabilities", "narwhal_operations"],
+        "explicitly negotiated discovery subset",
     );
 
     let token: Token = serde_json::from_value(ready["token"].clone()).unwrap();

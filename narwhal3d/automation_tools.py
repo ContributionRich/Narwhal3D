@@ -26,12 +26,12 @@ TOOLS = frozenset({
     "narwhal.application_info", "narwhal.document_summary",
     "narwhal.selection_summary", "narwhal.object_summary",
     "narwhal.objects", "narwhal.layers", "narwhal.groups",
-    "narwhal.workspace", "narwhal.components",
+    "narwhal.workspace", "narwhal.components", "narwhal.capabilities",
 })
 SAFE_ERRORS = frozenset({
     "tool_not_allowed", "invalid_arguments", "scan_limit", "object_not_found",
     "selection_unavailable", "application_unavailable", "read_failed",
-    "result_too_large",
+    "result_too_large", "capability_manifest_unsupported_version",
 })
 _UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 
@@ -50,7 +50,14 @@ def validate_arguments(tool, arguments):
         raise ReadError("tool_not_allowed")
     if type(arguments) is not dict:
         raise ReadError("invalid_arguments")
-    if tool == "narwhal.object_summary":
+    if tool == "narwhal.capabilities":
+        if set(arguments) - {"expected_version"}:
+            raise ReadError("invalid_arguments")
+        if "expected_version" in arguments:
+            version = arguments["expected_version"]
+            if type(version) is not int or version < 1:
+                raise ReadError("invalid_arguments")
+    elif tool == "narwhal.object_summary":
         if set(arguments) != {"object_id"}:
             raise ReadError("invalid_arguments")
         value = arguments["object_id"]
@@ -118,6 +125,27 @@ class ApplicationReader:
         if not self._snapshots.current():
             raise ReadError("application_unavailable")
         try:
+            if tool == "narwhal.capabilities":
+                # Metadata-safe projection: Rust generates the manifest for the
+                # metadata_only scope (modeling unavailable, named blocker);
+                # no session, document state or authority crosses this call.
+                import ctypes
+                from .ai_assistant import _load_workflow_library
+                payload = {"op": "capability_manifest", "scope": "metadata_only"}
+                if "expected_version" in arguments:
+                    payload["expected_version"] = arguments["expected_version"]
+                raw = json.dumps(payload, ensure_ascii=False, allow_nan=False,
+                                 separators=(",", ":")).encode()
+                lib = _load_workflow_library()
+                output = ctypes.create_string_buffer(524288)
+                size = lib.narwhal_workflow_json(0, raw, len(raw), output, len(output))
+                if not 0 < size <= len(output):
+                    raise ReadError("read_failed")
+                result = json.loads(output.raw[:size].decode("utf-8"))
+                if result.get("status") == "failed":
+                    code = result.get("code")
+                    raise ReadError(code if code in SAFE_ERRORS else "read_failed")
+                return result["manifest"]
             if tool == "narwhal.application_info":
                 # Blender has already loaded bpy. Importing the application package or
                 # UI to discover a version would introduce unwanted startup side effects.

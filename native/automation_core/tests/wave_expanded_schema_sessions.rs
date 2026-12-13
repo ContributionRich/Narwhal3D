@@ -720,7 +720,7 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
         .unwrap();
     assert!(ready_no_reads["body"].get("tools").is_none());
 
-    // Default session with reads allowed sends full 21-tool compatibility catalog.
+    // Default session with reads allowed sends full 24-tool compatibility catalog.
     let b = binding(DOC_A);
     let mut conv = Conversation::new(51, b.clone()).unwrap();
     let ready_default = conv
@@ -736,11 +736,11 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
         conv.public_state()["schema_session"]["mode"],
         json!("full_catalog")
     );
-    assert_eq!(ready_default["body"]["tools"].as_array().unwrap().len(), 22);
+    assert_eq!(ready_default["body"]["tools"].as_array().unwrap().len(), 24);
 
     // Compact discovery matches full catalog count without enabling anything.
     let disc = compact_discovery();
-    assert_eq!(disc.tool_count, 22);
+    assert_eq!(disc.tool_count, 26);
     assert!(!disc.enables_tools);
 }
 
@@ -751,7 +751,7 @@ fn ffi_dispatch_roundtrip_enforces_subset_and_discovery_contracts() {
     // Stateless compact discovery & tool schema lookup (handle 0).
     let disc = ffi_call(0, json!({"op": "compact_tool_discovery"}));
     assert_eq!(disc["status"], json!("compact_tool_discovery"));
-    assert_eq!(disc["tool_count"], json!(22));
+    assert_eq!(disc["tool_count"], json!(26));
     assert_eq!(disc["enables_tools"], json!(false));
     let digest = disc["catalog_digest"].as_str().unwrap().to_string();
 
@@ -915,4 +915,59 @@ fn unknown_fields_and_stale_binding_are_rejected() {
 
     let closed = ffi_call(handle, json!({"op": "close"}));
     assert_eq!(closed["status"], json!("closed"));
+}
+
+#[test]
+fn default_envelope_is_bounded_without_hiding_discovery_or_explicit_access() {
+    let b = binding(DOC_A);
+    let mut conv = Conversation::new(79, b.clone()).unwrap();
+    let discovery = compact_discovery();
+    assert_eq!(discovery.tool_count, 26);
+    let ready = conv
+        .begin(b.clone(), Some("inspect".into()), Value::Null, 30_000, 512)
+        .unwrap();
+    let tools = ready["body"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 24);
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t["function"]["name"] == "narwhal_capabilities")
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t["function"]["name"] == "narwhal_operations")
+    );
+    for required in [
+        "narwhal_negative_space_design",
+        "narwhal_revolved_profile_design",
+        "narwhal_model",
+    ] {
+        assert!(tools.iter().any(|t| t["function"]["name"] == required));
+    }
+    conv.cancel();
+    let ready = conv
+        .begin_with_tool_subset(
+            b,
+            Some("discover".into()),
+            Value::Null,
+            30_000,
+            512,
+            narwhal_automation::schema_sessions::TurnSchemaRequest {
+                tool_subset: Some(vec![
+                    "narwhal_capabilities".into(),
+                    "narwhal_operations".into(),
+                ]),
+                expected_catalog_digest: Some(discovery.catalog_digest),
+            },
+        )
+        .unwrap();
+    let mut names: Vec<&str> = ready["body"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["narwhal_capabilities", "narwhal_operations"]);
 }

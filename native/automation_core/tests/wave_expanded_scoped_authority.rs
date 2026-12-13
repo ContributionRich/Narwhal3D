@@ -1141,21 +1141,42 @@ fn scope_revocation_is_terminal_and_recorded_in_timeline() {
     let ctx = context(DOC_SESSION, FP_R1, 1);
     let mut c = Conversation::new(653874, b.clone()).unwrap();
     c.modeling_mode(Mode::Build).unwrap();
-    c.set_modeling_scope(b.clone(), ScopeGrantSpec {
-        sources: vec![UUID_A.into()], replacements: vec![],
-        operations: vec!["transform".into()], max_outputs: 1, context: ctx.clone(),
-    }).unwrap();
-    let batch = Batch { label: "revocation".into(),
-        steps: vec![transform_step("copy", UUID_A, None, true)] };
+    c.set_modeling_scope(
+        b.clone(),
+        ScopeGrantSpec {
+            sources: vec![UUID_A.into()],
+            replacements: vec![],
+            operations: vec!["transform".into()],
+            max_outputs: 1,
+            context: ctx.clone(),
+        },
+    )
+    .unwrap();
+    let batch = Batch {
+        label: "revocation".into(),
+        steps: vec![transform_step("copy", UUID_A, None, true)],
+    };
     let token = begin_and_propose(&mut c, &b, "scope_revoked", &batch);
-    let staged = c.stage_modeling(token, b.clone(), "scope_revoked".into(), ctx.clone()).unwrap();
+    let staged = c
+        .stage_modeling(token, b.clone(), "scope_revoked".into(), ctx.clone())
+        .unwrap();
     let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
     c.revoke_modeling_scope(b.clone()).unwrap();
-    assert_eq!(c.consume_modeling(ticket.clone(), b.clone(), ctx.clone()).unwrap_err(), "modeling_scope_revoked");
+    assert_eq!(
+        c.consume_modeling(ticket.clone(), b.clone(), ctx.clone())
+            .unwrap_err(),
+        "modeling_scope_revoked"
+    );
     let timeline = c.receipt_timeline().to_string();
     assert!(timeline.contains("scope_refused"), "{timeline}");
     assert!(timeline.contains("modeling_scope_revoked"), "{timeline}");
-    assert_eq!(c.modeling_result(ticket.clone()).unwrap()["result"]["is_error"], true);
-    assert_eq!(c.consume_modeling(ticket, b, ctx).unwrap_err(), "modeling_ticket_spent");
+    assert_eq!(
+        c.modeling_result(ticket.clone()).unwrap()["result"]["is_error"],
+        true
+    );
+    assert_eq!(
+        c.consume_modeling(ticket, b, ctx).unwrap_err(),
+        "modeling_ticket_spent"
+    );
     assert_eq!(c.receipt_timeline().to_string(), timeline);
 }
