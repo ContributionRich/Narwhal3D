@@ -509,6 +509,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(stale["applied"])
         self.assertEqual(reader.read("narwhal.receipt_timeline", {}), timeline)
 
+    def test_native_subset_prepare_cannot_accept_unnegotiated_model_or_enable_reads(self):
+        # Exercise Python transport of the pin through the real compiled backend.
+        with workflow() as (_state, session):
+            before = session._exchange({"op": "receipt_timeline"})
+            prepared = session.prepare("document-A", user_text="Inspect only",
+                                       tool_subset=["narwhal_inspect"])
+            self.assertEqual([tool["function"]["name"] for tool in prepared.data["body"]["tools"]],
+                             ["narwhal_inspect"])
+            batch = {"label": "Not negotiated", "steps": [{
+                "id": "box", "name": "Box", "publish": True,
+                "action": {"op": "box", "origin": [0, 0, 0], "size": [1, 2, 3]}}]}
+            outcome = session.finish(send(prepared, payload("openai_compatible", "", [
+                ("unnegotiated", "narwhal_model", batch)])),
+                "document-A")
+            self.assertEqual(outcome["status"], "failed")
+            self.assertEqual(outcome["code"], "tool_not_negotiated")
+            self.assertEqual(session._exchange({"op": "receipt_timeline"}), before)
+        with workflow(allow=False) as (_state, session):
+            with self.assertRaisesRegex(ai.WorkflowUnavailable, "tools_not_authorized"):
+                session.prepare("document-A", user_text="No grant",
+                                tool_subset=["narwhal_inspect"])
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
