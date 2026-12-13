@@ -100,6 +100,7 @@ pub mod preview_compute_curve;
 pub mod preview_compute_exact_admission;
 pub mod preview_compute_extrudesrf;
 pub mod preview_compute_mesh_record;
+pub mod preview_compute_mesh_tree;
 pub mod preview_compute_polycurve_stitch;
 pub mod preview_compute_pyramid;
 pub mod preview_compute_revolve;

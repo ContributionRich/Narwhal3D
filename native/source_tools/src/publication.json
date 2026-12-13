@@ -994,6 +994,8 @@
       "native/pure_core/src/preview_compute_rigid_display.rs",
       "native/pure_core/src/preview_compute_mesh_record.rs",
       "native/pure_core/tests/preview_compute_mesh_record.rs",
+      "native/pure_core/src/preview_compute_mesh_tree.rs",
+      "native/pure_core/tests/preview_compute_mesh_tree.rs",
       "native/pure_core/tests/nurbs_golden.rs",
       "native/pure_core/tests/line_samples_host_cases.rs",
       "native/pure_core/tests/nurbs_record_host_cases.rs",
