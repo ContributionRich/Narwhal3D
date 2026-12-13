@@ -303,6 +303,7 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_recipe_lineage" {
         return crate::recipe_lineage::validate_arguments(&call.arguments);
+    }
     if call.name == "narwhal_surface_net_variation" {
         return crate::surface_net_variation::validate(&call.arguments);
     }

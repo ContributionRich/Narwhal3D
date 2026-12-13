@@ -1372,6 +1372,7 @@ impl Conversation {
         }
         if call.name == "narwhal_pinned_read" {
             return Ok(json!({"kind":"pinned_read","arguments":call.arguments}));
+        }
         if call.name == "narwhal_surface_net_variation" {
             let request = crate::surface_net_variation::parse_and_validate(&call.arguments)?;
             let draft = crate::surface_net_variation::author_draft(&request)?;

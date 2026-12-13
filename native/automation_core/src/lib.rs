@@ -191,6 +191,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::SummarizeRecipeLineage(lineage_input) = request {
         return recipe_lineage::summarize(&lineage_input);
+    }
     if let Input::SurfaceNetVariation { request } = request {
         return surface_net_variation::author_draft(&request);
     }

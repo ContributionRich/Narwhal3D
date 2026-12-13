@@ -1658,6 +1658,7 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.recipe_lineage" {
         return crate::recipe_lineage::validate_arguments(args);
+    }
     if name == "narwhal.surface_net_variation" {
         return crate::surface_net_variation::validate(args);
     }
