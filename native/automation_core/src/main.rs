@@ -30,6 +30,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.inspect"
                 | "narwhal.measure"
                 | "narwhal.frame"
+                | "narwhal.select"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
                 | "narwhal.pinned_read"
@@ -129,6 +130,10 @@ fn tool_list() -> Vec<Tool> {
                 "Select and frame explicit existing UUIDs together in the active viewport. Selection/view side effects only, no document mutation. Hidden or unavailable display targets are refused.",
             ),
             (
+                "narwhal.select",
+                "Set, add to, or remove from the whole-object selection using explicit UUIDs without moving the camera or mutating document geometry. Never uses display names or expands groups. Requires expected_selection_ids as a non-authoritative locally read ordered selection snapshot guard.",
+            ),
+            (
                 "narwhal.measure",
                 "Measure exact shape distance between two analytic solid/surface UUIDs in document units; never proxy meshes. Touching does not establish a unified solid.",
             ),
@@ -194,6 +199,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.model_cancel"
                                 | "narwhal.negative_space_design"
                                 | "narwhal.frame"
+                                | "narwhal.select"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
                                 | "narwhal.draft"
@@ -209,6 +215,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.pinned_read"
                                 | "narwhal.draft"
                                 | "narwhal.negative_space_design"
+                                | "narwhal.select"
                         ))
                         .open_world(name == "narwhal.export"),
                 ),

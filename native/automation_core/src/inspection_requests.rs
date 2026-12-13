@@ -88,6 +88,7 @@ pub fn classify_tool(name: &str) -> Option<ToolEffectClass> {
         | "narwhal_pinned_read"
         | "narwhal_recipe_lineage" => Some(ToolEffectClass::GeometryRead),
         // OURS (aidr): tools added to the API12 catalog after #660 was written.
+        "narwhal_select" => Some(ToolEffectClass::ViewportEffect),
         "narwhal_compare_candidates" => Some(ToolEffectClass::MetadataRead),
         "narwhal_receipt_timeline" | "narwhal_capabilities" | "narwhal_reconcile_resume" => {
             Some(ToolEffectClass::MetadataRead)
@@ -233,7 +234,7 @@ mod tests {
         let normal = allowed_agent_definitions(TurnIntent::Normal);
         let inspect = allowed_agent_definitions(TurnIntent::Inspect);
         // API12 catalog (aidr): agent tools and their read-only subset.
-        assert_eq!(normal.len(), 26);
+        assert_eq!(normal.len(), 27);
         assert_eq!(inspect.len(), 19);
         for read_tool in [
             "narwhal_application_info",
