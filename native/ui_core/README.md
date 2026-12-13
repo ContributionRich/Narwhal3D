@@ -260,6 +260,8 @@ floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
 `narwhal_ui_library_panel_call` (library-panel ABI1): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
 Cursor snap marker outline/label placement adds `narwhal_ui_snap_marker_abi`,
 `narwhal_ui_snap_marker_build` (snap-marker ABI1, `#822`).
+Picture placement ghost corners/UVs/outline add `narwhal_ui_picture_ghost_abi`,
+`narwhal_ui_picture_ghost_layout` (picture-ghost ABI1, `#823`).
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

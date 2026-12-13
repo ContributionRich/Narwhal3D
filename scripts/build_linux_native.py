@@ -198,6 +198,8 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_abi',
  'narwhal_ui_orbit_pivot_resolve',
  'narwhal_ui_orbit_pivot_step',
+ 'narwhal_ui_picture_ghost_abi',
+ 'narwhal_ui_picture_ghost_layout',
  'narwhal_ui_rebuild_popup_abi',
  'narwhal_ui_rebuild_popup_call',
  'narwhal_ui_rebuild_popup_create',
@@ -257,6 +259,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/sidebar_layout.rs', 'src/sidebar_layout_ffi.rs', 'src/sidebar_layout_tests.rs',
     'src/grid_settings.rs', 'src/grid_settings_ffi.rs', 'src/grid_settings_tests.rs',
     'src/ui_snap_marker.rs', 'tests/ui_snap_marker.rs',
+    'src/ui_picture_ghost.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
     'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
@@ -283,6 +286,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'tests/data/content13_golden.json',
     'tests/data/content13_provenance.json',
     'tests/theme_parity.rs',
+    'tests/ui_picture_ghost.rs',
     'tests/data/theme_parity_golden.json',
     'tests/data/theme_parity_provenance.json',
     "tests/host_ui31_integrity.rs",
@@ -467,6 +471,10 @@ lib.narwhal_ui_snap_marker_abi.argtypes = []
 lib.narwhal_ui_snap_marker_abi.restype = c.c_uint32
 if lib.narwhal_ui_snap_marker_abi() != 1:
     raise RuntimeError("ui-core snap_marker ABI mismatch")
+lib.narwhal_ui_picture_ghost_abi.argtypes = []
+lib.narwhal_ui_picture_ghost_abi.restype = c.c_uint32
+if lib.narwhal_ui_picture_ghost_abi() != 1:
+    raise RuntimeError("ui-core picture_ghost ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:

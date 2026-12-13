@@ -123,6 +123,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_abi',
  'narwhal_ui_orbit_pivot_resolve',
  'narwhal_ui_orbit_pivot_step',
+ 'narwhal_ui_picture_ghost_abi',
+ 'narwhal_ui_picture_ghost_layout',
  'narwhal_ui_rebuild_popup_abi',
  'narwhal_ui_rebuild_popup_call',
  'narwhal_ui_rebuild_popup_create',
@@ -275,6 +277,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     lib.narwhal_ui_grid_render_abi = lambda: 1
     lib.narwhal_ui_sidebar_layout_abi = lambda: 1
     lib.narwhal_ui_snap_marker_abi = lambda: 1
+    lib.narwhal_ui_picture_ghost_abi = lambda: 1
     lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
@@ -309,7 +312,7 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1, viewport_chrome=1, object_properties=1, grid_settings=1, orbit_pivot=1, rebuild_popup=1, report_panel=1, snap_marker=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1, viewport_chrome=1, object_properties=1, grid_settings=1, orbit_pivot=1, rebuild_popup=1, report_panel=1, snap_marker=1, picture_ghost=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code.
 
     The table layout is sized from the export list, so adding exports never needs a
@@ -358,6 +361,7 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
                  "narwhal_ui_rebuild_popup_abi": rebuild_popup,
                  "narwhal_ui_report_panel_abi": report_panel,
                  "narwhal_ui_snap_marker_abi": snap_marker,
+                 "narwhal_ui_picture_ghost_abi": picture_ghost,
                  "narwhal_ui_text_layout_abi": text_layout,
                  "narwhal_ui_theme_abi": theme, "narwhal_ui_ai_panel_abi": ai_panel, "narwhal_ui_toolbar_abi": toolbar, "narwhal_ui_viewport_chrome_abi": viewport_chrome}.get(symbol, editor)
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
@@ -759,7 +763,7 @@ class UiPackaging(unittest.TestCase):
                 self.assertFalse(mac_build.reuse_output(source, output))
 
     def test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen(self):
-        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"snap_marker": 2}, {"sidebar_layout": 2}, {"library_panel": 2}, {"text_layout": 2}, {"unknown": True}, {"statusbar": 2}, {"viewport_chrome": 2}, {"object_properties": 2}, {"grid_settings": 2}, {"orbit_pivot": 2}, {"rebuild_popup": 2}, {"report_panel": 2},
+        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"picture_ghost": 2}, {"snap_marker": 2}, {"sidebar_layout": 2}, {"library_panel": 2}, {"text_layout": 2}, {"unknown": True}, {"statusbar": 2}, {"viewport_chrome": 2}, {"object_properties": 2}, {"grid_settings": 2}, {"orbit_pivot": 2}, {"rebuild_popup": 2}, {"report_panel": 2},
                  {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
         cases += [{"missing": (name,)} for name in EXPORTS]
         with tempfile.TemporaryDirectory() as directory:

@@ -3887,6 +3887,29 @@
       "issue": 822,
       "inline": true,
       "note": "Deleted inline Python 4-corner/8-endpoint outline loop, pane-isolation check, and label-baseline (x + h + 4, y + h - 2) computation inside draw_snap_marker; draw_snap_marker now calls narwhal_ui_snap_marker_build fail-closed through narwhal3d/native_snap_marker.py and keeps only host bpy/bpy_extras/gpu/BLF reads and drawing. Linux/Blender PIXI GUI verification remains to be run on a Blender host."
+    },
+    {
+      "id": "picture-ghost-placement-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_picture_ghost"
+      ],
+      "bytes": 465,
+      "native_adapter": "narwhal3d/native_picture_ghost.py",
+      "native_replacement": "native/ui_core/src/ui_picture_ghost.rs narwhal_ui_picture_ghost_layout (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_picture_ghost delegates fail-closed to narwhal_ui_core via narwhal3d/native_picture_ghost.py with no Python geometry fallback; image loading and GPU shader/texture drawing remain in host glue",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_picture_ghost.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_picture_ghost.rs removed second triangle final vertex/UV association: literal_axis_aligned_quad_corners_six_vertices_six_uvs_and_eight_outline_endpoints RED"
+        ]
+      },
+      "issue": 823,
+      "inline": true,
+      "note": "Deleted inline Python 4-corner computation, 6-vertex/6-UV quad expansion, and 8-endpoint outline loop in draw_picture_ghost; host callback now calls narwhal3d.native_picture_ghost.picture_ghost_snapshot fail-closed while keeping Blender image loading and GPU shader/batch drawing in host glue."
     }
   ]
 }
