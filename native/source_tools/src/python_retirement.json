@@ -3864,6 +3864,28 @@
       },
       "issue": 827,
       "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+    },
+    {
+      "id": "selected-state-visibility-commands",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_SelectedStateCmd",
+        "ShowSelectedCmd",
+        "UnlockSelectedCmd"
+      ],
+      "bytes": 3227,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/selected_modes.rs other_commands::selected_modes::v1::Session",
+      "status": "twin",
+      "reachable": "all production ShowSelected and UnlockSelected runs execute Python until separately qualified runtime activation binds this offline V1 session",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_selected_modes.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 730,
+      "note": "Offline native V1 session foundation landed for #730; production command ID allocation, Executor::Native activation, host dispatch wiring, and Python retirement remain deferred."
     }
   ]
 }

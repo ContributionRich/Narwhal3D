@@ -7,4 +7,5 @@ pub mod edgesrf;
 pub mod mode_swaps;
 pub mod plane;
 pub mod planarsrf;
+pub mod selected_modes;
 pub mod srfpt;
