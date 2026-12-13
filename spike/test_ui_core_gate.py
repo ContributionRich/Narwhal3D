@@ -52,6 +52,7 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_ai_panel_transcript_event_v1',
  'narwhal_ui_ai_panel_transcript_layout_v1',
  'narwhal_ui_ai_panel_transcript_view_v1',
+ 'narwhal_ui_click_policy_v1',
  'narwhal_ui_cmdbar_abi',
  'narwhal_ui_cmdbar_apply',
  'narwhal_ui_cmdbar_hit',
@@ -93,6 +94,7 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grid_settings_call',
  'narwhal_ui_grid_settings_create',
  'narwhal_ui_grid_settings_destroy',
+ 'narwhal_ui_group_candidates_v1',
  'narwhal_ui_keymap_policy_abi',
  'narwhal_ui_keymap_policy_eval_v1',
  'narwhal_ui_keymap_policy_tables_v1',
@@ -126,6 +128,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_route_abi',
  'narwhal_ui_route_console',
  'narwhal_ui_scale_compute',
+ 'narwhal_ui_selection_drag_eval_v1',
+ 'narwhal_ui_selection_gesture_abi',
  'narwhal_ui_sidebar_layout_abi',
  'narwhal_ui_sidebar_layout_query',
  'narwhal_ui_statusbar_abi',
@@ -146,6 +150,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_toolbar_hit',
  'narwhal_ui_toolbar_query',
  'narwhal_ui_toolbar_read',
+ 'narwhal_ui_trim_drag_plan_v1',
+ 'narwhal_ui_trim_excluded_v1',
  'narwhal_ui_view_math',
  'narwhal_ui_view_scene_extent',
  'narwhal_ui_viewport_chrome_abi',
@@ -200,6 +206,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_nav_abi = lambda: 1
     lib.narwhal_ui_toolbar_abi = lambda: 1
     lib.narwhal_ui_viewport_chrome_abi = lambda: 1
+    lib.narwhal_ui_selection_gesture_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib

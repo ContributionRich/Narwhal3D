@@ -136,6 +136,7 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_ai_panel_transcript_event_v1',
  'narwhal_ui_ai_panel_transcript_layout_v1',
  'narwhal_ui_ai_panel_transcript_view_v1',
+ 'narwhal_ui_click_policy_v1',
  'narwhal_ui_cmdbar_abi',
  'narwhal_ui_cmdbar_apply',
  'narwhal_ui_cmdbar_hit',
@@ -177,6 +178,7 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grid_settings_call',
  'narwhal_ui_grid_settings_create',
  'narwhal_ui_grid_settings_destroy',
+ 'narwhal_ui_group_candidates_v1',
  'narwhal_ui_keymap_policy_abi',
  'narwhal_ui_keymap_policy_eval_v1',
  'narwhal_ui_keymap_policy_tables_v1',
@@ -210,6 +212,8 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_route_abi',
  'narwhal_ui_route_console',
  'narwhal_ui_scale_compute',
+ 'narwhal_ui_selection_drag_eval_v1',
+ 'narwhal_ui_selection_gesture_abi',
  'narwhal_ui_sidebar_layout_abi',
  'narwhal_ui_sidebar_layout_query',
  'narwhal_ui_statusbar_abi',
@@ -230,6 +234,8 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_toolbar_hit',
  'narwhal_ui_toolbar_query',
  'narwhal_ui_toolbar_read',
+ 'narwhal_ui_trim_drag_plan_v1',
+ 'narwhal_ui_trim_excluded_v1',
  'narwhal_ui_view_math',
  'narwhal_ui_view_scene_extent',
  'narwhal_ui_viewport_chrome_abi',
@@ -250,6 +256,7 @@ UI_CORE_REQUIRED_SOURCE = (
     "src/popup_tests.rs", "src/transcript.rs", "src/transcript_ffi.rs", "src/transcript_tests.rs",
     'src/content.rs',
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
+    'src/selection_gesture.rs', 'src/selection_gesture_ffi.rs', 'src/selection_gesture_tests.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
     'src/grid_render.rs', 'src/grid_render_ffi.rs', 'src/grid_render_tests.rs',
     'src/sidebar_layout.rs', 'src/sidebar_layout_ffi.rs', 'src/sidebar_layout_tests.rs',
@@ -309,6 +316,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/rebuild_popup_golden.provenance.json",
     "tests/data/report_panel_golden.json",
     "tests/data/report_panel_golden.provenance.json",
+    "tests/data/selection_gesture_trace.json",
+    "tests/data/selection_gesture_trace.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -528,6 +537,10 @@ lib.narwhal_ui_viewport_chrome_abi.argtypes = []
 lib.narwhal_ui_viewport_chrome_abi.restype = c.c_uint32
 if lib.narwhal_ui_viewport_chrome_abi() != 1:
     raise RuntimeError("ui-core viewport chrome ABI mismatch")
+lib.narwhal_ui_selection_gesture_abi.argtypes = []
+lib.narwhal_ui_selection_gesture_abi.restype = c.c_uint32
+if lib.narwhal_ui_selection_gesture_abi() != 1:
+    raise RuntimeError("ui-core selection gesture ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

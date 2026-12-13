@@ -72,6 +72,10 @@ pub mod routing;
 mod routing_ffi;
 #[cfg(test)]
 mod routing_tests;
+pub mod selection_gesture;
+mod selection_gesture_ffi;
+#[cfg(test)]
+mod selection_gesture_tests;
 pub mod sidebar_layout;
 mod sidebar_layout_ffi;
 #[cfg(test)]
