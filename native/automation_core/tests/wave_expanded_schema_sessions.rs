@@ -736,11 +736,11 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
         conv.public_state()["schema_session"]["mode"],
         json!("full_catalog")
     );
-    assert_eq!(ready_default["body"]["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(ready_default["body"]["tools"].as_array().unwrap().len(), 22);
 
     // Compact discovery matches full catalog count without enabling anything.
     let disc = compact_discovery();
-    assert_eq!(disc.tool_count, 21);
+    assert_eq!(disc.tool_count, 22);
     assert!(!disc.enables_tools);
 }
 
@@ -751,7 +751,7 @@ fn ffi_dispatch_roundtrip_enforces_subset_and_discovery_contracts() {
     // Stateless compact discovery & tool schema lookup (handle 0).
     let disc = ffi_call(0, json!({"op": "compact_tool_discovery"}));
     assert_eq!(disc["status"], json!("compact_tool_discovery"));
-    assert_eq!(disc["tool_count"], json!(21));
+    assert_eq!(disc["tool_count"], json!(22));
     assert_eq!(disc["enables_tools"], json!(false));
     let digest = disc["catalog_digest"].as_str().unwrap().to_string();
 

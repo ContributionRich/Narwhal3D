@@ -451,7 +451,7 @@ class ResponsesTests(unittest.TestCase):
                     "narwhal_inspect", "narwhal_measure", "narwhal_capture_view", "narwhal_export",
                     "narwhal_frame", "narwhal_curve_samples", "narwhal_compare_curves",
                     "narwhal_receipt_timeline", "narwhal_pinned_read",
-                    "narwhal_recipe_lineage"}
+                    "narwhal_recipe_lineage", "narwhal_negative_space_design"}
         with workflow.workflow(PROVIDER) as (_state, session):
             prepared = session.prepare(DOC, user_text="Discover operations.")
             tools = prepared.data["body"]["tools"]

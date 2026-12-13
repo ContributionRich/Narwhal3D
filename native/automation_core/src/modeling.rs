@@ -580,6 +580,14 @@ impl Batch {
         Ok(())
     }
     pub fn check_output(&self, output: &Value, tolerance: f64) -> Result<(), &'static str> {
+        self.check_output_with_source_volume(output, tolerance, None)
+    }
+    pub(crate) fn check_output_with_source_volume(
+        &self,
+        output: &Value,
+        tolerance: f64,
+        fallback_source_volume: Option<f64>,
+    ) -> Result<(), &'static str> {
         if self.steps.len() == 1 && matches!(self.steps[0].action, Action::Undo { .. }) {
             return if output["applied"] == true
                 && output["undo_performed"] == true
@@ -778,8 +786,60 @@ impl Batch {
             if matches!(step.action, Action::Cap { .. }) && fact["airtight"] != true {
                 return Err("modeling_cap_solid_unverified");
             }
+            self.check_cylinder_subtraction(step, output, fact, tolerance, fallback_source_volume)?;
         }
         Ok(())
+    }
+    pub(crate) fn check_cylinder_subtraction(
+        &self,
+        step: &Step,
+        output: &Value,
+        fact: &Value,
+        tolerance: f64,
+        fallback_source_volume: Option<f64>,
+    ) -> Result<(), &'static str> {
+        if !self.step_subtracts_cylinder(step) {
+            return Ok(());
+        }
+        let source_vol = match fact.get("source_volume").filter(|v| !v.is_null()) {
+            Some(v) => v.as_f64().ok_or("subtraction_evidence_unavailable")?,
+            None => match output.get("source_volume").filter(|v| !v.is_null()) {
+                Some(v) => v.as_f64().ok_or("subtraction_evidence_unavailable")?,
+                None => fallback_source_volume.ok_or("subtraction_evidence_unavailable")?,
+            },
+        };
+        let result_vol = fact["volume"].as_f64().ok_or("modeling_receipt_invalid")?;
+        let min_removal = tolerance.max(1e-7).max(source_vol * 1e-7);
+        if !source_vol.is_finite()
+            || source_vol <= 0.0
+            || !result_vol.is_finite()
+            || source_vol - result_vol <= min_removal
+        {
+            return Err("absent_subtraction_not_reported_as_hole");
+        }
+        Ok(())
+    }
+    pub(crate) fn step_subtracts_cylinder(&self, step: &Step) -> bool {
+        let Action::Boolean {
+            right,
+            kind: BooleanKind::Difference,
+            ..
+        } = &step.action
+        else {
+            return false;
+        };
+        let Some(right_step) = self.steps.iter().find(|s| s.id == *right) else {
+            return false;
+        };
+        match &right_step.action {
+            Action::Cylinder { .. } => true,
+            Action::Transform { source, .. } => self
+                .steps
+                .iter()
+                .find(|s| s.id == *source)
+                .is_some_and(|s| matches!(s.action, Action::Cylinder { .. })),
+            _ => false,
+        }
     }
     pub fn targets(&self) -> Vec<String> {
         let mut targets = std::collections::BTreeSet::new();
@@ -1435,6 +1495,13 @@ impl Gate {
                 {
                     return Err("modeling_curve_unverified");
                 }
+                r.batch.check_cylinder_subtraction(
+                    step,
+                    &output,
+                    fact,
+                    r.context.tolerance,
+                    None,
+                )?;
             }
         } else {
             let validated = crate::step_feedback::validate_error_receipt(&r.batch, output)?;
@@ -1724,6 +1791,7 @@ pub fn mcp_schema(name: &str) -> Value {
         ),
         "narwhal.receipt_timeline" => crate::receipt_timeline::schema(),
         "narwhal.model_cancel" => crate::catalog::modeling_cancel_schema(),
+        "narwhal.negative_space_design" => crate::negative_space_design::mcp_schema(),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
@@ -1769,6 +1837,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.model_cancel" {
         return crate::modeling_cancel::validate_mcp(args);
+    }
+    if name == crate::negative_space_design::MCP_TOOL_NAME {
+        return crate::negative_space_design::validate_mcp(args);
     }
     if !matches!(name, "narwhal.model" | "narwhal.model_result") {
         return Err("tool_not_allowed");
@@ -2331,5 +2402,80 @@ mod tests {
         let mut forged = gate.result(&t).unwrap();
         forged.is_error = false;
         assert!(gate.check_result(&owner(), &forged).is_err());
+    }
+    #[test]
+    fn cylinder_subtraction_fails_closed_when_source_volume_is_missing() {
+        let cyl_stock_uuid = "11111111-1111-4111-8111-111111111111";
+        let out_uuid = "22222222-2222-4222-8222-222222222222";
+        let cyl_sub_batch: Batch = serde_json::from_value(json!({
+            "label": "cyl-sub",
+            "steps": [
+                {
+                    "id": "cutter",
+                    "name": "Cutter",
+                    "publish": false,
+                    "replace": null,
+                    "action": {"op": "cylinder", "center": [50, 50, 0], "radius": 1, "height": 4}
+                },
+                {
+                    "id": "diff",
+                    "name": "Cut",
+                    "publish": true,
+                    "replace": null,
+                    "action": {"op": "boolean", "left": cyl_stock_uuid, "right": "cutter", "kind": "difference"}
+                }
+            ]
+        }))
+        .unwrap();
+        let cyl_stock_missing_source_vol = json!({
+            "applied": true,
+            "objects": [{
+                "step": "diff",
+                "object_id": out_uuid,
+                "valid": true,
+                "solid": true,
+                "airtight": true,
+                "bounds": [[-5, -5, 0], [5, 5, 4]],
+                "volume": 100.0 * std::f64::consts::PI,
+                "face_types": {"PLANE": 2, "CYLINDER": 1}
+            }]
+        });
+        assert_eq!(
+            cyl_sub_batch.check_output(&cyl_stock_missing_source_vol, 0.001),
+            Err("subtraction_evidence_unavailable")
+        );
+
+        let missing_both = json!({
+            "applied": true,
+            "objects": [{
+                "step": "diff",
+                "object_id": out_uuid,
+                "valid": true,
+                "solid": true,
+                "airtight": true,
+                "bounds": [[-5, -5, 0], [5, 5, 4]],
+                "volume": 100.0 * std::f64::consts::PI
+            }]
+        });
+        assert_eq!(
+            cyl_sub_batch.check_output(&missing_both, 0.001),
+            Err("subtraction_evidence_unavailable")
+        );
+
+        let genuine_removal = json!({
+            "applied": true,
+            "objects": [{
+                "step": "diff",
+                "object_id": out_uuid,
+                "valid": true,
+                "solid": true,
+                "airtight": true,
+                "bounds": [[-5, -5, 0], [5, 5, 4]],
+                "source_volume": 100.0 * std::f64::consts::PI,
+                "volume": 90.0 * std::f64::consts::PI,
+                "face_types": {"PLANE": 2, "CYLINDER": 2}
+            }]
+        });
+        assert_eq!(cyl_sub_batch.check_output(&genuine_removal, 0.001), Ok(()));
     }
 }

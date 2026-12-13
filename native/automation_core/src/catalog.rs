@@ -100,6 +100,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(crate::surface_net_variation::definition());
     tools.push(ToolDefinition{name:"narwhal_reconcile_resume".into(),description:"Read-only reconciliation report for a stale resume capsule against current reads; never carries authority or proves unchanged geometry.".into(),parameters:crate::resume_reconciliation::tool_schema()});
     tools.push(ToolDefinition{name:"narwhal_draft".into(),description:"Edit, fork, inspect, list or discard session-owned modeling batch drafts (max 8, 48 KiB) with compare-and-swap revisions. Never approves or mutates document; submit Batch to narwhal_model.".into(),parameters:crate::candidate_workspace::schema()});
+    tools.push(crate::negative_space_design::definition());
     tools
 }
 pub fn frame_schema() -> Value {
@@ -164,6 +165,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_receipt_timeline"
                         | "narwhal_pinned_read"
                         | "narwhal_recipe_lineage"
+                        | "narwhal_negative_space_design"
                 )
         })
         .collect()
@@ -180,7 +182,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 22);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
@@ -297,6 +299,12 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
             serde_json::from_value(Value::Object(call.arguments.clone()))
                 .map_err(|_| "invalid_modeling_batch")?;
         return batch.validate(0.);
+    }
+    if call.name == crate::negative_space_design::TOOL_NAME {
+        let design: crate::negative_space_design::NegativeSpaceDesign =
+            serde_json::from_value(Value::Object(call.arguments.clone()))
+                .map_err(|_| "invalid_negative_space_design")?;
+        return design.compile(0.0).map(|_| ());
     }
     if call.name == "narwhal_curve_samples" {
         return crate::curve_inspection::validate_samples(&call.arguments);

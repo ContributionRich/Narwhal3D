@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -165,8 +165,10 @@ class ModelingReader:
             advice = self._retry_advice(domain='modeling', binding=binding,
                                         request_id=arguments.get('request_id'), status='busy')
             return dict(status='busy', applied=False, recovery_advice=advice)
+        stage_op = ('external_negative_space_design'
+                    if tool == 'narwhal.negative_space_design' else 'external_modeling')
         try:
-            descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
+            descriptor = workflow._exchange(dict(op=stage_op, binding=binding,
                 context=context(self._app, doc), **arguments))
         except ai_assistant.WorkflowUnavailable as exc:
             native_code = str(exc) or 'modeling_replayed_or_unavailable'
@@ -1357,6 +1359,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 attribute_changes[step['id']] = changes
             geom = _construct(action, resolve, expected['tolerance'])
             facts[step['id']] = inspect_geometry(geom, expected['tolerance'])
+            if action['op'] == 'boolean' and action['kind'] == 'difference':
+                left_id = action['left']
+                left_fact = facts.get(left_id) or inspect_geometry(resolve(left_id), expected['tolerance'])
+                facts[step['id']]['source_volume'] = left_fact['volume']
             if step['action']['op'] in ('circle', 'curve', 'nurbs') and step['action'].get('closed', True):
                 if not facts[step['id']].get('closed'):
                     raise ValueError('closed_curve_required')
@@ -1493,7 +1499,9 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             'constraint_target_not_published', 'constraint_envelope_changed',
             'constraint_unavailable_minimum_wall_thickness',
             'constraint_unavailable_aesthetic', 'constraint_unavailable_global_continuity',
-            'unknown_constraint_check') else 'exact_operation_or_publication_failed'
+            'unknown_constraint_check',
+            'absent_subtraction_not_reported_as_hole',
+            'subtraction_evidence_unavailable') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
