@@ -229,19 +229,21 @@ pub fn compute_torus_rows(
     Ok(out)
 }
 
-fn ptr_range<T>(ptr: *const T, count: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
-    let bytes = count.checked_mul(std::mem::size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
+    if len == 0 {
+        return Some((0, 0));
     }
-    Some((ptr as usize, (ptr as usize).checked_add(bytes)?))
+    let start = ptr as usize;
+    let bytes = len.checked_mul(std::mem::size_of::<T>())?;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
 }
 
-fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 /// Bounded size-query/write C ABI export for Torus preview packets.
@@ -253,6 +255,9 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 ///   `metadata.rows == 0`.
 ///
 /// Transactional guarantees:
+/// - Caller-owned output storage may be uninitialized (`MaybeUninit`); this function never
+///   forms `&mut [T]` over uninitialized caller memory and publishes solely via raw pointer
+///   writes after all span and overlap checks succeed.
 /// - On `-1` (pointer/alignment/aliasing) or `-2` (invalid/nonfinite/excessive input):
 ///   zero writes to `positions`, `row_offsets`, or `metadata`.
 /// - On `-3` (undersized `positions` or `row_offsets`):
@@ -279,13 +284,13 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_torus_v1(
     row_offsets_capacity: usize,
     metadata: *mut TorusPacketMeta,
 ) -> i32 {
-    let Some(mr) = ptr_range(metadata, 1) else {
+    let Some(mr) = byte_range(metadata.cast_const(), 1) else {
         return STATUS_POINTER_ERROR;
     };
-    let Some(dr) = ptr_range(data, data_len) else {
+    let Some(dr) = byte_range(data, data_len) else {
         return STATUS_POINTER_ERROR;
     };
-    if overlaps(mr, dr) {
+    if ranges_overlap(mr, dr) {
         return STATUS_POINTER_ERROR;
     }
 
@@ -295,37 +300,28 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_torus_v1(
         return STATUS_INVALID_INPUT;
     }
 
-    let pr = if positions_capacity != 0 {
-        let Some(r) = ptr_range(positions, positions_capacity) else {
-            return STATUS_POINTER_ERROR;
-        };
-        if overlaps(r, mr) || overlaps(r, dr) {
-            return STATUS_POINTER_ERROR;
-        }
-        Some(r)
-    } else {
-        None
+    let Some(pr) = byte_range(positions.cast_const(), positions_capacity) else {
+        return STATUS_POINTER_ERROR;
     };
-
-    if row_offsets_capacity != 0 {
-        let Some(or) = ptr_range(row_offsets, row_offsets_capacity) else {
-            return STATUS_POINTER_ERROR;
-        };
-        if overlaps(or, mr) || overlaps(or, dr) {
-            return STATUS_POINTER_ERROR;
-        }
-        if let Some(p_range) = pr {
-            if overlaps(or, p_range) {
-                return STATUS_POINTER_ERROR;
-            }
-        }
+    let Some(or) = byte_range(row_offsets.cast_const(), row_offsets_capacity) else {
+        return STATUS_POINTER_ERROR;
+    };
+    if ranges_overlap(pr, mr)
+        || ranges_overlap(pr, dr)
+        || ranges_overlap(or, mr)
+        || ranges_overlap(or, dr)
+        || ranges_overlap(or, pr)
+    {
+        return STATUS_POINTER_ERROR;
     }
 
     if data_len != TORUS_INPUT_LEN {
         return STATUS_INVALID_INPUT;
     }
 
-    let input = unsafe { std::slice::from_raw_parts(data, data_len) };
+    let Some(input) = (unsafe { crate::checked_slice(data, data_len) }) else {
+        return STATUS_POINTER_ERROR;
+    };
     let rows = match compute_torus_rows(input, segments, stage) {
         Ok(r) => r,
         Err(code) => return code,
@@ -350,32 +346,36 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_torus_v1(
 
     if positions_capacity < meta.values || row_offsets_capacity < required_offsets {
         unsafe {
-            *metadata = meta;
+            std::ptr::write(metadata, meta);
         }
         return STATUS_CAPACITY;
     }
 
     if meta.values != 0 {
-        let out_pos = unsafe { std::slice::from_raw_parts_mut(positions, meta.values) };
-        for (dst, coord) in out_pos.iter_mut().zip(rows.iter().flatten().flatten()) {
-            *dst = *coord;
+        let mut dst_idx = 0usize;
+        for pt in rows.iter().flatten() {
+            unsafe {
+                std::ptr::copy_nonoverlapping(pt.as_ptr(), positions.add(dst_idx), 3);
+            }
+            dst_idx += 3;
         }
     }
 
     if required_offsets != 0 {
-        let out_off = unsafe { std::slice::from_raw_parts_mut(row_offsets, required_offsets) };
         let mut running: usize = 0;
-        if let Some(first) = out_off.first_mut() {
-            *first = 0;
+        unsafe {
+            std::ptr::write(row_offsets, 0);
         }
-        for (slot, row) in out_off.iter_mut().skip(1).zip(rows.iter()) {
+        for (idx, row) in rows.iter().enumerate() {
             running += row.len();
-            *slot = running;
+            unsafe {
+                std::ptr::write(row_offsets.add(idx + 1), running);
+            }
         }
     }
 
     unsafe {
-        *metadata = meta;
+        std::ptr::write(metadata, meta);
     }
     STATUS_OK
 }

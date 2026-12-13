@@ -674,3 +674,240 @@ fn abi_transactional_capacity_pointer_and_aliasing() {
     assert_eq!(meta_alias, meta_canary);
     assert_eq!(&shared[..17], &input);
 }
+
+#[test]
+fn abi_accepts_uninitialized_maybeuninit_outputs_and_preserves_short_error_sentinels() {
+    use std::mem::MaybeUninit;
+
+    let input = pack(
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        WORLD_X,
+        WORLD_Y,
+        WORLD_Z,
+        3.0,
+        0.0,
+    );
+    let segments = 16;
+    let expected_rows = 9usize;
+    let expected_points_per_row = segments + 1;
+    let expected_values = expected_rows * expected_points_per_row * 3;
+    let expected_offsets = expected_rows + 1;
+
+    // 1. Size-query into uninitialized MaybeUninit<TorusPacketMeta>
+    let mut query_meta = MaybeUninit::<TorusPacketMeta>::uninit();
+    let q_rc = unsafe {
+        narwhal_pure_core_preview_torus_v1(
+            input.as_ptr(),
+            input.len(),
+            segments,
+            2,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            query_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(q_rc, STATUS_CAPACITY);
+    let q_meta = unsafe { query_meta.assume_init() };
+    assert_eq!(
+        q_meta,
+        TorusPacketMeta {
+            values: expected_values,
+            rows: expected_rows,
+        }
+    );
+
+    // 2. Write into oversized uninitialized MaybeUninit buffers (including uninit tail slots)
+    let mut pos_uninit = vec![MaybeUninit::<f64>::uninit(); expected_values + 5];
+    let mut off_uninit = vec![MaybeUninit::<usize>::uninit(); expected_offsets + 2];
+    let mut meta_uninit = MaybeUninit::<TorusPacketMeta>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_preview_torus_v1(
+            input.as_ptr(),
+            input.len(),
+            segments,
+            2,
+            pos_uninit.as_mut_ptr().cast::<f64>(),
+            pos_uninit.len(),
+            off_uninit.as_mut_ptr().cast::<usize>(),
+            off_uninit.len(),
+            meta_uninit.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, STATUS_OK);
+    let meta_out = unsafe { meta_uninit.assume_init() };
+    assert_eq!(meta_out, q_meta);
+
+    let offsets: Vec<usize> = off_uninit[..expected_offsets]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_eq!(offsets[0], 0);
+    assert_eq!(offsets[expected_rows] * 3, expected_values);
+    for r in 0..expected_rows {
+        assert_eq!(offsets[r + 1] - offsets[r], expected_points_per_row);
+    }
+
+    let positions: Vec<f64> = pos_uninit[..expected_values]
+        .iter()
+        .map(|slot| unsafe { slot.assume_init() })
+        .collect();
+    assert_point_exact(
+        [positions[0], positions[1], positions[2]],
+        [3.0, 0.0, 0.0],
+        "uninit row 0",
+    );
+    let row1_start = offsets[1] * 3;
+    assert_point_exact(
+        [
+            positions[row1_start],
+            positions[row1_start + 1],
+            positions[row1_start + 2],
+        ],
+        [4.0, 0.0, 0.0],
+        "uninit row 1 outer",
+    );
+    let row2_start = offsets[2] * 3;
+    assert_point_exact(
+        [
+            positions[row2_start],
+            positions[row2_start + 1],
+            positions[row2_start + 2],
+        ],
+        [2.0, 0.0, 0.0],
+        "uninit row 2 inner",
+    );
+    let row3_start = offsets[3] * 3;
+    assert_point_exact(
+        [
+            positions[row3_start],
+            positions[row3_start + 1],
+            positions[row3_start + 2],
+        ],
+        [3.0, 0.0, 1.0],
+        "uninit row 3 top",
+    );
+
+    // 3. Stage 0 (empty packet) into MaybeUninit<TorusPacketMeta> preserves non-null sentinel buffers
+    let pos_sentinel = f64::from_bits(0x7FF8_0000_0000_1234);
+    let off_sentinel = 0xCAFE_BABE_usize;
+    let mut pos_stage0 = vec![pos_sentinel; 4];
+    let mut off_stage0 = vec![off_sentinel; 2];
+    let mut meta_stage0 = MaybeUninit::<TorusPacketMeta>::uninit();
+    let rc_s0 = unsafe {
+        narwhal_pure_core_preview_torus_v1(
+            input.as_ptr(),
+            input.len(),
+            segments,
+            0,
+            pos_stage0.as_mut_ptr(),
+            pos_stage0.len(),
+            off_stage0.as_mut_ptr(),
+            off_stage0.len(),
+            meta_stage0.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc_s0, STATUS_OK);
+    assert_eq!(
+        unsafe { meta_stage0.assume_init() },
+        TorusPacketMeta { values: 0, rows: 0 }
+    );
+    assert!(pos_stage0
+        .iter()
+        .all(|v| v.to_bits() == pos_sentinel.to_bits()));
+    assert!(off_stage0.iter().all(|&v| v == off_sentinel));
+
+    // 4. Short-buffer sentinel controls with MaybeUninit<TorusPacketMeta>
+    let mut short_pos = vec![pos_sentinel; expected_values - 1];
+    let mut full_off = vec![off_sentinel; expected_offsets];
+    let mut short_meta = MaybeUninit::<TorusPacketMeta>::uninit();
+    let rc_short_pos = unsafe {
+        narwhal_pure_core_preview_torus_v1(
+            input.as_ptr(),
+            input.len(),
+            segments,
+            2,
+            short_pos.as_mut_ptr(),
+            short_pos.len(),
+            full_off.as_mut_ptr(),
+            full_off.len(),
+            short_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc_short_pos, STATUS_CAPACITY);
+    assert_eq!(unsafe { short_meta.assume_init() }, q_meta);
+    assert!(short_pos
+        .iter()
+        .all(|v| v.to_bits() == pos_sentinel.to_bits()));
+    assert!(full_off.iter().all(|&v| v == off_sentinel));
+
+    let mut full_pos = vec![pos_sentinel; expected_values];
+    let mut short_off = vec![off_sentinel; expected_offsets - 1];
+    let mut short_meta2 = MaybeUninit::<TorusPacketMeta>::uninit();
+    let rc_short_off = unsafe {
+        narwhal_pure_core_preview_torus_v1(
+            input.as_ptr(),
+            input.len(),
+            segments,
+            2,
+            full_pos.as_mut_ptr(),
+            full_pos.len(),
+            short_off.as_mut_ptr(),
+            short_off.len(),
+            short_meta2.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc_short_off, STATUS_CAPACITY);
+    assert_eq!(unsafe { short_meta2.assume_init() }, q_meta);
+    assert!(full_pos
+        .iter()
+        .all(|v| v.to_bits() == pos_sentinel.to_bits()));
+    assert!(short_off.iter().all(|&v| v == off_sentinel));
+
+    // 5. Error & overlap sentinel controls leave output buffers and metadata sentinels untouched
+    let meta_sentinel = TorusPacketMeta {
+        values: 0xDEAD,
+        rows: 0xBEEF,
+    };
+    let mut err_meta = meta_sentinel;
+    let rc_bad_len = unsafe {
+        narwhal_pure_core_preview_torus_v1(
+            std::ptr::null(),
+            0,
+            segments,
+            2,
+            full_pos.as_mut_ptr(),
+            full_pos.len(),
+            full_off.as_mut_ptr(),
+            full_off.len(),
+            &mut err_meta,
+        )
+    };
+    assert_eq!(rc_bad_len, STATUS_INVALID_INPUT);
+    assert_eq!(err_meta, meta_sentinel);
+    assert!(full_pos
+        .iter()
+        .all(|v| v.to_bits() == pos_sentinel.to_bits()));
+    assert!(full_off.iter().all(|&v| v == off_sentinel));
+
+    // Overlapping positions and row_offsets buffers refused with -1, sentinels untouched
+    let mut shared_out = vec![off_sentinel; expected_values + expected_offsets];
+    let rc_out_overlap = unsafe {
+        narwhal_pure_core_preview_torus_v1(
+            input.as_ptr(),
+            input.len(),
+            segments,
+            2,
+            shared_out.as_mut_ptr().cast::<f64>(),
+            expected_values,
+            shared_out.as_mut_ptr(),
+            expected_offsets,
+            &mut err_meta,
+        )
+    };
+    assert_eq!(rc_out_overlap, STATUS_POINTER_ERROR);
+    assert_eq!(err_meta, meta_sentinel);
+    assert!(shared_out.iter().all(|&v| v == off_sentinel));
+}

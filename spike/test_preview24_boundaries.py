@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Preview24 host/caller boundaries, independent original-bit fixtures."""
 import ctypes as C
+import logging
 import os
 from pathlib import Path
 import struct
@@ -150,6 +151,73 @@ class PreviewBoundaries(unittest.TestCase):
         with patch.object(native, "_binding", return_value=bad):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
+
+    def test_torus_segments_empty_vs_native_failure_diagnostic(self):
+        # Ordinary empty stages return [] with no refusal recorded.
+        self.assertEqual(preview.segments("torus", [], (4, 0, 0), cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+        self.assertEqual(preview.segments("torus", [(0, 0, 0)], (0, 0, 0), cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # Active stage succeeds through segments and leaves refusal cleared.
+        rows = preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP)
+        self.assertEqual(len(rows), 9)
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # Missing library: direct wrapper raises NativePreviewError; production dispatcher
+        # preserves command safety by returning [] while surfacing a named refusal & warning.
+        with patch.object(native, "_torus_cache", None), \
+                patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-torus-library")):
+            with self.assertRaises(native.NativePreviewError):
+                preview.preview_torus([(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP)
+            with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as cm:
+                self.assertEqual(
+                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
+                    [],
+                )
+            refusal = preview.last_preview_refusal()
+            self.assertIsNotNone(refusal)
+            self.assertIn("torus", refusal)
+            self.assertIn("NativePreviewError", refusal)
+            self.assertTrue(any("NativePreviewError" in msg for msg in cm.output))
+
+        # Stale library / ABI mismatch through segments.
+        stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
+        with patch.object(native, "_torus_cache", None), \
+                patch.object(native.C, "CDLL", return_value=stale):
+            with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as cm:
+                self.assertEqual(
+                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
+                    [],
+                )
+            self.assertIn("NativePreviewError", preview.last_preview_refusal() or "")
+            self.assertTrue(any("NativePreviewError" in msg for msg in cm.output))
+
+        # Malformed native reply (bad status / invalid metadata) through segments.
+        with patch.object(native, "_torus_binding", return_value=lambda *a: -1):
+            with self.assertLogs("narwhal3d.preview", level=logging.WARNING):
+                self.assertEqual(
+                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
+                    [],
+                )
+            self.assertIn("NativePreviewError", preview.last_preview_refusal() or "")
+
+        def bad_torus_meta(*args):
+            meta = C.cast(args[-1], C.POINTER(native.TorusPacketMeta)).contents
+            meta.rows = 10
+            return 0
+
+        with patch.object(native, "_torus_binding", return_value=bad_torus_meta):
+            with self.assertLogs("narwhal3d.preview", level=logging.WARNING):
+                self.assertEqual(
+                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
+                    [],
+                )
+            self.assertIn("NativePreviewError", preview.last_preview_refusal() or "")
+
+        # Subsequent ordinary empty stage clears the earlier refusal.
+        self.assertEqual(preview.segments("torus", [], (4, 0, 0), cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
 
 
 if __name__ == "__main__":
