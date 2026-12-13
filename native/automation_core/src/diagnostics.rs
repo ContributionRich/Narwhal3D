@@ -29,7 +29,8 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "resume_committed_object_missing"
         | "resume_current_read_required"
         | "stale_document_revision"
-        | "stale_pin" => ("stale_context", "refresh_scope"),
+        | "stale_pin"
+        | "stale_catalog_digest" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -57,7 +58,7 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "approval_required"
         | "box_approval_required"
         | "resume_reads_not_authorized" => ("permission_denied", "request_consent"),
-        "capsule_authority_forbidden" | "capsule_forbidden_field" => {
+        "capsule_authority_forbidden" | "capsule_forbidden_field" | "tool_not_negotiated" => {
             ("permission_denied", "correct_request")
         }
         "unsupported_tool"
@@ -168,6 +169,7 @@ fn operation(op: &str) -> bool {
             | "commit_pinned_read_chunk"
             | "close_pinned_read"
             | "reconcile_resume_capsule"
+            | "set_tool_subset"
     )
 }
 fn safe_code(code: &str) -> &'static str {
@@ -212,6 +214,11 @@ fn safe_code(code: &str) -> &'static str {
         "visual_cancelled" => "visual_cancelled",
         "invalid_viewport_image" => "invalid_viewport_image",
         "tool_result_budget" => "tool_result_budget",
+        "tool_not_negotiated" => "tool_not_negotiated",
+        "stale_catalog_digest" => "stale_catalog_digest",
+        "unknown_tool_name" => "unknown_tool_name",
+        "duplicate_tool_name" => "duplicate_tool_name",
+        "tool_subset_limit" => "tool_subset_limit",
         "context_budget" => "context_budget",
         "turn_budget" => "turn_budget",
         "action_budget" => "action_budget",
