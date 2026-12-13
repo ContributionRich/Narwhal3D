@@ -3,6 +3,8 @@
 //! Independent literal controls, malformed/refusal cases, and transactional
 //! C ABI contract tests for `SrfPt` staged boundary preview packets.
 
+use std::mem::MaybeUninit;
+
 use narwhal_pure_core::preview_compute_srfpt::{
     build_srfpt_preview, narwhal_pure_core_preview_srfpt_v1, Point, SrfPtPreviewMetaV1,
     MAX_OFFSETS_CAPACITY, MAX_POSITIONS_CAPACITY, MAX_SRFPT_PICKS,
@@ -438,4 +440,223 @@ fn c_abi_rejects_unaligned_and_overlapping_buffers() {
     };
     assert_eq!(rc, -1);
     assert_eq!(meta, sentinel);
+
+    // Output-vs-output overlap: positions_out overlaps row_offsets_out -> -1, untouched.
+    #[repr(C)]
+    union OverlapStorage {
+        f64_buf: [f64; 16],
+        usize_buf: [usize; 16],
+        meta_buf: [SrfPtPreviewMetaV1; 4],
+    }
+    let mut storage = OverlapStorage { f64_buf: [7.0; 16] };
+    meta = sentinel;
+    let rc = unsafe {
+        narwhal_pure_core_preview_srfpt_v1(
+            flat_picks_const().as_ptr(),
+            1,
+            D.as_ptr(),
+            storage.f64_buf.as_mut_ptr(),
+            6,
+            storage.usize_buf.as_mut_ptr(),
+            2,
+            &mut meta,
+        )
+    };
+    assert_eq!(rc, -1);
+    assert_eq!(meta, sentinel);
+
+    // Output-vs-output overlap: metadata overlaps positions_out -> -1, untouched.
+    let mut pos_buf = [11.0; 15];
+    let rc = unsafe {
+        narwhal_pure_core_preview_srfpt_v1(
+            flat_picks_const().as_ptr(),
+            3,
+            D.as_ptr(),
+            pos_buf.as_mut_ptr(),
+            15,
+            offsets.as_mut_ptr(),
+            2,
+            pos_buf.as_mut_ptr().cast::<SrfPtPreviewMetaV1>(),
+        )
+    };
+    assert_eq!(rc, -1);
+    assert_eq!(pos_buf, [11.0; 15]);
+
+    // Output-vs-output overlap: metadata overlaps row_offsets_out -> -1, untouched.
+    let rc = unsafe {
+        narwhal_pure_core_preview_srfpt_v1(
+            flat_picks_const().as_ptr(),
+            1,
+            D.as_ptr(),
+            pos_buf.as_mut_ptr(),
+            6,
+            storage.usize_buf.as_mut_ptr(),
+            2,
+            storage.meta_buf.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, -1);
+}
+
+fn flat_picks_const() -> [f64; 12] {
+    [
+        A[0], A[1], A[2], B[0], B[1], B[2], C[0], C[1], C[2], E[0], E[1], E[2],
+    ]
+}
+
+#[test]
+fn c_abi_writes_to_uninitialized_maybe_uninit_outputs_and_preserves_sentinels() {
+    let flat_picks = flat_picks_const();
+
+    // 0-pick stage into uninitialized MaybeUninit metadata with null outputs.
+    let mut uninit_zero_meta = MaybeUninit::<SrfPtPreviewMetaV1>::uninit();
+    let rc = unsafe {
+        narwhal_pure_core_preview_srfpt_v1(
+            std::ptr::null(),
+            0,
+            D.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            uninit_zero_meta.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc, 0);
+    let zero_meta = unsafe { uninit_zero_meta.assume_init() };
+    assert_eq!(
+        zero_meta,
+        SrfPtPreviewMetaV1 {
+            values: 0,
+            rows: 0,
+            offsets_len: 0,
+        }
+    );
+
+    // 1-, 2-, 3-, and 4-pick stages into completely uninitialized MaybeUninit storage.
+    let cases: [(usize, Vec<Point>); 4] = [
+        (1, vec![A, D]),
+        (2, vec![A, B, D, A]),
+        (3, vec![A, B, C, D, A]),
+        (4, vec![A, B, C, D, A]),
+    ];
+    for (pick_count, expected_pts) in cases {
+        let mut qmeta = MaybeUninit::<SrfPtPreviewMetaV1>::uninit();
+        let rc_query = unsafe {
+            narwhal_pure_core_preview_srfpt_v1(
+                flat_picks.as_ptr(),
+                pick_count,
+                D.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                qmeta.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_query, -3);
+        let qmeta = unsafe { qmeta.assume_init() };
+        assert_eq!(qmeta.values, expected_pts.len() * 3);
+        assert_eq!(qmeta.rows, 1);
+        assert_eq!(qmeta.offsets_len, 2);
+
+        // Allocate oversized uninitialized MaybeUninit arrays; only written prefix is initialized.
+        let mut pos_uninit = [MaybeUninit::<f64>::uninit(); 18];
+        let mut offsets_uninit = [MaybeUninit::<usize>::uninit(); 4];
+        let mut wmeta = MaybeUninit::<SrfPtPreviewMetaV1>::uninit();
+        let rc_write = unsafe {
+            narwhal_pure_core_preview_srfpt_v1(
+                flat_picks.as_ptr(),
+                pick_count,
+                D.as_ptr(),
+                pos_uninit[0].as_mut_ptr(),
+                pos_uninit.len(),
+                offsets_uninit[0].as_mut_ptr(),
+                offsets_uninit.len(),
+                wmeta.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_write, 0);
+        let wmeta = unsafe { wmeta.assume_init() };
+        assert_eq!(wmeta, qmeta);
+
+        let written_offsets: Vec<usize> = offsets_uninit[..wmeta.offsets_len]
+            .iter()
+            .map(|slot| unsafe { slot.assume_init() })
+            .collect();
+        assert_eq!(written_offsets, vec![0, expected_pts.len()]);
+
+        let written_pos: Vec<f64> = pos_uninit[..wmeta.values]
+            .iter()
+            .map(|slot| unsafe { slot.assume_init() })
+            .collect();
+        let got_pts: Vec<Point> = written_pos
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
+        assert_eq!(got_pts, expected_pts);
+    }
+
+    // Short-buffer and error sentinel controls using MaybeUninit-wrapped sentinels.
+    let sentinel_meta = SrfPtPreviewMetaV1 {
+        values: 31,
+        rows: 37,
+        offsets_len: 41,
+    };
+    let mut pos_sentinel = [MaybeUninit::new(-77.5_f64); 15];
+    let mut off_sentinel = [MaybeUninit::new(555_usize); 2];
+    let mut meta_sentinel = MaybeUninit::new(sentinel_meta);
+
+    // Short capacity (-3): outputs stay at sentinel values, metadata updated.
+    let rc_short = unsafe {
+        narwhal_pure_core_preview_srfpt_v1(
+            flat_picks.as_ptr(),
+            3,
+            D.as_ptr(),
+            pos_sentinel[0].as_mut_ptr(),
+            14,
+            off_sentinel[0].as_mut_ptr(),
+            2,
+            meta_sentinel.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc_short, -3);
+    assert!(pos_sentinel
+        .iter()
+        .all(|s| unsafe { s.assume_init() } == -77.5));
+    assert!(off_sentinel
+        .iter()
+        .all(|s| unsafe { s.assume_init() } == 555));
+    assert_eq!(
+        unsafe { meta_sentinel.assume_init() },
+        SrfPtPreviewMetaV1 {
+            values: 15,
+            rows: 1,
+            offsets_len: 2,
+        }
+    );
+
+    // Error (-2 nonfinite cursor): outputs AND metadata stay at sentinel values.
+    meta_sentinel = MaybeUninit::new(sentinel_meta);
+    let bad_cursor = [1.0, f64::INFINITY, 3.0];
+    let rc_err = unsafe {
+        narwhal_pure_core_preview_srfpt_v1(
+            flat_picks.as_ptr(),
+            3,
+            bad_cursor.as_ptr(),
+            pos_sentinel[0].as_mut_ptr(),
+            15,
+            off_sentinel[0].as_mut_ptr(),
+            2,
+            meta_sentinel.as_mut_ptr(),
+        )
+    };
+    assert_eq!(rc_err, -2);
+    assert!(pos_sentinel
+        .iter()
+        .all(|s| unsafe { s.assume_init() } == -77.5));
+    assert!(off_sentinel
+        .iter()
+        .all(|s| unsafe { s.assume_init() } == 555));
+    assert_eq!(unsafe { meta_sentinel.assume_init() }, sentinel_meta);
 }

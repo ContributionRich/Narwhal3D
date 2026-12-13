@@ -7,6 +7,7 @@
 //! document curves, surfaces, or recipes.
 
 use std::mem::{align_of, size_of};
+use std::ptr;
 
 /// Maximum number of picked corner points accepted in a single SrfPt preview call.
 pub const MAX_SRFPT_PICKS: usize = 1024;
@@ -133,21 +134,21 @@ pub fn build_srfpt_preview(picks: &[Point], cursor: Point) -> Result<SrfPtPrevie
     Ok(packet)
 }
 
-fn checked_range<T>(ptr: *const T, count: usize) -> Option<(usize, usize)> {
-    if ptr.is_null() || !(ptr as usize).is_multiple_of(align_of::<T>()) {
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if !crate::raw_span_is_valid(ptr, len) {
         return None;
     }
-    let bytes = count.checked_mul(size_of::<T>())?;
-    if bytes > isize::MAX as usize {
-        return None;
+    if len == 0 {
+        return Some((0, 0));
     }
     let start = ptr as usize;
+    let bytes = len.checked_mul(size_of::<T>())?;
     let end = start.checked_add(bytes)?;
     Some((start, end))
 }
 
 fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
 }
 
 /// Caller-buffer C ABI for the `SrfPt` staged boundary preview packet.
@@ -164,12 +165,16 @@ fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 /// Null `picks` is accepted only when `pick_count == 0`.
 /// Null `positions_out` / `row_offsets_out` are accepted when their respective
 /// capacities are `0` (including size queries and the 0-pick empty stage).
+/// Caller-owned output buffers (`positions_out`, `row_offsets_out`, `metadata`)
+/// may be uninitialized (`MaybeUninit`); this entry point validates spans and
+/// overlaps before any reads or writes and writes only via raw pointer writes.
 ///
 /// # Safety
 /// All non-empty pointer/length pairs must reference live, properly aligned
 /// readable or writable allocations for the duration of the call, and writable
 /// outputs (`positions_out`, `row_offsets_out`, `metadata`) must not overlap
 /// each other or any input span.
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_srfpt_v1(
     picks: *const f64,
@@ -181,18 +186,15 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_srfpt_v1(
     row_offsets_capacity: usize,
     metadata: *mut SrfPtPreviewMetaV1,
 ) -> i32 {
-    let Some(meta_range) = checked_range(metadata, 1) else {
+    let Some(meta_range) = byte_range(metadata.cast_const(), 1) else {
         return -1;
     };
-    let Some(cursor_range) = checked_range(cursor, 3) else {
+    let Some(cursor_range) = byte_range(cursor, 3) else {
         return -1;
     };
-    if ranges_overlap(meta_range, cursor_range) {
-        return -1;
-    }
 
     let picks_range = if pick_count == 0 {
-        None
+        (0, 0)
     } else {
         if picks.is_null() || !(picks as usize).is_multiple_of(align_of::<f64>()) {
             return -1;
@@ -203,47 +205,40 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_srfpt_v1(
         let Some(pick_values) = pick_count.checked_mul(3) else {
             return -2;
         };
-        let Some(r) = checked_range(picks, pick_values) else {
+        let Some(r) = byte_range(picks, pick_values) else {
             return -1;
         };
-        if ranges_overlap(meta_range, r) {
-            return -1;
-        }
-        Some(r)
+        r
     };
 
     if positions_capacity > MAX_POSITIONS_CAPACITY || row_offsets_capacity > MAX_OFFSETS_CAPACITY {
         return -2;
     }
 
-    let pos_range = if positions_capacity == 0 {
-        None
-    } else {
-        let Some(r) = checked_range(positions_out.cast_const(), positions_capacity) else {
-            return -1;
-        };
-        if ranges_overlap(r, meta_range)
-            || ranges_overlap(r, cursor_range)
-            || picks_range.is_some_and(|pr| ranges_overlap(r, pr))
-        {
-            return -1;
-        }
-        Some(r)
+    let Some(pos_range) = byte_range(positions_out.cast_const(), positions_capacity) else {
+        return -1;
+    };
+    let Some(offsets_range) = byte_range(row_offsets_out.cast_const(), row_offsets_capacity) else {
+        return -1;
     };
 
-    if row_offsets_capacity != 0 {
-        let Some(r) = checked_range(row_offsets_out.cast_const(), row_offsets_capacity) else {
-            return -1;
-        };
-        if ranges_overlap(r, meta_range)
-            || ranges_overlap(r, cursor_range)
-            || picks_range.is_some_and(|pr| ranges_overlap(r, pr))
-            || pos_range.is_some_and(|pr| ranges_overlap(r, pr))
-        {
-            return -1;
+    let inputs = [cursor_range, picks_range];
+    let outputs = [meta_range, pos_range, offsets_range];
+    for (i, &out_i) in outputs.iter().enumerate() {
+        for &out_j in &outputs[i + 1..] {
+            if ranges_overlap(out_i, out_j) {
+                return -1;
+            }
+        }
+        for &in_k in &inputs {
+            if ranges_overlap(out_i, in_k) {
+                return -1;
+            }
         }
     }
 
+    // SAFETY: `cursor_range` was validated for 3 aligned `f64` elements and does
+    // not overlap any output span.
     let cursor_slice = unsafe { std::slice::from_raw_parts(cursor, 3) };
     let cursor_pt = match cursor_slice {
         [x, y, z] => [*x, *y, *z],
@@ -255,6 +250,8 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_srfpt_v1(
         let Some(pick_values) = pick_count.checked_mul(3) else {
             return -2;
         };
+        // SAFETY: `picks_range` was validated for `pick_values` aligned `f64`
+        // elements and does not overlap any output span.
         let picks_slice = unsafe { std::slice::from_raw_parts(picks, pick_values) };
         for chunk in picks_slice.chunks_exact(3) {
             if let [x, y, z] = *chunk {
@@ -275,26 +272,32 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_srfpt_v1(
     };
 
     if positions_capacity < meta.values || row_offsets_capacity < meta.offsets_len {
+        // SAFETY: `metadata` was validated via `raw_span_is_valid` and checked
+        // non-overlapping; `ptr::write` supports uninitialized (`MaybeUninit`)
+        // caller storage without forming `&mut` over uninit data.
         unsafe {
-            *metadata = meta;
+            ptr::write(metadata, meta);
         }
         return -3;
     }
 
-    if meta.values != 0 {
-        let out = unsafe { std::slice::from_raw_parts_mut(positions_out, meta.values) };
-        for (dst, &src) in out.iter_mut().zip(packet.positions.iter()) {
-            *dst = src;
-        }
-    }
-    if meta.offsets_len != 0 {
-        let out = unsafe { std::slice::from_raw_parts_mut(row_offsets_out, meta.offsets_len) };
-        for (dst, &src) in out.iter_mut().zip(packet.row_offsets.iter()) {
-            *dst = src;
-        }
-    }
+    // SAFETY: All output spans were validated via `raw_span_is_valid` for their
+    // declared capacities (>= required counts), checked pairwise disjoint from
+    // all inputs and each other, and are populated via `ptr::copy_nonoverlapping`
+    // and `ptr::write` so uninitialized (`MaybeUninit`) caller storage is never
+    // treated as initialized `&mut [T]`.
     unsafe {
-        *metadata = meta;
+        if meta.values != 0 {
+            ptr::copy_nonoverlapping(packet.positions.as_ptr(), positions_out, meta.values);
+        }
+        if meta.offsets_len != 0 {
+            ptr::copy_nonoverlapping(
+                packet.row_offsets.as_ptr(),
+                row_offsets_out,
+                meta.offsets_len,
+            );
+        }
+        ptr::write(metadata, meta);
     }
     0
 }

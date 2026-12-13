@@ -155,7 +155,9 @@ class PreviewBoundaries(unittest.TestCase):
         a, b, c, d, e = (1.0, 2.0, 3.0), (5.0, 2.0, 3.0), (5.0, 7.0, 3.0), (1.0, 7.0, 4.0), (9.0, -4.0, 11.0)
         before = native._native_calls
         self.assertEqual(preview.segments("srfpt", [], d, cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
         self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [[a, d]])
+        self.assertIsNone(preview.last_preview_refusal())
         self.assertEqual(preview.segments("srfpt", [a, b], d, cplane.WORLD_TOP), [[a, b, d, a]])
         self.assertEqual(preview.segments("srfpt", [a, b, c], d, cplane.WORLD_TOP), [[a, b, c, d, a]])
         self.assertEqual(preview.segments("srfpt", [a, b, c, e], d, cplane.WORLD_TOP), [[a, b, c, d, a]])
@@ -165,6 +167,63 @@ class PreviewBoundaries(unittest.TestCase):
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-srfpt-library")):
             with self.assertRaises(native.NativePreviewError):
                 native._srfpt_binding()
+
+    def test_segments_surfaces_native_preview_refusal_without_breaking_command(self):
+        a, d = (1.0, 2.0, 3.0), (1.0, 7.0, 4.0)
+
+        # Ordinary empty stage produces [] with no refusal.
+        self.assertEqual(preview.segments("srfpt", [], d, cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # Missing native library through segments(): returns [] safely, logs warning, records refusal.
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-srfpt-library")):
+            with self.assertLogs("narwhal3d.preview", level="WARNING") as logs:
+                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("srfpt", refusal)
+        self.assertIn("NativePreviewError", refusal)
+        self.assertIn("missing or stale", refusal)
+        self.assertTrue(any("srfpt" in msg and "NativePreviewError" in msg for msg in logs.output))
+
+        # Stale native library (ABI mismatch or missing srfpt export) through segments().
+        fake_stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
+        with patch.object(native, "_srfpt_cache", None), patch.object(native.C, "CDLL", return_value=fake_stale):
+            with self.assertLogs("narwhal3d.preview", level="WARNING"):
+                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("srfpt", refusal)
+        self.assertIn("NativePreviewError", refusal)
+
+        # Malformed protocol status (-1) through segments().
+        with patch.object(native, "_srfpt_binding", return_value=lambda *args: -1):
+            with self.assertLogs("narwhal3d.preview", level="WARNING"):
+                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("srfpt", refusal)
+        self.assertIn("status -1", refusal)
+
+        # Malformed output metadata through segments().
+        def bad_meta(*args):
+            meta = C.cast(args[-1], C.POINTER(native.SrfPtMetadata)).contents
+            meta.rows = 2
+            meta.values = 6
+            meta.offsets_len = 2
+            return 0
+
+        with patch.object(native, "_srfpt_binding", return_value=bad_meta):
+            with self.assertLogs("narwhal3d.preview", level="WARNING"):
+                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("srfpt", refusal)
+        self.assertIn("invalid output metadata", refusal)
+
+        # Subsequent healthy stage clears last_preview_refusal() back to None.
+        self.assertEqual(preview.segments("srfpt", [], d, cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
 
 
 if __name__ == "__main__":
