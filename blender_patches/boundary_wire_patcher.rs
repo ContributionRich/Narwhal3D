@@ -105,13 +105,22 @@ fn ensure_safe_source_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
             root.display()
         ));
     }
-    // Validate complete root ancestry: check that no prefix of the root path is a symlink.
-    // We build up prefixes from the root's components and check each one with symlink_metadata,
-    // which reports metadata for the final component without following it, allowing us to
-    // detect symlinks at any level of the path hierarchy.
+    // Resolve relative roots against the current working directory lexically (without
+    // following symlinks) so every ancestor from the filesystem root down to `root` is
+    // checked without ever calling `symlink_metadata("")` on an empty parent path.
+    let abs_root = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        env::current_dir()
+            .map_err(|e| format!("PATCH FAILED: {rel}: current_dir: {e}"))?
+            .join(root)
+    };
     let mut ancestry_path = PathBuf::new();
-    for component in root.components() {
-        ancestry_path = ancestry_path.join(component);
+    for component in abs_root.components() {
+        if matches!(component, std::path::Component::CurDir) {
+            continue;
+        }
+        ancestry_path.push(component);
         let meta = fs::symlink_metadata(&ancestry_path)
             .map_err(|e| format!("PATCH FAILED: root ancestry {}: {e}", ancestry_path.display()))?;
         if meta.file_type().is_symlink() {
@@ -126,27 +135,6 @@ fn ensure_safe_source_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
                 ancestry_path.display()
             ));
         }
-    }
-    // Also validate ancestors above the root: walk up from the root's parent and check
-    // that no component of the path above the root is a symlink. This prevents writes from
-    // following parent symlinks outside the requested source tree.
-    let mut current = root.parent();
-    while let Some(parent) = current {
-        let meta = fs::symlink_metadata(parent)
-            .map_err(|_e| format!("PATCH FAILED: {rel}: ancestor above root: {}", parent.display()))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "PATCH FAILED: {rel}: symlinked ancestor above root: {}",
-                parent.display()
-            ));
-        }
-        if !meta.is_dir() {
-            return Err(format!(
-                "PATCH FAILED: {rel}: ancestor above root is not a directory: {}",
-                parent.display()
-            ));
-        }
-        current = parent.parent();
     }
     let mut cur = root.to_path_buf();
     let rel_path = Path::new(rel);
@@ -655,6 +643,63 @@ bottom
         assert!(err.contains("source root"), "{err}");
         // Original tree untouched.
         assert_eq!(f.read("makesdna/DNA_mesh_types.h"), DNA_ORIGINAL);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_and_dot_roots_apply_cleanly_while_symlink_above_root_refuses() {
+        use std::sync::Mutex;
+        static CWD_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = CWD_LOCK.lock().unwrap();
+        let orig_cwd = env::current_dir().unwrap();
+
+        // 1. Direct relative root (`source`)
+        let f_rel = Fixture::new();
+        let parent = f_rel.0.parent().unwrap();
+        let rel_name = f_rel.0.file_name().unwrap();
+        env::set_current_dir(parent).unwrap();
+        let res_rel = apply(Path::new(rel_name), false);
+        env::set_current_dir(&orig_cwd).unwrap();
+        assert!(res_rel.is_ok(), "relative root failed: {res_rel:?}");
+        assert!(f_rel.read("makesdna/DNA_mesh_types.h").contains("ME_NARWHAL_BOUNDARY_WIRES"));
+
+        // 2. Current directory root (`.`)
+        let f_dot = Fixture::new();
+        env::set_current_dir(&f_dot.0).unwrap();
+        let res_dot = apply(Path::new("."), false);
+        env::set_current_dir(&orig_cwd).unwrap();
+        assert!(res_dot.is_ok(), "dot root failed: {res_dot:?}");
+        assert!(f_dot.read("makesdna/DNA_mesh_types.h").contains("ME_NARWHAL_BOUNDARY_WIRES"));
+
+        // 3. Default relative path (`tools/blender-src/source/blender`)
+        let f_def = Fixture::new();
+        let def_base = f_def.0.parent().unwrap().join("default_cwd");
+        let def_target = def_base.join("tools/blender-src/source/blender");
+        fs::create_dir_all(def_target.parent().unwrap()).unwrap();
+        fs::rename(&f_def.0, &def_target).unwrap();
+        env::set_current_dir(&def_base).unwrap();
+        let (default_root, check_only) = parse_args(std::iter::empty::<String>()).unwrap();
+        assert!(!check_only);
+        let res_def = apply(&default_root, false);
+        env::set_current_dir(&orig_cwd).unwrap();
+        assert!(res_def.is_ok(), "default relative root failed: {res_def:?}");
+        assert!(fs::read_to_string(def_target.join("makesdna/DNA_mesh_types.h"))
+            .unwrap()
+            .contains("ME_NARWHAL_BOUNDARY_WIRES"));
+        let _ = fs::remove_dir_all(&def_base);
+
+        // 4. Symlinked ancestor above a relative root still refuses with zero writes
+        let f_sym = Fixture::new();
+        let sym_parent = f_sym.0.parent().unwrap();
+        let link_dir = sym_parent.join("link_above");
+        std::os::unix::fs::symlink(sym_parent, &link_dir).unwrap();
+        let rel_via_link = PathBuf::from("link_above").join(f_sym.0.file_name().unwrap());
+        env::set_current_dir(sym_parent).unwrap();
+        let err = apply(&rel_via_link, false).unwrap_err();
+        env::set_current_dir(&orig_cwd).unwrap();
+        let _ = fs::remove_file(&link_dir);
+        assert!(err.contains("symlinked root ancestor"), "{err}");
+        assert_eq!(f_sym.read("makesdna/DNA_mesh_types.h"), DNA_ORIGINAL);
     }
 
     #[test]
