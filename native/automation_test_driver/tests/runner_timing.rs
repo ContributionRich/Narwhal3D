@@ -331,10 +331,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
-// oldgeo: union with PR #534 (spike/test_tangent_circle.py) and PR #567 (spike/test_surface_mass.py).
+// oldgeo: union with PR #534 (spike/test_tangent_circle.py) PR #567 (spike/test_surface_mass.py) and PR #564 (spike/test_rectangle_plane_around_curve.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "47d4adfd0228137cf5cb2a303d5deebe1b8c3b6596181f5cd35d9b1c5ad61d99";
-const REVIEWED_ADDITIONS: [&str; 100] = [
+    "6c96b62f38b4c73325bc130addf672f4f2201e66a469a85c2853c1c2064b35d5";
+const REVIEWED_ADDITIONS: [&str; 101] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -630,6 +630,8 @@ fi
     r#"    run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
 "#,
     r#"    spike/test_surface_mass.py
+"#,
+    r#"    spike/test_rectangle_plane_around_curve.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
