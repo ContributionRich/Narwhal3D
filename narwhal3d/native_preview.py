@@ -174,7 +174,6 @@ def ellipsoid(args, cursor, plane, segments):
     return rows
 
 
-<<<<<<< HEAD
 _EXACT_MAX_DEGREE = 31
 _EXACT_MAX_CURVE_CVS = 1 << 20
 _EXACT_MAX_SURFACE_CVS = 1 << 22
@@ -266,19 +265,11 @@ def _exact_admission_binding():
     key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
     if _exact_admission_cache is not None and _exact_admission_cache[0] == key:
         return _exact_admission_cache[1]
-=======
-def _extrudesrf_binding():
-    global _extrudesrf_cache
-    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
-    if _extrudesrf_cache is not None and _extrudesrf_cache[0] == key:
-        return _extrudesrf_cache[1]
->>>>>>> refs/integration/898
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
             "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
-<<<<<<< HEAD
         if _exact_admission_cache is not None and _exact_admission_cache[0] == key:
             return _exact_admission_cache[1]
         try:
@@ -503,17 +494,12 @@ def _array_binding():
     with _lock:
         if _array_cache is not None and _array_cache[0] == key:
             return _array_cache[1]
-=======
-        if _extrudesrf_cache is not None and _extrudesrf_cache[0] == key:
-            return _extrudesrf_cache[1]
->>>>>>> refs/integration/898
         try:
             lib = C.CDLL(str(path))
             version = lib.narwhal_pure_core_abi_version
             version.argtypes, version.restype = [], C.c_uint32
             if version() != 1:
                 raise NativePreviewError("required preview ABI version mismatch")
-<<<<<<< HEAD
             fn = lib.narwhal_pure_core_preview_array_v1
             fn.argtypes = [
                 C.c_uint32,
@@ -594,7 +580,28 @@ def array_repeated_wires(wires, offsets, stage=ARRAY_STAGE_ACCEPT):
         s, e = prev * 3, end * 3
         rows.append(list(zip(out_vals[s:e:3], out_vals[s + 1:e:3], out_vals[s + 2:e:3])))
         prev = end
-=======
+    _native_calls += 1
+    return rows
+
+
+def _extrudesrf_binding():
+    global _extrudesrf_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _extrudesrf_cache is not None and _extrudesrf_cache[0] == key:
+        return _extrudesrf_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _extrudesrf_cache is not None and _extrudesrf_cache[0] == key:
+            return _extrudesrf_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
             fn = lib.narwhal_pure_core_preview_extrudesrf_v1
             fn.argtypes = [
                 C.POINTER(C.c_double), C.c_size_t,
@@ -699,6 +706,5 @@ def extrudesrf(edges, corners, direction, origin, cursor, *, both_sides=False):
         c0, c1 = prev * 3, stop * 3
         rows.append(list(zip(out_coords[c0:c1:3], out_coords[c0 + 1:c1:3], out_coords[c0 + 2:c1:3])))
         prev = stop
->>>>>>> refs/integration/898
     _native_calls += 1
     return rows

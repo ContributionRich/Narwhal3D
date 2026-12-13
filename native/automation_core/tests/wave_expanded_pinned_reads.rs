@@ -1236,3 +1236,72 @@ fn near_budget_present_row_plus_missing_row_and_oversized_first_row_preserve_ato
 
     close_session(h);
 }
+
+#[test]
+fn combined_receipt_and_pin_lifecycles_do_not_retain_live_authority() {
+    let doc = "combined-receipt-pin";
+    let b = binding(doc, true);
+    let c = doc_context(doc, &fp_r1(), 0);
+    let h = create_session(doc, true);
+    let tools = catalog::agent_definitions();
+    for name in ["narwhal_receipt_timeline", "narwhal_pinned_read"] {
+        assert_eq!(tools.iter().filter(|tool| tool.name == name).count(), 1);
+    }
+    let staged = rpc(
+        h,
+        json!({
+            "op": "external_modeling", "binding": b, "request_id": "combined_box",
+            "batch": {"label": "box_part", "steps": [{"id": "part", "name": "BoxPart",
+                "publish": true, "replace": null,
+                "action": {"op": "box", "origin": [0, 0, 0], "size": [10, 20, 30]}}]},
+            "context": c
+        }),
+    );
+    assert!(staged["ticket"].is_object(), "{staged}");
+    let plan = rpc(
+        h,
+        json!({"op": "open_pinned_read", "binding": b,
+        "object_ids": [ID_A, ID_B], "read_kinds": ["object_summary"],
+        "page_limit": 1, "context": c}),
+    );
+    assert_eq!(plan["status"], "chunk_plan");
+    let pin = plan["pin_id"].clone();
+    assert_eq!(
+        rpc(
+            h,
+            json!({"op": "commit_pinned_read_chunk", "binding": b,
+        "pin_id": pin, "rows": [summary_row(ID_A, "A")], "context": c})
+        )["status"],
+        "ok"
+    );
+    let before = rpc(h, json!({"op": "receipt_timeline"}));
+    assert_eq!(before["last_state"], "staged");
+    assert_eq!(before["committed_count"], 0);
+    assert_eq!(rpc(h, json!({"op": "cancel"}))["status"], "cancelled");
+    assert_eq!(
+        rpc(
+            h,
+            json!({"op": "begin_pinned_read_page", "binding": b,
+        "pin_id": pin, "cursor": 1, "context": c})
+        )["code"],
+        "unknown_pin"
+    );
+    let cancelled = rpc(h, json!({"op": "receipt_timeline"}));
+    assert_eq!(cancelled["last_state"], "cancelled");
+    assert_eq!(cancelled["committed_count"], 0);
+    assert_eq!(cancelled["live_authority"], false);
+    assert_eq!(
+        rpc(h, json!({"op": "reset", "binding": b}))["status"],
+        "reset"
+    );
+    assert_eq!(rpc(h, json!({"op": "receipt_timeline"}))["event_count"], 0);
+    assert_eq!(
+        rpc(
+            h,
+            json!({"op": "begin_pinned_read_page", "binding": b,
+        "pin_id": pin, "cursor": 1, "context": c})
+        )["code"],
+        "unknown_pin"
+    );
+    close_session(h);
+}

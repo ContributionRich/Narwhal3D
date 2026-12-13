@@ -938,7 +938,7 @@ fn test_04_curves100_fixture_pin_and_tamper_rejection() {
 // tracked near250 and snap200 captures, with tamper/truncation rejection.
 // ---------------------------------------------------------------------------
 fn near_snap_sha256_hex(input: &[u8]) -> String {
-    const near_snap_K: [u32; 64] = [
+    const NEAR_SNAP_K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
         0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
@@ -982,7 +982,7 @@ fn near_snap_sha256_hex(input: &[u8]) -> String {
             let temp1 = hh
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(near_snap_K[i])
+                .wrapping_add(NEAR_SNAP_K[i])
                 .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);

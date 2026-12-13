@@ -644,10 +644,10 @@
         "mutants": [
           "native/cdr_core/src/reader.rs padding-byte refusal text changed: frozen Python-reason parity check RED",
           "native/cdr_core/src/reader.rs non-curve refusal text changed: Rust unit tests RED",
-          "native/cdr_core/src/reader.rs MAX_DEPTH raised 256 -> 512: raw decoder and reader ABI fixed-depth tests RED",
           "narwhal3d/native_cdr.py explicit NARWHAL_CDR_CORE no longer exclusive: missing-library refusal check RED",
           "narwhal3d/cdr_reader.py library absence converted to CDRReadError: missing-library refusal check RED",
-          "narwhal3d/native_cdr.py narwhal_cdr_v15_read_error dropped from required exports: stale-library refusal check RED"
+          "narwhal3d/native_cdr.py narwhal_cdr_v15_read_error dropped from required exports: stale-library refusal check RED",
+          "native/cdr_core/src/reader.rs MAX_DEPTH raised 256 -> 512: raw decoder and reader ABI fixed-depth tests RED"
         ]
       },
       "issue": 12,
@@ -3483,7 +3483,6 @@
         ],
         "mutants": []
       },
-<<<<<<< HEAD
       "issue": 715,
       "note": "Pending foundation (#715): records the named retirement target only. This change retires 0 Python bytes; PlanarSrfCmd and bridge.make_planar_srf stay in production until equivalent real producer coverage and observed host mutations qualify activation, at which point the Python bodies are deleted and this entry is updated. bytes = the PlanarSrfCmd class block in commands.py (lines 7945-7977 at the implementation base)."
     },
@@ -3512,9 +3511,6 @@
       },
       "issue": 749,
       "note": "Inline retirement: deleted the Python repeated-wire displacement loop and ARRAY_PREVIEW_COPIES slice inside preview_array; preview_array remains as the host/command stage wrapper calling native_preview.array_repeated_wires fail-closed."
-=======
-      "issue": 312,
-      "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
     },
     {
       "id": "preview-extrudesrf-numerics",
@@ -3539,7 +3535,6 @@
       "issue": 748,
       "inline": true,
       "note": "Deleted inline Python signed-distance projection, BothSides shift helper, and corner connector assembly in preview_extrudesrf; host function retains only resolve/bridge.subobject_parts topology glue and _dir_mode axis-pick stage, calling narwhal_pure_core_preview_extrudesrf_v1 fail-closed."
->>>>>>> refs/integration/898
     }
   ]
 }
