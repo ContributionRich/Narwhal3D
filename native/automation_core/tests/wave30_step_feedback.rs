@@ -777,3 +777,288 @@ fn lifecycle_controls_and_ffi_dispatch_enforce_staleness_replay_tamper_and_cance
         .is_err()
     );
 }
+
+#[test]
+fn revision_privacy_boundary_rejects_nested_metadata_and_redacts_fingerprints_across_ffi_and_gate()
+{
+    let batch = abcd_batch();
+    let fp_before = "0123456789abcdef".repeat(4);
+    let fp_after_diff = "fedcba9876543210".repeat(4);
+
+    // 1. Nested metadata objects/arrays & path-like sentinels are rejected at both JSON-FFI and Gate::publication.
+    let bad_revisions = [
+        json!({
+            "document_session": DOC_A,
+            "metadata": {
+                "items": [{"path": "/Users/alice/secret/part.3dm"}]
+            }
+        }),
+        json!({
+            "document_session": DOC_A,
+            "metadata": {
+                "items": [{"path": "C:\\Users\\alice\\secret\\part.3dm"}]
+            }
+        }),
+        json!({
+            "document_session": {"nested": DOC_A}
+        }),
+        json!({
+            "document_session": DOC_A,
+            "units": ["mm"]
+        }),
+        json!({
+            "document_session": "/tmp/secret_doc.3dm",
+            "fingerprint": fp_before
+        }),
+        json!({
+            "document_session": DOC_A,
+            "fingerprint": "not-a-64-hex-digest"
+        }),
+        json!({}),
+    ];
+
+    let mut gate = Gate::default();
+    let ctx = context('a', 0);
+    let ticket = stage_and_consume(&mut gate, "privacy_reject_1", batch.clone(), &ctx);
+
+    for bad_rev in bad_revisions {
+        let receipt = json!({
+            "code": "modeling_publication_failed",
+            "reason": "solid_validation_failed",
+            "phase": "publishing",
+            "failed_step": "B",
+            "applied": false,
+            "rollback_confirmed": true,
+            "retry_safe": false,
+            "before_revision": bad_rev,
+            "after_revision": {"document_session": DOC_A, "fingerprint": fp_before}
+        });
+
+        let ffi_err = ffi_exchange(
+            0,
+            json!({
+                "op": "validate_modeling_error",
+                "batch": batch,
+                "tolerance": 0.001,
+                "output": receipt
+            }),
+        );
+        assert_eq!(ffi_err["status"], "failed", "{bad_rev}");
+        assert_eq!(
+            ffi_err["code"], "modeling_error_receipt_invalid",
+            "{bad_rev}"
+        );
+
+        assert_eq!(
+            gate.publication(&ticket, receipt, true).unwrap_err(),
+            "modeling_error_receipt_invalid",
+            "{bad_rev}"
+        );
+    }
+
+    // 2. Matching raw 64-char fingerprints confirm rollback locally, redact fingerprints from FFI & Gate ToolResult.
+    let matching_receipt = json!({
+        "code": "modeling_publication_failed",
+        "reason": "solid_validation_failed",
+        "phase": "publishing",
+        "failed_step": "B",
+        "applied": false,
+        "rollback_confirmed": true,
+        "retry_safe": false,
+        "before_revision": {
+            "document_session": DOC_A,
+            "fingerprint": fp_before,
+            "units": "mm",
+            "undo_top_serial": 0
+        },
+        "after_revision": {
+            "document_session": DOC_A,
+            "fingerprint": fp_before,
+            "units": "mm",
+            "undo_top_serial": 0
+        }
+    });
+
+    let ffi_ok = ffi_exchange(
+        0,
+        json!({
+            "op": "validate_modeling_error",
+            "batch": batch,
+            "tolerance": 0.001,
+            "output": matching_receipt
+        }),
+    );
+    assert_eq!(ffi_ok["status"], "modeling_error_checked");
+    assert_eq!(ffi_ok["rollback_state"], "rollback_confirmed");
+    assert_eq!(ffi_ok["output"]["applied"], false);
+    assert_eq!(ffi_ok["output"]["retry_safe"], false);
+    assert_eq!(
+        ffi_ok["output"]["before_revision"],
+        json!({"document_session": DOC_A, "units": "mm", "undo_top_serial": 0})
+    );
+    assert_eq!(
+        ffi_ok["output"]["after_revision"],
+        json!({"document_session": DOC_A, "units": "mm", "undo_top_serial": 0})
+    );
+    assert!(
+        ffi_ok["output"]["before_revision"]
+            .get("fingerprint")
+            .is_none()
+    );
+    assert!(
+        ffi_ok["output"]["after_revision"]
+            .get("fingerprint")
+            .is_none()
+    );
+    assert!(!serde_json::to_string(&ffi_ok).unwrap().contains(&fp_before));
+
+    // Ticket from step 1 remained Consumed after rejected publications and accepts the valid receipt now.
+    let recorded = gate.publication(&ticket, matching_receipt, true).unwrap();
+    assert_eq!(recorded["status"], "modeling_recorded");
+    assert_eq!(recorded["rollback_state"], "rollback_confirmed");
+
+    let canonical = gate.result(&ticket).unwrap();
+    assert!(canonical.is_error);
+    assert_eq!(canonical.output["applied"], false);
+    assert_eq!(canonical.output["rollback_confirmed"], true);
+    assert_eq!(canonical.output["retry_safe"], false);
+    assert_eq!(
+        canonical.output["before_revision"],
+        json!({"document_session": DOC_A, "units": "mm", "undo_top_serial": 0})
+    );
+    assert_eq!(
+        canonical.output["after_revision"],
+        json!({"document_session": DOC_A, "units": "mm", "undo_top_serial": 0})
+    );
+    assert!(
+        canonical.output["before_revision"]
+            .get("fingerprint")
+            .is_none()
+    );
+    assert!(
+        canonical.output["after_revision"]
+            .get("fingerprint")
+            .is_none()
+    );
+    assert!(
+        !serde_json::to_string(&canonical)
+            .unwrap()
+            .contains(&fp_before)
+    );
+    assert_eq!(
+        gate.local_error_fingerprints(&ticket),
+        Some((Some(fp_before.as_str()), Some(fp_before.as_str())))
+    );
+    gate.check_result(&owner(), &canonical).unwrap();
+
+    // Tampering a ToolResult to re-inject raw fingerprint must fail canonical Gate::check_result.
+    let mut reinjected = canonical.clone();
+    reinjected.output["before_revision"]["fingerprint"] = json!(fp_before);
+    assert_eq!(
+        gate.check_result(&owner(), &reinjected).unwrap_err(),
+        "modeling_result_mismatch"
+    );
+
+    // 3. Contradictory 64-char fingerprints degrade to rollback_unconfirmed + applied=null + retry_safe=false
+    //    while still stripping both raw fingerprints from JSON-FFI and Gate ToolResult.
+    let mismatch_receipt = json!({
+        "code": "modeling_publication_failed",
+        "reason": "exact_operation_or_publication_failed",
+        "phase": "publishing",
+        "failed_step": "B",
+        "applied": false,
+        "rollback_confirmed": true,
+        "retry_safe": false,
+        "before_revision": {
+            "document_session": DOC_A,
+            "fingerprint": fp_before,
+            "units": "mm",
+            "undo_top_serial": 0
+        },
+        "after_revision": {
+            "document_session": DOC_A,
+            "fingerprint": fp_after_diff,
+            "units": "mm",
+            "undo_top_serial": 0
+        }
+    });
+
+    let ffi_mismatch = ffi_exchange(
+        0,
+        json!({
+            "op": "validate_modeling_error",
+            "batch": batch,
+            "tolerance": 0.001,
+            "output": mismatch_receipt
+        }),
+    );
+    assert_eq!(ffi_mismatch["status"], "modeling_error_checked");
+    assert_eq!(ffi_mismatch["rollback_state"], "rollback_unconfirmed");
+    assert_eq!(ffi_mismatch["output"]["applied"], Value::Null);
+    assert_eq!(ffi_mismatch["output"]["rollback_confirmed"], false);
+    assert_eq!(ffi_mismatch["output"]["retry_safe"], false);
+    let ffi_mismatch_wire = serde_json::to_string(&ffi_mismatch).unwrap();
+    assert!(!ffi_mismatch_wire.contains(&fp_before));
+    assert!(!ffi_mismatch_wire.contains(&fp_after_diff));
+
+    let mismatch_ticket = stage_and_consume(&mut gate, "privacy_mismatch_1", batch.clone(), &ctx);
+    let mismatch_recorded = gate
+        .publication(&mismatch_ticket, mismatch_receipt, true)
+        .unwrap();
+    assert_eq!(mismatch_recorded["rollback_state"], "rollback_unconfirmed");
+    let mismatch_result = gate.result(&mismatch_ticket).unwrap();
+    assert!(mismatch_result.is_error);
+    assert_eq!(mismatch_result.output["applied"], Value::Null);
+    assert_eq!(mismatch_result.output["rollback_confirmed"], false);
+    assert_eq!(mismatch_result.output["retry_safe"], false);
+    assert!(
+        mismatch_result.output["before_revision"]
+            .get("fingerprint")
+            .is_none()
+    );
+    assert!(
+        mismatch_result.output["after_revision"]
+            .get("fingerprint")
+            .is_none()
+    );
+    let mismatch_wire = serde_json::to_string(&mismatch_result).unwrap();
+    assert!(!mismatch_wire.contains(&fp_before));
+    assert!(!mismatch_wire.contains(&fp_after_diff));
+    assert_eq!(
+        gate.local_error_fingerprints(&mismatch_ticket),
+        Some((Some(fp_before.as_str()), Some(fp_after_diff.as_str())))
+    );
+    gate.check_result(&owner(), &mismatch_result).unwrap();
+
+    // 4. Fingerprint-only revisions compute consistency locally and omit empty revision objects publicly.
+    let fp_only_ticket = stage_and_consume(&mut gate, "privacy_fponly_1", batch, &ctx);
+    let fp_only_recorded = gate
+        .publication(
+            &fp_only_ticket,
+            json!({
+                "code": "modeling_publication_failed",
+                "phase": "publishing",
+                "failed_step": "B",
+                "applied": false,
+                "rollback_confirmed": true,
+                "before_revision": {"fingerprint": fp_before},
+                "after_revision": {"fingerprint": fp_before}
+            }),
+            true,
+        )
+        .unwrap();
+    assert_eq!(fp_only_recorded["rollback_state"], "rollback_confirmed");
+    let fp_only_result = gate.result(&fp_only_ticket).unwrap();
+    assert!(fp_only_result.output.get("before_revision").is_none());
+    assert!(fp_only_result.output.get("after_revision").is_none());
+    assert!(
+        !serde_json::to_string(&fp_only_result)
+            .unwrap()
+            .contains(&fp_before)
+    );
+    assert_eq!(
+        gate.local_error_fingerprints(&fp_only_ticket),
+        Some((Some(fp_before.as_str()), Some(fp_before.as_str())))
+    );
+    gate.check_result(&owner(), &fp_only_result).unwrap();
+}

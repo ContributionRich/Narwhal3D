@@ -811,6 +811,7 @@ struct Record {
     state: State,
     result: Option<ToolResult>,
     require_planar: bool,
+    local_error_fingerprints: Option<(Option<String>, Option<String>)>,
 }
 #[derive(Default)]
 pub struct Gate {
@@ -949,6 +950,7 @@ impl Gate {
                 state,
                 result: None,
                 require_planar: self.require_planar,
+                local_error_fingerprints: None,
             },
         );
         Ok(result)
@@ -1104,6 +1106,10 @@ impl Gate {
         } else {
             let validated = crate::step_feedback::validate_error_receipt(&r.batch, output)?;
             r.state = State::Finished;
+            r.local_error_fingerprints = Some((
+                validated.local_before_fingerprint,
+                validated.local_after_fingerprint,
+            ));
             r.result = Some(ToolResult {
                 call_id: ticket.call_id.clone(),
                 output: validated.output,
@@ -1154,6 +1160,18 @@ impl Gate {
             return Err("modeling_result_mismatch");
         }
         Ok(())
+    }
+    pub fn local_error_fingerprints(
+        &self,
+        ticket: &Ticket,
+    ) -> Option<(Option<&str>, Option<&str>)> {
+        let r = self.records.get(&ticket.call_id)?;
+        if &r.ticket != ticket {
+            return None;
+        }
+        r.local_error_fingerprints
+            .as_ref()
+            .map(|(before, after)| (before.as_deref(), after.as_deref()))
     }
     pub(crate) fn has_in_flight(&self) -> bool {
         self.records.values().any(|r| r.state != State::Finished)

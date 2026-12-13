@@ -9,6 +9,9 @@ use std::collections::HashSet;
 
 const MAX_CODE_BYTES: usize = 96;
 const MAX_GUIDANCE_BYTES: usize = 512;
+const MAX_DOCUMENT_SESSION_BYTES: usize = 256;
+const MAX_UNITS_BYTES: usize = 64;
+const FINGERPRINT_HEX_LEN: usize = 64;
 const MAX_REVISION_BYTES: usize = 4_096;
 const MAX_RECEIPT_BYTES: usize = 48_000;
 const UNCONFIRMED_GUIDANCE: &str = "Rollback is unconfirmed and document state is unknown; inspect current objects before taking any action. Never replay this ticket.";
@@ -64,6 +67,38 @@ pub struct StepReport {
     pub steps: Vec<StepFeedbackEntry>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RawRevision {
+    #[serde(default)]
+    pub document_session: Option<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub units: Option<String>,
+    #[serde(default)]
+    pub undo_top_serial: Option<u64>,
+    #[serde(default)]
+    pub available: Option<bool>,
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RedactedRevision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_top_serial: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RawErrorReceipt {
@@ -85,9 +120,9 @@ pub struct RawErrorReceipt {
     #[serde(default)]
     pub guidance: Option<String>,
     #[serde(default)]
-    pub before_revision: Option<Value>,
+    pub before_revision: Option<RawRevision>,
     #[serde(default)]
-    pub after_revision: Option<Value>,
+    pub after_revision: Option<RawRevision>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +135,8 @@ pub struct ValidatedErrorReceipt {
     pub applied: Option<bool>,
     pub retry_safe: bool,
     pub step_report: StepReport,
+    pub local_before_fingerprint: Option<String>,
+    pub local_after_fingerprint: Option<String>,
     pub output: Value,
 }
 
@@ -158,27 +195,80 @@ fn guidance_suggests_retry_or_success(text: &str) -> bool {
         || lower.contains("submit a corrected")
 }
 
-fn valid_revision_value(value: &Value) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-    let Ok(encoded) = serde_json::to_vec(value) else {
-        return false;
-    };
-    if encoded.len() > MAX_REVISION_BYTES {
-        return false;
+fn valid_bounded_token(text: &str, max_bytes: usize) -> bool {
+    !text.is_empty()
+        && text.trim() == text
+        && text.len() <= max_bytes
+        && !text.chars().any(char::is_control)
+        && !contains_path_like(text)
+}
+
+fn valid_fingerprint(text: &str) -> bool {
+    text.len() == FINGERPRINT_HEX_LEN && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl RedactedRevision {
+    fn is_empty(&self) -> bool {
+        self.document_session.is_none()
+            && self.units.is_none()
+            && self.undo_top_serial.is_none()
+            && self.available.is_none()
+            && self.code.is_none()
     }
-    for (k, v) in obj {
-        if k.is_empty() || k.len() > 64 || k.chars().any(char::is_control) {
+}
+
+impl RawRevision {
+    fn is_empty(&self) -> bool {
+        self.document_session.is_none()
+            && self.fingerprint.is_none()
+            && self.units.is_none()
+            && self.undo_top_serial.is_none()
+            && self.available.is_none()
+            && self.code.is_none()
+    }
+
+    fn validate(&self) -> bool {
+        if self.is_empty() {
             return false;
         }
-        if let Some(s) = v.as_str()
-            && (s.chars().any(char::is_control) || contains_path_like(s))
+        if let Some(ref session) = self.document_session
+            && !valid_bounded_token(session, MAX_DOCUMENT_SESSION_BYTES)
         {
             return false;
         }
+        if let Some(ref fp) = self.fingerprint
+            && !valid_fingerprint(fp)
+        {
+            return false;
+        }
+        if let Some(ref units) = self.units
+            && !valid_bounded_token(units, MAX_UNITS_BYTES)
+        {
+            return false;
+        }
+        if let Some(ref code) = self.code
+            && !valid_named_code(code)
+        {
+            return false;
+        }
+        serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= MAX_REVISION_BYTES)
     }
-    true
+
+    /// Project only provider-safe fields; local document fingerprints stay out of ToolResult.
+    fn redact(&self) -> Option<RedactedRevision> {
+        let redacted = RedactedRevision {
+            document_session: self.document_session.clone(),
+            units: self.units.clone(),
+            undo_top_serial: self.undo_top_serial,
+            available: self.available,
+            code: self.code.clone(),
+        };
+        if redacted.is_empty() {
+            None
+        } else {
+            Some(redacted)
+        }
+    }
 }
 
 fn implied_phase(code: &str) -> Option<ExecutionPhase> {
@@ -191,21 +281,38 @@ fn implied_phase(code: &str) -> Option<ExecutionPhase> {
     }
 }
 
-fn revisions_contradict_rollback(before: Option<&Value>, after: Option<&Value>) -> bool {
-    if let Some(after_obj) = after
-        && after_obj.get("available") == Some(&Value::Bool(false))
-    {
-        return true;
-    }
-    if let (Some(before_obj), Some(after_obj)) = (before, after) {
-        let before_fp = before_obj.get("fingerprint").and_then(Value::as_str);
-        let after_fp = after_obj.get("fingerprint").and_then(Value::as_str);
-        match (before_fp, after_fp) {
-            (Some(bf), Some(af)) if !bf.is_empty() && bf == af => {}
-            _ => return true,
+fn revisions_contradict_rollback(
+    before: Option<&RawRevision>,
+    after: Option<&RawRevision>,
+) -> bool {
+    match (before, after) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some(b), Some(a)) => {
+            if b.available == Some(false) || a.available == Some(false) {
+                return true;
+            }
+            if !matches!((&b.fingerprint, &a.fingerprint), (Some(bf), Some(af)) if bf == af) {
+                return true;
+            }
+            if let (Some(bs), Some(as_)) = (&b.document_session, &a.document_session)
+                && bs != as_
+            {
+                return true;
+            }
+            if let (Some(bu), Some(au)) = (&b.units, &a.units)
+                && bu != au
+            {
+                return true;
+            }
+            if let (Some(bu), Some(au)) = (b.undo_top_serial, a.undo_top_serial)
+                && bu != au
+            {
+                return true;
+            }
+            false
         }
     }
-    false
 }
 
 fn determine_rollback_state(raw: &RawErrorReceipt, phase: ExecutionPhase) -> RollbackState {
@@ -339,6 +446,13 @@ pub fn validate_error_receipt(
     batch: &Batch,
     output: Value,
 ) -> Result<ValidatedErrorReceipt, &'static str> {
+    if serde_json::to_vec(&output)
+        .map_err(|_| "modeling_error_receipt_invalid")?
+        .len()
+        > MAX_RECEIPT_BYTES
+    {
+        return Err("modeling_receipt_budget");
+    }
     let had_failed_step_key = output
         .as_object()
         .is_some_and(|obj| obj.contains_key("failed_step"));
@@ -367,12 +481,12 @@ pub fn validate_error_receipt(
         return Err("modeling_error_receipt_invalid");
     }
     if let Some(ref before) = raw.before_revision
-        && !valid_revision_value(before)
+        && !before.validate()
     {
         return Err("modeling_error_receipt_invalid");
     }
     if let Some(ref after) = raw.after_revision
-        && !valid_revision_value(after)
+        && !after.validate()
     {
         return Err("modeling_error_receipt_invalid");
     }
@@ -384,6 +498,7 @@ pub fn validate_error_receipt(
         (None, None) => ExecutionPhase::Unknown,
     };
 
+    // Evaluate rollback consistency locally before redacting fingerprints out of public output.
     let rollback_state = determine_rollback_state(&raw, phase);
     let rollback_confirmed = rollback_state == RollbackState::RollbackConfirmed;
     let applied = if rollback_confirmed {
@@ -392,6 +507,17 @@ pub fn validate_error_receipt(
         None
     };
     let retry_safe = false;
+
+    let local_before_fingerprint = raw
+        .before_revision
+        .as_ref()
+        .and_then(|rev| rev.fingerprint.clone());
+    let local_after_fingerprint = raw
+        .after_revision
+        .as_ref()
+        .and_then(|rev| rev.fingerprint.clone());
+    let before_redacted = raw.before_revision.as_ref().and_then(RawRevision::redact);
+    let after_redacted = raw.after_revision.as_ref().and_then(RawRevision::redact);
 
     let guidance = match raw.guidance {
         Some(g)
@@ -435,11 +561,17 @@ pub fn validate_error_receipt(
     if let Some(ref g) = guidance {
         map.insert("guidance".into(), Value::String(g.clone()));
     }
-    if let Some(ref br) = raw.before_revision {
-        map.insert("before_revision".into(), br.clone());
+    if let Some(ref br) = before_redacted {
+        map.insert(
+            "before_revision".into(),
+            serde_json::to_value(br).map_err(|_| "modeling_error_receipt_invalid")?,
+        );
     }
-    if let Some(ref ar) = raw.after_revision {
-        map.insert("after_revision".into(), ar.clone());
+    if let Some(ref ar) = after_redacted {
+        map.insert(
+            "after_revision".into(),
+            serde_json::to_value(ar).map_err(|_| "modeling_error_receipt_invalid")?,
+        );
     }
     map.insert(
         "step_report".into(),
@@ -464,6 +596,8 @@ pub fn validate_error_receipt(
         applied,
         retry_safe,
         step_report,
+        local_before_fingerprint,
+        local_after_fingerprint,
         output: normalized_output,
     })
 }
