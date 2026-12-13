@@ -20,7 +20,7 @@ _CURVE_DETAIL_PAGE_CODES = frozenset((
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities', 'narwhal.compare_candidates', 'narwhal.select', 'narwhal.curve_detail_page', 'narwhal.clearance_report', 'narwhal.surface_samples', 'narwhal.section_curve_family'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities', 'narwhal.compare_candidates', 'narwhal.select', 'narwhal.curve_detail_page', 'narwhal.clearance_report', 'narwhal.surface_samples', 'narwhal.section_curve_family', 'narwhal.loft_input_report'))
     def __init__(self, app, version, document_session, scope_check, *, library_path=None):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -222,6 +222,13 @@ class ModelingReader:
         if tool == 'narwhal.surface_samples':
             try:
                 result = sample_surface(self._app, self._workflow, self._document_session, **arguments)
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.loft_input_report':
+            try:
+                result = loft_input_report(self._app, self._workflow, self._document_session, **arguments)
                 self._scope_check()
                 return result
             except Exception:
@@ -937,6 +944,57 @@ def sample_surface(app, workflow, document_session, object_id, uv_pairs):
         normalized_uvs=plan['normalized_uvs'],
         raw_samples=raw_samples,
         units=app.model.unit_system(),
+    ))
+
+
+def loft_input_report(app, workflow, document_session, sections, sample_count=16):
+    """Compose existing SDK curve inspection/sample getters; Rust builds the report."""
+    import rhino3dm as r3
+    ai_assistant.WorkflowSession._main_thread()
+    before = context(app, document_session)
+    observations = []
+    for oid in sections:
+        obj = app.model.file.Objects.FindId(oid)
+        if obj is None:
+            observations.append(dict(object_id=oid, found=False))
+            continue
+        geom = obj.Geometry
+        is_mesh = isinstance(geom, r3.Mesh)
+        is_curve = isinstance(geom, r3.Curve) and bool(geom.IsValid)
+        if not is_curve:
+            observations.append(dict(
+                object_id=oid, found=True, proxy_only=is_mesh,
+                geometry_type=type(geom).__name__, is_curve=False,
+                valid=bool(geom is not None and geom.IsValid),
+            ))
+            continue
+        inspected = inspect_object(app, oid, surface_net=False)
+        sampled = sample_curve(app, oid, sample_count, 0.0, 1.0)
+        nurbs_info = inspected.get('nurbs') or {}
+        detail_unavailable = not nurbs_info.get('available', True)
+        observations.append(dict(
+            object_id=oid,
+            found=True,
+            proxy_only=False,
+            geometry_type=inspected.get('type'),
+            is_curve=True,
+            valid=bool(inspected.get('valid', False)),
+            closed=bool(sampled['closed']),
+            planar=bool(sampled['planar']),
+            degree=int(sampled['degree']),
+            control_point_count=int(sampled['control_point_count']),
+            detail_unavailable=detail_unavailable,
+            detail_unavailable_reason=(nurbs_info.get('code') if detail_unavailable else None),
+            samples=[dict(fraction=row[0], point=row[1], tangent=row[2]) for row in sampled['samples']],
+        ))
+    after = context(app, document_session)
+    return workflow._exchange(dict(
+        op='loft_input_report',
+        sections=list(sections),
+        sample_count=sample_count,
+        before=before,
+        after=after,
+        observations=observations,
     ))
 
 

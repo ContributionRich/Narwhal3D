@@ -333,6 +333,7 @@ fn malformed_inspection_arguments_are_canonical_and_recoverable() {
         "narwhal_curve_detail_page",
         "narwhal_surface_samples",
         "narwhal_section_curve_family",
+        "narwhal_loft_input_report",
     ] {
         let b = binding();
         let mut c = Conversation::new(1, b.clone()).unwrap();

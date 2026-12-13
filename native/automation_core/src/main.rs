@@ -42,6 +42,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.curve_detail_page"
                 | "narwhal.surface_samples"
                 | "narwhal.section_curve_family"
+                | "narwhal.loft_input_report"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -140,6 +141,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.section_curve_family",
                 "Compile 2..8 section curves specified by explicit homogeneous control rows, shared degree and openNURBS knot vector, plus section translations into a draft narwhal.model Batch. Draft only: never approves, stages or publishes.",
+            ),
+            (
+                "narwhal.loft_input_report",
+                "Read-only loft preparation report for 2..16 explicit curve UUIDs in owner-specified order with endpoints, closure, degree, and bounded sample orientation evidence. Never auto-reverses, reorders, moves seams, or runs a loft.",
             ),
             (
                 "narwhal.frame",

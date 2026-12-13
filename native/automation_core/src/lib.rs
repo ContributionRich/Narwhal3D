@@ -24,6 +24,7 @@ pub mod http_transport;
 pub mod impact_report;
 pub mod inspection_requests;
 pub mod json;
+pub mod loft_input_report;
 pub mod mcp_launch_resolution;
 pub mod modeling;
 pub mod modeling_cancel;
@@ -425,6 +426,37 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             &approved_replacements,
         );
     }
+    if let Input::LoftInputReport {
+        sections,
+        sample_count,
+        before,
+        after,
+        observations,
+    } = request
+    {
+        let count = sample_count.unwrap_or(loft_input_report::DEFAULT_SAMPLE_COUNT);
+        let pinned =
+            loft_input_report::build_report(&sections, count, &before, &after, &observations)?;
+        let pin = pinned.pin().clone();
+        let mut output = pinned.report;
+        if handle != 0 {
+            let mut sessions = SESSIONS
+                .get_or_init(|| {
+                    Mutex::new(Sessions {
+                        next: 1,
+                        items: HashMap::new(),
+                    })
+                })
+                .lock()
+                .map_err(|_| "backend_unavailable")?;
+            let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
+            let report_id = conversation.record_loft_input_report_pin(pin);
+            if let Some(obj) = output.as_object_mut() {
+                obj.insert("report_id".into(), json!(report_id));
+            }
+        }
+        return Ok(output);
+    }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
     }
@@ -573,6 +605,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         Input::ProviderLimitRecovery { enabled } => conversation.provider_limit_recovery(enabled),
         Input::CompatibleShortReasoning { enabled } => {
             conversation.compatible_short_reasoning(enabled)
+        }
+        Input::VerifyLoftInputReportFreshness { report_id, current } => {
+            conversation.verify_loft_input_report_freshness(&report_id, &current)
         }
         Input::ExternalModeling {
             binding,
