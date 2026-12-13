@@ -3864,6 +3864,29 @@
       },
       "issue": 827,
       "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+    },
+    {
+      "id": "ui-snap-marker-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_snap_marker"
+      ],
+      "bytes": 462,
+      "native_adapter": "narwhal3d/native_snap_marker.py",
+      "native_replacement": "native/ui_core/src/ui_snap_marker.rs snap_marker, narwhal_ui_snap_marker_build (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_snap_marker delegates fail-closed to narwhal_ui_core via narwhal3d/native_snap_marker.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_snap_marker.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_snap_marker.rs final closing-edge append deleted (c3->c0): literal_control_100_50_h4_ordered_eight_endpoints_and_baseline RED with 6 endpoints instead of 8"
+        ]
+      },
+      "issue": 822,
+      "inline": true,
+      "note": "Deleted inline Python 4-corner/8-endpoint outline loop, pane-isolation check, and label-baseline (x + h + 4, y + h - 2) computation inside draw_snap_marker; draw_snap_marker now calls narwhal_ui_snap_marker_build fail-closed through narwhal3d/native_snap_marker.py and keeps only host bpy/bpy_extras/gpu/BLF reads and drawing. Linux/Blender PIXI GUI verification remains to be run on a Blender host."
     }
   ]
 }

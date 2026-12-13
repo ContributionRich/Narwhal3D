@@ -212,6 +212,8 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_scale_compute',
  'narwhal_ui_sidebar_layout_abi',
  'narwhal_ui_sidebar_layout_query',
+ 'narwhal_ui_snap_marker_abi',
+ 'narwhal_ui_snap_marker_build',
  'narwhal_ui_statusbar_abi',
  'narwhal_ui_statusbar_eval',
  'narwhal_ui_text_caret_xy',
@@ -254,6 +256,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/grid_render.rs', 'src/grid_render_ffi.rs', 'src/grid_render_tests.rs',
     'src/sidebar_layout.rs', 'src/sidebar_layout_ffi.rs', 'src/sidebar_layout_tests.rs',
     'src/grid_settings.rs', 'src/grid_settings_ffi.rs', 'src/grid_settings_tests.rs',
+    'src/ui_snap_marker.rs', 'tests/ui_snap_marker.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
     'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
@@ -460,6 +463,10 @@ lib.narwhal_ui_sidebar_layout_abi.argtypes = []
 lib.narwhal_ui_sidebar_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_sidebar_layout_abi() != 1:
     raise RuntimeError("ui-core sidebar_layout ABI mismatch")
+lib.narwhal_ui_snap_marker_abi.argtypes = []
+lib.narwhal_ui_snap_marker_abi.restype = c.c_uint32
+if lib.narwhal_ui_snap_marker_abi() != 1:
+    raise RuntimeError("ui-core snap_marker ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:
