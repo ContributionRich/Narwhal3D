@@ -286,6 +286,9 @@ try:
           and native_selection._dynamic_snap_pack_cache["packed"] is packed_first,
           "immutable intersection polylines reuse their packed f64 buffer",
           repr(intersections))
+    # Adapter-only refusal: declined before the native call, so Rust cannot reach it.
+    check(native_selection.intersection_points(packed_lines, -1.0) is None,
+          "invalid intersection tolerance is declined (None)")
     check(native_selection.perpendicular_tangent_points(
         packed_lines, (False,), (4.0, 3.0, 0.0)) is None,
           "invalid Perp/Tan target metadata is declined (None)")
