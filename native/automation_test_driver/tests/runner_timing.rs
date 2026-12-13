@@ -626,7 +626,7 @@ fi
     fi
 "#,
     r#"    run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
-"#,    // PR #593: PlaneThroughPt suite.
+"#, // PR #593: PlaneThroughPt suite.
     r#"    spike/test_plane_through_pt.py
 "#,
     // PR #593 follow-up: actual-document PlaneThroughPt Blender suite.

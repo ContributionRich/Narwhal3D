@@ -3675,11 +3675,21 @@ mod tests {
         );
         let fstart = fillet_primitives_ext(arc, line_start, 1.0, 1e-7, EXTEND_ARCS_LINE)
             .expect("ExtendArcsBy=Line fillet at arc start must succeed");
-        assert_pt_close(fstart.centre, [11.0, -4.0, 0.0], 1e-9, "start-ext fillet centre");
+        assert_pt_close(
+            fstart.centre,
+            [11.0, -4.0, 0.0],
+            1e-9,
+            "start-ext fillet centre",
+        );
         assert_pt_close(fstart.ta3, [10.0, -4.0, 0.0], 1e-9, "start-ext fillet ta3");
         assert_pt_close(fstart.tb3, [11.0, -5.0, 0.0], 1e-9, "start-ext fillet tb3");
         assert_eq!(fstart.ext_mode_a, EXT_MODE_ARC_START_LINE);
-        assert_pt_close(fstart.ext_anchor_a, [10.0, 0.0, 0.0], 1e-12, "start-ext anchor");
+        assert_pt_close(
+            fstart.ext_anchor_a,
+            [10.0, 0.0, 0.0],
+            1e-12,
+            "start-ext anchor",
+        );
         assert_eq!(fstart.ext_mode_b, EXT_MODE_NONE);
 
         let cstart = chamfer_primitives_ext(arc, line_start, 1.0, 1.0, 1e-7, EXTEND_ARCS_LINE)
@@ -3687,7 +3697,12 @@ mod tests {
         assert_pt_close(cstart.pa3, [10.0, -4.0, 0.0], 1e-9, "start-ext chamfer pa3");
         assert_pt_close(cstart.pb3, [11.0, -5.0, 0.0], 1e-9, "start-ext chamfer pb3");
         assert_eq!(cstart.ext_mode_a, EXT_MODE_ARC_START_LINE);
-        assert_pt_close(cstart.ext_anchor_a, [10.0, 0.0, 0.0], 1e-12, "start-ext chamfer anchor");
+        assert_pt_close(
+            cstart.ext_anchor_a,
+            [10.0, 0.0, 0.0],
+            1e-12,
+            "start-ext chamfer anchor",
+        );
         assert_eq!(cstart.ext_mode_b, EXT_MODE_NONE);
     }
 
