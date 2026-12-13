@@ -36,6 +36,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.recipe_lineage"
                 | "narwhal.surface_net_variation"
                 | "narwhal.reconcile_resume"
+                | "narwhal.compare_candidates"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -118,6 +119,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.reconcile_resume",
                 "Read-only reconciliation report comparing a stale resume capsule's retained object IDs and historical receipts against explicitly authorized current reads. Never bypasses resume refusal or carries authority.",
+            ),
+            (
+                "narwhal.compare_candidates",
+                "Compare two strictly validated modeling batches without executing, staging, or approving either. Returns per-step field changes, references, and published/replaced UUID sets. Syntactic equality never claims geometric equivalence.",
             ),
             (
                 "narwhal.frame",

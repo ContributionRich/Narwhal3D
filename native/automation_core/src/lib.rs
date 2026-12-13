@@ -4,6 +4,7 @@ pub mod approval_lifecycle;
 pub mod box_action;
 pub mod candidate_workspace;
 
+pub mod candidate_diff;
 pub mod capability_manifest;
 pub mod catalog;
 pub mod clarified_parameters;
@@ -294,6 +295,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::SurfaceNetVariation { request } = request {
         return surface_net_variation::author_draft(&request);
+    }
+    if let Input::CompareCandidates { base, candidate } = request {
+        return candidate_diff::compare(&base, &candidate);
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());

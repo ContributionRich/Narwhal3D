@@ -983,6 +983,7 @@ impl Conversation {
                                 | "narwhal_draft"
                                 | "narwhal_parameter_template"
                                 | "narwhal_parameter_answers"
+                                | "narwhal_compare_candidates"
                         )
                     {
                         return Err(code);
@@ -1857,6 +1858,9 @@ impl Conversation {
             return Ok(
                 json!({"kind":"clarified_parameter_answers","call_id":call_id,"arguments":call.arguments}),
             );
+        }
+        if call.name == "narwhal_compare_candidates" {
+            return Ok(json!({"kind":"candidate_diff","arguments":call.arguments}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -2912,6 +2916,10 @@ pub enum Input {
     SummarizeRecipeLineage(crate::recipe_lineage::LineageInput),
     SurfaceNetVariation {
         request: crate::surface_net_variation::VariationRequest,
+    },
+    CompareCandidates {
+        base: crate::modeling::Batch,
+        candidate: crate::modeling::Batch,
     },
     Activity {
         status: String,
@@ -4201,7 +4209,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 33);
         assert!(
             tools
                 .iter()

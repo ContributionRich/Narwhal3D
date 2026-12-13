@@ -105,6 +105,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
 
     tools.push(ToolDefinition{name:"narwhal_capabilities".into(),description:"Read the versioned capability manifest: catalog vs host admission, schema-generated modeling variants, digest, limits, blockers, local-review need. Read-only; no authority, no arbitrary commands.".into(),parameters:crate::capability_manifest::schema()});
     tools.push(crate::negative_space_design::definition());
+    tools.push(ToolDefinition{name:"narwhal_compare_candidates".into(),description:"Compare two validated narwhal_model batches without executing, staging, or approving either; syntactic diff only.".into(),parameters:crate::candidate_diff::schema()});
     tools
 }
 pub fn frame_schema() -> Value {
@@ -154,7 +155,10 @@ pub fn validate_measurement(args: &Map<String, Value>) -> Result<(), &'static st
 /// request ceiling. They remain in compact discovery, per-tool schema lookup
 /// and explicit negotiated subsets; every consent/approval gate is unchanged.
 /// Adding a specialist tool means listing it here, never raising the ceiling.
-pub const SUBSET_ONLY_TOOLS: &[&str] = &[crate::capability_manifest::TOOL_NAME];
+pub const SUBSET_ONLY_TOOLS: &[&str] = &[
+    crate::capability_manifest::TOOL_NAME,
+    "narwhal_compare_candidates",
+];
 
 /// Current agent surface. Legacy Box/proposal/plan schemas remain available to
 /// explicit compatibility callers, but must not constrain a new modeling agent.
@@ -180,6 +184,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_parameter_answers"
                         | "narwhal_capabilities"
                         | "narwhal_negative_space_design"
+                        | "narwhal_compare_candidates"
                 )
         })
         .collect()
@@ -196,7 +201,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 26);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -353,6 +358,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_parameter_answers" {
         return crate::clarified_parameters::validate_answers_args(&call.arguments);
+    }
+    if call.name == "narwhal_compare_candidates" {
+        return crate::candidate_diff::validate_conversation_args(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);
