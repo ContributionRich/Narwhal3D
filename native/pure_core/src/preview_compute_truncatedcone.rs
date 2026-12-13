@@ -239,6 +239,9 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_truncatedcone_v1(
     offsets_capacity: usize,
     metadata: *mut TruncatedConePreviewMetaV1,
 ) -> i32 {
+    if positions_capacity > MAX_POSITIONS_CAPACITY || offsets_capacity > MAX_OFFSETS_CAPACITY {
+        return -2;
+    }
     if !crate::raw_span_is_valid(metadata.cast_const(), 1)
         || !crate::raw_span_is_valid(data, data_len)
         || !crate::raw_span_is_valid(positions.cast_const(), positions_capacity)
@@ -265,9 +268,6 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_truncatedcone_v1(
         return -1;
     }
 
-    if positions_capacity > MAX_POSITIONS_CAPACITY || offsets_capacity > MAX_OFFSETS_CAPACITY {
-        return -2;
-    }
     if data_len != INPUT_LEN {
         return -2;
     }
