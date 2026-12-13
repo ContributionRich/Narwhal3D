@@ -931,7 +931,10 @@ impl Conversation {
         request_id: String,
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
-        self.external_exports.lookup(&owner, &request_id)
+        let mut lookup = self.external_exports.lookup(&owner, &request_id)?;
+        let advice = crate::retry_guidance::for_export_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
     }
     fn external_visual_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
         if binding != &self.binding || !binding.allow_reads {
@@ -1005,7 +1008,110 @@ impl Conversation {
         request_id: String,
     ) -> Result<Value, &'static str> {
         let owner = self.external_visual_owner(&binding)?;
-        self.external_visuals.lookup(&owner, &request_id)
+        let mut lookup = self.external_visuals.lookup(&owner, &request_id)?;
+        let advice = crate::retry_guidance::for_visual_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
+    }
+    pub fn resolve_retry_guidance(
+        &self,
+        binding: Binding,
+        domain: crate::retry_guidance::Domain,
+        request_id: Option<String>,
+        status: Option<String>,
+        code: Option<String>,
+        is_error: bool,
+    ) -> Result<Value, &'static str> {
+        let mut input = crate::retry_guidance::AdviceInput {
+            domain,
+            request_id: request_id.clone(),
+            publication: crate::retry_guidance::PublicationState::NotStaged,
+            status,
+            code,
+            outcome: None,
+            is_error,
+            provider_hint: None,
+        };
+        input.validate()?;
+        let stale_code = match domain {
+            crate::retry_guidance::Domain::Modeling => "modeling_context_stale",
+            crate::retry_guidance::Domain::Export => "export_context_stale",
+            crate::retry_guidance::Domain::Visual => "visual_context_stale",
+            crate::retry_guidance::Domain::Read => "context_stale",
+        };
+        if binding != self.binding
+            || (matches!(
+                domain,
+                crate::retry_guidance::Domain::Export | crate::retry_guidance::Domain::Visual
+            ) && !binding.allow_reads)
+        {
+            input.publication = crate::retry_guidance::PublicationState::NotApplied;
+            input.status = Some("refused".into());
+            input.code = Some(stale_code.into());
+            input.is_error = true;
+            let advice = crate::retry_guidance::classify(&input)?;
+            return Ok(json!({"status": "retry_guidance", "advice": advice}));
+        }
+        let Some(id) = request_id else {
+            let advice = crate::retry_guidance::classify(&input)?;
+            return Ok(json!({"status": "retry_guidance", "advice": advice}));
+        };
+        let refused = |input: &mut crate::retry_guidance::AdviceInput, refused_code: &str| {
+            input.publication = crate::retry_guidance::PublicationState::NotApplied;
+            input.status = Some("refused".into());
+            input.code = Some(refused_code.into());
+            input.is_error = true;
+        };
+        let advice = match domain {
+            crate::retry_guidance::Domain::Modeling => {
+                if let Some(lookup) = self.modeling.peek_lookup(&id) {
+                    if lookup.get("status").and_then(Value::as_str) == Some("consumed") {
+                        input.publication =
+                            crate::retry_guidance::PublicationState::ConsumedUnknown;
+                        input.status = Some("pending".into());
+                        input.code = None;
+                        input.is_error = false;
+                        crate::retry_guidance::classify(&input)?
+                    } else {
+                        crate::retry_guidance::for_modeling_lookup(&id, &lookup)
+                    }
+                } else if self.used_call_ids.contains(&id) {
+                    refused(&mut input, "modeling_call_replayed");
+                    crate::retry_guidance::classify(&input)?
+                } else {
+                    crate::retry_guidance::classify(&input)?
+                }
+            }
+            crate::retry_guidance::Domain::Export => {
+                let owner = self.external_export_owner(&binding)?;
+                match self.external_exports.lookup(&owner, &id) {
+                    Ok(lookup) => crate::retry_guidance::for_export_lookup(&id, &lookup),
+                    Err("export_not_found") => {
+                        if self.used_call_ids.contains(&id) {
+                            refused(&mut input, "export_replayed_or_budget");
+                        }
+                        crate::retry_guidance::classify(&input)?
+                    }
+                    Err(err) => {
+                        refused(&mut input, err);
+                        crate::retry_guidance::classify(&input)?
+                    }
+                }
+            }
+            crate::retry_guidance::Domain::Visual => {
+                let owner = self.external_visual_owner(&binding)?;
+                match self.external_visuals.peek_lookup(&owner, &id) {
+                    Ok(lookup) => crate::retry_guidance::for_visual_lookup(&id, &lookup),
+                    Err("visual_not_found") => crate::retry_guidance::classify(&input)?,
+                    Err(err) => {
+                        refused(&mut input, err);
+                        crate::retry_guidance::classify(&input)?
+                    }
+                }
+            }
+            crate::retry_guidance::Domain::Read => crate::retry_guidance::classify(&input)?,
+        };
+        Ok(json!({"status": "retry_guidance", "advice": advice}))
     }
     pub fn external_modeling_result(
         &mut self,
@@ -1015,9 +1121,12 @@ impl Conversation {
         if binding != self.binding {
             return Err("modeling_context_stale");
         }
-        let out = self.modeling.lookup(&request_id);
+        let lookup = self.modeling.lookup(&request_id);
         self.sync_receipt_timeline();
-        out
+        let mut lookup = lookup?;
+        let advice = crate::retry_guidance::for_modeling_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
     }
     pub fn modeling_mode(&mut self, mode: crate::modeling::Mode) -> Result<Value, &'static str> {
         self.modeling.set_mode(mode)
@@ -1109,7 +1218,9 @@ impl Conversation {
     }
     pub fn modeling_result(&self, ticket: crate::modeling::Ticket) -> Result<Value, &'static str> {
         self.modeling_binding(&self.binding, &ticket.owner)?;
-        Ok(json!({"status":"modeling_result","result":self.modeling.result(&ticket)?}))
+        let result = self.modeling.result(&ticket)?;
+        let advice = crate::retry_guidance::for_tool_result("narwhal_model", &result);
+        Ok(json!({"status":"modeling_result","result":result,"recovery_advice":advice}))
     }
     pub fn decide_visual(
         &mut self,
@@ -1150,7 +1261,10 @@ impl Conversation {
             .find(|c| c.id == call_id)
             .ok_or("unknown_call")?;
         if let Some(result) = self.modeling_failures.get(call_id) {
-            return Ok(json!({"kind":"result","output":result.output,"is_error":true}));
+            let advice = crate::retry_guidance::for_tool_result(&call.name, result);
+            return Ok(
+                json!({"kind":"result","output":result.output,"is_error":true,"recovery_advice":advice}),
+            );
         }
         if call.name == "narwhal_verify" {
             let input: crate::verification::ToolRequest =
@@ -1737,11 +1851,30 @@ impl Conversation {
             self.review_book.observe_read(token.request, call, result);
             self.review_book.mark_result_recorded(&token, &call.id);
         }
+        let recovery_advice: Vec<_> = reply
+            .tool_calls
+            .iter()
+            .zip(&results)
+            .filter(|(call, result)| {
+                result.is_error
+                    || matches!(
+                        call.name.as_str(),
+                        "narwhal_model" | "narwhal_export" | "narwhal_capture_view"
+                    )
+            })
+            .map(|(call, result)| crate::retry_guidance::for_tool_result(&call.name, result))
+            .collect();
         self.history.extend(messages);
         self.visual_permits.clear();
         self.verified_outputs.clear();
         self.calls = None;
-        Ok(json!({"status":"tool_results_recorded","count":results.len()}))
+        if recovery_advice.is_empty() {
+            Ok(json!({"status":"tool_results_recorded","count":results.len()}))
+        } else {
+            Ok(
+                json!({"status":"tool_results_recorded","count":results.len(),"recovery_advice":recovery_advice}),
+            )
+        }
     }
 
     /// Export a bounded, authority-free resume capsule capturing user intent,
@@ -2070,6 +2203,21 @@ pub enum Input {
         modeling: bool,
         visual: bool,
         elapsed_ms: u64,
+    },
+    ClassifyRetryGuidance {
+        input: crate::retry_guidance::AdviceInput,
+    },
+    ResolveRetryGuidance {
+        binding: Binding,
+        domain: crate::retry_guidance::Domain,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        is_error: bool,
     },
     CheckModelingReceipt {
         batch: crate::modeling::Batch,

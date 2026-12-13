@@ -25,6 +25,7 @@ pub mod primitives;
 pub mod provider;
 pub mod receipt_timeline;
 pub mod resume_capsule;
+pub mod retry_guidance;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -57,6 +58,10 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     } = request
     {
         return diagnostics::activity(&status, modeling, visual, elapsed_ms);
+    }
+    if let Input::ClassifyRetryGuidance { input } = request {
+        let advice = retry_guidance::classify(&input)?;
+        return Ok(json!({"status": "retry_guidance", "advice": advice}));
     }
     if let Input::CheckModelingReceipt {
         batch,
@@ -381,6 +386,16 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_visual_result(binding, request_id),
+        Input::ResolveRetryGuidance {
+            binding,
+            domain,
+            request_id,
+            status,
+            code,
+            is_error,
+        } => {
+            conversation.resolve_retry_guidance(binding, domain, request_id, status, code, is_error)
+        }
         Input::ConsumeExport {
             token,
             binding,

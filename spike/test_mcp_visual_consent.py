@@ -71,6 +71,7 @@ class FakeUIHarness:
     def __init__(self, *, op_return=None):
         self.timers = FakeTimers()
         self.op_calls = 0
+        self.modeling_op_calls = 0
         self.op_return = op_return if op_return is not None else {"RUNNING_MODAL"}
         self.module = types.ModuleType("narwhal3d.ui")
         self.module._ai = {"state": ai.AssistantState()}
@@ -79,7 +80,14 @@ class FakeUIHarness:
             self.op_calls += 1
             return self.op_return
 
-        narwhal_ops = types.SimpleNamespace(ai_visual_consent=invoke_visual_consent)
+        def invoke_modeling_approval(_mode="INVOKE_DEFAULT"):
+            self.modeling_op_calls += 1
+            return {"RUNNING_MODAL"}
+
+        narwhal_ops = types.SimpleNamespace(
+            ai_visual_consent=invoke_visual_consent,
+            ai_modeling_approval=invoke_modeling_approval,
+        )
         self.module.bpy = types.SimpleNamespace(
             ops=types.SimpleNamespace(narwhal=narwhal_ops),
             app=types.SimpleNamespace(timers=self.timers),
@@ -297,6 +305,217 @@ class McpVisualConsentTests(unittest.TestCase):
             self.assertFalse(harness.timers.is_registered(harness.finish_capture))
             self.assertIsNone(harness.module._ai.get("visual_pending"))
             harness.finish_capture()
+            self.assertFalse(capture_mock.called)
+
+    def test_busy_ui_slot_resolves_owned_state_for_modeling_export_and_visual(self):
+        harness = FakeUIHarness()
+        ctx = make_context()
+        box_batch = {
+            "label": "part",
+            "steps": [
+                {
+                    "id": "part",
+                    "name": "Part",
+                    "publish": True,
+                    "replace": None,
+                    "action": {"op": "box", "origin": [0, 0, 0], "size": [10, 20, 30]},
+                }
+            ],
+        }
+        applied_output = {
+            "applied": True,
+            "undo_serial": 1,
+            "objects": [
+                {
+                    "step": "part",
+                    "object_id": "11111111-1111-4111-8111-111111111111",
+                    "valid": True,
+                    "bounds": [[0.0, 0.0, 0.0], [10.0, 20.0, 30.0]],
+                    "solid": True,
+                    "airtight": True,
+                    "volume": 6000.0,
+                }
+            ],
+        }
+        export_args = {
+            "object_ids": ["11111111-1111-4111-8111-111111111111"],
+            "format": "step",
+        }
+        with patch.dict(sys.modules, {"narwhal3d.ui": harness.module}), patch.object(
+            pkg, "ui", harness.module, create=True
+        ), patch.object(ai_modeling, "context", return_value=ctx), patch.object(
+            ai_modeling, "capture_view", return_value=dict(VALID_IMAGE)
+        ) as capture_mock:
+            reader = self._make_reader(harness)
+            binding = reader._workflow._binding(DOC)
+
+            # --- Modeling domain ---
+            staged_m = reader.read("narwhal.model", {"request_id": "m1", "batch": box_batch})
+            self.assertEqual(staged_m["status"], "awaiting_local_review")
+            self.assertEqual(harness.modeling_op_calls, 1)
+            pending_slot = harness.module._ai["modeling_pending"]
+            ticket = pending_slot["descriptor"]["ticket"]
+
+            # Pending repeat while UI slot is busy -> poll_original, zero effects.
+            busy_m_pending = reader.read("narwhal.model", {"request_id": "m1", "batch": box_batch})
+            self.assertEqual(busy_m_pending["status"], "busy")
+            self.assertFalse(busy_m_pending["applied"])
+            self.assertEqual(busy_m_pending["recovery_advice"]["action"], "poll_original")
+            self.assertEqual(busy_m_pending["recovery_advice"]["request_id"], "m1")
+            self.assertFalse(busy_m_pending["recovery_advice"]["may_resubmit"])
+            self.assertFalse(busy_m_pending["recovery_advice"]["automatic_retry"])
+            self.assertEqual(busy_m_pending["recovery_advice"]["poll_tool"], "narwhal.model_result")
+            self.assertEqual(harness.modeling_op_calls, 1)
+            self.assertIs(harness.module._ai["modeling_pending"], pending_slot)
+
+            # Genuinely absent ID while UI slot is busy -> retry_after_idle, zero effects.
+            busy_m_absent = reader.read("narwhal.model", {"request_id": "m_absent", "batch": box_batch})
+            self.assertEqual(busy_m_absent["status"], "busy")
+            self.assertEqual(busy_m_absent["recovery_advice"]["action"], "retry_after_idle")
+            self.assertEqual(busy_m_absent["recovery_advice"]["request_id"], "m_absent")
+            self.assertTrue(busy_m_absent["recovery_advice"]["may_resubmit"])
+            self.assertFalse(busy_m_absent["recovery_advice"]["automatic_retry"])
+            self.assertEqual(harness.modeling_op_calls, 1)
+            with self.assertRaises(automation_tools.ReadError):
+                reader.read("narwhal.model_result", {"request_id": "m_absent"})
+
+            # Consumed m1 while an unrelated UI slot (visual_pending) is busy -> poll_original, zero effects.
+            harness.module._ai.pop("modeling_pending", None)
+            reader._workflow._exchange(
+                dict(op="decide_modeling", binding=binding, ticket=ticket, current=ctx, allow=True)
+            )
+            reader._workflow._exchange(
+                dict(op="consume_modeling", binding=binding, ticket=ticket, current=ctx)
+            )
+            unrelated_slot = {"external": True, "request_id": "unrelated_v"}
+            harness.module._ai["visual_pending"] = unrelated_slot
+            busy_m_consumed = reader.read("narwhal.model", {"request_id": "m1", "batch": box_batch})
+            self.assertEqual(busy_m_consumed["status"], "busy")
+            self.assertEqual(busy_m_consumed["recovery_advice"]["action"], "poll_original")
+            self.assertEqual(busy_m_consumed["recovery_advice"]["reason"], "consumed_publication_unknown")
+            self.assertFalse(busy_m_consumed["recovery_advice"]["may_resubmit"])
+            self.assertEqual(harness.modeling_op_calls, 1)
+            self.assertEqual(reader.read("narwhal.model_result", {"request_id": "m1"})["status"], "pending")
+
+            # Completed m1 while unrelated UI slot is busy -> done, zero effects.
+            reader._workflow._exchange(
+                dict(op="modeling_publication", binding=binding, ticket=ticket, output=applied_output, is_error=False)
+            )
+            busy_m_done = reader.read("narwhal.model", {"request_id": "m1", "batch": box_batch})
+            self.assertEqual(busy_m_done["status"], "busy")
+            self.assertEqual(busy_m_done["recovery_advice"]["action"], "done")
+            self.assertEqual(busy_m_done["recovery_advice"]["request_id"], "m1")
+            self.assertFalse(busy_m_done["recovery_advice"]["may_resubmit"])
+            self.assertEqual(harness.modeling_op_calls, 1)
+            harness.module._ai.pop("visual_pending", None)
+
+            # --- Export domain ---
+            staged_e = reader.read("narwhal.export", {"request_id": "e1", "export": export_args})
+            self.assertEqual(staged_e["status"], "awaiting_local_destination")
+            self.assertEqual(len(harness.timers.callbacks), 1)
+            export_cb = reader._export_timer
+
+            # Pending repeat while export slot is busy -> poll_original, zero extra timers.
+            busy_e_pending = reader.read("narwhal.export", {"request_id": "e1", "export": export_args})
+            self.assertEqual(busy_e_pending["status"], "busy")
+            self.assertFalse(busy_e_pending["exported"])
+            self.assertEqual(busy_e_pending["recovery_advice"]["action"], "poll_original")
+            self.assertEqual(busy_e_pending["recovery_advice"]["request_id"], "e1")
+            self.assertFalse(busy_e_pending["recovery_advice"]["may_resubmit"])
+            self.assertEqual(busy_e_pending["recovery_advice"]["poll_tool"], "narwhal.export_result")
+            self.assertEqual(len(harness.timers.callbacks), 1)
+
+            # Genuinely absent export ID while busy -> retry_after_idle, zero extra timers.
+            busy_e_absent = reader.read("narwhal.export", {"request_id": "e_absent", "export": export_args})
+            self.assertEqual(busy_e_absent["status"], "busy")
+            self.assertEqual(busy_e_absent["recovery_advice"]["action"], "retry_after_idle")
+            self.assertTrue(busy_e_absent["recovery_advice"]["may_resubmit"])
+            self.assertEqual(len(harness.timers.callbacks), 1)
+            with self.assertRaises(automation_tools.ReadError):
+                reader.read("narwhal.export_result", {"request_id": "e_absent"})
+
+            # Cross-domain spent ID (m1) passed to export while busy -> NOT retry_after_idle.
+            busy_e_cross = reader.read("narwhal.export", {"request_id": "m1", "export": export_args})
+            self.assertEqual(busy_e_cross["status"], "busy")
+            self.assertFalse(busy_e_cross["recovery_advice"]["may_resubmit"])
+
+            # Consumed e1 while unrelated UI slot (modeling_pending) is busy -> poll_original.
+            harness.timers.unregister(export_cb)
+            reader._export_timer = None
+            harness.module._ai.pop("external_export_pending", None)
+            reader._workflow._exchange(
+                dict(op="begin_external_export", binding=binding, request_id="e1", current=ctx)
+            )
+            harness.module._ai["modeling_pending"] = {"external": True}
+            busy_e_consumed = reader.read("narwhal.export", {"request_id": "e1", "export": export_args})
+            self.assertEqual(busy_e_consumed["status"], "busy")
+            self.assertEqual(busy_e_consumed["recovery_advice"]["action"], "poll_original")
+            self.assertEqual(busy_e_consumed["recovery_advice"]["reason"], "consumed_publication_unknown")
+            self.assertFalse(busy_e_consumed["recovery_advice"]["may_resubmit"])
+            self.assertEqual(len(harness.timers.callbacks), 0)
+
+            # Completed e1 while unrelated UI slot is busy -> done.
+            reader._workflow._exchange(
+                dict(op="finish_external_export", binding=binding, request_id="e1", current=ctx, outcome="exported", file_bytes=512)
+            )
+            busy_e_done = reader.read("narwhal.export", {"request_id": "e1", "export": export_args})
+            self.assertEqual(busy_e_done["status"], "busy")
+            self.assertEqual(busy_e_done["recovery_advice"]["action"], "done")
+            self.assertFalse(busy_e_done["recovery_advice"]["may_resubmit"])
+            self.assertEqual(len(harness.timers.callbacks), 0)
+            harness.module._ai.pop("modeling_pending", None)
+
+            # --- Visual domain ---
+            staged_v = reader.read("narwhal.capture_view", {"request_id": "v1"})
+            self.assertEqual(staged_v["status"], "awaiting_local_consent")
+            self.assertEqual(harness.op_calls, 1)
+
+            # Pending repeat while visual slot is busy -> poll_original, zero effects.
+            busy_v_pending = reader.read("narwhal.capture_view", {"request_id": "v1"})
+            self.assertEqual(busy_v_pending["status"], "busy")
+            self.assertFalse(busy_v_pending["shared"])
+            self.assertEqual(busy_v_pending["recovery_advice"]["action"], "poll_original")
+            self.assertEqual(busy_v_pending["recovery_advice"]["request_id"], "v1")
+            self.assertFalse(busy_v_pending["recovery_advice"]["may_resubmit"])
+            self.assertEqual(busy_v_pending["recovery_advice"]["poll_tool"], "narwhal.capture_view_result")
+            self.assertEqual(harness.op_calls, 1)
+            self.assertFalse(capture_mock.called)
+
+            # Genuinely absent visual ID while busy -> retry_after_idle, zero effects.
+            busy_v_absent = reader.read("narwhal.capture_view", {"request_id": "v_absent"})
+            self.assertEqual(busy_v_absent["status"], "busy")
+            self.assertEqual(busy_v_absent["recovery_advice"]["action"], "retry_after_idle")
+            self.assertTrue(busy_v_absent["recovery_advice"]["may_resubmit"])
+            self.assertEqual(harness.op_calls, 1)
+            with self.assertRaises(automation_tools.ReadError):
+                reader.read("narwhal.capture_view_result", {"request_id": "v_absent"})
+
+            # Consumed v1 while unrelated UI slot (review_batch) is busy -> poll_original.
+            self.assertTrue(harness.decide(True))
+            harness.module._ai.pop("visual_pending", None)
+            reader._visual_pending = None
+            harness.timers.unregister(harness.finish_capture)
+            reader._workflow._exchange(
+                dict(op="consume_external_visual", binding=binding, request_id="v1", current=ctx)
+            )
+            harness.module._ai["review_batch"] = {"active": True}
+            busy_v_consumed = reader.read("narwhal.capture_view", {"request_id": "v1"})
+            self.assertEqual(busy_v_consumed["status"], "busy")
+            self.assertEqual(busy_v_consumed["recovery_advice"]["action"], "poll_original")
+            self.assertEqual(busy_v_consumed["recovery_advice"]["reason"], "consumed_publication_unknown")
+            self.assertFalse(busy_v_consumed["recovery_advice"]["may_resubmit"])
+            self.assertEqual(harness.op_calls, 1)
+            self.assertFalse(capture_mock.called)
+
+            # Completed v1 while unrelated UI slot is busy -> done, zero extra captures.
+            reader._workflow._exchange(
+                dict(op="finish_external_visual", binding=binding, request_id="v1", current=ctx, output=dict(VALID_IMAGE))
+            )
+            busy_v_done = reader.read("narwhal.capture_view", {"request_id": "v1"})
+            self.assertEqual(busy_v_done["status"], "busy")
+            self.assertEqual(busy_v_done["recovery_advice"]["action"], "done")
+            self.assertFalse(busy_v_done["recovery_advice"]["may_resubmit"])
+            self.assertEqual(harness.op_calls, 1)
             self.assertFalse(capture_mock.called)
 
 
