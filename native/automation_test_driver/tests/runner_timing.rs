@@ -333,7 +333,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 // #508: ChangeDegree curve degree lowering approximation suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "74094edfc3c1a8a8384b5825f3ef6d276bbd81200b929763bcea4aba51c1a5e0";
+    "b9c3ae5bfbbcf39c59b5d24bddd90ddec2824ecbc72fb4de9c73c8100e2d9f75";
 const REVIEWED_ADDITIONS: [&str; 95] = [
     r#"run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"

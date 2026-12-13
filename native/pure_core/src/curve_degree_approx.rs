@@ -878,13 +878,113 @@ mod tests {
         out
     }
 
-    /// Independent 10,000-sample max deviation between two openNURBS curves on `[t0, t1]`.
-    fn sample_max_deviation(orig: &Nurbs<'_>, fit: &Nurbs<'_>, samples: usize) -> f64 {
-        let (t0, t1) = orig.domain();
+    struct CurveRef<'a> {
+        knots: &'a [f64],
+        cvs_4d: &'a [f64],
+        degree: usize,
+        rational: bool,
+    }
+
+    /// Independent clamped B-spline / NURBS de Boor evaluator (does NOT call `crate::nearest::Nurbs`).
+    ///
+    /// Expects openNURBS clamped knots of length `cv_count + degree - 1` and stride-4 homogeneous
+    /// control points `[w*x, w*y, w*z, w]` (with `w = 1.0` when `rational == false`).
+    fn eval_clamped_bspline_independent(curve: &CurveRef<'_>, t: f64) -> [f64; 3] {
+        let m = curve.cvs_4d.len() / 4;
+        assert_eq!(curve.cvs_4d.len(), m * 4);
+        assert!(m > curve.degree);
+        assert_eq!(curve.knots.len(), m + curve.degree - 1);
+
+        let t0 = curve.knots[curve.degree - 1];
+        let t1 = curve.knots[m - 1];
+        let t = t.clamp(t0, t1);
+
+        // Full Cox-de Boor knot vector: one extra copy of the end knots at each side.
+        let mut full = Vec::with_capacity(curve.knots.len() + 2);
+        full.push(curve.knots[0]);
+        full.extend_from_slice(curve.knots);
+        full.push(curve.knots[curve.knots.len() - 1]);
+
+        let k = if t >= t1 {
+            m - 1
+        } else {
+            let mut idx = curve.degree;
+            while idx < m - 1 && full[idx + 1] <= t {
+                idx += 1;
+            }
+            idx
+        };
+
+        let mut d: Vec<[f64; 4]> = (0..=curve.degree)
+            .map(|j| {
+                let base = (k - curve.degree + j) * 4;
+                if curve.rational {
+                    [
+                        curve.cvs_4d[base],
+                        curve.cvs_4d[base + 1],
+                        curve.cvs_4d[base + 2],
+                        curve.cvs_4d[base + 3],
+                    ]
+                } else {
+                    [
+                        curve.cvs_4d[base],
+                        curve.cvs_4d[base + 1],
+                        curve.cvs_4d[base + 2],
+                        1.0,
+                    ]
+                }
+            })
+            .collect();
+
+        for r in 1..=curve.degree {
+            for j in (r..=curve.degree).rev() {
+                let lo = full[j + k - curve.degree];
+                let hi = full[j + 1 + k - r];
+                let a = if hi == lo { 0.0 } else { (t - lo) / (hi - lo) };
+                let prev = d[j - 1];
+                let curr = d[j];
+                d[j] = std::array::from_fn(|c| (1.0 - a) * prev[c] + a * curr[c]);
+            }
+        }
+
+        if curve.rational {
+            let w = d[curve.degree][3];
+            assert!(w > 0.0 && w.is_finite(), "degenerate rational weight {w}");
+            [
+                d[curve.degree][0] / w,
+                d[curve.degree][1] / w,
+                d[curve.degree][2] / w,
+            ]
+        } else {
+            [d[curve.degree][0], d[curve.degree][1], d[curve.degree][2]]
+        }
+    }
+
+    /// Independent N-sample max Euclidean deviation between two openNURBS curves on `[t0, t1]`
+    /// using `eval_clamped_bspline_independent` (not `Nurbs::point`).
+    fn sample_max_deviation_independent(
+        orig: &CurveRef<'_>,
+        fit_knots: &[f64],
+        fit_cvs_3d: &[[f64; 3]],
+        fit_degree: usize,
+        samples: usize,
+    ) -> f64 {
+        let orig_m = orig.cvs_4d.len() / 4;
+        let t0 = orig.knots[orig.degree - 1];
+        let t1 = orig.knots[orig_m - 1];
+        let fit_cvs_4d = pack3(fit_cvs_3d);
+        let fit = CurveRef {
+            knots: fit_knots,
+            cvs_4d: &fit_cvs_4d,
+            degree: fit_degree,
+            rational: false,
+        };
         let mut worst = 0.0_f64;
         for i in 0..=samples {
             let t = t0 + (t1 - t0) * (i as f64) / (samples as f64);
-            let d = dist3(orig.point(t), fit.point(t));
+            let p_orig = eval_clamped_bspline_independent(orig, t);
+            let p_fit = eval_clamped_bspline_independent(&fit, t);
+            let d = dist3(p_orig, p_fit);
             if d > worst {
                 worst = d;
             }
@@ -892,27 +992,33 @@ mod tests {
         worst
     }
 
-    /// Verify that all interior knots strictly inside `(t0, t1)` are simple (multiplicity 1).
+    /// Verify that `knots` is clamped at both ends and all interior knots strictly inside `(t0, t1)`
+    /// are simple (multiplicity 1).
     fn assert_simple_interior_knots(knots: &[f64], degree: usize) {
         let n = knots.len();
         assert!(n >= 2 * degree);
         let t0 = knots[0];
         let t1 = knots[n - 1];
+        assert!(t1 > t0, "domain must be positive: [{t0}, {t1}]");
         for i in 0..degree {
             assert_eq!(knots[i], t0, "start clamp knot {i}");
             assert_eq!(knots[n - 1 - i], t1, "end clamp knot {i}");
         }
         let interior = &knots[degree..n - degree];
+        let grain = 1e-12 * (t1 - t0);
         for w in interior.windows(2) {
             assert!(
-                w[1] > w[0] + 1e-12 * (t1 - t0),
+                w[1] > w[0] + grain,
                 "interior knots must be strictly simple: {} vs {}",
                 w[0],
                 w[1]
             );
         }
         for &k in interior {
-            assert!(k > t0 && k < t1, "interior knot {k} outside ({t0}, {t1})");
+            assert!(
+                k > t0 + grain && k < t1 - grain,
+                "interior knot {k} not strictly inside ({t0}, {t1})"
+            );
         }
     }
 
@@ -966,19 +1072,21 @@ mod tests {
             tol
         );
 
-        let orig = Nurbs::new(6, &knots, &cvs, false).expect("valid orig");
-        let packed_fit = pack_non_rational_cvs(&res.cvs);
-        let fit = Nurbs::new(4, &res.knots, &packed_fit, false).expect("valid fit");
-
         // Endpoints match within 1e-12.
-        assert!(dist3(orig.point(0.0), fit.point(0.0)) < 1e-12);
-        assert!(dist3(orig.point(2.5), fit.point(2.5)) < 1e-12);
+        assert!(dist3(pts[0], res.cvs[0]) < 1e-12);
+        assert!(dist3(pts[5], res.cvs[res.cvs.len() - 1]) < 1e-12);
 
-        // Independent 10,000-sample verification.
-        let dev_10k = sample_max_deviation(&orig, &fit, 10_000);
+        // Independent 10,000-sample de Boor verification.
+        let orig_ref = CurveRef {
+            knots: &knots,
+            cvs_4d: &cvs,
+            degree: 5,
+            rational: false,
+        };
+        let dev_10k = sample_max_deviation_independent(&orig_ref, &res.knots, &res.cvs, 3, 10_000);
         assert!(
             dev_10k < tol,
-            "10,000-sample deviation {dev_10k} exceeded tolerance {tol}"
+            "10,000-sample independent de Boor deviation {dev_10k} exceeded tolerance {tol}"
         );
     }
 
@@ -986,6 +1094,9 @@ mod tests {
     fn secretly_degree_2_raised_to_3_lowered_back_to_2_is_exact() {
         // Quadratic Bezier elevated to degree 3 via exact closed-form elevation.
         let quad = [[0.0, 0.0, 0.0], [3.5, 7.2, -1.8], [9.0, 1.0, 4.0]];
+        let quad_knots = [0.0, 0.0, 1.0, 1.0];
+        let quad_cvs = pack3(&quad);
+
         let cubic = elevate_bezier_once(&quad);
         let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let cvs = pack3(&cubic);
@@ -1002,11 +1113,31 @@ mod tests {
             res.max_deviation
         );
 
-        let orig = Nurbs::new(4, &knots, &cvs, false).expect("valid orig");
-        let packed_fit = pack_non_rational_cvs(&res.cvs);
-        let fit = Nurbs::new(3, &res.knots, &packed_fit, false).expect("valid fit");
-        let dev_10k = sample_max_deviation(&orig, &fit, 10_000);
-        assert!(dev_10k < 1e-10, "10k sample dev {dev_10k} >= 1e-10");
+        let elevated_ref = CurveRef {
+            knots: &knots,
+            cvs_4d: &cvs,
+            degree: 3,
+            rational: false,
+        };
+        let dev_vs_elevated =
+            sample_max_deviation_independent(&elevated_ref, &res.knots, &res.cvs, 2, 10_000);
+        assert!(
+            dev_vs_elevated < 1e-10,
+            "10k sample dev vs elevated {dev_vs_elevated} >= 1e-10"
+        );
+
+        let quad_ref = CurveRef {
+            knots: &quad_knots,
+            cvs_4d: &quad_cvs,
+            degree: 2,
+            rational: false,
+        };
+        let dev_vs_quad =
+            sample_max_deviation_independent(&quad_ref, &res.knots, &res.cvs, 2, 10_000);
+        assert!(
+            dev_vs_quad < 1e-10,
+            "10k sample dev vs hidden quad {dev_vs_quad} >= 1e-10"
+        );
     }
 
     #[test]
@@ -1033,6 +1164,84 @@ mod tests {
     }
 
     #[test]
+    fn clustered_interior_knots_deg5_to_3_and_deg4_c1_to_2_meet_tolerance_on_10000_samples() {
+        // Degree-5 curve on non-uniform domain [1.0, 5.0] with multiplicity-2 (2.2)
+        // and multiplicity-3 (3.8) clustered interior knots -> 11 control points, 15 knots.
+        let pts5 = [
+            [0.0, 0.0, 0.0],
+            [0.8, 2.1, 0.4],
+            [1.7, -1.6, 1.2],
+            [2.6, 3.4, -0.9],
+            [3.5, 0.2, 2.0],
+            [4.6, -2.8, 0.5],
+            [5.8, 1.9, -1.5],
+            [7.0, 4.1, 0.8],
+            [8.1, -1.2, 1.6],
+            [9.2, 2.3, -0.4],
+            [10.0, 0.5, 0.2],
+        ];
+        let knots5 = [
+            1.0, 1.0, 1.0, 1.0, 1.0, 2.2, 2.2, 3.8, 3.8, 3.8, 5.0, 5.0, 5.0, 5.0, 5.0,
+        ];
+        let cvs5 = pack3(&pts5);
+        let tol = 1e-3;
+
+        let res5 = lower_degree_approx(6, &knots5, &cvs5, false, 3, tol, 0)
+            .expect("clustered degree 5 -> 3 must succeed");
+        assert_simple_interior_knots(&res5.knots, 3);
+        assert!(res5.max_deviation <= tol);
+        assert!(dist3(pts5[0], res5.cvs[0]) < 1e-12);
+        assert!(dist3(pts5[10], res5.cvs[res5.cvs.len() - 1]) < 1e-12);
+
+        let orig5_ref = CurveRef {
+            knots: &knots5,
+            cvs_4d: &cvs5,
+            degree: 5,
+            rational: false,
+        };
+        let dev5_10k =
+            sample_max_deviation_independent(&orig5_ref, &res5.knots, &res5.cvs, 3, 10_000);
+        assert!(
+            dev5_10k < tol,
+            "clustered deg 5->3 10k independent deviation {dev5_10k} >= {tol}"
+        );
+
+        // Degree-4 curve on [0.0, 2.0] with a C^1 multiplicity-3 clustered knot at t = 1.0
+        // (order 5, 11 knots => 8 control points).
+        let pts4 = [
+            [0.0, 0.0, 0.0],
+            [1.0, 3.0, -1.0],
+            [2.1, -2.0, 1.5],
+            [3.4, 1.2, 0.2],
+            [4.5, 3.5, -0.8],
+            [5.8, -1.5, 1.1],
+            [6.9, 2.2, -0.3],
+            [8.0, 0.5, 0.0],
+        ];
+        let knots4 = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let cvs4 = pack3(&pts4);
+        let res4 = lower_degree_approx(5, &knots4, &cvs4, false, 2, tol, 0)
+            .expect("C^1 clustered degree 4 -> 2 must succeed");
+        assert_simple_interior_knots(&res4.knots, 2);
+        assert!(res4.max_deviation <= tol);
+        assert!(dist3(pts4[0], res4.cvs[0]) < 1e-12);
+        assert!(dist3(pts4[7], res4.cvs[res4.cvs.len() - 1]) < 1e-12);
+
+        let orig4_ref = CurveRef {
+            knots: &knots4,
+            cvs_4d: &cvs4,
+            degree: 4,
+            rational: false,
+        };
+        let dev4_10k =
+            sample_max_deviation_independent(&orig4_ref, &res4.knots, &res4.cvs, 2, 10_000);
+        assert!(
+            dev4_10k < tol,
+            "C^1 clustered deg 4->2 10k independent deviation {dev4_10k} >= {tol}"
+        );
+    }
+
+    #[test]
     fn rational_quarter_circle_lowered_to_degree_1_meets_tolerance() {
         let w = std::f64::consts::FRAC_1_SQRT_2;
         let cvs = [
@@ -1047,12 +1256,75 @@ mod tests {
         assert_simple_interior_knots(&res.knots, 1);
         assert!(res.max_deviation <= tol);
 
-        let orig = Nurbs::new(3, &knots, &cvs, true).expect("valid orig");
-        let packed_fit = pack_non_rational_cvs(&res.cvs);
-        let fit = Nurbs::new(2, &res.knots, &packed_fit, false).expect("valid fit");
-        assert!(dist3(orig.point(0.0), fit.point(0.0)) < 1e-12);
-        assert!(dist3(orig.point(1.0), fit.point(1.0)) < 1e-12);
-        assert!(sample_max_deviation(&orig, &fit, 2_000) < tol);
+        assert!(dist3([1.0, 0.0, 0.0], res.cvs[0]) < 1e-12);
+        assert!(dist3([0.0, 1.0, 0.0], res.cvs[res.cvs.len() - 1]) < 1e-12);
+
+        let orig_ref = CurveRef {
+            knots: &knots,
+            cvs_4d: &cvs,
+            degree: 2,
+            rational: true,
+        };
+        let dev_10k = sample_max_deviation_independent(&orig_ref, &res.knots, &res.cvs, 1, 10_000);
+        assert!(dev_10k < tol, "rational arc 10k dev {dev_10k} >= {tol}");
+
+        // Closed-form exact circle oracle: every point on the fit must stay within `tol` of unit radius.
+        let fit_cvs_4d = pack3(&res.cvs);
+        let fit_ref = CurveRef {
+            knots: &res.knots,
+            cvs_4d: &fit_cvs_4d,
+            degree: 1,
+            rational: false,
+        };
+        for i in 0..=10_000 {
+            let t = (i as f64) / 10_000.0;
+            let p = eval_clamped_bspline_independent(&fit_ref, t);
+            let radial_err = ((p[0] * p[0] + p[1] * p[1]).sqrt() - 1.0).abs();
+            assert!(
+                radial_err <= tol,
+                "radial err {radial_err} > {tol} at t={t}"
+            );
+            assert!(p[2].abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn rational_weighted_clustered_deg4_lowered_to_2_meets_tolerance_on_10000_samples() {
+        // Genuine 3D weighted rational degree-4 curve with clustered interior knot (0.4, 0.4).
+        let weighted_pts: [([f64; 3], f64); 7] = [
+            ([0.0, 0.0, 0.0], 1.0),
+            ([1.2, 4.0, -1.0], 2.5),
+            ([2.8, -3.0, 2.2], 0.5),
+            ([4.5, 5.2, 1.5], 3.0),
+            ([6.1, -2.5, -1.8], 0.75),
+            ([8.0, 3.0, 1.2], 1.5),
+            ([9.5, 0.5, 0.0], 1.0),
+        ];
+        let mut cvs = Vec::with_capacity(weighted_pts.len() * 4);
+        for (p, w) in weighted_pts {
+            cvs.extend_from_slice(&[p[0] * w, p[1] * w, p[2] * w, w]);
+        }
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0];
+        let tol = 1e-3;
+
+        let res = lower_degree_approx(5, &knots, &cvs, true, 2, tol, 0)
+            .expect("rational clustered degree 4 -> 2 must succeed");
+        assert_simple_interior_knots(&res.knots, 2);
+        assert!(res.max_deviation <= tol);
+        assert!(dist3(weighted_pts[0].0, res.cvs[0]) < 1e-12);
+        assert!(dist3(weighted_pts[6].0, res.cvs[res.cvs.len() - 1]) < 1e-12);
+
+        let orig_ref = CurveRef {
+            knots: &knots,
+            cvs_4d: &cvs,
+            degree: 4,
+            rational: true,
+        };
+        let dev_10k = sample_max_deviation_independent(&orig_ref, &res.knots, &res.cvs, 2, 10_000);
+        assert!(
+            dev_10k < tol,
+            "rational clustered deg 4->2 10k dev {dev_10k} >= {tol}"
+        );
     }
 
     #[test]
@@ -1070,10 +1342,19 @@ mod tests {
         let tol = 1e-3;
         let res = lower_degree_approx(6, &knots, &cvs, false, 3, tol, 0)
             .expect("closed degree 5 -> 3 must succeed");
+        assert_simple_interior_knots(&res.knots, 3);
         let first = res.cvs[0];
         let last = res.cvs[res.cvs.len() - 1];
         assert!(dist3(first, last) < 1e-12, "closure must be preserved");
         assert!(res.max_deviation <= tol);
+        let orig_ref = CurveRef {
+            knots: &knots,
+            cvs_4d: &cvs,
+            degree: 5,
+            rational: false,
+        };
+        let dev_10k = sample_max_deviation_independent(&orig_ref, &res.knots, &res.cvs, 3, 10_000);
+        assert!(dev_10k < tol, "closed deg 5->3 10k dev {dev_10k} >= {tol}");
     }
 
     #[test]
@@ -1158,6 +1439,29 @@ mod tests {
         assert!((written_cvs[0] - pts[0][0]).abs() < 1e-12);
         assert!((written_cvs[needed_cvs * 3 - 3] - pts[5][0]).abs() < 1e-12);
 
+        // Reject null scalar/array pointers (ERR_NULL).
+        let rc_null = unsafe {
+            narwhal_pure_core_lower_degree_approx_v1(
+                6,
+                ptr::null(),
+                knots.len(),
+                cvs.as_ptr(),
+                pts.len(),
+                0,
+                3,
+                1e-3,
+                0,
+                buf_cvs.as_mut_ptr().cast::<f64>(),
+                buf_cvs.len(),
+                buf_knots.as_mut_ptr().cast::<f64>(),
+                buf_knots.len(),
+                out_cv_count.as_mut_ptr(),
+                out_knot_count.as_mut_ptr(),
+                out_max_dev.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_null, ERR_NULL);
+
         // Reject overlapping outputs.
         let rc_overlap = unsafe {
             narwhal_pure_core_lower_degree_approx_v1(
@@ -1181,7 +1485,31 @@ mod tests {
         };
         assert_eq!(rc_overlap, ERR_NULL);
 
-        // Reject invalid target_degree >= orig_degree.
+        // Reject output overlapping input (aliasing knots buffer as out_knots).
+        let mut aliased_knots = knots.to_vec();
+        let rc_io_overlap = unsafe {
+            narwhal_pure_core_lower_degree_approx_v1(
+                6,
+                aliased_knots.as_ptr(),
+                aliased_knots.len(),
+                cvs.as_ptr(),
+                pts.len(),
+                0,
+                3,
+                1e-3,
+                0,
+                buf_cvs.as_mut_ptr().cast::<f64>(),
+                buf_cvs.len(),
+                aliased_knots.as_mut_ptr(),
+                aliased_knots.len(),
+                out_cv_count.as_mut_ptr(),
+                out_knot_count.as_mut_ptr(),
+                out_max_dev.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_io_overlap, ERR_NULL);
+
+        // Reject invalid target_degree >= orig_degree and invalid rational flag.
         let rc_bad_deg = unsafe {
             narwhal_pure_core_lower_degree_approx_v1(
                 6,
@@ -1203,6 +1531,102 @@ mod tests {
             )
         };
         assert_eq!(rc_bad_deg, ERR_INPUT);
+
+        let rc_bad_rat = unsafe {
+            narwhal_pure_core_lower_degree_approx_v1(
+                6,
+                knots.as_ptr(),
+                knots.len(),
+                cvs.as_ptr(),
+                pts.len(),
+                2,
+                3,
+                1e-3,
+                0,
+                buf_cvs.as_mut_ptr().cast::<f64>(),
+                buf_cvs.len(),
+                buf_knots.as_mut_ptr().cast::<f64>(),
+                buf_knots.len(),
+                out_cv_count.as_mut_ptr(),
+                out_knot_count.as_mut_ptr(),
+                out_max_dev.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_bad_rat, ERR_INPUT);
+
+        // Reject non-finite / non-positive tolerance (ERR_INPUT).
+        for bad_tol in [f64::NAN, f64::INFINITY, 0.0, -1e-3] {
+            let rc_tol_bad = unsafe {
+                narwhal_pure_core_lower_degree_approx_v1(
+                    6,
+                    knots.as_ptr(),
+                    knots.len(),
+                    cvs.as_ptr(),
+                    pts.len(),
+                    0,
+                    3,
+                    bad_tol,
+                    0,
+                    buf_cvs.as_mut_ptr().cast::<f64>(),
+                    buf_cvs.len(),
+                    buf_knots.as_mut_ptr().cast::<f64>(),
+                    buf_knots.len(),
+                    out_cv_count.as_mut_ptr(),
+                    out_knot_count.as_mut_ptr(),
+                    out_max_dev.as_mut_ptr(),
+                )
+            };
+            assert_eq!(rc_tol_bad, ERR_INPUT);
+        }
+
+        // Reject non-finite knots and non-finite CVs (ERR_INPUT).
+        let mut nan_knots = knots;
+        nan_knots[5] = f64::NAN;
+        let rc_nan_knot = unsafe {
+            narwhal_pure_core_lower_degree_approx_v1(
+                6,
+                nan_knots.as_ptr(),
+                nan_knots.len(),
+                cvs.as_ptr(),
+                pts.len(),
+                0,
+                3,
+                1e-3,
+                0,
+                buf_cvs.as_mut_ptr().cast::<f64>(),
+                buf_cvs.len(),
+                buf_knots.as_mut_ptr().cast::<f64>(),
+                buf_knots.len(),
+                out_cv_count.as_mut_ptr(),
+                out_knot_count.as_mut_ptr(),
+                out_max_dev.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_nan_knot, ERR_INPUT);
+
+        let mut inf_cvs = cvs.clone();
+        inf_cvs[4] = f64::INFINITY;
+        let rc_inf_cv = unsafe {
+            narwhal_pure_core_lower_degree_approx_v1(
+                6,
+                knots.as_ptr(),
+                knots.len(),
+                inf_cvs.as_ptr(),
+                pts.len(),
+                0,
+                3,
+                1e-3,
+                0,
+                buf_cvs.as_mut_ptr().cast::<f64>(),
+                buf_cvs.len(),
+                buf_knots.as_mut_ptr().cast::<f64>(),
+                buf_knots.len(),
+                out_cv_count.as_mut_ptr(),
+                out_knot_count.as_mut_ptr(),
+                out_max_dev.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_inf_cv, ERR_INPUT);
 
         // Reject impossible tolerance (ERR_TOLERANCE).
         let rc_tol = unsafe {
