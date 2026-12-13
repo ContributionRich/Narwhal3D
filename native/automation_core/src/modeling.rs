@@ -1772,6 +1772,9 @@ pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 pub fn mcp_schema(name: &str) -> Value {
+    if name == "narwhal.revolved_profile_design" {
+        return crate::revolved_profile_design::mcp_schema();
+    }
     match name {
         "narwhal.capabilities" => crate::capability_manifest::schema(),
         "narwhal.capture_view" => crate::visual::mcp_schema(false),
@@ -1808,6 +1811,9 @@ pub fn mcp_schema(name: &str) -> Value {
     }
 }
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if name == "narwhal.revolved_profile_design" {
+        return crate::revolved_profile_design::validate_mcp(args);
+    }
     if name == "narwhal.receipt_timeline" {
         return crate::receipt_timeline::validate_arguments(args);
     }

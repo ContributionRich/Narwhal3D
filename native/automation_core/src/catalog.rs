@@ -105,6 +105,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
 
     tools.push(ToolDefinition{name:"narwhal_capabilities".into(),description:"Read the versioned capability manifest: catalog vs host admission, schema-generated modeling variants, digest, limits, blockers, local-review need. Read-only; no authority, no arbitrary commands.".into(),parameters:crate::capability_manifest::schema()});
     tools.push(crate::negative_space_design::definition());
+    tools.push(crate::revolved_profile_design::definition());
     tools
 }
 pub fn frame_schema() -> Value {
@@ -160,6 +161,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                     tool.name.as_str(),
                     "narwhal_export"
                         | "narwhal_model"
+                        | "narwhal_revolved_profile_design"
                         | "narwhal_inspect"
                         | "narwhal_measure"
                         | "narwhal_capture_view"
@@ -189,7 +191,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 26);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -304,6 +306,11 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_measure" {
         return validate_measurement(&call.arguments);
+    }
+    if call.name == crate::revolved_profile_design::TOOL_NAME {
+        return crate::revolved_profile_design::parse(&call.arguments)?
+            .compile(0.0)
+            .map(|_| ());
     }
     if call.name == "narwhal_model" {
         let batch: crate::modeling::Batch =

@@ -35,6 +35,7 @@ pub mod recipe_lineage;
 pub mod resume_capsule;
 pub mod resume_reconciliation;
 pub mod retry_guidance;
+pub mod revolved_profile_design;
 pub mod schema_sessions;
 pub mod scoped_authority;
 pub mod step_feedback;
@@ -75,6 +76,11 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::ClassifyRetryGuidance { input } = request {
         let advice = retry_guidance::classify(&input)?;
         return Ok(json!({"status": "retry_guidance", "advice": advice}));
+    }
+    if let Input::CompileRevolvedProfileDesign { design, tolerance } = request {
+        let batch = design.compile(tolerance)?;
+        return Ok(json!({"status":"revolved_profile_compiled", "batch":batch,
+            "derivation":design.derivation(),"applied":false}));
     }
     if let Input::CheckModelingStep {
         batch,
@@ -442,6 +448,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         Input::CompatibleShortReasoning { enabled } => {
             conversation.compatible_short_reasoning(enabled)
         }
+        Input::ExternalRevolvedProfileDesign {
+            binding,
+            request_id,
+            design,
+            context,
+        } => conversation.external_revolved_profile_design(binding, request_id, design, context),
         Input::ExternalModeling {
             binding,
             request_id,

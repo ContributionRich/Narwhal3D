@@ -354,6 +354,11 @@ impl SchemaSession {
                 if tools.len() > MAX_SUBSET_TOOLS {
                     tools.retain(|tool| tool.name != crate::capability_manifest::TOOL_NAME);
                 }
+                // The model schema already includes the complete operation schemas.
+                // Keep discovery negotiable without raising the provider ceiling.
+                if tools.len() > MAX_SUBSET_TOOLS {
+                    tools.retain(|tool| tool.name != "narwhal_operations");
+                }
                 if tools.len() > MAX_SUBSET_TOOLS {
                     return Err("tool_subset_required");
                 }
@@ -607,7 +612,7 @@ mod tests {
     #[test]
     fn compact_discovery_and_tool_schema_are_data_only() {
         let discovery = compact_discovery();
-        assert_eq!(discovery.tool_count, 25);
+        assert_eq!(discovery.tool_count, 26);
         assert!(!discovery.enables_tools);
         assert_eq!(discovery.catalog_digest.len(), 64);
         assert!(discovery.tools.windows(2).all(|w| w[0].name < w[1].name));

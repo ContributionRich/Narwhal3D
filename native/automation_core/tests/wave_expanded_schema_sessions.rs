@@ -740,7 +740,7 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
 
     // Compact discovery matches full catalog count without enabling anything.
     let disc = compact_discovery();
-    assert_eq!(disc.tool_count, 25);
+    assert_eq!(disc.tool_count, 26);
     assert!(!disc.enables_tools);
 }
 
@@ -751,7 +751,7 @@ fn ffi_dispatch_roundtrip_enforces_subset_and_discovery_contracts() {
     // Stateless compact discovery & tool schema lookup (handle 0).
     let disc = ffi_call(0, json!({"op": "compact_tool_discovery"}));
     assert_eq!(disc["status"], json!("compact_tool_discovery"));
-    assert_eq!(disc["tool_count"], json!(25));
+    assert_eq!(disc["tool_count"], json!(26));
     assert_eq!(disc["enables_tools"], json!(false));
     let digest = disc["catalog_digest"].as_str().unwrap().to_string();
 
@@ -922,7 +922,7 @@ fn default_envelope_is_bounded_without_hiding_discovery_or_explicit_access() {
     let b = binding(DOC_A);
     let mut conv = Conversation::new(79, b.clone()).unwrap();
     let discovery = compact_discovery();
-    assert_eq!(discovery.tool_count, 25);
+    assert_eq!(discovery.tool_count, 26);
     let ready = conv
         .begin(b.clone(), Some("inspect".into()), Value::Null, 30_000, 512)
         .unwrap();
@@ -934,10 +934,17 @@ fn default_envelope_is_bounded_without_hiding_discovery_or_explicit_access() {
             .any(|t| t["function"]["name"] == "narwhal_capabilities")
     );
     assert!(
-        tools
+        !tools
             .iter()
-            .any(|t| t["function"]["name"] == "narwhal_negative_space_design")
+            .any(|t| t["function"]["name"] == "narwhal_operations")
     );
+    for required in [
+        "narwhal_negative_space_design",
+        "narwhal_revolved_profile_design",
+        "narwhal_model",
+    ] {
+        assert!(tools.iter().any(|t| t["function"]["name"] == required));
+    }
     conv.cancel();
     let ready = conv
         .begin_with_tool_subset(
@@ -947,14 +954,20 @@ fn default_envelope_is_bounded_without_hiding_discovery_or_explicit_access() {
             30_000,
             512,
             narwhal_automation::schema_sessions::TurnSchemaRequest {
-                tool_subset: Some(vec!["narwhal_capabilities".into()]),
+                tool_subset: Some(vec![
+                    "narwhal_capabilities".into(),
+                    "narwhal_operations".into(),
+                ]),
                 expected_catalog_digest: Some(discovery.catalog_digest),
             },
         )
         .unwrap();
-    assert_eq!(ready["body"]["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        ready["body"]["tools"][0]["function"]["name"],
-        "narwhal_capabilities"
-    );
+    let mut names: Vec<&str> = ready["body"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["narwhal_capabilities", "narwhal_operations"]);
 }

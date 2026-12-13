@@ -253,6 +253,55 @@ class ModelingHost(unittest.TestCase):
             self.assertTrue(facts['airtight'])
             self.assertAlmostEqual(facts['bounds'][0][0], 80, places=5)
 
+    def meridian_design(self, tilted=True):
+        return dict(degree=3, controls=[[[r, h], 1] for r, h in
+            [(5,-1),(7,-1),(7,1),(5,1),(3,1),(3,-1),(5,-1)]],
+            knots=[0,0,0,1,1,1,2,2,2], axis_start=[12,20,30],
+            axis_end=[13,21,31] if tilted else [12,20,31],
+            start_degrees=0, end_degrees=360, solid=True)
+
+    def check_meridian_host_result(self, result, design):
+        import math
+        from narwhal3d import bridge
+        self.assertFalse(result['is_error'], result)
+        self.assertEqual(result['output']['derivation']['specification'], design)
+        row = next(row for row in result['output']['objects'] if row['step'] == 'revolved_vessel')
+        oid = row['object_id']
+        def exact(geom):
+            facts = ai_modeling.inspect_geometry(geom, .001)
+            self.assertTrue(facts['airtight'])
+            print('MERIDIAN_EXACT', facts['face_types'], facts['volume'], design['axis_start'], flush=True)
+            self.assertEqual(facts['face_types'], {'REVOLUTION': 1})
+            self.assertAlmostEqual(facts['volume'], 48 * math.pi, places=5)
+            master = kernel.master_of(geom)
+            if master is None:
+                master = bridge._occt().from_recipe(kernel.recipe_of(geom))
+            # Independent Pappus control: two cubic spans enclose area24/5,
+            # with radial centroid5, so volume is 2*pi*5*24/5 = 48*pi.
+            center = bridge._occt().mass_properties(master)['volume_centroid']
+            for a, b in zip(center, design['axis_start']):
+                self.assertAlmostEqual(a, b, places=5)
+            self.assertIsNone(kernel.honesty_problem(geom))
+            self.assertIsNotNone(kernel.recipe_of(geom))
+        exact(self.m.file.Objects.FindId(oid).Geometry)
+        self.assertEqual(len(self.ctx.undo.undo_names()), 1)
+        self.ctx.undo_last()
+        self.assertEqual(self.m.object_count(), 0)
+        self.ctx.redo_last()
+        exact(self.m.file.Objects.FindId(oid).Geometry)
+        profile = next(o.Geometry for o in self.m.file.Objects if isinstance(o.Geometry, r3.Curve))
+        self.assertEqual(profile.Degree, 3)
+        self.assertTrue(profile.IsClosed)
+        for left, right in [(0,2),(1-1e-7,1+1e-7)]:
+            a, b = profile.TangentAt(left), profile.TangentAt(right)
+            self.assertGreater(a.X*b.X+a.Y*b.Y+a.Z*b.Z, 1-1e-10)
+        with tempfile.TemporaryDirectory(prefix='meridian-design-') as folder:
+            path = str(Path(folder) / 'vessel.3dm')
+            self.assertTrue(self.m.save(path))
+            kernel.forget_masters()
+            reopened = model.NarwhalModel.load(path)
+            exact(reopened.file.Objects.FindId(oid).Geometry)
+
     def negative_space(self, source_id, centers, mode='copy'):
         # Host-only SDK/Undo coverage: arithmetic and compiler policy stay in Rust.
         self.w.modeling_exchange("modeling_mode", DOC, mode="review")
@@ -307,6 +356,61 @@ class ModelingHost(unittest.TestCase):
             kernel.forget_masters()
             reopened = model.NarwhalModel.load(path)
             exact(reopened.file.Objects.FindId(oid).Geometry)
+
+    def test_meridian_typed_provider_translated_tilted_smooth_solid_history_reload(self):
+        design = self.meridian_design()
+        prepared = self.w.prepare(DOC, user_text='Revolve this dimensioned smooth closed meridian')
+        reply = self.w.finish(base.send(prepared, base.payload('openai_compatible', '',
+            [('meridian_provider', 'narwhal_revolved_profile_design', design)])), DOC)
+        self.assertEqual(reply['status'], 'tool_calls', reply)
+        descriptor = self.w.modeling_exchange('stage_modeling', DOC, owner=reply['token'],
+            call_id='meridian_provider', context=ai_modeling.context(self.app,DOC))
+        self.assertEqual(descriptor['derivation']['specification'], design)
+        self.assertEqual(descriptor['status'], 'modeling_review_required')
+        self.assertEqual(self.m.object_count(), 0)
+        with self.assertRaises(base.ai.WorkflowUnavailable):
+            ai_modeling.publish(self.app,self.w,descriptor,DOC,lambda:None)
+        self.w.modeling_exchange('decide_modeling',DOC,ticket=descriptor['ticket'],
+            current=ai_modeling.context(self.app,DOC),allow=True)
+        result=ai_modeling.publish(self.app,self.w,descriptor,DOC,lambda:None)
+        self.w.record_results(reply['token'],[result],DOC)
+        self.check_meridian_host_result(result,design)
+
+    def test_meridian_mcp_real_reader_review_then_exact_translated_solid(self):
+        from narwhal3d import ui
+        design = self.meridian_design(tilted=False)
+        reader=ai_modeling.ModelingReader(self.app,'test',DOC,lambda:None)
+        self.addCleanup(reader.close)
+        dialogs=[]
+        ui._ai=dict(state=SimpleNamespace(status='connected'))
+        ui.bpy=SimpleNamespace(ops=SimpleNamespace(narwhal=SimpleNamespace(
+            ai_modeling_approval=lambda *args:dialogs.append(args))))
+        out=reader.read('narwhal.revolved_profile_design',dict(request_id='meridian_mcp',design=design))
+        self.assertEqual(out['status'],'awaiting_local_review',out)
+        self.assertEqual(len(dialogs),1)
+        self.assertEqual(self.m.object_count(),0)
+        pending=ui._ai['modeling_pending']
+        w,descriptor=pending['workflow'],pending['descriptor']
+        self.assertEqual(descriptor['derivation']['specification'],design)
+        w.modeling_exchange('decide_modeling',DOC,ticket=descriptor['ticket'],
+            current=ai_modeling.context(self.app,DOC),allow=True)
+        result=ai_modeling.publish(self.app,w,descriptor,DOC,lambda:None)
+        self.check_meridian_host_result(result,design)
+
+    def test_meridian_typed_reader_refuses_open_solid_and_unsupported_degree(self):
+        from narwhal3d.automation_tools import ReadError
+        reader=ai_modeling.ModelingReader(self.app,'test',DOC,lambda:None)
+        self.addCleanup(reader.close)
+        for defect in ('degree','open'):
+            design=self.meridian_design()
+            if defect == 'degree':
+                design['degree']=2
+            else:
+                design['controls'][-1]=[[6,-1],1]
+            with self.assertRaises(ReadError):
+                reader.read('narwhal.revolved_profile_design',dict(request_id='invalid_'+defect,design=design))
+            self.assertEqual(self.m.object_count(),0)
+            self.assertEqual(len(self.ctx.undo.undo_names()),0)
 
     def test_negative_space_exact_copy_history_reload(self):
         self._negative_space_exact_case('copy')

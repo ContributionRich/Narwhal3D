@@ -24,6 +24,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
         && matches!(
             name,
             "narwhal.model"
+                | "narwhal.revolved_profile_design"
                 | "narwhal.model_result"
                 | "narwhal.model_cancel"
                 | "narwhal.negative_space_design"
@@ -132,6 +133,10 @@ fn tool_list() -> Vec<Tool> {
                 "Stage a typed exact-CAD batch for local human review. Returns pending; never authorizes itself. Unique request_id is mandatory; retries must poll model_result, never replay mutations.",
             ),
             (
+                "narwhal.revolved_profile_design",
+                "Compile explicit dimensioned cubic meridian into an exact reviewed revolution with preserved source derivation. Poll model_result with original request_id; never infer solid validity.",
+            ),
+            (
                 "narwhal.model_result",
                 "Poll the canonical pending/final result by request_id. Errors include rollback/unknown outcomes; never infer completion from timeout.",
             ),
@@ -186,6 +191,7 @@ fn tool_list() -> Vec<Tool> {
                         .read_only(!matches!(
                             name,
                             "narwhal.model"
+                                | "narwhal.revolved_profile_design"
                                 | "narwhal.model_cancel"
                                 | "narwhal.negative_space_design"
                                 | "narwhal.frame"
@@ -199,6 +205,7 @@ fn tool_list() -> Vec<Tool> {
                         .idempotent(!matches!(
                             name,
                             "narwhal.model"
+                                | "narwhal.revolved_profile_design"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
                                 | "narwhal.pinned_read"
