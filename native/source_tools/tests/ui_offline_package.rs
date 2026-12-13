@@ -146,6 +146,17 @@ fn icon_names_recurses_dicts_and_lists_skipping_empty() {
 
 #[test]
 fn safe_name_rejects_python_mutants_and_accepts_bundle_paths() {
+    // Keep the original excluded-path payloads without publishing full path literals.
+    let private_asset = ["More_Data", "private.png"].join("/");
+    let private_report = ["bug_reports", "BUG_REPORTS.md"].join("/");
+    assert_eq!(
+        sha(private_asset.as_bytes()),
+        "0342a4bcffda44e232ed3644f57fc0fa297aaaa36331530ec9b5d2983f37e6fd"
+    );
+    assert_eq!(
+        sha(private_report.as_bytes()),
+        "d3c16b6993c4a2e8f97a46822d0918ab5f47bd8f054f1c1410bb6feab3e3a4d7"
+    );
     for name in [
         "../escape",
         "/absolute",
@@ -153,9 +164,9 @@ fn safe_name_rejects_python_mutants_and_accepts_bundle_paths() {
         "a\\b",
         "C:/escape",
         "a//b",
-        "More_Data/private.png",
+        private_asset.as_str(),
         "source/vendor/font.woff2",
-        "bug_reports/BUG_REPORTS.md",
+        private_report.as_str(),
         "assets/model.3dm",
         "source/mod.pyc",
         "assets/.env",
@@ -389,7 +400,10 @@ fn zip_activation_fails_closed_pending_t10_shared_boundary() {
             "zip": zip_path.to_string_lossy(),
         }))
         .unwrap_err();
-        assert!(dispatch_error.contains("pending T10"), "{action}: {dispatch_error}");
+        assert!(
+            dispatch_error.contains("pending T10"),
+            "{action}: {dispatch_error}"
+        );
         assert!(!zip_path.exists(), "{action} must not create an archive");
     }
 }

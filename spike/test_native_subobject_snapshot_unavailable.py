@@ -21,7 +21,9 @@
 """
 from __future__ import annotations
 
+import ctypes as C
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -149,18 +151,33 @@ def test_stale_library_refused():
         stale.write_bytes(b"not a shared library")
         _raises(host.StaleLibraryError, host.load_library, stale)
 
-        # A loadable library without the snapshot ABI symbol is also stale.
-        import ctypes.util
 
-        libc_name = ctypes.util.find_library("c")
-        libc = None
-        for candidate in (libc_name, "/lib/x86_64-linux-gnu/libc.so.6",
-                          "/usr/lib/libc.so.6", "/lib/libc.so.6"):
-            if candidate and Path(candidate).is_file():
-                libc = Path(candidate)
-                break
-        if libc is not None:
-            _raises(host.StaleLibraryError, host.load_library, libc)
+def test_loadable_rust_fixture_missing_abi_refused():
+    # Python is required here to exercise the actual ctypes consumer; Rust owns
+    # the native fixture. A canary proves load success before symbol admission.
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "snapshot_missing_abi.rs"
+        library = Path(tmp) / host.LIBRARY_NAME
+        source.write_text(
+            '#[no_mangle]\npub extern "C" fn snapshot_fixture_canary() -> u32 { 840 }\n',
+            encoding="utf-8")
+        subprocess.run(
+            ["rustc", "--crate-name", "snapshot_missing_abi", "--crate-type", "cdylib",
+             "--edition=2021", "-C", "panic=abort", str(source), "-o", str(library)],
+            check=True, timeout=60, capture_output=True, text=True)
+        probe = C.CDLL(str(library))
+        probe.snapshot_fixture_canary.argtypes = []
+        probe.snapshot_fixture_canary.restype = C.c_uint32
+        assert probe.snapshot_fixture_canary() == 840
+        assert all(not hasattr(probe, name) for name in host.REQUIRED_SYMBOLS)
+        try:
+            host.load_library(library)
+        except host.StaleLibraryError as exc:
+            assert "missing required subobject snapshot ABI symbols" in str(exc), str(exc)
+            assert all(name in str(exc) for name in host.REQUIRED_SYMBOLS), str(exc)
+            assert exc.__cause__ is None, "unloadable-library errors do not qualify symbol admission"
+        else:
+            raise AssertionError("loadable Rust fixture lacking snapshot ABI was accepted")
 
 
 def test_public_native_entry_points_unavailable():
@@ -181,6 +198,7 @@ def main() -> int:
     test_empty_configured_library_refused()
     test_discovery_uses_exact_platform_filename_only()
     test_stale_library_refused()
+    test_loadable_rust_fixture_missing_abi_refused()
     test_public_native_entry_points_unavailable()
     print("PASS: native subobject snapshot is library-only/unavailable, "
           "stale libraries refused")
