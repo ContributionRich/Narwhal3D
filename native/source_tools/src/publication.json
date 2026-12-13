@@ -971,6 +971,8 @@
       "native/pure_core/tests/preview_compute_extrudesrf.rs",
       "native/pure_core/src/preview_compute_tube.rs",
       "native/pure_core/tests/preview_compute_tube.rs",
+      "native/pure_core/src/preview_compute_sphere.rs",
+      "native/pure_core/tests/preview_compute_sphere.rs",
       "native/pure_core/tests/nurbs_golden.rs",
       "native/pure_core/tests/line_samples_host_cases.rs",
       "native/pure_core/tests/nurbs_record_host_cases.rs",
