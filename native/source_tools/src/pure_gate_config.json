@@ -152,7 +152,8 @@
       "nurbs_record_host_cases",
       "preview_compute_polycurve_stitch",
       "preview_compute_exact_admission",
-      "preview_compute_srfpt"
+      "preview_compute_srfpt",
+      "preview_compute_torus"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -436,7 +437,8 @@
       "native/pure_core/tests/preview_compute_extrudesrf.rs",
       "native/pure_core/tests/preview_compute_pyramid.rs",
       "native/pure_core/tests/preview_compute_curve.rs",
-      "native/pure_core/tests/preview_compute_srfpt.rs"
+      "native/pure_core/tests/preview_compute_srfpt.rs",
+      "native/pure_core/tests/preview_compute_torus.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {

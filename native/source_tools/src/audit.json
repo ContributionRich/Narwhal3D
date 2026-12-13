@@ -1844,7 +1844,9 @@
       "native/ui_core/tests/data/report_panel_golden.provenance.json",
       "native/pure_core/src/preview_compute_exact_admission.rs",
       "native/pure_core/tests/preview_compute_exact_admission.rs",
-      "native/pure_core/src/preview_compute_srfpt.rs"
+      "native/pure_core/src/preview_compute_srfpt.rs",
+      "native/pure_core/src/preview_compute_torus.rs",
+      "native/pure_core/tests/preview_compute_torus.rs"
     ]
   },
   "FORBIDDEN_EXACT": {

@@ -123,8 +123,12 @@ for key, first, cursors in CASES:
               f"{key}: the last preview is the built solid ({extent(last)} vs {built_box(ctx)})")
 
 # Torus: the second radius is measured from the RING (TorusCmd._parse_distance).
+from narwhal3d import native_preview  # noqa: E402
+before_calls = native_preview._native_calls
 ctx, c = drive("torus", ["0,0,0", "5"])
 segs = preview.segments("torus", c.args, (5, 0, 2), TOP)
+check(native_preview._native_calls > before_calls,
+      "Torus: preview routes through native_preview_torus_v1")
 check(extent(segs)[5] == 2.0 and extent(segs)[3] == 7.0,
       f"Torus: a cursor 2 above the ring gives a tube of radius 2 ({extent(segs)})")
 # Tube / TruncatedCone heights are SIGNED along the CPlane normal.
