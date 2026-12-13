@@ -319,6 +319,43 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(preview.segments("truncatedcone", [], (1, 0, 0), cplane.WORLD_TOP), [])
         self.assertIsNone(preview.last_preview_refusal())
 
+    def test_rotate3d_through_segments_refusal_boundary(self):
+        # PR 895 regression: the required-native
+        # Rotate3D route must never be indistinguishable from an ordinary empty
+        # stage. With the library unavailable, segments() stays command-safe
+        # ([]), records the named refusal and logs a WARNING; a healthy call
+        # through the real library then clears the refusal again.
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-rotate3d-library")), \
+             patch.object(native, "_rotate3d_cache", None):
+            with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
+                got = preview.segments("Rotate3D", [(0, 0, 0)], (0, 1, 0), cplane.WORLD_TOP)
+        self.assertEqual(got, [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("rotate3d", refusal)
+        self.assertIn("missing or stale", refusal)
+        self.assertTrue(any("rotate3d" in line for line in cm.output))
+        self.assertTrue(preview.segments("Rotate3D", [(0, 0, 0), (1, 0, 0)], (0, 1, 0), cplane.WORLD_TOP))
+        self.assertIsNone(preview.last_preview_refusal())
+
+    def test_catenary_through_segments_refusal_boundary(self):
+        # PR 897 regression: the required-native
+        # Catenary sag route keeps the same named-refusal + WARNING contract;
+        # the retired Python sag solver may never return as a silent empty stage.
+        pts = [(-5, 0, 0), (5, 0, 0), (0, -1, 0)]
+        cursor = (0, -2, 0)
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-catenary-library")), \
+             patch.object(native, "_catenary_cache", None):
+            with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
+                got = preview.segments("Catenary", pts, cursor, cplane.WORLD_TOP)
+        self.assertEqual(got, [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal)
+        self.assertIn("catenary", refusal)
+        self.assertIn("missing or stale", refusal)
+        self.assertTrue(any("catenary" in line for line in cm.output))
+        self.assertTrue(preview.segments("Catenary", pts, cursor, cplane.WORLD_TOP))
+        self.assertIsNone(preview.last_preview_refusal())
 
     def test_segments_surfaces_curve_native_refusals_without_breaking_command(self):
         plane = cplane.WORLD_TOP
