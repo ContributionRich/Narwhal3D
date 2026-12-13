@@ -1375,6 +1375,7 @@
       "native/automation_core/src/schema_sessions.rs",
       "native/automation_core/src/scoped_authority.rs",
       "native/automation_core/src/conversation.rs",
+      "native/automation_core/src/capability_manifest.rs",
       "native/automation_core/src/catalog.rs",
       "native/automation_core/src/clarified_parameters.rs",
       "native/automation_core/src/actions.rs",
