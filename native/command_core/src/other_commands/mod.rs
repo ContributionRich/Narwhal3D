@@ -6,3 +6,4 @@
 pub mod edgesrf;
 pub mod planarsrf;
 pub mod srfpt;
+pub mod mode_swaps;
