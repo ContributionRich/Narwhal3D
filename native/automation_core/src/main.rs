@@ -27,6 +27,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.frame"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
+                | "narwhal.surface_net_variation"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -80,6 +81,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.compare_curves",
                 "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
+            ),
+            (
+                "narwhal.surface_net_variation",
+                "OURS: Author a reviewable untrimmed NURBS surface control-net variation draft (<=8x8, degree 1-3) from explicit homogeneous control points [x*w,y*w,z*w,w], full knot vectors, bounded Cartesian deltas, and preserve_boundary. Draft-only: never modifies the document, alters mesh vertices, or claims G2 continuity, airtightness, or automatic aesthetic improvement. Separate normal narwhal.model review/build is required to publish.",
             ),
             (
                 "narwhal.frame",

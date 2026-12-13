@@ -664,6 +664,7 @@
       "spike/test_ai_join_cap_host.py",
       "spike/test_ai_modeling_host.py",
       "spike/test_ai_nurbs_surface_host.py",
+      "spike/test_ai_organic_control_net.py",
       "spike/test_ai_responses.py",
       "spike/test_ai_responses_native.py",
       "spike/test_ai_responses_settings.py",

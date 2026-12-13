@@ -704,3 +704,67 @@ fn stateless_c_abi_dispatch_matches_direct_rust_api() {
         json!([2.0, 4.0, 12.0, 2.0])
     );
 }
+
+#[test]
+fn mcp_schema_validation_and_c_abi_dispatch_match_in_app_route() {
+    assert_eq!(
+        narwhal_automation::modeling::mcp_schema("narwhal.surface_net_variation"),
+        surface_net_variation::schema()
+    );
+
+    let req = base_request(
+        vec![
+            ControlPointDelta {
+                u: 1,
+                v: 1,
+                delta: [0.0, 0.0, 3.0],
+            },
+            ControlPointDelta {
+                u: 2,
+                v: 2,
+                delta: [1.0, -2.0, 4.0],
+            },
+        ],
+        true,
+    );
+    let args_val = serde_json::to_value(&req).unwrap();
+    let args_map = args_val.as_object().unwrap();
+    assert_eq!(
+        narwhal_automation::modeling::validate_mcp("narwhal.surface_net_variation", args_map),
+        Ok(())
+    );
+    let validate_resp = rpc_stateless(&json!({
+        "op": "validate_modeling_mcp",
+        "name": "narwhal.surface_net_variation",
+        "arguments": args_val
+    }));
+    assert_eq!(validate_resp["status"], "valid_modeling_mcp");
+
+    let mut bad_boundary = serde_json::to_value(base_request(
+        vec![ControlPointDelta {
+            u: 0,
+            v: 1,
+            delta: [0.0, 0.0, 1.0],
+        }],
+        true,
+    ))
+    .unwrap();
+    assert_eq!(
+        narwhal_automation::modeling::validate_mcp(
+            "narwhal.surface_net_variation",
+            bad_boundary.as_object().unwrap()
+        ),
+        Err("boundary_edit_forbidden")
+    );
+    bad_boundary
+        .as_object_mut()
+        .unwrap()
+        .insert("trimmed".into(), json!(true));
+    assert_eq!(
+        narwhal_automation::modeling::validate_mcp(
+            "narwhal.surface_net_variation",
+            bad_boundary.as_object().unwrap()
+        ),
+        Err("trimmed_surface_unsupported")
+    );
+}

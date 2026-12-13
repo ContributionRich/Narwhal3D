@@ -1318,6 +1318,7 @@
       "native/automation_core/tests/wave30_organic_control_net.rs",
       "spike/test_ai_modeling_host.py",
       "spike/test_mcp_visual_consent.py",
+      "spike/test_ai_organic_control_net.py",
       "spike/test_ai_nurbs_surface_host.py",
       "native/automation_core/tests/tool_budget.rs",
       "spike/test_async_display_host.py",
