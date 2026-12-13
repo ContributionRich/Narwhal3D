@@ -517,9 +517,9 @@ impl ExternalGate {
         Ok(Self::lookup_value(id, attempt, expired, true))
     }
 
-    pub fn lookup(&mut self, owner: &Token, id: &str) -> Result<Value, &'static str> {
+    pub fn lookup(&mut self, session: &Token, id: &str) -> Result<Value, &'static str> {
         let attempt = self.attempts.get_mut(id).ok_or("visual_not_found")?;
-        if &attempt.session != owner {
+        if &attempt.session != session {
             return Err("visual_context_stale");
         }
         if attempt.state != ExternalState::Finished && Instant::now() > attempt.deadline {
