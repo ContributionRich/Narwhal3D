@@ -3864,6 +3864,44 @@
       },
       "issue": 827,
       "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+    },
+    {
+      "id": "extend-curve-geometry-python",
+      "python_file": "narwhal3d/extend.py",
+      "symbols": [
+        "_extend_by_line",
+        "_extend_polyline",
+        "_line_extension",
+        "_extend_by_arc",
+        "_arc_geometry",
+        "_check_span",
+        "_widen_arc",
+        "_continuation_arc",
+        "_orient",
+        "_normalise_end",
+        "_normalise_style",
+        "_normalise_join",
+        "_end_point_and_outward_tangent",
+        "_sub",
+        "_dist",
+        "_unit"
+      ],
+      "bytes": 13326,
+      "native_adapter": "narwhal3d/native_extend.py",
+      "native_replacement": "native/pure_core/src/extend.rs narwhal_pure_core_extend_curve_plan_v1 / narwhal_pure_core_extend_natural_style_v1 / narwhal_pure_core_extend_check_orient_v1",
+      "status": "retired",
+      "reachable": "none: retired to native/pure_core/src/extend.rs; missing native library raises NativeExtendError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_extend_curve.py",
+          "spike/test_extend_join_modes.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/extend.rs arc_delta_checked length / radius -> length: Rust unit tests and spike/test_extend_curve.py RED"
+        ]
+      },
+      "issue": 303
     }
   ]
 }
