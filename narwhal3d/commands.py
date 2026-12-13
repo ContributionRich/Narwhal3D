@@ -2851,6 +2851,13 @@ def _registry_revision(ctx):
     return int(ctx.model.object_registry_revision()["revision"])
 
 
+def _published_revision(ctx):
+    """The registry revision after a Python-side publication: observe it first, since the
+    registry only advances on an observed capture and APPLIED must report the advance."""
+    ctx.model.snapshot()
+    return int(ctx.model.object_registry_revision()["revision"])
+
+
 class PointCmd(Command):
     # the `Point` command -- one point object at a picked location
     # (the command behavior: "Pick a location for the point object."). The help
@@ -5834,6 +5841,10 @@ class PolygonCmd(Command):
                 ("Corner of polygon:" if st.inscribed else "Midpoint of polygon edge:", POINT),
             ]
 
+    def preview_num_sides(self):
+        """The live side count for preview glue, read from the native session (#321)."""
+        return self._native.polygon_state().num_sides
+
     def _distance_base(self):
         # UI-only anchor: Star step 2 measures inner radius from the center.
         return self.args[0] if self._star and self.args else super()._distance_base()
@@ -5905,7 +5916,7 @@ class PolygonCmd(Command):
             if not display_name:
                 raise RuntimeError("Polygon publication did not return a display object")
             done = session.resolve(
-                reply, native_command.APPLIED, _registry_revision(ctx), display_name)
+                reply, native_command.APPLIED, _published_revision(ctx), display_name)
             self._published_num_sides = sides
             return done.message, True
         finally:

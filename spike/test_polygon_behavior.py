@@ -371,11 +371,14 @@ class PolygonBehavior(unittest.TestCase):
                 finally:
                     path.unlink(missing_ok=True)
 
-                # Single Undo removes the curve; Redo restores it.
-                self.assertTrue(ctx.undo.undo(ctx.model))
-                self.assertEqual(ctx.model.object_count(), 0)
-                self.assertTrue(ctx.undo.redo(ctx.model))
-                self.assertEqual(ctx.model.object_count(), 1)
+                # Single Undo removes the curve; Redo restores it. The context's own
+                # history navigation restores the model; only the Blender display rebuild
+                # is stubbed (no bpy here).
+                with patch.object(ctx, 'rebuild_display', lambda *a, **k: None):
+                    self.assertEqual(ctx.undo_last(), 'Polygon')
+                    self.assertEqual(ctx.model.object_count(), 0)
+                    self.assertEqual(ctx.redo_last(), 'Polygon')
+                    self.assertEqual(ctx.model.object_count(), 1)
 
 
 class PolygonPreview(unittest.TestCase):
@@ -477,6 +480,24 @@ class PolygonPreview(unittest.TestCase):
         self.assertEqual(left, self.outline(cmd, ctx, (5, 7, 0)))
         cmd.feed('NumSides=8', ctx)
         self.outline(cmd, ctx, (5, 7, 0))
+
+    def test_star_preview_uses_the_native_side_count_and_matches_the_commit(self):
+        # POLYGON-STAR-PREVIEW-WRONG-SIDE-COUNT: an 8-point star previewed 5 points
+        # (11 vertices) while the commit had 17, because the preview read a removed field.
+        for index, plane in enumerate(self.PLANES):
+            with self.subTest(plane=index):
+                ctx = Context(plane)
+                cmd = self.begin(ctx)
+                for line in ('NumSides=8', 'Star', '0,0', '10,0'):
+                    _, done = cmd.feed(line, ctx)
+                    self.assertFalse(done)
+                cursor = plane.to_world(3.0, 4.0, 0.0)
+                lines = preview.segments('Polygon', cmd.args, cursor, ctx.plane, cmd=cmd)
+                self.assertEqual(len(lines), 1)
+                self.assertEqual(len(lines[0]), 17, 'eight-point star: 2*8+1 vertices')
+                msg, done = cmd.feed('5', ctx)            # inner radius = |cursor - center|
+                self.assertTrue(done, msg)
+                self.matches(lines[0], ctx.added[-1])
 
     def test_legacy_helper_and_dispatch_without_command(self):
         plane = cplane.WORLD_FRONT; center = (2, 0, 3); cursor = (4, 0, 3)

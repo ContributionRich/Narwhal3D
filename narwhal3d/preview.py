@@ -487,7 +487,7 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
             outer = cur
         else:
             outer = pts[1]
-        n = int(getattr(cmd, "_num_sides", 5))
+        n = int(cmd.preview_num_sides())             # the native session's count
         cu, cv, _ = plane.from_world(pts[0])
         pu, pv, _ = plane.from_world(outer)
         r1 = math.hypot(pu - cu, pv - cv)
