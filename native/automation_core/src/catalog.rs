@@ -149,6 +149,13 @@ pub fn validate_measurement(args: &Map<String, Value>) -> Result<(), &'static st
     }
     Ok(())
 }
+/// OURS (aidr): discoverable agent tools that the oversized FullCatalog
+/// compatibility envelope omits so it stays within the provider's 24-tool
+/// request ceiling. They remain in compact discovery, per-tool schema lookup
+/// and explicit negotiated subsets; every consent/approval gate is unchanged.
+/// Adding a specialist tool means listing it here, never raising the ceiling.
+pub const SUBSET_ONLY_TOOLS: &[&str] = &[crate::capability_manifest::TOOL_NAME];
+
 /// Current agent surface. Legacy Box/proposal/plan schemas remain available to
 /// explicit compatibility callers, but must not constrain a new modeling agent.
 pub fn agent_definitions() -> Vec<ToolDefinition> {
