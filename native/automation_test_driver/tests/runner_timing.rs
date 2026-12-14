@@ -345,7 +345,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // debug library) and the AI review cache moves to disk-backed /var/tmp; no suite added.
 // gate32: Windows release self-check now runs the Rust source_tools port.
 const REVIEWED_DISPATCH_SHA: &str =
-    "83573d6b524beeff356435d584a01a67c6b3c833eadf60231c034e9225c3bdda";
+    "636d2815de4d1e6b5947186b28bd6eaea5715e1fa190e9a33347fd16be9e56dc";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 const REVIEWED_ADDITIONS: [&str; 121] = [

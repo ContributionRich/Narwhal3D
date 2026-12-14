@@ -255,7 +255,11 @@ class LineNativeHostTests(unittest.TestCase):
                 msg, done = cmd.feed(coords.format_world(picked), ctx)
                 self.assertTrue(done, msg)
                 crv = ctx.geom_by_name("Line_1")
-                self.assertIsInstance(crv, r3.LineCurve)
+                # bridge.make_line commits the exact line as a degree-1, 2-point NurbsCurve
+                # (LineCurve.ToNurbsCurve), never an r3.LineCurve -- assert that real shape.
+                self.assertIsInstance(crv, r3.NurbsCurve)
+                self.assertEqual((crv.Degree, len(crv.Points)), (1, 2))
+                self.assertTrue(crv.IsLinear())
                 p1, p2 = _ends(crv)
                 self._assert_close3(p1, segs[0][0])
                 self._assert_close3(p2, segs[0][1])
