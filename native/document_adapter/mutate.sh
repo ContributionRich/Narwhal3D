@@ -219,11 +219,13 @@ mutant circle-wrong-radius test_exact_create \
     'PyRef radius(PyFloat_FromDouble(disc[3][0]));' 'PyRef radius(PyFloat_FromDouble(disc[3][0] * 1.5));'
 mutant circle-unverified-plane test_exact_circle_in_the_active_cplane \
     'PyRef target(plane(disc[0], disc[1], disc[2]));' 'PyRef target(plane(disc[0], disc[2], disc[1]));' \
-    'if (encode(curve) != encode(&reference))' 'if (false)'
+    'throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");' \
+    'if (false) throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");'
 mutant circle-unplaced test_exact_create \
     'PyRef moved(circle_call(a.geometry_transform, {curve.p, xform.p}, "GeometryBase.Transform failed"));' \
     'PyRef moved(Py_NewRef(Py_True));' \
-    'if (encode(curve) != encode(&reference))' 'if (false)'
+    'throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");' \
+    'if (false) throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");'
 mutant circle-reference-radius test_exact_create \
     'shape.radius = disc[3][0];' 'shape.radius = disc[3][0] * 1.5;'
 mutant circle-points-unread test_exact_create \
