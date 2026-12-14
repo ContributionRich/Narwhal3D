@@ -329,7 +329,7 @@ class DesktopNativeStartup(unittest.TestCase):
                  'earclip':'earclip', 'control preview':'control_preview',
                  'preview':'preview', 'DXF reader':'dxf_reader',
                  'nearest':'nearest', 'options':'option_framework', 'joint':'joint',
-                 'sweep_frames':'sweep_frames', 'conics':'conics'}
+                 'sweep_frames':'sweep_frames', 'conics':'conics', 'divide':'divide'}
         for symbol,owner in REQUIRED_PURE_EXPORTS.items():
             with self.subTest(symbol=symbol):
                 marker = "('"+owner+"', "+names[owner]+")"
