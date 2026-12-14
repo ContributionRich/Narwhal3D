@@ -494,5 +494,148 @@ class TestExtrudeCrvTaperedSmooth(unittest.TestCase):
             self.assertEqual(doc.items["Extrusion1"]["corners"], "Smooth")
 
 
+def _seam_continuity(shape):
+    """(max normal angle, max normal-curvature jump) across every smooth (non-crease) seam.
+
+    The curvature is the normal curvature perpendicular to the seam on each side; a G1-only
+    seam (plane next to a cylinder) shows a jump of 1/r, a G2 seam shows ~0.
+    """
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp
+    from OCP.collections import (
+        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _EdgeFaces)
+    from OCP.gp import gp_Dir, gp_Vec
+
+    def props(face, p, order):
+        u, v = GeomAPI_ProjectPointOnSurf(p, BRep_Tool.Surface_s(face)).LowerDistanceParameters()
+        return BRepLProp_SLProps(BRepAdaptor_Surface(face, True), u, v, order, 1e-9)
+
+    def outward(face, p):
+        n = gp_Vec(props(face, p, 1).Normal())
+        return n * (-1.0 if face.Orientation() != 0 else 1.0)
+
+    def normal_curvature(face, p, tangent):
+        sp = props(face, p, 2)
+        across = gp_Vec(sp.Normal()).Crossed(gp_Vec(tangent))
+        across.Normalize()
+        d1, d2 = gp_Dir(), gp_Dir()
+        sp.CurvatureDirections(d1, d2)
+        c, s = across.Dot(gp_Vec(d1)), across.Dot(gp_Vec(d2))
+        return abs(sp.MaxCurvature() * c * c + sp.MinCurvature() * s * s)
+
+    mapping = _EdgeFaces()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, mapping)
+    worst_angle = worst_jump = 0.0
+    smooth_samples = 0
+    for index in range(1, mapping.Size() + 1):
+        faces = [TopoDS.Face(f) for f in mapping.FindFromIndex(index)]
+        if len(faces) != 2:
+            continue
+        curve = BRepAdaptor_Curve(TopoDS.Edge(mapping.FindKey(index)))
+        a, b = curve.FirstParameter(), curve.LastParameter()
+        for k in range(1, 10):
+            t = a + (b - a) * k / 10.0
+            p, d = curve.Value(t), curve.DN(t, 1)
+            angle = outward(faces[0], p).Angle(outward(faces[1], p))
+            if angle > 1e-3:
+                continue        # a crease (cap edge), not a blended seam
+            smooth_samples += 1
+            worst_angle = max(worst_angle, angle)
+            jump = abs(normal_curvature(faces[0], p, gp_Dir(d))
+                       - normal_curvature(faces[1], p, gp_Dir(d)))
+            worst_jump = max(worst_jump, jump)
+    return worst_angle, worst_jump, smooth_samples
+
+
+def _unit_corner_cut_area():
+    """Area between a unit right-angle corner and its quintic blend (exact 5-point Gauss)."""
+    poles = [(-1.0, 0.0), (-2 / 3, 0.0), (-1 / 3, 0.0), (0.0, 1 / 3), (0.0, 2 / 3), (0.0, 1.0)]
+    nodes = [(-0.9061798459386640, 0.2369268850561891), (-0.5384693101056831, 0.4786286704993665),
+             (0.0, 0.5688888888888889), (0.5384693101056831, 0.4786286704993665),
+             (0.9061798459386640, 0.2369268850561891)]
+
+    def point(t, pts):
+        while len(pts) > 1:
+            pts = [((1 - t) * a[0] + t * b[0], (1 - t) * a[1] + t * b[1]) for a, b in zip(pts, pts[1:])]
+        return pts[0]
+
+    deriv = [(5 * (b[0] - a[0]), 5 * (b[1] - a[1])) for a, b in zip(poles, poles[1:])]
+    total = 0.0
+    for x, w in nodes:   # integrand x*y' - y*x' is degree 9: 5 points are exact
+        t = 0.5 * (x + 1.0)
+        (px, py), (dx, dy) = point(t, poles), point(t, deriv)
+        total += 0.5 * w * (px * dy - py * dx)
+    return abs(0.5 * total)
+
+
+class TestTaperedSmoothProductionReplay(unittest.TestCase):
+    """Corners=Smooth through the PRODUCTION route: occt_backend.from_recipe (native
+    geometry_core replay, narwhal_occt_adapter_replay_draft_smooth). No test-side builder.
+    A missing native library is a failure, never a skip."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get("NARWHAL_GEOMETRY_CORE"):
+            raise RuntimeError("NARWHAL_GEOMETRY_CORE is required: production replay is not optional")
+
+    @staticmethod
+    def _recipe(points, corners="Smooth", solid=True, height=5.0, draft=5.0):
+        return {"kind": "extrusion",
+                "profile": {"ctype": "polyline", "points": [list(p) for p in points] + [list(points[0])]},
+                "dir": [0.0, 0.0, height], "both": False, "solid": solid, "draft": draft,
+                "corners": corners, "flip": False}
+
+    def test_square_is_exact_g2_airtight_with_closed_form_volume(self):
+        from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+        from OCP.TopAbs import TopAbs_EDGE
+        sys.path.insert(0, str(ROOT))
+        from narwhal3d.kernel import occt_backend as occt
+
+        square = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0), (0.0, 10.0, 0.0)]
+        shape = occt.from_recipe(self._recipe(square))
+        self.assertEqual(dict(occt.face_types(shape)), {"BSPLINE": 4, "PLANE": 6})
+        self.assertTrue(occt.is_valid(shape))
+        self.assertTrue(occt.is_airtight(shape))
+        angle, jump, samples = _seam_continuity(shape)
+        self.assertGreaterEqual(samples, 8 * 9)          # 8 blend/side seams, 9 samples each
+        self.assertLess(angle, 1e-9)                     # G1
+        self.assertLess(jump, 1e-9)                      # G2: no curvature jump at any seam
+
+        # The measurement can fail: a G1 fillet (plane | cylinder r=2) jumps by 1/r.
+        box = BRepPrimAPI_MakeBox(10.0, 10.0, 5.0).Shape()
+        fillet = BRepFilletAPI_MakeFillet(box)
+        edges = TopExp_Explorer(box, TopAbs_EDGE)
+        while edges.More():
+            fillet.Add(2.0, TopoDS.Edge(edges.Current()))
+            edges.Next()
+        self.assertAlmostEqual(_seam_continuity(fillet.Shape())[1], 0.5, delta=1e-9)
+
+        # Closed form: every face is degree 1 along the draft, so the section area A(v) is
+        # quadratic in v and Simpson's rule is exact. Side s(v) = 10 - 2*delta*v, and both
+        # setbacks equal delta = h*tan(draft) here (OURS setback rule, < quarter edge).
+        h, delta = 5.0, 5.0 * math.tan(math.radians(5.0))
+        cut = 4.0 * _unit_corner_cut_area() * delta * delta
+        area = lambda v: (10.0 - 2.0 * delta * v) ** 2 - cut   # noqa: E731
+        expected = h / 6.0 * (area(0.0) + 4.0 * area(0.5) + area(1.0))
+        self.assertAlmostEqual(occt.volume(shape), expected, delta=1e-9 * expected)
+
+    def test_reversed_profile_same_solid_and_open_shell(self):
+        sys.path.insert(0, str(ROOT))
+        from narwhal3d.kernel import occt_backend as occt
+
+        square = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0), (0.0, 10.0, 0.0)]
+        ccw = occt.from_recipe(self._recipe(square))
+        cw = occt.from_recipe(self._recipe(list(reversed(square))))
+        self.assertAlmostEqual(occt.volume(cw), occt.volume(ccw), delta=1e-9)
+        shell = occt.from_recipe(self._recipe(square, solid=False))
+        self.assertEqual(dict(occt.face_types(shell)), {"BSPLINE": 4, "PLANE": 4})
+        self.assertFalse(occt.is_airtight(shell))
+        self.assertLess(_seam_continuity(shell)[1], 1e-9)
+
+
 if __name__ == "__main__":
     unittest.main()
