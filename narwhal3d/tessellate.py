@@ -49,38 +49,18 @@ def ear_clip(poly):
 
 
 def plane_basis(normal):
-    """Two orthonormal in-plane axes (u, v) for a plane with the given `normal`.
+    """Two orthonormal in-plane axes (u, v) from required Rust support.
 
-    `normal` and both returned axes are (x, y, z) tuples. A reference axis that
-    is not parallel to the normal is chosen, so the basis never degenerates.
+    OURS: zero or sub-1e-15 normals retain the compatibility basis
+    ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)). Missing/stale support and malformed
+    inputs raise, never replay Python.
     """
-    nx, ny, nz = normal
-    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
-    if ln < 1e-15:
-        return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
-    nx, ny, nz = nx / ln, ny / ln, nz / ln
-    ref = (1.0, 0.0, 0.0) if abs(nx) < 0.9 else (0.0, 1.0, 0.0)
-    ux = ref[1] * nz - ref[2] * ny
-    uy = ref[2] * nx - ref[0] * nz
-    uz = ref[0] * ny - ref[1] * nx
-    lu = math.sqrt(ux * ux + uy * uy + uz * uz)
-    ux, uy, uz = ux / lu, uy / lu, uz / lu
-    vx = ny * uz - nz * uy
-    vy = nz * ux - nx * uz
-    vz = nx * uy - ny * ux
-    return (ux, uy, uz), (vx, vy, vz)
+    return _triangulation_native().plane_basis(normal)
 
 
 def project_to_plane(points3d, origin, u_axis, v_axis):
-    """Project 3-D points to in-plane (u, v) coordinates relative to `origin`."""
-    ox, oy, oz = origin
-    ux, uy, uz = u_axis
-    vx, vy, vz = v_axis
-    out = []
-    for (x, y, z) in points3d:
-        dx, dy, dz = x - ox, y - oy, z - oz
-        out.append((dx * ux + dy * uy + dz * uz, dx * vx + dy * vy + dz * vz))
-    return out
+    """Project 3-D points to in-plane (u, v) coordinates via required Rust support."""
+    return _triangulation_native().project_to_plane(points3d, origin, u_axis, v_axis)
 
 
 #: Largest turn allowed between adjacent display chords, in degrees. Five degrees gives
@@ -196,85 +176,20 @@ def relative_tolerance(size, tolerance):
     return max(tolerance, size * CURVE_REL_CHORD) if size > 0.0 else tolerance
 
 
-def _turn(a, b):
-    """Angle in radians between two direction vectors (0 if either is degenerate)."""
-    cx = a[1] * b[2] - a[2] * b[1]
-    cy = a[2] * b[0] - a[0] * b[2]
-    cz = a[0] * b[1] - a[1] * b[0]
-    dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-    cr = math.sqrt(cx * cx + cy * cy + cz * cz)
-    if cr == 0.0 and dot == 0.0:
-        return 0.0
-    return math.atan2(cr, dot)
-
-
 def piece_segments_for(points, tangents, tolerance, max_angle_deg=None,
                        maximum=1024):
-    """Segments to draw ONE smooth curve piece, from probe samples of the piece itself.
-
-    `points` / `tangents` are k+1 samples taken UNIFORMLY IN PARAMETER over the piece
-    (a piece is smooth: it runs between C0 corners). The display then walks the piece
-    uniformly in parameter with the returned count n, so n/k segments fall in each
-    probe interval and each interval i must get at least its own need::
-
-        chord   need_i = sqrt(turn_i * len_i / (8 * tol))     sagitta ~ kappa*l^2/8
-        angle   need_i = min(turn_i / max_angle, len_i / (CURVE_ANGLE_MIN_CHORD*tol))
-        n = ceil(k * max_i max(chord, angle)),  clamped to [1, maximum]
-
-    This replaces `curve_segments_for`'s model of "a full circle of the same length"
-    for display curves: that model gave EVERY curved piece the 360-degree angle count
-    (72) however little it turned, and could not tell a gentle piece from a tight one.
-    Here the count follows the piece's real TURN and CURVATURE: a straight piece gets
-    1, a 30-degree arc ~1/12 of the full circle, a full circle exactly what
-    `curve_segments_for` gave it (both reduce to the same sagitta formula). Using the
-    WORST interval also covers non-uniform parameter speed (a rational circle), which
-    is what the old equal-arc estimate overshooting on.
-
-    `kappa*l^2/8` over-estimates the true sagitta `R*(1-cos(l/2R))`, so the chord
-    criterion errs fine. A non-positive tolerance disables the chord criterion and the
-    angle cap and returns the angle count alone.
-    """
-    needs = piece_needs(points, tangents, tolerance, max_angle_deg)
-    if not needs:
-        return 1
-    n = math.ceil(len(needs) * max(needs) - 1e-9)
-    return max(1, min(int(maximum), n))
+    """Segments to draw one smooth curve piece, computed by required Rust support."""
+    return _triangulation_native().piece_segments_for(
+        points, tangents, tolerance, max_angle_deg, maximum
+    )
 
 
 def piece_needs(points, tangents, tolerance, max_angle_deg=None,
                 angle_min_chord_factor=None):
-    """Per probe interval, the segments THAT interval alone needs (a float; the rule is
-    in `piece_segments_for`). 0 for an interval that does not turn.
-
-    ``angle_min_chord_factor`` defaults to :data:`CURVE_ANGLE_MIN_CHORD`, preserving
-    the short-chord density cap for ordinary one-span pieces. Pass 0 to keep the angle
-    criterion scale-invariant when a complex piece can hide a tight bend among many
-    spans; the chord criterion is unchanged either way.
-    """
-    k = len(points) - 1
-    if k < 1:
-        return []
-    max_angle = math.radians(CURVE_MAX_ANGLE_DEG if max_angle_deg is None
-                             else max_angle_deg)
-    min_chord_factor = (CURVE_ANGLE_MIN_CHORD if angle_min_chord_factor is None
-                        else float(angle_min_chord_factor))
-    needs = []
-    for i in range(k):
-        p, q = points[i], points[i + 1]
-        seg = math.sqrt((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2)
-        turn = _turn(tangents[i], tangents[i + 1])
-        if turn <= 0.0:
-            needs.append(0.0)
-            continue
-        angle_need = turn / max_angle if max_angle > 0.0 else 0.0
-        if tolerance > 0.0:
-            chord_need = math.sqrt(turn * seg / (8.0 * tolerance))
-            if min_chord_factor > 0.0:
-                angle_need = min(angle_need, seg / (min_chord_factor * tolerance))
-        else:
-            chord_need = 0.0
-        needs.append(max(chord_need, angle_need))
-    return needs
+    """Per-interval probe demand, computed by required Rust support."""
+    return _triangulation_native().piece_needs(
+        points, tangents, tolerance, max_angle_deg, angle_min_chord_factor
+    )
 
 
 def should_retessellate(current_count, new_count, factor=None):

@@ -118,6 +118,7 @@
       "preview_compute_pyramid",
       "preview_compute_curve",
       "preview_compute_tube",
+      "preview_compute_extrudecrv",
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
@@ -162,7 +163,10 @@
       "preview_compute_polyhedron_winding",
       "preview_compute_affine_coordination",
       "preview_compute_coil",
-      "surface_samples_v1"
+      "surface_samples_v1",
+      "preview_compute_plane_loop_projection",
+      "preview_compute_display_piece_needs",
+      "preview_compute_extrusion_canonical"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -177,6 +181,8 @@
       "native/pure_core/tests/surface_display_host_cases.rs",
       "native/pure_core/tests/planar_area_host_cases.rs",
       "native/pure_core/tests/preview_compute_polyhedron_winding.rs",
+      "native/pure_core/tests/preview_compute_plane_loop_projection.rs",
+      "native/pure_core/tests/preview_compute_extrusion_canonical.rs",
       "native/pure_core/tests/dxf_approx_frozen.rs",
       "native/pure_core/tests/surface_records_frozen.rs",
       "native/pure_core/tests/loft_alignment_frozen.rs",
@@ -232,6 +238,8 @@
       "native/pure_core/tests/preview_compute_array.rs",
       "native/pure_core/tests/preview_compute_truncatedcone.rs",
       "native/pure_core/tests/preview_compute_tube.rs",
+      "native/pure_core/tests/preview_compute_extrudecrv.rs",
+      "native/pure_core/tests/preview_compute_display_piece_needs.rs",
       "native/pure_core/tests/dxf_owned.h",
       "native/pure_core/tests/dxf_owned.rs",
       "native/pure_core/tests/encoder_legacy_abi.rs",
@@ -465,10 +473,13 @@
       "native/pure_core/src/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_curve.rs",
+      "native/pure_core/src/preview_compute_extrusion_canonical.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_array.rs",
       "native/pure_core/src/preview_compute_extrudesrf.rs",
       "native/pure_core/src/preview_compute_tube.rs",
+      "native/pure_core/src/preview_compute_extrudecrv.rs",
+      "native/pure_core/src/preview_compute_display_piece_needs.rs",
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
       "native/pure_core/src/options_prompt.rs",
@@ -485,7 +496,9 @@
       "native/pure_core/src/preview_compute_catenary.rs",
       "native/pure_core/src/preview_compute_polyhedron_winding.rs",
       "native/pure_core/src/preview_compute_affine_coordination.rs",
-      "native/pure_core/src/preview_compute_coil.rs"
+      "native/pure_core/src/preview_compute_coil.rs",
+      "native/pure_core/src/coords_message.rs",
+      "native/pure_core/src/preview_compute_plane_loop_projection.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

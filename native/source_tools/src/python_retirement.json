@@ -3983,6 +3983,106 @@
       },
       "issue": 751,
       "note": "Deleted NATIVE_COIL_PREVIEW_MIN_POINTS, _coil_axis, and the Python axis/frame/radius/turns/trigonometric fallback loop from narwhal3d/preview.py; preview_coil remains as a 4-line host wrapper delegating to narwhal3d/native_preview.py::coil."
+    },
+    {
+      "id": "preview-extrudecrv-untapered",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_extrudecrv"
+      ],
+      "bytes": 1100,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_extrudecrv.rs narwhal_pure_core_preview_extrudecrv_v1 via narwhal3d/native_preview.py",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: untapered ExtrudeCrv preview (draft absent or 0) and direction-pick preview stages route fail-closed through narwhal_pure_core_preview_extrudecrv_v1 via narwhal3d/native_preview.py with no Python fallback; tapered preview using _taper_profile remains outside #750",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_extrudecrv.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_extrudecrv.rs connector start forced to profile[i] despite FLAG_BOTH_SIDES: literal_control_single_profile_both_sides RED (connector z endpoints +2,-2 fail)"
+        ]
+      },
+      "issue": 750,
+      "note": "Inline retirement: deleted the untapered ExtrudeCrv Python height/shift/connector and direction-pick packet builder inside preview_extrudecrv; host wrapper remains for curve resolution, bridge.sample_curve_xyz, and the separately scoped tapered preview branch."
+    },
+   {
+      "id": "display-loops-plane-basis-projection",
+      "python_file": "narwhal3d/tessellate.py",
+      "symbols": [
+        "plane_basis",
+        "project_to_plane"
+      ],
+      "bytes": 1152,
+      "native_adapter": "narwhal3d/native_tessellate.py",
+      "native_replacement": "native/pure_core/src/preview_compute_plane_loop_projection.rs narwhal_pure_core_display_plane_basis_v1 and narwhal_pure_core_display_project_to_plane_v1",
+      "status": "retired",
+      "reachable": "none: plane_basis and project_to_plane in narwhal3d/tessellate.py delegate directly to required Rust support in narwhal3d/native_tessellate.py and raise NativeTessellateError/TessellationInputError on missing/stale libraries or malformed inputs with no Python numeric replay",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_plane_loop_projection.rs",
+          "spike/test_native_tessellate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_plane_loop_projection.rs reversed cross-product order (n x ref instead of ref x n) in plane_basis: independent_literal_controls_normal_basis_and_projection RED on (-2.0, 1.0) assertion"
+        ]
+      },
+      "issue": 752,
+      "note": "Inline retirement: deleted the Python plane-basis normalization/cross-product body and bulk loop projection body from narwhal3d/tessellate.py::plane_basis and project_to_plane; thin calls remain to route callers through narwhal3d/native_tessellate.py, preserving the OURS zero-normal compatibility basis ((1,0,0),(0,1,0)) in Rust.",
+      "inline": true
+    },
+   {
+      "id": "display-piece-needs",
+      "python_file": "narwhal3d/tessellate.py",
+      "symbols": [
+        "piece_needs",
+        "piece_segments_for"
+      ],
+      "inline": true,
+      "bytes": 3190,
+      "native_adapter": "narwhal3d/native_tessellate.py",
+      "native_replacement": "native/pure_core/src/preview_compute_display_piece_needs.rs narwhal_pure_core_display_piece_needs_v1, narwhal_pure_core_display_piece_segments_v1 (delegating to display::piece_needs_configured and display::piece_segments_for_configured)",
+      "status": "retired",
+      "reachable": "none: tessellate.piece_needs and tessellate.piece_segments_for delegate directly to narwhal3d/native_tessellate.py (fail-closed ctypes boundary); _turn and the Python numeric bodies are deleted",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_display_piece_needs.rs",
+          "spike/test_native_tessellate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/display.rs piece_segments_for_configured: replace needs.len() as f64 * worst with py_sum(&needs): literal_two_intervals_uses_k_times_worst_not_sum and c_abi_two_pass_size_query_write_and_transactional_sentinels RED"
+        ]
+      },
+      "issue": 754,
+      "note": "Deleted _turn and the Python numeric bodies of piece_needs and piece_segments_for in narwhal3d/tessellate.py (-3190 bytes); thin delegation wrappers remain for bridge._edge_display_segments and host callers."
+    },
+   {
+      "id": "extrusion-display-canonical-frame",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_extrusion_display_descriptor",
+        "_cache_mesh_arrays",
+        "_cached_extrusion_bmesh"
+      ],
+      "bytes": 2211,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_extrusion_canonical.rs narwhal_pure_core_extrusion_descriptor_v1 and narwhal_pure_core_extrusion_relocate_points_v1",
+      "status": "retired",
+      "reachable": "none: _extrusion_display_descriptor, _cache_mesh_arrays, and _cached_extrusion_bmesh delegate fail-closed to pure_core via narwhal3d/native_preview.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_extrusion_canonical.rs",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_extrusion_canonical.rs omit weight cw from key_bytes: rational_quarter_circle_retains_degree_flags_weights_and_distinguishes_middle_weight RED"
+        ]
+      },
+      "issue": 756,
+      "inline": true,
+      "note": "Deleted _unit3, _dot3, _sub3, _extrusion_display_frame, _canonical_profile, _canonical_point, and _world_point numeric bodies from narwhal3d/bridge.py; _extrusion_display_descriptor retains only SDK reads and _cache_mesh_arrays/_cached_extrusion_bmesh retain only BMesh construction and cache bookkeeping, routing all canonical frame/signature and vertex relocation math fail-closed through native_preview.py."
     }
   ]
 }

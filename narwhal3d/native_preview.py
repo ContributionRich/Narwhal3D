@@ -2068,3 +2068,275 @@ def is_similarity_affine16(matrix):
     _native_calls += 1
     _affine_native_calls += 1
     return bool(flag.value)
+
+
+class ExtrudeCrvMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+MAX_EXTRUDECRV_ROWS = 100_000
+MAX_EXTRUDECRV_VALUES = 3_000_000
+_extrudecrv_cache = None
+_extrudecrv_calls = 0
+
+
+def _extrudecrv_binding():
+    global _extrudecrv_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _extrudecrv_cache is not None and _extrudecrv_cache[0] == key:
+        return _extrudecrv_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _extrudecrv_cache is not None and _extrudecrv_cache[0] == key:
+            return _extrudecrv_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_extrudecrv_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.c_uint32,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(ExtrudeCrvMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required extrudecrv preview library missing or stale: {path}: {exc}") from exc
+        _extrudecrv_cache = key, fn
+        return fn
+
+
+def extrudecrv(profiles, origin, direction, cursor, *, both_sides=False, dir_pick=None, dir_base=None):
+    """Required native untapered multi-profile ExtrudeCrv preview packet (display only)."""
+    global _native_calls, _extrudecrv_calls
+    fn = _extrudecrv_binding()
+    flat = array.array("d")
+    offsets = [0] if profiles else []
+    count = 0
+    for profile in profiles:
+        for pt in profile:
+            flat.extend(_point(pt))
+            count += 1
+        offsets.append(count)
+    flags = 1 if both_sides else 0
+    if dir_pick == "band":
+        params = array.array("d", _point(dir_base) + (0.0, 0.0, 0.0) + _point(cursor))
+        flags |= 4
+    elif dir_pick == "only":
+        params = array.array("d", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        flags |= 2
+    elif dir_pick is None:
+        params = array.array("d", _point(origin) + _point(direction) + _point(cursor))
+    else:
+        raise PreviewInputError(f"unsupported extrudecrv dir_pick mode: {dir_pick!r}")
+
+    coords_arg = (C.c_double * len(flat)).from_buffer(flat) if flat else None
+    offsets_arg = (C.c_size_t * len(offsets))(*offsets) if offsets else None
+    params_arg = (C.c_double * 9).from_buffer(params)
+
+    meta = ExtrudeCrvMetadata()
+    code = fn(coords_arg, len(flat), offsets_arg, len(offsets), params_arg, 9, flags,
+              None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native extrudecrv preview refused nonfinite, malformed or excessive input/output")
+    if code == 0:
+        if meta.rows != 0 or meta.values != 0:
+            raise NativePreviewError("native extrudecrv preview returned nonzero metadata for zero capacity")
+        _native_calls += 1
+        _extrudecrv_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native extrudecrv preview protocol status {code}")
+    if (meta.rows == 0 or meta.values == 0 or meta.values % 3 != 0 or
+            meta.rows > MAX_EXTRUDECRV_ROWS or meta.values > MAX_EXTRUDECRV_VALUES):
+        raise NativePreviewError("native extrudecrv preview returned invalid or excessive output metadata")
+
+    out_coords = array.array("d", bytes(meta.values * 8))
+    out_offsets = (C.c_size_t * (meta.rows + 1))()
+    meta2 = ExtrudeCrvMetadata()
+    code = fn(coords_arg, len(flat), offsets_arg, len(offsets), params_arg, 9, flags,
+              (C.c_double * meta.values).from_buffer(out_coords), meta.values,
+              out_offsets, meta.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native extrudecrv preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native extrudecrv preview protocol status {code}")
+    if meta2.values != meta.values or meta2.rows != meta.rows:
+        raise NativePreviewError("native extrudecrv preview metadata mismatch between passes")
+    if (meta2.rows == 0 and meta2.values != 0) or (meta2.rows > 0 and (
+            out_offsets[0] != 0 or out_offsets[meta2.rows] * 3 != meta2.values)):
+        raise NativePreviewError("native extrudecrv preview returned invalid row offsets")
+
+    rows = []
+    for i in range(meta2.rows):
+        start_pt = out_offsets[i]
+        stop_pt = out_offsets[i + 1]
+        if stop_pt < start_pt:
+            raise NativePreviewError("native extrudecrv preview returned non-monotonic row offsets")
+        start = start_pt * 3
+        stop = stop_pt * 3
+        rows.append(list(zip(out_coords[start:stop:3], out_coords[start + 1:stop:3], out_coords[start + 2:stop:3])))
+    _native_calls += 1
+    _extrudecrv_calls += 1
+    return rows
+
+
+
+class ExtrusionDescriptorMeta(C.Structure):
+    _fields_ = [("key_bytes", C.c_size_t), ("total_controls", C.c_size_t),
+                ("total_knots", C.c_size_t), ("rounded_height", C.c_double)]
+
+
+_MAX_EXTRUSION_PROFILES = 10_000
+_MAX_EXTRUSION_CONTROLS = 2_000_000
+_MAX_EXTRUSION_KNOTS = 2_000_000
+_MAX_EXTRUSION_KEY_BYTES = 128 * 1024 * 1024
+_MAX_EXTRUSION_RELOCATE_POINTS = 10_000_000
+_extrusion_cache = None
+_extrusion_native_calls = 0
+
+
+def _extrusion_binding():
+    global _extrusion_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _extrusion_cache is not None and _extrusion_cache[0] == key:
+        return _extrusion_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = (Path(key).expanduser() if key != "<packaged>"
+            else Path(__file__).resolve().parent / "native" / name)
+    with _lock:
+        if _extrusion_cache is not None and _extrusion_cache[0] == key:
+            return _extrusion_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            desc_fn = lib.narwhal_pure_core_extrusion_descriptor_v1
+            desc_fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t, C.c_uint32, C.c_uint32,
+                C.POINTER(C.c_uint32), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_ubyte), C.c_size_t,
+                C.POINTER(ExtrusionDescriptorMeta),
+            ]
+            desc_fn.restype = C.c_int32
+            reloc_fn = lib.narwhal_pure_core_extrusion_relocate_points_v1
+            reloc_fn.argtypes = [
+                C.c_uint32, C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_size_t),
+            ]
+            reloc_fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(
+                f"required extrusion canonical exports missing or stale: {path}: {exc}") from exc
+        _extrusion_cache = key, (desc_fn, reloc_fn)
+        return _extrusion_cache[1]
+
+
+def extrusion_display_descriptor(path_start, path_end, path_tangent, cap_count,
+                                 extrusion_flags, profile_headers, knots, controls):
+    """Compute canonical extrusion display ``(key_bytes, frame13)`` or ``None``."""
+    global _extrusion_native_calls
+    desc_fn, _reloc_fn = _extrusion_binding()
+    if len(profile_headers) % 4 != 0 or len(controls) % 4 != 0:
+        raise PreviewInputError("malformed extrusion descriptor header or control stride")
+    profile_count = len(profile_headers) // 4
+    knot_len = len(knots)
+    control_count = len(controls) // 4
+    if (profile_count > _MAX_EXTRUSION_PROFILES
+            or knot_len > _MAX_EXTRUSION_KNOTS
+            or control_count > _MAX_EXTRUSION_CONTROLS):
+        raise PreviewInputError("extrusion descriptor input exceeds safety bounds")
+    expected_key_bytes = 24 + 16 * profile_count + 8 * knot_len + 32 * control_count
+    if expected_key_bytes > _MAX_EXTRUSION_KEY_BYTES:
+        raise PreviewInputError("extrusion descriptor key size exceeds safety bounds")
+    try:
+        cap_u32 = operator.index(cap_count)
+        flags_u32 = operator.index(extrusion_flags)
+        if not (0 <= cap_u32 <= 0xFFFF_FFFF and 0 <= flags_u32 <= 0xFFFF_FFFF):
+            raise PreviewInputError("extrusion cap count or flags out of u32 range")
+        path_arr = array.array("d", _point(path_start) + _point(path_end) + _point(path_tangent))
+        hdr_arr = array.array("I", (operator.index(v) for v in profile_headers))
+        knot_arr = array.array("d", (float(v) for v in knots))
+        ctrl_arr = array.array("d", (float(v) for v in controls))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("malformed extrusion descriptor numeric input") from exc
+    frame_arr = array.array("d", bytes(13 * 8))
+    key_buf = bytearray(expected_key_bytes)
+    meta = ExtrusionDescriptorMeta()
+    hdr_ptr = (C.c_uint32 * len(hdr_arr)).from_buffer(hdr_arr) if hdr_arr else None
+    knot_ptr = (C.c_double * knot_len).from_buffer(knot_arr) if knot_len else None
+    ctrl_ptr = (C.c_double * len(ctrl_arr)).from_buffer(ctrl_arr) if ctrl_arr else None
+    code = desc_fn(
+        (C.c_double * 9).from_buffer(path_arr), 9,
+        cap_u32, flags_u32,
+        hdr_ptr, profile_count,
+        knot_ptr, knot_len,
+        ctrl_ptr, len(ctrl_arr),
+        (C.c_double * 13).from_buffer(frame_arr), 13,
+        (C.c_ubyte * expected_key_bytes).from_buffer(key_buf), expected_key_bytes,
+        C.byref(meta),
+    )
+    if code == 1:
+        _extrusion_native_calls += 1
+        return None
+    if code == -2:
+        raise PreviewInputError("native extrusion descriptor refused malformed or nonfinite input")
+    if code != 0:
+        raise NativePreviewError(f"native extrusion descriptor protocol status {code}")
+    if (meta.key_bytes != expected_key_bytes
+            or meta.total_controls != control_count
+            or meta.total_knots != knot_len):
+        raise NativePreviewError("native extrusion descriptor returned invalid metadata")
+    _extrusion_native_calls += 1
+    return bytes(key_buf), tuple(frame_arr)
+
+
+def extrusion_relocate_points(frame, points, *, to_world):
+    """Relocate 3D display vertices between world and canonical extrusion frame coordinates."""
+    global _extrusion_native_calls
+    _desc_fn, reloc_fn = _extrusion_binding()
+    if len(frame) != 13:
+        raise PreviewInputError("extrusion frame must contain 13 values")
+    point_count = len(points)
+    if point_count > _MAX_EXTRUSION_RELOCATE_POINTS:
+        raise PreviewInputError("extrusion vertex count exceeds safety bounds")
+    frame_arr = array.array("d", (float(v) for v in frame))
+    flat_in = array.array("d")
+    for p in points:
+        flat_in.extend(_point(p))
+    flat_out = array.array("d", bytes(point_count * 24))
+    out_count = C.c_size_t()
+    in_ptr = (C.c_double * (point_count * 3)).from_buffer(flat_in) if point_count else None
+    out_ptr = (C.c_double * (point_count * 3)).from_buffer(flat_out) if point_count else None
+    code = reloc_fn(
+        1 if to_world else 0,
+        (C.c_double * 13).from_buffer(frame_arr), 13,
+        in_ptr, point_count,
+        out_ptr, point_count,
+        C.byref(out_count),
+    )
+    if code == -2:
+        raise PreviewInputError("native extrusion relocation refused malformed or nonfinite input")
+    if code != 0:
+        raise NativePreviewError(f"native extrusion relocation protocol status {code}")
+    if out_count.value != point_count:
+        raise NativePreviewError("native extrusion relocation returned unexpected point count")
+    _extrusion_native_calls += 1
+    return tuple(zip(flat_out[0::3], flat_out[1::3], flat_out[2::3]))
