@@ -23,7 +23,7 @@ class TraceDrawError(ValueError):
 
 
 def executable() -> str:
-    """Resolve ``tracedraw-cli`` through Narwhal's bundled-runtime/PATH policy."""
+    """Resolve the bundled ``tracedraw-cli`` (never the host PATH)."""
     from .runtime_tools import RuntimeToolError, resolve_tool
 
     try:
@@ -34,7 +34,7 @@ def executable() -> str:
     except RuntimeToolError as exc:
         raise TraceDrawError(
             "this unsupported CorelDRAW generation/feature needs tracedraw-cli; "
-            "install the bundled converter runtime or add tracedraw-cli to PATH "
+            "install the bundled converter runtime "
             f"({exc})"
         ) from exc
 

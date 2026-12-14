@@ -1,13 +1,6 @@
 {
   "schema": 1,
   "tools": {
-    "soffice": {
-      "executable": "soffice",
-      "license": "MPL-2.0",
-      "sha256": null,
-      "source": "LibreOffice release artifact (URL unresolved)",
-      "version": "unresolved"
-    },
     "tracedraw-cli": {
       "archive_member": "tracedraw-cli",
       "archive_name": "tracedraw-0.9.0-dev.821ba15-linux-x86_64.tar.gz",
