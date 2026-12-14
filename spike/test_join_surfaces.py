@@ -46,7 +46,9 @@ class PrivateHost:
         self.kernel = importlib.import_module(self.name + ".kernel")
         self.occt = importlib.import_module(self.name + ".kernel.occt_backend")
         self.native = importlib.import_module(self.name + ".native_geometry")
-        writer = ROOT / "narwhal3d/kernel/bin" / (
+        # Honour an explicit helper (run_tests.sh exports the dev-built one for
+        # clean clones); otherwise use the packaged location.
+        writer = os.environ.get("NARWHAL3D_BREP_WRITER") or ROOT / "narwhal3d/kernel/bin" / (
             f"brep_writer-{sys.platform}-{platform.machine().lower()}"
             + (".exe" if sys.platform == "win32" else ""))
         self.env = patch.dict(os.environ, {"NARWHAL3D_BREP_WRITER": str(writer)})
