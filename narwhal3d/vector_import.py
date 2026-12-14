@@ -43,8 +43,11 @@ def _need(program: str, purpose: str) -> str:
 
 def _run(argv: Sequence[str], purpose: str) -> str:
     from . import converter_process
+    from .runtime_tools import tool_environment
 
-    done = converter_process.run(argv, timeout=120, max_output=8192)
+    done = converter_process.run(
+        argv, timeout=120, max_output=8192,
+        extra_env=tool_environment(argv[0]) or None)
     if done.timed_out:
         raise VectorImportError(f"{purpose} timed out after 120 seconds")
     if done.error:
