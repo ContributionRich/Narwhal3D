@@ -4,6 +4,7 @@
 //! and no panic unwinds into the caller. Sessions are generation-checked handles
 //! into one bounded registry; independent sessions never share state. See
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
+pub mod arc;
 pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
@@ -387,7 +388,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 | engine::Payload::CreateLine(p, _)
                 | engine::Payload::CreateCircle(p, ..)
                 | engine::Payload::CreateBox(p, ..)
-                | engine::Payload::CreateCylinder(p, ..) => *p,
+                | engine::Payload::CreateCylinder(p, ..)
+                | engine::Payload::CreateArc(p, ..) => *p,
                 engine::Payload::CreatePolygon { center, .. } => *center,
                 engine::Payload::CreatePolygonPolyline { points, .. } => {
                     points.first().copied().unwrap_or([0.0; 3])
@@ -678,7 +680,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::CreateLine(p, _)
             | engine::Payload::CreateCircle(p, ..)
             | engine::Payload::CreateBox(p, ..)
-            | engine::Payload::CreateCylinder(p, ..) => *p,
+            | engine::Payload::CreateCylinder(p, ..)
+            | engine::Payload::CreateArc(p, ..) => *p,
             engine::Payload::CreatePolygon { center, .. } => *center,
             engine::Payload::CreatePolygonPolyline { points, .. } => {
                 points.first().copied().unwrap_or([0.0; 3])
@@ -877,6 +880,52 @@ pub extern "C" fn nc_session_set_cylinder_sticky(
             }
             Err(error) => code(error),
         }
+    })
+}
+
+/// Read-only world points collected so far in an active session (#322, host preview).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_preview_points(
+    session: SessionHandle,
+    points: *mut PointsRecord,
+) -> i32 {
+    let Some(record) = points.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<PointsRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0
+        || record.request != 0
+        || record.effect != 0
+        || (record.points.is_null() && record.points_capacity != 0)
+    {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let pts = match entry.session.preview_points() {
+            Ok(pts) => pts,
+            Err(error) => return code(error),
+        };
+        record.count = pts.len() as u32;
+        if pts.len() > record.points_capacity {
+            return CAPACITY;
+        }
+        if !pts.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(pts.as_ptr(), record.points, pts.len()) };
+        }
+        OK
     })
 }
 

@@ -48,6 +48,7 @@ pub enum CommandId {
     BooleanIntersection = 22,
     Box = 14,
     Cylinder = 15,
+    Arc = 16,
 }
 
 impl CommandId {
@@ -72,6 +73,7 @@ impl CommandId {
             22 => Some(Self::BooleanIntersection),
             14 => Some(Self::Box),
             15 => Some(Self::Cylinder),
+            16 => Some(Self::Arc),
             _ => None,
         }
     }
@@ -530,6 +532,7 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            Self::Arc => crate::arc::descriptor(),
         }
     }
 }
@@ -569,7 +572,6 @@ pub enum Transition {
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
 pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
-    (16, "Arc"),
     (17, "Ellipse"),
     (18, "ExtrudeCrv"),
     (23, "Loft"),
@@ -579,7 +581,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
-    (17, "CreateArc"),
     (18, "CreateEllipse"),
     (19, "ExtrudeCrv"),
     (25, "CreateLoft"),
@@ -649,6 +650,9 @@ pub enum EffectKind {
     /// One exact cylinder (#488): `nc_session_effect_points` gives the centre, the frame's
     /// x and y axes and `[radius, height, 0]`; the reply/claim `point` is the centre.
     CreateCylinder = 16,
+    /// One exact rational arc (#322): `nc_session_effect_points` gives `[start, on_arc, end]`
+    /// in world coordinates; the reply/claim `point` is `start`.
+    CreateArc = 17,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -673,6 +677,8 @@ pub enum Payload {
     CreateBox([f64; 3], [f64; 3], f64, CPlane),
     /// Centre, radius, height and the frame's x and y axes (the active CPlane's).
     CreateCylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
+    /// Arc start, a point on the arc and end, world coordinates (#322).
+    CreateArc([f64; 3], [f64; 3], [f64; 3]),
     /// Names and the scale matrix's columns for Rigid scaling in place / copied (#226).
     RigidTransformObjects(Vec<String>, [[f64; 3]; 4]),
     CopyRigidTransformed(Vec<String>, [[f64; 3]; 4]),
@@ -747,6 +753,7 @@ impl Effect {
             Payload::BooleanIntersection { .. } => EffectKind::BooleanIntersection,
             Payload::CreateBox(..) => EffectKind::CreateBox,
             Payload::CreateCylinder(..) => EffectKind::CreateCylinder,
+            Payload::CreateArc(..) => EffectKind::CreateArc,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -915,6 +922,8 @@ pub struct Session {
     cylinder_sticky: (f64, f64),
     /// Cylinder (#488): true while `Diameter` size mode is active at the size step.
     cylinder_diameter: bool,
+    /// Active `Arc` native construction flow (#322).
+    arc_flow: crate::arc::ArcFlow,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1014,6 +1023,7 @@ impl Session {
             box_width: None,
             cylinder_sticky: (1.0, 5.0),
             cylinder_diameter: false,
+            arc_flow: crate::arc::ArcFlow::Center,
         };
         session.after(0, step)
     }
@@ -1194,6 +1204,25 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::Arc) => {
+                        match crate::arc::compute_arc(
+                            self.arc_flow,
+                            &self.protocol.args,
+                            self.normal,
+                        ) {
+                            Ok([start, on_arc, end]) => Payload::CreateArc(start, on_arc, end),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::Box) => match self.box_payload() {
                         Ok(payload) => payload,
                         Err(reason) => {
@@ -1356,6 +1385,9 @@ impl Session {
             && self.box_width.is_none()
         {
             return Some("Width. Press Enter to use length:");
+        }
+        if self.command == Some(CommandId::Arc) {
+            return crate::arc::step_prompt(self.arc_flow, self.protocol.step_index);
         }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
@@ -2518,7 +2550,16 @@ impl Session {
             let step = next.copy_to(input, ctx);
             return Ok(next.after(request, step));
         }
-        let step = match input {
+        if self.command == Some(CommandId::Arc) {
+            if let Input::Text(t) = input {
+                if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                    let step =
+                        crate::arc::handle_mode(&mut next.arc_flow, &mut next.protocol, mode)?;
+                    return Ok(next.after(request, step));
+                }
+            }
+        }
+        let mut step = match input {
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
                 next: Next::Finish,
@@ -2566,6 +2607,13 @@ impl Session {
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Arc) && step.next == Next::Execute {
+            if let Some(reprompt) =
+                crate::arc::validate_angle_step(next.arc_flow, &mut next.protocol)
+            {
+                step = reprompt;
+            }
+        }
         Ok(next.after(request, step))
     }
 
@@ -2863,8 +2911,25 @@ impl Session {
             Payload::CreateCylinder(center, radius, height, [x, y]) => {
                 vec![center, x, y, [radius, height, 0.0]]
             }
+            Payload::CreateArc(start, on_arc, end) => vec![start, on_arc, end],
             _ => Vec::new(),
         })
+    }
+
+    /// The world points collected so far in this session (read-only, for host preview).
+    pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        Ok(self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect())
     }
 
     /// Accept the host's outcome for the pending effect.
@@ -2899,6 +2964,7 @@ impl Session {
                 | EffectKind::CreatePolygonPolyline
                 | EffectKind::CreateBox
                 | EffectKind::CreateCylinder
+                | EffectKind::CreateArc
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text } if pending.kind().is_boolean() => {

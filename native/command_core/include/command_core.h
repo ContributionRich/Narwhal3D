@@ -49,12 +49,13 @@ extern "C" {
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
 #define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; Diagonal/3Point/Vertical/Center: host */
 #define NC_COMMAND_CYLINDER 15u /* #488: base, radius/diameter, end and sticky defaults in the active CPlane; construction modes: host */
+#define NC_COMMAND_ARC 16u /* #322: Center, StartPoint, ThroughPoint, Direction, Midpoint; Tangent: host */
 #define NC_COMMAND_POLYGON 19u /* #321: Inscribed/Circumscribed, Edge/Flip, Star/Enter-auto; Vertical/AroundCurve unimplemented */
 #define NC_COMMAND_BOOLEAN_UNION 20u        /* #228: one set, DeleteInput=Yes */
 #define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
 #define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
- * 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+ * 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -113,7 +114,10 @@ extern "C" {
 /* One exact cylinder (#488): nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, height, 0}}; point[] = centre. APPLIED as CREATE_POINT. */
 #define NC_EFFECT_CREATE_CYLINDER 16u
-/* RESERVED effect kinds, never emitted yet: 17 CREATE_ARC, 18 CREATE_ELLIPSE,
+/* One exact rational arc (#322): nc_session_effect_points gives {start, on_arc, end} in
+ * world coordinates; point[] = start. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_ARC 17u
+/* RESERVED effect kinds, never emitted yet: 18 CREATE_ELLIPSE,
  * 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
@@ -272,6 +276,9 @@ int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
  * unknown handles, NC_UNSUPPORTED for non-Cylinder sessions, NC_BUSY while an
  * effect is pending, NC_CLOSED if finished. */
 int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double height);
+/* Read-only world points collected so far in an active session (#322, for host preview).
+ * request and effect must be zero; NC_CLOSED once finished. */
+int32_t nc_session_preview_points(NcSession session, NcEffectPoints *points);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
