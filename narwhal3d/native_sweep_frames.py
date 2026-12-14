@@ -234,6 +234,13 @@ def sweep2_frames_raw(spec_a, spec_b, section_start, section_end, stations=None,
     return _unpack_frame(bf_arr, 0), frames, list(sc_arr[:n])
 
 
+def sweep2_frames(rail_a, rail_b, section_start, section_end, stations=None, tolerance=None):
+    """Return ``(base_frame, frames, scales)`` for two host rail curves via Rust."""
+    tol = _default_tol() if tolerance is None else float(tolerance)
+    return sweep2_frames_raw(_curve_spec(rail_a), _curve_spec(rail_b),
+                             section_start, section_end, stations, tol)
+
+
 def _reset_for_tests():
     global _native_calls
     _binding.reset()
