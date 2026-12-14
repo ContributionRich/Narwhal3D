@@ -41,7 +41,8 @@ from narwhal3d.state import app_state  # noqa: E402
 
 FIRST_MOVE_BUDGET_MS = 150.0     # OURS
 LATER_MOVE_BUDGET_MS = 40.0      # OURS
-OWNER_OBSERVATION_BYTES = 19_964_242   # MEASURED: 0160.3dm, one native observation
+OWNER_OBSERVATION_BYTES = 19_964_242   # MEASURED: 0160.3dm, one native observation (before)
+OWNER_EXACT_PAYLOAD_CHARS = 7_379_519  # MEASURED: 0160.3dm, embedded native_master base64
 failures = []
 
 
@@ -51,7 +52,7 @@ def check(ok, label, detail=""):
         failures.append(label)
 
 
-def dense_solid(n=3000):
+def dense_solid(n=12000):
     """An exact capped solid: a closed cubic profile with `n` control points, extruded
     in OCCT (`bridge.extrude_curve`), re-recorded as a `native_master` recipe like the
     reported file's imported/edited solids. Real OCCT BinTools data, sized by the pole count."""
@@ -76,13 +77,22 @@ check(kernel.master_of(solid) is not None and kernel.recipe_of(solid) is not Non
       "the fixture solid is exact: a registered master and a recipe")
 model = app_state.model
 count = 0
-while observation_bytes(model) < OWNER_OBSERVATION_BYTES:
+# Sized by EXACT PAYLOAD, not by observation bytes: the reported file holds 7,379,519
+# chars of embedded native_master base64 (MEASURED), and how many bytes one observation
+# spends on it is exactly what the native_master_ref fix changes.
+per_solid = len(occt.native_master_recipe(kernel.master_of(solid))["data"])
+while count * per_solid < OWNER_EXACT_PAYLOAD_CHARS:
     # exact rigid copies (OCCT transform; the display mesh is carried, not re-meshed)
     model.add_object(bridge.transform_geometry(
         solid.Duplicate(), bridge.translation_xform((25.0 * count, 0.0, 0.0))), "Solid")
     count += 1
 total = observation_bytes(model)
-check(total >= OWNER_OBSERVATION_BYTES, "one observation is at least the reported size", total)
+check(count * per_solid >= OWNER_EXACT_PAYLOAD_CHARS,
+      "the exact masters hold at least the reported file's payload", count * per_solid)
+recipe_chars = sum(len(o.Geometry.GetUserString(kernel.RECIPE_KEY) or "")
+                   for o in model.file.Objects)
+check(recipe_chars < 4096 * count,
+      "the recipes reference their masters' bytes instead of embedding them", recipe_chars)
 curve = r3.NurbsCurve.Create(False, 3, [r3.Point3d(x, (x * x) % 3, 0) for x in range(8)])
 cname = ctx.add_geometry(curve, "Curve")[1]
 ctx.select_by_names([cname])
