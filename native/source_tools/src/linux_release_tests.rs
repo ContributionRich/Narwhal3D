@@ -24,8 +24,24 @@ fn put(path: &Path, data: &[u8]) -> PathBuf {
     fs::write(path, data).unwrap();
     path.to_path_buf()
 }
+/// Executable shell script at `path`, written by a child `cp` so THIS process never
+/// holds a writable descriptor on it. MEASURED: writing it directly, a concurrent
+/// test's fork inherits that descriptor until its exec, and executing the script
+/// then fails with ETXTBSY ("Text file busy") -- 456/4800 runs across 16 threads,
+/// 0/4800 written through a child. That was the intermittent failure of
+/// `picture_tracer_must_actually_trace` and the command-session probe test.
 fn script(path: &Path, body: &str) -> PathBuf {
-    put(path, format!("#!/bin/sh\n{body}").as_bytes());
+    let source = put(
+        &path.with_extension("script-source"),
+        format!("#!/bin/sh\n{body}").as_bytes(),
+    );
+    let _ = fs::remove_file(path);
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(copied.success(), "cp {} failed", path.display());
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     path.to_path_buf()
 }
