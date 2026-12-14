@@ -3,8 +3,8 @@
 the reference CAD application's Save / Save As / Open / New use the operating system's own dialogs. On
 Windows uses the Rust ``platform_core`` ABI for Explorer-style native dialogs. On
 Linux the same ABI asks the XDG desktop portal over D-Bus, so the desktop shows its own
-chooser without running any host program. Until the portal route is proven on the
-owner's desktops, ``kdialog``/``zenity`` remain a TEMPORARY fallback when the portal is
+chooser without running any host program. Until the portal route is proven on real
+desktops, ``kdialog``/``zenity`` remain a TEMPORARY fallback when the portal is
 unreachable, and for the yes/no/cancel question (the portal has none). If nothing
 answers, every function
 answers ``UNAVAILABLE`` and the commands fall back to a command-line prompt for the
