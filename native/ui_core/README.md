@@ -272,6 +272,12 @@ Popup paint snapshots + workspace region bounds add `narwhal_ui_popup_paint_abi`
 Revisioned sweep orientation marker draw/hit snapshots add `narwhal_ui_sweep_marker_abi`,
 `narwhal_ui_sweep_marker_create`, `narwhal_ui_sweep_marker_destroy`, `narwhal_ui_sweep_marker_snapshot`,
 `narwhal_ui_sweep_marker_hit` (sweep-marker ABI1, `#828`).
+Gumball widget handle geometry, solid shading and picking add `narwhal_ui_gumball_widget_abi`,
+`narwhal_ui_gumball_build`, `narwhal_ui_gumball_pick`, `narwhal_ui_gumball_shade`
+(gumball-widget ABI1, A4 #1; the Python twin in `gumball.py` is retired).
+Right-dock band/tab boxes, Display panel boxes and their hit tests add `narwhal_ui_right_dock_abi`,
+`narwhal_ui_right_dock_layout`, `narwhal_ui_right_dock_hit`, `narwhal_ui_display_panel_layout`
+(right-dock ABI1, A4 #2; the Python twin in `rightpanel.py` is retired).
 Viewport hover highlight choice precedence, validity masks and geometry assembly add
 `narwhal_ui_hover_highlight_abi`, `narwhal_ui_hover_highlight_snapshot` (hover-highlight ABI1, `#826`).
 Command preview-pass ordered stroke geometry + layer-colour decision add

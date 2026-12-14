@@ -5237,6 +5237,84 @@
         ]
       },
       "note": "Consolidation, not a Rust port: 10988 -> 7408 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "gumball-widget-geometry-pick",
+      "python_file": "narwhal3d/gumball.py",
+      "symbols": [
+        "_cone",
+        "_cube",
+        "_sphere",
+        "_extrude_handle",
+        "_arrow",
+        "_dashed_segment",
+        "_scale_handle",
+        "_rotate_arc",
+        "_menu_ball",
+        "_origin_marker",
+        "plane_visible",
+        "_plane_handle",
+        "axis_faces_viewer",
+        "axis_edge_on",
+        "_point_segment_distance_2d",
+        "polyline_distance_2d",
+        "menu_pick_tolerance_px",
+        "pick",
+        "CONE_SEGMENTS",
+        "AXIS_COLORS",
+        "ORIGIN_COLOR",
+        "MENU_BALL_DIAGONAL",
+        "AXIS_HIDE_ANGLE_DEG"
+      ],
+      "bytes": 20380,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_gumball_widget.rs narwhal_ui_gumball_build / narwhal_ui_gumball_pick / narwhal_ui_gumball_shade",
+      "status": "retired",
+      "reachable": "none: gumball.build/pick_scored/shade_solids call ui_core and raise GumballNativeError by name; ui._gumball_pick takes selection_core distances, whose missing query now raises SelectionCoreUnavailable instead of answering None",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_gumball_widget.rs",
+          "native/ui_core/tests/data/gumball_widget_golden.json",
+          "spike/test_gumball_native_pick.py",
+          "spike/test_gumball_extrude_face.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_gumball_widget.rs pick_scored tie-break d < bd -> d <= bd: pick_holds_each_handle_to_its_own_tolerance_and_keeps_earlier_ties RED",
+          "native/ui_core/src/ui_gumball_widget.rs arrow shaft gap lo = extrude_at - extrude_radius -> extrude_at - 2*extrude_radius: build_matches_retired_python_digest RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 B3 (A4 #1). Also retired with it: ui._gumball_projected and the Python projection/pick fallback in ui._gumball_native_scored/_gumball_hit/_gumball_begin/relocate (about 1.4 KB of ui.py), and the back-face/shade loop of ui.gumball_solid_triangles. bytes MEASURED as the whole retired gumball.py definitions at 383c7770. The PROPORTIONS/SIZES_PX table stays in gumball.py as the host configuration passed to Rust."
+    },
+    {
+      "id": "right-dock-layout-hit",
+      "python_file": "narwhal3d/rightpanel.py",
+      "symbols": [
+        "layout",
+        "hit_tab",
+        "display_panel_layout",
+        "display_panel_hit"
+      ],
+      "bytes": 5076,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_right_dock.rs narwhal_ui_right_dock_layout / narwhal_ui_right_dock_hit / narwhal_ui_display_panel_layout",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: the four functions are thin ctypes calls that raise RightDockNativeError by name; ui.right_tab_at, ui.display_panel_hit and ui.properties_details_button_at reach Rust through them",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_right_dock.rs",
+          "native/ui_core/tests/data/right_dock_golden.json",
+          "spike/test_rightpanel.py",
+          "spike/test_ui_v44_panels.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_right_dock.rs display mode minimum width row_h*76/30 -> row_h*70/30: display_layout_matches_retired_python RED",
+          "native/ui_core/src/ui_right_dock.rs half-open hit x < x1 -> x <= x1: hit_box_is_half_open_unless_closed RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 B4 (A4 #2). Inline retirement: the Python bodies of layout, hit_tab, display_panel_layout and display_panel_hit (and the closed box test in ui.properties_details_button_at) were deleted; the names remain as ctypes adapters. bytes MEASURED as those four definitions at 383c7770. Outputs are identical including int/float typing (golden of 10 band and 7 Display layouts)."
     }
   ]
 }

@@ -68,6 +68,7 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_curve_pass_call',
  'narwhal_ui_curve_pass_create',
  'narwhal_ui_curve_pass_destroy',
+ 'narwhal_ui_display_panel_layout',
  'narwhal_ui_draw_list_abi',
  'narwhal_ui_draw_list_begin',
  'narwhal_ui_draw_list_blend',
@@ -99,6 +100,10 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grip_visibility_destroy',
  'narwhal_ui_grip_visibility_update',
  'narwhal_ui_group_candidates_v1',
+ 'narwhal_ui_gumball_build',
+ 'narwhal_ui_gumball_pick',
+ 'narwhal_ui_gumball_shade',
+ 'narwhal_ui_gumball_widget_abi',
  'narwhal_ui_hover_highlight_abi',
  'narwhal_ui_hover_highlight_snapshot',
  'narwhal_ui_keymap_policy_abi',
@@ -147,6 +152,9 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_report_panel_interact_v1',
  'narwhal_ui_report_panel_layout_v1',
  'narwhal_ui_report_panel_text_op_v1',
+ 'narwhal_ui_right_dock_abi',
+ 'narwhal_ui_right_dock_hit',
+ 'narwhal_ui_right_dock_layout',
  'narwhal_ui_route_abi',
  'narwhal_ui_route_console',
  'narwhal_ui_scale_compute',
@@ -237,6 +245,8 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_rebuild_popup_abi = lambda: 1
     lib.narwhal_ui_report_panel_abi = lambda: 1
     lib.narwhal_ui_sweep_marker_abi = lambda: 1
+    lib.narwhal_ui_gumball_widget_abi = lambda: 1
+    lib.narwhal_ui_right_dock_abi = lambda: 1
     lib.narwhal_ui_layers_panel_abi = lambda: 1
     lib.narwhal_ui_pointer_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
