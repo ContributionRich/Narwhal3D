@@ -331,9 +331,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
+// Gate31: Rectangle (#415/#320) Blender host suite registered after the Point pilot.
 const REVIEWED_DISPATCH_SHA: &str =
-    "0713b6be99782966d7dd3bbda0da9929e1ae6105eb015dc9b130250f3de62f96";
-const REVIEWED_ADDITIONS: [&str; 100] = [
+    "4dfe0d07ec313478d99ba4d4d553b1f0bf609191364355df530715a5ccdbb9b2";
+const REVIEWED_ADDITIONS: [&str; 101] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -629,6 +630,9 @@ fi
     r#"    spike/test_arc_native.py
 "#,
     r#"    spike/test_ellipse_native.py
+"#,
+    r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
