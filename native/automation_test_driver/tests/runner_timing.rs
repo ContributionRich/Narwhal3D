@@ -348,8 +348,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gate31 prep: blender-N groups wait for automation-core (their AI host suites load its
 // debug library) and the AI review cache moves to disk-backed /var/tmp; no suite added.
 const REVIEWED_DISPATCH_SHA: &str =
-    "86280800eb73cc63daf8e43f4c19e5832fd1f82aba4a1ed9e131d312aa223dec";
-const REVIEWED_ADDITIONS: [&str; 119] = [
+    "3ebfa3b7601234ecd0d65094cc626ec71bf5f535072b3a9f68ab763632ba5e62";
+const REVIEWED_ADDITIONS: [&str; 120] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -676,6 +676,8 @@ fi
     r#"    spike/test_surface_mass.py
 "#,
     r#"    spike/test_rectangle_plane_around_curve.py
+"#,
+    r#"    spike/test_rectangle_command_core.py
 "#,
     r#"    spike/test_arc_native.py
 "#,

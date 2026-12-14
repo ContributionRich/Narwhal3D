@@ -852,6 +852,7 @@ PURE_SUITES=(
     spike/test_surfacing_preparation.py
     spike/test_surfacing_step_roundtrip.py
     spike/test_curve_options.py
+    spike/test_rectangle_command_core.py
     spike/test_ellipse_around_curve.py
     spike/test_rectangle_plane_around_curve.py
     spike/test_circle_modes.py

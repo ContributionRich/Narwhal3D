@@ -57,6 +57,7 @@ extern "C" {
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
  * 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 #define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
+#define NC_COMMAND_RECTANGLE 26u /* #320: Default/Center/3Point/Vertical/Rounded native; EdgeMidpoint/AroundCurve: host compatibility */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -124,6 +125,35 @@ extern "C" {
 #define NC_EFFECT_CREATE_ELLIPSE 18u
 /* RESERVED effect kinds, never emitted yet:
  * 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
+/* One exact rectangle (#320): nc_session_effect_points gives the four ordered world corners
+ * {c0, c1, c2, c3} and, when Rounded is active, a fifth entry {radius, 0, 0}; point[] = c0.
+ * APPLIED as CREATE_POINT; when Rounded is active the message adds " (corners R<%g>)". */
+#define NC_EFFECT_CREATE_RECTANGLE 28u
+
+#define NC_RECT_MODE_DEFAULT 0u
+#define NC_RECT_MODE_CENTER 1u
+#define NC_RECT_MODE_3POINT 2u
+#define NC_RECT_MODE_VERTICAL 3u
+
+#define NC_RECT_STEP_FIRST_CORNER 0u
+#define NC_RECT_STEP_OTHER_OR_LENGTH 1u
+#define NC_RECT_STEP_WIDTH 2u
+#define NC_RECT_STEP_CENTER 3u
+#define NC_RECT_STEP_CENTER_CORNER 4u
+#define NC_RECT_STEP_3POINT_CORNER1 5u
+#define NC_RECT_STEP_3POINT_CORNER2 6u
+#define NC_RECT_STEP_3POINT_OPPOSITE 7u
+#define NC_RECT_STEP_VERT_START 8u
+#define NC_RECT_STEP_VERT_END 9u
+#define NC_RECT_STEP_VERT_HEIGHT 10u
+#define NC_RECT_STEP_VERT_SIDE 11u
+#define NC_RECT_STEP_ROUNDED_RADIUS 12u
+
+#define NC_RECT_FLAG_ROUNDED 1u
+#define NC_RECT_FLAG_STEP_DISTANCE 2u
+#define NC_RECT_FLAG_PERMITS_ORTHO 4u
+#define NC_RECT_FLAG_HAS_TYPED_LENGTH 8u
+#define NC_RECT_FLAG_HAS_VERT_HEIGHT 16u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -273,8 +303,18 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+typedef struct {
+    uint32_t version, size;
+    uint32_t mode, step;
+    uint32_t flags, point_count;
+    double scalar;       /* typed length or vertical height, else 0.0 */
+    double points[4][3]; /* accepted world points in order (0..point_count) */
+} NcRectangleState;
+
 /* Read-only snapshot of live Polygon session state (#321). NC_UNSUPPORTED for other commands. */
 int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
+/* Read-only snapshot of live Rectangle session state (#320). NC_UNSUPPORTED for other commands. */
+int32_t nc_session_rectangle_state(NcSession session, NcRectangleState *out);
 /* Set per-session Cylinder sticky (radius, height) defaults supplied by the host
  * (single source of truth while the host compatibility path exists, #488).
  * Values must be finite and positive (else NC_MALFORMED). Returns NC_STALE for

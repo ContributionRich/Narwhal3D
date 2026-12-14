@@ -14,6 +14,7 @@ pub mod engine;
 pub mod other_commands;
 pub mod polygon;
 pub mod protocol;
+pub mod rectangle;
 pub mod selection;
 pub mod text;
 
@@ -188,6 +189,20 @@ pub struct PolygonStateRecord {
     pub point_count: u32,
     pub reserved: u32,
     pub points: [[f64; 3]; 2],
+}
+
+/// Read-only snapshot of live `Rectangle` session state for host preview/UI glue (#320).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectangleStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub mode: u32,
+    pub step: u32,
+    pub flags: u32,
+    pub point_count: u32,
+    pub scalar: f64,
+    pub points: [[f64; 3]; 4],
 }
 
 #[repr(C)]
@@ -421,6 +436,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                     f64::from(u8::from(*delete_cutters)),
                 ],
                 engine::Payload::CreateEllipse(geom) => geom.center,
+                engine::Payload::CreateRectangle(corners, _) => corners[0],
                 _ => [0.0; 3],
             };
         }
@@ -714,6 +730,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
                 f64::from(u8::from(*delete_cutters)),
             ],
             engine::Payload::CreateEllipse(geom) => geom.center,
+            engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -860,6 +877,43 @@ pub unsafe extern "C" fn nc_session_polygon_state(
         record.flags = snap.flags;
         record.point_count = snap.point_count;
         record.reserved = 0;
+        record.points = snap.points;
+        OK
+    })
+}
+
+/// Read-only snapshot of live `Rectangle` session state for host preview/UI glue (#320).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_rectangle_state(
+    session: SessionHandle,
+    out: *mut RectangleStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<RectangleStateRecord>(),
+    ) {
+        return status;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.rectangle_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        record.mode = snap.mode;
+        record.step = snap.step;
+        record.flags = snap.flags;
+        record.point_count = snap.point_count;
+        record.scalar = snap.scalar;
         record.points = snap.points;
         OK
     })

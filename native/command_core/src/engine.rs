@@ -23,6 +23,7 @@ use crate::protocol::{
     Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec,
     Protocol, Step, StepKind, Value,
 };
+use crate::rectangle::{self, RectangleState};
 use crate::text;
 use std::sync::{Arc, OnceLock};
 
@@ -51,6 +52,7 @@ pub enum CommandId {
     Cylinder = 15,
     Arc = 16,
     Ellipse = 17,
+    Rectangle = 26,
 }
 
 impl CommandId {
@@ -77,6 +79,7 @@ impl CommandId {
             15 => Some(Self::Cylinder),
             16 => Some(Self::Arc),
             17 => Some(Self::Ellipse),
+            26 => Some(Self::Rectangle),
             _ => None,
         }
     }
@@ -387,6 +390,7 @@ impl CommandId {
             // path (`Unsupported`).
             Self::Cylinder => cylinder_descriptor(false),
             Self::Ellipse => ellipse::descriptor(),
+            Self::Rectangle => rectangle::descriptor(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -659,6 +663,9 @@ pub enum EffectKind {
     /// `[center, axis1, axis2]` (or `[center, axis1, axis2, focus1, focus2]` when
     /// `FromFoci` + `MarkFoci=Yes`); the reply/claim `point` is `center`.
     CreateEllipse = 18,
+    /// One exact rectangle (#320): `nc_session_effect_points` gives the four ordered
+    /// world corners and, when `Rounded` is active, a fifth entry `[radius, 0, 0]`.
+    CreateRectangle = 28,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -723,6 +730,8 @@ pub enum Payload {
     },
     /// Exact world-space ellipse (center, axis1, axis2) and optional focus markers.
     CreateEllipse(ellipse::EllipseGeometry),
+    /// Four ordered world corners and optional positive corner arc radius (#320).
+    CreateRectangle([[f64; 3]; 4], Option<f64>),
     Execute(Vec<Arg>),
 }
 
@@ -763,6 +772,7 @@ impl Effect {
             Payload::CreateCylinder(..) => EffectKind::CreateCylinder,
             Payload::CreateArc(..) => EffectKind::CreateArc,
             Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
+            Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -935,6 +945,8 @@ pub struct Session {
     arc_flow: crate::arc::ArcFlow,
     /// Active construction mode for `Ellipse` (#323).
     ellipse_mode: ellipse::Mode,
+    /// `Rectangle` family state (#320).
+    rectangle: RectangleState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1036,6 +1048,7 @@ impl Session {
             cylinder_diameter: false,
             arc_flow: crate::arc::ArcFlow::Center,
             ellipse_mode: ellipse::Mode::Default,
+            rectangle: RectangleState::new(),
         };
         session.after(0, step)
     }
@@ -1085,6 +1098,17 @@ impl Session {
         Ok(self.polygon.snapshot(&self.protocol))
     }
 
+    /// Snapshot of live `Rectangle` session state for host preview/UI constraint glue (#320).
+    pub fn rectangle_state(&self) -> Result<rectangle::RectSnapshot, Error> {
+        if self.command != Some(CommandId::Rectangle) {
+            return Err(Error::Unsupported);
+        }
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        Ok(self.rectangle.snapshot())
+    }
+
     fn name(&self) -> &str {
         &self.protocol.descriptor().name
     }
@@ -1106,6 +1130,9 @@ impl Session {
                     self.polygon.step_prompt(&self.protocol),
                     Some(&polygon::SHOWN_OPTIONS),
                 )
+            } else if self.command == Some(CommandId::Rectangle) {
+                self.protocol
+                    .prompt_with_base(self.rectangle.current_prompt())
             } else {
                 let dynamic = self.cylinder_prompt();
                 self.protocol
@@ -1247,6 +1274,21 @@ impl Session {
                             mark_foci,
                         ) {
                             Ok(geom) => Payload::CreateEllipse(geom),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::Rectangle) => {
+                        match self.rectangle.build_payload(&self.cplane) {
+                            Ok(payload) => payload,
                             Err(reason) => {
                                 self.state = State::Finished;
                                 let reply = self.reply(
@@ -2338,6 +2380,10 @@ impl Session {
             let step = next.polygon.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Rectangle) {
+            let step = next.rectangle.feed(&next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Ellipse) {
             if let Input::Text(t) = input {
                 if let Some(mode_name) = self.protocol.peek_mode(t, ctx) {
@@ -2978,6 +3024,13 @@ impl Session {
                 Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
                 None => vec![geom.center, geom.axis1, geom.axis2],
             },
+            Payload::CreateRectangle(corners, radius) => {
+                let mut out = corners.to_vec();
+                if let Some(r) = radius {
+                    out.push([r, 0.0, 0.0]);
+                }
+                out
+            }
             _ => Vec::new(),
         })
     }
@@ -3032,6 +3085,7 @@ impl Session {
                 | EffectKind::CreateCylinder
                 | EffectKind::CreateArc
                 | EffectKind::CreateEllipse
+                | EffectKind::CreateRectangle
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text } if pending.kind().is_boolean() => {
@@ -3189,6 +3243,10 @@ impl Session {
                             text::format_g(la),
                             text::format_g(lb)
                         )
+                    }
+                    Payload::CreateRectangle(_, Some(radius)) => {
+                        // MEASURED `RectangleCmd.execute`: f"Created {display_name} (corners R{radius:g})".
+                        format!("Created {text} (corners R{})", text::format_g(*radius))
                     }
                     _ if creates => format!("Created {text}"),
                     _ => text.to_owned(),

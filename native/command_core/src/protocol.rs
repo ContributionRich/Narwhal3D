@@ -755,6 +755,19 @@ impl Protocol {
         self.last_step_kind = kind;
     }
 
+    /// Match a MODE option (or return an ambiguity/value error message) without
+    /// mutating protocol state, for command families with dynamic step lists.
+    pub fn match_mode_option(&self, line: &str) -> Option<Result<&str, String>> {
+        match self.match_option(line) {
+            OptionHit::None => None,
+            OptionHit::Branch(i) => Some(Ok(self.desc.options[i].name.as_str())),
+            OptionHit::Message(msg) => Some(Err(msg)),
+            OptionHit::Set(i, _) | OptionHit::NeedsValue(i) => {
+                Some(Ok(self.desc.options[i].name.as_str()))
+            }
+        }
+    }
+
     /// The option `line` would select in `feed_text` (a mode branch, a value set, or a
     /// value sub-prompt), without feeding it. Ambiguity and errors are not selections.
     pub fn peek_option(&self, line: &str, ctx: &Context) -> Option<&str> {

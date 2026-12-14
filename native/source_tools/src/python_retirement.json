@@ -4841,6 +4841,38 @@
         ]
       },
       "issue": 303
+    },
+    {
+      "id": "rectangle-cmd-python-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RectangleCmd.ZERO_AREA",
+        "RectangleCmd._corner_count",
+        "RectangleCmd._parse_other_corner",
+        "RectangleCmd._parse_width",
+        "RectangleCmd._opposite_corner",
+        "RectangleCmd._plain_rectangle"
+      ],
+      "bytes": 4171,
+      "native_adapter": "narwhal3d/native_command.py COMMAND_RECTANGLE / EFFECT_CREATE_RECTANGLE",
+      "native_replacement": "native/command_core/src/rectangle.rs CommandId::Rectangle (NC_COMMAND_RECTANGLE / NC_EFFECT_CREATE_RECTANGLE)",
+      "status": "retired",
+      "reachable": "none: Default, Center, 3Point, Vertical, and Rounded execute natively in command_core with no Python fallback; EdgeMidpoint and AroundCurve remain explicitly labelled compatibility paths",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_curve_options.py"
+        ],
+        "mutants": [
+          "native/command_core/src/rectangle.rs axis_aligned_corners drops CPlane transform: Rust sessions.rs and Python test_rectangle_command_core.py RED",
+          "native/command_core/src/rectangle.rs snapshot permits_ortho disabled: Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED",
+          "native/command_core/src/rectangle.rs build_payload r=0 check radius <= ZERO_TOL -> radius < -1.0: Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED",
+          "spike/test_rectangle_command_core.py ctx.undo.undo(ctx) without restore callback vs ctx.undo_last(): 'Undo removes Rectangle cleanly' RED (28/29), restored GREEN"
+        ]
+      },
+      "issue": 320,
+      "note": "Retired RectangleCmd Default/Center/3Point/Vertical/Rounded step/option policy, parsing, and plain rectangle geometry planning into native/command_core/src/rectangle.rs. _VerticalRectMixin stays for PlaneCmd; EdgeMidpoint/AroundCurve stay as compatibility paths."
     }
   ]
 }
