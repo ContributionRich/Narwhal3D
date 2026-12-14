@@ -166,7 +166,11 @@
       "surface_samples_v1",
       "preview_compute_plane_loop_projection",
       "preview_compute_display_piece_needs",
-      "preview_compute_extrusion_canonical"
+      "preview_compute_extrusion_canonical",
+      "preview_compute_rigid_display",
+      "preview_compute_mesh_record",
+      "preview_compute_mesh_tree",
+      "preview_compute_trim_loop_display"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -240,6 +244,7 @@
       "native/pure_core/tests/preview_compute_tube.rs",
       "native/pure_core/tests/preview_compute_extrudecrv.rs",
       "native/pure_core/tests/preview_compute_display_piece_needs.rs",
+      "native/pure_core/tests/preview_compute_mesh_tree.rs",
       "native/pure_core/tests/dxf_owned.h",
       "native/pure_core/tests/dxf_owned.rs",
       "native/pure_core/tests/encoder_legacy_abi.rs",
@@ -464,7 +469,10 @@
       "native/pure_core/tests/preview_compute_catenary.rs",
       "native/pure_core/tests/preview_compute_affine_coordination.rs",
       "native/pure_core/tests/preview_compute_coil.rs",
-      "native/pure_core/tests/surface_samples_v1.rs"
+      "native/pure_core/tests/surface_samples_v1.rs",
+      "native/pure_core/tests/preview_compute_rigid_display.rs",
+      "native/pure_core/tests/preview_compute_mesh_record.rs",
+      "native/pure_core/tests/preview_compute_trim_loop_display.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -474,12 +482,15 @@
       "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_curve.rs",
       "native/pure_core/src/preview_compute_extrusion_canonical.rs",
+      "native/pure_core/src/preview_compute_trim_loop_display.rs",
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/preview_compute_array.rs",
       "native/pure_core/src/preview_compute_extrudesrf.rs",
       "native/pure_core/src/preview_compute_tube.rs",
       "native/pure_core/src/preview_compute_extrudecrv.rs",
       "native/pure_core/src/preview_compute_display_piece_needs.rs",
+      "native/pure_core/src/preview_compute_mesh_record.rs",
+      "native/pure_core/src/preview_compute_mesh_tree.rs",
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
       "native/pure_core/src/options_prompt.rs",
@@ -498,7 +509,8 @@
       "native/pure_core/src/preview_compute_affine_coordination.rs",
       "native/pure_core/src/preview_compute_coil.rs",
       "native/pure_core/src/coords_message.rs",
-      "native/pure_core/src/preview_compute_plane_loop_projection.rs"
+      "native/pure_core/src/preview_compute_plane_loop_projection.rs",
+      "native/pure_core/src/preview_compute_rigid_display.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

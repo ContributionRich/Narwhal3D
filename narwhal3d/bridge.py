@@ -277,20 +277,11 @@ class DisplayMeshSpec:
 
     def polygons(self):
         """``(offsets, indices)`` of the recorded polygons."""
-        import numpy as np
-
-        if self._arrays is not None:
-            tri = self._arrays[1]
-            return (np.arange(0, 3 * len(tri) + 1, 3, dtype=np.uint32),
-                    np.ascontiguousarray(tri.reshape(-1)))
-        sizes = np.fromiter((len(f) for f in self._faces), dtype=np.uint64,
-                            count=len(self._faces))
-        offsets = np.zeros(len(self._faces) + 1, dtype=np.uint64)
-        np.cumsum(sizes, out=offsets[1:])
-        from itertools import chain
-        indices = np.fromiter(chain.from_iterable(self._faces), dtype=np.uint32,
-                              count=int(offsets[-1]))
-        return offsets.astype(np.uint32), indices
+        return _native_preview().mesh_record_polygons(
+            self.vertex_count(),
+            None if self._arrays is not None else self._faces,
+            bulk_triangles=None if self._arrays is None else self._arrays[1],
+        )
 
     def vertex_count(self):
         return len(self._arrays[0]) if self._arrays is not None else len(self._points)
@@ -300,13 +291,11 @@ class DisplayMeshSpec:
 
     def face_count(self):
         """How many faces the recorded polygons make (`faces.new` refusals excluded)."""
-        faces = self._faces if self._arrays is None else map(tuple, self._arrays[1].tolist())
-        seen = set()
-        for face in faces:
-            key = frozenset(face)
-            if len(face) >= 3 and len(key) == len(face) and key not in seen:
-                seen.add(key)
-        return len(seen)
+        return _native_preview().mesh_record_face_count(
+            self.vertex_count(),
+            None if self._arrays is not None else self._faces,
+            bulk_triangles=None if self._arrays is None else self._arrays[1],
+        )
 
 
 class DisplayMeshGroup:
@@ -863,6 +852,14 @@ def _native_nearest():
     return native_nearest
 
 
+def _native_preview():
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+    return native_preview
+
+
 def _intersect():
     try:
         from . import intersect
@@ -1161,15 +1158,16 @@ def _weld_shading(bm, sharp_deg: float = 40.0):
 def _loop_points_3d(brep, loop, tolerance: float = CURVE_CHORD_TOL, tol: float = 1e-7):
     """Ordered 3-D boundary points of a brep face loop, from its edge curves.
 
-    There is no parameter-space trim curve in rhino3dm, but each trim's
-    `EdgeIndex` points at a real 3-D edge. We walk the loop's trims in order,
-    sample each edge (respecting
-    `IsReversed`), and concatenate, dropping duplicate join points and the
-    closing duplicate. A linear edge needs one segment; a curved edge is sampled
-    ADAPTIVELY from its length and `tolerance`, so a cap's circular boundary is
-    as smooth as the circle curve that made it.
+    Samples each non-singular 3-D edge at the host boundary, then delegates
+    oriented concatenation, strict-tolerance join deduplication, and closure
+    stripping to `native_preview.stitch_trim_loop_3d`.
     """
-    pts = []
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+
+    edges = []
     for ti in range(len(loop.Trims)):
         trim = loop.Trims[ti]
         ei = trim.EdgeIndex
@@ -1182,18 +1180,13 @@ def _loop_points_3d(brep, loop, tolerance: float = CURVE_CHORD_TOL, tol: float =
             linear = False
         steps = 1 if linear else _edge_display_segments(edge, tolerance)
         d = edge.Domain
-        samples = [edge.PointAt(d.T0 + (d.T1 - d.T0) * k / steps)
-                   for k in range(steps + 1)]
-        if getattr(trim, "IsReversed", False):
-            samples.reverse()
-        for p in samples:
-            xyz = (p.X, p.Y, p.Z)
-            if pts and _dist3(pts[-1], xyz) < tol:
-                continue
-            pts.append(xyz)
-    while len(pts) > 1 and _dist3(pts[0], pts[-1]) < tol:
-        pts.pop()
-    return pts
+        samples = [
+            (p.X, p.Y, p.Z)
+            for k in range(steps + 1)
+            for p in (edge.PointAt(d.T0 + (d.T1 - d.T0) * k / steps),)
+        ]
+        edges.append((samples, bool(getattr(trim, "IsReversed", False))))
+    return native_preview.stitch_trim_loop_3d(edges, tol=tol)
 
 
 def _add_trimmed_planar_face(bm, brep, face) -> bool:
@@ -1475,32 +1468,17 @@ def _store_display_tessellation(master, entry):
         _DISPLAY_TESS.popitem(last=False)
 
 
-def _rigid_matrix(matrix):
-    """A 4x4 numpy matrix if row-major ``matrix`` is a proper rigid motion, else None.
-
-    Rotation + translation only: a scale changes BRepMesh's deflection and a mirror flips
-    triangle winding, so those re-mesh rather than reuse."""
-    import numpy as np
-
-    m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
-    r = m[:3, :3]
-    if (np.abs(m[3] - (0.0, 0.0, 0.0, 1.0)).max() > 1e-12
-            or np.abs(r @ r.T - np.eye(3)).max() > 1e-9 or np.linalg.det(r) <= 0.0):
-        return None
-    return m
-
-
 def _carry_display_tessellation(old_master, new_master, matrix):
     """`transform_geometry` moved ``old_master`` rigidly: its display mesh, moved, is
     ``new_master``'s. O(1) -- the composed matrix is applied when the mesh is used."""
     hit = _DISPLAY_TESS.get(id(old_master))
     if hit is None or hit[0] is not old_master:
         return
-    m = _rigid_matrix(matrix)
-    if m is None:
+    from . import native_preview
+    composed = native_preview.admit_rigid_display_transform(matrix, hit[4])
+    if composed is None:
         return
-    _store_display_tessellation(
-        new_master, (new_master, hit[1], hit[2], hit[3], m if hit[4] is None else m @ hit[4]))
+    _store_display_tessellation(new_master, (new_master, hit[1], hit[2], hit[3], composed))
 
 
 def _master_tessellation(master):
@@ -1518,7 +1496,10 @@ def _master_tessellation(master):
         DISPLAY_TESS_STATS["reused"] += 1
         verts = hit[1]
         if hit[4] is not None:
-            verts = verts @ hit[4][:3, :3].T + hit[4][:3, 3]
+            import numpy as np
+            from . import native_preview
+            flat = native_preview.apply_rigid_display_vertices(verts, hit[4])
+            verts = np.frombuffer(flat, dtype=np.float64).reshape(-1, 3)
         return verts, hit[2], hit[3]
     DISPLAY_TESS_STATS["meshed"] += 1
     verts, tris, edges = display_tessellation(master)
@@ -2011,56 +1992,11 @@ def curve_display_spec(curve, tolerance=None, seg_cache=None):
 
 def _spec_parts(spec, Part):
     """The preorder part array of `spec` and the buffers it points into."""
-    import ctypes as c
-
-    import numpy as np
-
-    keep, parts = [], []
-
-    def ptr(array):
-        if array is None or len(array) == 0:
-            return None
-        array = np.ascontiguousarray(array)
-        keep.append(array)
-        return array.ctypes.data
-
-    def visit(node, matrix):
-        index = len(parts)
-        parts.append(None)
-        part = Part()
-        part.version, part.size = 1, c.sizeof(Part)
-        part.matrix = ptr(matrix)
-        if isinstance(node, DisplayMeshGroup):
-            for child, child_matrix in node.children:
-                visit(child, child_matrix)
-            part.flags = 1                                   # NH_SCENE_PART_GROUP
-            part.descendants = len(parts) - index - 1
-        else:
-            pos = np.ascontiguousarray(node.positions(), dtype=np.float64).reshape(-1)
-            offsets, indices = node.polygons()
-            loose = np.asarray(node._loose, dtype=np.uint32).reshape(-1)
-            split = (np.zeros(0, np.uint32) if node.split_edges is None else
-                     np.asarray(node.split_edges, dtype=np.uint32).reshape(-1))
-            program = np.asarray(node.program, dtype=np.uint8)
-            part.positions = ptr(pos)
-            part.face_count = len(offsets) - 1
-            part.face_offsets = ptr(offsets) if part.face_count else None
-            part.face_indices = ptr(indices)
-            part.loose_edges, part.loose_edge_count = ptr(loose), len(loose) // 2
-            part.split_edges, part.split_edge_count = ptr(split), len(split) // 2
-            part.program, part.program_length = ptr(program), len(program)
-            if node.uv_frame is not None:
-                part.uv_frame = ptr(np.asarray(node.uv_frame, dtype=np.float64))
-            part.vertex_count = len(pos) // 3
-            part.weld_distance = node.params.get("weld_distance", 0.0)
-            part.sharp_angle = node.params.get("sharp_angle", 0.0)
-            part.dissolve_angle = node.params.get("dissolve_angle", 0.0)
-        parts[index] = part
-
-    visit(spec, None)
-    array = (Part * len(parts))(*parts)
-    keep.append(array)
-    return array, keep
+    if __package__:
+        from . import native_preview
+    else:
+        import native_preview
+    return native_preview.build_mesh_part_tree(spec, Part, DisplayMeshGroup)
 
 
 def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=None,
@@ -2071,7 +2007,10 @@ def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=
     import numpy as np
 
     function, Part, Request, Result = _native_scene()
-    parts, keep = _spec_parts(spec, Part)
+    try:
+        parts, keep = _spec_parts(spec, Part)
+    except _native_preview().PreviewInputError:
+        return 1, Result()
     request = Request()
     request.version, request.size = 1, c.sizeof(Request)
     request.scene = scene.encode() if scene is not None else None

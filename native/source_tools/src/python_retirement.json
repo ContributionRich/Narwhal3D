@@ -4083,6 +4083,324 @@
       "issue": 756,
       "inline": true,
       "note": "Deleted _unit3, _dot3, _sub3, _extrusion_display_frame, _canonical_profile, _canonical_point, and _world_point numeric bodies from narwhal3d/bridge.py; _extrusion_display_descriptor retains only SDK reads and _cache_mesh_arrays/_cached_extrusion_bmesh retain only BMesh construction and cache bookkeeping, routing all canonical frame/signature and vertex relocation math fail-closed through native_preview.py."
+    },
+    {
+      "id": "ui-snap-marker-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_snap_marker"
+      ],
+      "bytes": 462,
+      "native_adapter": "narwhal3d/native_snap_marker.py",
+      "native_replacement": "native/ui_core/src/ui_snap_marker.rs snap_marker, narwhal_ui_snap_marker_build (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_snap_marker delegates fail-closed to narwhal_ui_core via narwhal3d/native_snap_marker.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_snap_marker.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_snap_marker.rs final closing-edge append deleted (c3->c0): literal_control_100_50_h4_ordered_eight_endpoints_and_baseline RED with 6 endpoints instead of 8"
+        ]
+      },
+      "issue": 822,
+      "inline": true,
+      "note": "Deleted inline Python 4-corner/8-endpoint outline loop, pane-isolation check, and label-baseline (x + h + 4, y + h - 2) computation inside draw_snap_marker; draw_snap_marker now calls narwhal_ui_snap_marker_build fail-closed through narwhal3d/native_snap_marker.py and keeps only host bpy/bpy_extras/gpu/BLF reads and drawing. Linux/Blender PIXI GUI verification remains to be run on a Blender host."
+    },
+    {
+      "id": "picture-ghost-placement-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_picture_ghost"
+      ],
+      "bytes": 465,
+      "native_adapter": "narwhal3d/native_picture_ghost.py",
+      "native_replacement": "native/ui_core/src/ui_picture_ghost.rs narwhal_ui_picture_ghost_layout (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_picture_ghost delegates fail-closed to narwhal_ui_core via narwhal3d/native_picture_ghost.py with no Python geometry fallback; image loading and GPU shader/texture drawing remain in host glue",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_picture_ghost.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_picture_ghost.rs removed second triangle final vertex/UV association: literal_axis_aligned_quad_corners_six_vertices_six_uvs_and_eight_outline_endpoints RED"
+        ]
+      },
+      "issue": 823,
+      "inline": true,
+      "note": "Deleted inline Python 4-corner computation, 6-vertex/6-UV quad expansion, and 8-endpoint outline loop in draw_picture_ghost; host callback now calls narwhal3d.native_picture_ghost.picture_ghost_snapshot fail-closed while keeping Blender image loading and GPU shader/batch drawing in host glue."
+    },
+    {
+      "id": "ui-preview-pass-consumer-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "command_preview_color",
+        "draw_command_preview"
+      ],
+      "bytes": 980,
+      "native_adapter": "narwhal3d/native_preview_pass.py",
+      "native_replacement": "native/ui_core/src/ui_preview_pass_consumer.rs preview_pass + preview_command_color + narwhal_ui_preview_pass_color + narwhal_ui_preview_pass_build (ABI 1)",
+      "status": "retired",
+      "reachable": "none: command_preview_color and draw_command_preview delegate fail-closed to narwhal_ui_core via narwhal3d/native_preview_pass.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_preview_pass_consumer.rs",
+          "spike/test_preview_layer_color.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_preview_pass_consumer.rs append_group_strokes loop append after first segment removed: three_point_polyline_yields_exact_four_endpoints and c_abi_build_short_capacity_leaves_outputs_untouched_and_round_trips_ordered_eds RED (baseline/restored SHA-256 786BD992B55CB7A061436FFC448951B25B683D4791F7F18A419206B5563E531D)"
+        ]
+      },
+      "issue": 824,
+      "inline": true,
+      "note": "Deleted inline Python polyline adjacent-endpoint flattening loops and layer/black/operation colour classification in command_preview_color and draw_command_preview; host functions keep only live layer SDK reads and Blender gpu uniform/batch draws and delegate computation fail-closed to narwhal_ui_core."
+    },
+    {
+      "id": "ui-grip-visibility-model-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "effective_points_on",
+        "_cp_rows",
+        "draw_point_markers"
+      ],
+      "bytes": 1150,
+      "native_adapter": "narwhal3d/native_grip_visibility.py",
+      "native_replacement": "native/ui_core/src/ui_grip_visibility_model.rs GripVisibilityState::update + narwhal_ui_grip_visibility_update (ABI 1)",
+      "status": "retired",
+      "reachable": "none: owned hunks in effective_points_on, _cp_rows visible-grip pruning, and draw_point_markers pane suppression + marker job classification delegate fail-closed to narwhal_ui_core via narwhal3d/native_grip_visibility.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_grip_visibility_model.rs",
+          "spike/test_ui_grip_visibility.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_grip_visibility_model.rs replaced sel_set.len() == 1 with !sel_set.is_empty(): single_selection_auto_grip_and_multi_or_empty_selection_controls RED (selection={B,C} returned {A,B,C} instead of {A}), restored byte-for-byte GREEN"
+        ]
+      },
+      "issue": 825,
+      "inline": true,
+      "note": "Inline retirement: deleted Python auto-grip selection-count/suppression-reset logic in effective_points_on, visible-grip pruning loop in _cp_rows, and print-pane suppression check + ordinary/active/default marker classification loops in draw_point_markers; host functions remain as thin adapters for Blender selection/document reads, drag display rides, and GPU draw dispatch."
+    },
+    {
+      "id": "ui-hover-highlight-snapshot-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "draw_hover_pick"
+      ],
+      "bytes": 1249,
+      "native_adapter": "narwhal3d/native_hover_highlight.py",
+      "native_replacement": "native/ui_core/src/ui_hover_highlight_snapshot.rs narwhal_ui_hover_highlight_snapshot (ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_hover_pick delegates choice/base precedence, extrusion-ghost merge, point-square bounds, per-pair line validity, complete-triangle validity, and face/line alpha assembly fail-closed to narwhal_ui_core via narwhal3d/native_hover_highlight.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_hover_highlight_snapshot.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_hover_highlight_snapshot.rs per-adjacent-pair validity guard (if a.valid && b.valid) removed: polyline_with_invalid_middle_point_emits_only_valid_neighbor_pair_without_bridging RED"
+        ]
+      },
+      "issue": 826,
+      "inline": true,
+      "note": "Deleted inline Python point-square arithmetic, zip(pos, pos[1:]) line segment assembly, None-not-in-c triangle assembly, 0.35 face-alpha assembly, and choice/ext_ghost precedence in draw_hover_pick; host function now calls native_hover_highlight.compute_hover_snapshot fail-closed while keeping _hover_world_lines, _project_2d, guide.draw, and Blender GPU batch painting as thin host I/O."
+    },
+    {
+      "id": "ui-sweep-marker-draw-hit",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_sweep_direction_markers",
+        "_draw_sweep_orientation_guides",
+        "_sweep_orientation_click"
+      ],
+      "bytes": 1120,
+      "native_adapter": "narwhal3d/native_sweep_markers.py",
+      "native_replacement": "native/ui_core/src/ui_sweep_marker_draw_hit.rs sweep_marker_snapshot, marker_hit, narwhal_ui_sweep_marker_snapshot, narwhal_ui_sweep_marker_hit",
+      "status": "retired",
+      "reachable": "none: Python direction normalization, shaft/arrowhead/rect/label layout math, and closed-circle hit-radius math were deleted from _sweep_direction_markers, _draw_sweep_orientation_guides, and _sweep_orientation_click; host functions keep only bpy_extras.view3d_utils.location_3d_to_region_2d projection, Blender GPU shader/text drawing, and command reverse_section dispatch, failing closed via narwhal3d/native_sweep_markers.py",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_sweep_marker_draw_hit.rs",
+          "spike/test_ui_sweep_markers.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_sweep_marker_draw_hit.rs overlap branch removed (return first index whenever hits nonempty): coincident_markers_return_overlap_never_first_match RED",
+          "narwhal3d/ui.py _sweep_orientation_click bypasses stale-snapshot refusal on mismatch (re-snapshots on click): test_view_change_without_redraw_rejects_old_snapshot_then_redraw_targets_new_revision RED"
+        ]
+      },
+      "issue": 828,
+      "inline": true,
+      "note": "Deleted inline Python direction normalization, arrow/shaft/rect/label layout, and closed-circle hit-radius math in _sweep_direction_markers, _draw_sweep_orientation_guides, and _sweep_orientation_click; host callbacks now consume one revisioned native/ui_core snapshot fail-closed through narwhal3d/native_sweep_markers.py."
+    },
+    {
+      "id": "shell-popup-paint-snapshot-math",
+      "python_file": "narwhal3d/shell_popup.py",
+      "symbols": [
+        "_intersection",
+        "region_rect",
+        "draw"
+      ],
+      "inline": true,
+      "bytes": 1825,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs narwhal_ui_popup_paint_snapshot, narwhal_ui_popup_rect_intersect, narwhal_ui_popup_region_rect",
+      "status": "retired",
+      "reachable": "none: _intersection, region_rect, and draw delegate all clipping, coordinate translation, and decoration placement to ui_core Popup Paint ABI 1 via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender RNA reads, BLF string width measurement, and GPU/BLF draw dispatch",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
+          "spike/test_shell_popup.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs body-intersection test removed before emitting row selected fill/text: literal_control_4_scrolling_utf8_and_no_hidden_selected_row RED"
+        ]
+      },
+      "issue": 829,
+      "note": "Deleted Python rectangle intersection, region coordinate translation, and visible decoration/shortcut/label clipping arithmetic from shell_popup._intersection, region_rect, and draw; retained only thin Blender GPU/BLF/RNA host dispatch."
+    },
+    {
+      "id": "workspace-overlay-region-union",
+      "python_file": "narwhal3d/workspace_overlay.py",
+      "symbols": [
+        "region"
+      ],
+      "inline": true,
+      "bytes": 38,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs narwhal_ui_workspace_bounds",
+      "status": "retired",
+      "reachable": "none: workspace_overlay.region delegates the WINDOW region union calculation to ui_core narwhal_ui_workspace_bounds via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender ui._view3d_areas() RNA reads",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
+          "spike/test_workspace_overlay.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs body-intersection test removed before emitting row selected fill/text: literal_control_4_scrolling_utf8_and_no_hidden_selected_row RED"
+        ]
+      },
+      "issue": 829,
+      "note": "Deleted Python min/max WINDOW region union calculation from workspace_overlay.region; retained only Blender area/region RNA reading."
+    },
+    {
+      "id": "master-display-rigid-matrix",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_rigid_matrix"
+      ],
+      "bytes": 460,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_rigid_display.rs narwhal_pure_core_rigid_display_reuse_v1",
+      "status": "retired",
+      "reachable": "none: _rigid_matrix deleted from narwhal3d/bridge.py; _carry_display_tessellation calls native_preview.admit_rigid_display_transform directly with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_rigid_display.rs",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_rigid_display.rs is_proper_rigid admits any orthogonal matrix without positive determinant (det > 0.0 -> det != 0.0): reflection_scale_and_shear_refuse_rigid_reuse_as_cache_miss RED"
+        ]
+      },
+      "issue": 757,
+      "note": "Deleted _rigid_matrix NumPy orthogonality/determinant check from narwhal3d/bridge.py and moved proper-rigid admission into pure_core."
+    },
+    {
+      "id": "master-display-rigid-reuse-inline",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_carry_display_tessellation",
+        "_master_tessellation"
+      ],
+      "bytes": 135,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_rigid_display.rs narwhal_pure_core_rigid_display_reuse_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: cache-hit matrix composition (m @ hit[4]) and bulk display-vertex transform (verts @ hit[4][:3, :3].T + hit[4][:3, 3]) deleted from bridge.py and routed fail-closed through native_preview.admit_rigid_display_transform and native_preview.apply_rigid_display_vertices; only cache lifetime bookkeeping and exact OCCT re-meshing remain in Python",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_rigid_display.rs",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_rigid_display.rs is_proper_rigid admits any orthogonal matrix without positive determinant (det > 0.0 -> det != 0.0): reflection_scale_and_shear_refuse_rigid_reuse_as_cache_miss RED"
+        ]
+      },
+      "issue": 757,
+      "note": "Deleted inline NumPy rigid matrix composition and bulk display-vertex transform bodies in _carry_display_tessellation and _master_tessellation; host cache dictionary and OCCT re-meshing remain."
+    },
+    {
+      "id": "display-mesh-spec-polygons-and-face-count",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "DisplayMeshSpec.polygons",
+        "DisplayMeshSpec.face_count"
+      ],
+      "bytes": 965,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_mesh_record.rs narwhal_pure_core_preview_mesh_record_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: DisplayMeshSpec.polygons and DisplayMeshSpec.face_count route fail-closed to narwhal_pure_core_preview_mesh_record_v1 via narwhal3d/native_preview.py with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_mesh_record.rs",
+          "spike/test_async_display_host.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_mesh_record.rs canonical_tri omits sort_unstable (counting reversed duplicates as distinct ordered tuples): literal_control_raw_faces_preserve_order_and_count_unique_valid and literal_control_bulk_triangles_two_give_offsets_0_3_6 RED"
+        ]
+      },
+      "issue": 759,
+      "note": "Inline retirement: deleted the Python/NumPy polygon offset accumulation (np.fromiter/np.cumsum/itertools.chain/np.arange) and Python frozenset face-counting loop from DisplayMeshSpec.polygons and DisplayMeshSpec.face_count; thin wrappers remain to adapt DisplayMeshSpec to narwhal3d/native_preview.py."
+    },
+    {
+      "id": "bridge-display-mesh-part-tree",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_spec_parts"
+      ],
+      "bytes": 1967,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_mesh_tree.rs narwhal_pure_core_mesh_tree_packet_v1",
+      "status": "retired",
+      "reachable": "none: bridge._spec_parts delegates preorder mesh-part tree assembly directly to pure_core via native_preview.build_mesh_part_tree fail-closed with no Python traversal or descendant-counting fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_mesh_tree.rs",
+          "spike/test_async_display_host.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_mesh_tree.rs group descendants counted direct children only (children.len()) instead of full subtree (packet.parts.len() - finished.part_idx - 1): literal_control_root_a_g_b_c_safe_and_c_abi RED (root descendants 2 != expected 4)"
+        ]
+      },
+      "issue": 760,
+      "inline": true,
+      "note": "Deleted inline recursive preorder traversal, descendant counting, and MeshPart field assembly in bridge._spec_parts; thin host wrapper now delegates fail-closed to native_preview.build_mesh_part_tree (narwhal_pure_core_mesh_tree_packet_v1) and returns the caller-owned ctypes Part array and buffer lifetime handle."
+    },
+    {
+      "id": "trimmed-planar-loop-stitch",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_loop_points_3d"
+      ],
+      "bytes": 410,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_trim_loop_display.rs narwhal_pure_core_trim_loop_stitch_v1",
+      "status": "retired",
+      "reachable": "none: bridge._loop_points_3d delegates oriented edge-sample concatenation, strict-tolerance join deduplication, and trailing closure removal fail-closed to native_preview.stitch_trim_loop_3d",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_trim_loop_display.rs",
+          "spike/test_native_tessellate.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_trim_loop_display.rs ignore trim.reversed / flag == 1: literal_oriented_three_edge_loop_and_area, reversed_single_polyline_flips_oriented_area, and c_abi_two_pass_and_transactional_guarantees RED"
+        ]
+      },
+      "issue": 762,
+      "inline": true,
+      "note": "Inline retirement: deleted Python trim reversal (samples.reverse), distance-based consecutive join deduplication (_dist3 < tol), and trailing closure stripping loop inside _loop_points_3d; host edge sampling (IsLinear, _edge_display_segments, Domain, PointAt, EdgeIndex < 0 skip) remains at the boundary and calls native_preview.stitch_trim_loop_3d fail-closed."
     }
   ]
 }

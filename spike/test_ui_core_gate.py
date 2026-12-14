@@ -93,6 +93,12 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grid_settings_call',
  'narwhal_ui_grid_settings_create',
  'narwhal_ui_grid_settings_destroy',
+ 'narwhal_ui_grip_visibility_abi',
+ 'narwhal_ui_grip_visibility_create',
+ 'narwhal_ui_grip_visibility_destroy',
+ 'narwhal_ui_grip_visibility_update',
+ 'narwhal_ui_hover_highlight_abi',
+ 'narwhal_ui_hover_highlight_snapshot',
  'narwhal_ui_keymap_policy_abi',
  'narwhal_ui_keymap_policy_eval_v1',
  'narwhal_ui_keymap_policy_tables_v1',
@@ -114,6 +120,15 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_abi',
  'narwhal_ui_orbit_pivot_resolve',
  'narwhal_ui_orbit_pivot_step',
+ 'narwhal_ui_picture_ghost_abi',
+ 'narwhal_ui_picture_ghost_layout',
+ 'narwhal_ui_popup_paint_abi',
+ 'narwhal_ui_popup_paint_snapshot',
+ 'narwhal_ui_popup_rect_intersect',
+ 'narwhal_ui_popup_region_rect',
+ 'narwhal_ui_preview_pass_abi',
+ 'narwhal_ui_preview_pass_build',
+ 'narwhal_ui_preview_pass_color',
  'narwhal_ui_rebuild_popup_abi',
  'narwhal_ui_rebuild_popup_call',
  'narwhal_ui_rebuild_popup_create',
@@ -128,8 +143,15 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_scale_compute',
  'narwhal_ui_sidebar_layout_abi',
  'narwhal_ui_sidebar_layout_query',
+ 'narwhal_ui_snap_marker_abi',
+ 'narwhal_ui_snap_marker_build',
  'narwhal_ui_statusbar_abi',
  'narwhal_ui_statusbar_eval',
+ 'narwhal_ui_sweep_marker_abi',
+ 'narwhal_ui_sweep_marker_create',
+ 'narwhal_ui_sweep_marker_destroy',
+ 'narwhal_ui_sweep_marker_hit',
+ 'narwhal_ui_sweep_marker_snapshot',
  'narwhal_ui_text_caret_xy',
  'narwhal_ui_text_index_at',
  'narwhal_ui_text_layout_abi',
@@ -152,7 +174,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_viewport_chrome_apply',
  'narwhal_ui_viewport_chrome_cycle_tab',
  'narwhal_ui_viewport_chrome_hit',
- 'narwhal_ui_viewport_chrome_read')
+ 'narwhal_ui_viewport_chrome_read',
+ 'narwhal_ui_workspace_bounds')
 
 def load(source=SOURCE):
     spec = importlib.util.spec_from_file_location('ui_core_gate_under_test', SCRIPT)
@@ -183,6 +206,12 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_glyph_abi = lambda: 1
     lib.narwhal_ui_grid_render_abi = lambda: 1
     lib.narwhal_ui_sidebar_layout_abi = lambda: 1
+    lib.narwhal_ui_snap_marker_abi = lambda: 1
+    lib.narwhal_ui_picture_ghost_abi = lambda: 1
+    lib.narwhal_ui_preview_pass_abi = lambda: 1
+    lib.narwhal_ui_grip_visibility_abi = lambda: 1
+    lib.narwhal_ui_hover_highlight_abi = lambda: 1
+    lib.narwhal_ui_popup_paint_abi = lambda: 1
     lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
@@ -194,6 +223,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_orbit_pivot_abi = lambda: 1
     lib.narwhal_ui_rebuild_popup_abi = lambda: 1
     lib.narwhal_ui_report_panel_abi = lambda: 1
+    lib.narwhal_ui_sweep_marker_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     lib.narwhal_ui_ai_panel_abi = lambda: 1
@@ -350,7 +380,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 122)
+            self.assertEqual(len(before), len(set(f.gate.REQUIRED)))
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)

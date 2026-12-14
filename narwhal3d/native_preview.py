@@ -2340,3 +2340,695 @@ def extrusion_relocate_points(frame, points, *, to_world):
         raise NativePreviewError("native extrusion relocation returned unexpected point count")
     _extrusion_native_calls += 1
     return tuple(zip(flat_out[0::3], flat_out[1::3], flat_out[2::3]))
+
+
+_MAX_RIGID_DISPLAY_VERTICES = 4_000_000
+_rigid_cache = None
+
+
+class RigidDisplayMeta(C.Structure):
+    _fields_ = [("admitted", C.c_uint32), ("vertex_count", C.c_size_t),
+                ("coord_values", C.c_size_t)]
+
+
+def _rigid_display_binding():
+    global _rigid_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _rigid_cache is not None and _rigid_cache[0] == key:
+        return _rigid_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _rigid_cache is not None and _rigid_cache[0] == key:
+            return _rigid_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_rigid_display_reuse_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(RigidDisplayMeta),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _rigid_cache = key, fn
+        return fn
+
+
+def _matrix16(matrix):
+    try:
+        items = tuple(matrix)
+    except TypeError as exc:
+        raise PreviewInputError("rigid matrix must contain 16 real entries") from exc
+    if len(items) == 4:
+        try:
+            rows = [tuple(row) for row in items]
+        except TypeError:
+            rows = None
+        if rows is not None and all(len(r) == 4 for r in rows):
+            items = tuple(v for r in rows for v in r)
+    if len(items) != 16:
+        raise PreviewInputError("rigid matrix must contain 16 real entries")
+    return array.array("d", (_scalar(v) for v in items))
+
+
+def _flat_xyz(verts):
+    try:
+        mv = memoryview(verts)
+    except TypeError:
+        mv = None
+    if mv is not None and mv.format == "d" and mv.c_contiguous:
+        if mv.ndim == 2:
+            if mv.shape[1] != 3:
+                raise PreviewInputError("display vertices must have shape (N, 3)")
+            if mv.shape[0] == 0:
+                return array.array("d"), 0
+            flat = mv.cast("B").cast("d")
+        elif mv.ndim == 1:
+            if len(mv) % 3 != 0:
+                raise PreviewInputError("flat display vertices length must be a multiple of 3")
+            flat = mv
+        else:
+            raise PreviewInputError("display vertices must be 1D or 2D")
+        if len(flat) > _MAX_RIGID_DISPLAY_VERTICES * 3:
+            raise PreviewInputError("display vertex count exceeds native bound")
+        if mv.readonly:
+            buf = array.array("d", flat)
+            return buf, len(buf)
+        return flat, len(flat)
+    buf = array.array("d")
+    for p in verts:
+        x, y, z = _point(p)
+        buf.append(x)
+        buf.append(y)
+        buf.append(z)
+        if len(buf) > _MAX_RIGID_DISPLAY_VERTICES * 3:
+            raise PreviewInputError("display vertex count exceeds native bound")
+    return buf, len(buf)
+
+
+def admit_rigid_display_transform(matrix, prev=None):
+    """Admit row-major 4x4 proper-rigid ``matrix`` and optionally compose ``matrix @ prev``.
+
+    Returns a 16-float tuple on proper-rigid admission, or ``None`` on ordinary cache miss
+    (reflection, scale, shear, projective). Raises on missing library or invalid/nonfinite input.
+    """
+    global _native_calls
+    fn = _rigid_display_binding()
+    step = _matrix16(matrix)
+    step_ptr = (C.c_double * 16).from_buffer(step)
+    if prev is not None:
+        prev_arr = _matrix16(prev)
+        prev_ptr, prev_len = (C.c_double * 16).from_buffer(prev_arr), 16
+    else:
+        prev_ptr, prev_len = None, 0
+    out_mat = array.array("d", bytes(16 * 8))
+    meta = RigidDisplayMeta()
+    code = fn(
+        step_ptr, 16, prev_ptr, prev_len, None, 0,
+        (C.c_double * 16).from_buffer(out_mat), 16, None, 0, C.byref(meta),
+    )
+    if code == 1:
+        if meta.admitted != 0 or meta.vertex_count != 0 or meta.coord_values != 0:
+            raise NativePreviewError("native rigid display returned invalid miss metadata")
+        _native_calls += 1
+        return None
+    if code == -2:
+        raise PreviewInputError("native rigid display refused nonfinite or malformed matrix")
+    if code != 0:
+        raise NativePreviewError(f"native rigid display protocol status {code}")
+    if meta.admitted != 1 or meta.vertex_count != 0 or meta.coord_values != 0:
+        raise NativePreviewError("native rigid display returned invalid output metadata")
+    _native_calls += 1
+    return tuple(out_mat)
+
+
+def apply_rigid_display_vertices(verts, mat16):
+    """Apply a proper-rigid row-major 4x4 matrix to display vertices via 2-pass native FFI."""
+    global _native_calls
+    fn = _rigid_display_binding()
+    step = _matrix16(mat16)
+    step_ptr = (C.c_double * 16).from_buffer(step)
+    in_buf, in_len = _flat_xyz(verts)
+    in_ptr = (C.c_double * in_len).from_buffer(in_buf) if in_len else None
+    meta = RigidDisplayMeta()
+    code = fn(step_ptr, 16, None, 0, in_ptr, in_len, None, 0, None, 0, C.byref(meta))
+    if code == 1:
+        raise PreviewInputError("native rigid display refused non-rigid matrix")
+    if code == -2:
+        raise PreviewInputError("native rigid display refused nonfinite, malformed or excessive input")
+    if code != -3:
+        raise NativePreviewError(f"native rigid display query protocol status {code}")
+    if (meta.admitted != 1 or meta.vertex_count > _MAX_RIGID_DISPLAY_VERTICES or
+            meta.coord_values != meta.vertex_count * 3 or meta.coord_values != in_len):
+        raise NativePreviewError("native rigid display returned invalid query metadata")
+    out_mat = array.array("d", bytes(16 * 8))
+    out_xyz = array.array("d", bytes(meta.coord_values * 8))
+    out_xyz_ptr = (C.c_double * meta.coord_values).from_buffer(out_xyz) if meta.coord_values else None
+    meta2 = RigidDisplayMeta()
+    code = fn(
+        step_ptr, 16, None, 0, in_ptr, in_len,
+        (C.c_double * 16).from_buffer(out_mat), 16,
+        out_xyz_ptr, meta.coord_values, C.byref(meta2),
+    )
+    if code == -2:
+        raise PreviewInputError("native rigid display refused nonfinite output or malformed input")
+    if code != 0:
+        raise NativePreviewError(f"native rigid display protocol status {code}")
+    if (meta2.admitted != 1 or meta2.vertex_count != meta.vertex_count or
+            meta2.coord_values != meta.coord_values):
+        raise NativePreviewError("native rigid display returned invalid output metadata")
+    _native_calls += 1
+    return out_xyz
+
+
+_MESH_RECORD_MAX_VERTICES = 0x1000_0000
+_MESH_RECORD_MAX_CORNERS = 0x2000_0000
+
+
+class MeshRecordMetadata(C.Structure):
+    _fields_ = [("recorded_polygons", C.c_size_t), ("offsets_len", C.c_size_t),
+                ("indices_len", C.c_size_t), ("unique_valid_faces", C.c_size_t)]
+
+
+_mesh_record_cache = None
+
+
+def _mesh_record_binding():
+    global _mesh_record_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _mesh_record_cache is not None and _mesh_record_cache[0] == key:
+        return _mesh_record_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _mesh_record_cache is not None and _mesh_record_cache[0] == key:
+            return _mesh_record_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_mesh_record_v1
+            fn.argtypes = [C.c_uint32, C.c_uint32, C.c_uint64,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(C.c_uint32), C.c_size_t,
+                           C.POINTER(MeshRecordMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _mesh_record_cache = key, fn
+        return fn
+
+
+def _pack_mesh_record(vertex_count, faces, bulk_triangles):
+    if isinstance(vertex_count, bool):
+        raise PreviewInputError("mesh record vertex_count must be an integer")
+    try:
+        vc = operator.index(vertex_count)
+    except TypeError as exc:
+        raise PreviewInputError("mesh record vertex_count must be an integer") from exc
+    if not 0 <= vc <= _MESH_RECORD_MAX_VERTICES:
+        raise PreviewInputError("mesh record vertex_count out of range")
+    if bulk_triangles is not None:
+        if faces is not None:
+            raise PreviewInputError("mesh record accepts either faces or bulk_triangles")
+        import numpy as np
+
+        tri = np.ascontiguousarray(bulk_triangles)
+        if tri.ndim != 2 or tri.shape[1] != 3:
+            raise PreviewInputError("bulk triangles must have shape (M, 3)")
+        if tri.dtype != np.uint32:
+            if not np.issubdtype(tri.dtype, np.integer) or tri.dtype == np.bool_:
+                raise PreviewInputError("bulk triangle indices must be unsigned 32-bit integers")
+            if tri.size and (int(tri.min()) < 0 or int(tri.max()) > 0xFFFF_FFFF):
+                raise PreviewInputError("bulk triangle index out of uint32 range")
+            tri = np.ascontiguousarray(tri, dtype=np.uint32)
+        face_count = int(tri.shape[0])
+        raw_count = int(tri.size)
+        raw_ptr = tri.ctypes.data_as(C.POINTER(C.c_uint32)) if raw_count else None
+        return vc, 1, None, face_count, raw_ptr, raw_count, tri
+    if faces is None:
+        raise PreviewInputError("mesh record requires faces or bulk_triangles")
+    sizes = array.array("I")
+    raw = array.array("I")
+    try:
+        for face in faces:
+            sizes.append(len(face))
+            raw.extend(face)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("mesh record polygon indices must be uint32 integers") from exc
+    face_count = len(sizes)
+    raw_count = len(raw)
+    sizes_ptr = (C.c_uint32 * face_count).from_buffer(sizes) if face_count else None
+    raw_ptr = (C.c_uint32 * raw_count).from_buffer(raw) if raw_count else None
+    return vc, 0, sizes_ptr, face_count, raw_ptr, raw_count, (sizes, raw)
+
+
+def mesh_record_polygons(vertex_count, faces=None, *, bulk_triangles=None):
+    """Flatten display mesh polygons via native pure_core; returns `(offsets, indices)`."""
+    global _native_calls
+    import numpy as np
+
+    fn = _mesh_record_binding()
+    vc, mode, sizes_ptr, face_count, raw_ptr, raw_count, _keep = _pack_mesh_record(
+        vertex_count, faces, bulk_triangles)
+    meta = MeshRecordMetadata()
+    code = fn(mode, 0, vc, sizes_ptr, face_count, raw_ptr, raw_count,
+              None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native mesh record refused invalid vertex index, overflow or inconsistent length")
+    if code != -3:
+        raise NativePreviewError(f"native mesh record size-query protocol status {code}")
+    if (meta.recorded_polygons != face_count or
+            meta.offsets_len != face_count + 1 or
+            meta.indices_len != raw_count or
+            meta.offsets_len > _MESH_RECORD_MAX_CORNERS + 1 or
+            meta.indices_len > _MESH_RECORD_MAX_CORNERS or
+            meta.unique_valid_faces > meta.recorded_polygons):
+        raise NativePreviewError("native mesh record returned invalid output metadata")
+    offsets = np.empty(meta.offsets_len, dtype=np.uint32)
+    indices = np.empty(meta.indices_len, dtype=np.uint32)
+    out_off_ptr = offsets.ctypes.data_as(C.POINTER(C.c_uint32))
+    out_idx_ptr = indices.ctypes.data_as(C.POINTER(C.c_uint32)) if meta.indices_len else None
+    meta2 = MeshRecordMetadata()
+    code = fn(mode, 0, vc, sizes_ptr, face_count, raw_ptr, raw_count,
+              out_off_ptr, meta.offsets_len, out_idx_ptr, meta.indices_len, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native mesh record refused invalid vertex index, overflow or inconsistent length")
+    if code != 0:
+        raise NativePreviewError(f"native mesh record write protocol status {code}")
+    if (meta2.recorded_polygons != meta.recorded_polygons or
+            meta2.offsets_len != meta.offsets_len or
+            meta2.indices_len != meta.indices_len or
+            meta2.unique_valid_faces != meta.unique_valid_faces):
+        raise NativePreviewError("native mesh record returned inconsistent pass-2 metadata")
+    _native_calls += 1
+    return offsets, indices
+
+
+def mesh_record_face_count(vertex_count, faces=None, *, bulk_triangles=None):
+    """Count unique valid display mesh faces via native pure_core."""
+    global _native_calls
+    fn = _mesh_record_binding()
+    vc, mode, sizes_ptr, face_count, raw_ptr, raw_count, _keep = _pack_mesh_record(
+        vertex_count, faces, bulk_triangles)
+    meta = MeshRecordMetadata()
+    code = fn(mode, 1, vc, sizes_ptr, face_count, raw_ptr, raw_count,
+              None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native mesh record refused invalid vertex index, overflow or inconsistent length")
+    if code != 0:
+        raise NativePreviewError(f"native mesh record count protocol status {code}")
+    if (meta.recorded_polygons != face_count or
+            meta.offsets_len != face_count + 1 or
+            meta.indices_len != raw_count or
+            meta.unique_valid_faces > meta.recorded_polygons):
+        raise NativePreviewError("native mesh record returned invalid count metadata")
+    _native_calls += 1
+    return int(meta.unique_valid_faces)
+
+
+# Display-only preorder MeshPart tree packet (Issue #760).
+# Python owns only ctypes marshaling and caller-buffer lifetime handles.
+_MESH_MAX_PARTS = 0x10_0000
+_MESH_MAX_VERTICES = 0x1000_0000
+_MESH_MAX_CORNERS = 0x2000_0000
+_MESH_PROGRAM_MAX = 16
+_MESH_MAX_BYTES = 1 << 30
+_MESH_PART_SIZE = 80 + 8 * C.sizeof(C.c_void_p)
+_mesh_tree_cache = None
+
+
+class MeshTreeNodeInput(C.Structure):
+    _fields_ = [
+        ("flags", C.c_uint32), ("child_offset", C.c_uint32),
+        ("child_count", C.c_uint32), ("reserved", C.c_uint32),
+        ("positions", C.c_void_p), ("positions_len", C.c_uint64),
+        ("face_offsets", C.c_void_p), ("face_offsets_len", C.c_uint64),
+        ("face_indices", C.c_void_p), ("face_indices_len", C.c_uint64),
+        ("loose_edges", C.c_void_p), ("loose_edges_len", C.c_uint64),
+        ("split_edges", C.c_void_p), ("split_edges_len", C.c_uint64),
+        ("program", C.c_void_p), ("program_len", C.c_uint32),
+        ("has_uv_frame", C.c_uint32), ("uv_frame", C.c_void_p),
+        ("weld_distance", C.c_double), ("sharp_angle", C.c_double),
+        ("dissolve_angle", C.c_double),
+    ]
+
+
+class MeshTreeEdgeInput(C.Structure):
+    _fields_ = [
+        ("child_node", C.c_uint32), ("has_matrix", C.c_uint32),
+        ("matrix", C.c_float * 16),
+    ]
+
+
+class MeshTreeOutputBuffers(C.Structure):
+    _fields_ = [
+        ("parts", C.c_void_p), ("parts_cap", C.c_size_t),
+        ("positions", C.c_void_p), ("positions_cap", C.c_size_t),
+        ("face_offsets", C.c_void_p), ("face_offsets_cap", C.c_size_t),
+        ("face_indices", C.c_void_p), ("face_indices_cap", C.c_size_t),
+        ("loose_edges", C.c_void_p), ("loose_edges_cap", C.c_size_t),
+        ("split_edges", C.c_void_p), ("split_edges_cap", C.c_size_t),
+        ("uv_frames", C.c_void_p), ("uv_frames_cap", C.c_size_t),
+        ("matrices", C.c_void_p), ("matrices_cap", C.c_size_t),
+        ("programs", C.c_void_p), ("programs_cap", C.c_size_t),
+    ]
+
+
+class MeshTreePacketMeta(C.Structure):
+    _fields_ = [
+        ("part_count", C.c_size_t), ("positions_len", C.c_size_t),
+        ("face_offsets_len", C.c_size_t), ("face_indices_len", C.c_size_t),
+        ("loose_edges_len", C.c_size_t), ("split_edges_len", C.c_size_t),
+        ("uv_frames_len", C.c_size_t), ("matrices_len", C.c_size_t),
+        ("programs_len", C.c_size_t),
+    ]
+
+
+def _mesh_tree_binding():
+    global _mesh_tree_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _mesh_tree_cache is not None and _mesh_tree_cache[0] == key:
+        return _mesh_tree_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _mesh_tree_cache is not None and _mesh_tree_cache[0] == key:
+            return _mesh_tree_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_mesh_tree_packet_v1
+            fn.argtypes = [
+                C.POINTER(MeshTreeNodeInput), C.c_size_t,
+                C.POINTER(MeshTreeEdgeInput), C.c_size_t,
+                C.c_size_t, C.POINTER(MeshTreeOutputBuffers),
+                C.POINTER(MeshTreePacketMeta),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required mesh-tree library missing or stale: {path}: {exc}") from exc
+        _mesh_tree_cache = key, fn
+        return fn
+
+
+def _flatten_values(data):
+    out = []
+    for item in data:
+        if isinstance(item, (tuple, list)):
+            out.extend(item)
+        else:
+            out.append(item)
+    return out
+
+
+def _flat_buf(data, fmt, ctype, valid_fmts, itemsize, keep):
+    if data is None:
+        return None, 0
+    try:
+        mv = memoryview(data)
+    except TypeError:
+        mv = None
+    if mv is not None:
+        if mv.nbytes == 0:
+            return None, 0
+        if mv.c_contiguous and mv.itemsize == itemsize and mv.format in valid_fmts:
+            flat = mv.cast("B").cast(fmt)
+            if not mv.readonly:
+                buf = (ctype * len(flat)).from_buffer(flat)
+                keep.append((data, flat, buf))
+                return C.addressof(buf), len(flat)
+            arr = array.array(fmt, flat)
+            buf = (ctype * len(arr)).from_buffer(arr)
+            keep.append((arr, buf))
+            return C.addressof(buf), len(arr)
+        raw = mv.tolist()
+        vals = _flatten_values(raw) if mv.ndim > 1 else raw
+    else:
+        vals = _flatten_values(data)
+    if not vals:
+        return None, 0
+    try:
+        arr = array.array(fmt, vals)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError(f"invalid mesh-tree buffer values: {exc}") from exc
+    buf = (ctype * len(arr)).from_buffer(arr)
+    keep.append((arr, buf))
+    return C.addressof(buf), len(arr)
+
+
+def _check_meta(meta):
+    if not (1 <= meta.part_count <= _MESH_MAX_PARTS):
+        raise NativePreviewError("native mesh-tree returned invalid part_count")
+    if (meta.positions_len > _MESH_MAX_VERTICES * 3 or meta.positions_len % 3 != 0 or
+            meta.face_offsets_len > _MESH_MAX_CORNERS + _MESH_MAX_PARTS or
+            meta.face_indices_len > _MESH_MAX_CORNERS or
+            meta.loose_edges_len > _MESH_MAX_CORNERS * 2 or meta.loose_edges_len % 2 != 0 or
+            meta.split_edges_len > _MESH_MAX_CORNERS * 2 or meta.split_edges_len % 2 != 0 or
+            meta.uv_frames_len > _MESH_MAX_PARTS * 9 or meta.uv_frames_len % 9 != 0 or
+            meta.matrices_len > _MESH_MAX_PARTS * 16 or meta.matrices_len % 16 != 0 or
+            meta.programs_len > _MESH_MAX_PARTS * _MESH_PROGRAM_MAX):
+        raise NativePreviewError("native mesh-tree returned out-of-bounds metadata")
+    total_bytes = (
+        meta.part_count * _MESH_PART_SIZE + meta.positions_len * 8 +
+        meta.face_offsets_len * 4 + meta.face_indices_len * 4 +
+        meta.loose_edges_len * 4 + meta.split_edges_len * 4 +
+        meta.uv_frames_len * 8 + meta.matrices_len * 4 + meta.programs_len
+    )
+    if total_bytes > _MESH_MAX_BYTES:
+        raise NativePreviewError("native mesh-tree output exceeds allocation budget")
+
+
+def build_mesh_part_tree(spec, part_cls, group_cls):
+    """Build a preorder `part_cls` array and caller-owned backing buffers via pure_core."""
+    global _native_calls
+    if C.sizeof(part_cls) != _MESH_PART_SIZE:
+        raise NativePreviewError("MeshPart struct size mismatch with pure_core ABI")
+    fn = _mesh_tree_binding()
+    seen = {id(spec): 0}
+    queue = [spec]
+    node_inputs, edge_inputs, src_keep = [], [], []
+    q = 0
+    while q < len(queue):
+        node = queue[q]
+        q += 1
+        if isinstance(node, group_cls):
+            offset = len(edge_inputs)
+            for child, child_matrix in node.children:
+                cid = seen.get(id(child))
+                if cid is None:
+                    cid = len(queue)
+                    if cid >= _MESH_MAX_PARTS:
+                        raise PreviewInputError("mesh-tree node count exceeds limit")
+                    seen[id(child)] = cid
+                    queue.append(child)
+                if len(edge_inputs) >= _MESH_MAX_PARTS:
+                    raise PreviewInputError("mesh-tree edge count exceeds limit")
+                edge = MeshTreeEdgeInput(child_node=cid, has_matrix=0)
+                if child_matrix is not None:
+                    try:
+                        mv = memoryview(child_matrix)
+                        if mv.nbytes == 0:
+                            raise PreviewInputError("mesh-tree child matrix must have 16 floats")
+                        mat_vals = mv.cast("B").cast("f").tolist() if (mv.c_contiguous and mv.format == "f") else _flatten_values(mv.tolist())
+                    except TypeError:
+                        mat_vals = _flatten_values(child_matrix)
+                    if len(mat_vals) != 16:
+                        raise PreviewInputError("mesh-tree child matrix must have 16 floats")
+                    try:
+                        edge.matrix = (C.c_float * 16)(*(float(v) for v in mat_vals))
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise PreviewInputError("mesh-tree child matrix must contain floats") from exc
+                    edge.has_matrix = 1
+                edge_inputs.append(edge)
+            node_inputs.append(MeshTreeNodeInput(flags=1, child_offset=offset, child_count=len(edge_inputs) - offset))
+        else:
+            pos_ptr, pos_len = _flat_buf(node.positions(), "d", C.c_double, ("d",), 8, src_keep)
+            offsets, indices = node.polygons()
+            foff_ptr, foff_len = _flat_buf(offsets, "I", C.c_uint32, ("I", "L"), 4, src_keep)
+            fidx_ptr, fidx_len = _flat_buf(indices, "I", C.c_uint32, ("I", "L"), 4, src_keep)
+            loose_ptr, loose_len = _flat_buf(node._loose, "I", C.c_uint32, ("I", "L"), 4, src_keep)
+            split_ptr, split_len = _flat_buf(node.split_edges, "I", C.c_uint32, ("I", "L"), 4, src_keep)
+            prog_ptr, prog_len = _flat_buf(node.program, "B", C.c_uint8, ("B",), 1, src_keep)
+            uv_ptr, has_uv = None, 0
+            if node.uv_frame is not None:
+                uv_ptr, uv_len = _flat_buf(node.uv_frame, "d", C.c_double, ("d",), 8, src_keep)
+                if uv_len != 9:
+                    raise PreviewInputError("mesh-tree uv_frame must contain 9 floats")
+                has_uv = 1
+            node_inputs.append(MeshTreeNodeInput(
+                flags=0, positions=pos_ptr, positions_len=pos_len,
+                face_offsets=foff_ptr, face_offsets_len=foff_len,
+                face_indices=fidx_ptr, face_indices_len=fidx_len,
+                loose_edges=loose_ptr, loose_edges_len=loose_len,
+                split_edges=split_ptr, split_edges_len=split_len,
+                program=prog_ptr, program_len=prog_len,
+                has_uv_frame=has_uv, uv_frame=uv_ptr,
+                weld_distance=_scalar(node.params.get("weld_distance", 0.0)),
+                sharp_angle=_scalar(node.params.get("sharp_angle", 0.0)),
+                dissolve_angle=_scalar(node.params.get("dissolve_angle", 0.0)),
+            ))
+
+    nodes_arr = (MeshTreeNodeInput * len(node_inputs))(*node_inputs)
+    edges_arr = (MeshTreeEdgeInput * len(edge_inputs))(*edge_inputs) if edge_inputs else None
+    meta = MeshTreePacketMeta()
+    code = fn(nodes_arr, len(node_inputs), edges_arr, len(edge_inputs), 0,
+              C.byref(MeshTreeOutputBuffers()), C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native mesh-tree refused invalid, cyclic or malformed input")
+    if code != -3:
+        raise NativePreviewError(f"native mesh-tree size query protocol status {code}")
+    _check_meta(meta)
+
+    parts = (part_cls * meta.part_count)()
+    out_pos = (C.c_double * meta.positions_len)() if meta.positions_len else None
+    out_foff = (C.c_uint32 * meta.face_offsets_len)() if meta.face_offsets_len else None
+    out_fidx = (C.c_uint32 * meta.face_indices_len)() if meta.face_indices_len else None
+    out_loose = (C.c_uint32 * meta.loose_edges_len)() if meta.loose_edges_len else None
+    out_split = (C.c_uint32 * meta.split_edges_len)() if meta.split_edges_len else None
+    out_uv = (C.c_double * meta.uv_frames_len)() if meta.uv_frames_len else None
+    out_mat = (C.c_float * meta.matrices_len)() if meta.matrices_len else None
+    out_prog = (C.c_uint8 * meta.programs_len)() if meta.programs_len else None
+    out_bufs = MeshTreeOutputBuffers(
+        parts=C.addressof(parts), parts_cap=meta.part_count,
+        positions=C.addressof(out_pos) if out_pos is not None else None, positions_cap=meta.positions_len,
+        face_offsets=C.addressof(out_foff) if out_foff is not None else None, face_offsets_cap=meta.face_offsets_len,
+        face_indices=C.addressof(out_fidx) if out_fidx is not None else None, face_indices_cap=meta.face_indices_len,
+        loose_edges=C.addressof(out_loose) if out_loose is not None else None, loose_edges_cap=meta.loose_edges_len,
+        split_edges=C.addressof(out_split) if out_split is not None else None, split_edges_cap=meta.split_edges_len,
+        uv_frames=C.addressof(out_uv) if out_uv is not None else None, uv_frames_cap=meta.uv_frames_len,
+        matrices=C.addressof(out_mat) if out_mat is not None else None, matrices_cap=meta.matrices_len,
+        programs=C.addressof(out_prog) if out_prog is not None else None, programs_cap=meta.programs_len,
+    )
+    meta2 = MeshTreePacketMeta()
+    code2 = fn(nodes_arr, len(node_inputs), edges_arr, len(edge_inputs), 0, C.byref(out_bufs), C.byref(meta2))
+    if code2 == -2:
+        raise PreviewInputError("native mesh-tree refused input on write pass")
+    if code2 != 0:
+        raise NativePreviewError(f"native mesh-tree write protocol status {code2}")
+    for field, _ in MeshTreePacketMeta._fields_:
+        if getattr(meta2, field) != getattr(meta, field):
+            raise NativePreviewError("native mesh-tree metadata mismatch between query and write")
+    _native_calls += 1
+    keep = [parts, out_pos, out_foff, out_fidx, out_loose, out_split, out_uv, out_mat, out_prog]
+    return parts, keep
+
+
+_TRIM_LOOP_MAX_TRIMS = 1 << 20
+_TRIM_LOOP_MAX_POINTS = 1 << 20
+_trim_loop_cache = None
+_trim_loop_calls = 0
+
+
+def _trim_loop_binding():
+    global _trim_loop_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _trim_loop_cache is not None and _trim_loop_cache[0] == key:
+        return _trim_loop_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _trim_loop_cache is not None and _trim_loop_cache[0] == key:
+            return _trim_loop_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_trim_loop_stitch_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.POINTER(C.c_uint8), C.c_size_t,
+                C.c_double,
+                C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_size_t),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _trim_loop_cache = key, fn
+        return fn
+
+
+def stitch_trim_loop_3d(edges, tol=1e-7):
+    """Display-only oriented edge-sample stitching for trimmed planar face loops."""
+    global _trim_loop_calls
+    fn = _trim_loop_binding()
+    tol_f = _scalar(tol)
+    flat = array.array("d")
+    counts = []
+    rev_flags = bytearray()
+    total_points = 0
+    for edge_entry in edges:
+        if len(counts) >= _TRIM_LOOP_MAX_TRIMS:
+            raise PreviewInputError("trim loop exceeds maximum trim count")
+        try:
+            pts_seq, is_reversed = edge_entry
+        except (TypeError, ValueError) as exc:
+            raise PreviewInputError("trim edge entry must be (points, is_reversed)") from exc
+        edge_count = 0
+        for p in pts_seq:
+            if total_points >= _TRIM_LOOP_MAX_POINTS:
+                raise PreviewInputError("trim loop exceeds maximum point count")
+            flat.extend(_point(p))
+            edge_count += 1
+            total_points += 1
+        counts.append(edge_count)
+        rev_flags.append(1 if bool(is_reversed) else 0)
+
+    trim_count = len(counts)
+    pts_ptr = (C.c_double * len(flat)).from_buffer(flat) if total_points else None
+    counts_ptr = (C.c_size_t * trim_count)(*counts) if trim_count else None
+    rev_ptr = (C.c_uint8 * trim_count).from_buffer(rev_flags) if trim_count else None
+
+    out_count = C.c_size_t(0)
+    code = fn(pts_ptr, total_points, counts_ptr, rev_ptr, trim_count, tol_f,
+              None, 0, C.byref(out_count))
+    if code == -2:
+        raise PreviewInputError("native trim loop refused nonfinite, malformed or excessive input")
+    if code == 0:
+        if out_count.value != 0:
+            raise NativePreviewError("native trim loop returned non-zero count for zero capacity")
+        _trim_loop_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native trim loop protocol status {code}")
+
+    needed = out_count.value
+    if needed == 0 or needed > total_points or needed > _TRIM_LOOP_MAX_POINTS:
+        raise NativePreviewError("native trim loop returned invalid output count")
+
+    output = array.array("d", bytes(needed * 3 * 8))
+    written = C.c_size_t(0)
+    code = fn(pts_ptr, total_points, counts_ptr, rev_ptr, trim_count, tol_f,
+              (C.c_double * (needed * 3)).from_buffer(output), needed, C.byref(written))
+    if code == -2:
+        raise PreviewInputError("native trim loop refused nonfinite, malformed or excessive input")
+    if code != 0 or written.value != needed:
+        raise NativePreviewError(f"native trim loop protocol status {code}")
+    _trim_loop_calls += 1
+    return list(zip(output[0::3], output[1::3], output[2::3]))

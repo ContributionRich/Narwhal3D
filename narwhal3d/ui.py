@@ -66,6 +66,7 @@ from . import theme_bindings
 from . import preferences
 from . import native_curve_pass
 from . import native_cmdbar
+from . import native_grip_visibility
 from . import edge_handles
 from . import extrude_preview
 from . import sessionlog
@@ -16426,8 +16427,7 @@ def draw_snap_marker():
     # Unlike the PREVIEW (one world shape, shown in every pane), the snap marker
     # belongs only to the viewport the cursor is in -- that is where the reference CAD application shows
     # it, and showing four markers for one cursor would be noise.
-    if _snap_pane is not None and _pane_key(area) != _snap_pane:
-        return
+    pane = _pane_key(area)
     space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
     rv3d = getattr(space, "region_3d", None) if space is not None else None
     if rv3d is None:
@@ -16441,35 +16441,46 @@ def draw_snap_marker():
         pos = v3u.location_3d_to_region_2d(region, rv3d, Vector(snap.point))
     except Exception:  # noqa: BLE001
         return
-    if pos is None:
+
+    from . import native_snap_marker
+    projected_xy = (float(pos[0]), float(pos[1])) if pos is not None else None
+    snapshot = native_snap_marker.build_snap_marker(
+        pane=pane,
+        snap_pane=_snap_pane,
+        projected_xy=projected_xy,
+        half_size=float(SNAP_MARKER_PX),
+        label=snap.mode,
+        outline_color=SNAP_MARKER_COLOR,
+        label_color=SNAP_LABEL_COLOR,
+        label_font_size=SNAP_LABEL_FONT_SIZE,
+    )
+    if snapshot is None:
         return
 
     shader = _paint_shader()
     if shader is None:
         return
-    x, y = float(pos[0]), float(pos[1])
-    h = float(SNAP_MARKER_PX)
     prev_blend = gpu.state.blend_get()
     gpu.state.blend_set("ALPHA")
     try:
         shader.bind()
-        shader.uniform_float("color", SNAP_MARKER_COLOR)
-        # an open box, as the reference CAD application draws it -- four edges, so the snapped geometry
-        # stays visible through the middle
-        corners = ((x - h, y - h), (x + h, y - h), (x + h, y + h), (x - h, y + h))
-        coords = []
-        for i in range(4):
-            coords.append(corners[i])
-            coords.append(corners[(i + 1) % 4])
+        shader.uniform_float("color", snapshot.outline_color)
         if _RECORDER is not None:
             from array import array
-            _RECORDER.lines(array('f', [c for p in coords for c in p]), SNAP_MARKER_COLOR)
+            _RECORDER.lines(array('f', snapshot.flat_xy), snapshot.outline_color)
         else:
             from gpu_extras.batch import batch_for_shader
 
-            batch_for_shader(shader, "LINES", {"pos": coords}).draw(shader)
-        _draw_text(x + h + 4, y + h - 2, snap.mode, SNAP_LABEL_FONT_SIZE,
-                   SNAP_LABEL_COLOR)
+            batch_for_shader(shader, "LINES", {"pos": snapshot.endpoints}).draw(shader)
+        if snapshot.label:
+            _draw_text(
+                snapshot.label_baseline[0],
+                snapshot.label_baseline[1],
+                snapshot.label,
+                snapshot.label_font_size,
+                snapshot.label_color,
+                snapshot.label_font_id,
+            )
     except Exception as e:  # noqa: BLE001
         if _RECORDER is not None:
             raise       # a failed recording is an error, never a partial list
@@ -16578,6 +16589,7 @@ def clear_points_on():
     _points_on.clear()
     _auto_points_off.clear()
     _auto_points_selection[0] = frozenset()
+    native_grip_visibility.reset_default_model()
     if n:
         _cp_cache["key"] = None
         _tag_redraw_viewports()
@@ -16798,17 +16810,13 @@ def effective_points_on():
     `PointsOn` still enables points for any number of selected objects.
     """
     selected = selected_display_names()
-    stamp = frozenset(selected)
-    if stamp != _auto_points_selection[0]:
-        # `PointsOff` is an action on the current selection, not a permanent opt-out.
-        # Clicking away or selecting anything else resets the normal auto-grip behavior.
-        _auto_points_off.clear()
-        _auto_points_selection[0] = stamp
-    if len(selected) != 1:
-        selected = set()
-    else:
-        selected -= _auto_points_off
-    return set(_points_on) | selected
+    shown, suppressed = native_grip_visibility.effective_points_on(
+        selected, _points_on, _auto_points_off, _auto_points_selection[0],
+    )
+    _auto_points_selection[0] = frozenset(selected)
+    _auto_points_off.clear()
+    _auto_points_off.update(suppressed)
+    return shown
 
 
 def _control_point_locations():
@@ -16844,8 +16852,10 @@ def _cp_rows():
     # all. Without it, clicking away from a curve whose control point was grabbed
     # would hide the point while leaving the gumball attached to it -- acting on
     # something invisible.
-    for key in [k for k in _selected_cps if k[0] not in showing]:
-        _selected_cps.discard(key)
+    if _selected_cps:
+        retained = native_grip_visibility.prune_selected_grips(showing, _selected_cps)
+        _selected_cps.clear()
+        _selected_cps.update(retained)
     if not showing:
         return out
     model = getattr(app_state, "model", None)
@@ -17876,8 +17886,9 @@ def draw_point_markers():
     # This handler is registered after the Print dialog in POST_PIXEL order. Without
     # this guard, selecting a curve paints its control points and polygon over the
     # already-drawn white preview sheet, even though the page itself is unchanged.
-    if (_print_dialog is not None
-            and _pane_key(area) == _print_dialog.get("pane")):
+    pane_key = _pane_key(area)
+    print_pane = _print_dialog.get("pane") if _print_dialog is not None else None
+    if native_grip_visibility.is_print_pane_suppressed(pane_key, print_pane):
         return
 
     space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
@@ -17914,20 +17925,15 @@ def draw_point_markers():
     batched = not _CP_FORCE_PYTHON[0] and _cp_gpu_shader() is not None
     jobs, polygons = [], {}
     if not batched:
-        pts = [world for _name, world in doc_pts]
-        if pts:
-            jobs.append((pts, pointdisplay.DEFAULT_POINT_STYLE, POINT_OBJECT_COLOR))
-        # Control points, split by selection: a SELECTED one is drawn with the reference CAD application's
-        # ActivePoint style, which is "like a control point but includes vertical/
-        # horizontal crosshair lines" (the reference CAD application.Display.PointStyle). That is how you can
-        # see which grips a drag will move.
-        plain, active = [], []
         # during a Gumball drag the objects move on screen before the
         # document does (#31), so their grips and polygon must ride the same display
         # transform (the batch path does the same in `_cp_apply_ride`)
         ride = _drag_display_point
-        for name, index, world in rows:
-            (active if (name, index) in _selected_cps else plain).append(ride(name, world))
+        pts, plain, active = native_grip_visibility.classify_marker_rows(
+            doc_pts, rows, _selected_cps, ride, pane=pane_key, print_pane=print_pane,
+        )
+        if pts:
+            jobs.append((pts, pointdisplay.DEFAULT_POINT_STYLE, POINT_OBJECT_COLOR))
         if plain:
             jobs.append((plain, pointdisplay.CONTROL_POINT_STYLE, CONTROL_POINT_COLOR))
         if active:
@@ -18452,39 +18458,39 @@ def _hover_world_lines(target):
 
 
 def draw_hover_pick(region, rv3d, shader, batch_for_shader):
+    from . import native_hover_highlight
     choice = selection_menu.highlighted()
-    lines, tris = ((choice.lines, choice.triangles) if choice is not None
-                   else _hover_world_lines(hover_pick()))
-    if choice is not None:
-        for point in choice.points:
-            pos = _project_2d(region, rv3d, point)
-            if pos is not None:
-                _draw_rect(shader, pos[0] - 4, pos[1] - 4, pos[0] + 4, pos[1] + 4,
-                           HOVER_PICK_COLOR)
+    choice_input = (
+        (choice.points, choice.lines, choice.triangles)
+        if choice is not None else None
+    )
+    base_lines, base_tris = (
+        ((), ()) if choice is not None else _hover_world_lines(hover_pick())
+    )
     # Cached extrusion guides displace/project on the GPU, not once per point here.
     guide = _gumball_drag.get("ext_preview") if _gumball_drag is not None else None
     if guide:
         _paint_host_segment(lambda: guide.draw(region, rv3d, HOVER_PICK_COLOR))
         shader.bind()
-    elif _gumball_drag is not None and _gumball_drag.get("ext_ghost"):
-        lines = list(lines) + list(_gumball_drag["ext_ghost"])
-    segs = []
-    for pl in lines:
-        pos = [_project_2d(region, rv3d, w) for w in pl]
-        for a, b in zip(pos, pos[1:]):
-            if a is not None and b is not None:
-                segs.extend(((a[0], a[1]), (b[0], b[1])))
-    flat = []
-    for t in tris:
-        c = [_project_2d(region, rv3d, p) for p in t]
-        if None not in c:
-            flat.extend((q[0], q[1]) for q in c)
-    if flat:
-        shader.uniform_float("color", HOVER_PICK_COLOR[:3] + (0.35,))
-        batch_for_shader(shader, "TRIS", {"pos": flat}).draw(shader)
-    if segs:
-        shader.uniform_float("color", HOVER_PICK_COLOR)
-        batch_for_shader(shader, "LINES", {"pos": segs}).draw(shader)
+    ext_ghost = (
+        _gumball_drag.get("ext_ghost") if _gumball_drag is not None else None
+    ) or ()
+    snap = native_hover_highlight.compute_hover_snapshot(
+        choice=choice_input,
+        base=((), base_lines, base_tris),
+        ext_ghost=ext_ghost,
+        guide_present=bool(guide),
+        project_point=lambda w: _project_2d(region, rv3d, w),
+        style_color=HOVER_PICK_COLOR,
+    )
+    for x0, y0, x1, y1 in snap.point_squares:
+        _draw_rect(shader, x0, y0, x1, y1, snap.point_color)
+    if snap.tri_vertices:
+        shader.uniform_float("color", snap.face_color)
+        batch_for_shader(shader, "TRIS", {"pos": snap.tri_vertices}).draw(shader)
+    if snap.line_vertices:
+        shader.uniform_float("color", snap.line_color)
+        batch_for_shader(shader, "LINES", {"pos": snap.line_vertices}).draw(shader)
 
 
 #: Culling index for `pick_brep_part`. Each solid's face triangles, edges and vertices are kept as
@@ -19015,34 +19021,34 @@ def draw_picture_ghost():
     g = picture_ghost()
     if g is None:
         return
-    path, (o, u, v) = g
-    corners = [tuple(o[i] + a * u[i] + b * v[i] for i in range(3))
-               for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    path, frame = g
     try:
         import gpu
         from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
         return
     img = _ghost_image(path)
+    from .native_picture_ghost import picture_ghost_snapshot
+    snap = picture_ghost_snapshot(frame, texture_available=img is not None)
+    if not snap.has_preview:
+        return
     try:
         gpu.state.blend_set(PICTURE_BLEND)
-        if img is not None:
+        if snap.texture_available and img is not None:
             shader = _picture_shader()
             if shader is None:
                 return
             shader.bind()
             shader.uniform_sampler("image", gpu.texture.from_image(img))
-            pos = [corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]]
-            uvs = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)]
-            batch_for_shader(shader, "TRIS", {"pos": pos, "texCoord": uvs}).draw(shader)
+            batch_for_shader(
+                shader, "TRIS",
+                {"pos": snap.triangle_vertices, "texCoord": snap.triangle_uvs},
+            ).draw(shader)
         line = _uniform_color_shader()
         if line is not None:
             line.bind()
             line.uniform_float("color", (0.1, 0.1, 0.1, 1.0))
-            seg = []
-            for i in range(4):
-                seg += [corners[i], corners[(i + 1) % 4]]
-            batch_for_shader(line, "LINES", {"pos": seg}).draw(line)
+            batch_for_shader(line, "LINES", {"pos": snap.outline_endpoints}).draw(line)
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] picture ghost draw failed: {e!r}")
     finally:
@@ -19413,17 +19419,26 @@ def command_preview_color(cmd):
     Black layers use the theme wire; operation highlights retain their distinct preview
     colour. Read the live layer so changing it mid-command updates the preview as well.
     """
-    if str(getattr(cmd, "name", "")).lower() not in _LAYER_COLOR_PREVIEW_COMMANDS:
-        return PREVIEW_COLOR
+    import importlib.util
+    from pathlib import Path
+    import sys
+
+    _npp = sys.modules.get("narwhal3d.native_preview_pass") or sys.modules.get("_narwhal_native_preview_pass")
+    if _npp is None:
+        _path = Path(command_preview_color.__code__.co_filename).with_name("native_preview_pass.py")
+        _spec = importlib.util.spec_from_file_location("_narwhal_native_preview_pass", _path)
+        _npp = importlib.util.module_from_spec(_spec)
+        sys.modules["_narwhal_native_preview_pass"] = _npp
+        _spec.loader.exec_module(_npp)
+    # Host SDK read: live active-layer RGB from app_state.model (cannot be read in Rust).
+    layer_rgb = None
     model = getattr(app_state, "model", None)
-    if model is None:
-        return WIRE_COLOR + (1.0,)
-    for layer in model.layers():
-        if layer["index"] == model.current_layer_index:
-            rgb = tuple(layer["color"][:3])
-            return (tuple(c / 255.0 for c in rgb) + (1.0,)
-                    if rgb != (0, 0, 0) else WIRE_COLOR + (1.0,))
-    return WIRE_COLOR + (1.0,)
+    if model is not None:
+        for layer in model.layers():
+            if layer["index"] == model.current_layer_index:
+                layer_rgb = tuple(layer["color"][:3])
+                break
+    return _npp.preview_color(getattr(cmd, "name", ""), layer_rgb, WIRE_COLOR, PREVIEW_COLOR)
 
 
 def draw_command_preview():
@@ -19493,10 +19508,11 @@ def draw_command_preview():
     polylines = preview.segments(getattr(cmd, "name", None), cmd.args,
                                 _preview_cursor, plane,
                                 resolve=_resolve_preview_geom, cmd=cmd)
-    polylines = list(polylines or ()) + list(section_lines)
+    dynamic_polylines = list(polylines or ())
+    section_polylines = list(section_lines)
     exact_polylines = ghost_polylines(exact_preview) if exact_preview is not None else []
     ghost = live_transform(cmd, _preview_cursor) is not None
-    if not polylines and not exact_polylines and not ghost:
+    if not dynamic_polylines and not section_polylines and not exact_polylines and not ghost:
         return
 
     try:
@@ -19520,21 +19536,22 @@ def draw_command_preview():
             return
         _line_begin(shader, aa)
         _line_width(shader, aa, CURVE_WIRE_WIDTH)
-        if exact_polylines:
-            shader.uniform_float("color", (0.92, 0.92, 0.92, 1.0))
-            for poly in exact_polylines:
-                coords = [point for pair in zip(poly, poly[1:]) for point in pair]
-                if coords:
-                    _line_batch(shader, aa, coords).draw(shader)
-        shader.uniform_float("color", command_preview_color(cmd))
-        for poly in polylines or ():
-            # Feed endpoint pairs to the same AA stroke builder as completed curves.
-            coords = []
-            for a, b in zip(poly, poly[1:]):
-                coords.append(a)
-                coords.append(b)
-            if not coords:
-                continue
+        from . import native_preview_pass as _npp
+        # Host SDK read: live active-layer RGB from app_state.model (cannot be read in Rust).
+        _layer_rgb = None
+        _model = getattr(app_state, "model", None)
+        if _model is not None:
+            for _layer in _model.layers():
+                if _layer["index"] == _model.current_layer_index:
+                    _layer_rgb = tuple(_layer["color"][:3])
+                    break
+        strokes = _npp.build_preview_pass(
+            exact_polylines, dynamic_polylines, section_polylines,
+            getattr(cmd, "name", ""), _layer_rgb, WIRE_COLOR, PREVIEW_COLOR,
+        )
+        for _kind, _rgba, coords in strokes:
+            # Host GPU paint: upload the packet's Rust-decided colour; never recompute it here.
+            shader.uniform_float("color", _rgba)
             _line_batch(shader, aa, coords).draw(shader)
     except Exception as e:  # noqa: BLE001
         # A preview is cosmetic; never let it break the viewport draw.
@@ -21620,25 +21637,46 @@ def sync_locked_selectability():
 _sweep_guide_cache = {}
 
 
-def _sweep_direction_markers(region, rv3d, cmd):
-    """Project cached endpoint/tangent guide data; never evaluate a CAD curve here."""
+def _clear_sweep_guide_cache(pane=None):
+    if pane is None:
+        entries = list(_sweep_guide_cache.values())
+        _sweep_guide_cache.clear()
+    else:
+        entry = _sweep_guide_cache.pop(pane, None)
+        entries = [entry] if entry is not None else []
+    for entry in entries:
+        if len(entry) >= 2 and entry[1] is not None:
+            try:
+                entry[1].close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _project_sweep_guides(region, rv3d, guides):
     from bpy_extras.view3d_utils import location_3d_to_region_2d
     from mathutils import Vector
-    import math
+
+    return [
+        (None if (a := location_3d_to_region_2d(region, rv3d, Vector(anchor))) is None else (a.x, a.y),
+         None if (b := location_3d_to_region_2d(region, rv3d, Vector(tip))) is None else (b.x, b.y),
+         label)
+        for anchor, tip, label in guides
+    ]
+
+
+def _sweep_guide_key(cmd, guides, rv3d, region, scale):
+    return (id(cmd), guides, tuple(v for row in rv3d.perspective_matrix for v in row),
+            region.width, region.height, scale)
+
+
+def _sweep_direction_markers(region, rv3d, cmd):
+    """Project cached endpoint/tangent guide data; never evaluate a CAD curve here."""
+    from . import native_sweep_markers as _nsm
 
     getter = getattr(cmd, 'orientation_guides', None)
     guides = getter() if callable(getter) else ()
-    markers = []
-    for index, (anchor, tip, label) in enumerate(guides):
-        a = location_3d_to_region_2d(region, rv3d, Vector(anchor))
-        b = location_3d_to_region_2d(region, rv3d, Vector(tip))
-        if a is None:
-            continue
-        dx, dy = (b.x-a.x, b.y-a.y) if b is not None else (0., 0.)
-        length = math.hypot(dx, dy)
-        dx, dy = (dx/length, dy/length) if length > 1e-6 else (0., 0.)
-        markers.append((index, a.x, a.y, dx, dy, label))
-    return markers
+    projected = _project_sweep_guides(region, rv3d, guides)
+    return _nsm.direction_markers(projected, _ui_scale())
 
 
 def _draw_sweep_orientation_guides(area, region, rv3d):
@@ -21648,42 +21686,55 @@ def _draw_sweep_orientation_guides(area, region, rv3d):
     getter = getattr(cmd, 'orientation_guides', None)
     guides = getter() if callable(getter) else ()
     if not guides:
-        _sweep_guide_cache.clear()
+        _clear_sweep_guide_cache()
         return 0
     scale = _ui_scale()
-    key = (id(cmd), guides, tuple(v for row in rv3d.perspective_matrix for v in row),
-           region.width, region.height, scale)
+    key = _sweep_guide_key(cmd, guides, rv3d, region, scale)
     pane = _pane_key(area)
     shader = _paint_shader()
     if shader is None:
         return 0
     cached = _sweep_guide_cache.get(pane)
     if cached is None or cached[0] != key:
-        markers = _sweep_direction_markers(region, rv3d, cmd)
-        lines = []
-        for _, x, y, dx, dy, _label in markers:
-            if dx or dy:
-                tx, ty = x+24*scale*dx, y+24*scale*dy
-                lines.extend(((x,y),(tx,ty),(tx,ty),(tx-7*scale*dx-4*scale*dy,ty-7*scale*dy+4*scale*dx),
-                              (tx,ty),(tx-7*scale*dx+4*scale*dy,ty-7*scale*dy-4*scale*dx)))
+        from . import native_sweep_markers as _nsm
+
+        projected = _project_sweep_guides(region, rv3d, guides)
+        created_session = None
+        if cached is not None and getattr(cached[1], '_handle', 0):
+            session = cached[1]
+        else:
+            created_session = _nsm.SweepMarkerSession()
+            session = created_session
+        try:
+            snap = session.snapshot(projected, scale, _nsm.stable_id(pane), id(cmd),
+                                    _nsm.stable_id(guides), _nsm.stable_id(key))
+        except Exception:
+            if created_session is not None:
+                created_session.close()
+            raise
         if len(_sweep_guide_cache) > 8:
-            _sweep_guide_cache.clear()
-        cached = (key, markers, lines)
+            for stale_pane in [k for k in _sweep_guide_cache if k != pane]:
+                _clear_sweep_guide_cache(stale_pane)
+        if not snap.revision:
+            _clear_sweep_guide_cache(pane)
+            if created_session is not None:
+                created_session.close()
+            return 0
+        cached = (key, session, snap)
         _sweep_guide_cache[pane] = cached
-    _, markers, lines = cached
-    batch = _paint_batch_for_shader()(shader, 'LINES', {'pos': lines}) if lines else None
+    _, _session, snap = cached
+    batch = _paint_batch_for_shader()(shader, 'LINES', {'pos': snap.lines}) if snap.lines else None
     blend, width = gpu.state.blend_get(), gpu.state.line_width_get()
     gpu.state.blend_set('ALPHA'); gpu.state.line_width_set(2.)
     try:
         if batch is not None:
             shader.bind(); shader.uniform_float('color', PREVIEW_COLOR); batch.draw(shader)
-        for _, x, y, _dx, _dy, label in markers:
-            radius = 6*scale
-            _draw_rect(shader, x-radius, y-radius, x+radius, y+radius, PREVIEW_COLOR)
-            _draw_text(x+9*scale, y+9*scale, label, size=13*scale, color=PREVIEW_COLOR)
+        for m in snap.markers:
+            _draw_rect(shader, *m.rect, PREVIEW_COLOR)
+            _draw_text(m.text_x, m.text_y, m.label, size=m.text_size, color=PREVIEW_COLOR)
     finally:
         gpu.state.line_width_set(width); gpu.state.blend_set(blend)
-    return len(markers)
+    return len(snap.markers)
 
 
 def _sweep_orientation_click(area, space, region, rx, ry, shift=False, ctrl=False):
@@ -21694,12 +21745,53 @@ def _sweep_orientation_click(area, space, region, rx, ry, shift=False, ctrl=Fals
         cmd.invalidate_mouse_selection('direction alignment requires an unmodified marker click')
         app_state.log('Sweep1: direction alignment requires an unmodified marker click')
     else:
-        markers = _sweep_direction_markers(region, space.region_3d, cmd)
-        hits = [i for i,x,y,_dx,_dy,_label in markers if (x-rx)**2+(y-ry)**2 <= (12*_ui_scale())**2]
-        if len(hits) == 1:
-            app_state.log(cmd.reverse_section(hits[0], app_state.ctx))
-        elif len(hits) > 1:
+        from . import native_sweep_markers as _nsm
+
+        pane = _pane_key(area)
+        getter = getattr(cmd, 'orientation_guides', None)
+        guides = getter() if callable(getter) else ()
+        if not guides:
+            _clear_sweep_guide_cache()
+            app_state.log('Sweep1: orientation marker snapshot unavailable (no guides); redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        scale = _ui_scale()
+        rv3d = space.region_3d
+        key = _sweep_guide_key(cmd, guides, rv3d, region, scale)
+        cached = _sweep_guide_cache.get(pane)
+        if cached is None:
+            app_state.log('Sweep1: orientation marker snapshot not drawn for this viewport; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        drawn_key, session, snap = cached
+        if not getattr(session, '_handle', 0) or not snap.revision:
+            _clear_sweep_guide_cache(pane)
+            app_state.log('Sweep1: orientation marker snapshot unavailable; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        try:
+            kind, hit_index = session.hit(
+                snap.revision, _nsm.stable_id(pane), id(cmd),
+                _nsm.stable_id(guides), _nsm.stable_id(key),
+                rx, ry, shift=shift, ctrl=ctrl,
+            )
+        except _nsm.StaleSweepMarkerSnapshotError:
+            _clear_sweep_guide_cache(pane)
+            app_state.log('Sweep1: orientation marker snapshot is stale after view or guide change; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        if drawn_key != key:
+            _clear_sweep_guide_cache(pane)
+            app_state.log('Sweep1: orientation marker snapshot is stale after view or guide change; redraw requested')
+            redraw_cmdbar(); _tag_redraw_viewports()
+            return True
+        if kind == _nsm.HIT_ONE:
+            app_state.log(cmd.reverse_section(hit_index, app_state.ctx))
+        elif kind == _nsm.HIT_OVERLAP:
             app_state.log('Sweep1: direction markers overlap; change view to choose one explicitly')
+        elif kind == _nsm.HIT_MODIFIER_REFUSAL:
+            cmd.invalidate_mouse_selection('direction alignment requires an unmodified marker click')
+            app_state.log('Sweep1: direction alignment requires an unmodified marker click')
     redraw_cmdbar(); _tag_redraw_viewports()
     return True
 
@@ -25182,6 +25274,7 @@ def unregister():
     from . import rebuild_popup
     rebuild_popup.close(sys.modules[__name__])
     selection_menu.close()
+    native_grip_visibility.reset_default_model()
     pick_candidates.clear()
     edge_handles._drop_drag()
     if _window_chrome_handle is not None:

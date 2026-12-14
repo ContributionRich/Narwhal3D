@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 111 editor/popup/transcript/content/route/modal/glyph/grid-render/sidebar-layout/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass/library-panel/ai-panel exports.
+The source/package contract requires every export listed in `UI_CORE_EXPORTS` (`scripts/build_linux_native.py`); the source policy derives that list from the `#[no_mangle]` functions in `src/`, so no count is pinned here.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -257,7 +257,25 @@ fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_a
 floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
 `narwhal_ui_sidebar_layout_query` (sidebar-layout ABI1, A4), while Library panel policy adds `narwhal_ui_library_panel_abi`,
 `narwhal_ui_library_panel_create`, `narwhal_ui_library_panel_destroy`,
-`narwhal_ui_library_panel_call` (library-panel ABI1): **111 total exports** besides the 17 painter draw-list exports, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
+`narwhal_ui_library_panel_call` (library-panel ABI1): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
+Cursor snap marker outline/label placement adds `narwhal_ui_snap_marker_abi`,
+`narwhal_ui_snap_marker_build` (snap-marker ABI1, `#822`).
+Picture placement ghost corners/UVs/outline add `narwhal_ui_picture_ghost_abi`,
+`narwhal_ui_picture_ghost_layout` (picture-ghost ABI1, `#823`).
+Grip visibility / automatic single-selection / suppression / marker classification adds
+`narwhal_ui_grip_visibility_abi`, `narwhal_ui_grip_visibility_create`, `narwhal_ui_grip_visibility_destroy`,
+`narwhal_ui_grip_visibility_update` (grip-visibility ABI1, `#825`).
+Popup paint snapshots + workspace region bounds add `narwhal_ui_popup_paint_abi`,
+`narwhal_ui_popup_paint_snapshot`, `narwhal_ui_popup_rect_intersect`, `narwhal_ui_popup_region_rect`,
+`narwhal_ui_workspace_bounds` (popup-paint ABI1, `#829`).
+Revisioned sweep orientation marker draw/hit snapshots add `narwhal_ui_sweep_marker_abi`,
+`narwhal_ui_sweep_marker_create`, `narwhal_ui_sweep_marker_destroy`, `narwhal_ui_sweep_marker_snapshot`,
+`narwhal_ui_sweep_marker_hit` (sweep-marker ABI1, `#828`).
+Viewport hover highlight choice precedence, validity masks and geometry assembly add
+`narwhal_ui_hover_highlight_abi`, `narwhal_ui_hover_highlight_snapshot` (hover-highlight ABI1, `#826`).
+Command preview-pass ordered stroke geometry + layer-colour decision add
+`narwhal_ui_preview_pass_abi`, `narwhal_ui_preview_pass_color`,
+`narwhal_ui_preview_pass_build` (preview-pass ABI1, `#824`).
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing
