@@ -450,26 +450,9 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
     if name == "ellipse" and getattr(cmd, "_flow", None) in ("Diameter", "FromFoci") and pts:
         if len(pts) == 1:
             return [[pts[0], cur]]
-        if cmd._flow == "Diameter":
-            center = tuple((pts[0][i] + pts[1][i]) / 2 for i in range(3))
-            a_end, w = pts[1], _sub(pts[2] if len(pts) > 2 else cur, center)
-            u = _sub(a_end, center)
-            uu = dot(u, u) or 1.0
-            v = tuple(w[i] - dot(w, u) / uu * u[i] for i in range(3))
-        else:
-            f1, f2, on = pts[0], pts[1], (pts[2] if len(pts) > 2 else cur)
-            center = tuple((f1[i] + f2[i]) / 2 for i in range(3))
-            c = _length(_sub(f2, f1)) / 2
-            a = (_length(_sub(on, f1)) + _length(_sub(on, f2))) / 2
-            e = _unit3(_sub(f2, f1))
-            if e is None or a <= c:
-                return [[f1, f2]]
-            n = _unit3(_cross3(_sub(f2, f1), _sub(on, f1))) or tuple(plane.zaxis)
-            u = tuple(a * e[i] for i in range(3))
-            v = tuple(math.sqrt(a * a - c * c) * x for x in _cross3(n, e))
-        ring = [tuple(center[i] + u[i] * math.cos(t) + v[i] * math.sin(t) for i in range(3))
-                for t in (2 * math.pi * k / CIRCLE_SEGMENTS for k in range(CIRCLE_SEGMENTS + 1))]
-        return [ring]
+        from .native_preview import ellipse_variant
+        return ellipse_variant(pts[0], pts[1], pts[2] if len(pts) > 2 else cur, plane.zaxis,
+                               CIRCLE_SEGMENTS, foci=cmd._flow == "FromFoci")
     if name in ("rectangle", "plane") and getattr(cmd, "_vertical_rect", False) and pts:
         if len(pts) == 1:
             return [[pts[0], cur]]                     # MEASURED: a rubber line along the edge

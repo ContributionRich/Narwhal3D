@@ -292,6 +292,11 @@ def conic(start, apex, end, through, segments):
     return _sample(10, _point(start) + _point(apex) + _point(end) + _point(through), segments)
 
 
+def ellipse_variant(p0, p1, p2, zaxis, segments, *, foci):
+    """Diameter (axis ends, second-axis point) or FromFoci (foci, point on curve) ellipse."""
+    return _sample(11, _point(p0) + _point(p1) + _point(p2) + _point(zaxis), segments, int(bool(foci)))
+
+
 def picked_ellipse(points, cursor, segments):
     center = _point(points[0])
     axis = _point(points[1]) if len(points) > 1 else center

@@ -159,7 +159,7 @@ fn parabolas_and_conics_match_retired_python_bits_through_c_abi() {
         assert_eq!(got, bits, "op {op} flags {flags} data {d:?}");
         seen += 1;
     }
-    assert_eq!(seen, 25);
+    assert_eq!(seen, 69);
 }
 
 #[test]
@@ -200,4 +200,27 @@ fn parabola_and_conic_shapes_and_refusals() {
         let (code, meta, _) = run(op, &d[..if op == 9 { 9 } else { 12 }], 64, flags, 204);
         assert_eq!((code, meta), (-2, Metadata::default()));
     }
+}
+
+#[test]
+fn diameter_and_foci_ellipses() {
+    // Diameter (0,0,0)-(4,0,0), second axis through (2,1,0): semi-axes 2 and 1.
+    let d = [0., 0., 0., 4., 0., 0., 2., 1., 0., 0., 0., 1.];
+    let (code, meta, out) = run(11, &d, 64, 0, 195);
+    assert_eq!((code, meta.rows, meta.lengths[0]), (0, 1, 65));
+    for p in out.chunks_exact(3) {
+        assert!((((p[0] - 2.0) / 2.0).powi(2) + p[1].powi(2) - 1.0).abs() < 1e-12);
+    }
+    // Foci (-3,0,0),(3,0,0) through (0,4,0): a = 5, b = 4.
+    let d = [-3., 0., 0., 3., 0., 0., 0., 4., 0., 0., 0., 1.];
+    let (_, _, out) = run(11, &d, 64, 1, 195);
+    for p in out.chunks_exact(3) {
+        assert!(((p[0] / 5.0).powi(2) + (p[1] / 4.0).powi(2) - 1.0).abs() < 1e-12);
+    }
+    // A point on the focal segment cannot bound an ellipse: the foci line only.
+    let d = [-3., 0., 0., 3., 0., 0., 1., 0., 0., 0., 0., 1.];
+    let (code, meta, _) = run(11, &d, 64, 1, 195);
+    assert_eq!((code, meta.rows, meta.lengths[0]), (0, 1, 2));
+    let (code, _, _) = run(11, &d, 64, 2, 195);
+    assert_eq!(code, -2);
 }

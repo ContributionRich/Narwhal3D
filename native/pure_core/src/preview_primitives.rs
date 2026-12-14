@@ -252,9 +252,41 @@ fn conic(start: Point, apex: Point, end: Point, q: Point, n: usize) -> Vec<Vec<P
         .collect();
     vec![polygon, curve]
 }
+/// Ellipse by `Diameter` (axis end points, then the second-axis point) or, with
+/// `foci`, `FromFoci` (two foci, then a point on the curve), sampled n + 1 times;
+/// `[[f1, f2]]` when the foci cannot bound the point. Arithmetic order is the
+/// retired Python `preview._variant_preview` ellipse branch.
+fn ellipse_variant(
+    p0: Point,
+    p1: Point,
+    p2: Point,
+    z: Point,
+    n: usize,
+    foci: bool,
+) -> Vec<Vec<Point>> {
+    let center: Point = std::array::from_fn(|i| (p0[i] + p1[i]) / 2.0);
+    let (u, v) = if !foci {
+        let (w, u) = (sub(p2, center), sub(p1, center));
+        let uu = dot(u, u);
+        let uu = if uu == 0.0 { 1.0 } else { uu };
+        let k = dot(w, u);
+        (u, std::array::from_fn(|i| w[i] - k / uu * u[i]))
+    } else {
+        let c = py_length(sub(p1, p0)) / 2.0;
+        let a = (py_length(sub(p2, p0)) + py_length(sub(p2, p1))) / 2.0;
+        let Some(e) = unit(sub(p1, p0)).filter(|_| a > c) else {
+            return vec![vec![p0, p1]];
+        };
+        let normal = unit(cross(sub(p1, p0), sub(p2, p0))).unwrap_or(z);
+        let b = (a * a - c * c).sqrt();
+        (e.map(|x| a * x), cross(normal, e).map(|x| b * x))
+    };
+    vec![ellipse(center, u, 1.0, v, 1.0, n, 2)]
+}
 /// Operations: 1 circle, 2 ring, 3 polygon, 4 picked ellipse, 5 ellipsoid,
 /// 6 rectangle in host callback coordinates, 7 three-point arc, 8 centre arc,
-/// 9 parabola (flags: vertex construction, half), 10 three-point conic.
+/// 9 parabola (flags: vertex construction, half), 10 three-point conic,
+/// 11 Diameter/FromFoci ellipse (flags: foci).
 /// `flags` is inscribed/stage count.
 pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>>, i32> {
     let expected = match op {
@@ -267,6 +299,7 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         8 => 12,
         9 => 9,
         10 => 12,
+        11 => 12,
         _ => return Err(-2),
     };
     if d.len() != expected || !d.iter().all(|v| v.is_finite()) {
@@ -275,7 +308,9 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
     if op != 6 && !(1..=MAX_SEGMENTS).contains(&n) {
         return Err(-2);
     }
-    if ((matches!(op, 1 | 2 | 6..=8 | 10) && flags != 0) || (op == 9 && flags > 3))
+    if ((matches!(op, 1 | 2 | 6..=8 | 10) && flags != 0)
+        || (op == 9 && flags > 3)
+        || (op == 11 && flags > 1))
         || (op == 6 && n != 0)
     {
         return Err(-2);
@@ -390,6 +425,7 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         8 => arc_about(c, point(d, 3), point(d, 6), point(d, 9), n),
         9 => parabola(c, point(d, 3), point(d, 6), n, flags),
         10 => conic(c, point(d, 3), point(d, 6), point(d, 9), n),
+        11 => ellipse_variant(c, point(d, 3), point(d, 6), point(d, 9), n, flags == 1),
         _ => unreachable!(),
     };
     if rows.iter().flatten().flatten().any(|v| !v.is_finite()) {
