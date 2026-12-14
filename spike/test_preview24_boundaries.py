@@ -103,13 +103,13 @@ class PreviewBoundaries(unittest.TestCase):
     def test_missing_and_stale_library_explicit(self):
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
             with self.assertRaises(native.NativePreviewError):
-                native._binding()
+                native._sample(1, (0.0,) * 10, 4)
         for number in (1, 999):
             version = lambda: number
             fake = types.SimpleNamespace(narwhal_pure_core_abi_version=version)
-            with patch.object(native, "_cache", None), patch.object(native.C, "CDLL", return_value=fake):
+            with patch.dict(native._libs, clear=True), patch.object(native.C, "CDLL", return_value=fake):
                 with self.assertRaises(native.NativePreviewError):
-                    native._binding()
+                    native._sample(1, (0.0,) * 10, 4)
 
     def test_invalid_shape_nonfinite_and_overflow(self):
         for center, radius in [((0, 0), 2), ((float("nan"), 0, 0), 2), ((0, 0, 0), float("inf"))]:
@@ -129,7 +129,7 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(preview.preview_ellipsoid([], (0, 0, 0), cplane.WORLD_TOP), [])
 
     def test_bad_status_is_protocol_failure(self):
-        with patch.object(native, "_binding", return_value=lambda *a: -1):
+        with patch.object(native, "_native", return_value=lambda *a: -1):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
@@ -138,7 +138,7 @@ class PreviewBoundaries(unittest.TestCase):
             meta = C.cast(args[-1], C.POINTER(native.Metadata)).contents
             meta.rows = 4
             return 0
-        with patch.object(native, "_binding", return_value=bad):
+        with patch.object(native, "_native", return_value=bad):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
@@ -161,10 +161,10 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(rows[8], [(0.0, 0.0, 3.0), (0.0, 0.0, -3.0)])
         for bad_rows, bad_values in ((native._EXTRUDESRF_MAX_ROWS + 1, 6), (1, native._EXTRUDESRF_MAX_VALUES + 3)):
             def oversize(*args, _r=bad_rows, _v=bad_values):
-                m = C.cast(args[-1], C.POINTER(native.ExtrudeSrfMetadata)).contents
+                m = C.cast(args[-1], C.POINTER(native._M2)).contents
                 m.rows, m.values = _r, _v
                 return -3
-            with patch.object(native, "_extrudesrf_binding", return_value=oversize):
+            with patch.object(native, "_bind", return_value=oversize):
                 with self.assertRaises(native.NativePreviewError):
                     native.extrudesrf([[(0, 0, 0), (1, 0, 0)]], [(0, 0, 0)], (0, 0, 1), (0, 0, 0), (0, 0, 2))
 
@@ -188,7 +188,7 @@ class PreviewBoundaries(unittest.TestCase):
 
             # 1. Missing library surfaces named refusal via segments + warning log.
             with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")), \
-                 patch.object(native, "_extrudesrf_cache", None):
+                 patch.dict(native._libs, clear=True):
                 with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
                     out = preview.segments(
                         "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
@@ -209,7 +209,7 @@ class PreviewBoundaries(unittest.TestCase):
 
             # 3. Stale library (ABI mismatch) surfaces named refusal through segments.
             stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-            with patch.object(native, "_extrudesrf_cache", None), \
+            with patch.dict(native._libs, clear=True), \
                  patch.object(native.C, "CDLL", return_value=stale):
                 with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
                     out = preview.segments(
@@ -223,7 +223,7 @@ class PreviewBoundaries(unittest.TestCase):
                 self.assertTrue(any("extrudesrf" in msg for msg in cm.output))
 
             # 4. Malformed native reply (bad protocol status) surfaces named refusal through segments.
-            with patch.object(native, "_extrudesrf_binding", return_value=lambda *a: -1):
+            with patch.object(native, "_bind", return_value=lambda *a: -1):
                 with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
                     out = preview.segments(
                         "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
@@ -291,25 +291,25 @@ class PreviewBoundaries(unittest.TestCase):
 
         # 4. Stale ABI version through preview.segments surfaces a named refusal.
         fake = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-        with patch.object(native, "_tcone_cache", None), patch.object(native.C, "CDLL", return_value=fake):
+        with patch.dict(native._libs, clear=True), patch.object(native.C, "CDLL", return_value=fake):
             with self.assertLogs("narwhal3d.preview", level="WARNING"):
                 got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
         self.assertEqual(got, [])
         self.assertIn("ABI version mismatch", preview.last_preview_refusal() or "")
 
         # 5. Malformed native reply (bad status / invalid metadata) through preview.segments.
-        with patch.object(native, "_tcone_binding", return_value=lambda *a: -1):
+        with patch.object(native, "_bind", return_value=lambda *a: -1):
             with self.assertLogs("narwhal3d.preview", level="WARNING"):
                 got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
         self.assertEqual(got, [])
         self.assertIn("protocol status -1", preview.last_preview_refusal() or "")
 
         def bad_meta(*args):
-            meta = C.cast(args[-1], C.POINTER(native.TruncatedConeMetadata)).contents
+            meta = C.cast(args[-1], C.POINTER(native._M3)).contents
             meta.rows = 99
             return 0
 
-        with patch.object(native, "_tcone_binding", return_value=bad_meta):
+        with patch.object(native, "_bind", return_value=bad_meta):
             with self.assertLogs("narwhal3d.preview", level="WARNING"):
                 got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
         self.assertEqual(got, [])
@@ -326,7 +326,7 @@ class PreviewBoundaries(unittest.TestCase):
         # ([]), records the named refusal and logs a WARNING; a healthy call
         # through the real library then clears the refusal again.
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-rotate3d-library")), \
-             patch.object(native, "_rotate3d_cache", None):
+             patch.dict(native._libs, clear=True):
             with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
                 got = preview.segments("Rotate3D", [(0, 0, 0)], (0, 1, 0), cplane.WORLD_TOP)
         self.assertEqual(got, [])
@@ -345,7 +345,7 @@ class PreviewBoundaries(unittest.TestCase):
         pts = [(-5, 0, 0), (5, 0, 0), (0, -1, 0)]
         cursor = (0, -2, 0)
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-catenary-library")), \
-             patch.object(native, "_catenary_cache", None):
+             patch.dict(native._libs, clear=True):
             with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
                 got = preview.segments("Catenary", pts, cursor, cplane.WORLD_TOP)
         self.assertEqual(got, [])
@@ -478,7 +478,7 @@ class PreviewBoundaries(unittest.TestCase):
             preview.preview_srfpt([a, b, c], (1.0, float("nan"), 4.0), cplane.WORLD_TOP)
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-srfpt-library")):
             with self.assertRaises(native.NativePreviewError):
-                native._srfpt_binding()
+                native._bind("srfpt")
 
     def test_segments_surfaces_native_preview_refusal_without_breaking_command(self):
         a, d = (1.0, 2.0, 3.0), (1.0, 7.0, 4.0)
@@ -500,7 +500,7 @@ class PreviewBoundaries(unittest.TestCase):
 
         # Stale native library (ABI mismatch or missing srfpt export) through segments().
         fake_stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-        with patch.object(native, "_srfpt_cache", None), patch.object(native.C, "CDLL", return_value=fake_stale):
+        with patch.dict(native._libs, clear=True), patch.object(native.C, "CDLL", return_value=fake_stale):
             with self.assertLogs("narwhal3d.preview", level="WARNING"):
                 self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
         refusal = preview.last_preview_refusal()
@@ -509,7 +509,7 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertIn("NativePreviewError", refusal)
 
         # Malformed protocol status (-1) through segments().
-        with patch.object(native, "_srfpt_binding", return_value=lambda *args: -1):
+        with patch.object(native, "_bind", return_value=lambda *args: -1):
             with self.assertLogs("narwhal3d.preview", level="WARNING"):
                 self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
         refusal = preview.last_preview_refusal()
@@ -519,13 +519,13 @@ class PreviewBoundaries(unittest.TestCase):
 
         # Malformed output metadata through segments().
         def bad_meta(*args):
-            meta = C.cast(args[-1], C.POINTER(native.SrfPtMetadata)).contents
+            meta = C.cast(args[-1], C.POINTER(native._M3)).contents
             meta.rows = 2
             meta.values = 6
             meta.offsets_len = 2
             return 0
 
-        with patch.object(native, "_srfpt_binding", return_value=bad_meta):
+        with patch.object(native, "_bind", return_value=bad_meta):
             with self.assertLogs("narwhal3d.preview", level="WARNING"):
                 self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
         refusal = preview.last_preview_refusal()
@@ -551,7 +551,7 @@ class PreviewBoundaries(unittest.TestCase):
 
         # Missing library: direct wrapper raises NativePreviewError; production dispatcher
         # preserves command safety by returning [] while surfacing a named refusal & warning.
-        with patch.object(native, "_torus_cache", None), \
+        with patch.dict(native._libs, clear=True), \
                 patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-torus-library")):
             with self.assertRaises(native.NativePreviewError):
                 preview.preview_torus([(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP)
@@ -568,7 +568,7 @@ class PreviewBoundaries(unittest.TestCase):
 
         # Stale library / ABI mismatch through segments.
         stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-        with patch.object(native, "_torus_cache", None), \
+        with patch.dict(native._libs, clear=True), \
                 patch.object(native.C, "CDLL", return_value=stale):
             with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as cm:
                 self.assertEqual(
@@ -579,7 +579,7 @@ class PreviewBoundaries(unittest.TestCase):
             self.assertTrue(any("NativePreviewError" in msg for msg in cm.output))
 
         # Malformed native reply (bad status / invalid metadata) through segments.
-        with patch.object(native, "_torus_binding", return_value=lambda *a: -1):
+        with patch.object(native, "_bind", return_value=lambda *a: -1):
             with self.assertLogs("narwhal3d.preview", level=logging.WARNING):
                 self.assertEqual(
                     preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
@@ -588,11 +588,11 @@ class PreviewBoundaries(unittest.TestCase):
             self.assertIn("NativePreviewError", preview.last_preview_refusal() or "")
 
         def bad_torus_meta(*args):
-            meta = C.cast(args[-1], C.POINTER(native.TorusPacketMeta)).contents
+            meta = C.cast(args[-1], C.POINTER(native._M2)).contents
             meta.rows = 10
             return 0
 
-        with patch.object(native, "_torus_binding", return_value=bad_torus_meta):
+        with patch.object(native, "_bind", return_value=bad_torus_meta):
             with self.assertLogs("narwhal3d.preview", level=logging.WARNING):
                 self.assertEqual(
                     preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
@@ -654,7 +654,7 @@ class PreviewBoundaries(unittest.TestCase):
             self.assertIsNone(preview.last_preview_refusal())
 
             # Protocol error status from native cone binding through segments().
-            with patch.object(native, "_cone_binding", return_value=lambda *a: -1):
+            with patch.object(native, "_bind", return_value=lambda *a: -1):
                 self.assertEqual(
                     preview.segments("cone", [(0.0, 0.0, 0.0), 2.0], (3.0, 0.0, 4.0), cplane.WORLD_TOP),
                     [],
@@ -666,11 +666,11 @@ class PreviewBoundaries(unittest.TestCase):
 
             # Malformed metadata reply through segments().
             def bad_meta(*args):
-                meta = C.cast(args[-1], C.POINTER(native.ConePacketMeta)).contents
+                meta = C.cast(args[-1], C.POINTER(native._MCone)).contents
                 meta.rows = 99
                 return -3
 
-            with patch.object(native, "_cone_binding", return_value=bad_meta):
+            with patch.object(native, "_bind", return_value=bad_meta):
                 self.assertEqual(
                     preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 2.0, 0.0), cplane.WORLD_TOP),
                     [],
@@ -678,7 +678,7 @@ class PreviewBoundaries(unittest.TestCase):
             refusal = preview.last_preview_refusal()
             self.assertIsNotNone(refusal)
             self.assertIn("NativePreviewError", refusal)
-            self.assertIn("invalid cone packet metadata", refusal)
+            self.assertIn("native cone preview returned invalid size metadata", refusal)
 
             # Input error through segments() also records a named diagnostic and clears on next empty call.
             self.assertEqual(
@@ -721,21 +721,21 @@ class PreviewBoundaries(unittest.TestCase):
         # Protocol guards: excessive meta.rows / meta.values, pass-2 mismatch, non-monotonic offsets.
         def bad_meta(rows_val, values_val, status=-3):
             def _fn(*args):
-                m = C.cast(args[-1], C.POINTER(native.ExtrudeCrvMetadata)).contents
+                m = C.cast(args[-1], C.POINTER(native._M2)).contents
                 m.rows, m.values = rows_val, values_val
                 return status
             return _fn
         for bad in (bad_meta(native.MAX_EXTRUDECRV_ROWS + 1, 6),
                     bad_meta(1, native.MAX_EXTRUDECRV_VALUES + 3),
                     bad_meta(0, 3, status=0)):
-            with patch.object(native, "_extrudecrv_binding", return_value=bad):
+            with patch.object(native, "_bind", return_value=bad):
                 with self.assertRaises(native.NativePreviewError):
                     native.extrudecrv([rect], (0, 0, 0), (0, 0, 1), (0, 0, 2))
 
         calls = [0]
         def bad_pass2(*args):
             calls[0] += 1
-            m = C.cast(args[-1], C.POINTER(native.ExtrudeCrvMetadata)).contents
+            m = C.cast(args[-1], C.POINTER(native._M2)).contents
             if calls[0] == 1:
                 m.rows, m.values = 2, 12
                 return -3
@@ -743,7 +743,7 @@ class PreviewBoundaries(unittest.TestCase):
             offs = C.cast(args[-3], C.POINTER(C.c_size_t))
             offs[0], offs[1], offs[2] = 0, 3, 2  # non-monotonic
             return 0
-        with patch.object(native, "_extrudecrv_binding", return_value=bad_pass2):
+        with patch.object(native, "_bind", return_value=bad_pass2):
             with self.assertRaises(native.NativePreviewError):
                 native.extrudecrv([rect], (0, 0, 0), (0, 0, 1), (0, 0, 2))
 
@@ -762,7 +762,7 @@ class PreviewBoundaries(unittest.TestCase):
             preview.preview_sphere([(1, 2, 3), float("nan")], (0, 0, 0), cplane.WORLD_TOP)
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
             with self.assertRaises(native.NativePreviewError):
-                native._sphere_binding()
+                native._bind("sphere")
 
     def test_picture_defining_corners_ctypes_route(self):
         frame = cplane.CPlane((10, 20, 30), (0, 1, 0), (0, 0, 1))
@@ -773,6 +773,26 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(preview.segments("picture", ["photo.png", (12, 21, 31)], (99, 24, 35), frame), expected)
         self.assertEqual(preview.segments("picture", ["photo.png", (12, 21, 31), (99, 24, 35)], (500, -400, 900), frame), expected)
         self.assertEqual(native._native_calls, before + 3)
+
+
+    def test_generic_packet_dispatch_guards(self):
+        # One shared row-packet protocol: an interior non-monotonic offset with a valid
+        # end offset is refused by name, and the torus stage reaches Rust unchanged.
+        def non_monotonic(*args):
+            meta = C.cast(args[-1], C.POINTER(native._M2)).contents
+            meta.rows, meta.values = 2, 6
+            if not args[-3]:
+                return -3
+            offs = C.cast(args[-3], C.POINTER(C.c_size_t))
+            offs[0], offs[1], offs[2] = 0, 3, 2
+            return 0
+        with patch.object(native, "_bind", return_value=non_monotonic):
+            with self.assertRaisesRegex(native.NativePreviewError, "invalid row offsets"):
+                native.revolve([(0, 0, 0)], (1, 0, 0))
+        staged = native.torus([(0, 0, 0), 3.0, 0.5], (4, 0, 0), cplane.WORLD_TOP, 8)
+        ring = native.torus([(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP, 8)
+        self.assertEqual(len(staged), 9)
+        self.assertTrue(staged != ring, "stage-3 minor radius must reach Rust")
 
 
 if __name__ == "__main__":
