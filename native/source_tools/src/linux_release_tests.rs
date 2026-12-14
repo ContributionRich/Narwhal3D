@@ -332,9 +332,12 @@ fn manifest_paths_must_be_canonical_public_and_inside_the_runtime() {
         "usr/lib/narwhal3d/tools/other",
         "usr/lib/narwhal3d/narwhal3d/kernel/bin/other",
         EXCLUDED_APP_FILES[0],
-        "usr/lib/narwhal3d/bug_reports/x",
     ] {
         err(checked_relative(bad));
+    }
+    // Every forbidden part (private report trees etc.) is refused inside the payload.
+    for part in FORBIDDEN_PARTS {
+        err(checked_relative(&format!("usr/lib/narwhal3d/{part}/x")));
     }
     assert!(is_excluded_package_payload("kernel/bin/helper"));
     assert!(!is_excluded_package_payload("kernel/bin"));
