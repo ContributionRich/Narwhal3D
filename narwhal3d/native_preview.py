@@ -164,6 +164,15 @@ def picked_ellipse(points, cursor, segments):
 def ellipsoid(args, cursor, plane, segments):
     center = _point(args[0])
     axis = _point(args[1]) if len(args) > 1 else center
+    size = _scalar(args[2]) if len(args) > 2 else 0.0
+    normal = _point(plane.zaxis) if len(args) > 1 else (0.0, 0.0, 0.0)
+    rows = _sample(5, center + axis + _point(cursor) + normal +
+                   (size,), segments, min(3, len(args)))
+    if len(args) == 1:
+        return [[args[0], tuple(cursor)]]
+    if len(rows) == 1 and len(rows[0]) == 2:
+        return [[args[0], args[1]]]
+    return rows
 
 
 _COIL_MAX_ROWS = 2
@@ -285,15 +294,6 @@ def coil(args, cursor, plane, cmd=None, spiral=False):
     rows = [list(zip(pos[offs[i] * 3:offs[i + 1] * 3:3], pos[offs[i] * 3 + 1:offs[i + 1] * 3:3],
                      pos[offs[i] * 3 + 2:offs[i + 1] * 3:3])) for i in range(m2.rows)]
     _native_coil_calls += 1
-    return rows
-    size = _scalar(args[2]) if len(args) > 2 else 0.0
-    normal = _point(plane.zaxis) if len(args) > 1 else (0.0, 0.0, 0.0)
-    rows = _sample(5, center + axis + _point(cursor) + normal +
-                   (size,), segments, min(3, len(args)))
-    if len(args) == 1:
-        return [[args[0], tuple(cursor)]]
-    if len(rows) == 1 and len(rows[0]) == 2:
-        return [[args[0], args[1]]]
     return rows
 
 
