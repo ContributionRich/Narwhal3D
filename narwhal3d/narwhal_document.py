@@ -71,17 +71,20 @@ def _shape_summary_contract():
 
 
 def _shape_record(file_object, shape, member: str, digest: str, *,
-                  reuse_save_summary: bool = False) -> dict:
+                  reuse_save_summary: bool = False, summary_contract=None) -> dict:
     """Measure a master; Save alone may reuse its freshly serialized SHA witness.
 
     The opt-in requires the digest of this shape's just-produced BinTools bytes.
     Arbitrary callers (including archive/load paths) always measure independently.
     Python only coordinates the native measurements; no geometry is approximated.
+    `summary_contract`: the caller's `_shape_summary_contract()` for this whole save.
+    MEASURED: recomputing it per master (runtime identity walks the loader inventory)
+    cost ~49 ms per exact solid -- 1.6 s of a 33-solid Save, on the main thread.
     """
     wrapper_type = type(shape).__name__
     key = None
     if reuse_save_summary:
-        key = (_shape_summary_contract(), digest, wrapper_type, int(shape.ShapeType().value))
+        key = (summary_contract or _shape_summary_contract(), digest, wrapper_type, int(shape.ShapeType().value))
         cached = _shape_summaries.get(key)
         if cached is not None:
             _shape_summaries.move_to_end(key)
@@ -113,11 +116,33 @@ def _shape_record(file_object, shape, member: str, digest: str, *,
         "volume": volume,
     }
     if key is not None:
-        _shape_summaries[key] = deepcopy(summary)
-        _shape_summaries.move_to_end(key)
-        while len(_shape_summaries) > MAX_SHAPE_SUMMARIES:
-            _shape_summaries.popitem(last=False)
+        _remember_summary(key, summary)
     return dict(summary, object_id=_object_uuid(file_object), member=member, sha256=digest)
+
+
+def _remember_summary(key, summary):
+    _shape_summaries[key] = deepcopy(summary)
+    _shape_summaries.move_to_end(key)
+    while len(_shape_summaries) > MAX_SHAPE_SUMMARIES:
+        _shape_summaries.popitem(last=False)
+
+
+def _remember_open_summary(contract, shape, summary):
+    """Seed Save's summary cache with a master Open has just measured IN THIS PROCESS.
+
+    MEASURED (reported 113-object file, 33 exact solids): the first Save after Open
+    re-measured every master on the main thread -- 8.0 s, 6.8 s of it the exact
+    `tight_bbox` -- although Open had measured the same shapes moments earlier. The key
+    is Save's own: this process's contract and the digest of the bytes Save itself will
+    serialize, so any later change of the master (or the runtime) misses the cache and
+    is measured afresh. Archive claims are never cached; only these local measurements.
+    """
+    _occt_version, bintools_format = _format_contract()
+    data = bytes(occt_backend.shape_to_bytes(
+        shape, triangles=False, format_version=bintools_format))
+    digest = hashlib.sha256(data).hexdigest()
+    _remember_summary((contract, digest, type(shape).__name__,
+                       int(shape.ShapeType().value)), summary)
 
 
 #: Worker refusals that mean an object's construction RECIPE can no longer be proven to
@@ -372,6 +397,7 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
         exact_total = 0
         object_ids = []
         digest_restore = []
+        summary_contract = None
         try:
             for file_object in model.file.Objects:
                 object_id = _object_uuid(file_object)
@@ -412,8 +438,11 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
                 digest = hashlib.sha256(data).hexdigest()
                 member = f"masters/{object_id}.brep"
                 (root / member).write_bytes(data)
+                if summary_contract is None:
+                    summary_contract = _shape_summary_contract()   # once per Save
                 records.append(_shape_record(
-                    file_object, master, member, digest, reuse_save_summary=True))
+                    file_object, master, member, digest, reuse_save_summary=True,
+                    summary_contract=summary_contract))
                 geometry = file_object.Geometry
                 getter = getattr(geometry, "GetUserString", None)
                 setter = getattr(geometry, "SetUserString", None)
@@ -785,6 +814,7 @@ def _hydrate_load(prepared):
     model.adopted = (0, [])
     objects = {_object_uuid(item): item for item in model.file.Objects}
     bindings = []
+    summary_contract = None
     replay_ids = _recipe_identity_hint(validated)
     for object_id, record in record_by_id.items():
         path = validated / f"{object_id}.brep"
@@ -871,6 +901,13 @@ def _hydrate_load(prepared):
             except Exception as exc:  # noqa: BLE001
                 raise NarwhalDocumentError(
                     f"exact master {object_id} recipe identity cannot be checked: {exc}") from exc
+        if summary_contract is None:
+            summary_contract = _shape_summary_contract()
+        _remember_open_summary(summary_contract, shape, {
+            "wrapper_type": type(shape).__name__,
+            "shape_enum": int(shape.ShapeType().value),
+            "airtight": airtight, "face_types": face_types,
+            "bounds": actual_bounds, "volume": volume})
         bindings.append((file_object.Geometry, shape))
         yield None  # UI may process events between independent exact masters.
     model._native_master_bindings = tuple(bindings)
