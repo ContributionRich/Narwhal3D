@@ -332,7 +332,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "deb01707870d9a2b2189fa56f037a8ef73a4de7d245754adbfab4857a3ae6935";
+    "8fe26ddae3109ebc47d0dd0a3f3b0740d1142ef14fc408ae8ebe6069f984077c";
 const REVIEWED_ADDITIONS: [&str; 99] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
