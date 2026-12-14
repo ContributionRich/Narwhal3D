@@ -51,7 +51,8 @@ License: TraceDraw offers MIT OR Apache-2.0; Narwhal redistributes and staticall
 
 7. Native Rust application components
 -------------------------------------
-The native welcome window, in-app automation backend and Windows portable bootstrap
+The native welcome window, in-app automation backend, platform core (Linux desktop-portal
+file dialogs: ashpd, zbus and their runtime crates; font lookup: fontdb, ttf-parser) and Windows portable bootstrap
 include Rust dependencies under their declared open-source licenses. The Linux/Windows
 locked dependency union and complete available license/notice texts are retained in
 `licenses/Native-Rust-Dependencies.txt`. That inventory includes target-specific and

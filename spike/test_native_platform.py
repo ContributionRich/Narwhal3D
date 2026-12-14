@@ -223,6 +223,73 @@ class NativePlatformTests(unittest.TestCase):
             native.open_file = old_open
             native.ask_yes_no_cancel = old_ask
 
+    def test_linux_backend_uses_the_portal_first(self):
+        old = (filedialog.sys.platform, filedialog.headless, filedialog.shutil.which,
+               native.save_file, native.open_file)
+        calls = []
+
+        class Legacy:
+            def save(self, *a):
+                calls.append("legacy-save")
+                return filedialog.OK, "legacy"
+
+            def open(self, *a):
+                calls.append("legacy-open")
+                return filedialog.OK, "legacy"
+
+            def ask(self, *a):
+                calls.append("legacy-ask")
+                return filedialog.OK, "no"
+        try:
+            native.save_file = lambda *args: calls.append("portal-save") or (native.OK, "/p.3dm")
+            native.open_file = lambda *args: calls.append("portal-open") or (native.CANCEL, None)
+            filedialog.sys.platform = "linux"
+            filedialog.headless = lambda: False
+            filedialog.shutil.which = lambda name: None
+            filedialog.set_backend(None)
+            backend = filedialog.backend()
+            self.assertIsInstance(backend, filedialog._LinuxPortal)
+            self.assertEqual(backend.save("T", "/s", ()), (native.OK, "/p.3dm"))
+            self.assertEqual(backend.open("T", "/s", ()), (native.CANCEL, None))
+            self.assertEqual(backend.ask("T", "M"), (filedialog.UNAVAILABLE, None))
+            self.assertEqual(calls, ["portal-save", "portal-open"])
+            native.open_file = lambda *args: (native.UNAVAILABLE, None)
+            self.assertEqual(backend.open("T", "/s", ()), (filedialog.UNAVAILABLE, None))
+            backend.legacy = Legacy()
+            self.assertEqual(backend.open("T", "/s", ()), (filedialog.OK, "legacy"))
+            self.assertEqual(backend.save("T", "/s", ()), (native.OK, "/p.3dm"))
+            self.assertEqual(calls[-2:], ["legacy-open", "portal-save"])
+        finally:
+            (filedialog.sys.platform, filedialog.headless, filedialog.shutil.which,
+             native.save_file, native.open_file) = old
+            filedialog.set_backend(None)
+
+    def test_font_path_transport_and_retry(self):
+        fake = FakeCDLL()
+        seen = []
+        path = "/usr/share/fonts/" + "x" * 5000 + "/Liberation Sans.ttf"
+
+        def font(family, output, capacity, required):
+            seen.append((_text(family), capacity))
+            data = path.encode()
+            ctypes.cast(required, ctypes.POINTER(ctypes.c_size_t))[0] = len(data) + 1
+            if fake.font_status != native._STATUS_OK:
+                return fake.font_status
+            if capacity < len(data) + 1:
+                return native._STATUS_ERROR
+            ctypes.memmove(output, data + b"\0", len(data) + 1)
+            return native._STATUS_OK
+        fake.font_status = native._STATUS_OK
+        fake.narwhal_platform_font_path_v1 = _Function(font)
+        _install(fake)
+        self.assertEqual(native.font_path("Arial"), (native.OK, path))
+        self.assertEqual(seen, [("Arial", 4096), ("Arial", len(path) + 1)])
+        fake.font_status = native._STATUS_UNAVAILABLE
+        self.assertEqual(native.font_path("Arial"), (native.UNAVAILABLE, None))
+        older = FakeCDLL()
+        _install(older)
+        self.assertEqual(native.font_path("Arial"), (native.UNAVAILABLE, None))
+
     def test_source_boundaries(self):
         native_source = Path(native.__file__).read_text(encoding="utf-8")
         for forbidden in ("subprocess", "WinDLL", "windll", "GetOpenFileName",

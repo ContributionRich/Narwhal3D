@@ -2,9 +2,11 @@
 
 the reference CAD application's Save / Save As / Open / New use the operating system's own dialogs. On
 Windows uses the Rust ``platform_core`` ABI for Explorer-style native dialogs. On
-Linux there is no single native API, so this asks the desktop's own dialog tool:
-``kdialog`` for KDE first, then ``zenity`` for GNOME/GTK. Either gives the user the same dialog
-every other application on the desktop shows. If neither exists, every function
+Linux the same ABI asks the XDG desktop portal over D-Bus, so the desktop shows its own
+chooser without running any host program. Until the portal route is proven on the
+owner's desktops, ``kdialog``/``zenity`` remain a TEMPORARY fallback when the portal is
+unreachable, and for the yes/no/cancel question (the portal has none). If nothing
+answers, every function
 answers ``UNAVAILABLE`` and the commands fall back to a command-line prompt for the
 file name -- never to a silent default path.
 
@@ -57,6 +59,32 @@ class _WindowsNative:
     def ask(self, title, text):
         from . import native_platform
         return self._safe(native_platform.ask_yes_no_cancel(title, text))
+
+
+class _LinuxPortal:
+    """Portal file choosers through ``platform_core``; legacy tool only as fallback."""
+
+    def __init__(self, legacy):
+        self.legacy = legacy
+
+    def _chooser(self, method, title, start, filters):
+        from . import native_platform
+        status, value = getattr(native_platform, method)(title, start, filters)
+        if status in (native_platform.UNAVAILABLE, native_platform.ERROR):
+            if self.legacy is not None:
+                return getattr(self.legacy, "save" if method == "save_file" else "open")(
+                    title, start, filters)
+            return UNAVAILABLE, None
+        return status, value
+
+    def save(self, title, start, filters):
+        return self._chooser("save_file", title, start, filters)
+
+    def open(self, title, start, filters):
+        return self._chooser("open_file", title, start, filters)
+
+    def ask(self, title, text):
+        return self.legacy.ask(title, text) if self.legacy is not None else (UNAVAILABLE, None)
 
 
 class _Kdialog:
@@ -166,10 +194,8 @@ def backend():
     if sys.platform == "win32":
         _backend = _WindowsNative()
         return _backend
-    for cls in (_Kdialog, _Zenity):
-        if shutil.which(cls.exe):
-            _backend = cls()
-            break
+    legacy = next((cls() for cls in (_Kdialog, _Zenity) if shutil.which(cls.exe)), None)
+    _backend = _LinuxPortal(legacy)
     return _backend
 
 
@@ -191,7 +217,7 @@ def ask_yes_no_cancel(title, text):
 def unavailable_hint():
     if sys.platform == "win32":
         return "No native Windows file dialog is available -- type the file name."
-    return "No file dialog is available (kdialog / zenity) -- type the file name."
+    return "No file dialog is available (desktop portal) -- type the file name."
 
 
 def start_dir(path=None):

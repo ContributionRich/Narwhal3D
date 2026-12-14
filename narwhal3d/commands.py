@@ -20582,7 +20582,7 @@ class PictureCmd(Command):
                 return f"Picture: {e}", True
             self.step_index = 1
             return self._source_notice, False
-        return ("No file dialog is available (kdialog / zenity) -- type the image file "
+        return ("No file dialog is available (desktop portal) -- type the image file "
                 "name."), False
 
     def _parse(self, kind, text, ctx=None):

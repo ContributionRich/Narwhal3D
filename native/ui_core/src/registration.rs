@@ -40,6 +40,7 @@ pub const REGISTERED_CLASSES: &[&str] = &[
     "NARWHAL_OT_ai_settings",
     "NARWHAL_OT_ai_read_consent",
     "NARWHAL_OT_ai_box_approval",
+    "NARWHAL_OT_layer_color",
     "NARWHAL_OT_ai_modeling_approval",
     "NARWHAL_OT_ai_visual_consent",
     "NARWHAL_OT_ai_modeling_mode",
@@ -72,9 +73,9 @@ mod tests {
 
     #[test]
     fn classes_are_unique_named_and_ordered() {
-        assert_eq!(REGISTERED_CLASSES.len(), 52);
+        assert_eq!(REGISTERED_CLASSES.len(), 53);
         assert_eq!(REGISTERED_CLASSES[0], "NARWHAL_OT_command_input");
-        assert_eq!(REGISTERED_CLASSES[51], "NARWHAL_MT_viewport_tab_add");
+        assert_eq!(REGISTERED_CLASSES[52], "NARWHAL_MT_viewport_tab_add");
         for (i, name) in REGISTERED_CLASSES.iter().enumerate() {
             assert!(
                 name.starts_with("NARWHAL_OT_") || name.starts_with("NARWHAL_MT_"),
@@ -88,7 +89,7 @@ mod tests {
     /// `CLASSES` tuples, and any reorder must be a reviewed change here.
     #[test]
     fn full_registration_order_is_pinned() {
-        const EXPECTED: [&str; 52] = [
+        const EXPECTED: [&str; 53] = [
             "NARWHAL_OT_command_input",
             "NARWHAL_OT_navigate",
             "NARWHAL_OT_navigate_mmb",
@@ -122,6 +123,7 @@ mod tests {
             "NARWHAL_OT_ai_settings",
             "NARWHAL_OT_ai_read_consent",
             "NARWHAL_OT_ai_box_approval",
+            "NARWHAL_OT_layer_color",
             "NARWHAL_OT_ai_modeling_approval",
             "NARWHAL_OT_ai_visual_consent",
             "NARWHAL_OT_ai_modeling_mode",

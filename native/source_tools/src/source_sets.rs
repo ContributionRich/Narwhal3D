@@ -690,6 +690,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/platform_core/Cargo.toml",
             "native/platform_core/include/narwhal_platform_core.h",
             "native/platform_core/src/lib.rs",
+            "native/platform_core/src/portal.rs",
+            "native/platform_core/src/fonts.rs",
             "native/platform_core/src/dialog_start.rs",
             "native/platform_core/src/default_extension.rs",
             "native/platform_core/src/dialog_regressions.rs",

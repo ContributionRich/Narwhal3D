@@ -138,6 +138,17 @@ int32_t narwhal_platform_dialog_result_copy_v1(
 int32_t narwhal_platform_dialog_result_discard_v1(uint64_t token);
 
 /* Shows MessageBoxW with Yes, No and Cancel buttons on Windows. */
+/*
+ * Font file for a family name (fc-match replacement; reads font files directly).
+ * Returns OK (path written, NUL-terminated), UNAVAILABLE (no system font), or
+ * ERROR (invalid input or capacity too small; *required = bytes needed incl. NUL).
+ */
+int32_t narwhal_platform_font_path_v1(
+    NarwhalUtf8Slice family,
+    uint8_t *output,
+    size_t capacity,
+    size_t *required);
+
 int32_t narwhal_platform_message_box_v1(
     const NarwhalMessageBoxRequestV1 *request,
     NarwhalMessageBoxResultV1 *result);

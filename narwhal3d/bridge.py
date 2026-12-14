@@ -6961,18 +6961,19 @@ def _text_font(family):
     hit = _FONT_CACHE.get(family)
     if hit is not None:
         return hit
-    import subprocess
-
     import bpy
 
+    from . import native_platform
+
+    # Rust platform_core reads the system font files directly (no `fc-match`). No
+    # system font -> None, and Blender's built-in (packaged) font draws the text.
     font = None
-    try:
-        path = subprocess.run(["fc-match", "-f", "%{file}", family], capture_output=True,
-                              text=True, timeout=5).stdout.strip()
-        if path:
+    status, path = native_platform.font_path(family)
+    if status == native_platform.OK:
+        try:
             font = bpy.data.fonts.load(path, check_existing=True)
-    except Exception:  # noqa: BLE001
-        font = None
+        except (OSError, RuntimeError):
+            font = None
     cap = _glyph_top(font, "H") or 0.7
     _FONT_CACHE[family] = (font, cap)
     return font, cap

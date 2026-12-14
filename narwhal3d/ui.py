@@ -3844,18 +3844,11 @@ def _dispatch_layer_action(row_index, action):
         _sync_layer_to_document(layer)
         msg = f"{layer.name} is {'locked' if want else 'unlocked'}"
     elif action == _layers_panel.ACTION_PICK_COLOR:
-        from . import colordialog
-
-        status, rgb = colordialog.ask_color(
-            f"Layer color: {layer.name}",
-            colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3]),
-        )
-        if status == colordialog.UNAVAILABLE:
-            return ("no colour picker is available (kdialog / zenity) -- the layer "
-                    "colour cannot be chosen here yet")
-        if status != colordialog.OK:
-            return None
-        return set_layer_color(layer, rgb)
+        # In-app picker (Blender's colour wheel), never a host program. Opened on the
+        # click's release, like the layer menu; the document changes only on OK.
+        _defer_menu(lambda n=layer.name: bpy.ops.narwhal.layer_color(
+            'INVOKE_DEFAULT', layer_name=n))
+        return None
     elif action == _layers_panel.ACTION_OPEN_MENU:
         _defer_menu(lambda n=layer.name: show_layer_menu(n))
         return None
@@ -3883,6 +3876,44 @@ def _shaded_rgba(rgb):
     if (r, g, b) == (0, 0, 0):
         return (0.8, 0.8, 0.8, 1.0)
     return (r / 255.0, g / 255.0, b / 255.0, 1.0)
+
+
+class NARWHAL_OT_layer_color(bpy.types.Operator):
+    """Layer colour popup: Blender's own colour picker inside the app."""
+    bl_idname = "narwhal.layer_color"
+    bl_label = "Layer Color"
+    bl_options = {'INTERNAL'}
+
+    layer_name: bpy.props.StringProperty(options={'HIDDEN'})
+    color: bpy.props.FloatVectorProperty(subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0)
+
+    def _layer(self):
+        tree = getattr(app_state, "layers", None)
+        return tree.find(self.layer_name) if tree is not None else None
+
+    def invoke(self, context, event):
+        from . import colordialog
+        layer = self._layer()
+        if layer is None:
+            return {'CANCELLED'}
+        start = colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3])
+        self.color = tuple(c / 255.0 for c in start)
+        return context.window_manager.invoke_props_dialog(self, width=300)
+
+    def draw(self, context):
+        self.layout.label(text=f"Layer color: {self.layer_name}")
+        self.layout.template_color_picker(self, "color", value_slider=True)
+        self.layout.prop(self, "color", text="")
+
+    def execute(self, context):
+        layer = self._layer()
+        if layer is None:
+            return {'CANCELLED'}
+        rgb = tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in self.color)
+        app_state.log(set_layer_color(layer, rgb))
+        apply_layer_state()
+        _tag_redraw_viewports()
+        return {'FINISHED'}
 
 
 def set_layer_color(layer, rgb):

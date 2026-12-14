@@ -350,11 +350,12 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and B8c: unsupported platform source-build suite removed.
 // and g32-prupd: + native Line UI-state suite.
 // and g32-int: release-package contracts run label renamed (reviewed replacement).
+// and g32-pkg: + in-app layer colour popup Blender suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "929c1f8bb4a2104010796a2c5ba65a6a0c441df01c8b7edb77a7a91e158ac7d1";
+    "ef581a3ae71b7ee0dc62b98b4f4f2ed1c3f739aa8bce3e81e33f9045ad865c63";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
-const REVIEWED_ADDITIONS: [&str; 121] = [
+const REVIEWED_ADDITIONS: [&str; 122] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -698,6 +699,10 @@ fi
 "#,
     r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
+"#,
+    // g32-pkg: in-app layer colour popup replaces the kdialog/zenity colour picker.
+    r#"run "Layer colour popup (in-app Blender colour picker, no host program)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
 "#,
     r#"    spike/test_line_native.py
 "#,
