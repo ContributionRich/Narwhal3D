@@ -99,6 +99,10 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grip_visibility_destroy',
  'narwhal_ui_grip_visibility_update',
  'narwhal_ui_group_candidates_v1',
+ 'narwhal_ui_gumball_build',
+ 'narwhal_ui_gumball_pick',
+ 'narwhal_ui_gumball_shade',
+ 'narwhal_ui_gumball_widget_abi',
  'narwhal_ui_hover_highlight_abi',
  'narwhal_ui_hover_highlight_snapshot',
  'narwhal_ui_keymap_policy_abi',
@@ -237,6 +241,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_rebuild_popup_abi = lambda: 1
     lib.narwhal_ui_report_panel_abi = lambda: 1
     lib.narwhal_ui_sweep_marker_abi = lambda: 1
+    lib.narwhal_ui_gumball_widget_abi = lambda: 1
     lib.narwhal_ui_layers_panel_abi = lambda: 1
     lib.narwhal_ui_pointer_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1

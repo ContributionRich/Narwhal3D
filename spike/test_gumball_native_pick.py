@@ -1,16 +1,16 @@
-"""Gumball handle picking through selection_core: same handle as the Python path, and faster.
+"""Gumball handle picking: selection_core distances, ui_core choice, no Python twin.
 
 Run under Blender (the parity reference is Blender's own `location_3d_to_region_2d`):
   NARWHAL_SELECTION_CORE=$PWD/native/selection_core/target/release/libnarwhal_selection_core.so \
       tools/blender-patched/blender -b --factory-startup --python-exit-code 1 \
       --python spike/test_gumball_native_pick.py
 
-Drives the real `ui._gumball_native_scored` (Rust projects the cached world hot
-polylines and measures them) against the real Python path `ui._gumball_projected`
-+ `gumball.pick`, on built widgets in several views and on hand-made handles for
-the edge cases: a point that does not project (a None gap), an empty polyline, a
-single point, the menu-ball tolerance and an exact tie. Also covers
-`gumball.build_cached`, which keeps the handle list while the widget is unchanged.
+Drives the real `ui._gumball_pick` (selection_core projects and measures the cached
+world hot polylines; ui_core `narwhal_ui_gumball_pick` chooses) on built widgets and on
+hand-made handles for the edge cases: a point that does not project (a None gap), an
+empty polyline, a single point, the menu-ball tolerance and an exact tie. The retired
+Python projection/pick twin is gone, so a missing native query must refuse by name.
+Also covers `gumball.build_cached`.
 """
 import math
 import os
@@ -60,46 +60,25 @@ class Plane:
     zaxis = (0.0, 0.0, 1.0)
 
 
-def python_choice(handles, region, rv3d, mouse):
-    return gumball.pick(ui._gumball_projected(handles, region, rv3d), mouse)
-
-
-def native_choice(handles, region, rv3d, mouse):
-    scored = ui._gumball_native_scored(handles, region, rv3d, mouse)
-    return "no native result" if scored is None else gumball.pick_scored(scored)
+def choice(handles, region, rv3d, mouse):
+    return ui._gumball_pick(handles, region, rv3d, mouse)
 
 
 check(native_selection.available(), f"selection_core loads ({native_selection.backend_status()})")
 
-print("\n-- built widgets: native picks the same handle on every cursor --")
-rng = random.Random(7)
-views = (("oblique", (300.0, -400.0, 250.0), 60.0),
-         ("top", (0.0, -0.001, 600.0), 60.0),
-         # The eye sits inside the widget: some hot points fall behind the camera and
-         # project to None, so the Python path drops them and joins the neighbours.
-         ("eye inside the widget", (20.0, -30.0, 15.0), 60.0))
-for name, eye, size in views:
+print("\n-- built widgets: each arrow tip picks its own arrow --")
+for name, eye in (("oblique", (300.0, -400.0, 250.0)), ("top-ish", (40.0, -60.0, 600.0))):
     rv3d, region, view_dir = perspective(eye)
-    handles = gumball.build_cached((0, 0, 0), Plane(), size, view_dir=view_dir, extrude=True)
-    projected = ui._gumball_projected(handles, region, rv3d)
-    gaps = sum(p is None for _h, pls in projected for pl in pls for p in pl)
-    mice = [(rng.uniform(0, 1200), rng.uniform(0, 800)) for _ in range(1500)]
-    # Aim a third of the cursors at the handles' own projected points so hits are common.
-    pixels = [p for _h, pls in projected for pl in pls for p in pl if p is not None]
-    mice += [(x + rng.uniform(-12, 12), y + rng.uniform(-12, 12))
-             for x, y in rng.sample(pixels, min(len(pixels), 750))]
-    mismatched = [m for m in mice
-                  if python_choice(handles, region, rv3d, m) is not native_choice(handles, region, rv3d, m)]
-    hits = sum(python_choice(handles, region, rv3d, m) is not None for m in mice)
-    exact = all(
-        dict((id(h), d) for h, d in ui._gumball_native_scored(handles, region, rv3d, m))[id(h)]
-        == min((gumball.polyline_distance_2d(m, pl) for pl in pls), default=math.inf)
-        for m in mice[:200] for h, pls in projected)
-    check(not mismatched and hits > 50,
-          f"{name}: {len(mice)} cursors, {hits} hits, {len(mismatched)} mismatches")
-    check(exact, f"{name}: every handle's native distance equals the Python distance exactly")
-    if name == "eye inside the widget":
-        check(gaps > 0, f"{name}: the view really has points that do not project ({gaps})")
+    handles = gumball.build_cached((0, 0, 0), Plane(), 60.0, view_dir=view_dir, extrude=True)
+    arrows = [h for h in handles if h.kind == gumball.MOVE]
+    ok = bool(arrows)
+    for h in arrows:
+        tip = ui._project_2d(region, rv3d, h.hot[0][1])
+        got = choice(handles, region, rv3d, (tip[0] + 1.0, tip[1]))
+        ok = ok and got is h
+    check(ok, f"{name}: {len(arrows)} arrow tips pick their arrow")
+    far = choice(handles, region, rv3d, (2.0, 2.0))
+    check(far is None, f"{name}: a cursor far from the widget picks nothing")
 
 print("\n-- hand-made handles for the edge cases --")
 # Orthographic: world x, y in [-100, 100] map to pixels [0, 200]; w = 1 - z/100, so
@@ -114,14 +93,11 @@ def handle(kind, *hot):
 
 
 def same(handles, mouse, want, label):
-    py = python_choice(handles, region, rv3d, mouse)
-    na = native_choice(handles, region, rv3d, mouse)
-    check(py is want and na is want, f"{label} (python {getattr(py, 'label', py)}, "
-                                     f"native {getattr(na, 'label', na)})")
+    ui._gumball_hot_pack = None
+    got = choice(handles, region, rv3d, mouse)
+    check(got is want, f"{label} (got {getattr(got, 'label', got)})")
 
 
-# A None gap: the middle point is behind the camera; joining its neighbours makes a
-# segment along y = 100 px that the cursor at (150, 103) is 3 px from.
 gap = handle(gumball.MOVE, [(0, 0, 0), (25, 25, 200), (100, 0, 0)])
 same([gap], (150.0, 103.0), gap, "a None gap is dropped and its neighbours joined")
 empty = handle(gumball.ROTATE, [])
@@ -131,7 +107,9 @@ line = handle(gumball.MOVE, [(-50, 0, 0), (50, 0, 0)])
 same([empty, none, single, line], (100.0, 104.0), line,
      "an empty polyline, no polylines and a single point never win; the line does")
 same([empty, single], (100.0, 100.0), None, "with only those, nothing is picked")
-menu_tol = gumball.menu_pick_tolerance_px()
+# menu radius 0.0625 * 80 px + 2 px margin = 7 px (capped at the general 11 px)
+menu_tol = min(gumball.PROPORTIONS["menu_radius"] * gumball.DEFAULT_SIZE_PX
+               + gumball.MENU_PICK_MARGIN_PX, gumball.PICK_TOLERANCE_PX)
 menu = handle(gumball.MENU, [(-5, 0, 0), (5, 0, 0)])
 arrow = handle(gumball.MOVE, [(-5, -9, 0), (5, -9, 0)])
 same([menu, arrow], (100.0, 100.0 + menu_tol + 0.5), None,
@@ -146,6 +124,42 @@ same([second, first], (100.0, 105.0), second, "and follows the order, not the ki
 edge = handle(gumball.MOVE, [(-50, 0, 0), (50, 0, 0)])
 same([edge], (100.0, 100.0 + gumball.PICK_TOLERANCE_PX), edge,
      "a distance exactly equal to the tolerance is a hit")
+
+print("\n-- no Python twin: a missing native query refuses by name --")
+library = native_selection._require()[0]
+saved_query = library.narwhal_gumball_polyline_distances_f64
+try:
+    del library.narwhal_gumball_polyline_distances_f64
+    library.narwhal_gumball_polyline_distances_f64 = None
+except Exception:  # noqa: BLE001
+    pass
+ui._gumball_hot_pack = None
+try:
+    refused = None
+    try:
+        choice([line], region, rv3d, (100.0, 104.0))
+    except native_selection.SelectionCoreUnavailable as exc:
+        refused = exc
+    check(refused is not None, f"SelectionCoreUnavailable, not a Python pick ({refused})")
+finally:
+    library.narwhal_gumball_polyline_distances_f64 = saved_query
+saved_lib, gumball._bound = gumball._bound, None
+os.environ["NARWHAL_UI_CORE_LIBRARY"], saved_env = "/nonexistent/libnarwhal_ui_core.so", os.environ.get("NARWHAL_UI_CORE_LIBRARY")
+from narwhal3d import native_textfield  # noqa: E402
+saved_loaded, native_textfield._loaded_library = native_textfield._loaded_library, None
+try:
+    refused = None
+    try:
+        gumball.build((0, 0, 0), Plane(), 60.0)
+    except gumball.GumballNativeError as exc:
+        refused = exc
+    check(refused is not None, f"GumballNativeError without ui_core ({refused})")
+finally:
+    native_textfield._loaded_library, gumball._bound = saved_loaded, saved_lib
+    if saved_env is None:
+        os.environ.pop("NARWHAL_UI_CORE_LIBRARY")
+    else:
+        os.environ["NARWHAL_UI_CORE_LIBRARY"] = saved_env
 
 print("\n-- build_cached --")
 rv3d, region, view_dir = perspective((300.0, -400.0, 250.0))
@@ -176,40 +190,7 @@ check(all(v is not a for v in changed.values()),
       f"every input is part of the key ({[k for k, v in changed.items() if v is a]} reused)")
 check(len(gumball._build_cache) <= gumball._BUILD_CACHE_SIZE, "the cache stays bounded")
 
-print("\n-- per mouse move, 15-handle widget (best of 5) --")
-mice = [(rng.uniform(450, 750), rng.uniform(250, 550)) for _ in range(400)]
 
-
-def best(fn):
-    out = math.inf
-    for _ in range(5):
-        start = time.perf_counter()
-        for m in mice:
-            fn(m)
-        out = min(out, (time.perf_counter() - start) / len(mice))
-    return out * 1e6
-
-
-def before(m):
-    handles = gumball.build((0, 0, 0), Plane(), 60.0, view_dir=view_dir, extrude=True)
-    return python_choice(handles, region, rv3d, m)
-
-
-def after(m):
-    handles = gumball.build_cached((0, 0, 0), Plane(), 60.0, view_dir=view_dir, extrude=True)
-    return native_choice(handles, region, rv3d, m)
-
-
-cached = gumball.build_cached((0, 0, 0), Plane(), 60.0, view_dir=view_dir, extrude=True)
-t_before, t_after = best(before), best(after)
-t_python_pick = best(lambda m: python_choice(cached, region, rv3d, m))
-t_native_pick = best(lambda m: native_choice(cached, region, rv3d, m))
-print(f"  [perf] build + project + pick: before {t_before:.1f} us, after {t_after:.1f} us")
-print(f"  [perf] project + pick only (cached handles): python {t_python_pick:.1f} us, "
-      f"native {t_native_pick:.1f} us")
-check(t_native_pick <= 0.9 * t_python_pick, "the native projection and pick wins by at least 10%")
-check(t_after <= 0.9 * t_before, "the whole hit test wins by at least 10%")
-
-failed = sum(not ok for ok, _ in checks)
-print(f"\n{len(checks) - failed}/{len(checks)} passed")
+failed = [label for ok, label in checks if not ok]
+print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
 sys.exit(1 if failed else 0)

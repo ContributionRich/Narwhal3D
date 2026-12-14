@@ -122,6 +122,10 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_grip_visibility_destroy',
  'narwhal_ui_grip_visibility_update',
  'narwhal_ui_group_candidates_v1',
+ 'narwhal_ui_gumball_build',
+ 'narwhal_ui_gumball_pick',
+ 'narwhal_ui_gumball_shade',
+ 'narwhal_ui_gumball_widget_abi',
  'narwhal_ui_hover_highlight_abi',
  'narwhal_ui_hover_highlight_snapshot',
  'narwhal_ui_keymap_policy_abi',
@@ -235,7 +239,10 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/ui_grip_visibility_model.rs', 'tests/ui_grip_visibility_model.rs',
     'src/ui_hover_highlight_snapshot.rs', 'tests/ui_hover_highlight_snapshot.rs',
     'src/ui_sweep_marker_draw_hit.rs',
+    'src/ui_gumball_widget.rs',
     'tests/ui_sweep_marker_draw_hit.rs',
+    'tests/ui_gumball_widget.rs',
+    'tests/data/gumball_widget_golden.json',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
     'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
@@ -522,6 +529,10 @@ lib.narwhal_ui_sweep_marker_abi.argtypes = []
 lib.narwhal_ui_sweep_marker_abi.restype = c.c_uint32
 if lib.narwhal_ui_sweep_marker_abi() != 1:
     raise RuntimeError("ui-core sweep_marker ABI mismatch")
+lib.narwhal_ui_gumball_widget_abi.argtypes = []
+lib.narwhal_ui_gumball_widget_abi.restype = c.c_uint32
+if lib.narwhal_ui_gumball_widget_abi() != 1:
+    raise RuntimeError("ui-core gumball_widget ABI mismatch")
 lib.narwhal_ui_layers_panel_abi.argtypes = []
 lib.narwhal_ui_layers_panel_abi.restype = c.c_uint32
 if lib.narwhal_ui_layers_panel_abi() != 1:

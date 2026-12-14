@@ -22797,15 +22797,6 @@ def _gumball_handles(area, space, region):
         extrude=_extrude_handle_available())
 
 
-def _gumball_projected(handles, region, rv3d):
-    """Each handle paired with its hit-test geometry in region pixels."""
-    out = []
-    for h in handles:
-        out.append((h, [[_project_2d(region, rv3d, p) for p in pl]
-                        for pl in h.hot]))
-    return out
-
-
 #: ``(handles, points, offsets, owners)``: the hot polylines of the last handle list
 #: packed for `selection_core`. `gumball.build_cached` keeps the list's identity
 #: while the widget is unchanged, so a mouse move normally repacks nothing.
@@ -22813,42 +22804,39 @@ _gumball_hot_pack = None
 
 
 def _gumball_native_scored(handles, region, rv3d, mouse):
-    """``(handle, distance)`` per handle from `selection_core`, or None for Python.
+    """``(handle, distance)`` per handle, measured by `selection_core`.
 
-    Rust projects the cached world polylines and measures them in one call, with the
-    same projection as `_project_2d` and the same distance as
-    `gumball.polyline_distance_2d`. Measured per mouse move with a 15-handle widget
-    (after `gumball.build_cached`): 224 us projecting and picking in Python, 43 us here.
+    Rust projects the cached world hot polylines and measures them in one call. A
+    missing or failing query raises `native_selection` refusals by name; there is no
+    Python projection twin (retired at gate 32, A4 #1).
     """
     global _gumball_hot_pack
-    try:
-        import numpy as np
+    import numpy as np
 
-        pack = _gumball_hot_pack
-        if pack is None or pack[0] is not handles:
-            flat, offsets, owners = [], [0], []
-            for index, handle in enumerate(handles):
-                for polyline in handle.hot:
-                    flat.extend(polyline)
-                    offsets.append(len(flat))
-                    owners.append(index)
-            pack = (handles, np.array(flat, dtype=np.float64).reshape(-1, 3),
-                    np.array(offsets, dtype=np.uint64), owners)
-            _gumball_hot_pack = pack
-        distances = native_selection.gumball_polyline_distances(
-            pack[1], pack[2], np.asarray(rv3d.perspective_matrix, dtype=np.float64),
-            region.width, region.height, mouse)
-        if distances is None:
-            return None
-        best = [math.inf] * len(handles)
-        for owner, distance in zip(pack[3], distances.tolist()):
-            if distance < best[owner]:
-                best[owner] = distance
-        return list(zip(handles, best))
-    except native_selection.REFUSALS:
-        raise
-    except Exception:  # noqa: BLE001 -- the Python projection and pick remain the fallback
-        return None
+    pack = _gumball_hot_pack
+    if pack is None or pack[0] is not handles:
+        flat, offsets, owners = [], [0], []
+        for index, handle in enumerate(handles):
+            for polyline in handle.hot:
+                flat.extend(polyline)
+                offsets.append(len(flat))
+                owners.append(index)
+        pack = (handles, np.array(flat, dtype=np.float64).reshape(-1, 3),
+                np.array(offsets, dtype=np.uint64), owners)
+        _gumball_hot_pack = pack
+    distances = native_selection.gumball_polyline_distances(
+        pack[1], pack[2], np.asarray(rv3d.perspective_matrix, dtype=np.float64),
+        region.width, region.height, mouse)
+    best = [math.inf] * len(handles)
+    for owner, distance in zip(pack[3], distances.tolist()):
+        if distance < best[owner]:
+            best[owner] = distance
+    return list(zip(handles, best))
+
+
+def _gumball_pick(handles, region, rv3d, mouse):
+    """The handle at region-pixel `mouse`: Rust distances, Rust choice."""
+    return gumball.pick_scored(_gumball_native_scored(handles, region, rv3d, mouse))
 
 
 def _gumball_hit(area, space, region, mouse_x, mouse_y):
@@ -22856,12 +22844,8 @@ def _gumball_hit(area, space, region, mouse_x, mouse_y):
     _frame, handles = _gumball_handles(area, space, region)
     if not handles:
         return None
-    rv3d = space.region_3d
-    mouse = (mouse_x - region.x, mouse_y - region.y)
-    scored = _gumball_native_scored(handles, region, rv3d, mouse)
-    if scored is not None:
-        return gumball.pick_scored(scored)
-    return gumball.pick(_gumball_projected(handles, region, rv3d), mouse)
+    return _gumball_pick(handles, region, space.region_3d,
+                         (mouse_x - region.x, mouse_y - region.y))
 
 
 def _area_by_pane_key(key):
@@ -22930,8 +22914,7 @@ def _gumball_begin(area, space, region, mouse_x, mouse_y, shift=False, ctrl=Fals
         return False
     origin, plane, size = frame
     rv3d = space.region_3d
-    hit = gumball.pick(_gumball_projected(handles, region, rv3d),
-                       (mouse_x - region.x, mouse_y - region.y))
+    hit = _gumball_pick(handles, region, rv3d, (mouse_x - region.x, mouse_y - region.y))
     if hit is None:
         return False
 
@@ -23191,8 +23174,8 @@ def _gumball_relocate_begin(area, space, region, mouse_x, mouse_y):
     if not handles:
         return None
     origin, plane, _size = frame
-    hit = gumball.pick(_gumball_projected(handles, region, space.region_3d),
-                       (mouse_x - region.x, mouse_y - region.y))
+    hit = _gumball_pick(handles, region, space.region_3d,
+                        (mouse_x - region.x, mouse_y - region.y))
     if hit is None or hit.kind not in (gumball.MOVE, gumball.PLANE, gumball.ROTATE):
         return None
     axes = gumball.plane_axes(plane)
@@ -24903,39 +24886,18 @@ GUMBALL_SOLID_SHADE_MIN = 0.55
 def gumball_solid_triangles(handles, rv3d, active=None):
     """``(positions, colours)`` for the widget's filled parts as seen from `rv3d`.
 
-    Back faces are dropped (the solids are closed, so the front faces are exactly what
-    is visible) and each front face is shaded by ``|n. view|`` between
-    `GUMBALL_SOLID_SHADE_MIN` and 1. Pure apart from reading the view, so the harness
-    can call it.
+    Back-face culling and ``|n . view|`` shading run in Rust
+    (`gumball.shade_solids`); this only reads the view.
     """
-    import math
-
-    pos, col = [], []
     if rv3d is None:
-        return pos, col
+        return [], []
     try:
         persp = bool(rv3d.is_perspective)
         eye = tuple(rv3d.view_matrix.inverted().translation)
-    except Exception:  # noqa: BLE001
-        return pos, col
-    view = _view_direction(rv3d)
-    for h in handles:
-        base = gumball.HIGHLIGHT_COLOR if h.key == active else h.color
-        for p0, p1, p2, n in getattr(h, "solids", ()):
-            if persp:
-                m = [(p0[k] + p1[k] + p2[k]) / 3.0 for k in range(3)]
-                v = [m[k] - eye[k] for k in range(3)]
-            else:
-                v = list(view or (0.0, 0.0, -1.0))
-            vl = math.sqrt(sum(c * c for c in v)) or 1.0
-            facing = -sum(n[k] * v[k] for k in range(3)) / vl
-            if facing <= 0.0:
-                continue                                  # a back face
-            s = GUMBALL_SOLID_SHADE_MIN + (1.0 - GUMBALL_SOLID_SHADE_MIN) * facing
-            c = (base[0] * s, base[1] * s, base[2] * s, base[3])
-            pos.extend((p0, p1, p2))
-            col.extend((c, c, c))
-    return pos, col
+    except Exception:  # noqa: BLE001 -- a view without matrices draws no solids
+        return [], []
+    return gumball.shade_solids(handles, persp, eye, _view_direction(rv3d), active,
+                                GUMBALL_SOLID_SHADE_MIN)
 
 
 def draw_gumball():

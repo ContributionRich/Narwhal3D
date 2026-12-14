@@ -1114,6 +1114,54 @@ uint32_t narwhal_ui_sweep_marker_hit(
     uint64_t handle,
     const NarwhalSweepMarkerHitRequest *request, size_t request_bytes,
     NarwhalSweepMarkerHitReply *out_reply, size_t reply_bytes);
+/* Gumball Widget ABI 1 (A4 #1): widget handle geometry, solid shading and handle
+ * picking. Status: 0 OK, 1 ERR_ARG (null/non-finite/invalid input, no output
+ * written), 3 ERR_SHORT (build only: writes the needed counts, nothing else).
+ * Kinds: 0 move, 1 rotate, 2 scale, 3 origin, 4 plane, 5 extrude, 6 menu. */
+typedef struct NarwhalGumballProportions {
+    double arrow_tip, arc_radius, head_len, head_half, scale_half, plane_at,
+        plane_size, menu_at, menu_radius, extrude_radius, scale_at, extrude_at,
+        arc_span, arc_segments, origin_half, menu_segments, leader_dash;
+} NarwhalGumballProportions;
+typedef struct NarwhalGumballBuildInput {
+    double origin[3], axes[3][3], size, view_dir[3];
+    uint32_t has_view_dir, extrude;
+    double plane_angle_deg;
+    NarwhalGumballProportions proportions;
+} NarwhalGumballBuildInput;
+typedef struct NarwhalGumballHandle {
+    uint32_t kind;
+    int32_t axis;
+    double color[4];
+    uint8_t label[16];
+    uint32_t label_len, draw_first, draw_count, hot_first, hot_count,
+        solid_first, solid_count, reserved;
+} NarwhalGumballHandle;
+typedef struct NarwhalGumballCounts {
+    uint64_t handles, polylines, points, solids;
+} NarwhalGumballCounts;
+typedef struct NarwhalGumballBuildOutput {
+    NarwhalGumballHandle *handles; uint64_t handle_capacity;
+    uint32_t *polyline_ends; uint64_t polyline_capacity;
+    double *points; uint64_t point_capacity;
+    double *solids; uint64_t solid_capacity;
+} NarwhalGumballBuildOutput;
+typedef struct NarwhalGumballShadeView {
+    uint32_t perspective, has_view_dir;
+    double eye[3], view_dir[3], shade_min;
+} NarwhalGumballShadeView;
+uint32_t narwhal_ui_gumball_widget_abi(void);
+uint32_t narwhal_ui_gumball_build(
+    const NarwhalGumballBuildInput *input, const NarwhalGumballBuildOutput *output,
+    NarwhalGumballCounts *counts);
+uint32_t narwhal_ui_gumball_pick(
+    const uint32_t *kinds, const double *distances, uint64_t count,
+    double tolerance_px, double size_px, double menu_radius, double menu_margin_px,
+    double general_px, int64_t *out_index);
+uint32_t narwhal_ui_gumball_shade(
+    const double *tris, const double *colors, uint64_t count,
+    const NarwhalGumballShadeView *view, double *out_positions, double *out_colors,
+    uint64_t *out_count);
 /* Popup Paint & Workspace Bounds ABI 1 (#829): region-local clipped popup
  * decoration snapshots, rectangle intersection/translation, and read-only
  * workspace WINDOW region union. Buffers must be valid, aligned, and pairwise
