@@ -1420,6 +1420,7 @@ impl Session {
                             self.arc_flow,
                             &self.protocol.args,
                             self.normal,
+                            crate::arc::clockwise(&self.protocol),
                         ) {
                             Ok([start, on_arc, end]) => Payload::CreateArc(start, on_arc, end),
                             Err(reason) => {
@@ -3003,6 +3004,10 @@ impl Session {
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Arc) {
+            step =
+                crate::arc::guard_options(next.arc_flow, &self.protocol, &mut next.protocol, step);
+        }
         if self.command == Some(CommandId::Arc) && step.next == Next::Execute {
             if let Some(reprompt) =
                 crate::arc::validate_angle_step(next.arc_flow, &mut next.protocol)

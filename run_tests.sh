@@ -1012,6 +1012,7 @@ BLENDER_SUITES=(
     spike/test_boolean_multiple.py
     spike/test_report141_snap.py
     spike/test_curve_display_copy_explode.py
+    spike/test_typed_object_sets.py
     spike/test_brep_picker_source_cache.py
     spike/test_properties_source_cache.py
     spike/test_polycurve_joint_delete.py
