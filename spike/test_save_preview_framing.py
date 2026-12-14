@@ -48,5 +48,22 @@ with patch.object(ob, "tight_bbox", lambda *a, **k: calls.append(1) or original(
     check(len(calls) == 1 and abs(box.Max.Z - 3.0) < 1e-9,
           "geometry callers still get exact bounds", (len(calls), box.Max.Z))
 
+# A document with more exact solids than the old 16-entry display cache: the second
+# preview reuses every master's display mesh instead of re-meshing all of them.
+many = NarwhalModel()
+for i in range(24):
+    r = kernel.recipe_of(bridge.make_cylinder((3.0 * i, 0, 0), 1, 2))
+    m = ob.from_recipe(r)
+    p = bridge._proxy_from_occt(m)
+    kernel.register_master(p, m)
+    kernel.record_recipe(p, r)
+    many.add_object(p, f"C{i}", 0)
+with tempfile.TemporaryDirectory() as folder:
+    file_preview._render(many, folder)
+    before = dict(bridge.DISPLAY_TESS_STATS)
+    file_preview._render(many, folder)
+meshed = bridge.DISPLAY_TESS_STATS["meshed"] - before["meshed"]
+check(meshed == 0, "a second preview re-meshes no exact solid", meshed)
+
 print("FAILED: " + ", ".join(failures) if failures else "all preview framing checks passed")
 sys.exit(1 if failures else 0)
