@@ -480,8 +480,56 @@ if m is not None:
     check(worst < 1e-9, f"...each round corner is the cone r = z tan(a) about its corner "
                         f"(max {worst:.1e})")
 g, m, msg, _ = run("extrudecrvtapered", [("Prof", SQ)],
-                       ["Prof", "Corners=Smooth"])
-check("not implemented" in (msg or ""), f"Corners=Smooth says so ({msg!r})")
+                       ["Prof", "Corners=Smooth", "DraftAngle=5", "5"])
+ft_sm = ob.face_types(m) if m is not None else {}
+check(m is not None and ob.is_airtight(m) and ft_sm.get("PLANE") == 6
+      and ft_sm.get("BSPLINE") == 4,
+      f"Corners=Smooth (10x10, h=5, draft=5): airtight solid with 6 planes + 4 NURBS blends "
+      f"({ft_sm}; {msg!r})")
+if m is not None:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface  # noqa: E402
+    from OCP.BRepLProp import BRepLProp_SLProps  # noqa: E402
+    from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Plane  # noqa: E402
+    from OCP.gp import gp_Vec  # noqa: E402
+    sm_degs = []
+    max_ang = 0.0
+    max_kn = 0.0
+    checked_seams = 0
+    for f in ob.unique_faces(m):
+        ad = BRepAdaptor_Surface(f)
+        if ad.GetType() != GeomAbs_BSplineSurface:
+            continue
+        sm_degs.append(ad.UDegree())
+        for u_val in (ad.FirstUParameter(), ad.LastUParameter()):
+            p_mid = ad.Value(u_val, 0.5 * (ad.FirstVParameter() + ad.LastVParameter()))
+            # Match adjacent planar side face containing p_mid
+            plane_n = None
+            for pf in ob.unique_faces(m):
+                pad = BRepAdaptor_Surface(pf)
+                if pad.GetType() != GeomAbs_Plane:
+                    continue
+                pln = pad.Plane()
+                if abs(pln.Distance(p_mid)) < 1e-5 and abs(pln.Axis().Direction().Z()) < 0.9:
+                    d_p = pln.Axis().Direction()
+                    plane_n = gp_Vec(d_p.X(), d_p.Y(), d_p.Z())
+                    break
+            if plane_n is not None:
+                checked_seams += 1
+                v0, v1 = ad.FirstVParameter(), ad.LastVParameter()
+                for k in range(5):
+                    v_val = v0 + (v1 - v0) * (k + 0.5) / 5.0
+                    slp = BRepLProp_SLProps(ad, u_val, v_val, 2, 1e-9)
+                    nb = gp_Vec(slp.Normal().X(), slp.Normal().Y(), slp.Normal().Z())
+                    ang = math.atan2(nb.Crossed(plane_n).Magnitude(), abs(nb.Dot(plane_n)))
+                    max_ang = max(max_ang, ang)
+                    d1u, d2u = slp.D1U(), slp.D2U()
+                    kn = abs(d2u.Dot(nb) / d1u.SquareMagnitude())
+                    max_kn = max(max_kn, kn)
+    check(len(sm_degs) == 4 and all(deg >= 3 for deg in sm_degs),
+          f"Corners=Smooth corner faces are single NURBS of degree >= 3 ({sm_degs})")
+    check(checked_seams == 8 and max_ang < 1e-6 and max_kn < 1e-4,
+          f"Corners=Smooth G2 continuity across all 8 blend-to-plane seams "
+          f"(seams={checked_seams}, max_ang={max_ang:.2e}, max_kn={max_kn:.2e})")
 g, m, msg, _ = run("extrudecrvtapered", [("Prof", C5)], ["Prof", f"{H}"])
 check(m is not None and rel(ob.volume(m), math.pi * H * (25 + 5 * (5 - H * math.tan(
     math.radians(5))) + (5 - H * math.tan(math.radians(5))) ** 2) / 3) < 1e-12,

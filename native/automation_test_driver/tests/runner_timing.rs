@@ -330,12 +330,13 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and user_settings (#520) retirement into application_core.
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
+// and ExtrudeCrvTapered Corners=Smooth (#513).
 // and the Plan command GUI suite (spike/test_plan_gui.py, #359).
 // and #299 (Rust retirement of Divide polyline placement arithmetic).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "129dfba914e857c1a73cc2f6091bd3974ff4afcd917f805fcecf91ca01d7de5b";
-const REVIEWED_ADDITIONS: [&str; 100] = [
+    "eeb6c391d9f58f5da773281a9add95541ef6703619eacb85550beaf97631841b";
+const REVIEWED_ADDITIONS: [&str; 101] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -533,6 +534,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_extrude_plan_options.py
 "#,
     r#"    spike/test_extrude_options.py
+"#,
+    r#"    spike/test_extrude_tapered_smooth.py
 "#,
     r#"    spike/test_cage_controllers.py
 "#,
