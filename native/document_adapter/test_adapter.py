@@ -57,11 +57,13 @@ ORIGINALS = {
     "circle_to_nurbs": vars(r3.Circle)["ToNurbsCurve"], "plane_type": r3.Plane,
     "plane_init": vars(r3.Plane)["__init__"], "vector3d_type": r3.Vector3d,
     "vector3d_init": vars(r3.Vector3d)["__init__"], "plane_to_plane": r3.Transform.PlaneToPlane,
+    "arc_type": r3.Arc, "arc_init": vars(r3.Arc)["__init__"], "arc_to_nurbs": r3.NurbsCurve.CreateFromArc,
 }
 
 # ---------------------------------------------------------------- command_core ABI
 NC_OK, NC_STALE, NC_BUSY, NC_CLOSED, NC_DUPLICATE = 0, 4, 5, 7, 8
 POINT, DELETE, HIDE, LOCK, SHOW, UNLOCK, MOVE, LINE, COPY, ROTATE, SCALE, MIRROR, CIRCLE = range(1, 14)
+ARC = 16
 INPUT_ENTER, INPUT_TEXT, TRANSITION_EFFECT = 1, 3, 2
 _Bytes = ctypes.POINTER(ctypes.c_uint8)
 _D3 = ctypes.c_double * 3
@@ -218,6 +220,8 @@ SESSIONS = {
     "scale": lambda rev, names: Native(rev, SCALE, names, ["1,2,0", "2.5"]),
     "mirror": lambda rev, names: Native(rev, MIRROR, names, ["0.3,0.7,0", "2.1,-1.9,0"]),
     "circle": lambda rev, names=None: Native(rev, CIRCLE, None, ["0.1,0.2,0.3", "2.5"]),
+    # Center flow: centre, start (= START, the claim point), then a typed 90 degree sweep.
+    "arc": lambda rev, names=None: Native(rev, ARC, None, ["-0.9,0.2,0.3", "0.1,0.2,0.3", "90"]),
 }
 
 
@@ -384,6 +388,12 @@ def python_circle(center, radius, x=(1.0, 0.0, 0.0), y=(0.0, 1.0, 0.0)):
     return curve
 
 
+def python_arc(start, on_arc, end):
+    """What the Python Arc stores: bridge.make_arc's exact sequence, Arc(start, on, end) then
+    NurbsCurve.CreateFromArc."""
+    return r3.NurbsCurve.CreateFromArc(r3.Arc(r3.Point3d(*start), r3.Point3d(*on_arc), r3.Point3d(*end)))
+
+
 def effect_points(session, capacity=8):
     buffer = (_D3 * capacity)()
     record = Points(1, ctypes.sizeof(Points), session.request, session.effect, 0, 0, buffer, capacity)
@@ -411,6 +421,7 @@ def _plain(entry):
 CALLS = {
     "point": _create("apply_create_point"), "line": _create("apply_create_line"),
     "circle": _create("apply_create_circle"),
+    "arc": _create("apply_create_arc"),
     "copy": lambda a, doc, s, **kw: (ADAPTER.apply_copy_objects, (a, doc.file, *s.args(), doc.owner, "Copy",
                                                                  kw.get("first", 4), kw.get("layer", 1))),
     "delete": _plain("apply_delete_objects"), "mode": _plain("apply_set_mode"),
@@ -522,6 +533,37 @@ class CreateTests(Case):
                 self.assertEqual(g.UserStringCount, 0)
                 session.destroy()
 
+    # #322 Arc: (active CPlane, typed lines). Center flow and StartPoint (three points); every
+    # arc must encode exactly like bridge.make_arc's for the session's own three points.
+    ARCS = ((None, ["-0.9,0.2,0.3", "0.1,0.2,0.3", "90"]), (TILTED, ["0,0", "2,0", "135"]),
+            (SKEW, ["StartPoint", "1,0", "0,1", "-1,0"]))
+
+    def test_exact_arc(self):
+        for cplane, lines in self.ARCS:
+            with self.subTest(cplane=cplane, lines=lines):
+                base, before = self.doc.revision(), len(self.doc.file.Objects)
+                session = Native(base, ARC, None, lines, cplane=cplane)
+                start, on_arc, end = effect_points(session)
+                self.assertEqual(bits(session.point), bits(start))
+                result = applied(self, lambda: self.run_on("arc", session, label="Arc 4", layer=1))
+                (new_id,) = result["added"]
+                self.assertEqual((result["revision"], self.doc.revision()), (base + 1, base + 1))
+                self.assertEqual(result["message"], "Created Arc 4")
+                self.assertEqual(len(self.doc.file.Objects), before + 1)
+                obj = self.doc.file.Objects.FindId(new_id)
+                g = obj.Geometry
+                want = python_arc(start, on_arc, end)
+                self.assertIsInstance(g, r3.NurbsCurve)
+                self.assertEqual(g.Encode(), want.Encode())              # byte-identical to Python's
+                self.assertEqual((g.Degree, g.IsRational, g.IsClosed, g.IsArc()), (2, True, False, True))
+                self.assertEqual((obj.Attributes.Name, obj.Attributes.LayerIndex), ("Arc 4", 1))
+                with tempfile.TemporaryDirectory(prefix="nw-adapter-") as folder:
+                    path = os.path.join(folder, "arc.3dm")
+                    self.assertTrue(self.doc.file.Write(path, 8))
+                    again = r3.File3dm.Read(path).Objects.FindId(new_id).Geometry
+                    self.assertEqual(again.Encode(), want.Encode())    # rational survives reload
+                session.destroy()
+
     def test_unknown_session_makes_no_sdk_call(self):
         session = SESSIONS["point"](self.doc.revision())
         index, calls = self.doc.index(), ADAPTER.sdk_calls()
@@ -618,6 +660,8 @@ class CreateTests(Case):
                 ("plane_type", Plane, "plane_type"), ("plane_init", lambda *a: None, "plane_init"),
                 ("vector3d_type", r3.Point3d, "vector3d_type"), ("vector3d_init", print, "vector3d_init"),
                 ("plane_to_plane", lambda *a: r3.Transform.PlaneToPlane(*a), "plane_to_plane"),
+                ("arc_type", r3.Circle, "arc_type"), ("arc_init", lambda *a: None, "arc_init"),
+                ("arc_to_nurbs", lambda a: r3.NurbsCurve.CreateFromArc(a), "arc_to_nurbs"),
                 ("extra", len, "unknown")):
             with self.subTest(key=key, value=value):
                 with outcome(self, ADAPTER.Refused, pattern):
@@ -631,6 +675,7 @@ class DeliveryTests(Case):
 
     # (family, session, names, first-delivery-must-apply)
     REPEATS = (("point", "point", None), ("line", "line", None), ("circle", "circle", None),
+               ("arc", "arc", None),
                ("copy", "copy", ["Alpha"]),
                ("delete", "delete", ["Alpha"]), ("mode", "hide", ["Alpha"]), ("move", "move", ["Alpha"]),
                ("transform", "rotate", ["Alpha"]), ("transform", "scale", ["Arc"]), ("mirror", "mirror", ["Alpha"]))
@@ -662,6 +707,7 @@ class DeliveryTests(Case):
 
     # (family run, session given to it): each must refuse as "unsupported native effect".
     WRONG = (("line", "point"), ("point", "line"), ("circle", "line"), ("line", "circle"), ("point", "circle"),
+             ("arc", "circle"), ("circle", "arc"),
              ("delete", "point"), ("mode", "point"),
              ("mode", "delete"), ("move", "hide"), ("copy", "move"), ("move", "copy"), ("transform", "move"),
              ("move", "rotate"), ("mirror", "copy"), ("copy", "mirror"), ("transform", "mirror"))

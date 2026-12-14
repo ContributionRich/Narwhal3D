@@ -6165,21 +6165,42 @@ class ArcCmd(Command):
             self._native.close()
             self._native = None
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
-        start, on_arc, end = session.effect_points(reply)
+        if native_document_adapter.configured():
+            # The CREATE_ARC effect runs in native/document_adapter (rhino3dm's own Arc and
+            # NurbsCurve.CreateFromArc, verified byte-for-byte natively); Python keeps only
+            # the Undo record and the display.
+            try:
+                return _keeping_last_created(
+                    ctx, lambda: _NativeEffectCommand._apply_native(self, ctx, reply)), True
+            finally:
+                self._native = None
         try:
-            geom = bridge.make_arc(start, on_arc, end)
-        except ValueError as e:
-            done = session.resolve(reply, native_command.FAILED_OUTCOME,
-                                   _registry_revision(ctx), str(e))
-            self._native.close()
-            self._native = None
+            start, on_arc, end = session.effect_points(reply)
+            try:
+                geom = bridge.make_arc(start, on_arc, end)
+            except ValueError as e:
+                done = session.resolve(reply, native_command.FAILED_OUTCOME,
+                                       _registry_revision(ctx), str(e))
+                return done.message, True
+            _, display_name = ctx.add_geometry(geom, "Arc")
+            done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                                   display_name)
             return done.message, True
-        _, display_name = ctx.add_geometry(geom, "Arc")
-        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
-                               display_name)
-        self._native.close()
-        self._native = None
-        return done.message, True
+        finally:
+            self.on_cancel()
+
+    # native/document_adapter host boundary (`_NativeEffectCommand._apply_native`).
+    _native_ids = "added"
+    _native_moved = True
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        self._made = (ctx.next_name("Arc"), ctx.model.current_layer_index)
+        return module.apply_create_arc(adapter, ctx.model.file, *session.executor_args(reply),
+                                       ctx.model.object_registry_revision()["owner"], *self._made)
+
+    def _native_display(self, ctx, names, done):
+        (obj_id,), (display_name, layer) = done["added"], self._made
+        _show_native_creations(ctx, [(obj_id, display_name)], layer)
 
     def on_cancel(self):
         if self._native is not None:

@@ -37,7 +37,7 @@ from narwhal3d.state import app_state as st  # noqa: E402
 results = []
 PINNED = uuid.UUID.__init__.__code__
 TOOL = 4    # unassigned sys.monitoring tool id (0-2 and 5 are named defaults)
-DISPLAYED = re.compile(r"^(Point|Line|Circle|Copy)\d+$")
+DISPLAYED = re.compile(r"^(Point|Line|Circle|Arc|Copy)\d+$")
 
 
 def check(ok, label, detail=""):
@@ -137,7 +137,7 @@ try:
         model_module.SDK_ORIGINALS, model_module.SDK_ORIGINALS_ERROR = saved_originals, None
     check(refused == "rhino3dm original callables unavailable: AttributeError: stub",
           "missing rhino3dm originals are refused by name", refused)
-    check(bool(saved_originals) and len(saved_originals) == 28,
+    check(bool(saved_originals) and len(saved_originals) == 31,
           "the real rhino3dm yields all 28 original callables", len(saved_originals))
     native_document_adapter.load = load
     native_command.Session.resolve = resolve
@@ -415,8 +415,31 @@ try:
           and obj("Circle11").Geometry.Encode() == circle((1.0, 1.0, 1.0), 2.0).Encode(),
           "the Python Circle finished after Deformable hand-over", st.history[-1])
 
+    # ------------------------------------------------------------ Arc (#322)
+    def arc(start, on_arc, end):
+        """The Python Arc's own stored geometry (bridge.make_arc)."""
+        return bridge.make_arc(start, on_arc, end)
+
+    with forbid(commands.ArcCmd, "Arc"):
+        edit("Arc StartPoint", "Arc", ["StartPoint", "w3,0,0", "w-3,0,0", "w0,3,0"], "Created Arc1",
+             undo="Arc", inserts=1, expect=lambda: {"Arc1": arc((3.0, 0.0, 0.0), (0.0, 3.0, 0.0), (-3.0, 0.0, 0.0))})
+        made = obj("Arc1")
+        g = made.Geometry
+        check(type(g).__name__ == "NurbsCurve" and (g.Degree, g.IsRational, g.IsClosed, g.IsArc())
+              == (2, True, False, True) and g.UserStringCount == 0
+              and made.Attributes.LayerIndex == model.current_layer_index,
+              "Arc: an exact rational quadratic arc (never a polyline) on the current layer, untagged",
+              (type(g).__name__, g.Degree, g.IsRational))
+        edit("Arc Center 90", "Arc", ["w1,1,1", "w4,1,1", "90"], "Created Arc2", undo="Arc", inserts=1)
+        g = obj("Arc2").Geometry
+        check((g.Degree, g.IsRational, g.IsArc()) == (2, True, True)
+              and max(abs(a - b) for a, b in zip(
+                  (g.PointAtEnd.X, g.PointAtEnd.Y, g.PointAtEnd.Z), (1.0, 4.0, 1.0))) < 1e-12,
+              "Arc Center: a typed 90 ends a quarter turn counter-clockwise", str(g.PointAtEnd))
+        unchanged("Esc mid-Arc", "Arc", lambda: [run("Arc", "w1,1,1"), st.cancel()])
+
     for base, lines in (("Point", ["9,9,9"]), ("Line", ["w5,5,5", "w6,5,5"]), ("Circle", ["w5,5,5", "1"]),
-                        ("Copy", ["0,0,0", "7,0,0", ""])):
+                        ("Arc", ["w5,5,5", "w6,5,5", "90"]), ("Copy", ["0,0,0", "7,0,0", ""])):
         # Published natively, then the Python display step raises: Undo's restore path rolls back.
         def act(base=base, lines=lines):
             with patched(ctx, "_make_display_object", failing):
@@ -513,11 +536,17 @@ try:
         return int(obj(name).Attributes.Mode)
 
     with forbid(commands._VisibilityCmd, "visibility command"):
-        history_len = len(st.history)
+        # The transcript keeps its newest 200 lines, so count from a marker, not an index.
+        marker = "-- before Hide --"
+        st.history.append(marker)
+
+        def since_marker():
+            lines = list(st.history)
+            return lines[len(lines) - lines[::-1].index(marker):] if marker in lines else None
         edit("Hide", "Hide", [], "Hide: Hide the selected objects from view.", undo="Hide", select=["Point2"],
-             then=lambda: check(st.history[history_len:] == ["Hide: Hide the selected objects from view."]
+             then=lambda: check(since_marker() == ["Hide: Hide the selected objects from view."]
                                 and mode_of("Point2") == 1, "Hide applied silently (only the start line)",
-                                st.history[history_len:]))
+                                since_marker()))
         ctx.select_by_names([])
         edit("Show", "Show", [], "Showing one hidden object.", undo="Show")
         unchanged("Show with nothing hidden", "Point", lambda: run("Show"), "No objects are hidden.")
