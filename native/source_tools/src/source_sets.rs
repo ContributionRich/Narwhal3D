@@ -96,6 +96,7 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/polygon.rs",
     "native/command_core/src/arc.rs",
     "native/command_core/tests/arc.rs",
+    "native/command_core/src/rectangle.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
