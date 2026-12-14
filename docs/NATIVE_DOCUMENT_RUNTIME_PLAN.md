@@ -217,7 +217,7 @@ Add/Delete (so a new master is pinned at once), one per snapshot, one per claim.
 no key and writes no binding: `_bind`, `_unbind`, `_bind_added`, `_unbind_deleted`, the
 `_entry` rebind, the snapshot stale-unbind loop, `live`, `_claim_bindings`, the owner GC
 callback and the kernel's `bind_object`/`unbind_object`/`copy_object_master` are deleted.
-The `ever` set remains for the Undo restore's object list (slice 3).
+The `ever` set that fed the Undo restore's object list is deleted too (slice 3).
 
 **Refusals.** A publication whose bindings cannot reach the store invalidates the owner and
 is refused by name (`master_bindings_unavailable`). No fallback writes a binding from
@@ -248,8 +248,36 @@ only through qualification, from the same commit as the application core:
    `--fault` builds) and run `test_adapter.py --observer <staged .so>` and `mutate.sh`.
 The core, observer and adapter must all be v2: a v1 index anywhere is refused.
 
-**Next slice.** (3) the history restores bindings for the objects its registry restore
-touched, retiring `ever` and the restore's Python object list.
+**Slice 3 (done).** 3a (#848) added the capture-owned binding-restore delta
+(`binding_restore_delta.rs`). 3b makes it the live Undo/Redo route: `NarwhalModel` restore
+calls `kernel.restore_bindings(masters)`. For a history payload,
+`narwhal_binding_restore_delta_prepare_live_v1` freezes the active domain natively from the
+live bindings, and Python reads the delta and checks its header (token, history, payload).
+`apply_v1` then unbinds every removal and binds each captured object to its pinned, exact
+entry. It refuses `STALE` (14) if the live bindings changed since prepare, if it is given an
+offline delta, or if it is applied a second time. `release_v1` always runs.
+
+A failed command's rollback scope uses `narwhal_master_rollback_restore_v1` with
+`whole == 2`, which restores every live binding with no host list. The `ever` set,
+`_HistoryMasters.restore_objects` and `MasterRollback.restore_objects` are deleted; the
+ledger records the two routes as retired. A route without the native delta refuses by
+name (`binding_restore_delta_route_unavailable`). There is no fallback.
+
+Proof: the edit chain stays SHA256-identical across Undo x6 and Redo x6. Rust tests cover
+live apply, stale, double apply, offline and released tokens, and `rollback_bindings`.
+Mutants go red when the delta is never applied, is applied after release, has its header
+unchecked, has a refusal swallowed, has its removals skipped or its stale check disabled,
+or when `ever` is reintroduced.
+
+**Step 5 (next).**
+1. File Open and File New become native-owned document switches: application_core takes
+   the binding owner from the opened document's registry, so Python makes no claim.
+2. Delete the remaining binding glue: `_BINDINGS`/`_binding_kernel`'s owner weakref and
+   claim, `_publish_snapshot_masters`, `rebind_object_masters` and the kernel's
+   `set_binding_owner` call.
+3. Shadow-evaluate S4's flip criteria, then make the native writer the default, with
+   `document_writer = rhino3dm` kept as the revert.
+4. S5 waits for Windows VM qualification of the same path.
 
 ## S5 (later)
 

@@ -150,7 +150,9 @@ ptrdiff_t narwhal_selection_state_json(const uint8_t *input, size_t length,
  * many (`freed` may be NULL). A history adopts a COPY of an open scope's capture when
  * a pre-command baseline becomes a record's `before` (`take_masters` with `rollback`);
  * the scope stays its command's. A history capture used here -> 13. At most 4096
- * open scopes (5, limit).
+ * open scopes (5, limit). restore_v1 with whole == 2 (keys/objects empty) returns
+ * every LIVE object binding to the capture natively -- objects bound since are
+ * unbound -- with no host object list (A1 slice 3b).
  */
 int32_t narwhal_master_rollback_take_v1(uint64_t *token);
 int32_t narwhal_master_rollback_restore_v1(uint64_t token, uint32_t whole,

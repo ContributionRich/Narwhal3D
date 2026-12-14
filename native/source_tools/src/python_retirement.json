@@ -4841,6 +4841,59 @@
         ]
       },
       "issue": 303
+    },
+    {
+      "id": "binding-restore-history-object-list",
+      "python_file": "narwhal3d/native_history.py",
+      "symbols": [
+        "_HistoryMasters.restore_objects"
+      ],
+      "bytes": 205,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/binding_restore_delta.rs narwhal_binding_restore_delta_prepare_live_v1 / narwhal_binding_restore_delta_apply_v1 (master_store.rs Store::apply_binding_delta)",
+      "status": "retired",
+      "reachable": "none: model.NarwhalModel._restore_objects calls kernel.restore_bindings, which calls _HistoryMasters.restore_bindings (native delta) and refuses by name without it",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/tests/binding_restore_delta.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "spike/test_native_master_store.py: delta prepared/read/released but never applied RED",
+          "spike/test_native_master_store.py: delta applied against a released (stale) token RED",
+          "spike/test_native_master_store.py: `_BINDINGS` `ever` set reintroduced in model.py RED (test_host_binding_set_is_retired)",
+          "native/application_core/src/master_store.rs apply_binding_delta removals skipped: live_delta_restores_the_capture_exactly_and_once RED",
+          "native/application_core/src/master_store.rs apply_binding_delta STALE basis check disabled: live_delta_refuses_stale_bindings_and_offline_deltas RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 slice 3b: the host `ever` set (every UUID published in the process, model.py `_BINDINGS['ever']`) and the object-list restore routes it fed are deleted. Undo/Redo returns every live binding to the record's capture through application_core's capture-owned delta (prepare_live_v1 freezes the active domain natively from the live bindings, read_v1, apply_v1 refusing STALE, release_v1); a failed-command rollback uses narwhal_master_rollback_restore_v1 whole == 2. No host object list, no fallback: a route without the native delta refuses by name (binding_restore_delta_route_unavailable / binding_restore_delta_unavailable)."
+    },
+    {
+      "id": "binding-restore-rollback-object-list",
+      "python_file": "narwhal3d/kernel/__init__.py",
+      "symbols": [
+        "MasterRollback.restore_objects"
+      ],
+      "bytes": 268,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/master_store.rs Store::rollback_bindings via narwhal_master_rollback_restore_v1 whole == 2",
+      "status": "retired",
+      "reachable": "none: a failed-command rollback reaches MasterRollback.restore_bindings, which takes no host object list",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/tests/binding_restore_delta.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "spike/test_native_master_store.py: rollback restore_bindings returns 0 without the native call RED",
+          "native/application_core/src/master_store.rs rollback_bindings leaves live bindings: rollback_bindings_returns_every_live_binding_natively RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 slice 3b: the host `ever` set (every UUID published in the process, model.py `_BINDINGS['ever']`) and the object-list restore routes it fed are deleted. Undo/Redo returns every live binding to the record's capture through application_core's capture-owned delta (prepare_live_v1 freezes the active domain natively from the live bindings, read_v1, apply_v1 refusing STALE, release_v1); a failed-command rollback uses narwhal_master_rollback_restore_v1 whole == 2. No host object list, no fallback: a route without the native delta refuses by name (binding_restore_delta_route_unavailable / binding_restore_delta_unavailable)."
     }
   ]
 }
