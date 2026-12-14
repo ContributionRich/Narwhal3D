@@ -4,6 +4,8 @@ pub mod checks;
 pub mod fetch_locked;
 pub mod gate_runner;
 pub mod geometry_artifact_receipt;
+pub mod linux_assemble;
+pub mod linux_release;
 pub mod pdf_bundle;
 pub mod pe_appicon;
 pub mod policy;
@@ -14,6 +16,7 @@ pub mod python_sdk;
 pub mod registry_mutations;
 mod strict_json;
 pub mod ui_asset_admission;
+pub mod ui_core_probe;
 pub mod ui_export_orchestrator;
 pub mod ui_offline_package;
 pub mod windows_assemble;
@@ -1496,6 +1499,9 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             request["name"].as_str().ok_or("probe name missing")?
         )?),
         "pdf_bundle" => pdf_bundle::dispatch(request)?,
+        "linux_abi_probe" => linux_release::abi_probe_child(request)?,
+        "ui_core_probe" => ui_core_probe::probe(request)?,
+        "ui_core_probe_child" => ui_core_probe::probe_child(request)?,
         "ui_offline_package" => ui_offline_package::dispatch(request)?,
         "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
         "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,

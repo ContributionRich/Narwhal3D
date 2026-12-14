@@ -22,16 +22,14 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_pure_core as gate
 import build_linux_native as linux_build
 import build_macos_native as mac_build
-import assemble_linux_release as linux_assemble
 import assemble_macos_release as mac_assemble
-import verify_linux_release as linux_verify
 
 
 ROUND23_ADDED_EXPORTS = tuple("narwhal_pure_core_"+name for name in ('vector_encode_v1', 'vector_len_v1', 'vector_copy_v1', 'vector_free_v1', 'vector_validate_v1', 'dxf_owned_abi_version', 'dxf_owned_colors', 'dxf_owned_units', 'dxf_owned_capacity', 'dxf_owned_encode', 'tween_plan_v1', 'tween_knots_v1', 'tween_lengths_v1'))
@@ -195,68 +193,6 @@ class PackageTests(unittest.TestCase):
                     linux_build.main()
             self.assertFalse((output / "bin/libnarwhal_pure_core.so").exists())
 
-    def test_linux_assembler_rejects_parser_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            for name in linux_assemble.NATIVE_COMPONENTS:
-                (directory / name).write_bytes(b"fixture")
-                (directory / name).chmod(0o755)
-            (directory / "narwhal-welcome").write_bytes(b" ".join((
-                b"--runtime is required", b"--bootstrap is required", b"NARWHAL3D_WELCOME_REQUEST",
-                b"NARWHAL3D_VERSION", b"releases?per_page=20", b"download sha256 does not match",
-                b"could not atomically replace current AppImage")))
-            doc = directory / "narwhal-document-core"
-            import verify_document_core
-            manifest = {"artifacts": [{"platform": "linux-x86_64", "size": doc.stat().st_size,
-                                      "sha256": linux_assemble.sha256_file(doc)}], "source_aggregate_sha256": "fixture"}
-            with patch.object(verify_document_core, "verify_directory", return_value=manifest), \
-                    patch.object(linux_assemble, "probe_supervisor_memory"), \
-                    patch.object(linux_assemble, "scan_runtime_glibc", return_value=((2, 28), "fixture")), \
-                    patch.object(linux_assemble, "probe_native_library_abi", return_value=1), \
-                    patch.object(linux_assemble, "probe_pure_core_parser", side_effect=ValueError("parser refused")):
-                with self.assertRaisesRegex(linux_assemble.ReleaseError, "parser refused"):
-                    linux_assemble.validate_native_components(directory, directory, directory)
-
-    def test_linux_verifier_executes_adjacent_parser(self):
-        with patch.object(linux_verify, "probe_pure_core_parser", side_effect=ValueError("parser refused")) as probe:
-            with self.assertRaisesRegex(linux_verify.VerificationError, "parser refused"):
-                linux_verify.verify_native_library_abis(Path("app"), Path("python"), {"ENV": "value"})
-            probe.assert_called_once_with(Path("app/narwhal3d/native/libnarwhal_pure_core.so"),
-                                          Path("python"), env={"ENV": "value"})
-
-    def test_linux_manifest_requires_parser_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            app = root / linux_verify.APP_ROOT_RELATIVE
-            runtime, adjacent = app / linux_verify.NATIVE_COMPONENT_RELATIVE, app / "narwhal3d/native"
-            runtime.mkdir(parents=True)
-            adjacent.mkdir(parents=True)
-            records = {"required_glibc": "2.28"}
-            for name in linux_verify.NATIVE_COMPONENTS:
-                file = runtime / name
-                file.write_bytes(name.encode())
-                records[name] = {"size": file.stat().st_size, "sha256": linux_verify.sha256_file(file)}
-                if name in linux_verify.PACKAGED_ACCELERATORS:
-                    (adjacent / name).write_bytes(file.read_bytes())
-            for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items():
-                records[name]["abi"] = abi
-            records["libnarwhal_application_core.so"].update(history_abi=1, exports=list(linux_verify.APPLICATION_CORE_EXPORTS))
-            records["narwhal-welcome"]["launch_contract"] = 1
-            pure = records["libnarwhal_pure_core.so"]
-            pure.update(gate.PURE_CORE_PARSE_IDENTITY)
-            observer = adjacent / "document-observer"
-            observer.mkdir()
-            (observer / "_narwhal_document_observer.so").write_bytes(b"observer")
-            (observer / "build.json").write_text("{}\n")
-            records["document-observer"] = {"sha256": linux_verify.sha256_file(observer / "_narwhal_document_observer.so"),
-                                            "qualification": "fixture"}
-            linux_verify.verify_native_manifest(root, records)
-            for key in ("parse_abi", "parser_exports", "reply_bytes"):
-                saved = pure.pop(key)
-                with self.assertRaisesRegex(linux_verify.VerificationError, "parser"):
-                    linux_verify.verify_native_manifest(root, records)
-                pure[key] = saved
-            linux_verify.verify_native_manifest(root, records)
 
     def test_macos_package_executes_runtime_parser(self):
         with patch.object(mac_assemble, "probe_pure_core_parser", side_effect=ValueError("parser refused")) as probe:
@@ -275,8 +211,6 @@ class PackageTests(unittest.TestCase):
         script = (ROOT / "scripts/build_windows_preview.ps1").read_text()
         # Built and packaged pure cores both pass the Rust Windows identity/probe gate.
         self.assertEqual(script.count("@('windows-release', 'identity', 'pure-core', $PureCoreTarget)"), 2)
-        self.assertIn("libnarwhal_ui_core.so", linux_verify.NATIVE_COMPONENTS)
-        self.assertIn("libnarwhal_application_core.so", linux_verify.NATIVE_COMPONENTS)
 
 
 class RetirementPackageTests(unittest.TestCase):
@@ -316,8 +250,6 @@ class RetirementPackageTests(unittest.TestCase):
     def test_linux_entrypoints_and_source_gate_refuse_retirement_failure(self):
         for module,method in (
             (linux_build,"test_linux_build_refuses_before_staging"),
-            (linux_assemble,"test_linux_assembler_rejects_parser_failure"),
-            (linux_verify,"test_linux_verifier_executes_adjacent_parser"),
         ):
             with self.subTest(module=module.__name__): self.assert_entrypoint_refuses(module,method)
         with patch.object(gate,"probe_pure_core_parser",return_value=gate.PURE_CORE_PARSE_IDENTITY), \
@@ -326,9 +258,7 @@ class RetirementPackageTests(unittest.TestCase):
             probe.assert_called_once()
 
     def test_required_probe_bypass_mutants_turn_refusal_tests_red(self):
-        cases = ((linux_build,"main","test_linux_build_refuses_before_staging"),
-                 (linux_assemble,"validate_native_components","test_linux_assembler_rejects_parser_failure"),
-                 (linux_verify,"verify_native_library_abis","test_linux_verifier_executes_adjacent_parser"))
+        cases = ((linux_build,"main","test_linux_build_refuses_before_staging"),)
         for module,function,method in cases:
             class Bypass(ast.NodeTransformer):
                 def visit_Call(self,node):
@@ -341,7 +271,6 @@ class RetirementPackageTests(unittest.TestCase):
             with self.subTest(module=module.__name__), patch.object(module,function,namespace[function]), redirect_stdout(io.StringIO()):
                 with self.assertRaises(AssertionError): self.assert_entrypoint_refuses(module,method)
             self.assert_entrypoint_refuses(module,method)
-
 
 
 ROUND23_NATIVE_FILES = {
@@ -762,8 +691,6 @@ class GuardMutationTests(unittest.TestCase):
         # Mutate copied function ASTs in memory: no live source/bytecode writes.
         cases = (
             (linux_build, "main", "probe_pure_core_parser", PackageTests, "test_linux_build_refuses_before_staging"),
-            (linux_assemble, "validate_native_components", "probe_pure_core_parser", PackageTests, "test_linux_assembler_rejects_parser_failure"),
-            (linux_verify, "verify_native_library_abis", "probe_pure_core_parser", PackageTests, "test_linux_verifier_executes_adjacent_parser"),
             (mac_assemble, "verify_pure_core", "probe_pure_core_parser", PackageTests, "test_macos_package_executes_runtime_parser"),
         )
         for module, function, probe, case, method in cases:
@@ -793,9 +720,7 @@ class JointAdmissionTests(unittest.TestCase):
         import source_tools
         self.assertIn(name, source_tools.NATIVE_FILES)
         self.assertIn(name, source_tools.REQUIRED)
-        for module, function in ((linux_build, "main"),
-                                 (linux_assemble, "validate_native_components"),
-                                 (linux_verify, "verify_native_library_abis")):
+        for module, function in ((linux_build, "main"),):
             tree = ast.parse(inspect.getsource(getattr(module, function)))
             calls = [node.func.id for node in ast.walk(tree)
                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]

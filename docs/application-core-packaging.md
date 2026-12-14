@@ -67,13 +67,13 @@ No table regeneration, new dependency versions or license-source edits were made
 - `scripts/build_linux_native.py`
 - `scripts/build_macos_native.py`
 - `scripts/build_windows_preview.ps1`
-- `scripts/assemble_linux_release.py`
+- `native/source_tools/src/linux_assemble.rs` (formerly `scripts/assemble_linux_release.py`)
 - `scripts/assemble_macos_release.py`
 - `native/source_tools/src/windows_assemble.rs` (formerly `scripts/assemble_windows_release.py`)
-- `scripts/verify_linux_release.py`
+- `native/source_tools/src/linux_release.rs` (formerly `scripts/verify_linux_release.py`)
 - `native/source_tools/src/windows_release.rs` (formerly `scripts/verify_windows_release.py`)
 - `scripts/test_release_application_core.py` (new focused host tests/mutations)
-- `spike/test_package_completeness.py`
+- `native/source_tools/src/linux_release_tests.rs` (formerly `spike/test_package_completeness.py` and `spike/test_linux_release.py`)
 - `spike/test_windows_release.py` (adjacent-DLL expected set only)
 - `docs/application-core-packaging.md` (this document)
 
@@ -94,9 +94,7 @@ python3 -B scripts/test_release_application_core.py -v
 python3 -B scripts/test_release_application_core.py --mutation-check
 python3 -B scripts/test_release_packages.py
 python3 -B scripts/test_release_automation.py
-python3 -B spike/test_package_completeness.py
-python3 -B scripts/assemble_linux_release.py --self-check
-python3 -B scripts/verify_linux_release.py --self-check
+scripts/source_tools.sh linux-release self-check
 scripts/source_tools.sh windows-release self-check
 python3 -B spike/test_windows_release.py
 ```

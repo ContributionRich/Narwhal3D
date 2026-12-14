@@ -120,19 +120,23 @@ scripts/source_tools.sh fetch-locked \
 REVISION=$(git rev-parse HEAD)
 EPOCH=$(git show -s --format=%ct HEAD)
 
-python3 scripts/assemble_linux_release.py \
+scripts/source_tools.sh linux-release assemble \
   --version 0.4.7 \
   --source-revision "$REVISION" \
   --source-date-epoch "$EPOCH" \
   --source-root . \
+  --sdk-source stock \
+  --sdk-build tools/rhino3dm-sdk \
   --runtime-dir tools/blender-patched \
   --native-components-dir runtime/linux-x86_64/bin \
+  --pdf-renderer-dir artifacts/pdf-renderer \
   --document-core-artifacts artifacts/document-core \
+  --exact-save-helper-dir artifacts/exact-save \
   --appimagetool ~/.cache/narwhal3d/artifacts/appimagetool-x86_64.AppImage \
   --appimage-runtime ~/.cache/narwhal3d/artifacts/runtime-x86_64 \
   --output-dir dist
 
-python3 scripts/verify_linux_release.py \
+scripts/source_tools.sh linux-release verify \
   dist/Narwhal_3D-0.4.7-x86_64.AppImage \
   --expected-version 0.4.7 \
   --expected-source-revision "$REVISION" \

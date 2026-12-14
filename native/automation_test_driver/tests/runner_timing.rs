@@ -233,7 +233,7 @@ fn actual_producer_append_and_exit_mutants_are_red_then_restored_green() {
     assert_eq!(runner(), source, "shared producer bytes changed");
 }
 
-const PREFLIGHTS: [(&str, &str); 4] = [
+const PREFLIGHTS: [(&str, &str); 3] = [
     (
         "preflight: exact native provenance",
         "spike/test_native_runtime_provenance.py",
@@ -245,10 +245,6 @@ const PREFLIGHTS: [(&str, &str); 4] = [
     (
         "preflight: Windows build contracts",
         "spike/test_windows_build.py",
-    ),
-    (
-        "preflight: Linux release contracts",
-        "spike/test_linux_release.py",
     ),
 ];
 // Reviewed full dispatch and suite-array identity, including Windows dialog contracts
@@ -347,7 +343,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
 // gate32: Windows release self-check now runs the Rust source_tools port.
 const REVIEWED_DISPATCH_SHA: &str =
-    "ec35a9a7c190caa9f975855e24e2ba587eb5b2b5ad5dd9423ce23fff92f3d552";
+    "36a6c96e23457dab8b09fc93edf01c78be2691801a17ce6cdbbd40b6a3c71556";
 const REVIEWED_ADDITIONS: [&str; 119] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
@@ -693,7 +689,30 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 29] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 32] = [
+    // gate32: Linux release assembler/verifier ported to Rust (source_tools linux-release);
+    // its self-check covers both, and the completeness/preflight suites are Rust tests.
+    (
+        r#"run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
+"#,
+        r#"run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
+"#,
+    ),
+    (
+        r#"    "$PYTHON" spike/test_ui_core_gate.py
+run "packaging: public-tree audit""#,
+        r#"    "$PYTHON" spike/test_ui_core_gate.py
+run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self-check
+run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_completeness.py
+run "packaging: public-tree audit""#,
+    ),
+    (
+        r#"-B spike/test_windows_build.py
+gate_group source-tools"#,
+        r#"-B spike/test_windows_build.py
+run "preflight: Linux release contracts" "$PYTHON" -B spike/test_linux_release.py
+gate_group source-tools"#,
+    ),
     // gate32: Windows release assembler/verifier ported to Rust (source_tools windows-release).
     (
         r#"run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check

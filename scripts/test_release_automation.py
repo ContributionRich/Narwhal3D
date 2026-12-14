@@ -12,8 +12,6 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import assemble_linux_release as linux
-import verify_linux_release as linux_verify
 import build_linux_native as builder
 
 
@@ -33,9 +31,6 @@ class AutomationPackaging(unittest.TestCase):
         return dict(suite="exact Cap startup", exact_faces=3, closed=True,
                     recipe_verified=True, supervised=True, shifted_cone=True)
 
-    def test_builder_produces_every_required_native_component(self):
-        self.assertEqual(set(linux.NATIVE_COMPONENTS),
-                         {name for names in builder.COMPONENTS.values() for name in names})
 
     def test_geometry_join_probe_refuses_missing_capability_exports_and_semantics(self):
         semantics = dict(suite="exact Join startup", exact_faces=3, closed=True,
@@ -115,34 +110,6 @@ class AutomationPackaging(unittest.TestCase):
             receipt.write_text(json.dumps(record))
             self.assertEqual(builder.verify_geometry_core_source(root, root), record)
 
-    def test_geometry_manifest_requires_current_sources_and_join_semantics(self):
-        record = dict(source_inputs=builder.geometry_source_inventory(ROOT),
-            geometry_core=dict(abi=4, capabilities=8191, exports=list(builder.GEOMETRY_CORE_EXPORTS),
-                join_semantics=dict(suite="exact Join startup", exact_faces=3, closed=True,
-                                    operand_count=3, recipe_verified=True), cap_semantics=self.cap_semantics()))
-        linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": record})
-        for key in ("source_inputs", "geometry_core"):
-            damaged = dict(record)
-            del damaged[key]
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": damaged})
-        for damaged_probe in (
-                dict(record["geometry_core"],
-                     cap_semantics=dict(self.cap_semantics(), shifted_cone=False)),
-                dict(record["geometry_core"], capabilities=511),
-                dict(record["geometry_core"],
-                     join_semantics=dict(record["geometry_core"]["join_semantics"], operand_count=2))):
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_geometry_core_manifest(
-                    {"libnarwhal_geometry_core.so": dict(record, geometry_core=damaged_probe)})
-        linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": record})
-
-    def test_manifest_sets_include_library_and_unix_server(self):
-        for module in (linux, linux_verify):
-            self.assertIn("libnarwhal_automation.so", module.NATIVE_COMPONENTS)
-            self.assertIn("narwhal-automation", module.NATIVE_COMPONENTS)
-            self.assertEqual(module.NATIVE_LIBRARY_ABIS["libnarwhal_automation.so"], ("narwhal_workflow_abi", 1))
-        self.assertEqual(linux.NATIVE_COMPONENTS, linux_verify.NATIVE_COMPONENTS)
 
     def test_installed_libraries_resolve_on_all_three_platforms(self):
         load = resolver()

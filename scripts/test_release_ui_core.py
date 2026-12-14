@@ -6,7 +6,6 @@ bytes. Mutation checks run in memory, never modifying application/native sources
 """
 import ast
 import copy
-import ctypes
 import inspect
 import io
 import json
@@ -14,21 +13,19 @@ from pathlib import Path
 import re
 
 import struct
-import subprocess
 import sys
 import tempfile
 import textwrap
 import tomllib
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import build_linux_native as common
 import build_macos_native as mac_build
-import assemble_linux_release as linux
-import verify_linux_release as linux_verify
 import assemble_macos_release as mac
 from source_tools import AuditError
+from check_pure_core import PURE_CORE_PARSE_IDENTITY
 
 ROOT = Path(__file__).resolve().parents[1]
 SO, DYLIB, DLL = "libnarwhal_ui_core.so", "libnarwhal_ui_core.dylib", "narwhal_ui_core.dll"
@@ -201,153 +198,14 @@ IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88
             "transcript_request_bytes": 40, "transcript_reply_bytes": 56, "exports": list(EXPORTS)}
 
 
-def add_transcript_fixture(lib, transcript=1, capabilities=7, request_bytes=40, reply_bytes=56, transcript_fault=""):
-    """Fixed binary smoke witness, not the application parser or transcript adapter."""
-    payload = struct.pack("<8I", 2, 3, 65, 0, 0x1f40b, 2, 0xd800, 66)
-    state = dict(owner=False, revision=0, lines=0, token=False)
-    lib.transcript_calls = []
-    lib.narwhal_transcript_abi = lambda: transcript
-    lib.narwhal_transcript_capabilities = lambda: capabilities
-
-    def apply(handle, request, request_size, data, length, output, output_size):
-        if request_size != request_bytes or output_size != reply_bytes:
-            return 0 if transcript_fault == "accept-sizes" else 1
-        r, out = request._obj, output._obj
-        lib.transcript_calls.append(r.op)
-        if transcript_fault == "apply":
-            return 1
-        if r.op == 0:
-            assert (handle, r.flags, r.revision, r.a, r.b, r.c, length) == (0, 2, 0, 4, 0, 0, 0)
-            state.update(owner=True, revision=1, lines=0, token=False)
-        else:
-            assert state["owner"] and handle == 19 and r.revision == state["revision"] and r.flags == 0
-            if r.op == 1:
-                assert ctypes.string_at(data, length) == payload
-                state.update(revision=2, lines=0 if transcript_fault == "append" else 2)
-            else:
-                assert (r.op, r.a, r.b, r.c, length) == (4, 0, 2, 1, 0)
-                state["token"] = True
-                out.token, out.count, out.bytes, out.kind = 23, 2, len(payload), 1
-                if transcript_fault == "huge-bytes": out.bytes = 2**63
-                if transcript_fault == "count": out.count = 0
-        out.handle, out.revision, out.len = 19, state["revision"], state["lines"]
-        if transcript_fault == "owner": out.handle = 0
-        if transcript_fault == "revision": out.revision = 0
-        return 0
-
-    def read(handle, token, revision, output, capacity, needed):
-        assert (handle, token, revision, capacity) == (19, 23, 2, len(payload)) and state["token"]
-        needed._obj.value = len(payload) + (1 if transcript_fault == "needed" else 0)
-        ctypes.memmove(output, payload, len(payload))
-        if transcript_fault == "bytes": output[0] = 99
-        return 1 if transcript_fault == "read" else 0
-
-    def release(handle, token):
-        assert (handle, token) == (19, 23) and state["token"]
-        state["token"] = transcript_fault == "leak"
-        return 1 if transcript_fault == "release" else 0
-
-    def close(handle):
-        assert handle == 19 and state["owner"]
-        state.update(owner=False, lines=0, token=False)
-        return 1 if transcript_fault == "close" else 0
-
-    def stats(output, count):
-        assert count == 4
-        output[:] = (int(state["owner"]), int(state["token"]),
-                     5 if state["lines"] else 0, len(payload) if state["token"] else 0)
-        return 1 if transcript_fault == "stats" else 0
-
-    lib.narwhal_transcript_apply = apply
-    lib.narwhal_transcript_read = read
-    lib.narwhal_transcript_release = release
-    lib.narwhal_transcript_close = close
-    lib.narwhal_transcript_stats = stats
-    return lib
-
-
-def add_content_fixture(lib, abi=1, fault=""):
-    lib.narwhal_ui_content_abi = lambda: abi
-    def read(op, source, length, output, capacity, needed):
-        if op != 4:
-            return 0 if fault == "unknown-op" else 1
-        assert ctypes.string_at(source, length) == b'{"rows":{"t":"tuple","v":[]}}'
-        expected = b'{"t":"tuple","v":[]}'
-        needed._obj.value = len(expected) + (1 if fault == "size" else 0)
-        if output is not None:
-            ctypes.memmove(output, expected, len(expected))
-            if fault == "bytes": output[0] = b'X'
-        return 1 if fault == "status" else 0
-    lib.narwhal_ui_content_read = read
-    return lib
-
-
-def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, read=0, close=0,
-                 transcript=1, capabilities=7, request_bytes=40, reply_bytes=56, transcript_fault=""):
-    lib = types.SimpleNamespace(**{name: lambda *args: 0 for name in EXPORTS})
-    lib.narwhal_editor_abi = lambda: editor
-    lib.narwhal_popup_abi = lambda: popup
-    lib.edits = 0
-    def edit(handle, op, value, flags, text, length, output, size):
-        lib.edits += 1
-        if size != state_bytes:
-            return 1
-        state = output._obj
-        state.handle, state.revision, state.text_revision, state.length = 7, 1, 1, length
-        return edit_status
-    def read_text(handle, revision, start, output, count):
-        output[0] = 65
-        return read
-    lib.narwhal_editor_edit = edit
-    lib.narwhal_editor_read = read_text
-    lib.narwhal_editor_close = lambda handle: close
-    add_transcript_fixture(lib, transcript, capabilities, request_bytes, reply_bytes, transcript_fault)
-    add_content_fixture(lib)
-    lib.narwhal_ui_glyph_abi = lambda: 1
-    lib.narwhal_ui_grid_render_abi = lambda: 1
-    lib.narwhal_ui_sidebar_layout_abi = lambda: 1
-    lib.narwhal_ui_snap_marker_abi = lambda: 1
-    lib.narwhal_ui_picture_ghost_abi = lambda: 1
-    lib.narwhal_ui_preview_pass_abi = lambda: 1
-    lib.narwhal_ui_grip_visibility_abi = lambda: 1
-    lib.narwhal_ui_hover_highlight_abi = lambda: 1
-    lib.narwhal_ui_popup_paint_abi = lambda: 1
-    lib.narwhal_ui_keymap_policy_abi = lambda: 1
-    lib.narwhal_ui_cmdbar_abi = lambda: 1
-    lib.narwhal_ui_completion_abi = lambda: 1
-    lib.narwhal_ui_curve_pass_abi = lambda: 1
-    lib.narwhal_ui_library_panel_abi = lambda: 1
-    lib.narwhal_ui_statusbar_abi = lambda: 1
-    lib.narwhal_ui_object_properties_abi = lambda: 1
-    lib.narwhal_ui_grid_settings_abi = lambda: 1
-    lib.narwhal_ui_orbit_pivot_abi = lambda: 1
-    lib.narwhal_ui_rebuild_popup_abi = lambda: 1
-    lib.narwhal_ui_report_panel_abi = lambda: 1
-    lib.narwhal_ui_sweep_marker_abi = lambda: 1
-    lib.narwhal_ui_layers_panel_abi = lambda: 1
-    lib.narwhal_ui_pointer_abi = lambda: 1
-    lib.narwhal_ui_text_layout_abi = lambda: 1
-    lib.narwhal_ui_theme_abi = lambda: 1
-    lib.narwhal_ui_ai_panel_abi = lambda: 1
-    lib.narwhal_ui_nav_abi = lambda: 1
-    lib.narwhal_ui_toolbar_abi = lambda: 1
-    lib.narwhal_ui_viewport_chrome_abi = lambda: 1
-    lib.narwhal_ui_selection_gesture_abi = lambda: 1
-    for name in missing:
-        delattr(lib, name)
-    return lib
-
-
-def execute_probe(command, **kwargs):
-    """Execute production probe text only, with CDLL patched by the caller."""
-    index = command.index("-c")
-    output = io.StringIO()
-    with patch.object(sys, "argv", ["-c", *command[index + 2:]]), patch.object(sys, "stdout", output):
-        try:
-            exec(compile(command[index + 1], "ui-core-probe", "exec"), {})
-        except Exception as error:
-            raise subprocess.CalledProcessError(1, command, stderr=str(error)) from error
-    return types.SimpleNamespace(stdout=output.getvalue())
+def ui_rpc(ok):
+    """Stand-in for the native ui_core_probe transport: admits or refuses."""
+    def call(op, **arguments):
+        assert op == "ui_core_probe" and set(arguments) == {"library", "environment"}, (op, arguments)
+        if ok:
+            return dict(IDENTITY)
+        raise AuditError("ui-core popup ABI mismatch")
+    return call
 
 
 def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1, viewport_chrome=1, object_properties=1, grid_settings=1, orbit_pivot=1, rebuild_popup=1, report_panel=1, snap_marker=1, picture_ghost=1, preview_pass=1, grip_visibility=1, hover_highlight=1, sweep_marker=1, popup_paint=1, selection_gesture=1, layers_panel=1, pointer=1):
@@ -446,11 +304,6 @@ class UiPackaging(unittest.TestCase):
         self.assertEqual(common.UI_CORE_IDENTITY, IDENTITY)
         self.assertEqual(common.COMPONENTS["ui_core"], (SO,))
         self.assertEqual(mac_build.COMPONENTS["ui_core"], (DYLIB,))
-        for module in (linux, linux_verify):
-            self.assertIn(SO, module.NATIVE_COMPONENTS)
-            self.assertIn(SO, module.PACKAGED_ACCELERATORS)
-        for relative in ("runtime/linux-x86_64/bin/" + SO, "narwhal3d/native/" + SO):
-            self.assertIn("usr/lib/narwhal3d/" + relative, linux_verify.REQUIRED_PATHS)
 
     def test_required_host_sources_and_retired_data_fixture(self):
         """Hostloader + the three native host_ui31 files are required public
@@ -477,17 +330,6 @@ class UiPackaging(unittest.TestCase):
         # The retired Python DATA fixture must NOT be in the public test set.
         self.assertNotIn("spike/test_ui_core_golden.py", test_files)
 
-    def test_content_probe_rejects_wrong_abi_projection_and_unknown_ops(self):
-        with patch.object(ctypes, "CDLL", return_value=add_content_fixture(fake_library(), 2)):
-            with self.assertRaises(subprocess.CalledProcessError):
-                execute_probe(["python", "-c", common.UI_CORE_PROBE, "candidate.so", json.dumps(EXPORTS)])
-        for abi, fault in ((2, ""), (1, "size"), (1, "bytes"), (1, "status"), (1, "unknown-op")):
-            with self.subTest(abi=abi, fault=fault):
-                lib = add_content_fixture(fake_library(), abi, fault)
-                with patch.object(ctypes, "CDLL", return_value=lib), patch.object(
-                        common.subprocess, "run", side_effect=execute_probe):
-                    with self.assertRaises(ValueError):
-                        common.probe_ui_core(Path("candidate.so"))
 
     def test_full_source_provenance_and_existing_licenses(self):
         inputs = common.inventory(ROOT, "ui_core")
@@ -517,43 +359,17 @@ class UiPackaging(unittest.TestCase):
             put(root / "native/ui_core/src/popup.rs", b"changed")
             self.assertNotEqual(common.inventory(root, "ui_core"), inputs)
 
-    def test_executed_probe_rejects_old_editor_wrong_abis_and_every_missing_export(self):
-        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3},
-                 {"request_bytes": 48}, {"reply_bytes": 64},
-                 {"state_bytes": 96}, {"edit_status": 1}, {"read": 1}, {"close": 1},
-                 {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
-        cases += [{"missing": (name,)} for name in EXPORTS]
-        cases += [{"transcript_fault": fault} for fault in (
-            "apply", "accept-sizes", "append", "huge-bytes", "count", "owner", "revision",
-            "needed", "bytes", "read", "release", "close", "stats", "leak")]
-        for options in cases:
-            library = fake_library(**options)
-            with self.subTest(options=options), patch.object(ctypes, "CDLL", return_value=library), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe) as run:
-                if options:
-                    with self.assertRaises(ValueError):
-                        common.probe_ui_core(Path(SO))
-                else:
-                    self.assertEqual(common.probe_ui_core(Path(SO)), IDENTITY)
-                    self.assertIn("-I", run.call_args.args[0])
-                    self.assertIn("-B", run.call_args.args[0])
-                    self.assertEqual(run.call_args.kwargs["timeout"], 30)
-                if any(key in options for key in ("editor", "popup", "transcript", "capabilities", "missing")):
-                    self.assertEqual(library.edits, 0, "incompatible library must fail before any editor mutation")
 
     def test_probe_receipt_must_match_executed_identity(self):
-        for key, value in (("editor_abi", 2), ("popup_abi", 2), ("state_bytes", 96), ("exports", []),
-                           ("transcript_abi", 2), ("transcript_capabilities", 3),
-                           ("transcript_request_bytes", 48), ("transcript_reply_bytes", 64)):
-            for omit in (True, False):
-                result = copy.deepcopy(IDENTITY)
-                if omit:
-                    del result[key]
-                else:
-                    result[key] = value
-                with patch.object(common.subprocess, "run", return_value=types.SimpleNamespace(stdout=json.dumps(result))):
-                    with self.assertRaises(ValueError):
-                        common.probe_ui_core(Path(SO))
+        # The executed probe and identity admission are native (ui_core_probe.rs);
+        # this binds the transport: arguments forwarded, refusals become ValueError.
+        with patch.object(common._native, "_rpc", return_value=dict(IDENTITY)) as rpc:
+            self.assertEqual(common.probe_ui_core(Path(SO), env={"A": "1"}), IDENTITY)
+        self.assertEqual(rpc.call_args.args, ("ui_core_probe",))
+        self.assertEqual(rpc.call_args.kwargs, {"library": SO, "environment": {"A": "1"}})
+        with patch.object(common._native, "_rpc", side_effect=AuditError("ui-core ABI/State88/transcript/export evidence differs")):
+            with self.assertRaisesRegex(ValueError, "evidence differs"):
+                common.probe_ui_core(Path(SO))
 
     def test_source_receipt_rejects_stale_missing_linked_and_changed_binary(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -613,76 +429,6 @@ class UiPackaging(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlinked ui-core source"):
                 common.verify_ui_core_source(binary, source, SO)
 
-    def test_linux_manifest_copies_and_ui_identity(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            app = root / linux_verify.APP_ROOT_RELATIVE
-            native = app / linux_verify.NATIVE_COMPONENT_RELATIVE
-            records = {"required_glibc": "2.28"}
-            for name in linux_verify.NATIVE_COMPONENTS:
-                path = put(native / name, name.encode())
-                records[name] = {"size": path.stat().st_size, "sha256": common.digest(path)}
-                if name in linux_verify.PACKAGED_ACCELERATORS:
-                    put(app / "narwhal3d/native" / name, path.read_bytes())
-            for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items():
-                records[name]["abi"] = abi
-            records["libnarwhal_application_core.so"].update(
-                history_abi=1, exports=list(linux_verify.APPLICATION_CORE_EXPORTS))
-            records["libnarwhal_pure_core.so"].update(linux_verify.PURE_CORE_PARSE_IDENTITY)
-            records["narwhal-welcome"]["launch_contract"] = 1
-            records[SO].update(IDENTITY)
-            records[SO]["source_inputs"] = common.inventory(ROOT, "ui_core")
-            observer = put(app / "narwhal3d/native/document-observer/_narwhal_document_observer.so", b"observer")
-            put(observer.parent / "build.json", b"{}\n")
-            records["document-observer"] = {"sha256": common.digest(observer), "qualification": "fixture"}
-            linux_verify.verify_native_manifest(root, records)
-            linux_verify.verify_ui_core_manifest(records)
-            damaged = dict(records)
-            del damaged[SO]
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_native_manifest(root, damaged)
-            for relative in (linux_verify.NATIVE_COMPONENT_RELATIVE / SO, Path("narwhal3d/native") / SO):
-                path = app / relative
-                data = path.read_bytes()
-                for mode in ("missing", "different", "linked"):
-                    path.unlink(missing_ok=True)
-                    if mode == "different":
-                        path.write_bytes(b"wrong")
-                    if mode == "linked":
-                        path.symlink_to(put(app / "link-target", data))
-                    with self.assertRaises(linux_verify.VerificationError):
-                        linux_verify.verify_native_manifest(root, records)
-                    path.unlink(missing_ok=True)
-                    path.write_bytes(data)
-            for key in (*IDENTITY, "source_inputs"):
-                damaged = copy.deepcopy(records)
-                del damaged[SO][key]
-                with self.assertRaises(linux_verify.VerificationError):
-                    linux_verify.verify_ui_core_manifest(damaged)
-
-    def test_linux_assembly_source_and_actual_ui_probe_gate(self):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(linux.assemble)))
-        block = next(node for node in ast.walk(tree) if isinstance(node, ast.Try)
-                     and any(ast.unparse(child).startswith("ui_source =") for child in node.body))
-        code = compile(ast.Module(body=[block], type_ignores=[]), "linux-ui-gate", "exec")
-        with tempfile.TemporaryDirectory() as directory:
-            native = Path(directory)
-            put(native / SO)
-            receipt = source_receipt(native, SO)
-            for options in ({}, {"popup": 2}, {"missing": ("narwhal_popup_apply",)}):
-                records = {SO: {}}
-                namespace = dict(vars(linux), source_root=ROOT, native_components_dir=native, native_records=records)
-                with patch.object(ctypes, "CDLL", return_value=fake_library(**options)), \
-                     patch.object(common.subprocess, "run", side_effect=execute_probe):
-                    if options:
-                        with self.assertRaises(linux.ReleaseError):
-                            exec(code, namespace)
-                    else:
-                        exec(code, namespace)
-                        self.assertEqual(records[SO], dict(IDENTITY, source_inputs=receipt["inputs"]))
-            (native / common.UI_CORE_SOURCE).unlink()
-            with self.assertRaises(linux.ReleaseError):
-                exec(code, namespace)
 
     def test_linux_build_stages_source_bound_receipt_without_building(self):
         tree = ast.parse(textwrap.dedent(inspect.getsource(common.main)))
@@ -697,41 +443,6 @@ class UiPackaging(unittest.TestCase):
             exec(code, dict(vars(common), args=types.SimpleNamespace(crate="ui_core"),
                             out=out, target=target, before=before))
             self.assertEqual(common.verify_ui_core_source(out / "bin", ROOT, SO)["inputs"], before)
-
-    def test_linux_actual_copy_block(self):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(linux.assemble)))
-        block = next(n for n in ast.walk(tree) if isinstance(n, ast.Try)
-                     and any(ast.unparse(child).startswith("native_target =") for child in n.body))
-        start = next(i for i, n in enumerate(block.body) if ast.unparse(n).startswith("native_target ="))
-        end = next(i for i, n in enumerate(block.body) if ast.unparse(n).startswith("validate_appdir_paths("))
-        code = compile(ast.Module(body=block.body[start:end], type_ignores=[]), "linux-ui-copy", "exec")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source, app = root / "native", root / "app"
-            for name in linux.NATIVE_COMPONENTS:
-                put(source / name, name.encode())
-
-            # This unit fixture covers the UI/core copy slots. The separate
-            # observer packaging suite covers its source-qualified directory.
-            # The exact-save helper is copied in the same block from its own input.
-            exact = root / "exact-save"
-            put(exact / linux.EXACT_SAVE_HELPER, b"helper")
-            # The shared copy block also calls the separately qualified Rust PDF stage.
-            pdf_directory = root / "pdf-renderer"
-            pdf_record = {"schema": 1, "renderer": "Poppler"}
-            pdf_stage = Mock(return_value=pdf_record)
-            exec(code, dict(vars(linux), app_root=app, native_components_dir=source,
-                            source_root=root / 'legacy-source', native_records={},
-                            exact_save_dir=exact,
-                            exact_save_record={"sha256": common.digest(exact / linux.EXACT_SAVE_HELPER)},
-                            args=types.SimpleNamespace(pdf_renderer_dir=pdf_directory),
-                            pdf_record=pdf_record, _rpc=pdf_stage, AuditError=AuditError))
-            pdf_stage.assert_called_once_with(
-                "pdf_bundle", root=str(root / "legacy-source"), action="stage",
-                directory=str(pdf_directory.resolve()), destination=str(app / linux.NATIVE_COMPONENT_RELATIVE))
-            self.assertEqual((app / linux.EXACT_SAVE_RELATIVE).read_bytes(), b"helper")
-            for slot in (linux.NATIVE_COMPONENT_RELATIVE, Path("narwhal3d/native")):
-                self.assertEqual((app / slot / SO).read_bytes(), SO.encode())
 
 
     def test_macos_both_slots_probe_and_component_omission(self):
@@ -748,12 +459,10 @@ class UiPackaging(unittest.TestCase):
                 put(app / "licenses" / name)
             mac.stage_ui_core(native, app)
             adjacent = app / "narwhal3d/native" / DYLIB
-            with patch.object(ctypes, "CDLL", return_value=fake_library()) as load, \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
+            with patch.object(common._native, "_rpc", side_effect=ui_rpc(True)) as load:
                 self.assertEqual(mac.verify_ui_core(app, Path("bundled-python")), IDENTITY)
-                self.assertEqual(load.call_args.args, (str(adjacent),))
-            with patch.object(ctypes, "CDLL", return_value=fake_library(popup=2)), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
+                self.assertEqual(load.call_args.kwargs["library"], str(adjacent))
+            with patch.object(common._native, "_rpc", side_effect=ui_rpc(False)):
                 with self.assertRaises(ValueError):
                     mac.verify_ui_core(app, Path("bundled-python"))
             for path in (native / DYLIB, adjacent, app / "licenses/GPL-3.0-or-later.txt"):
@@ -786,12 +495,11 @@ class UiPackaging(unittest.TestCase):
             receipt = {"source_inputs": mac_build.source_inputs(source), "components": components,
                        "unavailable_components": mac_build.UNAVAILABLE_COMPONENTS,
                        "occt_source": mac_build.OCCT, "occt_wheel_sha256": mac_build.WHEEL_SHA,
-                       "pure_core_parser": linux_verify.PURE_CORE_PARSE_IDENTITY,
+                       "pure_core_parser": PURE_CORE_PARSE_IDENTITY,
                        "occt_libraries": {occt.name: common.digest(occt)}, "ui_core": IDENTITY}
             path = output / "native-build.json"
-            with patch.object(mac_build, "probe_pure_core_parser", return_value=linux_verify.PURE_CORE_PARSE_IDENTITY), \
-                 patch.object(ctypes, "CDLL", return_value=fake_library()), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
+            with patch.object(mac_build, "probe_pure_core_parser", return_value=PURE_CORE_PARSE_IDENTITY), \
+                 patch.object(common._native, "_rpc", side_effect=ui_rpc(True)):
                 put(path, json.dumps(receipt).encode())
                 self.assertTrue(mac_build.reuse_output(source, output))
                 for key in ("ui_core", "source_inputs"):
@@ -800,8 +508,7 @@ class UiPackaging(unittest.TestCase):
                     put(path, json.dumps(damaged).encode())
                     self.assertFalse(mac_build.reuse_output(source, output))
                 put(path, json.dumps(receipt).encode())
-            with patch.object(ctypes, "CDLL", return_value=fake_library(popup=2)), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
+            with patch.object(common._native, "_rpc", side_effect=ui_rpc(False)):
                 self.assertFalse(mac_build.reuse_output(source, output))
 
     def test_windows_embedded_driver_before_after_and_packaged_probe(self):
@@ -817,29 +524,24 @@ class UiPackaging(unittest.TestCase):
             def execute(mode):
                 with patch.object(sys, "argv", ["driver", str(source), mode, str(snapshot), str(runtime)]):
                     exec(code, {})
-            with patch.object(ctypes, "CDLL", return_value=fake_library()) as load, \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
+            with patch.object(common._native, "_rpc", side_effect=ui_rpc(True)) as load:
                 execute("before")
                 execute("after")
                 common.verify_ui_core_source(runtime.parent, source, DLL)
                 execute("verify")
-                self.assertEqual(load.call_args.args, (str(adjacent),))
+                self.assertEqual(load.call_args.kwargs["library"], str(adjacent))
                 put(source / "native/ui_core/src/popup.rs", b"source changed")
                 with self.assertRaises(SystemExit):
                     execute("after")
                 with self.assertRaises(ValueError):
                     execute("verify")
-            with patch.object(ctypes, "CDLL", return_value=fake_library(popup=2)), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
+            with patch.object(common._native, "_rpc", side_effect=ui_rpc(False)):
                 execute("before")
                 with self.assertRaises(ValueError):
                     execute("after")
 
     def test_mandatory_orchestrator_calls_and_windows_build_stage(self):
         sources = {
-            linux.assemble: ("verify_ui_core_source(native_components_dir, source_root,", "probe_ui_core(native_components_dir /"),
-            linux_verify.verify_appdir: ("verify_ui_core_manifest(native_components)",),
-            linux_verify.verify_executables_and_imports: ("probe_ui_core(app_root /",),
             mac.main: ("stage_ui_core(native_bin, app)", "ui_core = verify_ui_core(app, python)",
                        "verify_ui_core(mounted_app /", 'native_receipt.get("ui_core") != UI_CORE_IDENTITY', '"ui_core": ui_core'),
             mac_build.main: ('probe_ui_core(bin_dir / "libnarwhal_ui_core.dylib")', '"ui_core": ui_core'),
@@ -876,9 +578,7 @@ def mutation_checks():
         (common, "UI_CORE_EXPORTS", EXPORTS[:4], "test_header_and_mandatory_component_sets"),
         (common, "COMPONENTS", {k: v for k, v in common.COMPONENTS.items() if k != "ui_core"}, "test_header_and_mandatory_component_sets"),
         (mac_build, "COMPONENTS", {k: v for k, v in mac_build.COMPONENTS.items() if k != "ui_core"}, "test_header_and_mandatory_component_sets"),
-        (linux, "PACKAGED_ACCELERATORS", tuple(n for n in linux.PACKAGED_ACCELERATORS if n != SO), "test_linux_actual_copy_block"),
-        (linux_verify, "PACKAGED_ACCELERATORS", tuple(n for n in linux_verify.PACKAGED_ACCELERATORS if n != SO), "test_linux_manifest_copies_and_ui_identity"),
-        (common, "probe_ui_core", changed(common.probe_ui_core, "identity != UI_CORE_IDENTITY", "False"), "test_probe_receipt_must_match_executed_identity"),
+        (common, "probe_ui_core", changed(common.probe_ui_core, "raise ValueError(str(error)) from error", "return dict(UI_CORE_IDENTITY)"), "test_probe_receipt_must_match_executed_identity"),
         (common, "verify_ui_core_source", changed(common.verify_ui_core_source, "actual != expected", "False"), "test_source_receipt_rejects_stale_missing_linked_and_changed_binary"),
         (common, "verify_ui_core_source", changed(common.verify_ui_core_source, " or path.is_symlink()", ""), "test_source_receipt_rejects_stale_missing_linked_and_changed_binary"),
         (mac, "stage_ui_core", lambda *args: None, "test_macos_both_slots_probe_and_component_omission"),
@@ -886,43 +586,7 @@ def mutation_checks():
         (mac_build, "reuse_output", changed(mac_build.reuse_output,
             'receipt.get("ui_core") != probe_ui_core(output / "bin/libnarwhal_ui_core.dylib")', "False"),
             "test_macos_reuse_requires_source_hashes_and_actual_ui_qualification"),
-        (linux_verify, "verify_ui_core_manifest", changed(linux_verify.verify_ui_core_manifest,
-            'record.get("source_inputs") != expected', "False"), "test_linux_manifest_copies_and_ui_identity"),
-        (linux_verify, "verify_ui_core_manifest", changed(linux_verify.verify_ui_core_manifest,
-            "any(record.get(key) != value for key, value in UI_CORE_IDENTITY.items())", "False"), "test_linux_manifest_copies_and_ui_identity"),
     ]
-    for old, new in (("getattr(lib, name)", "pass"),
-                     ('result["editor_abi"] != 1 or result["popup_abi"] != 1', "False"),
-                     ("c.sizeof(state)) != 0", "c.sizeof(state)) == 999"),
-                     ("output, 1) != 0", "output, 1) == 999"),
-                     ("lib.narwhal_editor_close(state.handle) != 0", "lib.narwhal_editor_close(state.handle) == 999")):
-        if old not in common.UI_CORE_PROBE:
-            raise AssertionError("missing probe mutation anchor")
-        mutants.append((common, "UI_CORE_PROBE", common.UI_CORE_PROBE.replace(old, new, 1),
-                        "test_executed_probe_rejects_old_editor_wrong_abis_and_every_missing_export"))
-    for old, new in (
-        (' or result["transcript_abi"] != 1', ''),
-        ('result["transcript_capabilities"] != 7', 'False'),
-        ('or needed.value != len(payload) or bytes(output) != payload', 'or False'),
-        ('lib.narwhal_transcript_release(owner, snapshot.token) != 0',
-         'lib.narwhal_transcript_release(owner, snapshot.token) == 999'),
-        ('lib.narwhal_transcript_close(owner) != 0', 'lib.narwhal_transcript_close(owner) == 999'),
-        ('lib.narwhal_transcript_stats(stats, 4) != 0 or tuple(stats) != expected', 'False'),
-        ('(snapshot.handle, snapshot.revision, snapshot.len, snapshot.count, snapshot.bytes, snapshot.kind) != (owner, 2, 2, 2, len(payload), 1)', 'False'),
-        ('reply_size) != 1', 'reply_size) == 999'),
-    ):
-        if old not in common.UI_CORE_PROBE:
-            raise AssertionError("missing transcript probe mutation anchor: " + old)
-        mutants.append((common, "UI_CORE_PROBE", common.UI_CORE_PROBE.replace(old, new, 1),
-                        "test_executed_probe_rejects_old_editor_wrong_abis_and_every_missing_export"))
-    for old in ('result["content_abi"] != 1',
-                'needed.value != len(content_expected)',
-                'output.raw != content_expected',
-                'lib.narwhal_ui_content_read(99, source, len(content_input), None, 0, c.byref(needed)) == 0'):
-        if old not in common.UI_CORE_PROBE:
-            raise AssertionError("missing content probe mutation anchor: " + old)
-        mutants.append((common, "UI_CORE_PROBE", common.UI_CORE_PROBE.replace(old, "False"),
-                        "test_content_probe_rejects_wrong_abi_projection_and_unknown_ops"))
     mutants.append((common, "UI_CORE_REQUIRED_SOURCE", tuple(n for n in common.UI_CORE_REQUIRED_SOURCE if n != "TRANSCRIPT.md"),
                     "test_required_sources_cannot_be_omitted_from_rehashed_receipts"))
     # Omission mutations for the new hostloader / native host_ui31 guards.

@@ -384,9 +384,52 @@ fn observer_core(platform: &str) -> &'static str {
     }
 }
 
-/// Validate a source-bound, runtime-qualified observer pair. Only the stock SDK
-/// host is admitted here; master-lifetime and compact proofs are Linux-only and
-/// are refused for every other platform, never stripped.
+pub const OBSERVER_LIFETIME_CHECKS: [(&str, &str); 11] = [
+    ("control", "GREEN"),
+    ("history", "GREEN"),
+    ("observer", "GREEN"),
+    ("loader", "GREEN"),
+    ("registry", "GREEN"),
+    ("unload", "GREEN"),
+    ("capability", "GREEN"),
+    ("mutation-retention", "RED"),
+    ("mutation-premature", "RED"),
+    ("mutation-copy", "RED"),
+    ("mutation-unload", "RED"),
+];
+/// Fixed inputs of a compact observer/core proof (plus every core `src/**/*.rs`).
+pub const OBSERVER_COMPACT_SOURCES: [&str; 11] = [
+    "native/document_observer/observer.cpp",
+    "native/application_core/Cargo.toml",
+    "native/application_core/Cargo.lock",
+    "native/command_core/Cargo.toml",
+    "native/pure_core/Cargo.toml",
+    "native/application_core/include/narwhal_application_core.h",
+    "narwhal3d/native_document_observer.py",
+    "narwhal3d/native_object_registry.py",
+    "narwhal3d/document_object_registry.py",
+    "narwhal3d/model.py",
+    "narwhal3d/native_document_session.py",
+];
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) -> R<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() && !path.is_symlink() {
+            rust_sources(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Validate a source-bound, runtime-qualified observer pair (formerly
+/// `scripts/stage_document_observer.py`). Only the stock SDK host is admitted;
+/// master-lifetime and compact proofs are Linux-only and are refused for every
+/// other platform, never stripped.
 pub fn validate_observer(
     source_root: &Path,
     native_directory: &Path,
@@ -471,18 +514,56 @@ pub fn validate_observer(
     if !is_regular(&core) || integration["core_sha256"].as_str() != Some(&sha256_file(&core)?) {
         return Err("observer/application-core pair differs from qualified inputs".into());
     }
-    if record.get("master_lifetime").is_some() && platform != "linux-x86_64" {
-        return Err("invalid or unsupported master lifetime qualification proof".into());
+    let core_sha = sha256_file(&core)?;
+    if let Some(proof) = record.get("master_lifetime") {
+        // Absence is conservative; a supplied invalid proof is an assembly error,
+        // never silently stripped or promoted. Windows lifetime is not qualified.
+        let checks: Map<String, Value> = OBSERVER_LIFETIME_CHECKS
+            .iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect();
+        let expected = json!({"abi": 1, "platform": platform, "library_sha256": actual,
+            "host_sha256": host_hash, "source_sha256": record["source_sha256"],
+            "loader_sha256": integration["loader_sha256"], "checks": checks});
+        if platform != "linux-x86_64"
+            || !proof.is_object()
+            || expected
+                .as_object()
+                .unwrap()
+                .iter()
+                .any(|(k, v)| proof.get(k) != Some(v))
+        {
+            return Err("invalid or unsupported master lifetime qualification proof".into());
+        }
     }
-    if record.get("compact").is_some() && platform != "linux-x86_64" {
-        return Err("invalid compact source-qualified observer/core pair".into());
-    }
-    if platform == "linux-x86_64"
-        && (record.get("master_lifetime").is_some() || record.get("compact").is_some())
-    {
-        // Linux proofs remain admitted by scripts/stage_document_observer.py until
-        // the Linux assembler is ported; refuse rather than half-check them.
-        return Err("Linux observer proofs are admitted by the Linux assembler only".into());
+    if let Some(proof) = record.get("compact") {
+        let mut paths: Vec<String> = OBSERVER_COMPACT_SOURCES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for crate_ in ["application_core", "command_core", "pure_core"] {
+            let base = source_root.join("native").join(crate_).join("src");
+            let mut found = Vec::new();
+            rust_sources(&base, &mut found)?;
+            found.sort();
+            paths.extend(found.into_iter().map(|p| {
+                p.strip_prefix(source_root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .into_owned()
+            }));
+        }
+        let mut sources = Map::new();
+        for path in paths {
+            let digest = sha256_file(&source_root.join(&path))?;
+            sources.insert(path, json!(digest));
+        }
+        let expected = json!({"version": 1,
+            "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
+            "observer_sha256": actual, "core_sha256": core_sha, "sources": sources});
+        if platform != "linux-x86_64" || proof != &expected {
+            return Err("invalid compact source-qualified observer/core pair".into());
+        }
     }
     Ok((library, record))
 }
@@ -526,6 +607,23 @@ pub fn stage_observer(
         &record,
         &["upstream_sdist_sha256", "source_sha256", "integration"],
     )?;
+    if let Some(proof) = record.get("compact") {
+        compact["compact"] = proof.clone();
+    }
+    if let Some(proof) = record.get("master_lifetime") {
+        compact["master_lifetime"] = pick(
+            proof,
+            &[
+                "abi",
+                "platform",
+                "library_sha256",
+                "host_sha256",
+                "source_sha256",
+                "loader_sha256",
+                "checks",
+            ],
+        )?;
+    }
     compact["host"] = pick(
         &record["host"],
         &["version", "sha256", "cache_tag", "soabi"],

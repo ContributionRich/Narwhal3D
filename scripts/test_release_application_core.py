@@ -5,11 +5,9 @@ Python tests existing packaging orchestration. Binary parsing uses a synthetic P
 not a product DLL. Mutants run in memory so other agents never see broken files.
 """
 import ast
-import copy
 import ctypes
 import inspect
 import io
-import json
 import linecache
 from pathlib import Path
 import re
@@ -20,15 +18,11 @@ import textwrap
 import tomllib
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-import assemble_linux_release as linux
-import verify_linux_release as linux_verify
 import build_linux_native as linux_build
 import build_macos_native as mac_build
 import assemble_macos_release as mac
-from check_pure_core import PURE_CORE_RETIREMENT_IDENTITY
-from source_tools import AuditError
 
 ROOT = Path(__file__).resolve().parents[1]
 SO = "libnarwhal_application_core.so"
@@ -98,16 +92,6 @@ class ApplicationPackaging(unittest.TestCase):
     def test_mandatory_build_and_package_contracts(self):
         self.assertEqual(linux_build.COMPONENTS["application_core"], (SO,))
         self.assertEqual(mac_build.COMPONENTS["application_core"], (DYLIB,))
-        for module in (linux, linux_verify):
-            self.assertIn(SO, module.NATIVE_COMPONENTS)
-            self.assertIn(SO, module.PACKAGED_ACCELERATORS)
-            self.assertEqual(module.NATIVE_LIBRARY_ABIS[SO], ("narwhal_session_abi", 1))
-        for module in (linux, linux_verify):
-            self.assertEqual(module.APPLICATION_CORE_HISTORY_ABI, 1)
-            self.assertEqual(module.APPLICATION_CORE_EXPORTS, EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)
-        self.assertEqual(linux.NATIVE_COMPONENTS, linux_verify.NATIVE_COMPONENTS)
-        self.assertIn("usr/lib/narwhal3d/runtime/linux-x86_64/bin/" + SO, linux_verify.REQUIRED_PATHS)
-        self.assertIn("usr/lib/narwhal3d/narwhal3d/native/" + SO, linux_verify.REQUIRED_PATHS)
 
     def test_source_inventory_and_locked_licenses(self):
         inputs = linux_build.inventory(ROOT, "application_core")
@@ -136,234 +120,7 @@ class ApplicationPackaging(unittest.TestCase):
                 self.assertIn(crate["name"] + " " + crate["version"] + " —", notices)
         table = (ROOT / "native/application_core/src/ordinal_map.rs").read_text()
         self.assertEqual(len(re.findall(r"^    \(0x", table, re.M)), 205)
-        self.assertIn("Native-Rust-Dependencies.txt", linux.REQUIRED_LICENSE_FILES)
-        for filename in (LICENSE, "Native-Rust-Dependencies.txt"):
-            self.assertIn("usr/lib/narwhal3d/licenses/" + filename, linux_verify.REQUIRED_NOTICE_PATHS)
 
-    def test_linux_missing_copy_manifest_and_wrong_abi_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            app = root / linux_verify.APP_ROOT_RELATIVE
-            records = {"required_glibc": "2.28"}
-            for name in linux_verify.NATIVE_COMPONENTS:
-                path = app / linux_verify.NATIVE_COMPONENT_RELATIVE / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(name.encode())
-                records[name] = {"size": path.stat().st_size, "sha256": linux_verify.sha256_file(path)}
-                if name in linux_verify.PACKAGED_ACCELERATORS:
-                    adjacent = app / "narwhal3d/native" / name
-                    adjacent.parent.mkdir(parents=True, exist_ok=True)
-                    adjacent.write_bytes(path.read_bytes())
-            for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items():
-                records[name]["abi"] = abi
-            records["libnarwhal_pure_core.so"].update(linux_verify.PURE_CORE_PARSE_IDENTITY)
-            records[SO].update(history_abi=1, exports=list(EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS))
-            records["narwhal-welcome"]["launch_contract"] = 1
-            observer_dir = app / "narwhal3d/native/document-observer"
-            observer_dir.mkdir(parents=True)
-            observer_library = observer_dir / "_narwhal_document_observer.so"
-            observer_library.write_bytes(b"observer")
-            (observer_dir / "build.json").write_text("{}\n")
-            records["document-observer"] = {"sha256": linux_verify.sha256_file(observer_library),
-                                            "qualification": "fixture"}
-            linux_verify.verify_native_manifest(root, records)
-            damaged = copy.deepcopy(records)
-            damaged["document-observer"]["sha256"] = "0" * 64
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_native_manifest(root, damaged)
-            missing = copy.deepcopy(records)
-            del missing["document-observer"]
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_native_manifest(root, missing)
-            observer_data = observer_library.read_bytes()
-            observer_library.unlink()
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_native_manifest(root, records)
-            observer_library.write_bytes(observer_data)
-            for relative in (linux_verify.NATIVE_COMPONENT_RELATIVE / SO, Path("narwhal3d/native") / SO):
-                path = app / relative
-                data = path.read_bytes()
-                path.unlink()
-                with self.assertRaises(linux_verify.VerificationError):
-                    linux_verify.verify_native_manifest(root, records)
-                path.write_bytes(data)
-            for change in ("missing", "abi"):
-                damaged = copy.deepcopy(records)
-                if change == "missing":
-                    del damaged[SO]
-                else:
-                    damaged[SO]["abi"] = 2
-                with self.assertRaises(linux_verify.VerificationError):
-                    linux_verify.verify_native_manifest(root, damaged)
-            for key, value in (("history_abi", 2), ("exports", list(EXPORTS)[1:])):
-                for omit in (True, False):
-                    damaged = copy.deepcopy(records)
-                    if omit:
-                        del damaged[SO][key]
-                    else:
-                        damaged[SO][key] = value
-                    with self.assertRaises(linux_verify.VerificationError):
-                        linux_verify.verify_native_manifest(root, damaged)
-            linux_verify.verify_native_manifest(root, records)
-
-    def test_linux_abi_probe_rejects_actual_wrong_result(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for result in ("1\n", "2\n"):
-                with patch.object(linux.subprocess, "run", return_value=types.SimpleNamespace(stdout=result)) as run:
-                    if result == "1\n":
-                        self.assertEqual(linux.probe_native_library_abi(root / SO, "narwhal_session_abi", 1, root), 1)
-                    else:
-                        with self.assertRaises(linux.ReleaseError):
-                            linux.probe_native_library_abi(root / SO, "narwhal_session_abi", 1, root)
-                    self.assertIn("narwhal_session_abi", run.call_args.args[0])
-
-    def test_linux_history_probe_and_packaged_loader(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for options in ({}, {"abi": 2}, {"history_abi": 2}, {"runtime_hash_abi": 2},
-                            {"clipboard_envelope_abi": 2},
-                            {"missing": ("narwhal_history_abi", "narwhal_history_json")},
-                            *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)):
-                library = fake_library(**options)
-                def load(path):
-                    if Path(path).name == SO:
-                        return library
-                    symbol, abi = linux.NATIVE_LIBRARY_ABIS[Path(path).name]
-                    return types.SimpleNamespace(**{symbol: lambda: abi})
-                with self.subTest(options=options), patch.object(ctypes, "CDLL", side_effect=load) as loaded, \
-                     patch.object(linux_verify, "probe_pure_core_parser", return_value=linux_verify.PURE_CORE_PARSE_IDENTITY), \
-                     patch.object(linux_verify, "probe_pure_core_retirement", return_value=PURE_CORE_RETIREMENT_IDENTITY) as retirement, \
-                     patch.object(linux_verify, "probe_pure_core_curve_record_hits", return_value={"qualified_separately": True}) as curve_records, \
-                     patch.object(linux_verify, "probe_pure_core_polyline_samples", return_value={"qualified_separately": True}) as polyline_samples, \
-                patch.object(linux_verify, "probe_pure_core_remove_join_cv", return_value={"qualified_separately": True}) as joint, \
-                patch.object(linux_verify, "probe_pure_core_polycurve_samples", return_value={"qualified_separately": True}) as polycurve_samples, \
-                patch.object(linux_verify, "probe_pure_core_offset_fit", return_value={"qualified_separately": True}) as offset_fit, \
-                patch.object(linux_verify, "probe_pure_core_dxf_approx", return_value={"qualified_separately": True}) as dxf_approx, \
-                patch.object(linux_verify, "probe_pure_core_surface_offset", return_value={"qualified_separately": True}) as surface_offset, \
-                patch.object(linux_verify, "probe_pure_core_planar_area", return_value={"qualified_separately": True}) as planar_area, \
-                patch.object(linux_verify, "probe_pure_core_surface_grid", return_value={"qualified_separately": True}) as surface_grid, \
-                patch.object(linux_verify, "probe_pure_core_surface_display", return_value={"qualified_separately": True}) as surface_display, \
-                     patch.object(linux_verify, "probe_pure_core_polyline_nearest", return_value={"qualified_separately": True}) as polyline_nearest, \
-                     patch.object(linux_verify, "probe_geometry_core_join", return_value={"qualified_separately": True}) as join, \
-                     patch.object(linux_verify, "probe_command_session", return_value="qualified separately") as command, \
-                     patch.object(linux.subprocess, "run", side_effect=execute_probe):
-                    # Run the real assembler's ABI/receipt block, without other native probes.
-                    tree = ast.parse(textwrap.dedent(inspect.getsource(linux.validate_native_components)))
-                    body = tree.body[0].body
-                    start = next(i for i, node in enumerate(body) if isinstance(node, ast.For)
-                                 and "NATIVE_LIBRARY_ABIS" in ast.unparse(node.iter))
-                    end = next(i for i in range(start + 1, len(body)) if isinstance(body[i], ast.Try))
-                    code = compile(ast.Module(body=body[start:end], type_ignores=[]), "linux-abi-staging", "exec")
-                    namespace = dict(vars(linux), directory=root, occt_library_dir=root,
-                                     records={name: {} for name in linux.NATIVE_COMPONENTS})
-                    if options:
-                        with self.assertRaises(linux.ReleaseError):
-                            exec(code, namespace)
-                        with self.assertRaises(linux_verify.VerificationError):
-                            linux_verify.verify_native_library_abis(root, Path("python"), {})
-                    else:
-                        exec(code, namespace)
-                        self.assertEqual(namespace["records"][SO],
-                                         {"abi": 1, "history_abi": 1, "runtime_hash_abi": 1,
-                                          "clipboard_envelope_abi": 1,
-                                          "exports": list(EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)})
-                        loaded.reset_mock()
-                        linux_verify.verify_native_library_abis(root, Path("python"), {})
-                        paths = [call.args[0] for call in loaded.call_args_list if Path(call.args[0]).name == SO]
-                        self.assertEqual(paths, [str(root / "narwhal3d/native" / SO)] * 6)
-                        self.assertEqual(library.narwhal_history_abi.argtypes, [])
-                        self.assertIs(library.narwhal_history_abi.restype, ctypes.c_uint32)
-                        join.assert_called_once_with(root / "narwhal3d/native/libnarwhal_geometry_core.so",
-                                                     root, Path("python"), env={})
-                        command.assert_called_once_with(root / "narwhal3d/native/libnarwhal_application_core.so",
-                                                        root, Path("python"), env={})
-                    retirement.assert_called_once_with(
-                        root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
-                    curve_records.assert_called_once_with(
-                        root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
-                    polyline_nearest.assert_called_once_with(
-                        root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
-                    joint.assert_called_once_with(
-                        root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
-                    polycurve_samples.assert_called_once_with(
-                        root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
-                    polyline_samples.assert_called_once_with(
-                        root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
-                    for probe in (offset_fit, surface_offset, surface_grid, surface_display, dxf_approx, planar_area):
-                        probe.assert_called_once_with(
-                            root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
-
-    def test_linux_packaged_history_receipt_must_match_executed_probe(self):
-        expected = {name: abi for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items()}
-        expected.update(application_core_load_jobs=1,application_core_save_jobs=1,
-                        application_core_runtime_hash=1,application_core_clipboard_envelope=1)
-        for history in (None, 2, 1):
-            result = dict(expected)
-            if history is not None:
-                result["application_core_history"] = history
-            with patch.object(linux_verify, "probe_pure_core_parser", return_value=linux_verify.PURE_CORE_PARSE_IDENTITY), \
-                    patch.object(linux_verify, "probe_pure_core_retirement", return_value=PURE_CORE_RETIREMENT_IDENTITY) as retirement, \
-                    patch.object(linux_verify, "probe_pure_core_curve_record_hits", return_value={"qualified_separately": True}) as curve_records, \
-                     patch.object(linux_verify, "probe_pure_core_polyline_samples", return_value={"qualified_separately": True}) as polyline_samples, \
-                patch.object(linux_verify, "probe_pure_core_remove_join_cv", return_value={"qualified_separately": True}) as joint, \
-                patch.object(linux_verify, "probe_pure_core_polycurve_samples", return_value={"qualified_separately": True}) as polycurve_samples, \
-                patch.object(linux_verify, "probe_pure_core_offset_fit", return_value={"qualified_separately": True}) as offset_fit, \
-                patch.object(linux_verify, "probe_pure_core_dxf_approx", return_value={"qualified_separately": True}) as dxf_approx, \
-                patch.object(linux_verify, "probe_pure_core_surface_offset", return_value={"qualified_separately": True}) as surface_offset, \
-                patch.object(linux_verify, "probe_pure_core_planar_area", return_value={"qualified_separately": True}) as planar_area, \
-                patch.object(linux_verify, "probe_pure_core_surface_grid", return_value={"qualified_separately": True}) as surface_grid, \
-                patch.object(linux_verify, "probe_pure_core_surface_display", return_value={"qualified_separately": True}) as surface_display, \
-                     patch.object(linux_verify, "probe_pure_core_polyline_nearest", return_value={"qualified_separately": True}) as polyline_nearest, \
-                     patch.object(linux_verify, "probe_geometry_core_join", return_value={"qualified_separately": True}) as join, \
-                     patch.object(linux_verify, "probe_command_session", return_value="qualified separately") as command, \
-                    patch.object(linux_verify.subprocess, "run", return_value=types.SimpleNamespace(stdout=json.dumps(result))):
-                if history == 1:
-                    linux_verify.verify_native_library_abis(Path("app"), Path("python"), {})
-                    join.assert_called_once_with(Path("app/narwhal3d/native/libnarwhal_geometry_core.so"),
-                                                 Path("app"), Path("python"), env={})
-                    command.assert_called_once_with(
-                        Path("app/narwhal3d/native/libnarwhal_application_core.so"),
-                        Path("app"), Path("python"), env={})
-                else:
-                    with self.assertRaises(linux_verify.VerificationError):
-                        linux_verify.verify_native_library_abis(Path("app"), Path("python"), {})
-                retirement.assert_called_once_with(
-                    Path("app/narwhal3d/native/libnarwhal_pure_core.so"), Path("python"), env={})
-                for probe in (offset_fit, surface_offset, surface_grid, surface_display, dxf_approx, planar_area):
-                    probe.assert_called_once_with(
-                        Path("app/narwhal3d/native/libnarwhal_pure_core.so"), Path("python"), env={})
-                curve_records.assert_called_once_with(
-                    Path("app/narwhal3d/native/libnarwhal_pure_core.so"), Path("python"), env={})
-                polyline_nearest.assert_called_once_with(
-                    Path("app/narwhal3d/native/libnarwhal_pure_core.so"), Path("python"), env={})
-                polyline_samples.assert_called_once_with(
-                    Path("app/narwhal3d/native/libnarwhal_pure_core.so"), Path("python"), env={})
-
-    def test_linux_packaged_history_requires_retirement_qualification(self):
-        # Valid history/ABI replies must not hide a missing or refused pure-core
-        # dependency. Keep the real missing-file guard for the first fixture.
-        expected = {name: abi for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items()}
-        expected.update(application_core_history=1, application_core_load_jobs=1,
-                        application_core_save_jobs=1, application_core_clipboard_envelope=1)
-        with tempfile.TemporaryDirectory() as directory:
-            root, python, environment = Path(directory), Path("python"), {"QUALIFICATION": "fixture"}
-            history_process = types.SimpleNamespace(**vars(subprocess))
-            history_process.run = Mock(
-                return_value=types.SimpleNamespace(stdout=json.dumps(expected)))
-            with patch.object(linux_verify, "probe_pure_core_parser", return_value=linux_verify.PURE_CORE_PARSE_IDENTITY), \
-                    patch.object(linux_verify, "subprocess", history_process):
-                history = history_process.run
-                with self.assertRaisesRegex(linux_verify.VerificationError, "missing regular pure-core retirement library"):
-                    linux_verify.verify_native_library_abis(root, python, environment)
-                history.assert_not_called()
-                with patch.object(linux_verify, "probe_pure_core_retirement", side_effect=ValueError(
-                        "required STL/helper semantics refused")) as retirement:
-                    with self.assertRaisesRegex(linux_verify.VerificationError, "STL/helper semantics refused"):
-                        linux_verify.verify_native_library_abis(root, python, environment)
-                    retirement.assert_called_once_with(
-                        root / "narwhal3d/native/libnarwhal_pure_core.so", python, env=environment)
-                    history.assert_not_called()
 
     def test_command_session_probe_rejects_an_incompatible_library(self):
         # The positive probe runs against the real staged artifact in
@@ -463,61 +220,9 @@ class ApplicationPackaging(unittest.TestCase):
     def test_assembly_calls_are_mandatory(self):
         mac_main = inspect.getsource(mac.main)
         self.assertIn("stage_application_core(source, native_bin, app)", mac_main)
-        self.assertIn("verify_native_library_abis(app_root, python, environment)",
-                      inspect.getsource(linux_verify.verify_executables_and_imports))
         self.assertIn("application_core_abi = verify_application_core(app, python)", mac_main)
         self.assertIn('verify_application_core(mounted_app / "Contents/Resources/app",', mac_main)
 
-    def test_linux_real_staging_block_copies_both_slots_and_license(self):
-        # Execute only the assembler's file-copy block, never assemble a package.
-        tree = ast.parse(textwrap.dedent(inspect.getsource(linux.assemble)))
-        block = next(node for node in ast.walk(tree) if isinstance(node, ast.Try)
-                     and any(ast.unparse(child).startswith("shutil.copytree(licenses,")
-                             for child in node.body))
-        start = next(i for i, node in enumerate(block.body)
-                     if ast.unparse(node).startswith("shutil.copytree(licenses,"))
-        end = next(i for i, node in enumerate(block.body)
-                   if ast.unparse(node).startswith("validate_appdir_paths("))
-        code = compile(ast.Module(body=block.body[start:end], type_ignores=[]), "linux-staging-block", "exec")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            app = root / "app"
-            app.mkdir()
-            source = root / "source"
-            licenses = source / "licenses"
-            licenses.mkdir(parents=True)
-            (licenses / "Native-Rust-Dependencies.txt").write_text("notices")
-            (source / "native/application_core").mkdir(parents=True)
-            (source / "native/application_core/OPENNURBS_LICENSE").write_bytes(b"maintained license")
-            runtime = root / "runtime"
-            runtime.mkdir()
-            native = root / "native"
-            native.mkdir()
-            for name in linux.NATIVE_COMPONENTS:
-                (native / name).write_bytes(name.encode())
-            exact = root / "exact-save"
-            exact.mkdir()
-            (exact / linux.EXACT_SAVE_HELPER).write_bytes(b"helper")
-            (exact / linux.EXACT_SAVE_LICENSE).write_bytes(b"opennurbs license")
-            record = {"sha256": linux.sha256_file(exact / linux.EXACT_SAVE_HELPER)}
-            # Rust separately qualifies PDF policy; this copy fixture supplies its RPC boundary.
-            pdf_directory = root / "pdf-renderer"
-            pdf_record = {"schema": 1, "renderer": "Poppler"}
-            pdf_stage = Mock(return_value=pdf_record)
-            namespace = dict(vars(linux), licenses=licenses, source_root=source,
-                             app_root=app, runtime_dir=runtime, native_components_dir=native,
-                             exact_save_dir=exact, exact_save_record=record,
-                             args=types.SimpleNamespace(pdf_renderer_dir=pdf_directory),
-                             pdf_record=pdf_record, _rpc=pdf_stage, AuditError=AuditError)
-            exec(code, namespace)
-            pdf_stage.assert_called_once_with(
-                "pdf_bundle", root=str(source), action="stage", directory=str(pdf_directory.resolve()),
-                destination=str(app / linux.NATIVE_COMPONENT_RELATIVE))
-            self.assertEqual((app / linux.EXACT_SAVE_RELATIVE).read_bytes(), b"helper")
-            self.assertEqual((app / "licenses" / linux.EXACT_SAVE_LICENSE).read_bytes(), b"opennurbs license")
-            self.assertEqual((app / linux.NATIVE_COMPONENT_RELATIVE / SO).read_bytes(), SO.encode())
-            self.assertEqual((app / "narwhal3d/native" / SO).read_bytes(), SO.encode())
-            self.assertEqual((app / "licenses" / LICENSE).read_bytes(), b"maintained license")
 
     def test_windows_build_stage_and_executed_probe_contract(self):
         text = (ROOT / "scripts/build_windows_preview.ps1").read_text()
@@ -578,60 +283,16 @@ def mutation_checks():
                             source.replace(old, new) if self == path else original(self, *args, **kwargs))
 
     mutants = [
-        ("Linux polyline sample qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            "probe_pure_core_polyline_samples(", "(lambda *args, **kwargs: None)("),
-            "test_linux_history_probe_and_packaged_loader"),
-        ("Linux remove_join_cv qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            "probe_pure_core_remove_join_cv(", "(lambda *args, **kwargs: None)("),
-            "test_linux_history_probe_and_packaged_loader"),
-        ("Linux polycurve_samples qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            "probe_pure_core_polycurve_samples(", "(lambda *args, **kwargs: None)("),
-            "test_linux_history_probe_and_packaged_loader"),
-        ("Linux curve record qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            "probe_pure_core_curve_record_hits(", "(lambda *args, **kwargs: None)("),
-            "test_linux_history_probe_and_packaged_loader"),
-        ("Linux polyline nearest qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            "probe_pure_core_polyline_nearest(", "(lambda *args, **kwargs: None)("),
-            "test_linux_history_probe_and_packaged_loader"),
-        ("Linux exact Join qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            "probe_geometry_core_join(", "(lambda *args, **kwargs: None)("),
-            "test_linux_history_probe_and_packaged_loader"),
-        ("Linux command-session qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            "probe_command_session(", "(lambda *args, **kwargs: None)("),
-            "test_linux_history_probe_and_packaged_loader"),
         ("Windows command-session qualification omitted", mutated_windows_driver(
             "native_command.Session(native_command.COMMAND_POINT", "None(native_command.COMMAND_POINT"),
             "test_windows_build_probe_drives_a_command_session"),
         ("Mac command-session qualification omitted", mutated_function(mac, "verify_application_core",
             "probe_command_session(adjacent, app, python)", "None"),
             "test_mac_executed_probe_requires_metadata_and_history"),
-        ("Linux component omitted", patch.object(linux, "NATIVE_COMPONENTS", tuple(n for n in linux.NATIVE_COMPONENTS if n != SO)), "test_mandatory_build_and_package_contracts"),
-        ("Linux wrong ABI accepted", mutated_function(linux, "probe_native_library_abi", "if actual != expected:", "if False:"), "test_linux_abi_probe_rejects_actual_wrong_result"),
-        ("Linux adjacent omitted", patch.object(linux_verify, "PACKAGED_ACCELERATORS", tuple(n for n in linux_verify.PACKAGED_ACCELERATORS if n != SO)), "test_linux_missing_copy_manifest_and_wrong_abi_rejected"),
-        ("Linux staging copy omitted", patch.object(linux, "PACKAGED_ACCELERATORS", tuple(n for n in linux.PACKAGED_ACCELERATORS if n != SO)), "test_linux_real_staging_block_copies_both_slots_and_license"),
         ("Mac stage omitted", patch.object(mac, "stage_application_core", lambda *args: None), "test_mac_stage_and_verify_both_slots_license_and_abi"),
         ("Mac wrong ABI accepted", mutated_function(mac, "verify_application_core", 'if actual != "1":', "if False:"), "test_mac_stage_and_verify_both_slots_license_and_abi"),
         ("Linux build omitted", patch.object(linux_build, "COMPONENTS", {k: v for k, v in linux_build.COMPONENTS.items() if k != "application_core"}), "test_mandatory_build_and_package_contracts"),
         ("Mac build omitted", patch.object(mac_build, "COMPONENTS", {k: v for k, v in mac_build.COMPONENTS.items() if k != "application_core"}), "test_mandatory_build_and_package_contracts"),
-        ("Linux license optional", patch.object(linux_verify, "REQUIRED_NOTICE_PATHS", linux_verify.REQUIRED_NOTICE_PATHS - {"usr/lib/narwhal3d/licenses/" + LICENSE}), "test_source_inventory_and_locked_licenses"),
-        ("Linux assembly history probe omitted", mutated_function(linux, "validate_native_components",
-            'application["history_abi"] = probe_native_library_abi(\n        directory / "libnarwhal_application_core.so", "narwhal_history_abi",\n        APPLICATION_CORE_HISTORY_ABI, occt_library_dir, APPLICATION_CORE_EXPORTS)',
-            'application["history_abi"] = APPLICATION_CORE_HISTORY_ABI'), "test_linux_history_probe_and_packaged_loader"),
-        ("Linux assembly JSON exports unchecked", mutated_function(linux, "probe_native_library_abi",
-            '"[getattr(lib, name) for name in sys.argv[3:]]; "', '""'), "test_linux_history_probe_and_packaged_loader"),
-        ("Linux packaged history probe omitted", mutated_function(linux_verify, "verify_native_library_abis",
-            '"narwhal_history_abi", APPLICATION_CORE_EXPORTS))',
-            '"narwhal_session_abi", APPLICATION_CORE_EXPORTS))'), "test_linux_history_probe_and_packaged_loader"),
-        ("Linux packaged JSON exports unchecked", mutated_function(linux_verify, "verify_native_library_abis",
-            '[getattr(lib, export) for export in exports]', '[]'), "test_linux_history_probe_and_packaged_loader"),
-        ("Linux packaged retirement qualification omitted", patch.object(
-            linux_verify, "probe_pure_core_retirement", lambda *args, **kwargs: PURE_CORE_RETIREMENT_IDENTITY),
-            "test_linux_packaged_history_requires_retirement_qualification"),
-        ("Linux wrong/missing history probe result accepted", mutated_function(linux_verify, "verify_native_library_abis",
-            'if actual_abis != expected_abis:', 'if False:'), "test_linux_packaged_history_receipt_must_match_executed_probe"),
-        ("Linux missing history manifest evidence accepted", mutated_function(linux_verify, "verify_native_manifest",
-            'if (application.get("history_abi") != APPLICATION_CORE_HISTORY_ABI\n            or application.get("exports") != list(APPLICATION_CORE_EXPORTS)):',
-            'if False:'), "test_linux_missing_copy_manifest_and_wrong_abi_rejected"),
         ("Mac history ABI probe omitted", mutated_function(mac, "verify_application_core",
             'for symbol in ("narwhal_session_abi", "narwhal_history_abi"):',
             'for symbol in ("narwhal_session_abi",):'), "test_mac_executed_probe_requires_metadata_and_history"),

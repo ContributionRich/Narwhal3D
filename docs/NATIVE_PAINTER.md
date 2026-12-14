@@ -279,7 +279,7 @@ on the Linux runtime only.
 What has to be true first:
 
 1. **Every shipped runtime carries the painter** (Linux candidate: done; Windows and
-   macOS: not built). `verify_linux_release.py` already requires the
+   macOS: not built). `linux-release verify` (`native/source_tools/src/linux_release.rs`) already requires the
    `NARWHAL_NATIVE_PAINTER_V1` marker.
 2. **The full gate is green with the native painter** (now the Linux default) (`./run_tests.sh`,
    `./uishot.sh`, the owned-GUI host suites), not only the suites in the receipt --

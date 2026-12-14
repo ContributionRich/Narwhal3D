@@ -226,7 +226,7 @@ fi
 
 gate_group packaging --uses heavy
 run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
-run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
+run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
 run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
 run "packaging: EXE and DMG contracts" "$PYTHON" scripts/test_release_packages.py
 run "packaging: native automation coverage" "$PYTHON" scripts/test_release_automation.py
@@ -236,8 +236,6 @@ run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" 
     "$PYTHON" scripts/test_release_ui_core.py
 run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" spike/test_ui_core_gate.py
-run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self-check
-run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_completeness.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "native-only retirement policy + mutations" "$PYTHON" -B spike/test_native_only_policy.py
 run "Python retirement ledger" scripts/source_tools.sh python-retirement
@@ -247,7 +245,6 @@ run "public project organization" scripts/source_tools.sh project
 run "preflight: exact native provenance" "$PYTHON" -B spike/test_native_runtime_provenance.py
 run "preflight: native presentation provenance" "$PYTHON" -B spike/test_deferred_present_patch.py
 run "preflight: Windows build contracts" "$PYTHON" -B spike/test_windows_build.py
-run "preflight: Linux release contracts" "$PYTHON" -B spike/test_linux_release.py
 gate_group source-tools --after packaging
 run "source-tools Rust contracts" scripts/source_tools.sh test
 run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py

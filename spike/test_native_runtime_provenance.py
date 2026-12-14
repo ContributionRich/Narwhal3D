@@ -8,7 +8,6 @@ requires Python host glue here; Rust owns the host and patch implementations.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,7 +16,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -96,26 +94,15 @@ printf 'Narwhal 3D 5.2.2 fixture\\n'
 """
 
 
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def expected_patch_provenance(root):
+    """The Rust Linux assembler's patch-input records and aggregate for `root`."""
+    result = subprocess.run([str(ROOT / "scripts/source_tools.sh"), "linux-release", "patch-provenance", str(root)],
+                            text=True, capture_output=True, timeout=600)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    provenance = json.loads(result.stdout.strip().splitlines()[-1])
+    return provenance["patch_inputs"], provenance["patch_aggregate_sha256"]
 
-
-# These imports invoke the real source-tools transport (including source-bound
-# Cargo admission). Bound cold-cache/lock waits without replacing its results.
-_subprocess_run = subprocess.run
-
-
-def bounded_import_run(*args, **kwargs):
-    kwargs["timeout"] = min(kwargs.get("timeout") or 30, 30)
-    return _subprocess_run(*args, **kwargs)
-
-
-with patch.object(subprocess, "run", bounded_import_run):
-    assemble = load("provenance_assemble", ROOT / "scripts/assemble_linux_release.py")
-    verify = load("provenance_verify", ROOT / "scripts/verify_linux_release.py")
 
 STATUSBAR_RELATIVE = "editors/screen/screen_edit.cc"
 STATUSBAR_ANCHORS = (
@@ -362,7 +349,7 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
     def assert_marker(self):
         marker = json.loads(self.marker.read_text())
         self.assertEqual([item["path"] for item in marker["patch_inputs"]], list(CURRENT_INPUTS))
-        records, aggregate = assemble.expected_patch_provenance(self.root)
+        records, aggregate = expected_patch_provenance(self.root)
         self.assertEqual(marker["patch_inputs"], records)
         self.assertEqual(marker["patch_aggregate_sha256"], aggregate)
         self.assertEqual(marker["binary_sha256"], hashlib.sha256(self.binary.read_bytes()).hexdigest())
@@ -617,63 +604,6 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         self.assertIn("source commit mismatch", self.record(ok=False))
         self.assertEqual(self.marker.read_text(), "old marker\n")
         self.assertFalse(self.log.exists())
-
-    def test_packaging_verifier_requires_exact_statusbar_and_overlay_inputs(self):
-        self.build()
-        marker = self.assert_marker()
-        appdir = self.root / "AppDir"
-        lock = appdir / verify.LOCK_RELATIVE
-        lock.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / "packaging/linux-x86_64.lock.json", lock)
-        runtime = appdir / verify.APP_ROOT_RELATIVE / verify.RUNTIME_RELATIVE
-        shutil.copytree(self.install, runtime)
-        identity = {
-            "lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
-            "runtime_required_glibc": "2.35",
-            "runtime_build_source_date_epoch": marker["build_source_date_epoch"],
-            "runtime_build_timestamp_utc": marker["build_timestamp_utc"],
-            "runtime_patch_aggregate_sha256": marker["patch_aggregate_sha256"],
-            "runtime_binary_sha256": marker["binary_sha256"],
-        }
-        with patch.object(verify, "scan_runtime_glibc", return_value=((2, 35), self.binary)):
-            verify.verify_lock_and_markers(appdir, identity)
-            # Even self-consistent receipts cannot omit a patch or native icon bundle.
-            complete_inputs = marker["patch_inputs"]
-            binary = runtime / 'blender'
-            original_binary = binary.read_bytes()
-            binary.write_bytes(original_binary.replace(b'NARWHAL_HOST_CORE_PILOT_V1', b'missing-host-pilot-marker'))
-            marker['binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-            identity['runtime_binary_sha256'] = marker['binary_sha256']
-            write(runtime / self.marker.name, json.dumps(marker))
-            with self.assertRaisesRegex(verify.VerificationError, 'host-core pilot marker'):
-                verify.verify_lock_and_markers(appdir, identity)
-            binary.write_bytes(original_binary.replace(b'NARWHAL_NATIVE_STARTUP_V1', b'missing-startup-hook-marker'))
-            marker['binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-            identity['runtime_binary_sha256'] = marker['binary_sha256']
-            write(runtime / self.marker.name, json.dumps(marker))
-            with self.assertRaisesRegex(verify.VerificationError, 'native startup hook marker'):
-                verify.verify_lock_and_markers(appdir, identity)
-            binary.write_bytes(original_binary.replace(b'NARWHAL_NATIVE_PAINTER_V1', b'missing-native-painter-mark'))
-            marker['binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-            identity['runtime_binary_sha256'] = marker['binary_sha256']
-            write(runtime / self.marker.name, json.dumps(marker))
-            with self.assertRaisesRegex(verify.VerificationError, 'native painter marker'):
-                verify.verify_lock_and_markers(appdir, identity)
-            binary.write_bytes(original_binary)
-            marker['binary_sha256'] = hashlib.sha256(original_binary).hexdigest()
-            identity['runtime_binary_sha256'] = marker['binary_sha256']
-            for omitted in (*INPUTS[4:6], INPUTS[-1], *HOST_INPUTS):
-                with self.subTest(omitted=omitted):
-                    marker["patch_inputs"] = [item for item in complete_inputs
-                                              if item["path"] != omitted]
-                    aggregate = hashlib.sha256()
-                    for item in marker["patch_inputs"]:
-                        aggregate.update(item["path"].encode() + b"\0" + item["sha256"].encode() + b"\n")
-                    marker["patch_aggregate_sha256"] = aggregate.hexdigest()
-                    identity["runtime_patch_aggregate_sha256"] = aggregate.hexdigest()
-                    write(runtime / self.marker.name, json.dumps(marker))
-                    with self.assertRaisesRegex(verify.VerificationError, "patch input list"):
-                        verify.verify_lock_and_markers(appdir, identity)
 
 
 if __name__ == "__main__":

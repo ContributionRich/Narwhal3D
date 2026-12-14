@@ -43,8 +43,8 @@ Keep build/install/provenance together and record provenance only after rebuildi
 ### Linux AppImage
 
 - Runtime tooling: `scripts/build_blender_linux.sh`.
-- Assembly/verification: `scripts/assemble_linux_release.py` and
-  `scripts/verify_linux_release.py`; inspect their current `--help` before invoking.
+- Assembly/verification: `scripts/source_tools.sh linux-release assemble|verify`
+  (Rust, `native/source_tools`); inspect `linux-release --help` before invoking.
   Compression is explicitly bounded to4 workers/512MiB, not the host CPU count.
 - Native helper builds: `scripts/build_linux_native.py` uses the pinned portable
   image, offline dependencies, independent preserved targets and source inventories.

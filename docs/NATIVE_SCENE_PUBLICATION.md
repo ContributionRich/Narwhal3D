@@ -384,7 +384,7 @@ What had to be true first (kept for the record):
    `spike/test_native_scene_publish.py`). NOT yet built or qualified: the Windows build
    (`scripts/build_windows_preview.ps1`) does not apply `apply_host_core.rs` at all, so a
    Windows release has no host_core and no scene service until it does; the qualified
-   Linux release must be rebuilt with this patch and pass `verify_linux_release.py`.
+   Linux release must be rebuilt with this patch and pass `scripts/source_tools.sh linux-release verify`.
 2. **The full gate is green with the flag on** (`./run_tests.sh`, `./uishot.sh` and the
    owned-GUI host suites), not only the suites listed in the receipt.
 3. **Done** (section 5c): an absent service is refused once, at startup, by name.
