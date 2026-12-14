@@ -1568,6 +1568,52 @@ class NarwhalContext:
         except Exception:  # noqa: BLE001
             return False
 
+    @staticmethod
+    def _import_ui_for_viewports():
+        """Import `narwhal3d.ui` or return None when headless (no Blender runtime)."""
+        try:
+            from . import ui
+        except ModuleNotFoundError as exc:
+            name = exc.name or ""
+            if (
+                name in ("bpy", "blf", "gpu", "mathutils", "narwhal3d.ui")
+                or name.startswith("bpy.")
+            ):
+                return None
+            raise
+        return ui
+
+    def all_viewport_cplanes(self):
+        """`[(viewport_key, CPlane), ...]` for every live viewport, or `[]` when headless."""
+        ui = self._import_ui_for_viewports()
+        if ui is None:
+            return []
+        return list(ui.all_viewport_cplanes())
+
+    def set_all_cplane_origins(self, origin):
+        """Move every live viewport's CPlane origin to `origin`, preserving orientation.
+
+        Returns `[(viewport_key, previous_plane, new_plane), ...]` for every live
+        viewport that was updated, or `[]` when no viewport is available (headless).
+        """
+        from . import native_cplane_ops
+
+        pairs = self.all_viewport_cplanes()
+        if not pairs:
+            return []
+        updates = [
+            (key, prev, native_cplane_ops.cplane_move_origin(prev, origin))
+            for key, prev in pairs
+        ]
+        ui = self._import_ui_for_viewports()
+        if ui is None:
+            return []
+        applied = ui.set_all_cplanes({key: nxt for key, _prev, nxt in updates})
+        if not applied:
+            return []
+        applied_keys = set(applied)
+        return [item for item in updates if item[0] in applied_keys]
+
     def active_view_frame(self):
         """The ACTIVE viewport's camera view plane as a `cplane.CPlane`, or None."""
         try:
@@ -5110,6 +5156,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # plane) expresses it exactly -- no new geometry needed.
             # Update the step labels so the prompts say "Center:"/"Corner:"
             # (the explicit-refusal policy: a prompt still reading "Corner 1:" is a quiet lie).
+            self._vertical_rect = False
             self.steps = [("Center:", POINT), ("Corner:", POINT)]
             return ("Rectangle: Center mode -- pick the centre, then a corner.",
                     False)
@@ -5126,10 +5173,20 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # Update the step labels so the prompts say "Corner 1:"/"Corner 2:"/
             # "Opposite side:" (the explicit-refusal policy: a prompt that mislabels its step is a
             # quiet lie).
+            self._vertical_rect = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
                           ("Opposite side:", POINT)]
             return ("Rectangle: 3Point mode -- pick two adjacent corners, then "
                     "a point on the opposite side.", False)
+        if name == "EdgeMidpoint":
+            if self.args:
+                return "Rectangle: EdgeMidpoint is chosen before the first point", False
+            self._vertical_rect = False
+            self.steps = [("Midpoint of first edge:", POINT),
+                          ("End of first edge:", POINT),
+                          ("Opposite side:", POINT)]
+            return ("Rectangle: EdgeMidpoint mode -- pick the midpoint of the first "
+                    "edge, an end of that edge, then a point on the opposite side.", False)
         if name == "Rounded":
             # (the command behavior): "Rounded -- Rounds the corners of
             # the rectangle with arcs... Pick the radius of the rounded corner." A
@@ -5140,7 +5197,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
             return ("Rectangle: Rounded -- after the corners, type the corner radius or "
                     "pick a point the corner passes through.", False)
-        # EdgeMidpoint / Vertical / AroundCurve: keep reporting as they did before
+        # AroundCurve: keep reporting as it did before
         # (the explicit-refusal policy -- an unimplemented option must never look implemented).
         return f"Rectangle: the {name} option is not implemented yet", False
 
@@ -5159,24 +5216,27 @@ class RectangleCmd(_VerticalRectMixin, Command):
         # overwrite `self.mode`, which the base sets for every MODE option.
         prev = self.mode
         out = super()._apply_option(m, ctx)
-        if m.status == opts.BRANCH and m.option.name not in ("Center", "3Point"):
+        if m.status == opts.BRANCH and (
+            m.option.name not in ("Center", "3Point", "EdgeMidpoint")
+            or (m.option.name == "EdgeMidpoint" and self.args)
+        ):
             self.mode = prev
         if self._rounded and (not self.steps or self.steps[-1][0] != self.ROUNDED_PROMPT):
             self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
         return out
 
     def active_modes(self):
-        """The shape (Center / 3Point -- `self.mode`, which `_apply_option` keeps for
-        those two only) and, independently, Rounded."""
-        out = {self.mode} if self.mode in ("Center", "3Point") else set()
+        """The shape (Center / 3Point / EdgeMidpoint -- `self.mode`, which `_apply_option`
+        keeps for those only) and, independently, Rounded."""
+        out = {self.mode} if self.mode in ("Center", "3Point", "EdgeMidpoint") else set()
         if self._rounded:
             out.add("Rounded")
         return out
 
     def _corner_count(self):
         """How many args the shape takes before the Rounded radius."""
-        if self.mode == "3Point" or self._typed_length() is not None:
-            return 3                    # 3Point's points, or corner + length + width
+        if self.mode in ("3Point", "EdgeMidpoint") or self._typed_length() is not None:
+            return 3                    # 3Point/EdgeMidpoint points, or corner + length + width
         return 2
 
     def _current_label(self):
@@ -5189,14 +5249,14 @@ class RectangleCmd(_VerticalRectMixin, Command):
         Ortho holds a pick to "multiples of a specified angle from the last point created"
         (commands/ortho.htm), and Shift toggles it; the opposite corner at 0 or 90 degrees
         from the first corner is a zero-area rectangle, so Shift turned it into a line.
-        3Point's second corner is an EDGE direction, and keeps Ortho."""
-        if self.mode == "3Point" or getattr(self, "_vertical_rect", False):
+        3Point's and EdgeMidpoint's second pick is an EDGE direction, and keeps Ortho."""
+        if self.mode in ("3Point", "EdgeMidpoint") or getattr(self, "_vertical_rect", False):
             return True
         return self._current_label() not in (self.OTHER_PROMPT, "Corner:")
 
     def _typed_length(self):
         """The SIGNED length typed at "Other corner or length", or None (a click)."""
-        if self.mode in ("Center", "3Point") or len(self.args) < 2:
+        if self.mode in ("Center", "3Point", "EdgeMidpoint") or len(self.args) < 2:
             return None
         other = self.args[1]
         return None if isinstance(other, tuple) else float(other)
@@ -5340,6 +5400,11 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 return bridge.make_rectangle_3point(*self.args[:3], p)
             except ValueError as e:
                 return str(e)
+        if self.mode == "EdgeMidpoint":
+            try:
+                return bridge.make_rectangle_edge_midpoint(*self.args[:3], p)
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as e:
+                return f"Rectangle: {e}"
         c1, c2 = self.args[0], self._opposite_corner(p)
         u1, v1, _w1 = p.from_world(c1)
         u2, v2, _w2 = p.from_world(c2)
@@ -5397,6 +5462,11 @@ class RectangleCmd(_VerticalRectMixin, Command):
                     corner_a, corner_b, side_point, p)
             except ValueError as e:
                 return str(e), True
+        elif self.mode == "EdgeMidpoint":
+            try:
+                geom = bridge.make_rectangle_edge_midpoint(*self.args[:3], p)
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as e:
+                return f"Rectangle: {e}", True
         else:
             # Default: two OPPOSITE corners (the behaviour), or corner 1 +
             # a typed length and width.
@@ -5467,20 +5537,44 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                     help="Draws a rectangle perpendicular to a curve."),
     )
 
+    def _apply_option(self, m, ctx):
+        prev = self.mode
+        out = super()._apply_option(m, ctx)
+        if m.status == opts.BRANCH and (
+            self.args or m.option.name not in ("3Point", "EdgeMidpoint", "Vertical")
+        ):
+            self.mode = prev
+        return out
+
     def on_mode(self, name, ctx):
         # Every documented non-default mode is a different way to define the
         # rectangle, none of which `make_planar_srf` + `make_rectangle` express in
         # this build. Refuse by name (the explicit-refusal policy) rather than draw the default and
         # call it the picked option.
         if name == "Vertical":
+            if not self.args:
+                self._edge_midpoint = False
+                self._three_point = False
             return self._start_vertical()
         if name == "3Point":
             # OURS: the same three picks as Rectangle 3Point (two adjacent corners, then the
             # opposite side); the result is the planar surface of that rectangle.
             if self.args:
                 return "Plane: 3Point is chosen before the first point", False
+            self._vertical_rect = False
             self._three_point = True
+            self._edge_midpoint = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
+                          ("Opposite side:", POINT)]
+            return None, False
+        if name == "EdgeMidpoint":
+            if self.args:
+                return "Plane: EdgeMidpoint is chosen before the first point", False
+            self._vertical_rect = False
+            self._edge_midpoint = True
+            self._three_point = False
+            self.steps = [("Midpoint of first edge:", POINT),
+                          ("End of first edge:", POINT),
                           ("Opposite side:", POINT)]
             return None, False
         return f"Plane: the {name} option is not implemented yet", False
@@ -5488,6 +5582,19 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
     def execute(self, ctx: NarwhalContext):
         from . import analysis
 
+        if getattr(self, "_edge_midpoint", False):
+            try:
+                boundary = bridge.make_rectangle_edge_midpoint(
+                    *self.args[:3], self._active_cplane(ctx))
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as e:
+                return f"Plane: {e}", True
+            try:
+                geom = bridge.make_planar_srf([boundary])[0]
+            except ValueError as e:
+                return f"Plane: {e}", True
+            _, display_name = ctx.add_geometry(geom, "Plane")
+            return (f"Created {display_name} "
+                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
         if getattr(self, "_three_point", False):
             try:
                 boundary = bridge.make_rectangle_3point(*self.args[:3],
@@ -5524,6 +5631,57 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
             pieces = bridge.make_planar_srf([boundary])
         except ValueError as e:
             return f"Plane: {e}", True
+        geom = pieces[0]
+        _, display_name = ctx.add_geometry(geom, "Plane")
+        area = analysis.surface_area(geom)
+        return (f"Created {display_name} "
+                f"(planar surface, area {area:g})"), True
+
+
+class PlaneThroughPtCmd(Command):
+    """Fit an exact rectangular planar surface through three or more point objects.
+
+    OURS: Plane = orthogonal least-squares fit through the centroid of distinct
+    points (normal = smallest-eigenvalue eigenvector of the 3x3 scatter matrix);
+    in-plane X = largest-eigenvalue eigenvector; rectangle = axis-aligned
+    bounding box of the projected points in that frame (computed in Rust
+    `native/pure_core/src/plane_fit.rs`). Control points, mesh vertices, and
+    point clouds are refused by name.
+    """
+
+    name = "PlaneThroughPt"
+    description = ("Fit a rectangular planar surface through three or more "
+                   "selected point objects.")
+    steps = [("Select three or more point objects:", OBJECTS_MULTI)]
+    preselect_names = 1
+    cancel_on_empty_set = True
+
+    def execute(self, ctx: NarwhalContext):
+        from . import analysis, native_plane_fit
+
+        names = list(self.args[0]) if self.args else []
+        points = []
+        for name in names:
+            geom = ctx.geom_by_name(name)
+            if isinstance(geom, r3.PointCloud):
+                return "PlaneThroughPt: point clouds are not implemented yet", True
+            if isinstance(geom, r3.Mesh):
+                return "PlaneThroughPt: mesh vertices are not implemented yet", True
+            if not isinstance(geom, r3.Point):
+                return f"PlaneThroughPt: {name!r} is not a point object", True
+            points.append((float(geom.Location.X), float(geom.Location.Y),
+                           float(geom.Location.Z)))
+        try:
+            fit = native_plane_fit.fit_plane(points)
+        except (native_plane_fit.PlaneFitInputError,
+                native_plane_fit.NativePlaneFitError, ValueError) as exc:
+            return f"PlaneThroughPt: {exc}", True
+        c0, c1, c2, c3 = fit.corners
+        boundary = bridge.make_polyline([c0, c1, c2, c3, c0], degree=1)
+        try:
+            pieces = bridge.make_planar_srf([boundary])
+        except ValueError as exc:
+            return f"PlaneThroughPt: {exc}", True
         geom = pieces[0]
         _, display_name = ctx.add_geometry(geom, "Plane")
         area = analysis.surface_area(geom)
@@ -7879,6 +8037,76 @@ class ExtrudeCrvTaperedCmd(ExtrudeCmd):
         return float(self.opt.get("DraftAngle", 5.0))
 
 
+class ExtrudeCrvToPointCmd(Command):
+    """`ExtrudeCrvToPoint` -- exact ruled extrusion of a curve to an apex point.
+
+    Options: Output (Surface; SubD refused by name), Solid (OURS: caps only the
+    profile because the apex is a vertex), DeleteInput, ToBoundary (refused by name),
+    SplitAtTangents (refused by name).
+    """
+    name = "ExtrudeCrvToPoint"
+    description = "Extrude a curve straight to a picked apex point."
+    steps = [("Select curve to extrude:", OBJECTS), ("Point to extrude to:", POINT)]
+    preselect_names = 1
+    options = (
+        opts.Option("Output", opts.ENUM, choices=("Surface", "SubD"), default="Surface",
+                    help="Create a surface object, or a SubD object."),
+        opts.Option("Solid", opts.TOGGLE, default=True,
+                    help="Cap a closed planar profile into a closed polysurface."),
+        opts.Option("DeleteInput", opts.TOGGLE, default=False,
+                    help="Controls whether the original geometry is deleted."),
+        opts.Option("ToBoundary", opts.MODE,
+                    help="Extrude the object to a boundary surface."),
+        opts.Option("SplitAtTangents", opts.TOGGLE, default=False,
+                    help="Tangent points become joined edges, not kinks."),
+    )
+
+    def _feed(self, text, ctx):
+        tb = _parse_to_boundary_assignment(text)
+        if tb is True:
+            return f"{self.name}: ToBoundary is not implemented yet", False
+        if tb is False:
+            return f"{self.name}: ToBoundary=No", False
+        return super()._feed(text, ctx)
+
+    def on_mode(self, name, ctx):
+        if name == "ToBoundary":
+            return f"{self.name}: ToBoundary is not implemented yet", False
+        return super().on_mode(name, ctx)
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Output" and value == "SubD":
+            self.opt["Output"] = "Surface"
+            return f"{self.name}: Output=SubD is not implemented yet", False
+        if option.name == "SplitAtTangents" and value:
+            self.opt["SplitAtTangents"] = False
+            return f"{self.name}: SplitAtTangents is not implemented yet", False
+        return super().on_option_set(option, value, ctx)
+
+    def execute(self, ctx: NarwhalContext):
+        name = self.args[0] if self.args else None
+        geom = ctx.geom_by_name(name) if name else None
+        if not isinstance(geom, r3.Curve):
+            return f"No curve named {name!r}", True
+        apex = self.args[1]
+        solid = bool(self.opt.get("Solid", True))
+        try:
+            result = bridge.extrude_curve_to_point(geom, apex, solid=solid)
+        except ValueError as e:
+            return f"{self.name}: {e}", True
+        if self.opt.get("DeleteInput"):
+            note_change = getattr(ctx, "note_change", None)
+            if callable(note_change):
+                note_change(self.name)
+            ExtrudeCmd._delete_profiles(ctx, [name])
+        _, display = ctx.add_geometry(result, "Extrusion")
+        if solid and not geom.IsClosed:
+            return f"Created {display} (open profile: Solid has no effect, no cap)", True
+        if solid and not geom.IsPlanar():
+            return f"Created {display} (non-planar profile: Solid has no effect, no cap)", True
+        return f"Created {display}", True
+
+
 # ---------------------------------------------------------------------------
 # PlanarSrf, ExtrudeSrf, EdgeSrf -- exact surfaces from curves / a surface
 # ---------------------------------------------------------------------------
@@ -8938,7 +9166,8 @@ class RevolveCmd(Command):
     # - FullCircle (mode): commits immediately with 360 deg once the axis is defined
     #   (using Start angle=0 if not yet entered, or preserving an entered Start angle).
     # - Output (Surface / SubD, default Surface): SubD is explicitly refused by name.
-    # - SplitAtTangents (default No): Yes is explicitly refused by name (as ExtrudeCrv).
+    # - SplitAtTangents (default No): Yes keeps tangent joins as joined edges (analytic
+    #   surfaces); No merges tangent joins into one exact NURBS surface (#344).
     # - Deformable (default No): Yes is explicitly refused by name rather than
     #   approximating without kernel support.
     steps = [("Curve:", "name"), ("Start of revolve axis:", "point"),
@@ -9126,7 +9355,23 @@ class RevolveCmd(Command):
                 start_deg=float(start),
                 revolution_deg=float(angle),
             )
-            solid = bridge.make_revolve(geom, a1, a2, start_deg, end_deg)
+            split_at_tangents = bool(self.opt.get("SplitAtTangents", False))
+            angle_tol_rad = None
+            model_file = getattr(ctx.model, "file", None)
+            settings = getattr(model_file, "Settings", None)
+            if settings is not None:
+                tol = getattr(settings, "ModelAngleToleranceRadians", None)
+                if tol is not None:
+                    angle_tol_rad = float(tol)
+            solid = bridge.make_revolve(
+                geom,
+                a1,
+                a2,
+                start_deg,
+                end_deg,
+                split_at_tangents=split_at_tangents,
+                angle_tolerance_rad=angle_tol_rad,
+            )
         except ValueError as e:
             return str(e), True
 
@@ -18445,8 +18690,10 @@ class FilletCmd(_TwoCurveCmd):
     """`Fillet` (curves) -- the command behavior.
 
     steps: "Select the first curve near the end. Select the second curve near the
-    end." Options built: `Radius`, `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`).
-    Declared, not implemented: `ExtendArcsBy`, `Dynamic`.
+    end." Options built: `Radius`, `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`),
+    `ExtendArcsBy` (`Arc` keeps existing behavior; `Line` extends a short arc with a tangent
+    line joined to the arc, per `commands/fillet.htm`: "Line - Extends an arc with a line
+    segment, which is joined to the arc."). Declared, not implemented: `Dynamic`.
 
     The kernel is `fillet.fillet_curves`: exact for lines and arcs, Newton on the exact
     distance for free-form curves; the arc is a rational degree-2 NURBS, never a polyline.
@@ -18502,7 +18749,7 @@ class FilletCmd(_TwoCurveCmd):
                 return "Fillet: the radius must be positive", False
             FilletCmd._sticky_radius[0] = r
             return None
-        if option.name in ("ExtendArcsBy", "Dynamic") and value != option.default:
+        if option.name == "Dynamic" and value != option.default:
             self.opt[option.name] = option.default
             return f"Fillet: {option.name}={value} is not implemented yet", False
         return super().on_option_set(option, value, ctx)
@@ -18566,7 +18813,8 @@ class FilletCmd(_TwoCurveCmd):
         try:
             i, j = _fillet.corner_for_picks(segments, bool(geom.IsClosed), p0, p1)
             arc, pieces = _fillet.fillet_adjacent_segments(
-                segments, bool(geom.IsClosed), i, j, radius, trim, near)
+                segments, bool(geom.IsClosed), i, j, radius, trim, near,
+                extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
         except ValueError as e:
             return f"{self.UNABLE} ({e})"
         if not trim:
@@ -18597,7 +18845,9 @@ class FilletCmd(_TwoCurveCmd):
         cb = sb[0][sb[1]] if sb else b
         extend_other = str(self.opt.get("ExtendOtherCurvesBy", "Line"))
         try:
-            res = bridge.fillet_curves(ca, cb, radius, trim, extend_other=extend_other)
+            res = bridge.fillet_curves(
+                ca, cb, radius, trim, extend_other=extend_other,
+                extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
         except ValueError as e:
             return f"{self.UNABLE} ({e})", True
         if trim and (sa or sb):
@@ -18618,8 +18868,10 @@ class ChamferCmd(_TwoCurveCmd):
 
     steps: "Select the first curve near the end for the chamfer. Select the
     second curve...". Options built: `Distances` (the reference CAD application's two prompts "First chamfer
-    distance" / "Second chamfer distance"), `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`).
-    Declared, not implemented: `ExtendArcsBy`. The kernel is `fillet.chamfer_curves` (exact
+    distance" / "Second chamfer distance"), `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`),
+    `ExtendArcsBy` (`Arc` keeps existing behavior; `Line` extends a short arc with a tangent
+    line joined to the arc, per `commands/chamfer.htm`: "Line - Extends an arc with a line
+    segment, which is joined to the arc."). The kernel is `fillet.chamfer_curves` (exact
     for lines; arc-length walk-back for any other curve).
     the default distances are 1, 1 (the reference CAD application's are document settings we do not have).
     """
@@ -18657,9 +18909,7 @@ class ChamferCmd(_TwoCurveCmd):
         return base.replace("( Distances  ", f"( {shown}  ").replace("( Distances )", f"( {shown} )")
 
     def on_option_set(self, option, value, ctx):
-        if option.name == "ExtendArcsBy" and value != option.default:
-            self.opt[option.name] = option.default
-            return f"Chamfer: {option.name}={value} is not implemented yet", False
+        # Every Chamfer option (ExtendOtherCurvesBy and ExtendArcsBy) is implemented.
         return super().on_option_set(option, value, ctx)
 
     def _enter_default(self, ctx):
@@ -18706,8 +18956,8 @@ class ChamferCmd(_TwoCurveCmd):
         extend_other = str(self.opt.get("ExtendOtherCurvesBy", "Line"))
         try:
             res = bridge.chamfer_curves(
-                a, b, d1, d2, bool(self.opt.get("Trim", True)), extend_other=extend_other
-            )
+                a, b, d1, d2, bool(self.opt.get("Trim", True)), extend_other=extend_other,
+                extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
         except ValueError as e:
             return f"Unable to chamfer the curves: {e}", True
         return self._commit(ctx, pair, res, f"chamfer {_num(d1)},{_num(d2)}"), True
@@ -22143,9 +22393,9 @@ class CPlaneCmd(Command):
     # viewport's construction plane (the command behavior). the reference CAD application's own words:
     # "Pick a new origin point or choose an option." So the DEFAULT action is a
     # point (the variable-point path), and the documented options are what is in
-    # `options`. `All=Yes` remains explicitly refused until multi-viewport CPlane
-    # synchronization is designed; all other declared options compute frames via
-    # Rust (`native_cplane_ops`) or query host viewport/gumball/history state.
+    # `options`. `All=Yes` moves the origin across every live viewport while
+    # preserving each viewport's orientation; all frame math runs in Rust
+    # (`native_cplane_ops`).
     name = "CPlane"
     description = ("Set the origin and orientation of the active viewport's "
                    "construction plane. Pick a new origin point or choose an "
@@ -22159,8 +22409,7 @@ class CPlaneCmd(Command):
     WORLD_CHOICES = ("Back", "Bottom", "Front", "Left", "Right", "Top")
     options = (
         opts.Option("All", opts.TOGGLE, default=False,
-                    help="Move the origin of the construction planes in ALL viewports "
-                         "(not implemented yet)."),
+                    help="Move the origin of the construction planes in ALL viewports."),
         opts.Option("Curve", opts.MODE, help="Orient the CPlane perpendicular to a curve."),
         opts.Option("Elevation", opts.VALUE, value_kind="number",
                     help="Move the origin along the plane's normal (up positive)."),
@@ -22281,11 +22530,30 @@ class CPlaneCmd(Command):
                     "in", True)
         return None, False
 
+    def _apply_all_origins(self, point, ctx):
+        setter = getattr(ctx, "set_all_cplane_origins", None)
+        if not callable(setter):
+            return ("CPlane: no active viewport to set the construction plane "
+                    "in", True)
+        try:
+            updates = setter(point)
+        except (ValueError, RuntimeError) as exc:
+            return f"CPlane: Origin failed ({exc})", True
+        if not updates:
+            return ("CPlane: no active viewport to set the construction plane "
+                    "in", True)
+        hist = self._history(ctx)
+        for vp_key, prev, nxt in updates:
+            hist.record(vp_key, prev, nxt)
+        return None, True
+
     def on_option_set(self, option, value, ctx):
-        if option.name == "All" and value:
+        if option.name == "All" and value and self.mode is not None:
             self.opt["All"] = False
-            return "CPlane: All=Yes is not implemented yet", False
+            return f"CPlane: All=Yes with {self.mode} is not implemented yet", False
         if option.name == "Elevation":
+            if self.opt.get("All"):
+                return "CPlane: All=Yes with Elevation is not implemented yet", True
             plane = self._active_cplane(ctx).elevated(value)
             return self._apply(plane, ctx)
         return None          # mode options never reach here
@@ -22293,7 +22561,14 @@ class CPlaneCmd(Command):
     def on_point(self, point, ctx):
         # the reference CAD application's default action: "Pick a new origin point" -- move the origin
         # there, keeping orientation, and apply it.
-        plane = self._active_cplane(ctx).moved_to(point)
+        if self.opt.get("All"):
+            return self._apply_all_origins(point, ctx)
+        try:
+            plane = self._native_cplane_ops().cplane_move_origin(
+                self._active_cplane(ctx), point
+            )
+        except (ValueError, RuntimeError) as exc:
+            return f"CPlane: Origin failed ({exc})", True
         msg, _done = self._apply(plane, ctx)
         return msg, True                 # MEASURED (R7): the origin click ends CPlane
 
@@ -22551,6 +22826,8 @@ class CPlaneCmd(Command):
         raise ValueError("requires a planar face, planar curve, or point")
 
     def on_mode(self, name, ctx):
+        if self.opt.get("All"):
+            return f"CPlane: All=Yes with {name} is not implemented yet", True
         if name == "World":
             self._choosing_world = True
             return None, False
@@ -24066,7 +24343,7 @@ def _build_registry():
                 InterpCrvCmd, CurveThroughPolylineCmd, CurveThroughPtCmd,
                 CurveThroughSrfControlPtCmd, TweenCurvesCmd,
                 BoxCmd, SphereCmd, CylinderCmd, ConeCmd,
-                RectangleCmd, PlaneCmd, EllipseCmd, PolygonCmd, ArcCmd, ConicCmd,
+                RectangleCmd, PlaneCmd, PlaneThroughPtCmd, EllipseCmd, PolygonCmd, ArcCmd, ConicCmd,
                 ParabolaCmd, Parabola3PtCmd, HyperbolaCmd, CatenaryCmd,
                 HelixCmd, SpiralCmd,
                 ExtrudeCmd, RevolveCmd,
@@ -24103,7 +24380,7 @@ def _build_registry():
                 SetUserTextCmd, GetUserTextCmd, SetDocumentUserTextCmd, GetDocumentUserTextCmd,
                 GridCmd, SnapSizeCmd, UnitsCmd, PictureCmd, TracePictureCmd, BlendCrvCmd, RebuildCmd,
                 PlanarSrfCmd, EdgeSrfCmd, ExtrudeSrfCmd,
-                ExtrudeCrvTaperedCmd,
+                ExtrudeCrvTaperedCmd, ExtrudeCrvToPointCmd,
                 ShellCmd, OffsetSrfCmd, PipeCmd,
                 OsnapCmd, DisableOsnapCmd, ProjectOsnapCmd, SnapToLockedCmd]:
         inst = cls()

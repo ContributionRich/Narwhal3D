@@ -19,6 +19,7 @@ cylinder	Cylinder	CylinderCmd
 cone	Cone	ConeCmd
 rectangle	Rectangle	RectangleCmd
 plane	Plane	PlaneCmd
+planethroughpt	PlaneThroughPt	PlaneThroughPtCmd
 ellipse	Ellipse	EllipseCmd
 polygon	Polygon	PolygonCmd
 arc	Arc	ArcCmd
@@ -165,6 +166,7 @@ planarsrf	PlanarSrf	PlanarSrfCmd
 edgesrf	EdgeSrf	EdgeSrfCmd
 extrudesrf	ExtrudeSrf	ExtrudeSrfCmd
 extrudecrvtapered	ExtrudeCrvTapered	ExtrudeCrvTaperedCmd
+extrudecrvtopoint	ExtrudeCrvToPoint	ExtrudeCrvToPointCmd
 shell	Shell	ShellCmd
 offsetsrf	OffsetSrf	OffsetSrfCmd
 pipe	Pipe	PipeCmd

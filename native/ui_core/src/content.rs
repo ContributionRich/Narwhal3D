@@ -427,6 +427,41 @@ impl Content {
                     json!("distribute"),
                 ]));
             }
+            if menu == "Surface" && registered.contains("planethroughpt") {
+                rows.push(tup(vec![
+                    json!("item"),
+                    json!("Plane Through Points"),
+                    json!(""),
+                    json!("planethroughpt"),
+                ]));
+            }
+            if menu == "Surface" && registered.contains("extrudecrvtopoint") {
+                for row in &mut rows {
+                    let is_create_from_curves =
+                        row.get("v").and_then(Value::as_array).is_some_and(|a| {
+                            a.len() == 5
+                                && a[0] == "popup"
+                                && a[1] == "Create Directly or from Curves"
+                        });
+                    if is_create_from_curves {
+                        if let Some(children) = row
+                            .get_mut("v")
+                            .and_then(Value::as_array_mut)
+                            .and_then(|a| a.get_mut(3))
+                            .and_then(|c| c.get_mut("v"))
+                            .and_then(Value::as_array_mut)
+                        {
+                            children.push(tup(vec![
+                                json!("item"),
+                                json!("Extrude Curve to Point"),
+                                json!(""),
+                                json!("extrudecrvtopoint"),
+                            ]));
+                        }
+                        break;
+                    }
+                }
+            }
             let mut additions = match field(self.menu("_SERVICE_GROUPS")?, menu) {
                 Ok(v) => tuple(v)?.clone(),
                 Err(_) => Vec::new(),

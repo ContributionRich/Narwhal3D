@@ -481,6 +481,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/planar_area.rs",
             "native/pure_core/src/preview_compute_polyhedron_winding.rs",
             "native/pure_core/src/preview_compute_plane_loop_projection.rs",
+
+            "native/pure_core/src/plane_fit.rs",
             "native/pure_core/src/pointdisplay.rs",
             "native/pure_core/src/polyline_helpers.rs",
             "native/pure_core/src/preview_compute_polycurve_stitch.rs",
@@ -538,6 +540,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_catenary.py",
             "spike/test_catenary_modes.py",
             "spike/test_circle_modes.py",
+            "spike/test_plane_through_pt.py",
             "spike/test_coil_around_curve.py",
             "spike/test_coil_preview.py",
             "spike/test_conic.py",

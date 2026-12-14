@@ -842,6 +842,7 @@ PURE_SUITES=(
     spike/test_curve_options.py
     spike/test_ellipse_around_curve.py
     spike/test_circle_modes.py
+    spike/test_plane_through_pt.py
     spike/review_v4/test_curve_degree.py
     spike/test_polygon_behavior.py
     spike/test_helix.py
@@ -1023,6 +1024,9 @@ BLENDER_SUITES=(
     spike/test_control_point_osnap.py
     spike/test_sweep.py
     spike/test_revolve_options.py
+    spike/test_plane_through_pt_host.py
+    spike/test_primitive_edge_midpoint_host.py
+    spike/test_fillet_extend_arcs_host.py
     spike/test_loft.py
     spike/test_interpolate.py
     spike/test_length_cmd.py

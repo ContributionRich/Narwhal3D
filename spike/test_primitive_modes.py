@@ -131,7 +131,10 @@ class _IsolatedCommandsEnv:
             r3_stub.Point = _Point
             r3_stub.PointCloud = _PointCloud
             r3_stub.Curve = _Curve
+            r3_stub.LineCurve = type("_LineCurve", (_Curve,), {})
+            r3_stub.ArcCurve = type("_ArcCurve", (_Curve,), {})
             r3_stub.PolylineCurve = _PolylineCurve
+            r3_stub.PolyCurve = type("_PolyCurve", (_Curve,), {})
             r3_stub.NurbsCurve = _NurbsCurve
             r3_stub.NurbsSurface = _NurbsSurface
             r3_stub.Brep = _Brep
@@ -254,12 +257,54 @@ class _IsolatedCommandsEnv:
                 self.recorded_calls.append(rec)
                 return rec
 
+            def _make_rectangle_edge_midpoint(midpoint, edge_end, side_point, plane=None):
+                px = tuple(float(c) for c in plane.xaxis) if plane is not None else (1.0, 0.0, 0.0)
+                py = tuple(float(c) for c in plane.yaxis) if plane is not None else (0.0, 1.0, 0.0)
+                corners = self.npm.solve_rect_edge_midpoint(midpoint, edge_end, side_point, px, py)
+                rec = ("rect_edge_midpoint", corners)
+                self.recorded_calls.append(rec)
+                return rec
+
+            def _make_planar_srf(boundaries):
+                rec = ("planar_srf", boundaries[0])
+                self.recorded_calls.append(rec)
+                return [rec]
+
+            def _polyline_vertices(geom):
+                if isinstance(geom, tuple) and geom[0] == "rect_edge_midpoint":
+                    c = list(geom[1])
+                    return c + [c[0]]
+                return []
+
+            def _make_rounded_rectangle(corners, radius):
+                rec = ("rounded_rect", tuple(corners), float(radius))
+                self.recorded_calls.append(rec)
+                return rec
+
             bridge_stub.make_sphere = _make_sphere
             bridge_stub.make_cylinder = _make_cylinder
             bridge_stub.make_cone = _make_cone
+            bridge_stub.make_rectangle_edge_midpoint = _make_rectangle_edge_midpoint
+            bridge_stub.make_planar_srf = _make_planar_srf
+            bridge_stub._polyline_vertices = _polyline_vertices
+            bridge_stub.make_rounded_rectangle = _make_rounded_rectangle
             sys.modules["narwhal3d.bridge"] = bridge_stub
             setattr(pkg, "bridge", bridge_stub)
             self.bridge = bridge_stub
+
+            analysis_stub = types.ModuleType("narwhal3d.analysis")
+
+            def _surface_area(geom):
+                if isinstance(geom, tuple) and geom[0] == "planar_srf":
+                    c = geom[1][1]
+                    w = math.dist(c[0], c[1])
+                    h = math.dist(c[1], c[2])
+                    return w * h
+                return 0.0
+
+            analysis_stub.surface_area = _surface_area
+            sys.modules["narwhal3d.analysis"] = analysis_stub
+            setattr(pkg, "analysis", analysis_stub)
 
             # Minimal stubs for unrelated sibling imports in commands.py.
             class _ConstStub(types.ModuleType):
@@ -391,6 +436,10 @@ class TestNativePrimitiveModesAdapter(unittest.TestCase):
             self.npm._cache = None
             with self.assertRaises(self.npm.NativePrimitiveModesError):
                 self.npm.solve_2point((0, 0, 0), (2, 0, 0), (1, 0, 0), (0, 1, 0))
+            with self.assertRaises(self.npm.NativePrimitiveModesError):
+                self.npm.solve_rect_edge_midpoint(
+                    (0, 0, 0), (5, 0, 0), (2, 3, 0), (1, 0, 0), (0, 1, 0)
+                )
         finally:
             if prev is None:
                 os.environ.pop("NARWHAL_PURE_CORE", None)
@@ -1270,6 +1319,228 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     self.assertAlmostEqual(g, e, places=6)
                 zaxis = (xf[2], xf[6], xf[10])
                 self.assertAlmostEqual(abs(sum(a * b for a, b in zip(zaxis, exp_n))), 1.0, places=6)
+
+
+class TestRectPlaneEdgeMidpoint(unittest.TestCase):
+    """End-to-end Rust DLL and command tests for Rectangle & Plane EdgeMidpoint (#450)."""
+
+    def _run(self, env, cmd_cls, feeds, plane=None):
+        ctx = _FakeCtx(plane=plane or env.cplane.WORLD_TOP)
+        cmd = cmd_cls()
+        msg, done = cmd.begin(ctx)
+        for text in feeds:
+            if done:
+                break
+            msg, done = cmd.feed(text, ctx)
+        return cmd, ctx, msg, done
+
+    def _corners_of(self, env, geom):
+        if env.using_real_r3:
+            if hasattr(geom, "Edges"):
+                # Planar surface Brep: inspect boundary vertices
+                pts = []
+                for i in range(len(geom.Vertices)):
+                    v = geom.Vertices[i].Location
+                    pts.append((v.X, v.Y, v.Z))
+                return pts
+            return list(env.bridge._polyline_vertices(geom)[:4])
+        if geom[0] == "planar_srf":
+            return list(geom[1][1])
+        return list(geom[1])
+
+    def test_rect_and_plane_edge_midpoint_world_top_and_negative_side(self):
+        with _IsolatedCommandsEnv() as env:
+            # 1. Positive side on World Top: M=(0,0,0), E=(5,0,0), S=(2,3,0)
+            exp_pos = [
+                (-5.0, 0.0, 0.0),
+                (5.0, 0.0, 0.0),
+                (5.0, 3.0, 0.0),
+                (-5.0, 3.0, 0.0),
+            ]
+            _, ctx_r, msg_r, done_r = self._run(
+                env, env.commands.RectangleCmd, ["EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"]
+            )
+            self.assertTrue(done_r)
+            self.assertIn("Created Rectangle", msg_r)
+            self.assertEqual(len(ctx_r.added), 1)
+            got_r = self._corners_of(env, ctx_r.added[0][1])
+            self.assertEqual(len(got_r), 4)
+            for g, e in zip(got_r, exp_pos):
+                self.assertLessEqual(math.dist(g, e), 1e-12)
+
+            # 2. Negative side: S=(2,-3,0)
+            exp_neg = [
+                (-5.0, 0.0, 0.0),
+                (5.0, 0.0, 0.0),
+                (5.0, -3.0, 0.0),
+                (-5.0, -3.0, 0.0),
+            ]
+            _, ctx_n, msg_n, done_n = self._run(
+                env, env.commands.RectangleCmd, ["EdgeMidpoint", "0,0,0", "5,0,0", "2,-3,0"]
+            )
+            self.assertTrue(done_n)
+            self.assertIn("Created Rectangle", msg_n)
+            got_n = self._corners_of(env, ctx_n.added[0][1])
+            for g, e in zip(got_n, exp_neg):
+                self.assertLessEqual(math.dist(g, e), 1e-12)
+
+            # 3. Plane EdgeMidpoint -> planar surface with exact same corners & area 30
+            _, ctx_p, msg_p, done_p = self._run(
+                env, env.commands.PlaneCmd, ["EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"]
+            )
+            self.assertTrue(done_p)
+            self.assertIn("Created Plane", msg_p)
+            self.assertIn("area 30", msg_p)
+            self.assertEqual(len(ctx_p.added), 1)
+            got_p = self._corners_of(env, ctx_p.added[0][1])
+            self.assertEqual(len(got_p), 4)
+            for e in exp_pos:
+                self.assertTrue(any(math.dist(g, e) <= 1e-12 for g in got_p))
+
+    def test_rect_and_plane_edge_midpoint_rotated_cplane_30_deg(self):
+        with _IsolatedCommandsEnv() as env:
+            ang = math.radians(30.0)
+            rot = env.cplane.CPlane(
+                (0.0, 0.0, 0.0),
+                (math.cos(ang), math.sin(ang), 0.0),
+                (-math.sin(ang), math.cos(ang), 0.0),
+            )
+            exp = [
+                rot.to_world(-5.0, 0.0, 0.0),
+                rot.to_world(5.0, 0.0, 0.0),
+                rot.to_world(5.0, 3.0, 0.0),
+                rot.to_world(-5.0, 3.0, 0.0),
+            ]
+            for cmd_cls in (env.commands.RectangleCmd, env.commands.PlaneCmd):
+                _, ctx, msg, done = self._run(
+                    env, cmd_cls, ["EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"], plane=rot
+                )
+                self.assertTrue(done, msg)
+                self.assertEqual(len(ctx.added), 1)
+                got = self._corners_of(env, ctx.added[0][1])
+                for e in exp:
+                    self.assertTrue(any(math.dist(g, e) <= 1e-12 for g in got))
+
+    def test_rect_and_plane_edge_midpoint_refusals_and_around_curve(self):
+        with _IsolatedCommandsEnv() as env:
+            for cmd_cls, label in (
+                (env.commands.RectangleCmd, "Rectangle"),
+                (env.commands.PlaneCmd, "Plane"),
+            ):
+                # Zero-length edge
+                _, ctx_z, msg_z, done_z = self._run(
+                    env, cmd_cls, ["EdgeMidpoint", "1,2,0", "1,2,0", "1,5,0"]
+                )
+                self.assertTrue(done_z)
+                self.assertIn("EdgeMidpoint", msg_z)
+                self.assertEqual(len(ctx_z.added), 0)
+
+                # Side point on edge line
+                _, ctx_c, msg_c, done_c = self._run(
+                    env, cmd_cls, ["EdgeMidpoint", "0,0,0", "5,0,0", "8,0,0"]
+                )
+                self.assertTrue(done_c)
+                self.assertIn("EdgeMidpoint", msg_c)
+                self.assertEqual(len(ctx_c.added), 0)
+
+                # AroundCurve remains refused by name (#451)
+                _, ctx_ac, msg_ac, _ = self._run(env, cmd_cls, ["AroundCurve"])
+                self.assertIn("not implemented yet", msg_ac)
+                self.assertIn("AroundCurve", msg_ac)
+                self.assertIn(label, msg_ac)
+                self.assertEqual(len(ctx_ac.added), 0)
+
+    def test_rect_and_plane_edge_midpoint_preview(self):
+        with _IsolatedCommandsEnv() as env:
+            preview = _load_direct("narwhal3d.preview", "narwhal3d/preview.py")
+            ang = math.radians(30.0)
+            rot = env.cplane.CPlane(
+                (0.0, 0.0, 0.0),
+                (math.cos(ang), math.sin(ang), 0.0),
+                (-math.sin(ang), math.cos(ang), 0.0),
+            )
+            for key, cmd_cls in (
+                ("rectangle", env.commands.RectangleCmd),
+                ("plane", env.commands.PlaneCmd),
+            ):
+                cmd = cmd_cls()
+                cmd.begin(_FakeCtx(plane=rot))
+                cmd.feed("EdgeMidpoint", _FakeCtx(plane=rot))
+
+                m = rot.to_world(0.0, 0.0, 0.0)
+                e = rot.to_world(5.0, 0.0, 0.0)
+                s = rot.to_world(2.0, 3.0, 0.0)
+                col = rot.to_world(8.0, 0.0, 0.0)
+
+                # Step 2 (1 pick): first-edge guide symmetric about M
+                guide = preview.segments(key, [m], e, rot, cmd=cmd)
+                self.assertEqual(len(guide), 1)
+                self.assertEqual(len(guide[0]), 2)
+                self.assertLessEqual(math.dist(guide[0][0], rot.to_world(-5.0, 0.0, 0.0)), 1e-12)
+                self.assertLessEqual(math.dist(guide[0][1], rot.to_world(5.0, 0.0, 0.0)), 1e-12)
+
+                # Step 3 (2 picks): closed 4-corner preview matching committed corners
+                segs = preview.segments(key, [m, e], s, rot, cmd=cmd)
+                self.assertEqual(len(segs), 1)
+                self.assertEqual(len(segs[0]), 5)
+                self.assertLessEqual(math.dist(segs[0][0], segs[0][4]), 1e-12)
+                _, ctx_c, _, done_c = self._run(
+                    env, cmd_cls, ["EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"], plane=rot
+                )
+                self.assertTrue(done_c)
+                committed = self._corners_of(env, ctx_c.added[0][1])
+                for c in committed:
+                    self.assertTrue(any(math.dist(p, c) <= 1e-12 for p in segs[0][:4]))
+
+                # Collinear cursor falls back to first-edge guide
+                fb = preview.segments(key, [m, e], col, rot, cmd=cmd)
+                self.assertEqual(len(fb), 1)
+                self.assertEqual(len(fb[0]), 2)
+                self.assertLessEqual(math.dist(fb[0][0], rot.to_world(-5.0, 0.0, 0.0)), 1e-12)
+                self.assertLessEqual(math.dist(fb[0][1], rot.to_world(5.0, 0.0, 0.0)), 1e-12)
+
+    def test_rect_and_plane_vertical_to_edge_midpoint_switch(self):
+        with _IsolatedCommandsEnv() as env:
+            exp = [
+                (-5.0, 0.0, 0.0),
+                (5.0, 0.0, 0.0),
+                (5.0, 3.0, 0.0),
+                (-5.0, 3.0, 0.0),
+            ]
+            for cmd_cls in (env.commands.RectangleCmd, env.commands.PlaneCmd):
+                cmd, ctx, msg, done = self._run(
+                    env, cmd_cls, ["Vertical", "EdgeMidpoint", "0,0,0", "5,0,0", "2,3,0"]
+                )
+                self.assertTrue(done, msg)
+                self.assertFalse(getattr(cmd, "_vertical_rect", False))
+                self.assertEqual(len(ctx.added), 1)
+                got = self._corners_of(env, ctx.added[0][1])
+                for e in exp:
+                    self.assertTrue(any(math.dist(g, e) <= 1e-12 for g in got))
+
+    def test_rect_edge_midpoint_rounded_and_refused_after_first_point(self):
+        with _IsolatedCommandsEnv() as env:
+            # Rectangle EdgeMidpoint + Rounded
+            _, ctx_rnd, msg_rnd, done_rnd = self._run(
+                env,
+                env.commands.RectangleCmd,
+                ["EdgeMidpoint", "Rounded", "0,0,0", "5,0,0", "2,3,0", "0.5"],
+            )
+            self.assertTrue(done_rnd, msg_rnd)
+            self.assertIn("Created Rectangle", msg_rnd)
+            self.assertIn("R0.5", msg_rnd)
+            self.assertEqual(len(ctx_rnd.added), 1)
+
+            # EdgeMidpoint refused after first point (mode preserved, nothing added)
+            for cmd_cls in (env.commands.RectangleCmd, env.commands.PlaneCmd):
+                cmd, ctx_after, msg_after, done_after = self._run(
+                    env, cmd_cls, ["0,0,0", "EdgeMidpoint"]
+                )
+                self.assertFalse(done_after)
+                self.assertIn("before the first point", msg_after)
+                self.assertNotEqual(getattr(cmd, "mode", None), "EdgeMidpoint")
+                self.assertFalse(getattr(cmd, "_edge_midpoint", False))
+                self.assertEqual(len(ctx_after.added), 0)
 
 
 if __name__ == "__main__":

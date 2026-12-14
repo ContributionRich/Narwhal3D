@@ -332,9 +332,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 // and #825 grip visibility and #828 sweep markers Rust UI-core suites (uisnap combined review).
+// fixfwd: + PR #593 PlaneThroughPt suite and actual-document suites for #593, #556 and #555.
 const REVIEWED_DISPATCH_SHA: &str =
-    "42ddb8885e992837f40f1914224872e4760a51ed18ff3b15af5397530a3a5179";
-const REVIEWED_ADDITIONS: [&str; 100] = [
+    "3e5e1441fc35ed20d3ba2eaf84016abb5ea1deea14b3b9774b744cb5934b4ddf";
+const REVIEWED_ADDITIONS: [&str; 104] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -632,6 +633,17 @@ fi
     fi
 "#,
     r#"    run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
+"#, // PR #593: PlaneThroughPt suite.
+    r#"    spike/test_plane_through_pt.py
+"#,
+    // PR #593 follow-up: actual-document PlaneThroughPt Blender suite.
+    r#"    spike/test_plane_through_pt_host.py
+"#,
+    // PR #556 follow-up: actual-document Rectangle/Plane EdgeMidpoint Blender suite.
+    r#"    spike/test_primitive_edge_midpoint_host.py
+"#,
+    // PR #555 follow-up: actual-document Fillet/Chamfer ExtendArcsBy=Line Blender suite.
+    r#"    spike/test_fillet_extend_arcs_host.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

@@ -65,7 +65,7 @@ impl Provider {
 pub const BASE: &[&str] = &[
     "Line", "Point", "Points", "Circle", "Polyline", "Lines", "Curve", "HandleCurve",
     "InterpCrv", "CurveThroughPolyline", "CurveThroughPt", "CurveThroughSrfControlPt",
-    "TweenCurves", "Box", "Sphere", "Cylinder", "Cone", "Rectangle", "Plane", "Ellipse",
+    "TweenCurves", "Box", "Sphere", "Cylinder", "Cone", "Rectangle", "Plane", "PlaneThroughPt", "Ellipse",
     "Polygon", "Arc", "Conic", "Parabola", "Parabola3Pt", "Hyperbola", "Catenary", "Helix",
     "Spiral", "ExtrudeCrv", "Revolve", "Loft", "Offset", "Move", "Rotate", "Scale", "Copy",
     "Array", "CopyToClipboard", "Cut", "Paste", "Rotate3D", "Scale1D", "Scale2D", "Orient",
@@ -85,7 +85,8 @@ pub const BASE: &[&str] = &[
     "CrvStart", "CrvEnd", "ExtractPt", "ExtractControlPolygon", "Fillet", "Chamfer", "Split",
     "Trim", "Intersect", "SetUserText", "GetUserText", "SetDocumentUserText",
     "GetDocumentUserText", "Grid", "SnapSize", "Units", "Picture", "TracePicture", "BlendCrv",
-    "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "Shell", "OffsetSrf",
+    "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "ExtrudeCrvToPoint",
+    "Shell", "OffsetSrf",
     "Pipe", "Osnap", "DisableOsnap", "ProjectOsnap", "SnapToLocked",
 ];
 
