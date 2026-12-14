@@ -269,7 +269,8 @@ class PackageTests(unittest.TestCase):
                                   "narwhal_pure_core_coords_owned_abi1": 1,
                                   "narwhal_pure_core_svgpath_owned_version": 14, "narwhal_pure_core_alias_identity": 1,
                           "narwhal_pure_core_dxf_owned_abi_version": 2,
-                          "narwhal_pure_core_dxf_reader24_abi_version": 1})
+                          "narwhal_pure_core_dxf_reader24_abi_version": 1,
+                          "narwhal_pure_core_divide_abi_version": 1})
             with patch.object(sys, "platform", "win32"), patch.object(win_verify, "probe_pure_core_parser", side_effect=ValueError("semantic mutant")):
                 with self.assertRaisesRegex(win_verify.VerificationError, "semantic mutant"):
                     win_verify.pure_core_record(Path("core.dll"))
