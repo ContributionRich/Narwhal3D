@@ -42,6 +42,8 @@ const UPDATE_USER_AGENT: &str = concat!(
 );
 const API_RESPONSE_LIMIT: u64 = 2 * 1024 * 1024;
 const DOWNLOAD_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+// An API answer must never be allowed to be as large as a package download.
+const _: () = assert!(API_RESPONSE_LIMIT < DOWNLOAD_LIMIT);
 // MEASURED: a 4 s connect timeout failed 3 of 6 release checks on an ordinary home
 // connection (connects took up to 2.9 s); 10 s passed 8 of 8. The check runs on a
 // background thread after first paint, so a longer wait never blocks the window.
@@ -403,6 +405,8 @@ fn digest_matches(actual: &[u8; 32], expected: &[u8; 32]) -> bool {
     actual == expected
 }
 
+// Windows-only (and its tests): the Linux build has no package-format choice to make.
+#[cfg(any(target_os = "windows", test))]
 fn windows_update_platform(format: Option<&str>) -> UpdatePlatform {
     if format == Some("windows-portable-exe") {
         UpdatePlatform::WindowsPortableExe
@@ -411,6 +415,7 @@ fn windows_update_platform(format: Option<&str>) -> UpdatePlatform {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn validate_windows_update_format(format: Option<&str>) -> Result<(), String> {
     if format == Some("windows-portable-exe") {
         return Err("The ZIP updater cannot update a single-EXE package. The verified runtime cache was not modified.".to_owned());
@@ -2727,9 +2732,9 @@ mod tests {
         parse_sha256, parse_version, progress_state, read_limited, recent_files_from,
         replace_request, safe_absolute_path, select_release, supervise_child,
         trusted_production_host, validate_windows_update_paths, GithubRelease, PendingRequest,
-        ReleaseAsset, RuntimeEvent, UpdatePlatform, WelcomeLifetime, API_RESPONSE_LIMIT,
-        ATTENTION_GRACE_SECONDS, CONNECT_TIMEOUT, DOWNLOAD_LIMIT, EXIT_PENDING, READY_MARKER,
-        REQUEST_TIMEOUT, SUBMIT_DELAY, UPDATE_USER_AGENT, WINDOWS_UPDATER_SCRIPT,
+        ReleaseAsset, RuntimeEvent, UpdatePlatform, WelcomeLifetime, ATTENTION_GRACE_SECONDS,
+        CONNECT_TIMEOUT, DOWNLOAD_LIMIT, EXIT_PENDING, READY_MARKER, REQUEST_TIMEOUT, SUBMIT_DELAY,
+        UPDATE_USER_AGENT, WINDOWS_UPDATER_SCRIPT,
     };
     use std::fs;
     use std::io::Cursor;
@@ -2970,7 +2975,6 @@ mod tests {
             vec![1_u8; 4]
         );
         assert!(read_limited(Cursor::new(vec![1_u8; 5]), 4).is_err());
-        assert!(API_RESPONSE_LIMIT < DOWNLOAD_LIMIT);
     }
 
     #[test]
