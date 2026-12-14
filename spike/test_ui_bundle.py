@@ -366,7 +366,13 @@ if __name__ == "__main__":
         result = subprocess.run([*memory_bound.prefix(
                                      "768M", scope=False, properties=(
                                          "TasksMax=16", "RuntimeMaxSec=60", "TimeoutStopSec=2",
-                                         "KillMode=control-group", "WorkingDirectory=" + str(ROOT))),
+                                         "KillMode=control-group", "WorkingDirectory=" + str(ROOT),
+                                         # A --wait service gets the user manager's environment, not
+                                         # ours: source_tools needs the caller's cargo and its private
+                                         # build cache (gate31 preflight, MEASURED).
+                                         "Environment=PATH=" + os.environ.get("PATH", ""),
+                                         *(["Environment=XDG_CACHE_HOME=" + os.environ["XDG_CACHE_HOME"]]
+                                           if os.environ.get("XDG_CACHE_HOME") else []))),
                                  sys.executable, "-B", str(Path(__file__).resolve()),
                                  "--under-cap", *sys.argv[1:]], timeout=70)
         raise SystemExit(result.returncode)
