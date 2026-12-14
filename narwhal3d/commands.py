@@ -265,6 +265,8 @@ class Command:
         # Per-instance, like every other piece of step state here -- a class-level
         # list would leak one command's operands into the next run.
         self._pending_multi = []
+        # BH-0003: a confirmed typed object set, held as the selection to execute.
+        self._typed_set = None
         self._subcrv_state = None
         self._subcrv_result = None
 
@@ -1067,6 +1069,12 @@ class Command:
                     f"press Enter when done"), False
 
         names = list(self._pending_multi)
+        typed = [n for n in names if isinstance(n, str)]
+        if typed:
+            refusal = self._refuse_unknown_names(typed, ctx)
+            if refusal is not None:
+                self._pending_multi = []
+                return refusal, False
         if self.accepts_curve_subobjects:
             try:
                 # Typed names are deliberate inputs; components supersede only
@@ -1107,8 +1115,61 @@ class Command:
                         selector([])
                     except Exception:  # noqa: BLE001
                         pass
+                return None, False
+        if not self.accepts_curve_subobjects:   # curve inputs act on args[0] refs
+            self._hold_typed_set(typed, ctx)
+        if self.step_index < len(self.steps):
             return None, False
         return self.execute(ctx)
+
+    def _refuse_unknown_names(self, typed, ctx):
+        """BH-0003: the refusal naming every typed object that is not in the document.
+
+        OURS (reference behaviour unmeasured, RQ-BH-01): a typed name selects exactly that object,
+        and an unknown name is refused by name instead of quietly acting on nothing.
+        Returns the message, or None when every name resolves (or there is no
+        document to check against).
+        """
+        finder = getattr(getattr(ctx, "model", None), "object_id_by_name", None)
+        if not callable(finder):
+            return None
+        missing = [n for n in typed if finder(n) is None]
+        if not missing:
+            return None
+        listed = ", ".join(repr(n) for n in missing)
+        noun = "object" if len(missing) == 1 else "objects"
+        return f"{self.name}: no {noun} named {listed}"
+
+    def _hold_typed_set(self, typed, ctx):
+        """BH-0003: make a confirmed TYPED set the live selection the command acts on.
+
+        Most selection commands act on ``ctx.selected_objects()`` at execute
+        (Move/Copy/Delete/Rotate/Join/Explode/Hide/Lock/Array/CloseCrv...), so a
+        typed set that only lived in ``args[0]`` was silently replaced by whatever
+        happened to be selected. Selecting exactly the typed names here -- the one
+        shared resolution for every ``objects_multi`` step -- and re-asserting it
+        before each later line (``feed``) means execute sees the named objects and
+        nothing else. A selection-only set needs nothing: it already is the selection.
+        """
+        self._typed_set = list(typed) if typed else None
+        if typed:
+            self._select_typed_set(ctx)
+
+    def _select_typed_set(self, ctx):
+        typed = getattr(self, "_typed_set", None)
+        selector = getattr(ctx, "select_by_names", None)
+        if not typed or not callable(selector):
+            return
+        getter = getattr(ctx, "selected_objects", None)
+        try:
+            current = {o.name.lower() for o in getter()} if callable(getter) else None
+        except Exception:  # noqa: BLE001
+            current = None
+        expand = getattr(ctx, "expand_group_names", None)
+        wanted = list(expand(typed)) if callable(expand) else list(typed)
+        if current is not None and current == {n.lower() for n in wanted}:
+            return
+        selector(typed)
 
     def _recorded(self, ctx, work):
         """Run `work` inside one undo record named after this command.
@@ -1138,6 +1199,7 @@ class Command:
         step. Lines that change nothing -- an option toggle, a re-prompt after a
         typo -- capture no snapshot and so leave no record behind.
         """
+        self._select_typed_set(ctx)
         return self._recorded(ctx, lambda: self._feed(text, ctx))
 
     def _feed(self, text: str, ctx):
