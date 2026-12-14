@@ -332,8 +332,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "deb01707870d9a2b2189fa56f037a8ef73a4de7d245754adbfab4857a3ae6935";
-const REVIEWED_ADDITIONS: [&str; 99] = [
+    "0713b6be99782966d7dd3bbda0da9929e1ae6105eb015dc9b130250f3de62f96";
+const REVIEWED_ADDITIONS: [&str; 100] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -627,6 +627,8 @@ fi
     r#"    run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
 "#,
     r#"    spike/test_arc_native.py
+"#,
+    r#"    spike/test_ellipse_native.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
