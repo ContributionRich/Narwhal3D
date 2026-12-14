@@ -757,24 +757,42 @@
       "id": "osnap-screen-static-scoring-fallback",
       "python_file": "narwhal3d/osnap.py",
       "symbols": [
-        "candidates"
+        "candidates",
+        "best",
+        "intersection_targets",
+        "quadrant_points",
+        "segment_midpoints",
+        "arc_length_midpoint",
+        "_target_mids",
+        "_target_quads"
       ],
-      "bytes": 3147,
+      "bytes": 15313,
       "native_adapter": "narwhal3d/native_selection.py",
       "native_replacement": "native/selection_core/src/lib.rs narwhal_discrete_snap_survivors_f64, narwhal_projected_snap_distances_f64",
-      "status": "twin",
-      "reachable": "best_on_screen: when discrete_batch / project_distance_batch is absent, answers None (ui.snap_at turns non-refusal exceptions into None) or returns malformed rows, the Python candidates() pipeline and the scalar/packed projected-pixel scoring run instead",
+      "status": "retired",
+      "reachable": "none: best_on_screen requires discrete_batch for End/Mid/Cen/Quad/Point/Knot and project_distance_batch for Perp/Tan/Int/Near scoring; a missing hook or one answering None raises SelectionCoreUnavailable, malformed rows raise SelectionCoreFault; ui.snap_at's hooks no longer turn exceptions into None, and the packed project_batch and scalar project() scoring are deleted",
       "evidence": {
         "tests": [
           "spike/test_osnap_native_parity.py",
+          "native/selection_core/tests/data/osnap_screen_capture.json",
           "spike/test_native_selection.py",
+          "spike/test_snap_cache.py",
+          "spike/test_control_point_osnap.py",
+          "spike/test_report121_124.py",
           "native/selection_core/tests/selection26_static.rs",
           "native/selection_core/tests/selection26_random.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "narwhal3d/osnap.py _native_static_rows returns [] when discrete_batch answers None: spike/test_osnap_native_parity.py 'discrete batch answers None' RED",
+          "narwhal3d/osnap.py _choose PERSISTENT tie order negated: frozen matrix digests (all four views) RED",
+          "narwhal3d/osnap.py _native_static_rows binds every row to targets[0]: frozen matrix and Near digests RED",
+          "narwhal3d/osnap.py _scored_rows radius bound dropped: 'distance beyond the radius' fault check RED",
+          "narwhal3d/osnap.py best_on_screen ignores the event mouse: spike/test_report121_124.py test_event_mouse RED",
+          "narwhal3d/ui.py snap_at discrete_batch answers None: spike/test_native_selection.py snap_at routing RED"
+        ]
       },
       "issue": 330,
-      "note": "Ledgered at gate 32 (B2), MEASURED: this live fallback was previously covered only implicitly by osnap-near-scalar naming native_selection.py. bytes are the whole candidates() function (MEASURED 3,147 B at gate 32); it also serves the world-space best(), so only its screen-snap use is a twin."
+      "note": "Retired at gate 32 (osa). Before deletion the Python pipeline's best_on_screen answers (37,080 matrix snaps over four views, 2,432 Near-fallback snaps, 400 Mid point sets) were frozen as SHA-256 digests in osnap_screen_capture.json; the native route reproduces them bit for bit. bytes are MEASURED: osnap.py 55,033 -> 39,720 B (the candidate pipeline, world-space best() and their Mid/Quad/Int helpers); ui.py lost the project_batch hook and the exception-swallowing wrappers (-1,010 B)."
     },
     {
       "id": "osnap-near-scalar",
@@ -4021,22 +4039,48 @@
       "id": "ui-brep-subobject-preview-snapshot",
       "python_file": "narwhal3d/ui.py",
       "symbols": [
-        "_brep_preview_wireframe",
-        "_subobject_highlight_keys"
+        "_brep_preview_wireframe"
       ],
-      "bytes": 2625,
-      "native_adapter": null,
-      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs subobject_snapshot",
-      "status": "twin",
-      "reachable": "draw_subobject_highlight calls _brep_preview_wireframe for the frozen gumball drag part and _subobject_highlight_keys for the selected/command/frozen key union; production still runs the Python computation until a real bounded ABI and host adapter consume the native snapshot (the Rust model is library-only; narwhal3d/native_subobject_snapshot.py is explicitly unavailable and credits no delegation)",
+      "bytes": 2282,
+      "native_adapter": "narwhal3d/native_subobject_snapshot.py",
+      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs narwhal_ui_brep_preview_wireframe (BRep preview ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_subobject_highlight calls native_subobject_snapshot.preview_wireframe, which raises PreviewNativeError when ui_core or the ABI is missing and on every native refusal; the Python body is deleted",
       "evidence": {
         "tests": [
-          "native/ui_core/tests/ui_subobject_preview_snapshot.rs"
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs::preview_abi_equals_the_retired_python_wireframe_bit_for_bit",
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs::preview_abi_refuses_by_status_and_reports_short_buffers",
+          "native/ui_core/tests/data/brep_preview_wireframe_golden.json",
+          "spike/test_bug102_live.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/ui_core/src/ui_subobject_preview_snapshot.rs brep_preview_wireframe tolerance span*1e-7 -> span*1e-9: frozen Python golden RED",
+          "native/ui_core/src/ui_subobject_preview_snapshot.rs taper head.max(tail) -> head + tail: frozen Python golden (closed seam-vertex case) RED",
+          "narwhal3d/ui.py draw_subobject_highlight passes a zero delta: spike/test_bug102_live.py native wireframe paint check RED"
+        ]
       },
       "issue": 827,
-      "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+      "note": "Retired at gate 32 (osa). 35 outputs of the Python body (cube vertex/edge/face drags, a closed seam edge, random sampled curved parts) were frozen as IEEE-754 bit patterns before deletion; the C ABI reproduces them bit for bit. One OURS change: a dragged subobject missing from its part is refused by name (PREVIEW_ERR_MISSING) where Python drew the part unmoved. The library-only native_subobject_snapshot.py (8,329 B) and its unregistered unavailability test (9,013 B) were replaced by the 4.4 KB adapter."
+    },
+    {
+      "id": "ui-subobject-highlight-keys",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_subobject_highlight_keys"
+      ],
+      "bytes": 341,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs subobject_highlight_keys",
+      "status": "twin",
+      "reachable": "draw_subobject_highlight and the highlight redraw test union the Python-owned selected/command subobject keys and the frozen drag part",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs",
+          "spike/test_bug102_live.py"
+        ]
+      },
+      "issue": 827,
+      "note": "Split from ui-brep-subobject-preview-snapshot at gate 32. The union reads selection state that Python still owns; it retires when that state moves to ui_core (A4), not through a per-frame ABI for a three-set union."
     },
     {
       "id": "polyhedron-signed-volume-inline",
@@ -4929,6 +4973,63 @@
       },
       "issue": null,
       "note": "A1 slice 3b: the host `ever` set (every UUID published in the process, model.py `_BINDINGS['ever']`) and the object-list restore routes it fed are deleted. Undo/Redo returns every live binding to the record's capture through application_core's capture-owned delta (prepare_live_v1 freezes the active domain natively from the live bindings, read_v1, apply_v1 refusing STALE, release_v1); a failed-command rollback uses narwhal_master_rollback_restore_v1 whole == 2. No host object list, no fallback: a route without the native delta refuses by name (binding_restore_delta_route_unavailable / binding_restore_delta_unavailable)."
+    },
+    {
+      "id": "binding-owner-host-claim",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "_BINDINGS",
+        "NarwhalModel.rebind_object_masters"
+      ],
+      "bytes": 473,
+      "native_adapter": "narwhal3d/native_object_registry.py",
+      "native_replacement": "native/application_core/src/master_store.rs Store::designate_document / binding_role / claim_bindings via object_registry.rs designate_document, binding_role and claim_masters (live_objects.rs Registry::live_claim)",
+      "status": "retired",
+      "reachable": "none: the owner weakref and rebind_object_masters are deleted; state.py, narwhal_document.commit_masters and _binding_kernel call model.claim_bindings / binding_role, which application_core answers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/src/object_registry_tests.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "spike/test_native_master_store.py: a model application_core allows a claim never claims (`if claim:`) RED (test_published_document_claims_at_its_first_edit)",
+          "spike/test_native_master_store.py: a refused claim treated as ownership RED (test_a_refused_claim_is_never_ownership)",
+          "spike/test_native_master_store.py: an `other` model drives the bindings RED (test_candidate_undo_never_restores_its_bindings_into_the_document)",
+          "spike/test_native_master_store.py: the application state's model never designated RED",
+          "native/application_core/src/master_store.rs binding_role ignores the published document: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/master_store.rs claim_bindings leaves the holder: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/live_objects.rs live_claim publishes after a refused claim: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/master_store.rs registry_owner_closed keeps the closed designation: a_closed_published_document_leaves_no_document_that_may_claim RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 step 5: application_core decides who drives the exact-master bindings. The host names the published document with the registry op designate_document (AppState.__setattr__ on `model`); binding_role answers owner/claim/other and claim_masters is the claim plus the complete NWIDX02 witness in one request. Python keeps no owner; model.claim_bindings (File > Open/New, committed reload) and _binding_kernel ask natively. Behavior preserved exactly, including the headless rule (no application state: the most recently edited model owns), pinned natively by claim_masters_enforces_the_published_document_and_headless_rules and in a new process by test_headless_most_recently_edited_model_owns_the_bindings."
+    },
+    {
+      "id": "binding-owner-kernel-call",
+      "python_file": "narwhal3d/kernel/__init__.py",
+      "symbols": [
+        "_NativeMasterStore.set_binding_owner"
+      ],
+      "bytes": 272,
+      "native_adapter": "narwhal3d/native_object_registry.py",
+      "native_replacement": "native/application_core/src/master_store.rs Store::claim_bindings (claim_masters registry op); narwhal_master_store_binding_owner_v1 stays as the core's export for qualification only",
+      "status": "retired",
+      "reachable": "none: no host code names the binding owner; claims go through the registry's claim_masters",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/src/object_registry_tests.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/master_store.rs binding_role lets owner 0 claim: a_closed_published_document_leaves_no_document_that_may_claim RED",
+          "native/application_core/src/master_store.rs claim_bindings leaves the holder: a_closed_published_document_leaves_no_document_that_may_claim RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 step 5: application_core decides who drives the exact-master bindings. The host names the published document with the registry op designate_document (AppState.__setattr__ on `model`); binding_role answers owner/claim/other and claim_masters is the claim plus the complete NWIDX02 witness in one request. Python keeps no owner; model.claim_bindings (File > Open/New, committed reload) and _binding_kernel ask natively. Behavior preserved exactly, including the headless rule (no application state: the most recently edited model owns), pinned natively by claim_masters_enforces_the_published_document_and_headless_rules and in a new process by test_headless_most_recently_edited_model_owns_the_bindings."
     },
     {
       "id": "rectangle-cmd-python-policy",

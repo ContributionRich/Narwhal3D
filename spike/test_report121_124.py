@@ -158,8 +158,9 @@ def test_master(mutation=''):
     circular = next(t for t in bridge.geometry_snap_targets(solid)
                     if t.center is not None and t.closed)
     assert math.dist(circular.center[:2], (0, 0)) < 1e-7
-    assert all(abs(math.hypot(p[0], p[1]) - 3) < 1e-7
-               for p in osnap._target_quads(circular, cplane.WORLD_TOP))
+    quads = native_quads(circular, cplane.WORLD_TOP)
+    assert len(quads) == 4
+    assert all(abs(math.hypot(p[0], p[1]) - 3) < 1e-7 for p in quads)
     near = osnap._nearest_on_target(circular, (2, 2, circular.center[2]))
     assert abs(math.hypot(near[0], near[1]) - 3) < 1e-7
     assert abs(near[2] - circular.center[2]) < 1e-7
@@ -204,15 +205,41 @@ def test_master(mutation=''):
     assert fn(extrusion), 'native extrusion has boundary snap targets'
 
 
+def native_quads(target, plane):
+    """`Quad`'s points from selection_core: a matrix that projects every point
+    onto the mouse keeps every static candidate in reach."""
+    import numpy as np
+    native_selection = importlib.import_module('narwhal3d.native_selection')
+    on_mouse = np.zeros((4, 4))
+    on_mouse[3, 3] = 1.0
+    rows = native_selection.discrete_snap_survivors(
+        (target,), ('Quad',), plane, on_mouse, 100, 100, (50.0, 50.0), 1.0)
+    assert rows is not None, native_selection.backend_status()
+    return [tuple(row[0]) for row in rows]
+
+
 def test_event_mouse():
+    import numpy as np
     osnap = importlib.import_module('narwhal3d.osnap')
+    cplane = importlib.import_module('narwhal3d.cplane')
+    native_selection = importlib.import_module('narwhal3d.native_selection')
     target = osnap.SnapTarget.point((1, 2, 3), name='screen witness')
-    project = lambda p: (p[0], p[1])
+    # World XY maps to pixels (x + 1, y + 1) in a 2x2 region; depth is flattened.
+    matrix = np.diag((1.0, 1.0, 0.0, 1.0))
+    project = lambda p: (p[0] + 1, p[1] + 1)
+
+    def discrete_batch(targets, modes, plane, mouse, radius):
+        return native_selection.discrete_snap_survivors(
+            targets, modes, plane, matrix, 2, 2, mouse, radius)
+
     # The horizon's CPlane hit is far away/ill-conditioned; the event itself is
     # beside the visible target. Reprojecting the hit must not lose the snap.
     cursor = (1e12, 1e12, 0)
-    assert osnap.best_on_screen([target], cursor, ('Point',), project, .1) is None
-    result = osnap.best_on_screen([target], cursor, ('Point',), project, .1, mouse=(1, 2))
+    assert osnap.best_on_screen([target], cursor, ('Point',), project, .1,
+                                cplane.WORLD_TOP, discrete_batch=discrete_batch) is None
+    result = osnap.best_on_screen([target], cursor, ('Point',), project, .1,
+                                  cplane.WORLD_TOP, discrete_batch=discrete_batch,
+                                  mouse=(2, 3))
     assert result is not None and result.point == (1, 2, 3)
 
 

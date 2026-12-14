@@ -115,9 +115,20 @@ def reference(space, cursor, exclude=()):
         return native_selection.nearest_projected_polylines(
             polylines, matrix, REGION.width, REGION.height, mouse, clipped=True)
 
+    def project_distance_batch(points, mouse, radius):
+        return native_selection.projected_snap_distances(
+            points, matrix, REGION.width, REGION.height, mouse, radius)
+
+    def discrete_batch(snap_targets, modes, plane, mouse, radius):
+        # Every snap is native-only (the Python candidate pipeline is retired).
+        return native_selection.discrete_snap_survivors(
+            snap_targets, modes, plane, matrix, REGION.width, REGION.height, mouse, radius)
+
     s = osnap.best_on_screen(targets, cursor, ui._snap_settings.active(),
                              lambda p: project(space, p), ui._snap_settings.radius_px,
-                             cplane.WORLD_TOP, project_near_batch=project_near_batch)
+                             cplane.WORLD_TOP, project_near_batch=project_near_batch,
+                             project_distance_batch=project_distance_batch,
+                             discrete_batch=discrete_batch)
     return osnap.apply_projection(s, cplane.WORLD_TOP, ui._snap_settings.project)
 
 

@@ -135,7 +135,12 @@ table; its legacy `_dirty` property materializes diagnostic data only.
 
 The observed `index` operation consumes NWIDX02 membership/name/master-key rows (A1
 step 4: the binding holder's publication also derives the exact-master bindings; the
-observed `masters` operation does so for just the named objects). Actual metadata
+observed `masters` operation does so for just the named objects). A1 step 5: the host
+names the published document with `designate_document` (owner 0: one without a
+registry); `binding_role` answers `owner`, `claim` or `other`; the observed
+`claim_masters` claims the bindings when the role allows and publishes its complete
+witness in the same request (with no published document, the most recently edited
+one claims). Actual metadata
 and physical-order changes must match known notifications, initial adoption, or the
 native logical order being normalized after Undo; otherwise the owner invalidates.
 The last confirmed physical order is distinct from immutable logical snapshot order.

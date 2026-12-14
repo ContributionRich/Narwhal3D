@@ -59,6 +59,7 @@ from . import native_text_layout
 from . import glyphs
 from . import shell_popup
 from . import selection_menu
+from . import native_subobject_snapshot
 from . import pick_candidates
 from . import shell_input
 from . import grid_render
@@ -15547,8 +15548,7 @@ def _pixels_per_unit(region, rv3d, depth_point):
 
     Measured by inverting the projection: ask what world distance spans 100 screen
     pixels at this depth. That works for parallel AND perspective panes without
-    special-casing either. Returns None when it cannot be determined, which
-    `osnap.best` reads as "no radius limit".
+    special-casing either. Returns None when it cannot be determined.
 
     reuses this for the zoom-driven curve re-tessellation trigger, which is the
     same question asked for a different reason.
@@ -16141,9 +16141,8 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
     Ties the pieces together: the pane's CPlane decides `Quad` and `Project`, the
     pane's zoom converts the reference CAD application's pixel radius, and the pure engine picks the snap.
 
-    **A snap with no radius is refused.** `osnap.best` treats ``radius=None`` as
-    "no limit", which its own docstring calls useful only in tests -- and without a
-    pane scale there is no honest way to judge whether the cursor is NEAR anything.
+    **A snap with no radius is refused.** The retired world-space `osnap.best`
+    treated ``radius=None`` as "no limit" -- and without a pane scale there is no honest way to judge whether the cursor is NEAR anything.
     Snapping from an arbitrary distance silently moves the user's pick somewhere
     they did not click, so "no scale, no snap" is the correct answer. This was
     latent until the in-progress targets below gave a distant cursor something to
@@ -16179,54 +16178,26 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
         q = v3u.location_3d_to_region_2d(region, rv3d, Vector(point))
         return None if q is None else (q.x, q.y)
 
-    def project_batch(points):
-        try:
-            import numpy as np
+    # Every candidate and pixel distance comes from selection_core. A hook that
+    # cannot answer raises (or answers None, which `osnap.best_on_screen` refuses by
+    # name); there is no Python candidate or scalar-projection fallback (ledger:
+    # osnap-screen-static-scoring-fallback).
+    import numpy as np
 
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.project_display_points(
-                points, matrix, region.width, region.height)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- scalar projection remains authoritative
-            return None
+    matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
 
     def project_distance_batch(points, mouse, radius):
-        try:
-            import numpy as np
-
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.projected_snap_distances(
-                points, matrix, region.width, region.height, mouse, radius)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- projected-pixel scoring remains authoritative
-            return None
+        return native_selection.projected_snap_distances(
+            points, matrix, region.width, region.height, mouse, radius)
 
     def project_near_batch(polylines, mouse):
-        try:
-            import numpy as np
-
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.nearest_projected_polylines(
-                polylines, matrix, region.width, region.height, mouse, clipped=True)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- scalar Near remains authoritative
-            return None
+        return native_selection.nearest_projected_polylines(
+            polylines, matrix, region.width, region.height, mouse, clipped=True)
 
     def discrete_batch(targets, modes, active_plane, mouse, radius):
-        try:
-            import numpy as np
-
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.discrete_snap_survivors(
-                targets, modes, active_plane, matrix,
-                region.width, region.height, mouse, radius)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- complete static Osnap fallback
-            return None
+        return native_selection.discrete_snap_survivors(
+            targets, modes, active_plane, matrix,
+            region.width, region.height, mouse, radius)
 
     # Only objects whose extent projects within the radius can snap, so only those are
     # sampled and handed to the engine (see `_snap_reach`). No mouse -> no cull, and
@@ -16247,7 +16218,6 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
                                     project, _snap_settings.radius_px, plane,
                                     base=base,
                                     snap_to_locked=_snap_settings.snap_to_locked,
-                                    project_batch=project_batch,
                                     project_near_batch=project_near_batch,
                                     project_distance_batch=project_distance_batch,
                                     discrete_batch=discrete_batch, mouse=mouse)
@@ -18677,61 +18647,6 @@ def _edge_radius_event(event):
     return edge_handles.handle_event(event)
 
 
-def _brep_preview_wireframe(parts, part, vector):
-    """Display-only prospective edge polylines for one translated BRep part."""
-    if not parts or not part:
-        return []
-    _name, kind, sub_id = part
-    edges = list(parts.get("edges", ()))
-    vertices = dict(parts.get("vertices", ()))
-    all_points = list(vertices.values())
-    if not all_points:
-        all_points = [point for _eid, line in edges for point in line]
-    if not all_points:
-        return []
-    span = max(max(p[axis] for p in all_points) - min(p[axis] for p in all_points)
-               for axis in range(3))
-    tolerance = max(1e-8, span * 1e-7)
-
-    moved_points = []
-    selected_edge = int(sub_id) if kind == subobject.EDGE else None
-    if selected_edge is not None:
-        selected_line = next((line for edge_id, line in edges
-                              if int(edge_id) == selected_edge), ())
-        if selected_line:
-            moved_points = [selected_line[0], selected_line[-1]]
-    elif kind == subobject.VERTEX and int(sub_id) in vertices:
-        moved_points = [vertices[int(sub_id)]]
-    elif kind == subobject.FACE:
-        triangles = dict(parts.get("faces", ())).get(int(sub_id), ())
-        moved_points = [point for triangle in triangles for point in triangle]
-
-    def moved(point):
-        return any(math.dist(point, candidate) <= tolerance for candidate in moved_points)
-
-    delta = tuple(float(value) for value in vector)
-    result = []
-    for edge_id, source in edges:
-        line = [tuple(float(value) for value in point) for point in source]
-        if not line:
-            continue
-        if selected_edge == int(edge_id):
-            weights = [1.0] * len(line)
-        elif kind == subobject.FACE and moved(line[0]) and moved(line[-1]):
-            weights = [1.0] * len(line)
-        else:
-            first, last = moved(line[0]), moved(line[-1])
-            denominator = max(1, len(line) - 1)
-            weights = [max((1.0 - i / denominator) if first else 0.0,
-                           (i / denominator) if last else 0.0)
-                       for i in range(len(line))]
-        result.append([
-            tuple(point[axis] + weights[i] * delta[axis] for axis in range(3))
-            for i, point in enumerate(line)
-        ])
-    return result
-
-
 def _subobject_highlight_keys():
     """Selected/command parts plus the frozen solid part owned by an active drag."""
     keys = set(_selected_subobjects) | set(_command_edge_selection_keys())
@@ -18754,7 +18669,8 @@ def draw_subobject_highlight(region, rv3d, shader, batch_for_shader):
     if drag is not None and drag.get("brep_part") is not None:
         part = tuple(drag["brep_part"])
         parts = _brep_parts_all({part[0]}).get(part[0]) or {}
-        for line in _brep_preview_wireframe(
+        # The prospective wireframe is ui_core's (BRep preview ABI 1, #827).
+        for line in native_subobject_snapshot.preview_wireframe(
                 parts, part, drag.get("brep_vec") or (0.0, 0.0, 0.0)):
             positions = [_project_2d(region, rv3d, point) for point in line]
             for a, b in zip(positions, positions[1:]):

@@ -447,7 +447,7 @@ def backend_status() -> str:
 
 
 def discrete_snap_survivors(targets, modes, plane, matrix, width, height, mouse, radius):
-    """Return ordered in-radius static Osnap rows, or ``None`` for full fallback."""
+    """Return ordered in-radius static Osnap rows, or ``None`` when declined (refused by osnap)."""
     global _status
     binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
@@ -687,13 +687,13 @@ def discrete_snap_survivors(targets, modes, plane, matrix, width, height, mouse,
             result.append((point, target_index, mode, float(distances[index])))
         _status = f"ready: {path}"
         return tuple(result)
-    except Exception as exc:  # noqa: BLE001 -- optimization failure preserves Osnap
+    except Exception as exc:  # noqa: BLE001 -- declined; osnap refuses None by name
         _status = f"native discrete Osnap raised: {exc}"
         return None
 
 
 def oriented_bbox_center(points, plane):
-    """Return a CPlane-oriented world bbox center, ``()`` for empty, or fallback."""
+    """Return a CPlane-oriented world bbox center, ``()`` for empty, or ``None`` when declined."""
     global _status
     binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
@@ -1150,7 +1150,7 @@ def project_display_points(points, matrix, width, height):
 
 
 def projected_snap_distances(points, matrix, width, height, mouse, radius):
-    """Return compact source-ordered survivor indices/distances, or pixel fallback."""
+    """Return compact source-ordered survivor indices/distances, or ``None`` when declined."""
     global _status
     binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
@@ -1213,7 +1213,7 @@ def projected_snap_distances(points, matrix, width, height, mouse, radius):
             return None
         _status = f"ready: {path}"
         return selected_indices, selected_distances
-    except Exception as exc:  # noqa: BLE001 -- optimization failure preserves scoring
+    except Exception as exc:  # noqa: BLE001 -- declined; osnap refuses None by name
         _status = f"native selection snap-distance query raised: {exc}"
         return None
 
@@ -2305,7 +2305,7 @@ def nearest_projected_point(points, matrix, width, height, mouse, max_distance):
 
 
 def nearest_projected_sample(points, matrix, width, height, mouse):
-    """Return nearest visible ``(earliest_index, squared_distance)`` or fallback."""
+    """Return nearest visible ``(earliest_index, squared_distance)``, or ``None`` when declined."""
     global _status
     binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding

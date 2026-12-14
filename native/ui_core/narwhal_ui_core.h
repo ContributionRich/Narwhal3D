@@ -1191,6 +1191,22 @@ uint32_t narwhal_ui_right_dock_hit(
 uint32_t narwhal_ui_display_panel_layout(
     const NarwhalDisplayLayoutInput *input, NarwhalDisplayLayout *out,
     double *modes, double *viewports);
+/* BRep Preview ABI 1 (#827): the display-only prospective wireframe of one BRep
+ * part whose subobject (kind 0 vertex, 1 edge, 2 face; `index`) is dragged by
+ * `delta`. Edges and faces are grouped by `count + 1` offsets (faces: nine values
+ * per triangle). One output polyline per non-empty edge. Status: 0 OK, 1 ERR_ARG,
+ * 2 ERR_MISSING (subobject not in the part), 3 ERR_SHORT (writes
+ * *out_line_count only), 4 ERR_GEOMETRY, 5 ERR_LIMIT. */
+uint32_t narwhal_ui_brep_preview_abi(void);
+uint32_t narwhal_ui_brep_preview_wireframe(
+    const uint64_t *vertex_ids, const double *vertex_xyz, size_t vertex_count,
+    const uint64_t *edge_ids, const uint64_t *edge_offsets, size_t edge_count,
+    const double *edge_xyz, size_t edge_point_count,
+    const uint64_t *face_ids, const uint64_t *face_offsets, size_t face_count,
+    const double *face_xyz, size_t face_triangle_count,
+    uint32_t kind, uint64_t index, const double *delta,
+    double *out_xyz, size_t out_point_capacity,
+    uint64_t *out_offsets, size_t out_offset_capacity, size_t *out_line_count);
 /* Popup Paint & Workspace Bounds ABI 1 (#829): region-local clipped popup
  * decoration snapshots, rectangle intersection/translation, and read-only
  * workspace WINDOW region union. Buffers must be valid, aligned, and pairwise
