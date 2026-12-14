@@ -3916,6 +3916,74 @@ class NARWHAL_OT_layer_color(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class NARWHAL_OT_ask_yes_no_cancel(bpy.types.Operator):
+    """Save-changes question inside the app: Yes / No / Cancel, never a host program.
+
+    MEASURED (Blender 5.2, event simulation): an operator button drawn inside a
+    props dialog runs but leaves the dialog open, so the dialog's own buttons carry
+    the answer -- Enter / OK confirms the choice (Yes unless No is picked), Esc /
+    Cancel cancels, as the desktop question did. The answer reaches the waiting
+    command through ``filedialog.answer`` on the next timer tick."""
+    bl_idname = "narwhal.ask_yes_no_cancel"
+    bl_label = "Narwhal 3D"
+    bl_options = {'INTERNAL'}
+
+    title: bpy.props.StringProperty(options={'HIDDEN'})
+    text: bpy.props.StringProperty(options={'HIDDEN'})
+    answer: bpy.props.EnumProperty(
+        items=(('yes', "Yes", "Save the changes first"),
+               ('no', "No", "Continue without saving")), default='yes')
+
+    def invoke(self, context, event):
+        self.answer = 'yes'
+        return context.window_manager.invoke_props_dialog(
+            self, width=360, title=self.text, confirm_text="OK")
+
+    def draw(self, context):
+        self.layout.row().prop(self, "answer", expand=True)
+
+    def execute(self, context):
+        from . import filedialog
+        _answer_question(self.title, self.text, filedialog.OK, self.answer)
+        return {'FINISHED'}
+
+    def cancel(self, context):
+        from . import filedialog
+        _answer_question(self.title, self.text, filedialog.CANCEL, None)
+
+
+def _answer_question(title, text, status, value):
+    """Deliver the popup's answer after the popup has closed: the waiting command
+    runs again from a timer, never from inside the dialog's own handler."""
+    from . import filedialog
+
+    def deliver():
+        filedialog.answer(title, text, status, value)
+        return None
+    bpy.app.timers.register(deliver, first_interval=0.0)
+
+
+def _open_question(title, text):
+    """``filedialog``'s in-app prompter: open the question in the main window."""
+    from . import filedialog
+
+    def show():
+        try:
+            window = next(iter(bpy.context.window_manager.windows), None)
+            if window is None:
+                raise RuntimeError("no window")
+            area = next((a for a in window.screen.areas if a.type == 'VIEW_3D'),
+                        window.screen.areas[0])
+            with bpy.context.temp_override(window=window, area=area):
+                bpy.ops.narwhal.ask_yes_no_cancel('INVOKE_DEFAULT', title=title, text=text)
+        except Exception as e:  # noqa: BLE001
+            print(f"[narwhal3d] question popup failed: {e!r}")
+            filedialog.answer(title, text, filedialog.UNAVAILABLE)
+        return None
+    bpy.app.timers.register(show, first_interval=0.0)
+    return True
+
+
 def set_layer_color(layer, rgb):
     """Give `layer` the colour `rgb` (0..255): the live tree, the .3dm layer (so it is
     SAVED), and the display -- surfaces through the layer material's viewport colour
@@ -25067,6 +25135,8 @@ def _attach_window_chrome():
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    from . import filedialog
+    filedialog.set_prompter(_open_question)
 
     # The MENU BAR is installed here, not in the `_setup` timer, and that is not a
     # style choice: nothing can make Blender's topbar repaint once it has been
@@ -25153,6 +25223,8 @@ def register():
 
 def unregister():
     global _window_chrome_handle
+    from . import filedialog
+    filedialog.set_prompter(None)
     _uninstall_preclose()
     library_panel.close()
     _ai_shutdown()

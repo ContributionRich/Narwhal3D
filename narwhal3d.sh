@@ -281,9 +281,14 @@ if [[ "$runtime_platform" == linux ]]; then
   if [[ "${NARWHAL3D_APPIMAGE:-0}" == 1 && -x "$WELCOME" ]]; then
     export NARWHAL3D_WELCOME_PREFLIGHT="$native_python"
   elif [[ ! -x "$native_python" ]] || ! "$native_python" -I -B "$ROOT/launch/check_native.py"; then
+    # No host dialog program: stderr, plus a log a desktop launch can be read from.
+    startup_log="${NARWHAL3D_DATA_DIR:-$HOME/.local/share/narwhal3d}/startup-error.log"
+    startup_error='Narwhal 3D cannot start because required native components are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.'
     echo "[narwhal3d] required native startup check failed; graphical runtime not launched" >&2
-    if [[ "${NARWHAL3D_NO_DIALOGS:-0}" != 1 ]] && command -v kdialog >/dev/null 2>&1; then
-      timeout 30 kdialog --error 'Narwhal 3D cannot start because required native components are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.' || true
+    echo "[narwhal3d] $startup_error" >&2
+    if mkdir -p "${startup_log%/*}" 2>/dev/null \
+        && printf '%(%Y-%m-%dT%H:%M:%S%z)T %s\n' -1 "$startup_error" >>"$startup_log" 2>/dev/null; then
+      echo "[narwhal3d] written to $startup_log" >&2
     fi
     exit 2
   fi
