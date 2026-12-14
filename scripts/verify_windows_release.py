@@ -474,10 +474,15 @@ def verify_ui_core_identity(path: Path) -> dict[str, object]:
         "narwhal_ui_theme_abi": 1, "narwhal_ui_ai_panel_abi": 1,
         "narwhal_ui_nav_abi": 1, "narwhal_ui_text_layout_abi": 1,
         "narwhal_ui_orbit_pivot_abi": 1, "narwhal_ui_text_layout_abi": 1,
+        "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_layers_panel_abi": 1,
         "narwhal_ui_popup_paint_abi": 1, "narwhal_ui_text_layout_abi": 1,
         "narwhal_ui_theme_abi": 1,
         "narwhal_ui_theme_abi": 1, "narwhal_ui_toolbar_abi": 1,
         "narwhal_ui_viewport_chrome_abi": 1,
+        "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_text_layout_abi": 1,
+        "narwhal_ui_theme_abi": 1, "narwhal_ui_selection_gesture_abi": 1,
+        "narwhal_ui_curve_pass_abi": 1, "narwhal_ui_pointer_abi": 1,
+        "narwhal_ui_text_layout_abi": 1, "narwhal_ui_theme_abi": 1,
     })
     if identity["exports"] != UI_CORE_EXPORTS:
         raise VerificationError("Windows ui-core lacks the exact editor/popup/transcript/content ABI exports")

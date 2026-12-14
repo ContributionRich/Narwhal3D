@@ -336,8 +336,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and #838 CAD boundary-wire patcher suites (gate31-int union).
 // oldgeo: union with PR #534 (spike/test_tangent_circle.py) PR #567 (spike/test_surface_mass.py) and PR #564 (spike/test_rectangle_plane_around_curve.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "24b78f7d9b600f317d93bc32a70d625fccb668ba6e2caaf06e269d4ba34334f6";
-const REVIEWED_ADDITIONS: [&str; 111] = [
+    "27c01ed85ded1819fa49166343e353f7c3ce6342c8abcef71550c298bbe9598d";
+const REVIEWED_ADDITIONS: [&str; 112] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -577,6 +577,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core keymap policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_keymap_policy.py
+"#,
+    r#"    run "Rust UI-core selection gesture" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_selection_gesture.py
 "#,
     r#"    run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_curve_pass.py

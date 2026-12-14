@@ -141,6 +141,17 @@ uint32_t narwhal_ui_modal_guard(uint64_t handle, uint32_t op, const uint8_t *key
     size_t key_len, const uint8_t *value, size_t value_len, const uint8_t *names,
     size_t names_len, uint32_t flags, uint64_t *out);
 
+/* Pointer plan ABI 1 (#365): stateless ordered pointer-claim plan for title
+ * double-click (phase 0), shell chrome (phase 1), modal pointer cascade (phase 2),
+ * and tool scroll (phase 3). hits is a 37-bit PTR_* mask. Writes count (1..=12)
+ * NarwhalModalStage entries; capacity >= 12. Status: 0 OK, 1 argument/aliasing,
+ * 3 capacity < 12 (nothing written). */
+uint32_t narwhal_ui_pointer_abi(void);
+uint32_t narwhal_ui_pointer_plan(uint32_t phase, const uint8_t *key, size_t key_len,
+    const uint8_t *value, size_t value_len, const uint32_t *unicode,
+    size_t unicode_len, const uint32_t *ascii, size_t ascii_len, uint32_t flags,
+    uint64_t hits, NarwhalModalStage *output, size_t capacity, size_t *count);
+
 /* Glyph ABI 1: stateless bounded batch panel glyph triangle construction.
  * Limits: <= 4096 specs, <= 65536 points, <= 1024 segments, <= 262144 vertices,
  * finite coordinates with |v| <= 1e12, nonnegative r/size/width.
@@ -1157,6 +1168,130 @@ uint32_t narwhal_ui_popup_paint_snapshot(
     size_t *out_item_count,
     uint8_t *out_text, size_t text_capacity,
     size_t *out_text_bytes);
+/* Selection Gesture ABI 1 (#385): selection drag gesture, trim drag sampling
+ * and latch transitions, click-select policy, group candidate collapsing, and
+ * lone-cutter exclusion. Buffers are caller-owned, valid, aligned, and pairwise
+ * non-overlapping. Status 0 OK, 1 INVALID, 3 SHORT. */
+typedef struct NarwhalSelectionDragInput {
+    double start_x, start_y, now_x, now_y;
+    uint32_t op, flags;
+} NarwhalSelectionDragInput;
+typedef struct NarwhalSelectionDragOutput {
+    double min_x, min_y, max_x, max_y;
+    uint32_t is_click, active, has_rect, drag_mode, action, outcome;
+} NarwhalSelectionDragOutput;
+typedef struct NarwhalTrimDragInput {
+    double start_x, start_y, last_x, last_y, now_x, now_y, sample_px;
+    uint32_t op, flags;
+} NarwhalTrimDragInput;
+typedef struct NarwhalTrimSamplePoint {
+    double rx, ry;
+} NarwhalTrimSamplePoint;
+typedef struct NarwhalTrimDragOutput {
+    double min_x, min_y, max_x, max_y;
+    uint64_t sample_count;
+    uint32_t active, next_latched, should_feed, has_rect, drag_mode, reserved;
+} NarwhalTrimDragOutput;
+typedef struct NarwhalClickPolicyInput {
+    double region_x, region_y, rx, ry;
+    uint32_t op, flags;
+    int32_t step_index;
+    uint32_t steps_len, mode, subobject_kind, count_a, count_b;
+} NarwhalClickPolicyInput;
+typedef struct NarwhalClickPolicyOutput {
+    double anchor_x, anchor_y;
+    uint32_t allowed, action, clear_subobjects, fallback_to_object, route, reserved;
+} NarwhalClickPolicyOutput;
+typedef struct NarwhalGroupedCandidateOut {
+    uint32_t target_slot, is_primary, group_size;
+} NarwhalGroupedCandidateOut;
+uint32_t narwhal_ui_selection_gesture_abi(void);
+uint32_t narwhal_ui_selection_drag_eval_v1(
+    const NarwhalSelectionDragInput *input, NarwhalSelectionDragOutput *output);
+uint32_t narwhal_ui_trim_drag_plan_v1(
+    const NarwhalTrimDragInput *input, NarwhalTrimSamplePoint *out_samples,
+    size_t out_capacity, NarwhalTrimDragOutput *out_result);
+uint32_t narwhal_ui_click_policy_v1(
+    const NarwhalClickPolicyInput *input, NarwhalClickPolicyOutput *output);
+uint32_t narwhal_ui_group_candidates_v1(
+    const uint32_t *group_keys, const uint32_t *group_sizes, size_t count,
+    NarwhalGroupedCandidateOut *out_entries, size_t out_capacity,
+    size_t *out_count);
+uint32_t narwhal_ui_trim_excluded_v1(
+    const uint8_t *names, size_t names_len, const uint32_t *offsets,
+    const uint32_t *lens, size_t count, int32_t *out_index);
+/* Layers panel ABI 1 (#374): list layout, bounded scrolling, hit testing,
+ * Unicode casefold filtering, and interaction state machine.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/overlap/argument,
+ * 3 short output buffer or bound exceeded. */
+typedef struct NarwhalLayersMetrics {
+    double header_h, row_h, name_col_w, narrow_col_w, search_h, search_pad;
+    uint32_t column_count, reserved;
+} NarwhalLayersMetrics;
+typedef struct NarwhalLayersCell {
+    int64_t index;
+    double rect[4];
+} NarwhalLayersCell;
+typedef struct NarwhalLayersDivider {
+    double x, y0, y1;
+} NarwhalLayersDivider;
+typedef struct NarwhalLayersLayoutRequest {
+    uint32_t op, flags;
+    double body[4];
+    double offset, width;
+    int64_t n_rows, column_index;
+    NarwhalLayersMetrics metrics;
+} NarwhalLayersLayoutRequest;
+typedef struct NarwhalLayersLayoutReply {
+    uint32_t has_search, reserved;
+    double search[4], header[4], viewport[4], list[4], cell_rect[4];
+    double name_col_width, col_x0, col_x1, offset, max_offset, content_extent;
+    uint64_t total, cell_count, divider_count;
+} NarwhalLayersLayoutReply;
+typedef struct NarwhalLayersHitRequest {
+    uint32_t op, flags;
+    double x, y;
+    double box_rect[4];
+    NarwhalLayersMetrics metrics;
+} NarwhalLayersHitRequest;
+typedef struct NarwhalLayersHitReply {
+    uint32_t hit, reserved;
+    int64_t row_index, column_index;
+} NarwhalLayersHitReply;
+typedef struct NarwhalLayersInteractRequest {
+    uint32_t op, flags;
+    int64_t row_index, column_index, row_count, column_count;
+    uint32_t key_kind, reserved;
+    double now, last_click_time;
+    int64_t last_click_row;
+    double double_click_seconds, offset, max_offset, direction, row_h;
+} NarwhalLayersInteractRequest;
+typedef struct NarwhalLayersInteractReply {
+    uint32_t action, flags;
+    double new_last_click_time;
+    int64_t new_last_click_row;
+    double new_offset;
+} NarwhalLayersInteractReply;
+uint32_t narwhal_ui_layers_panel_abi(void);
+uint32_t narwhal_ui_layers_panel_layout(
+    const NarwhalLayersLayoutRequest *request, size_t request_bytes,
+    const int64_t *indices, size_t index_count,
+    NarwhalLayersCell *cells_out, NarwhalLayersCell *hit_cells_out, size_t cell_capacity,
+    NarwhalLayersDivider *dividers_out, size_t divider_capacity,
+    NarwhalLayersLayoutReply *reply_out, size_t reply_bytes);
+uint32_t narwhal_ui_layers_panel_hit(
+    const NarwhalLayersHitRequest *request, size_t request_bytes,
+    const NarwhalLayersCell *cells, size_t cell_count,
+    const NarwhalLayersCell *hit_cells, size_t hit_cell_count,
+    NarwhalLayersHitReply *reply_out, size_t reply_bytes);
+uint32_t narwhal_ui_layers_panel_filter(
+    const uint8_t *query_utf8, size_t query_len,
+    const uint8_t *names_utf8, size_t names_len,
+    const uint64_t *name_offsets, size_t name_count,
+    uint64_t *out_indices, size_t out_capacity, size_t *out_count);
+uint32_t narwhal_ui_layers_panel_interact(
+    const NarwhalLayersInteractRequest *request, size_t request_bytes,
+    NarwhalLayersInteractReply *reply_out, size_t reply_bytes);
 
 #ifdef __cplusplus
 }

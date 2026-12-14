@@ -667,3 +667,105 @@ def display_mode_for_shading(shading_type, lit=False, show_xray=False, xray_alph
         show_xray=bool(show_xray),
         xray_alpha=float(xray_alpha),
     )
+
+
+# ---------------------------------------------------------------------------
+# ZOOM DYNAMIC (Rust pure_core FFI, #471)
+# ---------------------------------------------------------------------------
+
+_zoom_dynamic_cache = None
+
+
+def _zoom_dynamic_binding():
+    """Bind `zoom_dynamic` C ABI exports from `narwhal_pure_core` (fail-closed)."""
+    global _zoom_dynamic_cache
+    import ctypes
+    import os
+    from pathlib import Path
+    import sys
+
+    explicit = os.environ.get("NARWHAL_PURE_CORE")
+    if explicit == "":
+        raise RuntimeError(
+            "NARWHAL_PURE_CORE is empty; refusing to fall back for Zoom Dynamic"
+        )
+    sig = ("env", explicit) if explicit is not None else ("packaged", None)
+    if _zoom_dynamic_cache is not None and _zoom_dynamic_cache[0] == sig:
+        return _zoom_dynamic_cache[1]
+
+    lib_name = "narwhal_pure_core.dll" if sys.platform == "win32" else "libnarwhal_pure_core.so"
+    path = (Path(explicit).expanduser() if explicit is not None
+            else Path(__file__).resolve().parent / "native" / lib_name)
+    if not path.is_file():
+        raise RuntimeError(f"Zoom Dynamic native library unavailable: {path}")
+
+    class _CZoomDynamicResult(ctypes.Structure):
+        _fields_ = [
+            ("factor", ctypes.c_double),
+            ("new_distance", ctypes.c_double),
+            ("target", ctypes.c_double * 3),
+        ]
+
+    try:
+        lib = ctypes.CDLL(str(path))
+        abi = lib.narwhal_pure_core_abi_version
+        abi.argtypes, abi.restype = [], ctypes.c_uint32
+        if abi() != 1:
+            raise RuntimeError(f"Zoom Dynamic native ABI mismatch: {path}")
+        fn_factor = lib.narwhal_pure_core_zoom_dynamic_factor_v1
+        fn_factor.argtypes = [ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+        fn_factor.restype = ctypes.c_int32
+        fn_step = lib.narwhal_pure_core_zoom_dynamic_step_v1
+        fn_step.argtypes = [
+            ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_double,
+            ctypes.POINTER(_CZoomDynamicResult),
+        ]
+        fn_step.restype = ctypes.c_int32
+    except (OSError, AttributeError) as exc:
+        raise RuntimeError(
+            f"Zoom Dynamic requires narwhal_pure_core zoom_dynamic exports: {exc}"
+        ) from exc
+
+    bound = (lib, fn_factor, fn_step, _CZoomDynamicResult)
+    _zoom_dynamic_cache = (sig, bound)
+    return bound
+
+
+def zoom_dynamic_factor(delta_y_px: float) -> float:
+    """Return the Rust zoom factor for a vertical pixel drag delta (+ up = zoom in)."""
+    import ctypes
+
+    _, fn_factor, _, _ = _zoom_dynamic_binding()
+    out = ctypes.c_double(0.0)
+    rc = fn_factor(ctypes.c_double(float(delta_y_px)), ctypes.byref(out))
+    if rc != 0:
+        raise ValueError(f"Invalid Zoom Dynamic delta_y_px: {delta_y_px!r}")
+    return float(out.value)
+
+
+def zoom_dynamic_step(
+    start_distance: float,
+    target: tuple[float, float, float],
+    delta_y_px: float,
+) -> tuple[float, float, tuple[float, float, float]]:
+    """Return ``(new_distance, factor, target)`` from Rust `zoom_dynamic`."""
+    import ctypes
+
+    _, _, fn_step, result_cls = _zoom_dynamic_binding()
+    t_arr = (ctypes.c_double * 3)(float(target[0]), float(target[1]), float(target[2]))
+    out = result_cls()
+    rc = fn_step(
+        ctypes.c_double(float(start_distance)),
+        t_arr,
+        ctypes.c_double(float(delta_y_px)),
+        ctypes.byref(out),
+    )
+    if rc != 0:
+        raise ValueError("Invalid Zoom Dynamic camera parameters")
+    return (
+        float(out.new_distance),
+        float(out.factor),
+        (float(out.target[0]), float(out.target[1]), float(out.target[2])),
+    )

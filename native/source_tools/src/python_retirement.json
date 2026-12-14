@@ -4586,6 +4586,80 @@
       },
       "issue": 323,
       "note": "Retired EllipseCmd.second_axis_end and the Python Default/Corner/Diameter/Vertical/FromFoci step/option policy and axis math into native/command_core/src/ellipse.rs."
+    },
+    {
+      "id": "selection-gesture-modifier-drag-click",
+      "python_file": "narwhal3d/select.py",
+      "symbols": [
+        "modifier_action",
+        "drag_mode",
+        "normalise_rect",
+        "is_click"
+      ],
+      "bytes": 1548,
+      "native_adapter": "narwhal3d/native_selection_gesture.py",
+      "native_replacement": "native/ui_core/src/selection_gesture.rs narwhal_ui_click_policy_v1 / narwhal_ui_selection_drag_eval_v1 / narwhal_ui_trim_drag_plan_v1",
+      "status": "retired",
+      "reachable": "none: every ui.py caller (click select, control-point select, selection and Trim drag rectangles, release) goes through native_selection_gesture, which raises on a missing or failing ui_core library",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/selection_gesture_tests.rs",
+          "spike/test_ui_selection_gesture.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/selection_gesture.rs is_click `<=` -> `<` tolerance: gesture_table_drag_direction_and_click_threshold RED, frozen_trace_parity RED; spike/test_ui_selection_gesture.py test_gesture_table_and_modifiers and test_frozen_trace_parity_through_dll RED"
+        ]
+      },
+      "issue": 385,
+      "note": "Deleted the four Python gesture-policy twins from narwhal3d/select.py; select.py keeps the WINDOW/CROSSING/REPLACE/ADD/REMOVE vocabulary and apply(). Their MEASURED provenance moved to the Rust doc comments."
+    },
+    {
+      "id": "layers-panel-layout-filter-interaction",
+      "python_file": "narwhal3d/rightpanel.py",
+      "symbols": [
+        "name_column_width",
+        "title_buttons"
+      ],
+      "bytes": 10847,
+      "inline": true,
+      "native_adapter": "narwhal3d/native_layers_panel.py",
+      "native_replacement": "native/ui_core/src/layers_panel.rs narwhal_ui_layers_panel_layout / _hit / _filter / _interact",
+      "status": "retired",
+      "reachable": "none: Layers panel column layout, scroll bounds, hit tests, casefold filter and click/rename/search interaction route through native_layers_panel, which raises when ui_core layers-panel ABI 1 is unavailable",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/layers_panel_tests.rs",
+          "spike/test_rightpanel.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/layers_panel.rs drop the U+1F80 full-casefold row: casefold_matches_full_default_case_folding RED; restored GREEN"
+        ]
+      },
+      "issue": 374,
+      "note": "Deleted the Python layout arithmetic in rightpanel.py (name_column_width, title_buttons bodies) and the inline layer click/scroll/search/filter bodies in ui.py (layer_panel_click, layer_search_focus, layer rename keys); the hosts keep only Blender drawing and document glue."
+    },
+    {
+      "id": "shell-left-press-claim-order-and-wheel",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_shell_scroll_at"
+      ],
+      "bytes": 1222,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/routing.rs narwhal_ui_pointer_plan",
+      "status": "retired",
+      "reachable": "none: the modal's pending-menu release, tab-strip/tool/layer wheel and left-press claim order are planned by narwhal_ui_pointer_plan through shell_input.pointer_plan, which raises when ui_core pointer ABI 1 is unavailable; Python only snapshots hits and executes the claimed action",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/routing.rs",
+          "spike/test_shell_input.py"
+        ],
+        "mutants": [
+          "spike/test_shell_input.py --mutations: 18 assertion mutants RED including shifted pointer hit bits; restored GREEN"
+        ]
+      },
+      "issue": 365,
+      "note": "Deleted _shell_scroll_at and the hand-ordered left-press claim ladder (about 530 lines) from NARWHAL_OT_command_input.modal; the modal keeps one dispatch per Rust-claimed action."
     }
   ]
 }
