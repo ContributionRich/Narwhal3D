@@ -52,6 +52,7 @@ extern "C" {
         thickness: f64,
     ) -> i32;
     fn narwhal_occt_adapter_replay_thick_surface(context: *mut c_void, distance: f64) -> i32;
+    fn narwhal_occt_adapter_replay_offset(context: *mut c_void, distance: f64, solid: u32) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn narwhal_occt_adapter_replay_polyhedron(
         context: *mut c_void,
@@ -586,6 +587,19 @@ fn eval_kind(
                 unsafe { narwhal_occt_adapter_replay_thick_surface(replay.context(), distance) };
             replay.check(status, kind)?;
         }
+        "offset" => {
+            let a = need("a")?;
+            let distance = number(need("distance")?, "the offset distance")?;
+            if distance == 0.0 {
+                return Err(refuse("the offset distance must not be zero"));
+            }
+            let solid = recipe.get("solid").is_some_and(truthy);
+            operand(a)?;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_offset(replay.context(), distance, u32::from(solid))
+            };
+            replay.check(status, kind)?;
+        }
         "polyhedron" => polyhedron(replay, kind, recipe)?,
         "split_piece" => split_piece(replay, kind, recipe, operand)?,
         "split_isocurve_piece" => split_isocurve_piece(replay, kind, recipe, operand)?,
@@ -671,6 +685,14 @@ mod tests {
             (
                 r#"{"kind":"thick_surface","a":{"kind":"box","dx":1,"dy":1,"dz":1},"distance":0}"#.into(),
                 "must not be zero",
+            ),
+            (
+                r#"{"kind":"offset","a":{"kind":"box","dx":1,"dy":1,"dz":1},"distance":0}"#.into(),
+                "must not be zero",
+            ),
+            (
+                r#"{"kind":"offset","distance":1}"#.into(),
+                "missing 'a'",
             ),
             (
                 r#"{"kind":"polyhedron","vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[[1,2,4]]]}"#.into(),

@@ -41,6 +41,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "join_exact",
     "local_move",
     "native_master",
+    "offset",
     "pipe",
     "planar_face",
     "polyhedron",
@@ -291,6 +292,10 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("encoding", Str),
             opt("wrapper_type", StrOrNull),
         ],
+    ),
+    (
+        "offset",
+        &[req("a", Dict), req("distance", Number), opt("solid", Flag)],
     ),
     (
         "pipe",

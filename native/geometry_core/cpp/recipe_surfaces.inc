@@ -15,6 +15,7 @@
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_NormalProjection.hxx>
+#include <BRepOffset_MakeOffset.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepProj_Projection.hxx>
 #include <GeomConvert.hxx>
@@ -969,6 +970,41 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_thick_surface(void* const co
     mk.Build();
     if (!mk.IsDone()) return kKernelFailure;
     replay.stack.push_back(surface_outward(mk.Shape()));
+    return kOk;
+  });
+}
+
+// occt_backend.offset_shape (OffsetSrf on joined polysurfaces and closed solids,
+// sharp corner mode). A closed solid offsets to the offset closed solid (no hollow
+// cavity); an open polysurface thickens into a closed solid when solid != 0.
+extern "C" std::int32_t narwhal_occt_adapter_replay_offset(void* const context,
+                                                           const double distance,
+                                                           const std::uint32_t solid) noexcept {
+  if (solid > 1) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape shape = pop_shape(replay);
+    const bool is_closed_input = replay_airtight(shape);
+    const bool thickening = (!is_closed_input) && (solid != 0);
+    const bool expect_closed = is_closed_input || thickening;
+    BRepOffset_MakeOffset mk;
+    mk.Initialize(shape, distance, 1e-6, BRepOffset_Skin, Standard_False, Standard_False,
+                  GeomAbs_Intersection, thickening ? Standard_True : Standard_False);
+    mk.MakeOffsetShape();
+    if (!mk.IsDone()) return kKernelFailure;
+    TopoDS_Shape out = mk.Shape();
+    if (expect_closed && out.ShapeType() == TopAbs_SHELL) {
+      BRepBuilderAPI_MakeSolid make_solid(TopoDS::Shell(out));
+      if (!make_solid.IsDone()) return kPolicyRefused;
+      out = make_solid.Solid();
+    }
+    if (expect_closed) {
+      out = surface_outward(out);
+    }
+    if (!BRepCheck_Analyzer(out).IsValid()) return kPolicyRefused;
+    if (expect_closed && (!replay_airtight(out) || replay_volume(out) <= 0.0)) {
+      return kPolicyRefused;
+    }
+    replay.stack.push_back(out);
     return kOk;
   });
 }
