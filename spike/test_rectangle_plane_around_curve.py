@@ -260,13 +260,17 @@ for cmd_cls, expected_center_prompt in (
     check(not done_g and "before the first point" in (msg_g or ""),
           f"{cmd_g.name} AroundCurve after first pick refused ({msg_g!r})")
 
-    # Unimplemented EdgeMidpoint stays honest
+    # EdgeMidpoint (fixfwd #556) is a separate implemented mode: choosing it after
+    # AroundCurve leaves AroundCurve and asks for the first edge midpoint.
     ctx_u = Ctx()
     cmd_u = cmd_cls()
     cmd_u.begin(ctx_u)
-    msg_u, _ = cmd_u.feed("EdgeMidpoint", ctx_u)
-    check("not implemented yet" in (msg_u or ""),
-          f"{cmd_u.name} EdgeMidpoint still reports not implemented ({msg_u!r})")
+    cmd_u.feed("AroundCurve", ctx_u)
+    msg_u, done_u = cmd_u.feed("EdgeMidpoint", ctx_u)
+    check(not done_u and "not implemented" not in (msg_u or "")
+          and not getattr(cmd_u, "_around_curve_rect", False)
+          and cmd_u.steps[0][0] == "Midpoint of first edge:",
+          f"{cmd_u.name} EdgeMidpoint replaces AroundCurve ({msg_u!r}, {cmd_u.steps[:1]!r})")
 
 
 # ---------------------------------------------------------------------------

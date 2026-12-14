@@ -1443,10 +1443,9 @@ class TestRectPlaneEdgeMidpoint(unittest.TestCase):
                 self.assertIn("EdgeMidpoint", msg_c)
                 self.assertEqual(len(ctx_c.added), 0)
 
-                # AroundCurve remains refused by name (#451)
+                # AroundCurve (oldgeo #564) is its own implemented mode, not a refusal.
                 _, ctx_ac, msg_ac, _ = self._run(env, cmd_cls, ["AroundCurve"])
-                self.assertIn("not implemented yet", msg_ac)
-                self.assertIn("AroundCurve", msg_ac)
+                self.assertNotIn("not implemented", msg_ac or "")
                 self.assertIn(label, msg_ac)
                 self.assertEqual(len(ctx_ac.added), 0)
 

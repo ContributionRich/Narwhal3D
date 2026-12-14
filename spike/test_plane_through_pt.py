@@ -99,6 +99,15 @@ print("\n== 2. PlaneThroughPtCmd host command, exact face, Undo/Redo, Save/Reloa
 import rhino3dm as r3  # noqa: E402
 from narwhal3d import analysis, bridge, commands, cplane, kernel, undo  # noqa: E402
 
+
+def _exact_area(geom) -> float:
+    """Exact OCCT area of the planar face (a tilted plane is a TRIMMED face, which the
+    untrimmed-NURBS quadrature in `analysis.surface_area` refuses by name, #567)."""
+    mp = analysis.exact_mass(geom, solid=False)
+    if mp is None:
+        raise AssertionError("plane has no exact shape to measure")
+    return mp["area"]
+
 check("planethroughpt" in commands.COMMANDS, "PlaneThroughPt is registered in commands.COMMANDS")
 
 
@@ -236,7 +245,7 @@ if HAS_GEOMETRY_CORE:
     msg_h, done_h = run_plane_through_pt(ctx_h, pt_names_h)
     geom_h = ctx_h.latest_geom()
     exact_h, norm_h = inspect_plane_face(geom_h)
-    area_h = analysis.surface_area(geom_h)
+    area_h = _exact_area(geom_h)
     bb_h = geom_h.GetBoundingBox()
     check(done_h and "Created" in msg_h, f"PlaneThroughPt horizontal succeeds ({msg_h!r})")
     check(ctx_h.count() == len(horiz_pts) + 1, "horizontal run adds exactly one object")
@@ -265,7 +274,7 @@ if HAS_GEOMETRY_CORE:
     check(not ctx_h.undo.can_undo, "one Undo step only")
     ctx_h.do_redo()
     check(ctx_h.count() == len(horiz_pts) + 1, "single Redo restores the created plane")
-    check(abs(analysis.surface_area(ctx_h.latest_geom()) - 8.0) < 1e-9, "Redo keeps exact area")
+    check(abs(_exact_area(ctx_h.latest_geom()) - 8.0) < 1e-9, "Redo keeps exact area")
 
     # 2c. Tilted 4 points -> exact planar face matching hand-computed normal within 1e-9
     ctx_t = HostCtx()
@@ -278,7 +287,7 @@ if HAS_GEOMETRY_CORE:
     msg_t, done_t = run_plane_through_pt(ctx_t, pt_names_t)
     geom_t = ctx_t.latest_geom()
     exact_t, norm_t = inspect_plane_face(geom_t)
-    area_t = analysis.surface_area(geom_t)
+    area_t = _exact_area(geom_t)
     check(done_t and "Created" in msg_t, f"PlaneThroughPt tilted succeeds ({msg_t!r})")
     check(
         exact_t,
@@ -308,7 +317,7 @@ if HAS_GEOMETRY_CORE:
         if planes:
             g_rel = planes[0]
             exact_rel, norm_rel = inspect_plane_face(g_rel)
-            area_rel = analysis.surface_area(g_rel)
+            area_rel = _exact_area(g_rel)
             check(
                 exact_rel,
                 "reloaded surface remains one exact planar face",

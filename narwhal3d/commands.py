@@ -5731,7 +5731,7 @@ class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Com
                 return f"Plane: {e}", True
             _, display_name = ctx.add_geometry(geom, "Plane")
             return (f"Created {display_name} "
-                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
+                    f"(planar surface, area {_planar_area(geom)})"), True
         if getattr(self, "_three_point", False):
             try:
                 boundary = bridge.make_rectangle_3point(*self.args[:3],
@@ -5849,9 +5849,8 @@ class PlaneThroughPtCmd(Command):
             return f"PlaneThroughPt: {exc}", True
         geom = pieces[0]
         _, display_name = ctx.add_geometry(geom, "Plane")
-        area = analysis.surface_area(geom)
         return (f"Created {display_name} "
-                f"(planar surface, area {area:g})"), True
+                f"(planar surface, area {_planar_area(geom)})"), True
 
 
 class EllipseCmd(Command):
