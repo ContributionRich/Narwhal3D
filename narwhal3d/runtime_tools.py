@@ -140,6 +140,31 @@ def _names(tool: str) -> tuple[str, ...]:
     return _ALIASES.get(key, (tool,))
 
 
+# Bundled Poppler (picture-pdf payload) has no RUNPATH; its libraries live in a
+# sibling pdf-libs/. Mirror native/picture_pdf Renderer::tool so every caller
+# sets the same fixed bundle environment instead of failing on libpoppler.
+_POPPLER_TOOLS = frozenset(("pdfinfo", "pdftoppm"))
+
+
+def tool_environment(executable: str | os.PathLike[str]) -> dict[str, str]:
+    """Return the fixed environment a resolved bundled tool needs to start."""
+    path = Path(executable)
+    if path.name not in _POPPLER_TOOLS:
+        return {}
+    bin_dir = path.parent
+    libs = bin_dir / "pdf-libs"
+    if not libs.is_dir():
+        return {}  # host Poppler: its own linker paths apply
+    env = {"LD_LIBRARY_PATH": str(libs)}
+    data = bin_dir / "pdf-data"
+    if (data / "fonts.conf").is_file():
+        env["FONTCONFIG_FILE"] = str(data / "fonts.conf")
+        env["FONTCONFIG_PATH"] = str(data)
+    if (data / "poppler").is_dir():
+        env["POPPLER_DATADIR"] = str(data / "poppler")
+    return env
+
+
 def resolve_tool(
     tool: str,
     *,
