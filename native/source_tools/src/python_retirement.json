@@ -5467,6 +5467,544 @@
       },
       "issue": 0,
       "note": "Gate 32 prev2. The host plane callbacks (from_world / to_world) stay in Python; Rust computes in CPlane-local coordinates. 380,000 randomized cases on random CPlanes (coincident picks, zero radius, both Flip states, 3..40 sides) matched the deleted Python end to end on Linux glibc; 102 frozen cases replay in Rust. direction/(2 tan) vs 0.5 direction/tan is an equivalent mutant for direction = +/-1. bytes MEASURED as the deleted lines. Inline in _variant_preview (star radii, phase, vertices) and preview_polygon (edge centre, radius, phase)."
+    },
+    {
+      "id": "dead-code-ui-g32",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_cmdbar_region_height",
+        "_grid_batches",
+        "_hide_cmdbar_header",
+        "_implemented_keys",
+        "_info_region_at",
+        "_mesh_vertex_count",
+        "_note_view_motion",
+        "_print_dialog_area",
+        "_set_completion_rows",
+        "_show_panel_region",
+        "blender_sidebar_panel_count",
+        "caption_kinds_not_implemented",
+        "control_point_dragging",
+        "curve_pass_names",
+        "curve_pass_stats",
+        "draw_gumball_tooltip",
+        "get_completion_index",
+        "get_completion_overlay_boxes",
+        "get_completion_rows",
+        "grid_multiplier",
+        "gumball_copy_mode",
+        "gumball_dragging",
+        "gumball_hover",
+        "gumball_relocating",
+        "layer_curve_colors",
+        "layer_panel_rows",
+        "mmb_mode",
+        "osnap_panel_rows",
+        "pick_constraint",
+        "pick_cursor",
+        "region_toggle_chips_suppressed",
+        "relocate_gumball",
+        "reset_cplanes",
+        "retessellate_curves_for_zoom",
+        "selection_dragging",
+        "set_context_menu_delay_ms",
+        "set_mmb_mode",
+        "sidebar_button_at",
+        "statusbar_cplane_mode",
+        "statusbar_right_click",
+        "tracker_running",
+        "transform_ghost"
+      ],
+      "bytes": 17265,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ui_bundle.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. Also deleted: TOOLTIP_OFFSET_PX and TOOLTIP_COLOR (only draw_gumball_tooltip read them; TOOLTIP_LINE_PX / TOOLTIP_FONT_SIZE stay registered with uiscale). bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-bridge-g32",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_grid_normals",
+        "_prefetch_holes",
+        "_sample_params",
+        "analytic_face_report",
+        "curve_to_bmesh",
+        "edge_curve_data",
+        "sample_surface_grid",
+        "sample_surface_normals",
+        "snap_index"
+      ],
+      "bytes": 4198,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_tessellate.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-ai-modeling-g32",
+      "python_file": "narwhal3d/ai_modeling.py",
+      "symbols": [
+        "inspect_staged_impact"
+      ],
+      "bytes": 2476,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ai_modeling_host.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-native-nearest-g32",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "_surface_offset_witnesses"
+      ],
+      "bytes": 1581,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_native_nearest.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. Also deleted: _SURFACE_WITNESS_SEED and the random import, read only by _surface_offset_witnesses (the grid and display parity checks that called it were retired earlier). bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-occt-backend-g32",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_neg",
+        "_outward",
+        "_turn_degrees",
+        "document_kernel_identity",
+        "edge_visibility_counts"
+      ],
+      "bytes": 1324,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/audit_representation.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-native-geometry-g32",
+      "python_file": "narwhal3d/native_geometry.py",
+      "symbols": [
+        "verify_join"
+      ],
+      "bytes": 1188,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_native_geometry.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-preview-g32",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "_along",
+        "_cardinals",
+        "_signed_height",
+        "_size_and_ring"
+      ],
+      "bytes": 782,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-navigate-g32",
+      "python_file": "narwhal3d/navigate.py",
+      "symbols": [
+        "context_menu_commands"
+      ],
+      "bytes": 534,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_visibility.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-ai-transport-g32",
+      "python_file": "narwhal3d/ai_transport.py",
+      "symbols": [
+        "cancel_native_http"
+      ],
+      "bytes": 414,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ai_transport.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-conics-g32",
+      "python_file": "narwhal3d/conics.py",
+      "symbols": [
+        "hyperbola_from_center"
+      ],
+      "bytes": 308,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_conic.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-printwidths-g32",
+      "python_file": "narwhal3d/printwidths.py",
+      "symbols": [
+        "_widths_from_text"
+      ],
+      "bytes": 295,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_printwidths_owned.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-views-g32",
+      "python_file": "narwhal3d/views.py",
+      "symbols": [
+        "menu_theme",
+        "ui_rgba"
+      ],
+      "bytes": 297,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_views.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-project-g32",
+      "python_file": "narwhal3d/project.py",
+      "symbols": [
+        "_extract_exact_nurbs_surfaces"
+      ],
+      "bytes": 245,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_project_cmd.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-interpolate-g32",
+      "python_file": "narwhal3d/interpolate.py",
+      "symbols": [
+        "periodic_knots"
+      ],
+      "bytes": 222,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_interpolate.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-menubar-g32",
+      "python_file": "narwhal3d/menubar.py",
+      "symbols": [
+        "resource_menu_labels_verbatim"
+      ],
+      "bytes": 179,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_menubar_resource.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-native-curve-pass-g32",
+      "python_file": "narwhal3d/native_curve_pass.py",
+      "symbols": [
+        "reset_default_engine"
+      ],
+      "bytes": 162,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ui_curve_pass.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-picture-g32",
+      "python_file": "narwhal3d/picture.py",
+      "symbols": [
+        "material_name"
+      ],
+      "bytes": 146,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_picture.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-menubar-resource-data-g32",
+      "python_file": "narwhal3d/menubar_resource_data.py",
+      "symbols": [
+        "_item",
+        "_todo"
+      ],
+      "bytes": 145,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_menubar_resource.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-stl-writer-g32",
+      "python_file": "narwhal3d/stl_writer.py",
+      "symbols": [
+        "_read_ascii"
+      ],
+      "bytes": 93,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_native_stl.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-rebuild-popup-g32",
+      "python_file": "narwhal3d/rebuild_popup.py",
+      "symbols": [
+        "_focus_order"
+      ],
+      "bytes": 84,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_rebuild_popup.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
     }
   ]
 }

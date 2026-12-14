@@ -657,26 +657,6 @@ def join_exact(data, tolerance):
             return MoveResult("error", detail=f"exact Join transport failed: {exc}"), ()
 
 
-def verify_join(data, target, tolerance):
-    """Native exact frozen-result/operand binding check; no Python geometry math."""
-    with _lock:
-        if not join_exact_available():
-            return MoveResult("unavailable", detail="native exact Join verification capability unavailable")
-        try:
-            data, target = bytes(data), bytes(target)
-            if not data or not target or max(len(data), len(target)) > MAX_BUFFER_BYTES:
-                return _join_failure(-2)
-            source = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
-            frozen = (ctypes.c_ubyte * len(target)).from_buffer_copy(target)
-            fn = _load_locked().library.narwhal_geometry_core_verify_join_v1
-            fn.argtypes = [_ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t, ctypes.c_double]
-            fn.restype = ctypes.c_int32
-            status = int(fn(source, len(data), frozen, len(target), tolerance))
-            return MoveResult("ok", status=0) if status == 0 else _join_failure(status)
-        except (TypeError, ValueError, OverflowError, OSError) as exc:
-            return MoveResult("error", detail=f"exact Join verification transport failed: {exc}")
-
-
 CAP_RECIPE_REPLAY = 1 << 11
 STATUS_RECIPE_REFUSED = -10
 

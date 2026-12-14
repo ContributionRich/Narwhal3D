@@ -358,7 +358,6 @@ def polygon_polyline(plane, center, radius, sides, inscribed=True, *,
                    start_angle=start_angle, direction=direction)
 
 
-
 def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
     """Previews of the measured command variants (research_preview_14 R10), or None when the
     running command is not in one. Display only."""
@@ -577,28 +576,6 @@ def _ring(center, u, v, radius, segments=CIRCLE_SEGMENTS):
     """Display ring, retaining its distinct radius-first arithmetic grouping."""
     from .native_preview import ring
     return ring(center, u, v, radius, segments)
-
-
-def _along(point, direction, length):
-    return tuple(point[k] + direction[k] * length for k in range(3))
-
-
-def _signed_height(cursor, base, plane):
-    n = plane.zaxis
-    return sum((cursor[k] - base[k]) * n[k] for k in range(3))
-
-
-def _size_and_ring(args, cursor, plane):
-    """The first radius step shared by Torus / Tube / TruncatedCone: a circle about the
-    centre, its radius the cursor's distance from it (as the DISTANCE step measures)."""
-    center = args[0]
-    radius = float(args[1]) if len(args) >= 2 else _length(_sub(cursor, center))
-    return center, radius, circle_polyline(plane, center, radius)
-
-
-def _cardinals(ring):
-    return [ring[i] for i in (0, CIRCLE_SEGMENTS // 4, CIRCLE_SEGMENTS // 2,
-                              3 * CIRCLE_SEGMENTS // 4)]
 
 
 def preview_torus(args, cursor, plane):

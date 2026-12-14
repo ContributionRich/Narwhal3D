@@ -591,16 +591,6 @@ def _loop_samples(loop, per=8):
     return pts
 
 
-def _outward(shape):
-    """Reverse a solid whose negative integrated volume shows that it is inside-out."""
-    from OCP.TopoDS import TopoDS
-
-    if solid_count(shape) == 1 and volume(shape) < 0:
-        r = shape.Reversed()
-        return TopoDS.Solid(r) if r.ShapeType().name == "TopAbs_SOLID" else r
-    return shape
-
-
 def freeform_inputs_bytes(rail, sections):
     """OCP-handle interop only: exact ordered wires for the native sweep adapter."""
     from OCP.BRep import BRep_Builder
@@ -1161,11 +1151,6 @@ def _edge_visibility(shape, tangent_angle=None):
     return mapping, visible, counts
 
 
-def edge_visibility_counts(shape, tangent_angle=None):
-    """Public measurement helper for the display edge categories of ``shape``."""
-    return _edge_visibility(shape, tangent_angle)[2]
-
-
 def tessellate_with_edges(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_EDGE_ANGLE,
                            tangent_angle=None):
     """``(vertices, triangles, edge_pairs)``: `tessellate` plus the vertex pairs lying on
@@ -1643,16 +1628,6 @@ def document_kernel_binding():
     import OCP
     from OCP import OCP as binding
     return (str(OCP.__version__), binding.__file__)
-
-
-def document_kernel_identity():
-    """Identity of the loaded kernel used for process-local admission receipts."""
-    _need()
-    binding = sys.modules.get("OCP.OCP", _ocp)
-    path = getattr(binding, "__file__", None)
-    stat = os.stat(path) if path else None
-    return (str(_ocp.__version__), path,
-            (stat.st_size, stat.st_mtime_ns) if stat is not None else None)
 
 
 def document_validation_threads():
@@ -2430,19 +2405,6 @@ def _unit(vec):
     if n <= 1e-12:
         return None
     return (vec.X() / n, vec.Y() / n, vec.Z() / n)
-
-
-def _neg(t):
-    return None if t is None else tuple(-c for c in t)
-
-
-def _turn_degrees(a, b):
-    """Angle between two unit tuples, in degrees. atan2 keeps it accurate near 0 and 180."""
-    cx = a[1] * b[2] - a[2] * b[1]
-    cy = a[2] * b[0] - a[0] * b[2]
-    cz = a[0] * b[1] - a[1] * b[0]
-    dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-    return math.degrees(math.atan2(math.sqrt(cx * cx + cy * cy + cz * cz), dot))
 
 
 def edge_chain(shape, start_index, continuity="Tangency", angle_tolerance_deg=1.0,

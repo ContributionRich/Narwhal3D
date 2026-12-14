@@ -86,37 +86,6 @@ def _grid_points(surface, us, vs):
     return [[surface.PointAt(u, v) for v in vs] for u in us]
 
 
-def _grid_normals(surface, us, vs):
-    """Surface normals at `us` x `vs`, matching `_grid_points` layout."""
-    grid = []
-    for u in us:
-        row = []
-        for v in vs:
-            try:
-                row.append(surface.NormalAt(u, v))
-            except Exception:  # noqa: BLE001
-                row.append(r3.Vector3d(0, 0, 1))
-        grid.append(row)
-    return grid
-
-
-def sample_surface_grid(surface, nu: int = 32, nv: int = 32):
-    """Grid-sample a surface (or brep face) domain to rows of Point3d, UNIFORMLY.
-
-    Kept uniform for the boolean input path (which must stay byte-identical). The
-    DISPLAY path uses the adaptive, knot-aware parameter lists from
-    `_surface_axis_params` instead -- see `surface_to_bmesh`.
-    """
-    du, dv = surface.Domain(0), surface.Domain(1)
-    return _grid_points(surface, _uniform_params(du, nu), _uniform_params(dv, nv))
-
-
-def sample_surface_normals(surface, nu: int = 32, nv: int = 32):
-    """Grid-sample surface normals matching sample_surface_grid layout (uniform)."""
-    du, dv = surface.Domain(0), surface.Domain(1)
-    return _grid_normals(surface, _uniform_params(du, nu), _uniform_params(dv, nv))
-
-
 # ---------------------------------------------------------------------------
 # bmesh assembly (needs bpy / bmesh)
 # ---------------------------------------------------------------------------
@@ -338,20 +307,6 @@ def _recalc_normals(bm):
     import bmesh
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-
-
-def curve_to_bmesh(curve, n: int = 64):
-    """A curve as an edge chain in a fresh bmesh, at a FIXED segment count.
-
-    This is the fixed-density primitive. The VIEWPORT path uses
-    ``curve_display_bmesh`` instead, which sizes the count to a chord tolerance
-     and draws polylines through their exact corners.
-    """
-    bm = _new_bmesh()
-    verts = [bm.verts.new(p) for p in sample_curve_xyz(curve, n)]
-    for a, b in zip(verts[:-1], verts[1:]):
-        bm.edges.new((a, b))
-    return bm
 
 
 # Chord tolerance in document units for displaying smooth curves. A value of 0.01
@@ -593,24 +548,6 @@ def _interior_knot_params(curve):
         else:
             groups.append([v, 1])
     return [val for val, m in groups if m >= degree]
-
-
-def _sample_params(domain, n, extra):
-    """n+1 uniform parameters over `domain`, merged with `extra` (sorted, deduped).
-
-    With `extra` empty this is exactly the old uniform walk, so smooth curves are
-    unchanged; with interior knots in `extra` it forces a sample onto each.
-    """
-    lo, hi = domain.T0, domain.T1
-    params = [lo + (hi - lo) * i / n for i in range(n + 1)]
-    params.extend(extra)
-    params.sort()
-    span_tol = (hi - lo) * 1e-9
-    out = [params[0]]
-    for t in params[1:]:
-        if t - out[-1] > span_tol:
-            out.append(t)
-    return out
 
 
 def _explode_to_segments(curve):
@@ -1108,7 +1045,6 @@ def _edge_display_segments(edge, tolerance: float, probe: int = PROBE_NO_KNOTS) 
     return _tess().piece_segments_for(pts, tans, tolerance)
 
 
-
 # Below this dihedral angle neighbouring facets of ONE surface are shaded smooth.
 # Kept for reference/measurement; our display meshes are unwelded per brep face,
 # so hard creases BETWEEN faces already come for free (separate vertex islands).
@@ -1440,7 +1376,6 @@ def _display_density(brep) -> int:
     3,000 NURBS faces. ``32`` is only its fallback density when adaptive probing fails.
     """
     return 1 if _display_is_mesh_derived(brep) else 32
-
 
 
 #: id(master) -> (master, verts (N,3) float64, tris (M,3) uint32, edges (K,2) uint32 or
@@ -5317,7 +5252,6 @@ def _move_modified_box_face(geom, shape, selected, vector, recipe, base, occt):
     return out
 
 
-
 def _native_move_unavailable(result):
     """Exact local moves are native-only; say so by name instead of approximating."""
     detail = result.detail if result is not None and result.detail else "native_geometry not importable"
@@ -5877,19 +5811,6 @@ def _bbox_rows(lo, hi):
             ("Size", " x ".join(_num(s if s > floor else 0.0) for s in spans))]
 
 
-def analytic_face_report(geom):
-    """``[(surface_type, area)]`` for a master-backed solid, else None.
-
-    What `Explode` can honestly tell the user about a polysurface it cannot yet split.
-    """
-    k = _kernel()
-    master = k.master_of(geom)
-    occt = _occt()
-    if master is None or occt is None:
-        return None
-    return occt.face_summary_list(master)
-
-
 def rehydrate_master(geom):
     """Rebuild and re-register `geom`'s analytic master from its recipe. True if restored.
 
@@ -6395,7 +6316,6 @@ def _worker_python():
     return None
 
 
-
 #: - a file smaller than this is opened without workers: each costs ~1.5 s of CPU to
 #: start and read the file before the plan can even say whether it is needed.
 PREFETCH_MIN_FILE_BYTES = 4 * 1024 * 1024
@@ -6775,12 +6695,6 @@ def _prefetch_declined_display(geom, tolerance, occt):
     except Exception:  # noqa: BLE001
         return None                    # the app tries itself (and fails alike)
     return (fp, _flat(verts), _flat(tris, "q"), _flat(edges, "q"))
-
-
-def _prefetch_holes(geom, tolerance, occt):
-    """Compatibility wrapper for the former holes-only prefetch helper."""
-    result = _prefetch_declined_display(geom, tolerance, occt)
-    return result[:3] if result is not None else None
 
 
 def _prefetch_curve(geom, overlay):
@@ -8271,21 +8185,6 @@ def _edgepick():
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def edge_curve_data(geom):
-    """The serialized edge curves of a solid, with their picking `index`.
-
-    From the OCCT master when there is one. Returns [] otherwise -- the picking code is
-    kernel-independent, but the EDGES still have to come from somewhere, and a rhino3dm
-    display proxy's edges are the triangulation's, which are not the real ones.
-    """
-    k = _kernel()
-    occt = _occt()
-    master = k.master_of(geom)
-    if master is None or occt is None:
-        return []
-    return occt.edge_curves(master)
 
 
 def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
@@ -11303,24 +11202,3 @@ def snap_source_targets(source, is_edge, name="", samples=SNAP_SAMPLES):
     return [target] if target is not None else []
 
 
-def snap_index(model):
-    """``[(name, source, is_edge, extent)]`` for every object, in table order -- the
-    CHEAP half of `snap_targets`.
-
-    Eager `snap_targets` work is dominated by sampling every curve, although only sources
-    whose extent projects near the cursor can snap. The UI therefore keeps this index and
-    calls `snap_source_targets` lazily, for those alone.
-    """
-    out = []
-    file3dm = getattr(model, "file", None)
-    if file3dm is None:
-        return out
-    for fobj in file3dm.Objects:
-        name = ""
-        try:
-            name = fobj.Attributes.Name or ""
-        except Exception:  # noqa: BLE001
-            pass
-        for source, is_edge, extent in object_snap_sources(fobj.Geometry):
-            out.append((name, source, is_edge, extent))
-    return out

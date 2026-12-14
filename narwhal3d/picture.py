@@ -435,6 +435,3 @@ def print_size(info, model_unit, convert):
     return convert(wi, "Inches", model_unit), convert(hi, "Inches", model_unit)
 
 
-def material_name(image_path):
-    """MEASURED: "The image file name becomes the material name."."""
-    return os.path.basename(str(image_path))
