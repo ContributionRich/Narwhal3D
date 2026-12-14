@@ -462,6 +462,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 ],
                 engine::Payload::CreateEllipse(geom) => geom.center,
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
+                engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 _ => [0.0; 3],
             };
         }
@@ -766,6 +767,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             ],
             engine::Payload::CreateEllipse(geom) => geom.center,
             engine::Payload::CreateRectangle(corners, _) => corners[0],
+            engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)

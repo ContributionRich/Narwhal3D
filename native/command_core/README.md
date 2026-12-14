@@ -279,8 +279,45 @@ family adds its variant with exactly this value and removes its rows from
 | Loft | 23 `LOFT` | 25 `CREATE_LOFT` |
 | Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
 | Rectangle (#320, implemented) | 26 `RECTANGLE` | 28 `CREATE_RECTANGLE` |
+| Plane (#713, implemented) | 27 `PLANE` | 29 `CREATE_PLANAR_SURFACE` |
 
-The next free values are command 27 and effect kind 29.
+The next free values are command 28 and effect kind 30.
+
+## Mode families: `nc_mode_plan` (#729, #730)
+
+`HideSwap`, `LockSwap`, `ShowSelected` and `UnlockSelected` are decided natively by one
+stateless export over a snapshot of object modes (`src/other_commands/mode_plan.rs`). It
+drives the V1 sessions in `other_commands/mode_swaps.rs` and `other_commands/selected_modes.rs`
+and answers the selected forms' resolution service from the same snapshot. The host reads
+each object's Mode, maps names to rows, writes the planned modes after `note_change` (one
+Undo record) and prints the returned message. These commands take no `NC_COMMAND` ID.
+
+| call | result |
+|---|---|
+| swap, BEGIN | READY (both directions at once; the third state and other modes untouched), or NO_CHANGE "No visible or hidden objects to swap." / "No unlocked or locked objects to swap." |
+| ShowSelected BEGIN, nothing hidden | NO_CHANGE "No objects are hidden." (no prompt) |
+| selected BEGIN, a preselected row in the state | READY on those rows only, "Showed n object(s)" / "Unlocked n object(s)" |
+| selected BEGIN, otherwise | PROMPT |
+| selected CONFIRM | READY on the chosen rows in the state, or silent NO_CHANGE |
+
+Rows sharing a display name are each decided from their own Mode (OURS).
+
+## `PlanarSrf`: `nc_planarsrf_plan` (#715)
+
+`PlanarSrf` is decided natively by one stateless export over the resolved selection
+(`src/other_commands/planarsrf_plan.rs`), which drives the V1 session in
+`other_commands/planarsrf.rs`. The host resolves each selected name to a curve (a document
+query) and passes one row per item (`NC_PLANARSRF_CURVE`, `NC_PLANARSRF_CLOSED`); it builds
+the exact planar surfaces (`bridge.make_planar_srf`) only from the rows the plan sends, adds
+them in its one Undo record, and prints the returned message. It takes no `NC_COMMAND` ID.
+
+| call | result |
+|---|---|
+| PLAN, no curve | DONE "PlanarSrf: select planar curves" |
+| PLAN, no closed curve | DONE "No faces were made. Curve must be closed and planar." (MEASURED) |
+| PLAN, otherwise | BUILD: every curve row (open ones too: the builder refuses the batch by name) |
+| RESULT, `built` > 0 | DONE, silent, or "Not curves, ignored: <names>" |
+| RESULT, `built` = 0 | DONE "PlanarSrf: exact service built no surfaces" (OURS) |
 
 ## `Rectangle` modes (#320, #556, #564)
 
@@ -426,22 +463,29 @@ inference): SelLayer no longer selects hidden or locked objects and counts only 
 it selects; SelDup never selects a locked copy (a locked original still makes its
 copies duplicates). The Python host selected them.
 
-## Plane offline V1 foundation (#713)
+## `Plane` (#713)
 
-`src/other_commands/plane.rs` is a family-local Rust V1 session
-(`other_commands::plane::v1`), not a catalog entry, `CommandId`, C ABI
-export or host dispatch route; the Python `PlaneCmd` remains the only
-production route. It covers the `Default` branch (two opposite corners,
-or a typed length then a width or Enter-for-length), `ThreePoint` and
-`Vertical` (Enter at Height uses the edge length), refusing
-`EdgeMidpoint`, `Center` and `AroundCurve` by name. A completed session
-emits an immutable `PlanV1` carrying a `PlaneSurface` with the
-`ExactPlanarFace` producer tag (never `RectangleCurve`), empty
-`consume_ids` and an `ExistingSingleRecordOnApply` history intent; that
-is a planning intent only, not a document effect or Undo record.
-Corner resolution is a typed service request/reply input to the
-session, and `tests/other_commands_plane.rs` pins the literal traces,
-version/correlation controls and bounds.
+`Plane` (`NC_COMMAND_PLANE` 27) runs the Rectangle corner machine
+(`src/rectangle.rs`, `Family::Plane`): the default corners, typed length and width,
+`3Point`, `EdgeMidpoint`, `Vertical` and `AroundCurve`, with Plane's prompts ("First
+corner of plane:", "Center of plane:") and its name in every message. MEASURED from the
+retired Python `PlaneCmd`: there is no `Rounded` option, `Center` is refused by name
+("Plane: the Center option is not implemented yet"), `3Point` is chosen before the first
+point, `3Point` and `EdgeMidpoint` switch without a message, the 3Point builder's refusal
+is prefixed "Plane: ", and only "Other corner or length" refuses Ortho.
+
+A completed session emits `NC_EFFECT_CREATE_PLANAR_SURFACE` (29) with the four ordered
+world corners. The host closes them into a degree-1 boundary and caps it with
+`bridge.make_planar_srf` into ONE exact `PLANE` face carrying its `planar_face` recipe,
+inside the same one-record Undo publication and rollback as Rectangle. `APPLIED` reports
+"Created <name> (planar surface, area <%g>)", the product of the rectangle's sides.
+
+Deliberate corrections inherited from Rectangle (the Python twin differed): an AroundCurve
+curve name that does not resolve is refused when it is selected, not at commit; a Vertical
+edge end at another elevation is projected into the CPlane instead of tilting the edge.
+
+`src/other_commands/plane.rs` remains an offline V1 design session (no `CommandId` or
+host route); the production route is the one above.
 
 ## Not implemented yet (refused, never approximated)
 

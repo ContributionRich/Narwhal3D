@@ -19,6 +19,7 @@ COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND
 COMMAND_CIRCLE, COMMAND_BOX, COMMAND_CYLINDER, COMMAND_ARC, COMMAND_POLYGON = 13, 14, 15, 16, 19
 COMMAND_ELLIPSE = 17
 COMMAND_RECTANGLE = 26
+COMMAND_PLANE = 27
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 # Numbers 18 and 23-25 and effect kinds 19 and 25-27 are reserved: native/command_core/README.md.
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
@@ -39,6 +40,7 @@ LINE_FLAG_BOTH_SIDES, LINE_FLAG_HAS_AXIS = 1, 2
 LINE_ARG_NONE, LINE_ARG_POINT, LINE_ARG_NUMBER = 0, 1, 2
 REPLY_CLEAR_SELECTION = 1
 EFFECT_CREATE_RECTANGLE = 28
+EFFECT_CREATE_PLANAR_SURFACE = 29
 RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
 RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
 (RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
@@ -565,3 +567,55 @@ def select_objects(command, rows, before, groups=(), args=()):
 def selection_report(command, rows, before, wanted, found):
     """The report line for what the command added, or None when it prints nothing."""
     return _selection(_lib().nc_selection_report, command, rows, before, wanted, found)[2]
+
+
+# Mode families (#729/#730), decided in native/command_core/src/other_commands/mode_plan.rs.
+MODE_HIDE_SWAP, MODE_LOCK_SWAP, MODE_SHOW_SELECTED, MODE_UNLOCK_SELECTED = 1, 2, 3, 4
+MODE_BEGIN, MODE_CONFIRM, MODE_READY, MODE_PROMPT = 0, 1, 0, 2
+_P = ctypes.c_void_p
+
+
+class _ModePlan(ctypes.Structure):
+    _fields_ = [(n, t) for n, t in zip(
+        "version size operation phase modes count targets target_count new_modes outcome changed "
+        "message message_capacity message_len".split(),
+        (_U32, _U32, _U32, _U32, _P, _SIZE, _P, _SIZE, _P, _U32, _U32, _P, _SIZE, _SIZE))]
+
+
+def mode_plan(operation, phase, modes, targets=()):
+    """`(outcome, new modes, message)` over `modes` (one Mode int per object row)."""
+    rows, picks = (ctypes.c_uint8 * len(modes))(*modes), (_U32 * len(targets))(*targets)
+    out, text = (ctypes.c_uint8 * len(modes))(), (ctypes.c_uint8 * 256)()
+    record = _ModePlan(ABI, ctypes.sizeof(_ModePlan), operation, phase, ctypes.addressof(rows), len(modes),
+                       ctypes.addressof(picks), len(targets), ctypes.addressof(out), 0, 0,
+                       ctypes.addressof(text), 256, 0)
+    status = _lib().nc_mode_plan(ctypes.byref(record))
+    if status:
+        raise CommandError(f"native mode plan failed ({status})")
+    return record.outcome, list(out), bytes(text[:record.message_len]).decode("utf-8")
+
+
+# PlanarSrf (#715), decided in native/command_core/src/other_commands/planarsrf_plan.rs.
+PLANARSRF_CURVE, PLANARSRF_CLOSED, PLANARSRF_PLAN, PLANARSRF_RESULT, PLANARSRF_BUILD = 1, 2, 0, 1, 0
+
+
+class _PlanarSrfPlan(ctypes.Structure):
+    _fields_ = [(n, t) for n, t in zip(
+        "version size phase outcome rows count names names_len built build message "
+        "message_capacity message_len".split(),
+        (_U32, _U32, _U32, _U32, _P, _SIZE, _P, _SIZE, _SIZE, _P, _P, _SIZE, _SIZE))]
+
+
+def planarsrf_plan(phase, rows, names=(), built=0):
+    """`(build mask or None, message)` for one PlanarSrf phase over `rows` (one flag byte each)."""
+    flags, joined = (ctypes.c_uint8 * len(rows))(*rows), b"".join(n.encode() + b"\0" for n in names)
+    names_buf, out = ctypes.create_string_buffer(joined, len(joined) or 1), (ctypes.c_uint8 * len(rows))()
+    text = (ctypes.c_uint8 * 4096)()
+    record = _PlanarSrfPlan(ABI, ctypes.sizeof(_PlanarSrfPlan), phase, 0, ctypes.addressof(flags), len(rows),
+                            ctypes.addressof(names_buf), len(joined), built, ctypes.addressof(out),
+                            ctypes.addressof(text), 4096, 0)
+    status = _lib().nc_planarsrf_plan(ctypes.byref(record))
+    if status:
+        raise CommandError(f"native PlanarSrf plan failed ({status})")
+    message = bytes(text[:record.message_len]).decode("utf-8")
+    return (list(out) if record.outcome == PLANARSRF_BUILD else None), message

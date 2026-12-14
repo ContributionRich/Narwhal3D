@@ -3661,21 +3661,31 @@
       "id": "planarsrf-offline-v1-foundation",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
-        "PlanarSrfCmd"
+        "PlanarSrfCmd.execute"
       ],
-      "bytes": 1594,
-      "native_adapter": null,
-      "native_replacement": "native/command_core/src/other_commands/planarsrf.rs other_commands::planarsrf::v1::Session (offline V1 foundation only; not production-activated)",
-      "status": "twin",
-      "reachable": "production: PlanarSrfCmd in narwhal3d/commands.py is the only production route; the Rust v1 session is an offline planning foundation with no catalog ID, executor, C ABI or host dispatch, so Python remains reachable on every invocation until a separately qualified activation proves real document effects",
+      "bytes": 535,
+      "native_adapter": "narwhal3d/native_command.py planarsrf_plan",
+      "native_replacement": "native/command_core/src/other_commands/planarsrf_plan.rs nc_planarsrf_plan (drives other_commands::planarsrf::v1::Session)",
+      "status": "retired",
+      "reachable": "none: PlanarSrfCmd.execute always calls native_command.planarsrf_plan (PLAN, then RESULT after the build); Python only resolves the selected names to curves, runs bridge.make_planar_srf on the rows the plan sends and adds the surfaces; a refused plan raises CommandError by name",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_planarsrf.rs"
+          "native/command_core/tests/other_commands_planarsrf_plan.rs",
+          "native/command_core/tests/other_commands_planarsrf.rs",
+          "native/command_core/tests/abi.c",
+          "spike/test_curve_consumer_inputs.py",
+          "spike/test_research13_commands.py",
+          "spike/test_surface_cmds.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/command_core/src/other_commands/planarsrf_plan.rs build mask / ignored-name separator / selection diagnostic dropped / zero built not refused: other_commands_planarsrf_plan.rs RED each; restored GREEN",
+          "narwhal3d/commands.py closed flag dropped, build mask inverted, ignored names dropped, refusal message dropped: spike/test_curve_consumer_inputs.py RED each (and test_research13_commands 184/190 for the first two and the fourth); restored GREEN",
+          "narwhal3d/native_command.py planarsrf_plan treats DONE as BUILD: spike/test_curve_consumer_inputs.py RED; restored GREEN"
+        ]
       },
       "issue": 715,
-      "note": "Pending foundation (#715): records the named retirement target only. This change retires 0 Python bytes; PlanarSrfCmd and bridge.make_planar_srf stay in production until equivalent real producer coverage and observed host mutations qualify activation, at which point the Python bodies are deleted and this entry is updated. bytes = the PlanarSrfCmd class block in commands.py (lines 7945-7977 at the implementation base)."
+      "inline": true,
+      "note": "Gate 32 inline retirement: PlanarSrfCmd.execute's decision body (the no-curve and no-closed-curve refusals and the ignored-names message) was deleted; execute remains as the host boundary. bytes = the deleted lines (git diff). Parity: a scratch trace of 19 selections (holes, islands, separate, non-coplanar, open, non-curves, unknown names, typed and preselected) was identical before and after in messages, faces, loops, areas and recipes. Net Python: commands.py +278 bytes and native_command.py +1477 bytes of ctypes marshalling for the native decision (a net increase until the host boundary itself moves to Rust)."
     },
     {
       "id": "preview-array-repeated-wires",
@@ -3736,19 +3746,26 @@
         "LockSwapCmd"
       ],
       "bytes": 2987,
-      "native_replacement": "native/command_core/src/other_commands/mode_swaps.rs other_commands::mode_swaps::v1::Session",
-      "status": "twin",
-      "reachable": "production HideSwap and LockSwap still execute _SwapModeCmd.execute in narwhal3d/commands.py; the offline Rust v1::Session foundation is not yet activated in runtime dispatch",
+      "native_replacement": "native/command_core/src/other_commands/mode_plan.rs nc_mode_plan (drives other_commands::mode_swaps::v1::Session)",
+      "status": "retired",
+      "reachable": "none: HideSwap/LockSwap always call native_command.mode_plan; Python only snapshots Mode bytes, writes the planned modes after note_change (one Undo record) and prints the native message; a refused plan raises CommandError by name",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_mode_swaps.rs"
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_mode_swaps.rs",
+          "native/command_core/tests/abi.c",
+          "spike/test_visibility.py"
         ],
         "mutants": [
-          "native/command_core/src/other_commands/mode_swaps.rs target_mode (HideSwap, Locked) => Some(Hidden): hide_swap_abc_identical_names_excludes_locked_and_is_involution and zero_eligible_objects_produces_no_change_and_no_plan RED"
+          "native/command_core/src/other_commands/mode_swaps.rs target_mode (HideSwap, Locked) => Some(Hidden): hide_swap_abc_identical_names_excludes_locked_and_is_involution and zero_eligible_objects_produces_no_change_and_no_plan RED",
+          "native/command_core/src/other_commands/mode_plan.rs swap direction count (new == b -> new != b): hide_swap_swaps_both_directions_and_leaves_locked_alone, lock_swap_swaps_both_directions_and_leaves_hidden_alone, swap_single_direction_counts RED; restored GREEN",
+          "narwhal3d/commands.py _NativeModeCmd write guard (mode != old -> mode == old): spike/test_visibility.py 14 checks RED; restored GREEN"
         ]
       },
       "issue": 729,
-      "note": "Offline Rust v1::Session and PlanV1 planning foundation for HideSwap/LockSwap (#729). Runtime activation, host Undo/reload qualification, and Python retirement are deferred to a follow-up activation PR."
+      "note": "Gate 32 B10 inline retirement: the Python decision bodies of _SwapModeCmd.execute, HideSwapCmd._message and LockSwapCmd._message (and _plural) were deleted; the classes remain as the host boundary. bytes MEASURED at a422ed51. Wording (OURS, unmeasured) moved to Rust unchanged.",
+      "native_adapter": "narwhal3d/native_command.py",
+      "inline": true
     },
     {
       "id": "preview-truncatedcone-frustum-wire",
@@ -4018,22 +4035,44 @@
       "id": "plane-command-v1-foundation",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
-        "PlaneCmd"
+        "_LengthWidthMixin",
+        "_VerticalRectMixin",
+        "_AroundCurveRectMixin",
+        "PlaneCmd.on_mode",
+        "PlaneCmd.execute",
+        "PlaneCmd._apply_option",
+        "PlaneCmd._enter_default"
       ],
-      "bytes": 6210,
-      "native_replacement": "native/command_core/src/other_commands/plane.rs",
-      "status": "twin",
-      "reachable": "always: native/command_core/src/other_commands/plane.rs is an offline Rust V1 foundation with no C ABI, catalog CommandId, adapter or host dispatch, so the Python PlaneCmd is the only production route and runs for every Plane invocation",
+      "bytes": 16801,
+      "native_adapter": "narwhal3d/native_command.py COMMAND_PLANE / EFFECT_CREATE_PLANAR_SURFACE",
+      "native_replacement": "native/command_core/src/rectangle.rs Family::Plane driven by CommandId::Plane (27, registered in catalog.rs NATIVE)",
+      "status": "retired",
+      "reachable": "none: PlaneCmd is a RectangleCmd host that always runs through native_command.Session(COMMAND_PLANE) with no Python fallback; Python only caps the acknowledged CREATE_PLANAR_SURFACE corners with bridge.make_planar_srf inside the one-record Undo publication",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_plane.rs"
+          "native/command_core/tests/sessions.rs::plane_default_corners_typed_length_and_exact_area_message",
+          "native/command_core/tests/sessions.rs::plane_modes_follow_plane_cmd_not_rectangle",
+          "native/command_core/tests/catalog_abi.rs",
+          "native/command_core/tests/abi.c",
+          "native/command_core/tests/other_commands_plane.rs",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_rectangle_plane_around_curve.py",
+          "spike/test_primitive_modes.py",
+          "spike/test_curve_options.py",
+          "spike/test_primitive_edge_midpoint_host.py"
         ],
         "mutants": [
-          "native/command_core/src/other_commands/plane.rs emits PlaneProducerV1::RectangleCurve instead of ExactPlanarFace for completed corners: default_corners_emit_planar_surface_not_a_curve RED (left RectangleCurve, right ExactPlanarFace), restored GREEN"
+          "native/command_core/src/rectangle.rs build_payload Plane branch disabled (Plane emits CREATE_RECTANGLE): sessions.rs plane_* 2 RED; restored GREEN",
+          "native/command_core/src/engine.rs Plane area c01*c12 -> c01*c01: sessions.rs plane_* 2 RED; restored GREEN",
+          "native/command_core/src/rectangle.rs Plane late-3Point guard removed / Center accepted / silent 3Point and EdgeMidpoint messages / Plane Ortho branch / Plane centre prompt / 3Point refusal prefix: plane_modes_follow_plane_cmd_not_rectangle RED each; restored GREEN",
+          "narwhal3d/commands.py PlaneCmd._effect_geometry returns the boundary curve: spike/test_rectangle_command_core.py RED (face_summary (0, 0), no planar_face recipe); restored GREEN",
+          "narwhal3d/commands.py PlaneCmd.COMMAND = COMMAND_RECTANGLE: spike/test_rectangle_command_core.py RED (unexpected effect 28); restored GREEN",
+          "narwhal3d/commands.py RectangleCmd base name literal \"Rectangle\": spike/test_rectangle_command_core.py RED (Plane named Rectangle1); restored GREEN",
+          "narwhal3d/commands.py RectangleCmd.feed without _unwind: spike/test_rectangle_command_core.py RED (failed Plane acknowledgement keeps the insertion); restored GREEN"
         ]
       },
       "issue": 713,
-      "note": "Offline foundation only (#713): the Rust v1 session covers Default/ThreePoint/Vertical corner collection and emits a planar-surface plan intent, but no host activation, exact corner-resolution service wiring or Python retirement has happened; PlaneCmd remains the production implementation and this entry must stay twin (pending) until a separately qualified activation deletes it."
+      "note": "Gate 32: PlaneCmd's Python corner policy (mode branches, length/width parsing, vertical/around-curve/3Point/EdgeMidpoint boundaries, Enter defaults, Ortho) and the three mixins were deleted; PlaneCmd is now a RectangleCmd subclass with Plane's prompts/options and a make_planar_srf effect. bytes = net commands.py reduction measured against c2fa54f1 (_resolve_around_curve_target moved into RectangleCmd). Parity: a scratch trace of 118 input scripts (World Top/Front/tilted CPlanes, cursor sign both ways) gave identical messages, prompts, step lists, Ortho flags, face vertices, normals, face_summary, recipes and Undo for 110; the other 8 are Rectangle's native corrections inherited by Plane: an AroundCurve curve name that does not resolve is refused at selection rather than at commit (same message), a Vertical edge end at another elevation is projected into the CPlane, and the done message reports the true area of a huge 3Point rectangle where OCCT measured 0. The offline other_commands/plane.rs v1 foundation stays a Rust-only design artifact."
     },
     {
       "id": "ui-brep-subobject-preview-snapshot",
@@ -4183,7 +4222,7 @@
       "issue": 750,
       "note": "Inline retirement: deleted the untapered ExtrudeCrv Python height/shift/connector and direction-pick packet builder inside preview_extrudecrv; host wrapper remains for curve resolution, bridge.sample_curve_xyz, and the separately scoped tapered preview branch."
     },
-   {
+    {
       "id": "display-loops-plane-basis-projection",
       "python_file": "narwhal3d/tessellate.py",
       "symbols": [
@@ -4208,7 +4247,7 @@
       "note": "Inline retirement: deleted the Python plane-basis normalization/cross-product body and bulk loop projection body from narwhal3d/tessellate.py::plane_basis and project_to_plane; thin calls remain to route callers through narwhal3d/native_tessellate.py, preserving the OURS zero-normal compatibility basis ((1,0,0),(0,1,0)) in Rust.",
       "inline": true
     },
-   {
+    {
       "id": "display-piece-needs",
       "python_file": "narwhal3d/tessellate.py",
       "symbols": [
@@ -4233,7 +4272,7 @@
       "issue": 754,
       "note": "Deleted _turn and the Python numeric bodies of piece_needs and piece_segments_for in narwhal3d/tessellate.py (-3190 bytes); thin delegation wrappers remain for bridge._edge_display_segments and host callers."
     },
-   {
+    {
       "id": "extrusion-display-canonical-frame",
       "python_file": "narwhal3d/bridge.py",
       "symbols": [
@@ -4775,18 +4814,23 @@
         "UnlockSelectedCmd"
       ],
       "bytes": 3227,
-      "native_adapter": null,
-      "native_replacement": "native/command_core/src/other_commands/selected_modes.rs other_commands::selected_modes::v1::Session",
-      "status": "twin",
-      "reachable": "all production ShowSelected and UnlockSelected runs execute Python until separately qualified runtime activation binds this offline V1 session",
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/other_commands/mode_plan.rs nc_mode_plan (drives other_commands::selected_modes::v1::Session and answers its ResolveStateSelection service from the same snapshot)",
+      "status": "retired",
+      "reachable": "none: ShowSelected/UnlockSelected begin and execute always call native_command.mode_plan (BEGIN with the preselection, CONFIRM with the prompt selection); Python only maps names to rows and writes the planned modes",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_selected_modes.rs"
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_selected_modes.rs",
+          "spike/test_visibility.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/command_core/src/other_commands/mode_plan.rs selected patch target MODE_NORMAL -> MODE_LOCKED: 3 Rust tests (confirm_releases_only_the_named_objects_in_state, a_preselection_in_the_state_runs_at_once_only_on_that_object, rows_sharing_a_name_are_decided_from_their_own_mode) and spike/test_visibility.py 4 checks RED; restored GREEN"
+        ]
       },
       "issue": 730,
-      "note": "Offline native V1 session foundation landed for #730; production command ID allocation, Executor::Native activation, host dispatch wiring, and Python retirement remain deferred."
+      "note": "Gate 32 B10 inline retirement: the Python eligibility, preselection admission, no-hidden early exit and message bodies of _SelectedStateCmd/ShowSelectedCmd/UnlockSelectedCmd and _VisibilityCmd._mode_of were deleted. OURS: rows sharing a name are now decided from their own Mode (Python decided by the first object of the name and wrote every object of it).",
+      "inline": true
     },
     {
       "id": "history-commands-admission-consent",
