@@ -37,7 +37,7 @@ from narwhal3d.state import app_state as st  # noqa: E402
 results = []
 PINNED = uuid.UUID.__init__.__code__
 TOOL = 4    # unassigned sys.monitoring tool id (0-2 and 5 are named defaults)
-DISPLAYED = re.compile(r"^(Point|Line|Circle|Arc|Copy)\d+$")
+DISPLAYED = re.compile(r"^(Point|Line|Circle|Arc|Ellipse|Copy)\d+$")
 
 
 def check(ok, label, detail=""):
@@ -137,7 +137,7 @@ try:
         model_module.SDK_ORIGINALS, model_module.SDK_ORIGINALS_ERROR = saved_originals, None
     check(refused == "rhino3dm original callables unavailable: AttributeError: stub",
           "missing rhino3dm originals are refused by name", refused)
-    check(bool(saved_originals) and len(saved_originals) == 31,
+    check(bool(saved_originals) and len(saved_originals) == 33,
           "the real rhino3dm yields all 28 original callables", len(saved_originals))
     native_document_adapter.load = load
     native_command.Session.resolve = resolve
@@ -438,8 +438,26 @@ try:
               "Arc Center: a typed 90 ends a quarter turn counter-clockwise", str(g.PointAtEnd))
         unchanged("Esc mid-Arc", "Arc", lambda: [run("Arc", "w1,1,1"), st.cancel()])
 
+    # ------------------------------------------------------------ Ellipse (#323)
+    with forbid(commands.EllipseCmd, "Ellipse"):
+        edit("Ellipse Default", "Ellipse", ["w1,1,1", "w4,1,1", "w1,3,1"], "Created Ellipse1 (a=3, b=2)",
+             undo="Ellipse", inserts=1,
+             expect=lambda: {"Ellipse1": bridge.make_ellipse((1.0, 1.0, 1.0), (4.0, 1.0, 1.0), (1.0, 3.0, 1.0))})
+        made = obj("Ellipse1")
+        g = made.Geometry
+        check(type(g).__name__ == "NurbsCurve" and (g.Order, g.IsRational, g.IsClosed, len(g.Points))
+              == (3, True, True, 9) and g.UserStringCount == 0
+              and made.Attributes.LayerIndex == model.current_layer_index,
+              "Ellipse: an exact closed rational quadratic ellipse (never a polyline) on the current layer",
+              (type(g).__name__, g.Order, g.IsRational, g.IsClosed))
+        unchanged("Ellipse MarkFoci refused by name", "Ellipse",
+                  lambda: run("Ellipse", "FromFoci", "MarkFoci=Yes", "w-1.5,0,0", "w1.5,0,0", "w0,2,0"),
+                  message="Error: " + commands._ELLIPSE_MARKFOCI_REFUSAL)
+        unchanged("Esc mid-Ellipse", "Ellipse", lambda: [run("Ellipse", "w1,1,1"), st.cancel()])
+
     for base, lines in (("Point", ["9,9,9"]), ("Line", ["w5,5,5", "w6,5,5"]), ("Circle", ["w5,5,5", "1"]),
-                        ("Arc", ["w5,5,5", "w6,5,5", "90"]), ("Copy", ["0,0,0", "7,0,0", ""])):
+                        ("Arc", ["w5,5,5", "w6,5,5", "90"]),
+                        ("Ellipse", ["w5,5,5", "w7,5,5", "w5,6,5"]), ("Copy", ["0,0,0", "7,0,0", ""])):
         # Published natively, then the Python display step raises: Undo's restore path rolls back.
         def act(base=base, lines=lines):
             with patched(ctx, "_make_display_object", failing):

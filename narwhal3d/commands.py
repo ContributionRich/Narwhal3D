@@ -5612,6 +5612,10 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                 f"(planar surface, area {area:g})"), True
 
 
+_ELLIPSE_MARKFOCI_REFUSAL = ("Ellipse: MarkFoci is not implemented on the native document "
+                             "adapter; the ellipse was not created")
+
+
 class EllipseCmd(Command):
     # `Ellipse` (#323): Default, Corner, Diameter, Vertical, FromFoci (+ MarkFoci,
     # Deformable) run natively in `native/command_core` (`src/ellipse.rs`); Python
@@ -5726,6 +5730,23 @@ class EllipseCmd(Command):
             raise native_command.CommandError(f"unexpected ellipse point count {len(pts)}")
         center, a1, a2 = pts[0], pts[1], pts[2]
         self.args, self.step_index = [center, a1, a2], 3
+        if native_document_adapter.configured():
+            if len(pts) == 5:
+                # OURS: the adapter inserts exactly one exact object per effect; MarkFoci's
+                # two focus points are refused by name rather than inserted outside it.
+                done = session.resolve(reply, native_command.FAILED_OUTCOME,
+                                       _registry_revision(ctx), _ELLIPSE_MARKFOCI_REFUSAL)
+                session.close()
+                self._native = None
+                return done.message, True
+            # The CREATE_ELLIPSE effect runs in native/document_adapter (rhino3dm's own unit
+            # Circle, ToNurbsCurve and the affine Transform, verified byte-for-byte natively);
+            # Python keeps only the Undo record and the display.
+            try:
+                return _keeping_last_created(
+                    ctx, lambda: _NativeEffectCommand._apply_native(self, ctx, reply)), True
+            finally:
+                self._native = None
         if hasattr(ctx, "undo") and getattr(ctx.undo, "_open", None) is not None:
             counters = getattr(ctx, "counters", None)
             self._publication = (
@@ -5736,10 +5757,23 @@ class EllipseCmd(Command):
         for focus in (pts[3], pts[4]) if len(pts) == 5 else ():
             ctx.add_geometry(bridge.make_point(focus), "Point")
         _, display_name = ctx.add_geometry(bridge.make_ellipse(center, a1, a2), "Ellipse")
-        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx), display_name)
+        done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx), display_name)
         session.close()
         self._native = None
         return done.message, True
+
+    # native/document_adapter host boundary (`_NativeEffectCommand._apply_native`).
+    _native_ids = "added"
+    _native_moved = True
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        self._made = (ctx.next_name("Ellipse"), ctx.model.current_layer_index)
+        return module.apply_create_ellipse(adapter, ctx.model.file, *session.executor_args(reply),
+                                           ctx.model.object_registry_revision()["owner"], *self._made)
+
+    def _native_display(self, ctx, names, done):
+        (obj_id,), (display_name, layer) = done["added"], self._made
+        _show_native_creations(ctx, [(obj_id, display_name)], layer)
 
     def _unwind_native(self, ctx, owns):
         pub, self._publication = self._publication, None
