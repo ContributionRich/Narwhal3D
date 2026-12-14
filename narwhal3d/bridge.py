@@ -4933,7 +4933,7 @@ def prepare_subobject_replays(objects):
             if _PREPARE_STATE["generation"] != generation:
                 return                       # a newer document replaced this one
             try:
-                payload = json.dumps(json.loads(raw), allow_nan=False)
+                payload = json.dumps(json.loads(k.expanded_recipe_json(raw)), allow_nan=False)
                 result = native_geometry.replay_recipe(payload)
             except Exception:  # noqa: BLE001 -- the pick replays on demand instead
                 continue

@@ -1013,6 +1013,10 @@ def from_recipe(recipe, _depth=0):
     _need()
     if not isinstance(recipe, dict):
         raise KernelError(f"a recipe must be a dict (got {type(recipe).__name__})")
+    if recipe.get("kind") == "native_master_ref":
+        # Resolve the verified exact bytes, or refuse by name (MasterRefUnresolved).
+        from . import expand_recipe
+        recipe = expand_recipe(recipe)
     try:
         payload = json.dumps(recipe, allow_nan=False)
     except (TypeError, ValueError) as exc:

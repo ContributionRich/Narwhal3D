@@ -6,6 +6,7 @@ Blender integration. Required native components fail explicitly when unavailable
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import rhino3dm as r3
@@ -2079,6 +2080,22 @@ class NarwhalModel:
                 out.append((obj.Attributes.Name or "(unnamed)", obj.Geometry))
         return out
 
+    @contextlib.contextmanager
+    def recipes_embedded(self):
+        """A .3dm leaves this process, so every `native_master_ref` recipe carries its
+        exact bytes for the write (another reader has no master registry), then reverts."""
+        from . import kernel
+        restore = []
+        try:
+            for file_object in self.file.Objects:
+                geometry = file_object.Geometry
+                if kernel.recipe_ref_sha(geometry) is not None:
+                    restore.append((geometry, kernel.embed_recipe(geometry)))
+            yield
+        finally:
+            for geometry, old in restore:
+                geometry.SetUserString(kernel.RECIPE_KEY, old)
+
     def save(self, path: str, version: int = 8, *, shadow: bool = True) -> bool:
         """Write the .3dm. A solid that is analytic in the app but can only be written
         as triangles (no openNURBS brep writer on this machine) is REPORTED on EVERY save --
@@ -2089,7 +2106,7 @@ class NarwhalModel:
         they were in the file (blank, or the shared name), unless the user renamed them."""
         self.snapshot()                    # refuse unmediated writes before persistence
         self.normalize_order()             # the FILE keeps the document's order
-        with self.file_names_written():
+        with self.file_names_written(), self.recipes_embedded():
             ok = bool(self.file.Write(path, version))
         if ok:
             self._attach_preview(path)     # display-only; never fails the save

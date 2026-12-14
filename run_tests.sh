@@ -1123,6 +1123,9 @@ run "native document round trip" env PYTHONPATH="$ROOT/vendor/occt" \
 run "native document historical compatibility" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_document_compatibility.py
+run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
+    --python spike/test_native_master_ref.py
 # Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
 # never staged into releases. rhino3dm stays the document authority.
 MIRROR_WORK="$RUN_SCRATCH/document-mirror"

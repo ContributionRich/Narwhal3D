@@ -652,7 +652,7 @@ def master_store_entry(geom):
     recipe = None
     if has_recipe:
         import json
-        recipe = json.loads(store.read(key, 2, generation))
+        recipe = expand_recipe(json.loads(store.read(key, 2, generation)))
     exact = store.read(key, 1, generation).decode('ascii') != OPAQUE_WRAPPER
     return {'key': key, 'generation': generation, 'bytes': size,
             'sha256': digest.hex(), 'recipe': recipe, 'exact': exact}
@@ -874,6 +874,9 @@ def record_recipe(geom, recipe):
     The recipe is recorded at the point of creation, where the answer is actually known --
     a cylinder's radius cannot be
     recovered from a trimmed brep afterwards, which is the whole problem.
+
+    A top-level `native_master` is stored as a `native_master_ref` (see `compact_recipe`):
+    the exact bytes stay in this process's verified registry, not in the user string.
     """
     import json
 
@@ -881,12 +884,148 @@ def record_recipe(geom, recipe):
     if not callable(setter):
         return False
     try:
-        stored = bool(setter(RECIPE_KEY, json.dumps(recipe, sort_keys=True)))
+        stored = bool(setter(RECIPE_KEY, json.dumps(compact_recipe(recipe), sort_keys=True)))
+    except KernelError:
+        raise
     except Exception:  # noqa: BLE001
         return False
     if stored:
         _mirror_recipe(master_key_of(geom), geom)
     return stored
+
+
+#: A top-level `native_master` recipe whose exact bytes live outside the recipe JSON:
+#: in this process's sha256-verified registry, or a `.narwhal` file's own master member.
+REF_KIND = "native_master_ref"
+#: sha256 hex -> exact BinTools bytes. Entries are only added after hashing the bytes, so
+#: a lookup that succeeds is a verified one. Never pruned: Undo/clipboard copies of a
+#: recipe may resolve its bytes at any later point in this process.
+_REF_BYTES = {}
+_REF_LOCK = __import__("threading").Lock()
+
+
+class MasterRefUnresolved(KernelError):
+    """A `native_master_ref` whose exact bytes are not available: refused, never approximated."""
+
+
+def register_ref_bytes(data, sha256=None):
+    """Make exact BinTools `data` resolvable by its sha256; returns the hex digest.
+
+    With `sha256` given, the bytes must hash to it or MasterRefUnresolved is raised.
+    """
+    import hashlib
+
+    data = bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    if sha256 is not None and digest != sha256:
+        raise MasterRefUnresolved(
+            f"native_master_ref {str(sha256)[:16]}: bytes hash to {digest[:16]} (mismatch)")
+    if not data:
+        raise MasterRefUnresolved("native_master_ref: empty master bytes")
+    with _REF_LOCK:
+        _REF_BYTES.setdefault(digest, data)
+    return digest
+
+
+def ref_bytes(sha256):
+    """The verified exact bytes of `sha256`; MasterRefUnresolved when unavailable."""
+    with _REF_LOCK:
+        data = _REF_BYTES.get(sha256)
+    if data is None:
+        raise MasterRefUnresolved(
+            f"native_master_ref {str(sha256)[:16]} cannot be resolved: its exact master "
+            "bytes are not in this document or process")
+    return data
+
+
+def compact_recipe(recipe):
+    """`recipe` with a top-level embedded `native_master` replaced by its verified ref."""
+    import base64
+    import binascii
+
+    if not isinstance(recipe, dict) or recipe.get("kind") != "native_master" or "data" not in recipe:
+        return recipe
+    if recipe.get("encoding", "OCCT BinTools") != "OCCT BinTools":
+        return recipe
+    try:
+        data = base64.b64decode(str(recipe["data"]).encode("ascii"), validate=True)
+    except (ValueError, binascii.Error):
+        return recipe                       # malformed: keep it; replay refuses it by name
+    if not data:
+        return recipe
+    ref = {key: value for key, value in recipe.items() if key != "data"}
+    ref["kind"] = REF_KIND
+    ref["encoding"] = "OCCT BinTools"
+    ref["sha256"] = register_ref_bytes(data)
+    return ref
+
+
+def expand_recipe(recipe):
+    """`recipe` with a top-level `native_master_ref` replaced by its embedded exact bytes.
+
+    Raises MasterRefUnresolved (by name) when the bytes are not available.
+    """
+    import base64
+
+    if not isinstance(recipe, dict) or recipe.get("kind") != REF_KIND:
+        return recipe
+    if recipe.get("encoding", "OCCT BinTools") != "OCCT BinTools":
+        raise MasterRefUnresolved(
+            f"native_master_ref has unsupported encoding {recipe.get('encoding')!r}")
+    data = ref_bytes(recipe.get("sha256"))
+    full = {key: value for key, value in recipe.items() if key != "sha256"}
+    full["kind"] = "native_master"
+    full["data"] = base64.b64encode(data).decode("ascii")
+    return full
+
+
+def recipe_ref_sha(geom):
+    """The sha256 of `geom`'s top-level `native_master_ref` recipe, or None. No expansion."""
+    import json
+
+    raw = _raw_recipe(geom)
+    if not raw or REF_KIND not in raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(value, dict) and value.get("kind") == REF_KIND:
+        return value.get("sha256")
+    return None
+
+
+def embed_recipe(geom):
+    """Rewrite `geom`'s recipe user string with its exact bytes embedded, for a copy that
+    leaves this process (.3dm export, OS clipboard). Returns the previous raw string."""
+    import json
+
+    raw = _raw_recipe(geom)
+    if raw and REF_KIND in raw:
+        value = json.loads(raw)
+        if isinstance(value, dict) and value.get("kind") == REF_KIND:
+            if not geom.SetUserString(RECIPE_KEY, json.dumps(expand_recipe(value), sort_keys=True)):
+                raise KernelError("the embedded recipe could not be recorded")
+    return raw
+
+
+def expanded_recipe_json(raw):
+    """Raw recipe JSON with a top-level ref expanded (for native replay payloads)."""
+    import json
+
+    if not raw or REF_KIND not in raw:
+        return raw
+    return json.dumps(expand_recipe(json.loads(raw)), sort_keys=True)
+
+
+def _raw_recipe(geom):
+    getter = getattr(geom, "GetUserString", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(RECIPE_KEY) or None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def recipe_of(geom):
@@ -906,7 +1045,11 @@ def recipe_of(geom):
         value = json.loads(raw)
     except Exception:  # noqa: BLE001
         return None
-    return value if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    # A ref resolves to its verified exact bytes or is refused BY NAME (never None,
+    # which would read as "no recipe" and let a caller fall back to facets).
+    return expand_recipe(value)
 
 
 def register_master(proxy, shape):

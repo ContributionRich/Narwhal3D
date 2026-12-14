@@ -114,10 +114,16 @@ def _clear_cache_state(shape):
     return occt_backend.document_clear_cache_flags(shape)
 
 
+_IDENTITY_XFORM = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                   0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+
 def _native_master_recipe_matches(recipe, data):
-    """A `native_master` recipe (no further transform) holding exactly these master bytes."""
+    """A `native_master` recipe holding exactly these master bytes, with no transform or
+    the exact identity matrix (which moves nothing, so no replay is needed to prove it)."""
+    xform = recipe.get("xform") if isinstance(recipe, dict) else None
     if (not isinstance(recipe, dict) or recipe.get("kind") != "native_master"
-            or recipe.get("xform") or not data):
+            or (xform and [float(v) for v in xform] != _IDENTITY_XFORM) or not data):
         return False
     try:
         return occt_backend.native_master_bytes(recipe) == data
@@ -309,6 +315,9 @@ def main():
                 data = path.read_bytes()
                 if hashlib.sha256(data).hexdigest() != record.get("sha256"):
                     fail(f"master {object_id} digest binding changed")
+                # The proxy's `native_master_ref` recipe (schema 2) resolves to these
+                # verified bytes; a ref to anything else stays unresolved and is refused.
+                kernel.register_ref_bytes(data, record.get("sha256"))
                 metadata_object = document_objects.get(object_id)
                 if metadata_object is None:
                     fail(f"master {object_id} has no metadata object")
@@ -425,7 +434,10 @@ def main():
                 # Collecting (Save): a proxy refusal must not hide a recipe refusal
                 # of the same object, or the repair takes one more full worker run.
                 proxy_failure = exc
-            recipe = kernel.recipe_of(proxy)
+            try:
+                recipe = kernel.recipe_of(proxy)
+            except kernel.MasterRefUnresolved as exc:
+                fail(f"master {object_id} recipe cannot be rebuilt: {exc}")
             if recipe is None:
                 fail(f"master {object_id} has no reconstruction recipe")
             try:
@@ -453,7 +465,10 @@ def main():
             # gp_Dir normalizes it again and need not have a byte fixed point. Full
             # constructor encoding equality proves correspondence without an unstable
             # self-Boolean. Digests and geometric summaries never authorize this path.
-            recipe_identity = _native_master_recipe_matches(recipe, data) or _recipe_encoding_matches(
+            # A snapshot of exactly these bytes proves identity without a replay; the
+            # member itself (not an identity-transformed copy) stays the canonical value.
+            snapshot_identity = _native_master_recipe_matches(recipe, data)
+            recipe_identity = snapshot_identity or _recipe_encoding_matches(
                 data, recipe_shape, manifest["bintools_format"], record.get("wrapper_type"))
             try:
                 if not recipe_identity and not _corresponds(shape, recipe_shape, airtight, volume, proofs):
@@ -479,7 +494,7 @@ def main():
                 fail(f"master {object_id} does not match proxy bounds")
             try:
                 canonical = bytes(occt_backend.shape_to_bytes(
-                    recipe_shape if recipe_identity else shape,
+                    recipe_shape if recipe_identity and not snapshot_identity else shape,
                     triangles=False, format_version=current_format))
             except Exception as exc:  # noqa: BLE001
                 fail(f"master {object_id} cannot be canonicalized: {exc}")
@@ -506,7 +521,7 @@ def main():
                         > 1.0e-10 * max(1.0, abs(volume))):
                     fail(f"canonical master {object_id} volume changed during reread")
             (output / f"{object_id}.brep").write_bytes(canonical)
-            if recipe_identity:
+            if recipe_identity and not snapshot_identity:
                 identity_ids.append(object_id)
             if legacy_missing_form:
                 if proxy.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact") is False:
