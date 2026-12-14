@@ -261,8 +261,9 @@ const PREFLIGHTS: [(&str, &str); 4] = [
 // Independently inverted against reviewed integration HEAD9853d5b1: removing
 // only these exact backend registrations/options preserves every existing command,
 // argument and suite-array entry in order, including reviewed PRs256-269/271.
+// B8b: base re-pinned after the unsupported platform native build contracts suite was removed.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "1f383cb0626927e4b958900bb8ca99eca9c0ef7bd47e498887ae21557db6ac4a";
+    "e0b5e3068f635d828b3352c7a8adcf03f0547b3ab4edeff63a8dba5f59d81d02";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -345,8 +346,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and PR #421 / Issue #303 (Rust retirement: Extend curve-end geometry suite).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 // natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
+// and B8b: unsupported platform scripts retired (their native build contracts suite removed).
 const REVIEWED_DISPATCH_SHA: &str =
-    "4bb0dc9c4247b6848fcad1b44406015a5ff36596183827601e5554c118e50e38";
+    "b46b88887321a52880a9b8e98680d834a12ddc3fedac74c0debe5dce2fd74ce2";
 const REVIEWED_ADDITIONS: [&str; 119] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"

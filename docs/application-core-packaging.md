@@ -65,10 +65,8 @@ No table regeneration, new dependency versions or license-source edits were made
 ## Exact paths changed by this packaging lane
 
 - `scripts/build_linux_native.py`
-- `scripts/build_macos_native.py`
 - `scripts/build_windows_preview.ps1`
 - `scripts/assemble_linux_release.py`
-- `scripts/assemble_macos_release.py`
 - `scripts/assemble_windows_release.py`
 - `scripts/verify_linux_release.py`
 - `scripts/verify_windows_release.py`

@@ -11,7 +11,7 @@ qualification passed geometry, rendering, Gumball, launcher/Welcome readiness,
 relocation/signature and unchanged-inventory checks. It is ad-hoc-signed, not
 notarized; Gatekeeper requires explicit approval and physical-Mac coverage is limited.
 Corel multiversion conversion is unavailable on Mac. The original tag and Linux/
-Windows assets remain unchanged. [Mac implementation history](MACOS_048_PLAN.md).
+Windows assets remain unchanged.
 
 ## 1. Select and freeze source
 
@@ -112,47 +112,6 @@ updater cannot migrate itself to an EXE-only release.
 - Check Unicode paths/arguments, CWD, exit status, read-only runtime behavior,
   interruption, low disk and rollback. Signing requires real credentials and
   Authenticode-aware payload handling; checksums are not publisher signatures.
-
-### macOS app and DMG
-
-- Target ARM64/macOS14+ initially. Do not infer Intel/universal or macOS11 support
-  from another application or from a Rust-only compilation proof.
-- `.github/workflows/macos-runtime.yml` builds the fully patched ARM64 runtime;
-  `macos-native.yml` builds/tests helpers and retains compiler progress on failure.
-  Use the authoritative Blender repository for LFS, not GitHub's incomplete LFS
-  mirror. Select Xcode16.2 explicitly on macos-14; its default15.4 is too old.
-- Run small platform proofs BEFORE a full build: Metal-only presentation compilation,
-  native helper tests and actual process-memory containment. Exit0 from the supervisor
-  is insufficient: its JSON must also report returncode0, no timeout and no error.
-  Native macOS currently refuses the AS limits used by CDR and document workers.
-  Do not remove that gate or assume unit tests of argument parsing prove containment.
-- `scripts/assemble_macos_release.py` and the Rust launcher in
-  `packaging/macos/launcher/` are the new app/DMG pipeline. They still require complete
-  native qualification. `build_macos_source.sh` remains an experimental developer
-  helper, not the approved release recipe.
-- Use `macos-package.yml` with an exact application source revision and a verified
-  runtime artifact. The separate `macos-launcher-acceptance.yml` checks the actual
-  app/Welcome path without rebuilding it. Preserve cached compiler outputs.
-- Compile checked-hash bytecode with the TARGET bundled Python before signing.
-  Blender ignores the environment-only no-bytecode switch; otherwise first launch
-  adds cache files and invalidates the signed inventory. Test after relocation and
-  timestamp changes. `repack_macos_bytecode.py` is a narrowly scoped repair route,
-  not permission to mix newer feature code into an existing platform candidate.
-- Metal startup requires actual backend identification plus completed layout,
-  not OpenGL's deferred-presentation marker. Keep both halves of that readiness
-  test and its premature/missing-signal mutations.
-- A validated OSXCross installation can build individual components on Linux.
-  Preserve SDK licensing restrictions and do not redistribute SDK contents.
-- Inspect every Mach-O architecture, minimum OS, install ID, dependency and rpath.
-  Eliminate build-machine paths. The OCP wheel's dylib IDs require review before
-  linking additional libraries; an apparently successful link is insufficient.
-- The `.app` must include the application, runtime, Python packages, native helpers,
-  resources and licenses and work after relocation without the source checkout.
-- Finish resource/loader edits before signing. Ad-hoc signatures are not Developer
-  ID/notarization or proof of Gatekeeper acceptance.
-- Produce and independently inspect a real DMG. Linux tooling can validate image
-  contents/signature hashes; native macOS checks must cover launch, dialogs, Metal,
-  geometry, save/reopen, Undo, relocation and downloaded-file behavior.
 
 ## 4. Efficient validation
 

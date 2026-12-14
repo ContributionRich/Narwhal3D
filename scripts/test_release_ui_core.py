@@ -24,16 +24,14 @@ import unittest
 from unittest.mock import Mock, patch
 
 import build_linux_native as common
-import build_macos_native as mac_build
 import assemble_linux_release as linux
 import verify_linux_release as linux_verify
-import assemble_macos_release as mac
 import assemble_windows_release as windows_assemble
 import verify_windows_release as windows
 from source_tools import AuditError
 
 ROOT = Path(__file__).resolve().parents[1]
-SO, DYLIB, DLL = "libnarwhal_ui_core.so", "libnarwhal_ui_core.dylib", "narwhal_ui_core.dll"
+SO, DLL = "libnarwhal_ui_core.so", "narwhal_ui_core.dll"
 EXPORTS = ('narwhal_editor_abi',
  'narwhal_editor_close',
  'narwhal_editor_edit',
@@ -447,7 +445,6 @@ class UiPackaging(unittest.TestCase):
         self.assertEqual(common.UI_CORE_EXPORTS, EXPORTS)
         self.assertEqual(common.UI_CORE_IDENTITY, IDENTITY)
         self.assertEqual(common.COMPONENTS["ui_core"], (SO,))
-        self.assertEqual(mac_build.COMPONENTS["ui_core"], (DYLIB,))
         for module in (linux, linux_verify):
             self.assertIn(SO, module.NATIVE_COMPONENTS)
             self.assertIn(SO, module.PACKAGED_ACCELERATORS)
@@ -517,9 +514,6 @@ class UiPackaging(unittest.TestCase):
             root = Path(directory)
             for name in inputs:
                 put(root / name, (ROOT / name).read_bytes())
-            put(root / "launch/narwhal3d.png")
-            self.assertEqual({k: v for k, v in mac_build.source_inputs(root).items()
-                              if k.startswith("native/ui_core/")}, inputs)
             put(root / "native/ui_core/src/popup.rs", b"changed")
             self.assertNotEqual(common.inventory(root, "ui_core"), inputs)
 
@@ -740,76 +734,6 @@ class UiPackaging(unittest.TestCase):
                 self.assertEqual((app / slot / SO).read_bytes(), SO.encode())
 
 
-    def test_macos_both_slots_probe_and_component_omission(self):
-        receipts = {name: {} for names in mac_build.COMPONENTS.values() for name in names}
-        mac_build.require_components(receipts, {})
-        del receipts[DYLIB]
-        with self.assertRaises(ValueError):
-            mac_build.require_components(receipts, {})
-        with tempfile.TemporaryDirectory() as directory:
-            app = Path(directory)
-            native = app / "runtime/macos-arm64/bin"
-            put(native / DYLIB)
-            for name in ("GPL-3.0-or-later.txt", "Native-Rust-Dependencies.txt"):
-                put(app / "licenses" / name)
-            mac.stage_ui_core(native, app)
-            adjacent = app / "narwhal3d/native" / DYLIB
-            with patch.object(ctypes, "CDLL", return_value=fake_library()) as load, \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
-                self.assertEqual(mac.verify_ui_core(app, Path("bundled-python")), IDENTITY)
-                self.assertEqual(load.call_args.args, (str(adjacent),))
-            with patch.object(ctypes, "CDLL", return_value=fake_library(popup=2)), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
-                with self.assertRaises(ValueError):
-                    mac.verify_ui_core(app, Path("bundled-python"))
-            for path in (native / DYLIB, adjacent, app / "licenses/GPL-3.0-or-later.txt"):
-                data = path.read_bytes()
-                path.unlink()
-                with self.assertRaises(ValueError):
-                    mac.verify_ui_core(app, Path("bundled-python"))
-                path.write_bytes(data)
-            adjacent.write_bytes(b"stale")
-            with patch.object(mac, "probe_ui_core", return_value=IDENTITY) as probe:
-                with self.assertRaises(ValueError):
-                    mac.verify_ui_core(app, Path("bundled-python"))
-                probe.assert_not_called()
-            (native / DYLIB).unlink()
-            with self.assertRaises(ValueError):
-                mac.stage_ui_core(native, app)
-
-    def test_macos_reuse_requires_source_hashes_and_actual_ui_qualification(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source, output = root / "source", root / "output"
-            put(source / "launch/narwhal3d.png")
-            put(source / "native/ui_core/src/popup.rs")
-            components = {}
-            for names in mac_build.COMPONENTS.values():
-                for name in names:
-                    path = put(output / "bin" / name)
-                    components[name] = {"architecture": "arm64", "sha256": common.digest(path)}
-            occt = put(output / "bin/occt/fixture.dylib")
-            receipt = {"source_inputs": mac_build.source_inputs(source), "components": components,
-                       "unavailable_components": mac_build.UNAVAILABLE_COMPONENTS,
-                       "occt_source": mac_build.OCCT, "occt_wheel_sha256": mac_build.WHEEL_SHA,
-                       "pure_core_parser": linux_verify.PURE_CORE_PARSE_IDENTITY,
-                       "occt_libraries": {occt.name: common.digest(occt)}, "ui_core": IDENTITY}
-            path = output / "native-build.json"
-            with patch.object(mac_build, "probe_pure_core_parser", return_value=linux_verify.PURE_CORE_PARSE_IDENTITY), \
-                 patch.object(ctypes, "CDLL", return_value=fake_library()), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
-                put(path, json.dumps(receipt).encode())
-                self.assertTrue(mac_build.reuse_output(source, output))
-                for key in ("ui_core", "source_inputs"):
-                    damaged = dict(receipt)
-                    del damaged[key]
-                    put(path, json.dumps(damaged).encode())
-                    self.assertFalse(mac_build.reuse_output(source, output))
-                put(path, json.dumps(receipt).encode())
-            with patch.object(ctypes, "CDLL", return_value=fake_library(popup=2)), \
-                 patch.object(common.subprocess, "run", side_effect=execute_probe):
-                self.assertFalse(mac_build.reuse_output(source, output))
-
     def test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen(self):
         cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"popup_paint": 2}, {"sweep_marker": 2}, {"hover_highlight": 2}, {"grip_visibility": 2}, {"preview_pass": 2}, {"picture_ghost": 2}, {"snap_marker": 2}, {"sidebar_layout": 2}, {"library_panel": 2}, {"text_layout": 2}, {"unknown": True}, {"statusbar": 2}, {"viewport_chrome": 2}, {"object_properties": 2}, {"grid_settings": 2}, {"orbit_pivot": 2}, {"rebuild_popup": 2}, {"report_panel": 2}, {"layers_panel": 2}, {"pointer": 2},
                  {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
@@ -908,10 +832,6 @@ class UiPackaging(unittest.TestCase):
             linux.assemble: ("verify_ui_core_source(native_components_dir, source_root,", "probe_ui_core(native_components_dir /"),
             linux_verify.verify_appdir: ("verify_ui_core_manifest(native_components)",),
             linux_verify.verify_executables_and_imports: ("probe_ui_core(app_root /",),
-            mac.main: ("stage_ui_core(native_bin, app)", "ui_core = verify_ui_core(app, python)",
-                       "verify_ui_core(mounted_app /", 'native_receipt.get("ui_core") != UI_CORE_IDENTITY', '"ui_core": ui_core'),
-            mac_build.main: ('probe_ui_core(bin_dir / "libnarwhal_ui_core.dylib")', '"ui_core": ui_core'),
-            mac_build.reuse_output: ('receipt.get("ui_core") != probe_ui_core(',),
             common.main: ('if args.crate == "ui_core":', 'out / "bin" / UI_CORE_SOURCE', '"inputs": before'),
             windows_assemble.native_records: ('elif name == "narwhal_ui_core.dll":', "verifier.ui_core_record("),
         }
@@ -944,7 +864,6 @@ def mutation_checks():
     mutants = [
         (common, "UI_CORE_EXPORTS", EXPORTS[:4], "test_header_and_mandatory_component_sets"),
         (common, "COMPONENTS", {k: v for k, v in common.COMPONENTS.items() if k != "ui_core"}, "test_header_and_mandatory_component_sets"),
-        (mac_build, "COMPONENTS", {k: v for k, v in mac_build.COMPONENTS.items() if k != "ui_core"}, "test_header_and_mandatory_component_sets"),
         (linux, "PACKAGED_ACCELERATORS", tuple(n for n in linux.PACKAGED_ACCELERATORS if n != SO), "test_linux_actual_copy_block"),
         (linux_verify, "PACKAGED_ACCELERATORS", tuple(n for n in linux_verify.PACKAGED_ACCELERATORS if n != SO), "test_linux_manifest_copies_and_ui_identity"),
         (windows, "GENERATED_PACKAGE_FILES", windows.GENERATED_PACKAGE_FILES - {"narwhal3d/native/" + DLL}, "test_windows_source_replacement_preserves_ui_library"),
@@ -954,14 +873,9 @@ def mutation_checks():
         (windows, "verify_ui_core_identity", changed(windows.verify_ui_core_identity, '"narwhal_popup_abi": 1', '"narwhal_popup_abi": 2'), "test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen"),
         (windows, "verify_ui_core_identity", changed(windows.verify_ui_core_identity, 'identity["exports"] != UI_CORE_EXPORTS', "False"), "test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen"),
         (windows, "verify_ui_core_copies", changed(windows.verify_ui_core_copies, "sha256(runtime) != sha256(adjacent)", "False"), "test_windows_copies_source_record_and_manifest_branch"),
-        (mac, "stage_ui_core", lambda *args: None, "test_macos_both_slots_probe_and_component_omission"),
-        (mac, "verify_ui_core", changed(mac.verify_ui_core, "sha(library) != sha(adjacent)", "False"), "test_macos_both_slots_probe_and_component_omission"),
         (windows_assemble, "native_records", changed(windows_assemble.native_records,
             'record.update(verifier.ui_core_record(\n                package, source_root or Path(__file__).resolve().parents[1]))', 'pass'),
             "test_windows_copies_source_record_and_manifest_branch"),
-        (mac_build, "reuse_output", changed(mac_build.reuse_output,
-            'receipt.get("ui_core") != probe_ui_core(output / "bin/libnarwhal_ui_core.dylib")', "False"),
-            "test_macos_reuse_requires_source_hashes_and_actual_ui_qualification"),
         (linux_verify, "verify_ui_core_manifest", changed(linux_verify.verify_ui_core_manifest,
             'record.get("source_inputs") != expected', "False"), "test_linux_manifest_copies_and_ui_identity"),
         (linux_verify, "verify_ui_core_manifest", changed(linux_verify.verify_ui_core_manifest,

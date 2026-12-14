@@ -26,8 +26,6 @@ from unittest.mock import Mock, patch
 import assemble_linux_release as linux
 import verify_linux_release as linux_verify
 import build_linux_native as linux_build
-import build_macos_native as mac_build
-import assemble_macos_release as mac
 import assemble_windows_release as windows_assemble
 import verify_windows_release as windows
 from check_pure_core import PURE_CORE_RETIREMENT_IDENTITY
@@ -35,7 +33,6 @@ from source_tools import AuditError
 
 ROOT = Path(__file__).resolve().parents[1]
 SO = "libnarwhal_application_core.so"
-DYLIB = "libnarwhal_application_core.dylib"
 DLL = "narwhal_application_core.dll"
 LICENSE = "application_core-OPENNURBS.txt"
 
@@ -139,7 +136,6 @@ def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi
 class ApplicationPackaging(unittest.TestCase):
     def test_mandatory_build_and_package_contracts(self):
         self.assertEqual(linux_build.COMPONENTS["application_core"], (SO,))
-        self.assertEqual(mac_build.COMPONENTS["application_core"], (DYLIB,))
         for module in (linux, linux_verify):
             self.assertIn(SO, module.NATIVE_COMPONENTS)
             self.assertIn(SO, module.PACKAGED_ACCELERATORS)
@@ -160,18 +156,6 @@ class ApplicationPackaging(unittest.TestCase):
             relative = "native/application_core/" + name
             self.assertEqual(inputs[relative], linux_build.digest(ROOT / relative))
         self.assertFalse(any("/target/" in name for name in inputs))
-        # Use a small native tree: don't traverse other agents' compiler outputs.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for relative in inputs:
-                path = root / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes((ROOT / relative).read_bytes())
-            (root / "launch").mkdir()
-            (root / "launch/narwhal3d.png").write_bytes(b"icon")
-            self.assertEqual({k: v for k, v in mac_build.source_inputs(root).items()
-                              if k.startswith(("native/application_core/", "native/command_core/",
-                                                "native/pure_core/", "native/startup/"))}, inputs)
         self.assertIn("native/command_core/src/engine.rs", inputs)
         self.assertIn("native/pure_core/src/coords_owned.rs", inputs)
         notices = (ROOT / "licenses/Native-Rust-Dependencies.txt").read_text()
@@ -432,80 +416,6 @@ class ApplicationPackaging(unittest.TestCase):
                        '("Location of point object:", 2, 1, (1.0, 2.0, 3.0))'):
             self.assertIn(needle, block)
 
-    def test_mac_executed_probe_requires_metadata_and_history(self):
-        with tempfile.TemporaryDirectory() as directory:
-            _, _, app = self.mac_fixture(Path(directory))
-            for options in ({}, {"abi": 2}, {"history_abi": 2},
-                            {"missing": ("narwhal_history_abi", "narwhal_history_json")},
-                            *({"missing": (symbol,)} for symbol in EXPORTS)):
-                with self.subTest(options=options), patch.object(ctypes, "CDLL", return_value=fake_library(**options)), \
-                     patch.object(mac, "run", side_effect=lambda *args, **kw: execute_probe(args).stdout), \
-                     patch.object(linux_build, "probe_command_session", return_value="qualified separately") as command:
-                    if options:
-                        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                            mac.verify_application_core(app, Path("python"))
-                    else:
-                        self.assertEqual(mac.verify_application_core(app, Path("python")), 1)
-                        command.assert_called_once_with(app / "narwhal3d/native/libnarwhal_application_core.dylib",
-                                                        app, Path("python"))
-
-    def test_mac_receipt_keeps_metadata_and_adds_history_evidence(self):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(mac.main)))
-        receipt = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                       and any(isinstance(t, ast.Name) and t.id == "receipt" for t in node.targets))
-        fields = {key.value: value for key, value in zip(receipt.keys, receipt.values)}
-        self.assertEqual(ast.unparse(fields["application_core_abi"]), "application_core_abi")
-        self.assertEqual(ast.literal_eval(fields["application_core_history_abi"]), 1)
-        self.assertEqual(ast.literal_eval(fields["application_core_exports"]), list(EXPORTS))
-
-    def mac_fixture(self, root):
-        source, app = root / "source", root / "app"
-        native = app / "runtime/macos-arm64/bin"
-        native.mkdir(parents=True)
-        (native / DYLIB).write_bytes(b"fixture dylib")
-        (source / "native/application_core").mkdir(parents=True)
-        (source / "native/application_core/OPENNURBS_LICENSE").write_bytes(b"maintained license")
-        (app / "licenses").mkdir()
-        (app / "licenses/Native-Rust-Dependencies.txt").write_bytes(b"dependency notices")
-        mac.stage_application_core(source, native, app)
-        return source, native, app
-
-    def test_mac_stage_and_verify_both_slots_license_and_abi(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source, native, app = self.mac_fixture(Path(directory))
-            adjacent = app / "narwhal3d/native" / DYLIB
-            self.assertEqual(adjacent.read_bytes(), (native / DYLIB).read_bytes())
-            self.assertEqual((app / "licenses" / LICENSE).read_bytes(), b"maintained license")
-            with patch.object(mac, "run", return_value="1\n") as run, \
-                 patch.object(linux_build, "probe_command_session", return_value="qualified separately"):
-                self.assertEqual(mac.verify_application_core(app, Path("python")), 1)
-                self.assertEqual(run.call_args.args[-1], str(adjacent))
-                for path in (adjacent, native / DYLIB, app / "licenses" / LICENSE,
-                             app / "licenses/Native-Rust-Dependencies.txt"):
-                    data = path.read_bytes()
-                    path.unlink()
-                    with self.assertRaises(ValueError):
-                        mac.verify_application_core(app, Path("python"))
-                    path.write_bytes(data)
-                adjacent.write_bytes(b"different dylib")
-                with self.assertRaises(ValueError):
-                    mac.verify_application_core(app, Path("python"))
-                mac.stage_application_core(source, native, app)
-            with patch.object(mac, "run", return_value="2\n"), \
-                 patch.object(linux_build, "probe_command_session", return_value="qualified separately"):
-                with self.assertRaises(ValueError):
-                    mac.verify_application_core(app, Path("python"))
-            (native / DYLIB).unlink()
-            with self.assertRaises(ValueError):
-                mac.stage_application_core(source, native, app)
-
-    def test_mac_receipt_omission_is_not_reusable(self):
-        records = {name: {} for names in mac_build.COMPONENTS.values() for name in names}
-        mac_build.require_components(records, {})
-        del records[DYLIB]
-        with self.assertRaises(ValueError):
-            mac_build.require_components(records, {})
-
     def test_windows_pe_wrong_abi_and_missing_export(self):
         with tempfile.TemporaryDirectory() as directory:
             dll = Path(directory) / DLL
@@ -618,12 +528,8 @@ class ApplicationPackaging(unittest.TestCase):
             self.assertEqual((package / "app" / windows.APPLICATION_CORE_LICENSE).read_bytes(), b"maintained license")
 
     def test_assembly_calls_are_mandatory(self):
-        mac_main = inspect.getsource(mac.main)
-        self.assertIn("stage_application_core(source, native_bin, app)", mac_main)
         self.assertIn("verify_native_library_abis(app_root, python, environment)",
                       inspect.getsource(linux_verify.verify_executables_and_imports))
-        self.assertIn("application_core_abi = verify_application_core(app, python)", mac_main)
-        self.assertIn('verify_application_core(mounted_app / "Contents/Resources/app",', mac_main)
         self.assertIn("verify_application_core_copies(root)", inspect.getsource(windows.verify_directory))
         self.assertIn("verify_application_core_identity(path)", inspect.getsource(windows.verify_directory))
         self.assertIn("verify_application_core_source(root,", inspect.getsource(windows.verify_directory))
@@ -814,19 +720,13 @@ def mutation_checks():
         ("Windows command-session qualification omitted", mutated_windows_driver(
             "native_command.Session(native_command.COMMAND_POINT", "None(native_command.COMMAND_POINT"),
             "test_windows_build_probe_drives_a_command_session"),
-        ("Mac command-session qualification omitted", mutated_function(mac, "verify_application_core",
-            "probe_command_session(adjacent, app, python)", "None"),
-            "test_mac_executed_probe_requires_metadata_and_history"),
         ("Linux component omitted", patch.object(linux, "NATIVE_COMPONENTS", tuple(n for n in linux.NATIVE_COMPONENTS if n != SO)), "test_mandatory_build_and_package_contracts"),
         ("Linux wrong ABI accepted", mutated_function(linux, "probe_native_library_abi", "if actual != expected:", "if False:"), "test_linux_abi_probe_rejects_actual_wrong_result"),
         ("Linux adjacent omitted", patch.object(linux_verify, "PACKAGED_ACCELERATORS", tuple(n for n in linux_verify.PACKAGED_ACCELERATORS if n != SO)), "test_linux_missing_copy_manifest_and_wrong_abi_rejected"),
         ("Linux staging copy omitted", patch.object(linux, "PACKAGED_ACCELERATORS", tuple(n for n in linux.PACKAGED_ACCELERATORS if n != SO)), "test_linux_real_staging_block_copies_both_slots_and_license"),
-        ("Mac stage omitted", patch.object(mac, "stage_application_core", lambda *args: None), "test_mac_stage_and_verify_both_slots_license_and_abi"),
-        ("Mac wrong ABI accepted", mutated_function(mac, "verify_application_core", 'if actual != "1":', "if False:"), "test_mac_stage_and_verify_both_slots_license_and_abi"),
         ("Windows wrong ABI accepted", mutated_function(windows, "inspect_pe_dll", 'if data[offset:offset + 6] != b"\\xb8" + struct.pack("<I", expected) + b"\\xc3":', "if False:"), "test_windows_pe_wrong_abi_and_missing_export"),
         ("Windows adjacent unchecked", patch.object(windows, "verify_application_core_copies", lambda *args: None), "test_windows_required_paths_copies_and_source_receipt"),
         ("Linux build omitted", patch.object(linux_build, "COMPONENTS", {k: v for k, v in linux_build.COMPONENTS.items() if k != "application_core"}), "test_mandatory_build_and_package_contracts"),
-        ("Mac build omitted", patch.object(mac_build, "COMPONENTS", {k: v for k, v in mac_build.COMPONENTS.items() if k != "application_core"}), "test_mandatory_build_and_package_contracts"),
         ("Linux license optional", patch.object(linux_verify, "REQUIRED_NOTICE_PATHS", linux_verify.REQUIRED_NOTICE_PATHS - {"usr/lib/narwhal3d/licenses/" + LICENSE}), "test_source_inventory_and_locked_licenses"),
         ("Windows license source exempted", patch.object(windows, "GENERATED_PACKAGE_FILES", windows.GENERATED_PACKAGE_FILES | {windows.APPLICATION_CORE_LICENSE}), "test_windows_license_is_compared_to_maintained_source_not_exempted"),
         ("Windows source unchecked", patch.object(windows, "verify_application_core_source", lambda *args: None), "test_windows_required_paths_copies_and_source_receipt"),
@@ -848,15 +748,6 @@ def mutation_checks():
         ("Linux missing history manifest evidence accepted", mutated_function(linux_verify, "verify_native_manifest",
             'if (application.get("history_abi") != APPLICATION_CORE_HISTORY_ABI\n            or application.get("exports") != list(APPLICATION_CORE_EXPORTS)):',
             'if False:'), "test_linux_missing_copy_manifest_and_wrong_abi_rejected"),
-        ("Mac history ABI probe omitted", mutated_function(mac, "verify_application_core",
-            'for symbol in ("narwhal_session_abi", "narwhal_history_abi"):',
-            'for symbol in ("narwhal_session_abi",):'), "test_mac_executed_probe_requires_metadata_and_history"),
-        ("Mac wrong history ABI accepted", mutated_function(mac, "verify_application_core",
-            'if actual != "1":', 'if symbol == "narwhal_session_abi" and actual != "1":'), "test_mac_executed_probe_requires_metadata_and_history"),
-        ("Mac history JSON export unchecked", mutated_function(mac, "verify_application_core",
-            'lib.narwhal_history_json; ', ''), "test_mac_executed_probe_requires_metadata_and_history"),
-        ("Mac history receipt omitted", mutated_function(mac, "main",
-            '"application_core_history_abi": 1,', ''), "test_mac_receipt_keeps_metadata_and_adds_history_evidence"),
         ("Windows history constant proof omitted", mutated_function(windows, "verify_application_core_identity",
             '"narwhal_history_abi": APPLICATION_CORE_HISTORY_ABI,', ''), "test_windows_pe_wrong_abi_and_missing_export"),
         ("Windows missing history JSON export accepted", mutated_function(windows, "verify_application_core_identity",

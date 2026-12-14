@@ -28,9 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_pure_core as gate
 import build_linux_native as linux_build
-import build_macos_native as mac_build
 import assemble_linux_release as linux_assemble
-import assemble_macos_release as mac_assemble
 import assemble_windows_release as win_assemble
 import verify_linux_release as linux_verify
 import verify_windows_release as win_verify
@@ -329,20 +327,7 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaisesRegex(win_verify.VerificationError, "parser refused"):
                     win_assemble.native_records(root)
 
-    def test_macos_package_executes_runtime_parser(self):
-        with patch.object(mac_assemble, "probe_pure_core_parser", side_effect=ValueError("parser refused")) as probe:
-            with self.assertRaisesRegex(ValueError, "parser refused"):
-                mac_assemble.verify_pure_core(Path("app"), Path("python"))
-            probe.assert_called_once_with(Path("app/runtime/macos-arm64/bin/libnarwhal_pure_core.dylib"), Path("python"))
-
     def test_platform_entrypoints_retain_parser_and_existing_cores(self):
-        # Source wiring coverage for build/DMG entrypoints that require native OS tools.
-        for module, function, count in ((mac_build, "probe_pure_core_parser", 2),
-                                        (mac_assemble, "verify_pure_core", 2)):
-            tree = ast.parse(Path(module.__file__).read_text())
-            calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-                     and isinstance(n.func, ast.Name) and n.func.id == function]
-            self.assertEqual(len(calls), count)
         script = (ROOT / "scripts/build_windows_preview.ps1").read_text()
         self.assertIn("from verify_windows_release import pure_core_record", script)
         self.assertIn("print(pure_core_record(Path(sys.argv[2])))", script)
@@ -909,7 +894,6 @@ class GuardMutationTests(unittest.TestCase):
             (linux_build, "main", "probe_pure_core_parser", PackageTests, "test_linux_build_refuses_before_staging"),
             (linux_assemble, "validate_native_components", "probe_pure_core_parser", PackageTests, "test_linux_assembler_rejects_parser_failure"),
             (linux_verify, "verify_native_library_abis", "probe_pure_core_parser", PackageTests, "test_linux_verifier_executes_adjacent_parser"),
-            (mac_assemble, "verify_pure_core", "probe_pure_core_parser", PackageTests, "test_macos_package_executes_runtime_parser"),
             (win_verify, "verify_pure_core_identity", "probe_pure_core_parser", PackageTests, "test_windows_static_identity_and_native_execution"),
         )
         for module, function, probe, case, method in cases:
