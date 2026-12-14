@@ -8,7 +8,7 @@ Exercises:
    leaving the document unchanged.
 3. Picked and typed input on a non-world active CPlane producing exact rational
    degree-2 NURBS arcs through `bridge.make_arc`.
-4. Invalid input retry, collinearity refusal, and `Tangent` compatibility handoff
+4. Invalid input retry, collinearity refusal, and `Tangent` compatibility transfer
    (preserving `Radius` set before `Tangent`).
 5. Single Undo/Redo record and exact `.3dm` save/reload round-trip (rational stays
    rational, exact center/radius/endpoints preserved).
@@ -466,8 +466,8 @@ check(
 )
 
 
-# ---------------------------------------------------------------- 4. Tangent compatibility handoff
-print("-- 4. Tangent compatibility handoff (Radius set beforehand) --")
+# ---------------------------------------------------------------- 4. Tangent compatibility transfer
+print("-- 4. Tangent compatibility transfer (Radius set beforehand) --")
 ctx_tan = HostCtx(TOP)
 ctx_tan.add_geometry(bridge.make_line((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)), "Line")
 ctx_tan.add_geometry(bridge.make_line((0.0, 0.0, 0.0), (0.0, 10.0, 0.0)), "Line")
@@ -475,7 +475,7 @@ c = new_arc_cmd()
 c.begin(ctx_tan)
 c.feed("Radius=2", ctx_tan)
 m_t, d_t = c.feed("Tangent", ctx_tan)
-check(not d_t and m_t == "Arc: Tangent mode", f"Tangent handoff succeeded ({m_t!r})")
+check(not d_t and m_t == "Arc: Tangent mode", f"Tangent transfer succeeded ({m_t!r})")
 c.feed("5,0,0", ctx_tan)
 msg, done = c.feed("0,5,0", ctx_tan)
 check(done and "tangent to" in (msg or ""), f"Tangent compatibility built fillet arc ({msg!r})")

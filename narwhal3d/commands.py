@@ -6166,7 +6166,7 @@ class ArcCmd(Command):
             return _set_tangent_radius(self, float(value))
         return super().on_option_set(option, value, ctx)
 
-    def _handoff_tangent(self, text, ctx):
+    def _transfer_tangent(self, text, ctx):
         """Hand off `Tangent` (NC_UNSUPPORTED natively) to the host compatibility path,
         replaying any prior option lines (e.g. `Radius=5`) so host state matches."""
         typed = list(self._typed or ())
@@ -6179,7 +6179,7 @@ class ArcCmd(Command):
 
     def _feed(self, text, ctx):
         """Native `command_core` execution for Center/StartPoint/ThroughPoint/Direction/Midpoint;
-        compatibility handoff for Tangent."""
+        compatibility transfer for Tangent."""
         if getattr(self, "_tangent", False):
             hit = _tangent_radius_input(self, text)
             if hit is not None:
@@ -6190,7 +6190,7 @@ class ArcCmd(Command):
             reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
                                  self._active_cplane(ctx), coords.MODEL_UNIT)
         except native_command.Unsupported:
-            return self._handoff_tangent(text, ctx)
+            return self._transfer_tangent(text, ctx)
         self._native_prompt = reply.prompt
         if reply.transition == native_command.PROMPT:
             self._typed.append(text)
