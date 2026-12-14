@@ -27,7 +27,8 @@ UUID = "12345678-1234-1234-1234-123456789abc"
 TOOLS = {"narwhal.application_info", "narwhal.document_summary",
          "narwhal.selection_summary", "narwhal.object_summary", "narwhal.objects",
          "narwhal.layers", "narwhal.groups", "narwhal.workspace",
-         "narwhal.components", "narwhal.operations", "narwhal.capabilities"}
+         "narwhal.components", "narwhal.operations", "narwhal.capabilities",
+         "narwhal.context_pack"}
 
 
 class Client:
