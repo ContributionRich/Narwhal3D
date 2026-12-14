@@ -1001,12 +1001,13 @@ class CurveFilletChamferExtendArcsByTests(unittest.TestCase):
         self.assertIn("Unable to fillet", msg_arc)
         self.assertEqual(ctx.model.names(), initial_names)
 
-        # Out-of-scope options stay explicitly refused by name.
+        # Invalid and out-of-scope options stay explicitly refused by name.
         cmd = self.ns["FilletCmd"]()
         cmd.opt["Radius"] = 1.0
         msg_other, done_other = cmd.feed("ExtendOtherCurvesBy=Arc", ctx)
         self.assertFalse(done_other)
-        self.assertIn("ExtendOtherCurvesBy=Arc is not implemented yet", msg_other)
+        # ExtendOtherCurvesBy (Line/Smooth) is implemented (cmdgeo); Arc is not a choice.
+        self.assertIn("ExtendOtherCurvesBy must be one of Line, Smooth (got 'Arc')", msg_other)
         msg_dyn, done_dyn = cmd.feed("Dynamic=Yes", ctx)
         self.assertFalse(done_dyn)
         self.assertIn("Dynamic=True is not implemented yet", msg_dyn)
@@ -1052,7 +1053,8 @@ class CurveFilletChamferExtendArcsByTests(unittest.TestCase):
         cmd.distances = [1.0, 1.0]
         msg_other, done_other = cmd.feed("ExtendOtherCurvesBy=Arc", ctx)
         self.assertFalse(done_other)
-        self.assertIn("ExtendOtherCurvesBy=Arc is not implemented yet", msg_other)
+        # ExtendOtherCurvesBy (Line/Smooth) is implemented (cmdgeo); Arc is not a choice.
+        self.assertIn("ExtendOtherCurvesBy must be one of Line, Smooth (got 'Arc')", msg_other)
 
         msg_opt, done_opt = cmd.feed("ExtendArcsBy=Line", ctx)
         self.assertFalse(done_opt)
