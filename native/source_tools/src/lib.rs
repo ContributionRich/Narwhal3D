@@ -13,6 +13,7 @@ pub mod python_retirement;
 pub mod python_sdk;
 pub mod registry_mutations;
 mod strict_json;
+pub mod ui_asset_admission;
 pub mod ui_export_orchestrator;
 pub mod ui_offline_package;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -1549,6 +1550,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "self_check" => audit_cases::self_check(&root, &c)?,
         "project" => checks::project(&root, &c)?,
         "python_retirement" => python_retirement::check(&root)?,
+        "ui_asset_admission" => ui_asset_admission::dispatch(request)?,
         "completeness" => checks::completeness(&root, &c)?,
         "public_files" => json!(public_files(&root, &c)?),
         "recursive_files" => json!(recursive_files(&root, path, &c)?),

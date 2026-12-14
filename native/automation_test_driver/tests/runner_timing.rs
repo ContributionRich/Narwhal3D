@@ -333,9 +333,15 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 // and #825 grip visibility and #828 sweep markers Rust UI-core suites (uisnap combined review).
 // fixfwd: + PR #593 PlaneThroughPt suite and actual-document suites for #593, #556 and #555.
+// and #838 CAD boundary-wire patcher suites (gate31-int union).
 const REVIEWED_DISPATCH_SHA: &str =
-    "3e5e1441fc35ed20d3ba2eaf84016abb5ea1deea14b3b9774b744cb5934b4ddf";
-const REVIEWED_ADDITIONS: [&str; 104] = [
+    "707be065e69a6f1844fb7edaf095766801294ea8e446ab6c004e4429bb236e41";
+const REVIEWED_ADDITIONS: [&str; 106] = [
+    r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
+"#,
+    r#"run "Rust CAD boundary-wire patcher tests" "$HOST_CORE_TEST_DIR/boundary-patcher"
+"#,
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,

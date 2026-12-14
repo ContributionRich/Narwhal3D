@@ -281,6 +281,9 @@ run "Rust native-startup patcher tests" "$HOST_CORE_TEST_DIR/startup-patcher"
 run "Rust native-painter patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_painter.rs -o "$HOST_CORE_TEST_DIR/painter-patcher"
 run "Rust native-painter patcher tests" "$HOST_CORE_TEST_DIR/painter-patcher"
+run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
+run "Rust CAD boundary-wire patcher tests" "$HOST_CORE_TEST_DIR/boundary-patcher"
 run "Rust statusbar-height patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_statusbar_height.rs -o "$HOST_CORE_TEST_DIR/statusbar-height-patcher"
 run "Rust statusbar-height patcher tests" "$HOST_CORE_TEST_DIR/statusbar-height-patcher"

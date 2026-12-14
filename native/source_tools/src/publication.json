@@ -118,7 +118,6 @@
       "blender_patches/app_drawn.patch",
       "blender_patches/apply_app_drawn.py",
       "blender_patches/cad_boundary_wires.patch",
-      "blender_patches/apply_cad_boundary_wires.py",
       "blender_patches/apply_deferred_first_present.py",
       "blender_patches/apply_statusbar_height.rs",
       "blender_patches/apply_window_overlay.rs",
@@ -674,7 +673,8 @@
       "spike/test_document_compatibility.py",
       "spike/fixtures/document_schema1_historical.json",
       "spike/test_dxf_approx.py",
-      "spike/test_planar_area.py"
+      "spike/test_planar_area.py",
+      "native/source_tools/tests/ui_asset_admission.rs"
     ]
   },
   "NATIVE_FILES": {
@@ -769,6 +769,7 @@
       "native/command_core/src/other_commands/tube.rs",
       "native/command_core/tests/other_commands_tube.rs",
       "blender_patches/apply_preclose.rs",
+      "blender_patches/boundary_wire_patcher.rs",
       "spike/test_preclose.rs",
       "spike/test_responsive_exit.py",
       "spike/preclose_gui_probe.py",
@@ -1435,6 +1436,7 @@
       "native/automation_core/src/schema_sessions.rs",
       "native/automation_core/src/scoped_authority.rs",
       "native/automation_core/src/conversation.rs",
+      "native/automation_core/src/capability_manifest.rs",
       "native/automation_core/src/catalog.rs",
       "native/automation_core/src/clarified_parameters.rs",
       "native/automation_core/src/actions.rs",
@@ -2539,7 +2541,8 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/ac6f844c89adc7ca75d7cc8af9f0c3aeef9ce9bef2a0cc5f8d5e63fff6abd113",
       "native/source_tools/fixtures/pure_abi_v1/blobs/e72a2013f91f60b8fc4a1577d7fcf5c38fe254eefc5e808a9f8ffd03070b4bbb",
       "native/source_tools/fixtures/pure_abi_v1/blobs/ed21d3a8d5d8c9088ce7eb682fbcd2838f085cd46506de1cdf32fc9d4a6510f1",
-      "native/source_tools/fixtures/pure_abi_v1/blobs/f73742416ec34474b31b9628129c01d904245afa8835d1db78205546796e64be"
+      "native/source_tools/fixtures/pure_abi_v1/blobs/f73742416ec34474b31b9628129c01d904245afa8835d1db78205546796e64be",
+      "native/source_tools/src/ui_asset_admission.rs"
     ]
   },
   "RUNTIME_FILES": {

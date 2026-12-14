@@ -23,6 +23,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'spike'))
 import memory_bound  # noqa: E402
+sys.path.insert(0, str(ROOT / 'scripts'))
+import source_tools  # noqa: E402
 BLENDER = ROOT / "tools/blender-patched/blender"
 NAME = "Narwhal3D-UI-Designer"
 MAX_FILE = 16 * 1024 * 1024
@@ -77,26 +79,40 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _rust(op, **arguments):
+    try:
+        return source_tools.ui_asset_admission(op, **arguments)
+    except source_tools.AuditError as error:
+        raise ValueError(str(error)) from error
+
+
+def _malformed(op):
+    return ValueError(f"malformed source_tools result for {op}")
+
+
 def safe_name(name):
-    p = PurePosixPath(name)
-    if (not name or name != p.as_posix() or p.is_absolute() or "\\" in name
-            or ":" in name or any(part in ("..", ".") for part in p.parts)
-            or any(part in FORBIDDEN_PARTS or part == ".env" or part.startswith(".env.") for part in p.parts)
-            or p.suffix.lower() in FORBIDDEN_SUFFIXES):
-        raise ValueError(f"unsafe/excluded bundle path: {name}")
-    return p
+    result = _rust("safe_name", name=name)
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise _malformed("safe_name")
+    return name
+
+
+def safe_names(names):
+    # One batched request for the whole bulk input; never one process per name.
+    names = [str(name) for name in names]
+    result = _rust("safe_names", names=names)
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("names"), list) \
+            or result["names"] != names:
+        raise _malformed("safe_names")
+    return names
 
 
 def read_input(root, rel):
-    safe_name(rel)
-    p = root / rel
-    if any(part.is_symlink() for part in (p, *p.parents) if part != root.parent):
-        raise ValueError(f"symlink input refused: {rel}")
-    if not p.is_file():
-        raise ValueError(f"required input missing: {rel}")
-    if p.stat().st_size > MAX_FILE:
-        raise ValueError(f"oversized input: {rel}")
-    return p.read_bytes()
+    result = _rust("read_input", root=str(root), rel=rel)
+    if not isinstance(result, (bytes, bytearray)):
+        raise _malformed("read_input")
+    return bytes(result)
 
 
 def module_path(root, dotted):
@@ -182,38 +198,23 @@ def source_inventory(root=ROOT):
 
 
 def asset_inventory(root=ROOT):
-    assets = {}
-    for base in ASSET_ROOTS:
-        directory = root / base
-        if not directory.is_dir():
-            raise ValueError(f"required asset directory missing: {base}")
-        for path in sorted(directory.rglob("*")):
-            if path.is_symlink():
-                raise ValueError(f"symlink asset refused: {path.relative_to(root)}")
-            if path.is_dir():
-                continue
-            if path.suffix.lower() not in {".png", ".svg", ".md", ".ttf", ".otf", ".woff", ".woff2"}:
-                raise ValueError(f"unreviewed asset type: {path.relative_to(root)}")
-            rel = path.relative_to(root).as_posix()
-            assets[rel] = read_input(root, rel)
-    for rel in ("launch/narwhal3d.png", "blender_patches/narwhal3d_app_icon.svg"):
-        assets[rel] = read_input(root, rel)
-    # Catch deletion of even unused tracked artwork, not just icons in the data.
-    if (root / ".git").exists():
-        result = subprocess.run(["git", "--no-pager", "ls-files", "-z", "--", *ASSET_ROOTS],
-                                cwd=root, check=True, capture_output=True, timeout=30)
-        for rel in result.stdout.decode().split("\0"):
-            if rel and rel not in assets:
-                raise ValueError(f"tracked asset missing: {rel}")
-    return assets
+    result = _rust("asset_inventory", root=str(root))
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("assets"), dict):
+        raise _malformed("asset_inventory")
+    assets = result["assets"]
+    if any(not isinstance(rel, str) or not isinstance(data, (bytes, bytearray))
+           for rel, data in assets.items()):
+        raise _malformed("asset_inventory")
+    return {rel: bytes(data) for rel, data in assets.items()}
 
 
 def asset_destination(rel):
-    if rel.startswith("narwhal3d/icons/"):
-        return rel.replace("narwhal3d/icons/", "assets/icons/", 1)
-    if rel.startswith("artwork/"):
-        return "assets/" + rel
-    return "assets/branding/" + Path(rel).name
+    result = _rust("asset_destination", rel=rel)
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("destination"), str) or not result["destination"]:
+        raise _malformed("asset_destination")
+    return result["destination"]
 
 
 def _native():
@@ -273,8 +274,8 @@ def validate_zip(path, stage):
             raise ValueError("ZIP coverage mismatch")
         if sum(i.file_size for i in archive.infolist()) > MAX_TOTAL:
             raise ValueError("ZIP uncompressed size limit")
+        safe_names(info.filename for info in archive.infolist())
         for info in archive.infolist():
-            safe_name(info.filename)
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError("ZIP symlink refused")
             rel = info.filename.removeprefix(NAME + "/")
