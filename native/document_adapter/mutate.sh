@@ -222,8 +222,8 @@ mutant circle-unverified-plane test_exact_circle_in_the_active_cplane \
     'throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");' \
     'if (false) throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");'
 mutant circle-unplaced test_exact_create \
-    'PyRef moved(circle_call(a.geometry_transform, {curve.p, xform.p}, "GeometryBase.Transform failed"));' \
-    'PyRef moved(Py_NewRef(Py_True));' \
+    'PyRef xform(circle_call(c.plane_to_plane, {world.p, target.p}, "Transform.PlaneToPlane failed"));' \
+    'PyRef xform(circle_call(c.plane_to_plane, {world.p, world.p}, "Transform.PlaneToPlane failed"));' \
     'throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");' \
     'if (false) throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");'
 mutant circle-reference-radius test_exact_create \
