@@ -61,7 +61,7 @@ EXPECTED_MENUS = (
 EXPECTED_RUNNABLE_COUNTS = {
     "File": 8,
     "Edit": 52,
-    "View": 14,
+    "View": 15,
     "Curve": 48,
     "Surface": 13,
     "SubD": 0,
@@ -156,7 +156,7 @@ toolbar_commands = {
     for tab in resource.toolbar_data.TABS for record in tab["buttons"]
     if record.get("command")
 }
-check(len(todos) == 361 and EXPECTED_SERVICE_TODOS <= todo_payloads
+check(len(todos) == 360 and EXPECTED_SERVICE_TODOS <= todo_payloads
       and toolbar_commands - REGISTERED <= todo_payloads,
       "all public toolbar-only commands and service gaps are explicit menu leaves",
       repr({"todos": len(todos),

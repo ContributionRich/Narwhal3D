@@ -429,7 +429,7 @@ ph	sphere
 pi	picture
 pj	-
 pk	snaptolocked
-pl	planarsrf
+pl	plan
 pm	-
 pn	-
 po	point
@@ -782,7 +782,7 @@ cne	-
 rectangl	rectangle
 rctangle	rectangle
 rcage	rectangle
-plan	planarsrf
+plan	plan
 pane	-
 pae	-
 ellips	ellipse

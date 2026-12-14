@@ -330,11 +330,12 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and user_settings (#520) retirement into application_core.
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
+// and the Plan command GUI suite (spike/test_plan_gui.py, #359).
 // and #299 (Rust retirement of Divide polyline placement arithmetic).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "d1b494216128601a8b79f86db9436270716ad31cc7a4a0485275dfbe166b879f";
-const REVIEWED_ADDITIONS: [&str; 99] = [
+    "129dfba914e857c1a73cc2f6091bd3974ff4afcd917f805fcecf91ca01d7de5b";
+const REVIEWED_ADDITIONS: [&str; 100] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
 "#,
@@ -628,6 +629,8 @@ fi
     r#"    run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
 "#,
     r#"    spike/test_divide.py
+"#,
+    r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
