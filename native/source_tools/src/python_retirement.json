@@ -4975,6 +4975,63 @@
       "note": "A1 slice 3b: the host `ever` set (every UUID published in the process, model.py `_BINDINGS['ever']`) and the object-list restore routes it fed are deleted. Undo/Redo returns every live binding to the record's capture through application_core's capture-owned delta (prepare_live_v1 freezes the active domain natively from the live bindings, read_v1, apply_v1 refusing STALE, release_v1); a failed-command rollback uses narwhal_master_rollback_restore_v1 whole == 2. No host object list, no fallback: a route without the native delta refuses by name (binding_restore_delta_route_unavailable / binding_restore_delta_unavailable)."
     },
     {
+      "id": "binding-owner-host-claim",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "_BINDINGS",
+        "NarwhalModel.rebind_object_masters"
+      ],
+      "bytes": 473,
+      "native_adapter": "narwhal3d/native_object_registry.py",
+      "native_replacement": "native/application_core/src/master_store.rs Store::designate_document / binding_role / claim_bindings via object_registry.rs designate_document, binding_role and claim_masters (live_objects.rs Registry::live_claim)",
+      "status": "retired",
+      "reachable": "none: the owner weakref and rebind_object_masters are deleted; state.py, narwhal_document.commit_masters and _binding_kernel call model.claim_bindings / binding_role, which application_core answers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/src/object_registry_tests.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "spike/test_native_master_store.py: a model application_core allows a claim never claims (`if claim:`) RED (test_published_document_claims_at_its_first_edit)",
+          "spike/test_native_master_store.py: a refused claim treated as ownership RED (test_a_refused_claim_is_never_ownership)",
+          "spike/test_native_master_store.py: an `other` model drives the bindings RED (test_candidate_undo_never_restores_its_bindings_into_the_document)",
+          "spike/test_native_master_store.py: the application state's model never designated RED",
+          "native/application_core/src/master_store.rs binding_role ignores the published document: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/master_store.rs claim_bindings leaves the holder: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/live_objects.rs live_claim publishes after a refused claim: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/master_store.rs registry_owner_closed keeps the closed designation: a_closed_published_document_leaves_no_document_that_may_claim RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 step 5: application_core decides who drives the exact-master bindings. The host names the published document with the registry op designate_document (AppState.__setattr__ on `model`); binding_role answers owner/claim/other and claim_masters is the claim plus the complete NWIDX02 witness in one request. Python keeps no owner; model.claim_bindings (File > Open/New, committed reload) and _binding_kernel ask natively. Behavior preserved exactly, including the headless rule (no application state: the most recently edited model owns), pinned natively by claim_masters_enforces_the_published_document_and_headless_rules and in a new process by test_headless_most_recently_edited_model_owns_the_bindings."
+    },
+    {
+      "id": "binding-owner-kernel-call",
+      "python_file": "narwhal3d/kernel/__init__.py",
+      "symbols": [
+        "_NativeMasterStore.set_binding_owner"
+      ],
+      "bytes": 272,
+      "native_adapter": "narwhal3d/native_object_registry.py",
+      "native_replacement": "native/application_core/src/master_store.rs Store::claim_bindings (claim_masters registry op); narwhal_master_store_binding_owner_v1 stays as the core's export for qualification only",
+      "status": "retired",
+      "reachable": "none: no host code names the binding owner; claims go through the registry's claim_masters",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/src/object_registry_tests.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/master_store.rs binding_role lets owner 0 claim: a_closed_published_document_leaves_no_document_that_may_claim RED",
+          "native/application_core/src/master_store.rs claim_bindings leaves the holder: a_closed_published_document_leaves_no_document_that_may_claim RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 step 5: application_core decides who drives the exact-master bindings. The host names the published document with the registry op designate_document (AppState.__setattr__ on `model`); binding_role answers owner/claim/other and claim_masters is the claim plus the complete NWIDX02 witness in one request. Python keeps no owner; model.claim_bindings (File > Open/New, committed reload) and _binding_kernel ask natively. Behavior preserved exactly, including the headless rule (no application state: the most recently edited model owns), pinned natively by claim_masters_enforces_the_published_document_and_headless_rules and in a new process by test_headless_most_recently_edited_model_owns_the_bindings."
+    },
+    {
       "id": "rectangle-cmd-python-policy",
       "python_file": "narwhal3d/commands.py",
       "symbols": [

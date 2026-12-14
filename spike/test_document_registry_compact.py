@@ -274,7 +274,7 @@ class CompactIntegration(unittest.TestCase):
         print(result.stdout, flush=True)
         from narwhal3d import undo, state
         self.enterContext(patch.object(state.app_state, 'model', m))
-        model._binding_kernel(m, claim=True)
+        model.claim_bindings(m)
         self.assertIsNotNone(kernel.object_master_handle(master_id))
         # One real Undo step around the edit: the native history captures the exact
         # masters with the payload, and Undo/Redo restore through that capture only.
@@ -331,7 +331,7 @@ class CompactIntegration(unittest.TestCase):
             with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'authority_invalid'):
                 m.snapshot()
             with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'authority_invalid'):
-                model._publish_masters(m)
+                model.claim_bindings(m)
             self.assertEqual(kernel.object_master_handle(master_id), bound)
             self.assertIs(kernel.master_of(m.file.Objects.FindId(master_id).Geometry), master)
             self.assertIs(m._base, base)
@@ -384,7 +384,9 @@ class CompactIntegration(unittest.TestCase):
         def canceled_after_publication(data):
             publish(data)
             # Exercise real partial binding side effects before cancellation.
-            store.set_binding_owner(0)
+            hand = kernel._load_application_core().narwhal_master_store_binding_owner_v1
+            hand.argtypes, hand.restype = [ctypes.c_uint64], ctypes.c_int32
+            self.assertEqual(hand(0), 0)
             raise KeyboardInterrupt()
         with patch.object(m, '_publish_snapshot_masters', canceled_after_publication):
             with self.assertRaises(KeyboardInterrupt):
