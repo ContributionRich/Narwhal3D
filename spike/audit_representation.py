@@ -960,9 +960,19 @@ try:
     _flipped5 = bridge.reverse_geometry(_open5)
     _n_after = _master_center_normal(kernel.master_of(_flipped5))
     _dot_flip = sum(a * b for a, b in zip(_n_before, _n_after))
-    _dot_proxy = sum(a * b for a, b in zip(_n_after, _proxy_center_normal(_flipped5)))
+    # Compare proxy and master at the SAME point: the proxy's domain midpoint and the
+    # master's UV midpoint are different points on a curved face (dot 0.75 measured on
+    # this quarter cylinder). The proxy is the display mesh, so its facet normal deviates
+    # by the chord angle (~2 deg measured); a wrong orientation reads ~-1.
+    _pf5 = _flipped5.Faces[0]
+    _pt5 = _pf5.PointAt(0.5 * (_pf5.Domain(0).T0 + _pf5.Domain(0).T1),
+                        0.5 * (_pf5.Domain(1).T0 + _pf5.Domain(1).T1))
+    from narwhal3d.kernel import occt_backend as _ob5
+    _mn5 = _ob5.closest_point_and_normal_on_shape(
+        kernel.master_of(_flipped5), (_pt5.X, _pt5.Y, _pt5.Z))[2]
+    _dot_proxy = sum(a * b for a, b in zip(_mn5, _proxy_center_normal(_flipped5)))
     COHERENCE.append(("a flipped open surface: master flips and proxy agrees",
-                      _dot_flip < -0.999999 and _dot_proxy > 0.999999,
+                      _dot_flip < -0.999999 and _dot_proxy > 0.99,
                       f"master dot {_dot_flip:.6f}, proxy dot {_dot_proxy:.6f}"))
 except Exception as e:  # noqa: BLE001
     COHERENCE.append(("gate 5 could not run", False, repr(e)[:70]))
