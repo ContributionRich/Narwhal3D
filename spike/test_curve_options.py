@@ -535,11 +535,13 @@ print("\n-- unbuilt options still say so --")
 # Arc Midpoint and Line Normal are built and checked above.
 # Line Tangent and Polygon Star are now built from their measured flows
 # (research_preview_14 R10; covered in spike/test_research13_commands.py).
-# Rectangle/Plane EdgeMidpoint are now built (#450); AroundCurve remains unbuilt (#451).
+# Rectangle/Plane EdgeMidpoint (#450) and AroundCurve (#451) are both built; AroundCurve
+# is covered in spike/test_rectangle_plane_around_curve.py. Here: it is no longer refused.
 for key, opt in (("rectangle", "AroundCurve"), ("plane", "AroundCurve")):
     cmd = type(commands.COMMANDS[key])()
     m, _d = cmd.feed(opt, None)
-    check("not implemented yet" in (m or ""), f"{key} {opt}: {m!r}")
+    check("not implemented" not in (m or "") and "AroundCurve mode" in (m or ""),
+          f"{key} {opt} enters its mode: {m!r}")
 
 # Circle variants must preview the SAME geometry as the exact commit solver.
 preview = _load("narwhal3d.preview", "narwhal3d/preview.py")
