@@ -4007,22 +4007,44 @@
       "id": "plane-command-v1-foundation",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
-        "PlaneCmd"
+        "_LengthWidthMixin",
+        "_VerticalRectMixin",
+        "_AroundCurveRectMixin",
+        "PlaneCmd.on_mode",
+        "PlaneCmd.execute",
+        "PlaneCmd._apply_option",
+        "PlaneCmd._enter_default"
       ],
-      "bytes": 6210,
-      "native_replacement": "native/command_core/src/other_commands/plane.rs",
-      "status": "twin",
-      "reachable": "always: native/command_core/src/other_commands/plane.rs is an offline Rust V1 foundation with no C ABI, catalog CommandId, adapter or host dispatch, so the Python PlaneCmd is the only production route and runs for every Plane invocation",
+      "bytes": 16801,
+      "native_adapter": "narwhal3d/native_command.py COMMAND_PLANE / EFFECT_CREATE_PLANAR_SURFACE",
+      "native_replacement": "native/command_core/src/rectangle.rs Family::Plane driven by CommandId::Plane (27, registered in catalog.rs NATIVE)",
+      "status": "retired",
+      "reachable": "none: PlaneCmd is a RectangleCmd host that always runs through native_command.Session(COMMAND_PLANE) with no Python fallback; Python only caps the acknowledged CREATE_PLANAR_SURFACE corners with bridge.make_planar_srf inside the one-record Undo publication",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_plane.rs"
+          "native/command_core/tests/sessions.rs::plane_default_corners_typed_length_and_exact_area_message",
+          "native/command_core/tests/sessions.rs::plane_modes_follow_plane_cmd_not_rectangle",
+          "native/command_core/tests/catalog_abi.rs",
+          "native/command_core/tests/abi.c",
+          "native/command_core/tests/other_commands_plane.rs",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_rectangle_plane_around_curve.py",
+          "spike/test_primitive_modes.py",
+          "spike/test_curve_options.py",
+          "spike/test_primitive_edge_midpoint_host.py"
         ],
         "mutants": [
-          "native/command_core/src/other_commands/plane.rs emits PlaneProducerV1::RectangleCurve instead of ExactPlanarFace for completed corners: default_corners_emit_planar_surface_not_a_curve RED (left RectangleCurve, right ExactPlanarFace), restored GREEN"
+          "native/command_core/src/rectangle.rs build_payload Plane branch disabled (Plane emits CREATE_RECTANGLE): sessions.rs plane_* 2 RED; restored GREEN",
+          "native/command_core/src/engine.rs Plane area c01*c12 -> c01*c01: sessions.rs plane_* 2 RED; restored GREEN",
+          "native/command_core/src/rectangle.rs Plane late-3Point guard removed / Center accepted / silent 3Point and EdgeMidpoint messages / Plane Ortho branch / Plane centre prompt / 3Point refusal prefix: plane_modes_follow_plane_cmd_not_rectangle RED each; restored GREEN",
+          "narwhal3d/commands.py PlaneCmd._effect_geometry returns the boundary curve: spike/test_rectangle_command_core.py RED (face_summary (0, 0), no planar_face recipe); restored GREEN",
+          "narwhal3d/commands.py PlaneCmd.COMMAND = COMMAND_RECTANGLE: spike/test_rectangle_command_core.py RED (unexpected effect 28); restored GREEN",
+          "narwhal3d/commands.py RectangleCmd base name literal \"Rectangle\": spike/test_rectangle_command_core.py RED (Plane named Rectangle1); restored GREEN",
+          "narwhal3d/commands.py RectangleCmd.feed without _unwind: spike/test_rectangle_command_core.py RED (failed Plane acknowledgement keeps the insertion); restored GREEN"
         ]
       },
       "issue": 713,
-      "note": "Offline foundation only (#713): the Rust v1 session covers Default/ThreePoint/Vertical corner collection and emits a planar-surface plan intent, but no host activation, exact corner-resolution service wiring or Python retirement has happened; PlaneCmd remains the production implementation and this entry must stay twin (pending) until a separately qualified activation deletes it."
+      "note": "Gate 32: PlaneCmd's Python corner policy (mode branches, length/width parsing, vertical/around-curve/3Point/EdgeMidpoint boundaries, Enter defaults, Ortho) and the three mixins were deleted; PlaneCmd is now a RectangleCmd subclass with Plane's prompts/options and a make_planar_srf effect. bytes = net commands.py reduction measured against c2fa54f1 (_resolve_around_curve_target moved into RectangleCmd). Parity: a scratch trace of 118 input scripts (World Top/Front/tilted CPlanes, cursor sign both ways) gave identical messages, prompts, step lists, Ortho flags, face vertices, normals, face_summary, recipes and Undo for 110; the other 8 are Rectangle's native corrections inherited by Plane: an AroundCurve curve name that does not resolve is refused at selection rather than at commit (same message), a Vertical edge end at another elevation is projected into the CPlane, and the done message reports the true area of a huge 3Point rectangle where OCCT measured 0. The offline other_commands/plane.rs v1 foundation stays a Rust-only design artifact."
     },
     {
       "id": "ui-brep-subobject-preview-snapshot",

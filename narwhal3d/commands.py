@@ -4240,92 +4240,6 @@ class InterpCrvCmd(Command):
         return f"Created {display_name}", True
 
 
-class _LengthWidthMixin:
-    """A typed LENGTH at the other-corner prompt, then "Width. Press Enter to use length:".
-
-    MEASURED (research_preview_14 P01 Box, P53 Plane): typing a number at "Other corner
-    ... or length" fixes the length along the CPlane x axis and asks for the width; the
-    width follows the cursor's offset along y (the cursor rides the far side), and Enter
-    there uses the length. The same route as `RectangleCmd._parse_other_corner`.
-    Classes using it define OTHER_PROMPT and WIDTH_PROMPT, with OTHER_PROMPT a DISTANCE step.
-    """
-
-    def _current_label(self):
-        return self.steps[self.step_index][0] if self.step_index < len(self.steps) else None
-
-    def permits_ortho(self):
-        """No Ortho for the other corner of the base: on an ortho line from the first corner
-        it makes a zero-area base. OURS, as `RectangleCmd.permits_ortho` (report #152)."""
-        return self._current_label() != self.OTHER_PROMPT
-
-    def _zero_area(self, c1, c2, plane):
-        """A refusal naming a base with no area (corners level along a CPlane axis), or None."""
-        u1, v1, _w1 = plane.from_world(c1)
-        u2, v2, _w2 = plane.from_world(c2)
-        if abs(u1 - u2) < 1e-9 or abs(v1 - v2) < 1e-9:
-            return (f"{self.name}: the two corners must differ in both directions -- "
-                    "that rectangle would have no area")
-        return None
-
-    def _typed_length(self):
-        """The SIGNED length typed at the other-corner prompt, or None (a picked corner)."""
-        if len(self.args) < 2:
-            return None
-        other = self.args[1]
-        return None if isinstance(other, tuple) else float(other)
-
-    def _cursor_sign(self, ctx, axis):
-        return RectangleCmd._cursor_sign(self, ctx, axis)    # toward the live cursor
-
-    def _parse_distance(self, text, ctx):
-        label = self._current_label()
-        if label == self.OTHER_PROMPT:
-            stripped = (text or "").strip()
-            try:
-                value = parse_number(stripped)
-            except ValueError:
-                return parse_point(stripped, self._active_cplane(ctx), self._last_point())
-            if abs(value) < 1e-12:
-                raise ValueError(f"{self.name}: the length must not be zero")
-            self.steps.insert(self.step_index + 1, (self.WIDTH_PROMPT, DISTANCE))
-            return float(value * self._cursor_sign(ctx, self._active_cplane(ctx).xaxis))
-        if label == self.WIDTH_PROMPT:
-            p = self._active_cplane(ctx)
-            stripped = (text or "").strip()
-            try:
-                value = parse_number(stripped) * self._cursor_sign(ctx, p.yaxis)
-            except ValueError:
-                P = parse_point(stripped, p, self._last_point())
-                value = sum((P[k] - self.args[0][k]) * float(p.yaxis[k]) for k in range(3))
-            if abs(value) < 1e-12:
-                raise ValueError(f"{self.name}: the width must not be zero")
-            return value
-        return super()._parse_distance(text, ctx)
-
-    def _width_default(self, ctx):
-        """Enter at the Width step: the length (a square), toward the cursor's side."""
-        if self._current_label() == self.WIDTH_PROMPT and self._typed_length() is not None:
-            plane = self._active_cplane(ctx)
-            return abs(self._typed_length()) * self._cursor_sign(ctx, plane.yaxis)
-        return None
-
-    def axis_constraint(self, plane, resolve=None):
-        length = self._typed_length()
-        if self._current_label() == self.WIDTH_PROMPT and length is not None and plane:
-            c1 = self.args[0]
-            origin = tuple(c1[k] + length * float(plane.xaxis[k]) for k in range(3))
-            return origin, tuple(float(c) for c in plane.yaxis)
-        return super().axis_constraint(plane, resolve)
-
-    def _corner2(self, plane):
-        length = self._typed_length()
-        if length is None:
-            return self.args[1]
-        c1, width = self.args[0], float(self.args[2])
-        return tuple(c1[k] + length * float(plane.xaxis[k]) + width * float(plane.yaxis[k])
-                     for k in range(3))
-
-
 class BoxCmd(_NativeCreationCommand):
     """Box (#487): policy in `native/command_core`; host owns OCCT `make_box`, Undo & preview."""
 
@@ -5170,164 +5084,6 @@ class ConeCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeStepM
         return f"Created {display_name}", True
 
 
-class _VerticalRectMixin:
-    """`Rectangle Vertical` / `Plane Vertical` -- MEASURED (research_preview_14 R10): "Start of
-    edge", "End of edge", "Height. Press Enter to use width" (a typed height locks it), then
-    "Choose rectangle" -- the click picks the side along the CPlane normal (above or below
-    the edge). Exact: `bridge.make_rectangle_3point` with the edge and the height."""
-
-    VERT_STEPS = [("Start of edge:", POINT), ("End of edge:", POINT),
-                  ("Height. Press Enter to use width:", DISTANCE), ("Choose rectangle:", POINT)]
-
-    def _start_vertical(self):
-        if self.args:
-            return f"{self.name}: Vertical is chosen before the first point", False
-        self._vertical_rect = True
-        self._around_curve_rect = False
-        if hasattr(self, "_three_point"):
-            self._three_point = False
-        self.steps = list(self.VERT_STEPS)
-        return None, False
-
-    def _vertical_enter(self, ctx):
-        if getattr(self, "_vertical_rect", False) and self.step_index == 2 and len(self.args) == 2:
-            return math.dist(self.args[0], self.args[1])          # Enter uses the width
-        return None
-
-    def _vertical_boundary(self, ctx):
-        a, b, h, pick = self.args[:4]
-        n = tuple(self._active_cplane(ctx).zaxis)
-        sign = -1.0 if cplane.dot(_sub3(pick, a), n) < 0 else 1.0
-        h = abs(float(h))
-        if math.dist(a, b) <= 1e-12 or h <= 1e-12:
-            return f"{self.name}: the edge and the height must not be zero"
-        side = tuple(a[i] + sign * h * n[i] for i in range(3))
-        e = _sub3(b, a)
-        e = cplane.normalize(tuple(e[i] - cplane.dot(e, n) * n[i] for i in range(3)))
-        if e is None:
-            return f"{self.name}: the edge must not run along the construction plane normal"
-        # the vertical plane through the edge: x along the edge, y along the CPlane normal
-        return bridge.make_rectangle_3point(a, b, side, cplane.CPlane(a, e, n))
-
-
-class _AroundCurveRectMixin:
-    """`Rectangle AroundCurve` / `Plane AroundCurve` (#451).
-
-    Reference help (commands/rectangle.htm): "AroundCurve: Draws a rectangle
-    perpendicular to a curve. Steps: Select a curve and pick the center of the
-    rectangle on the curve." After that the rectangle is sized like Center mode
-    (pick a corner in the perpendicular plane).
-
-    OURS (#451):
-    - Corner prompt is ``"Corner:"`` (matching Center mode).
-    - Picking off the curve snaps to the nearest point on the curve via
-      ``nearest.closest_point_on_curve`` (and refuses by name if ambiguous or
-      the curve has a degenerate tangent).
-    - In-plane orientation is stabilized in Rust via
-      ``picture.around_curve_frame(curve_pt, tangent, up_hint, 1.0, 1.0)``
-      using the active CPlane normal as ``up_hint`` (with deterministic
-      world-axis fallback when the tangent is collinear with ``up_hint``).
-    """
-
-    def _start_around_curve(self):
-        if self.args:
-            return f"{self.name}: AroundCurve is chosen before the first point", False
-        self._around_curve_rect = True
-        self._vertical_rect = False
-        if hasattr(self, "_three_point"):
-            self._three_point = False
-        if hasattr(self, "_edge_midpoint"):
-            self._edge_midpoint = False
-        # OURS (#451): Corner prompt matches Center mode.
-        self.steps = [
-            ("Select curve:", OBJECTS),
-            (f"Center of {self.name.lower()}:", POINT),
-            ("Corner:", POINT),
-        ]
-        self.step_index = 0
-        return (f"{self.name}: AroundCurve mode -- select a curve, pick the "
-                "center on the curve, then a corner."), False
-
-    def _resolve_around_curve_target(self, ctx, curve_ref):
-        if not curve_ref:
-            return None, f"{self.name}: no curve selected"
-        if isinstance(curve_ref, str):
-            getter = getattr(ctx, "geom_by_name", None)
-            if not callable(getter):
-                return None, f"{self.name}: no curve source is available"
-            geom = getter(curve_ref)
-            if geom is None:
-                return None, f"{self.name}: no object named {curve_ref!r}"
-            if not isinstance(geom, r3.Curve):
-                return None, (f"{self.name}: {curve_ref!r} is not a curve "
-                              "(AroundCurve requires a curve)")
-            if not getattr(geom, "IsValid", True):
-                return None, f"{self.name}: {curve_ref!r} is not a valid curve"
-            return geom, None
-        try:
-            geom = curve_inputs.resolve(ctx, curve_ref)
-        except curve_inputs.CurveInputError as exc:
-            return None, f"{self.name}: {exc}"
-        if not isinstance(geom, r3.Curve):
-            return None, (f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a curve "
-                          "(AroundCurve requires a curve)")
-        if not getattr(geom, "IsValid", True):
-            return None, f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a valid curve"
-        return geom, None
-
-    def _around_curve_boundary(self, ctx):
-        from . import nearest, picture
-
-        curve_ref, center_pick, corner_pick = self.args[:3]
-        curve, err = self._resolve_around_curve_target(ctx, curve_ref)
-        if err is not None:
-            return err
-        # OURS (#451): snap off-curve picks to the nearest point on the curve.
-        try:
-            cp = nearest.closest_point_on_curve(
-                curve,
-                tuple(float(c) for c in center_pick),
-                tolerance=_document_tolerance(ctx),
-            )
-        except ValueError as exc:
-            return f"{self.name}: cannot evaluate point on curve ({exc})"
-        if getattr(cp, "ambiguous", False):
-            return f"{self.name}: cannot determine a unique point on the curve from that pick"
-        try:
-            tan = curve.TangentAt(cp.t)
-            tangent = (float(tan.X), float(tan.Y), float(tan.Z))
-        except Exception:  # noqa: BLE001
-            return f"{self.name}: the curve has a degenerate tangent at that point"
-        if (not all(math.isfinite(c) for c in tangent)
-                or math.sqrt(sum(c * c for c in tangent)) <= 1e-12):
-            return f"{self.name}: the curve has a degenerate tangent at that point"
-
-        curve_pt = tuple(float(c) for c in cp.point)
-        up_hint = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
-        # OURS (#451): reuse Rust perpendicular curve frame via picture.around_curve_frame
-        # with unit aspect & width so (u, v) is the exact orthonormal in-plane basis.
-        try:
-            _origin, x_axis, y_axis = picture.around_curve_frame(
-                curve_pt, tangent, up_hint, 1.0, 1.0, is_corner_pick=False
-            )
-        except ValueError:
-            return f"{self.name}: the curve has a degenerate tangent at that point"
-
-        perp_plane = cplane.CPlane(curve_pt, x_axis, y_axis)
-        cu, cv, wc = perp_plane.from_world(curve_pt)
-        ku, kv, _wk = perp_plane.from_world(corner_pick)
-        if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
-            return (f"{self.name}: the centre and the corner must differ in both "
-                    "directions -- that rectangle would have no area")
-        corner = perp_plane.to_world(ku, kv, wc)
-        opposite = (
-            2.0 * curve_pt[0] - corner[0],
-            2.0 * curve_pt[1] - corner[1],
-            2.0 * curve_pt[2] - corner[2],
-        )
-        return bridge.make_rectangle(corner, opposite, perp_plane)
-
-
 class RectangleCmd(Command):
     # `Rectangle` (#320): step/option policy, transitions, validation and exact
     # corner/radius planning run in `native/command_core` (`CommandId::Rectangle`).
@@ -5338,6 +5094,8 @@ class RectangleCmd(Command):
     # host performs only the document query (resolve the selected curve, snap the centre
     # pick onto it, evaluate the tangent) and feeds the session INPUT_CURVE_POINT.
     name = "Rectangle"
+    COMMAND = native_command.COMMAND_RECTANGLE
+    EFFECT = native_command.EFFECT_CREATE_RECTANGLE
     description = ("Draw a rectangle. Pick two opposite corners in the "
                    "construction plane, or a corner, a length and a width.")
     FIRST_PROMPT = "First corner of rectangle:"
@@ -5415,7 +5173,7 @@ class RectangleCmd(Command):
     def _session(self, ctx):
         if self._native is None:
             self._native = native_command.Session(
-                native_command.COMMAND_RECTANGLE, _registry_revision(ctx),
+                self.COMMAND, _registry_revision(ctx),
                 self._active_cplane(ctx), coords.MODEL_UNIT)
             self._native_prompt = self._native.first.prompt
             self._sync_preview()
@@ -5463,7 +5221,7 @@ class RectangleCmd(Command):
     def _cursor_sign(self, ctx, axis):
         """+1 / -1: which side of corner 1 the live cursor is on along `axis`.
 
-        Shared with `_LengthWidthMixin` (`BoxCmd`/`PlaneCmd`).
+        Shared by `PlaneCmd` (a `RectangleCmd`).
         """
         cursor = None
         getter = getattr(ctx, "cursor_point", None)
@@ -5611,8 +5369,7 @@ class RectangleCmd(Command):
             self._sync_preview()
             if self._rect_state.step == native_command.RECT_STEP_CURVE_CENTER:
                 # The session accepted the curve name: resolve it in the document.
-                curve, err = _AroundCurveRectMixin._resolve_around_curve_target(
-                    self, ctx, (text or "").strip())
+                curve, err = self._resolve_around_curve_target(ctx, (text or "").strip())
                 if err is not None:
                     session.close()
                     return err, True
@@ -5628,24 +5385,26 @@ class RectangleCmd(Command):
         if reply.transition != native_command.EFFECT:
             session.close()
             return reply.message, True
-        if reply.effect_kind != native_command.EFFECT_CREATE_RECTANGLE:
+        if reply.effect_kind != self.EFFECT:
             session.close()
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
-        pts = session.effect_points(reply)
-        corners = pts[:4]
-        geom = (bridge.make_rounded_rectangle(corners, pts[4][0])
-                if len(pts) == 5 and pts[4][0] > 1e-12
-                else bridge.make_polyline([*corners, corners[0]], degree=1))
+        try:
+            geom = self._effect_geometry(session.effect_points(reply))
+        except ValueError as e:
+            # MEASURED `PlaneCmd.execute`: a boundary the kernel cannot cap is f"Plane: {e}";
+            # nothing was published, so closing the session abandons the effect.
+            session.close()
+            return f"{self.name}: {e}", True
         if getattr(ctx, "undo", None) is not None:
             self._publication = {
                 "baseline": ctx.model.snapshot(),
                 "rollback": ctx.model.rollback_scope(),
                 "record": ctx.undo._open,
                 "captured": ctx.undo.captured,
-                "counter": ctx.counters.get("Rectangle"),
+                "counter": ctx.counters.get(self.name),
                 "created": selection_state.snapshot_created(ctx.model),
             }
-        _, display_name = ctx.add_geometry(geom, "Rectangle")
+        _, display_name = ctx.add_geometry(geom, self.name)
         done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
                                display_name)
         session.close()
@@ -5663,9 +5422,9 @@ class RectangleCmd(Command):
                 if not publication["captured"]:
                     publication["record"].before = None
                 if publication["counter"] is None:
-                    ctx.counters.pop("Rectangle", None)
+                    ctx.counters.pop(self.name, None)
                 else:
-                    ctx.counters["Rectangle"] = publication["counter"]
+                    ctx.counters[self.name] = publication["counter"]
                 if publication["created"] is not None:
                     selection_state.restore_created(ctx.model, publication["created"])
         finally:
@@ -5681,177 +5440,69 @@ class RectangleCmd(Command):
                         self._native.close()
 
     def execute(self, ctx: NarwhalContext):
-        raise native_command.CommandError("Rectangle executes through its native session")
+        raise native_command.CommandError(f"{self.name} executes through its native session")
+
+    def _effect_geometry(self, points):
+        """The exact curve of an acknowledged CREATE_RECTANGLE effect."""
+        corners = points[:4]
+        if len(points) == 5 and points[4][0] > 1e-12:
+            return bridge.make_rounded_rectangle(corners, points[4][0])
+        return bridge.make_polyline([*corners, corners[0]], degree=1)
+
+    def _resolve_around_curve_target(self, ctx, curve_ref):
+        if not curve_ref:
+            return None, f"{self.name}: no curve selected"
+        if isinstance(curve_ref, str):
+            getter = getattr(ctx, "geom_by_name", None)
+            if not callable(getter):
+                return None, f"{self.name}: no curve source is available"
+            geom = getter(curve_ref)
+            if geom is None:
+                return None, f"{self.name}: no object named {curve_ref!r}"
+            if not isinstance(geom, r3.Curve):
+                return None, (f"{self.name}: {curve_ref!r} is not a curve "
+                              "(AroundCurve requires a curve)")
+            if not getattr(geom, "IsValid", True):
+                return None, f"{self.name}: {curve_ref!r} is not a valid curve"
+            return geom, None
+        try:
+            geom = curve_inputs.resolve(ctx, curve_ref)
+        except curve_inputs.CurveInputError as exc:
+            return None, f"{self.name}: {exc}"
+        if not isinstance(geom, r3.Curve):
+            return None, (f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a curve "
+                          "(AroundCurve requires a curve)")
+        if not getattr(geom, "IsValid", True):
+            return None, f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a valid curve"
+        return geom, None
 
 
-class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Command):
-    # `Plane` (the command behavior) -- draw a rectangle in the active CPlane
-    # and cap it into a PLANAR SURFACE. This is the surface twin of `Rectangle`:
-    # same two-opposite-corners pick, same `bridge.make_rectangle` boundary, but the
-    # result is a surface (`bridge.make_planar_srf`) not a curve, so it has area and
-    # can be extruded / booleans'd /
-    #
-    # Documented command behavior:
-    #   steps:  "Pick two points for the opposite corners of a rectangle. Or, select
-    #            one of the options to draw the rectangle in a different way."
-    #   options: 3Point, EdgeMidpoint, Vertical, Center, AroundCurve -- all MODE.
-    # Only the DEFAULT (two opposite corners) is built; the other four report "not
-    # implemented yet" (the explicit-refusal policy -- an unimplemented option must never look
-    # implemented), the same refusal `Rectangle` uses for its non-default modes.
-    #
-    # Gate (the implementation's bar): the result is ONE `PLANE` face and its area is EXACTLY
-    # w*h -- not a tessellation. `make_planar_srf` hands us a recipe (not a master),
-    # so the check is the kernel's `face_summary == (1, 1)` (one face, planar),
-    # `looks_tessellated` False, `honesty_problem` None, and `analysis.surface_area`
-    # matching w*h to machine precision (a flat quad's triangulated area is exact).
+class PlaneCmd(RectangleCmd):
+    # `Plane` (#713): the planar-surface twin of `Rectangle`. Step/option policy, transitions,
+    # validation and exact corner planning run in `native/command_core` (`CommandId::Plane`,
+    # the Rectangle corner machine with Plane's prompts and options). Python performs only the
+    # acknowledged `EFFECT_CREATE_PLANAR_SURFACE` host boundary: cap the closed corner
+    # boundary into ONE exact planar face (`bridge.make_planar_srf`, a `planar_face` recipe),
+    # inside the same one-record Undo publication as Rectangle. No Python fallback.
     name = "Plane"
     description = ("Draw a planar surface: pick two opposite corners of a "
                    "rectangle in the construction plane.")
+    COMMAND = native_command.COMMAND_PLANE
+    EFFECT = native_command.EFFECT_CREATE_PLANAR_SURFACE
     FIRST_PROMPT = "First corner of plane:"
-    # MEASURED (research_all_13 #107, research_preview_14 P53): "Other corner or length";
-    # a typed length asks "Width. Press Enter to use length:" (`_LengthWidthMixin`).
-    OTHER_PROMPT = "Other corner or length:"
-    WIDTH_PROMPT = "Width. Press Enter to use length:"
-    steps = [(FIRST_PROMPT, POINT), (OTHER_PROMPT, DISTANCE)]
+    steps = [(FIRST_PROMPT, POINT), (RectangleCmd.OTHER_PROMPT, DISTANCE)]
+    # Plane's help lists Rectangle's modes without Rounded; Center is declared and
+    # refused by name natively.
+    options = tuple(o for o in RectangleCmd.options if o.name != "Rounded")
+    _RECT_STEP_LABELS = tuple(
+        "First corner of plane:" if k == native_command.RECT_STEP_FIRST_CORNER
+        else "Center of plane:" if k == native_command.RECT_STEP_CURVE_CENTER
+        else label
+        for k, label in enumerate(RectangleCmd._RECT_STEP_LABELS))
 
-    def _enter_default(self, ctx):
-        vertical = self._vertical_enter(ctx)
-        if vertical is not None:
-            return vertical
-        return self._width_default(ctx)
-    # (the command behavior, "Command-line options"). MODE options -- each
-    # branches the drawing. None is in the command-coverage COMMANDS table (Plane's
-    # help lists them, but only the default is built), so they are declared for
-    # fidelity and refused by name rather than silently drawing the default.
-    options = (
-        opts.Option("3Point", opts.MODE,
-                    help=("Draws the rectangle using two adjacent corner "
-                          "locations and a location on the opposite side.")),
-        opts.Option("EdgeMidpoint", opts.MODE,
-                    help=("Draws the rectangle from the midpoint of the first "
-                          "edge, an end of the edge, and a location on the "
-                          "opposite side.")),
-        opts.Option("Vertical", opts.MODE,
-                    help="Draws the rectangle perpendicular to the construction plane."),
-        opts.Option("Center", opts.MODE,
-                    help="Draws the rectangle from the center point and a corner."),
-        opts.Option("AroundCurve", opts.MODE,
-                    help="Draws a rectangle perpendicular to a curve."),
-    )
-
-    def _apply_option(self, m, ctx):
-        prev = self.mode
-        out = super()._apply_option(m, ctx)
-        if m.status == opts.BRANCH and (
-            self.args or m.option.name not in ("3Point", "EdgeMidpoint", "Vertical", "AroundCurve")
-        ):
-            self.mode = prev
-        return out
-
-    def on_mode(self, name, ctx):
-        # Every documented non-default mode is a different way to define the
-        # rectangle, none of which `make_planar_srf` + `make_rectangle` express in
-        # this build. Refuse by name (the explicit-refusal policy) rather than draw the default and
-        # call it the picked option.
-        if name == "Vertical":
-            if not self.args:
-                self._edge_midpoint = False
-                self._three_point = False
-            return self._start_vertical()
-        if name == "AroundCurve":
-            return self._start_around_curve()
-        if name == "3Point":
-            # OURS: the same three picks as Rectangle 3Point (two adjacent corners, then the
-            # opposite side); the result is the planar surface of that rectangle.
-            if self.args:
-                return "Plane: 3Point is chosen before the first point", False
-            self._vertical_rect = False
-            self._three_point = True
-            self._edge_midpoint = False
-            self._around_curve_rect = False
-            self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
-                          ("Opposite side:", POINT)]
-            return None, False
-        if name == "EdgeMidpoint":
-            if self.args:
-                return "Plane: EdgeMidpoint is chosen before the first point", False
-            self._vertical_rect = False
-            self._around_curve_rect = False
-            self._edge_midpoint = True
-            self._three_point = False
-            self.steps = [("Midpoint of first edge:", POINT),
-                          ("End of first edge:", POINT),
-                          ("Opposite side:", POINT)]
-            return None, False
-        return f"Plane: the {name} option is not implemented yet", False
-
-    def execute(self, ctx: NarwhalContext):
-        from . import analysis
-
-        if getattr(self, "_edge_midpoint", False):
-            try:
-                boundary = bridge.make_rectangle_edge_midpoint(
-                    *self.args[:3], self._active_cplane(ctx))
-            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as e:
-                return f"Plane: {e}", True
-            try:
-                geom = bridge.make_planar_srf([boundary])[0]
-            except ValueError as e:
-                return f"Plane: {e}", True
-            _, display_name = ctx.add_geometry(geom, "Plane")
-            return (f"Created {display_name} "
-                    f"(planar surface, area {_planar_area(geom)})"), True
-        if getattr(self, "_three_point", False):
-            try:
-                boundary = bridge.make_rectangle_3point(*self.args[:3],
-                                                        self._active_cplane(ctx))
-            except ValueError as e:
-                return f"Plane: {e}", True
-            try:
-                geom = bridge.make_planar_srf([boundary])[0]
-            except ValueError as e:
-                return f"Plane: {e}", True
-            _, display_name = ctx.add_geometry(geom, "Plane")
-            return (f"Created {display_name} "
-                    f"(planar surface, area {_planar_area(geom)})"), True
-        if getattr(self, "_around_curve_rect", False):
-            boundary = self._around_curve_boundary(ctx)
-            if isinstance(boundary, str):
-                return boundary, True
-            try:
-                geom = bridge.make_planar_srf([boundary])[0]
-            except ValueError as e:
-                return f"Plane: {e}", True
-            _, display_name = ctx.add_geometry(geom, "Plane")
-            return (f"Created {display_name} "
-                    f"(planar surface, area {_planar_area(geom)})"), True
-        if getattr(self, "_vertical_rect", False):
-            boundary = self._vertical_boundary(ctx)
-            if isinstance(boundary, str):
-                return boundary, True
-            try:
-                geom = bridge.make_planar_srf([boundary])[0]
-            except ValueError as e:
-                return f"Plane: {e}", True
-            _, display_name = ctx.add_geometry(geom, "Plane")
-            return (f"Created {display_name} "
-                    f"(planar surface, area {_planar_area(geom)})"), True
-
-        # args = [corner1, corner2] (two OPPOSITE corners, the default mode).
-        p = self._active_cplane(ctx)
-        c1, c2 = self.args[0], self._corner2(p)
-        flat = self._zero_area(c1, c2, p)
-        if flat is not None:
-            return flat, True
-        boundary = bridge.make_rectangle(c1, c2, p)
-        try:
-            pieces = bridge.make_planar_srf([boundary])
-        except ValueError as e:
-            return f"Plane: {e}", True
-        geom = pieces[0]
-        _, display_name = ctx.add_geometry(geom, "Plane")
-        return (f"Created {display_name} "
-                f"(planar surface, area {_planar_area(geom)})"), True
+    def _effect_geometry(self, points):
+        boundary = bridge.make_polyline([*points[:4], points[0]], degree=1)
+        return bridge.make_planar_srf([boundary])[0]
 
 
 def _planar_area(geom) -> str:

@@ -606,6 +606,44 @@ int main(void) {
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
+    /* Plane (#713): the same two corners become one CREATE_PLANAR_SURFACE effect (the
+     * four ordered world corners of the boundary), and APPLIED reports the exact area. */
+    NcSessionConfig planing = {NC_ABI_VERSION, sizeof planing, NC_COMMAND_PLANE, 0, 6, NULL};
+    r = reply();
+    created = nc_session_create(&planing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK(r.prompt_len == strlen("First corner of plane ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve ):"));
+    CHECK(memcmp(prompt, "First corner of plane ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve ):", r.prompt_len) == 0);
+    memset(&rstate, 0, sizeof rstate);
+    rstate.version = NC_ABI_VERSION;
+    rstate.size = sizeof rstate;
+    CHECK(nc_session_rectangle_state(created.session, &rstate) == NC_OK);
+    CHECK(rstate.mode == NC_RECT_MODE_DEFAULT && rstate.step == NC_RECT_STEP_FIRST_CORNER);
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 6;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)rect_answers[i];
+        input.text_len = strlen(rect_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_PLANAR_SURFACE);
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 2;
+    points.effect = r.effect;
+    points.points = rect_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(rect_out[2][0] == 10.0 && rect_out[2][1] == 6.0 && rect_out[3][1] == 6.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
     /* Rectangle AroundCurve (#564): the whole step list is reported, and the centre is a
      * host-snapped NC_INPUT_CURVE_POINT (point on the curve, tangent "x,y,z" in text). */
     r = reply();

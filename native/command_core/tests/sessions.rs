@@ -3604,8 +3604,8 @@ fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
     // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
     // implemented family keeps its reserved number and nobody can claim a reserved one.
     for (table, used, last) in [
-        (RESERVED_COMMAND_IDS, &commands, 26),
-        (RESERVED_EFFECT_KINDS, &effects, 28),
+        (RESERVED_COMMAND_IDS, &commands, 27),
+        (RESERVED_EFFECT_KINDS, &effects, 29),
     ] {
         let mut all: Vec<u32> = used.clone();
         for &(value, name) in table {
@@ -5611,5 +5611,192 @@ fn rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection() {
     assert!(rect_approx3(pts[1], [4.0, 0.0, 0.0], 1e-12));
     assert!(rect_approx3(pts[2], [4.0, 0.0, 5.0], 1e-12));
     assert!(rect_approx3(pts[3], [0.0, 0.0, 5.0], 1e-12));
+    nc_session_destroy(s);
+}
+
+// ---------------------------------------------------------------- Plane (#713)
+// MEASURED `PlaneCmd` (commands.py at c2fa54f1, the Python twin this session replaces): the
+// Rectangle corner machine with the Plane name, prompts and option list, emitting one
+// CREATE_PLANAR_SURFACE (29) effect whose four corners the host caps into ONE planar face.
+
+fn plane(revision: u64) -> SessionHandle {
+    let mut b = Buffers::new(256);
+    let mut r = b.record();
+    let created = unsafe { nc_session_create(&config(27, revision), &mut r) };
+    assert_eq!(created.status, OK);
+    let first = seen(&r, &b);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.prompt, plane_prompt("First corner of plane"));
+    created.session
+}
+
+fn plane_prompt(base: &str) -> String {
+    format!("{base} ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve ):")
+}
+
+fn plane_effect(s: SessionHandle, request: u64, r: &Seen) -> Vec<[f64; 3]> {
+    assert_eq!((r.transition, r.effect_kind), (2, 29), "{}", r.message);
+    effect_points(s, request, r.effect).unwrap()
+}
+
+#[test]
+fn plane_default_corners_typed_length_and_exact_area_message() {
+    let s = plane(10);
+    let r1 = feed(s, &text(1, 10, "5,3,2")).unwrap();
+    assert_eq!(r1.prompt, plane_prompt("Other corner or length"));
+    let r2 = feed(s, &text(2, 10, "0,0,7")).unwrap();
+    let pts = plane_effect(s, 2, &r2);
+    // Python's `make_rectangle` order, at the first corner's elevation.
+    assert_eq!(
+        pts,
+        vec![
+            [0.0, 0.0, 2.0],
+            [5.0, 0.0, 2.0],
+            [5.0, 3.0, 2.0],
+            [0.0, 3.0, 2.0]
+        ]
+    );
+    let done = resolve(s, &outcome(2, r2.effect, 11, OUTCOME_APPLIED, "Plane 1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Plane 1 (planar surface, area 15)")
+    );
+    nc_session_destroy(s);
+
+    // A typed length asks for the width; Enter there makes the square.
+    let s = plane(0);
+    feed(s, &text(1, 0, "1,2,0")).unwrap();
+    let w = feed(s, &text(2, 0, "2.5")).unwrap();
+    assert_eq!(w.prompt, plane_prompt("Width. Press Enter to use length"));
+    let eff = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    let pts = plane_effect(s, 3, &eff);
+    assert!(rect_approx3(pts[2], [3.5, 4.5, 0.0], 1e-12));
+    let done = resolve(s, &outcome(3, eff.effect, 1, OUTCOME_APPLIED, "Plane 2")).unwrap();
+    assert_eq!(done.message, "Created Plane 2 (planar surface, area 6.25)");
+    nc_session_destroy(s);
+
+    // Refusals carry the Plane name.
+    let s = plane(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        feed(s, &text(2, 0, "0")).unwrap().message,
+        "Plane: the length must not be zero"
+    );
+    let flat = feed(s, &text(3, 0, "5,0,0")).unwrap();
+    assert_eq!(
+        (flat.transition, flat.message.as_str()),
+        (
+            4,
+            "Plane: the two corners must differ in both directions -- that rectangle would have no area"
+        )
+    );
+    nc_session_destroy(s);
+    let s = plane(0);
+    let c = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((c.transition, c.message.as_str()), (4, "Plane cancelled"));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn plane_modes_follow_plane_cmd_not_rectangle() {
+    use narwhal_command_core::rectangle::{RectMode, RECT_FLAG_PERMITS_ORTHO};
+    // 3Point and EdgeMidpoint switch silently; Center is refused by name; Rounded is no
+    // Plane option, so it is read as a (bad) point.
+    let s = plane(0);
+    let m = feed(s, &text(1, 0, "Center")).unwrap();
+    assert_eq!(
+        (m.transition, m.message.as_str()),
+        (1, "Plane: the Center option is not implemented yet")
+    );
+    assert_eq!(rect_state(s).unwrap().mode, RectMode::Default as u32);
+    let m = feed(s, &text(2, 0, "3Point")).unwrap();
+    assert_eq!((m.transition, m.message.as_str()), (1, ""));
+    assert_eq!(m.prompt, plane_prompt("Corner 1"));
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "4,0,0")).unwrap();
+    let eff = feed(s, &text(5, 0, "1,2,0")).unwrap();
+    let pts = plane_effect(s, 5, &eff);
+    assert!(rect_approx3(pts[2], [4.0, 2.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    let s = plane(0);
+    let r = feed(s, &text(1, 0, "Rounded")).unwrap();
+    assert_eq!(r.transition, 1);
+    assert!(!r.message.contains("Rounded --"), "{}", r.message);
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let late = feed(s, &text(3, 0, "3Point")).unwrap();
+    assert_eq!(
+        late.message,
+        "Plane: 3Point is chosen before the first point"
+    );
+    assert_eq!(rect_state(s).unwrap().mode, RectMode::Default as u32);
+    let st = rect_state(s).unwrap();
+    assert_eq!(
+        st.flags & RECT_FLAG_PERMITS_ORTHO,
+        0,
+        "Other corner refuses Ortho"
+    );
+    nc_session_destroy(s);
+
+    let s = plane(0);
+    let m = feed(s, &text(1, 0, "EdgeMidpoint")).unwrap();
+    assert_eq!(
+        (m.message.as_str(), m.prompt.clone()),
+        ("", plane_prompt("Midpoint of first edge"))
+    );
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "2,3,0")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Plane: EdgeMidpoint: the midpoint and edge end must differ"
+        )
+    );
+    nc_session_destroy(s);
+
+    // The 3Point builder's refusal is prefixed with the command name (Rectangle's is not).
+    let s = plane(0);
+    feed(s, &text(1, 0, "3Point")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "1,2,0")).unwrap();
+    assert_eq!(
+        bad.message,
+        "Plane: 3Point rectangle: the two adjacent corners must differ (they are 0 apart)"
+    );
+    nc_session_destroy(s);
+
+    // AroundCurve: Plane's centre prompt, and its corner keeps Ortho (Python's mixin).
+    let s = plane(0);
+    let m = feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    assert_eq!(
+        m.message,
+        "Plane: AroundCurve mode -- select a curve, pick the center on the curve, then a corner."
+    );
+    let sel = feed(s, &text(2, 0, "ZLine 1")).unwrap();
+    assert_eq!(sel.prompt, plane_prompt("Center of plane"));
+    let c = feed(s, &curve_point(3, [0.0, 0.0, 4.0], "0,0,10")).unwrap();
+    assert_eq!(c.prompt, plane_prompt("Corner"));
+    assert_ne!(rect_state(s).unwrap().flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    let eff = feed(s, &text(4, 0, "2,3,4")).unwrap();
+    let pts = plane_effect(s, 4, &eff);
+    assert!(pts.iter().all(|p| (p[2] - 4.0).abs() < 1e-12));
+    let done = resolve(s, &outcome(4, eff.effect, 1, OUTCOME_APPLIED, "Plane 3")).unwrap();
+    assert_eq!(done.message, "Created Plane 3 (planar surface, area 24)");
+    nc_session_destroy(s);
+
+    // Vertical: Enter at the height uses the edge length; the side pick chooses below.
+    let s = plane(0);
+    assert_eq!(feed(s, &text(1, 0, "Vertical")).unwrap().message, "");
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "4,0,0")).unwrap();
+    feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    let eff = feed(s, &text(5, 0, "1,0,-2")).unwrap();
+    let pts = plane_effect(s, 5, &eff);
+    assert!(pts
+        .iter()
+        .any(|p| rect_approx3(*p, [4.0, 0.0, -4.0], 1e-12)));
     nc_session_destroy(s);
 }
