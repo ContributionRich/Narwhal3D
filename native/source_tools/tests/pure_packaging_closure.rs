@@ -16,7 +16,7 @@ use std::{
 };
 
 const PREFIX: &str = "narwhal_pure_core_";
-const ROUND23_ADDED: [&str; 13] = [
+const OWNED_ADDED: [&str; 13] = [
     "vector_encode_v1",
     "vector_len_v1",
     "vector_copy_v1",
@@ -31,7 +31,7 @@ const ROUND23_ADDED: [&str; 13] = [
     "tween_knots_v1",
     "tween_lengths_v1",
 ];
-const ROUND24_ADDED: [&str; 6] = [
+const PREVIEW_ADDED: [&str; 6] = [
     "ear_clip_display",
     "earclip_signed_area_v1",
     "control_point_curve_preview",
@@ -39,9 +39,9 @@ const ROUND24_ADDED: [&str; 6] = [
     "dxf_reader24_abi_version",
     "dxf_reader24_decode",
 ];
-/// Round-24 exports that already existed before round 24 (kept, not introduced).
-const ROUND24_PREEXISTING: [&str; 2] = ["ear_clip_display", "control_point_curve_preview"];
-const ROUND20_HOSTS: [&str; 12] = [
+/// Preview/reader exports that predate that wave (kept, not introduced by it).
+const PREVIEW_PREEXISTING: [&str; 2] = ["ear_clip_display", "control_point_curve_preview"];
+const BASE_HOSTS: [&str; 12] = [
     "spike/test_native_nearest.py",
     "spike/test_native_display_samples.py",
     "spike/test_native_curve_samples.py",
@@ -55,15 +55,15 @@ const ROUND20_HOSTS: [&str; 12] = [
     "spike/test_dxf_writer_owned.py",
     "spike/test_native_admission_owned.py",
 ];
-const ROUND23_HOSTS: [&str; 2] = [
+const OWNED_HOSTS: [&str; 2] = [
     "spike/test_dxf_writer_owned.py",
     "spike/test_native_admission_owned.py",
 ];
-const ROUND24_HOSTS: [&str; 2] = [
+const PREVIEW_HOSTS: [&str; 2] = [
     "spike/test_preview24_boundaries.py",
     "spike/test_dxf_reader24_boundaries.py",
 ];
-const ROUND24_MODULE: &str = "native/pure_core/src/preview_primitives.rs";
+const PREVIEW_MODULE: &str = "native/pure_core/src/preview_primitives.rs";
 const DXF_LEGACY_FILES: [&str; 7] = [
     "native/pure_core/tests/dxf_legacy_abi.rs",
     "native/pure_core/tests/dxf_legacy_abi.h",
@@ -128,9 +128,9 @@ fn load_bearing(check: fn(&Value) -> Result<(), String>, mutants: Vec<(String, V
     }
 }
 
-// -- closure checks (formerly PackageTests / Round23/24 / DxfLegacy closure tests) --
+// -- closure checks (formerly PackageTests / owned-export/preview / DxfLegacy closure tests) --
 
-fn round20_closure(p: &Value) -> Result<(), String> {
+fn base_closure(p: &Value) -> Result<(), String> {
     let closure = closure(p)?;
     require(
         closure == set(&p["RUST_INTEGRATION_FILES"]),
@@ -169,7 +169,7 @@ fn round20_closure(p: &Value) -> Result<(), String> {
         .cloned()
         .collect();
     let pytests = set(&p["PURE_CORE_PYTESTS"]);
-    for host in ROUND20_HOSTS {
+    for host in BASE_HOSTS {
         require(
             pytests.contains(host),
             format!("host {host} not in PURE_CORE_PYTESTS"),
@@ -181,17 +181,17 @@ fn round20_closure(p: &Value) -> Result<(), String> {
 }
 
 #[test]
-fn round20_public_closure_retains_host_suites() {
+fn base_public_closure_retains_host_suites() {
     load_bearing(
-        round20_closure,
-        ROUND20_HOSTS
+        base_closure,
+        BASE_HOSTS
             .iter()
             .map(|h| (h.to_string(), without(&policy(), "PURE_CORE_PYTESTS", h)))
             .collect(),
     );
 }
 
-fn round22_routes(p: &Value) -> Result<(), String> {
+fn obj_routes(p: &Value) -> Result<(), String> {
     require(
         root().join("narwhal3d/native_obj.py").is_file(),
         "native_obj.py missing",
@@ -220,7 +220,7 @@ fn round22_routes(p: &Value) -> Result<(), String> {
 }
 
 #[test]
-fn round22_required_obj_adapter_and_host_routes_are_public() {
+fn obj_required_obj_adapter_and_host_routes_are_public() {
     let base = policy();
     let mut mutants: Vec<(String, Value)> = ["catenary_plan_v2", "obj_encode_into"]
         .iter()
@@ -238,7 +238,7 @@ fn round22_required_obj_adapter_and_host_routes_are_public() {
         "catenary host".into(),
         without(&base, "PURE_CORE_PYTESTS", "spike/test_catenary_owned.py"),
     ));
-    load_bearing(round22_routes, mutants);
+    load_bearing(obj_routes, mutants);
 }
 
 const STL_CAPTURE: &str = "native/pure_core/tests/fixtures/stl_prefix_headers.bin";
@@ -278,8 +278,8 @@ fn independent_binary_stl_capture_needs_no_public_audit_exception() {
     );
 }
 
-fn round23_native_files() -> BTreeSet<String> {
-    // The round-23 closure as recorded by the original suite: sources, headers and
+fn owned_native_files() -> BTreeSet<String> {
+    // The owned-export closure as recorded by the original suite: sources, headers and
     // every frozen capture. FROZEN_DXF23_FILES must equal the dxf_writer23 subset.
     let mut files: BTreeSet<String> = [
         "tests/dxf_owned.h",
@@ -349,15 +349,15 @@ fn round23_native_files() -> BTreeSet<String> {
     files
 }
 
-fn round23_closure(p: &Value) -> Result<(), String> {
-    let files = round23_native_files();
+fn owned_closure(p: &Value) -> Result<(), String> {
+    let files = owned_native_files();
     require(
         files.is_subset(&closure(p)?),
-        "round-23 files outside closure",
+        "owned-export files outside closure",
     )?;
     require(
         files.is_subset(&set(&p["NATIVE_FILES"])),
-        "round-23 files not public",
+        "owned-export files not public",
     )?;
     let suites = set(&p["RUST_INTEGRATION_SUITES"]);
     for s in [
@@ -370,7 +370,7 @@ fn round23_closure(p: &Value) -> Result<(), String> {
         require(suites.contains(s), format!("suite {s}"))?;
     }
     let (pytests, tests) = (set(&p["PURE_CORE_PYTESTS"]), set(&p["TEST_FILES"]));
-    for host in ROUND23_HOSTS {
+    for host in OWNED_HOSTS {
         require(
             pytests.contains(host) && tests.contains(host),
             format!("host {host}"),
@@ -388,29 +388,29 @@ fn round23_closure(p: &Value) -> Result<(), String> {
         "retirement ABI",
     )?;
     let exports = set(&p["PURE_CORE_RETIREMENT_EXPORTS"]);
-    for name in ROUND23_ADDED {
+    for name in OWNED_ADDED {
         require(exports.contains(&exported(name)), format!("export {name}"))?;
     }
     Ok(())
 }
 
 #[test]
-fn round23_sources_headers_data_hosts_and_exports_are_public() {
-    let mut mutants: Vec<(String, Value)> = ROUND23_HOSTS
+fn owned_sources_headers_data_hosts_and_exports_are_public() {
+    let mut mutants: Vec<(String, Value)> = OWNED_HOSTS
         .iter()
         .map(|h| (h.to_string(), without(&policy(), "PURE_CORE_PYTESTS", h)))
         .collect();
-    mutants.extend(ROUND23_ADDED.iter().map(|e| {
+    mutants.extend(OWNED_ADDED.iter().map(|e| {
         (
             e.to_string(),
             without(&policy(), "PURE_CORE_RETIREMENT_EXPORTS", &exported(e)),
         )
     }));
-    load_bearing(round23_closure, mutants);
+    load_bearing(owned_closure, mutants);
 }
 
 fn dxf23_capture_guards(p: &Value) -> Result<(), String> {
-    let paths: BTreeSet<String> = round23_native_files()
+    let paths: BTreeSet<String> = owned_native_files()
         .into_iter()
         .filter(|f| f.contains("/dxf_writer23/"))
         .collect();
@@ -484,7 +484,7 @@ fn exact_dxf_capture_audit_preserves_path_hash_and_raw_secret_guards() {
     );
 }
 
-fn round24_closure(p: &Value) -> Result<(), String> {
+fn preview_closure(p: &Value) -> Result<(), String> {
     let files: BTreeSet<String> = [
         "tests/data/preview24_linux.tsv",
         "tests/data/preview24_windows_msvc.tsv",
@@ -509,23 +509,23 @@ fn round24_closure(p: &Value) -> Result<(), String> {
     .collect();
     require(
         files.is_subset(&closure(p)?),
-        "round-24 files outside closure",
+        "preview files outside closure",
     )?;
     let native = set(&p["NATIVE_FILES"]);
     require(
-        files.is_subset(&native) && native.contains(ROUND24_MODULE),
-        "round-24 files not public",
+        files.is_subset(&native) && native.contains(PREVIEW_MODULE),
+        "preview files not public",
     )?;
     require(
-        set(&p["RUST_REQUIRED_MODULE_FILES"]).contains(ROUND24_MODULE),
-        "round-24 module not required",
+        set(&p["RUST_REQUIRED_MODULE_FILES"]).contains(PREVIEW_MODULE),
+        "preview module not required",
     )?;
     let suites = set(&p["RUST_INTEGRATION_SUITES"]);
     for s in ["earclip24_golden", "preview24_golden", "dxf_reader24"] {
         require(suites.contains(s), format!("suite {s}"))?;
     }
     let (pytests, tests) = (set(&p["PURE_CORE_PYTESTS"]), set(&p["TEST_FILES"]));
-    for host in ROUND24_HOSTS {
+    for host in PREVIEW_HOSTS {
         require(
             pytests.contains(host) && tests.contains(host),
             format!("host {host}"),
@@ -544,7 +544,7 @@ fn round24_closure(p: &Value) -> Result<(), String> {
         require(modules.contains(m), format!("module {m}"))?;
     }
     let exports = set(&p["PURE_CORE_RETIREMENT_EXPORTS"]);
-    for name in ROUND23_ADDED.iter().chain(&ROUND24_ADDED) {
+    for name in OWNED_ADDED.iter().chain(&PREVIEW_ADDED) {
         require(exports.contains(&exported(name)), format!("export {name}"))?;
     }
     let identity = &p["PURE_CORE_RETIREMENT_IDENTITY"];
@@ -557,9 +557,9 @@ fn round24_closure(p: &Value) -> Result<(), String> {
 }
 
 #[test]
-fn round24_header_data_producer_and_host_closure_is_real() {
+fn preview_header_data_producer_and_host_closure_is_real() {
     let base = policy();
-    let mut mutants: Vec<(String, Value)> = ROUND24_ADDED
+    let mut mutants: Vec<(String, Value)> = PREVIEW_ADDED
         .iter()
         .map(|e| {
             (
@@ -569,7 +569,7 @@ fn round24_header_data_producer_and_host_closure_is_real() {
         })
         .collect();
     mutants.extend(
-        ROUND24_HOSTS
+        PREVIEW_HOSTS
             .iter()
             .map(|h| (h.to_string(), without(&base, "PURE_CORE_PYTESTS", h))),
     );
@@ -583,7 +583,7 @@ fn round24_header_data_producer_and_host_closure_is_real() {
     let mut stale = base.clone();
     stale["PURE_CORE_RETIREMENT_IDENTITY"]["retirement_abi"] = json!(23);
     mutants.push(("retirement ABI 23".into(), stale));
-    load_bearing(round24_closure, mutants);
+    load_bearing(preview_closure, mutants);
 }
 
 fn dxf_legacy_closure(p: &Value) -> Result<(), String> {
@@ -613,7 +613,7 @@ fn legacy_decoder_coverage_is_in_rust_and_public() {
     );
 }
 
-// -- actual ABI (formerly ActualRound23ProbeTests / ActualRound24ProbeTests) --
+// -- actual ABI (formerly the Python copied-library probe tests) --
 
 fn library() -> PathBuf {
     static LIB: OnceLock<PathBuf> = OnceLock::new();
@@ -822,18 +822,18 @@ fn matching_real_library_has_stable_parser_and_retirement_semantics() {
 fn stale_libraries_missing_any_new_export_refused_with_parser_working() {
     let c = Copy::new("missing");
     let exports = set(&policy()["PURE_CORE_RETIREMENT_EXPORTS"]);
-    let introduced24: Vec<&str> = ROUND24_ADDED
+    let introduced24: Vec<&str> = PREVIEW_ADDED
         .iter()
         .copied()
-        .filter(|n| !ROUND24_PREEXISTING.contains(n))
+        .filter(|n| !PREVIEW_PREEXISTING.contains(n))
         .collect();
-    let mut cases: Vec<Vec<&str>> = ROUND23_ADDED
+    let mut cases: Vec<Vec<&str>> = OWNED_ADDED
         .iter()
-        .chain(&ROUND24_ADDED)
+        .chain(&PREVIEW_ADDED)
         .map(|n| vec![*n])
         .collect();
-    cases.push(ROUND23_ADDED.to_vec()); // a whole stale round-22 library
-    cases.push(introduced24); // a whole stale round-23 library
+    cases.push(OWNED_ADDED.to_vec()); // a library predating the owned exports
+    cases.push(introduced24); // a whole stale owned-export library
     for missing in cases {
         let mut data = c.original.clone();
         for name in &missing {
@@ -847,9 +847,9 @@ fn stale_libraries_missing_any_new_export_refused_with_parser_working() {
 #[test]
 fn no_write_semantic_exports_and_wrong_owned_versions_refused() {
     let c = Copy::new("nowrite");
-    let no_write = ROUND23_ADDED
+    let no_write = OWNED_ADDED
         .iter()
-        .chain(&ROUND24_ADDED)
+        .chain(&PREVIEW_ADDED)
         .filter(|n| !n.ends_with("abi_version") && **n != "vector_free_v1");
     for name in no_write {
         let mut data = c.original.clone();
