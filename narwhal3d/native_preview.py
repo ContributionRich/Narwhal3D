@@ -3032,3 +3032,296 @@ def stitch_trim_loop_3d(edges, tol=1e-7):
         raise NativePreviewError(f"native trim loop protocol status {code}")
     _trim_loop_calls += 1
     return list(zip(output[0::3], output[1::3], output[2::3]))
+
+
+class SphereMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t),
+                ("row_offsets_len", C.c_size_t)]
+
+
+_sphere_cache = None
+
+
+def _sphere_binding():
+    global _sphere_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _sphere_cache is not None and _sphere_cache[0] == key:
+        return _sphere_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _sphere_cache is not None and _sphere_cache[0] == key:
+            return _sphere_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_sphere_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.c_size_t, C.c_uint32,
+                           C.POINTER(C.c_double), C.c_size_t,
+                           C.POINTER(C.c_size_t), C.c_size_t, C.POINTER(SphereMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required sphere preview library missing or stale: {path}: {exc}") from exc
+        _sphere_cache = key, fn
+        return fn
+
+
+def sphere(center, cursor, plane, has_explicit_radius, explicit_radius, segments):
+    global _native_calls
+    fn = _sphere_binding()
+    try:
+        n = operator.index(segments)
+    except TypeError as exc:
+        raise PreviewInputError("preview segments must be an integer") from exc
+    if not 1 <= n <= 100000:
+        raise PreviewInputError("preview segments must be in 1..100000")
+    cur = (0.0, 0.0, 0.0) if (has_explicit_radius and cursor is None) else _point(cursor)
+    rad = _scalar(explicit_radius) if has_explicit_radius else 0.0
+    data = (_point(center) + cur + _point(plane.xaxis) +
+            _point(plane.yaxis) + _point(plane.zaxis) + (rad,))
+    values = array.array("d", data)
+    data_buf = (C.c_double * len(values)).from_buffer(values)
+    mode = 1 if has_explicit_radius else 0
+    meta1 = SphereMetadata()
+    code = fn(data_buf, len(values), n, mode, None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native sphere preview refused nonfinite, malformed or excessive input/output")
+    if code != -3:
+        raise NativePreviewError(f"native sphere preview size query status {code}")
+    max_values = 7 * (n + 1) * 3
+    if (meta1.rows > 7 or meta1.row_offsets_len != meta1.rows + 1 or
+            meta1.values > max_values or meta1.values % 3 != 0):
+        raise NativePreviewError("native sphere preview returned invalid size metadata")
+    if meta1.rows == 0:
+        if meta1.values != 0:
+            raise NativePreviewError("native sphere preview returned nonzero values for empty rows")
+        _native_calls += 1
+        return []
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None or len(positions) != meta1.values:
+        raise NativePreviewError("native sphere preview positions buffer allocation failed")
+    row_offsets = (C.c_size_t * meta1.row_offsets_len)()
+    meta2 = SphereMetadata()
+    code = fn(data_buf, len(values), n, mode,
+              (C.c_double * meta1.values).from_buffer(positions), meta1.values,
+              row_offsets, meta1.row_offsets_len, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native sphere preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native sphere preview protocol status {code}")
+    if (meta2.values, meta2.rows, meta2.row_offsets_len) != (meta1.values, meta1.rows, meta1.row_offsets_len):
+        raise NativePreviewError("native sphere preview metadata mismatch between passes")
+    offsets = list(row_offsets)
+    if (len(offsets) != meta2.rows + 1 or offsets[0] != 0 or
+            offsets[-1] * 3 != meta2.values or
+            any(offsets[i] > offsets[i + 1] for i in range(meta2.rows))):
+        raise NativePreviewError("native sphere preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start, stop = offsets[i] * 3, offsets[i + 1] * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
+
+
+class AngleMetadata(C.Structure):
+    _fields_ = [("values", C.c_size_t), ("rows", C.c_size_t)]
+
+
+_angle_cache = None
+
+
+def _angle_binding():
+    global _angle_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _angle_cache is not None and _angle_cache[0] == key:
+        return _angle_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _angle_cache is not None and _angle_cache[0] == key:
+            return _angle_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_angle_v1
+            fn.argtypes = [C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_double),
+                           C.POINTER(C.c_double), C.c_size_t, C.POINTER(C.c_size_t),
+                           C.c_size_t, C.POINTER(AngleMetadata)]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required angle preview library missing or stale: {path}: {exc}") from exc
+        _angle_cache = key, fn
+        return fn
+
+
+def angle(points, cursor):
+    global _native_calls
+    fn = _angle_binding()
+    pts = [_point(p) for p in points]
+    cur = array.array("d", _point(cursor))
+    flat = array.array("d", (c for p in pts for c in p))
+    pts_ptr = (C.c_double * len(flat)).from_buffer(flat) if flat else None
+    cur_ptr = (C.c_double * 3).from_buffer(cur)
+    meta = AngleMetadata()
+    code = fn(pts_ptr, len(pts), cur_ptr, None, 0, None, 0, C.byref(meta))
+    if code == -2:
+        raise PreviewInputError("native angle preview refused nonfinite, malformed or excessive input")
+    if code == 0:
+        if meta.rows != 0 or meta.values != 0:
+            raise NativePreviewError("native angle preview returned nonzero metadata for empty stage")
+        _native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native angle preview protocol status {code}")
+    if meta.rows == 0 or meta.rows > 2 or meta.values == 0 or meta.values > 12 or meta.values % 3 != 0:
+        raise NativePreviewError("native angle preview returned invalid size metadata")
+    positions = array.array("d", bytes(meta.values * 8))
+    pos_buf = (C.c_double * meta.values).from_buffer(positions)
+    if pos_buf is None:
+        raise NativePreviewError("native angle preview positions buffer is unavailable")
+    row_offsets = (C.c_size_t * (meta.rows + 1))()
+    meta2 = AngleMetadata()
+    code = fn(pts_ptr, len(pts), cur_ptr, pos_buf, meta.values, row_offsets, meta.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native angle preview refused nonfinite, malformed or excessive input")
+    if code != 0:
+        raise NativePreviewError(f"native angle preview protocol status {code}")
+    if meta2.rows != meta.rows or meta2.values != meta.values:
+        raise NativePreviewError("native angle preview pass-2 metadata mismatch")
+    if meta2.rows == 0:
+        if meta2.values != 0:
+            raise NativePreviewError("native angle preview returned nonzero values for zero rows")
+        _native_calls += 1
+        return []
+    total_points = meta2.values // 3
+    offsets = [row_offsets[i] for i in range(meta2.rows + 1)]
+    if offsets[0] != 0 or offsets[-1] != total_points or any(offsets[i] > offsets[i + 1] for i in range(meta2.rows)):
+        raise NativePreviewError("native angle preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        start, stop = offsets[i] * 3, offsets[i + 1] * 3
+        rows.append(list(zip(positions[start:stop:3], positions[start + 1:stop:3], positions[start + 2:stop:3])))
+    _native_calls += 1
+    return rows
+
+
+_picture_cache = None
+_MAX_PICTURE_POINTS = 1024
+_MAX_PICTURE_ROWS = 1
+_MAX_PICTURE_VALUES = 15
+
+
+def _picture_binding():
+    global _picture_cache
+    key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+    if _picture_cache is not None and _picture_cache[0] == key:
+        return _picture_cache[1]
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
+    with _lock:
+        if _picture_cache is not None and _picture_cache[0] == key:
+            return _picture_cache[1]
+        try:
+            lib = C.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], C.c_uint32
+            if version() != 1:
+                raise NativePreviewError("required preview ABI version mismatch")
+            fn = lib.narwhal_pure_core_preview_picture_v1
+            fn.argtypes = [
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_double), C.c_size_t,
+                C.POINTER(C.c_size_t), C.c_size_t,
+                C.POINTER(PacketMetadata),
+            ]
+            fn.restype = C.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativePreviewError(f"required preview library missing or stale: {path}: {exc}") from exc
+        _picture_cache = key, fn
+        return fn
+
+
+def picture_defining_corners(points, cursor, plane):
+    global _native_calls
+    fn = _picture_binding()
+    try:
+        frame_vals = _point(plane.origin) + _point(plane.xaxis) + _point(plane.yaxis) + _point(plane.zaxis)
+    except AttributeError as exc:
+        raise PreviewInputError("preview plane must expose origin, xaxis, yaxis, zaxis") from exc
+    cursor_vals = _point(cursor)
+    pts_list = list(points)
+    if len(pts_list) > _MAX_PICTURE_POINTS:
+        raise PreviewInputError("preview picture point count exceeds bound")
+    flat_pts = []
+    for pt in pts_list:
+        flat_pts.extend(_point(pt))
+    frame_arr = array.array("d", frame_vals)
+    cursor_arr = array.array("d", cursor_vals)
+    pts_arr = array.array("d", flat_pts)
+    frame_ptr = (C.c_double * len(frame_arr)).from_buffer(frame_arr)
+    cursor_ptr = (C.c_double * len(cursor_arr)).from_buffer(cursor_arr)
+    pts_ptr = (C.c_double * len(pts_arr)).from_buffer(pts_arr) if pts_arr else None
+    meta1 = PacketMetadata()
+    code = fn(frame_ptr, len(frame_arr), pts_ptr, len(pts_list),
+              cursor_ptr, len(cursor_arr), None, 0, None, 0, C.byref(meta1))
+    if code == -2:
+        raise PreviewInputError("native preview refused nonfinite, malformed or excessive input/output")
+    if code == 0:
+        if meta1.rows != 0 or meta1.values != 0:
+            raise NativePreviewError("native picture preview returned non-empty metadata on zero-capacity query")
+        _native_calls += 1
+        return []
+    if code != -3:
+        raise NativePreviewError(f"native picture preview protocol status {code}")
+    if (meta1.rows > _MAX_PICTURE_ROWS or meta1.values > _MAX_PICTURE_VALUES or
+            meta1.values % 3 != 0 or (meta1.rows == 0 and meta1.values != 0)):
+        raise NativePreviewError("native picture preview returned invalid size-query metadata")
+    if meta1.rows == 0:
+        _native_calls += 1
+        return []
+    positions = array.array("d", bytes(meta1.values * 8))
+    if positions is None:
+        raise NativePreviewError("native picture preview failed to allocate positions buffer")
+    offsets = (C.c_size_t * (meta1.rows + 1))()
+    pos_ptr = (C.c_double * meta1.values).from_buffer(positions) if meta1.values else None
+    meta2 = PacketMetadata()
+    code = fn(frame_ptr, len(frame_arr), pts_ptr, len(pts_list),
+              cursor_ptr, len(cursor_arr), pos_ptr, meta1.values,
+              offsets, meta1.rows + 1, C.byref(meta2))
+    if code == -2:
+        raise PreviewInputError("native preview refused nonfinite, malformed or excessive input/output")
+    if code != 0:
+        raise NativePreviewError(f"native picture preview protocol status {code}")
+    if (meta2.values != meta1.values or meta2.rows != meta1.rows or
+            (meta2.rows == 0 and meta2.values != 0)):
+        raise NativePreviewError("native picture preview returned mismatched pass-2 metadata")
+    if offsets[0] != 0 or offsets[meta2.rows] * 3 != meta2.values:
+        raise NativePreviewError("native picture preview returned invalid row offsets")
+    rows = []
+    for i in range(meta2.rows):
+        if offsets[i + 1] < offsets[i]:
+            raise NativePreviewError("native picture preview returned non-monotonic row offsets")
+        start = offsets[i] * 3
+        stop = offsets[i + 1] * 3
+        rows.append(list(zip(
+            positions[start:stop:3],
+            positions[start + 1:stop:3],
+            positions[start + 2:stop:3],
+        )))
+    _native_calls += 1
+    return rows

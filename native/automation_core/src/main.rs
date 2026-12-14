@@ -44,6 +44,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.surface_samples"
                 | "narwhal.section_curve_family"
                 | "narwhal.loft_input_report"
+                | "narwhal.rail_pipe_design"
                 | "narwhal.export"
                 | "narwhal.export_result"
                 | "narwhal.capture_view"
@@ -146,6 +147,10 @@ fn tool_list() -> Vec<Tool> {
             (
                 "narwhal.loft_input_report",
                 "Read-only loft preparation report for 2..16 explicit curve UUIDs in owner-specified order with endpoints, closure, degree, and bounded sample orientation evidence. Never auto-reverses, reorders, moves seams, or runs a loft.",
+            ),
+            (
+                "narwhal.rail_pipe_design",
+                "Compile a draft rail-and-pipe modeling packet from an explicit cubic NURBS or Hermite endpoint/handle rail with constant radius and explicit cap intent. Draft-only: no geometry change, no approval or ticket granted.",
             ),
             (
                 "narwhal.frame",

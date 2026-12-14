@@ -118,6 +118,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_surface_samples".into(),description:"Sample up to 32 normalized (u,v) pairs on one untrimmed exact surface: points, raw dP/du & dP/dv, unit tangents, and normal. Read-only.".into(),parameters:crate::surface_inspection::samples_schema()});
     tools.push(ToolDefinition{name:"narwhal_section_curve_family".into(),description:"Compile 2..8 section curves (homogeneous [x*w,y*w,z*w,w], shared degree/openNURBS knots, translations) into a draft narwhal_model Batch. Draft only; never approves or applies.".into(),parameters:crate::section_curve_family::schema()});
     tools.push(ToolDefinition{name:"narwhal_loft_input_report".into(),description:"Read-only loft input report for 2..16 curve UUIDs in owner order: endpoints, closure, degree, sample orientation evidence, mixed/unavailable flags. Never reorders, reverses, moves seams or lofts.".into(),parameters:crate::loft_input_report::schema()});
+    tools.push(crate::rail_pipe_design::definition());
     tools
 }
 pub fn frame_schema() -> Value {
@@ -430,6 +431,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_loft_input_report" {
         return crate::loft_input_report::validate_args(&call.arguments);
+    }
+    if call.name == "narwhal_rail_pipe_design" {
+        return crate::rail_pipe_design::validate(&call.arguments);
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);

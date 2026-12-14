@@ -1009,6 +1009,8 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=dict(code=code,available=False,geometry_changed=False),is_error=True)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='curve_detail_page_unavailable',available=False,geometry_changed=False),is_error=True)
+        if plan['kind'] == 'rail_pipe_design':
+            return {"call_id": call_id, "output": plan["output"], "is_error": False}
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:

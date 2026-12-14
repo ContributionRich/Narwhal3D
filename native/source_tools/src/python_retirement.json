@@ -4660,6 +4660,123 @@
       },
       "issue": 365,
       "note": "Deleted _shell_scroll_at and the hand-ordered left-press claim ladder (about 530 lines) from NARWHAL_OT_command_input.modal; the modal keeps one dispatch per Rust-claimed action."
+    },
+    {
+      "id": "selected-state-visibility-commands",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_SelectedStateCmd",
+        "ShowSelectedCmd",
+        "UnlockSelectedCmd"
+      ],
+      "bytes": 3227,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/selected_modes.rs other_commands::selected_modes::v1::Session",
+      "status": "twin",
+      "reachable": "all production ShowSelected and UnlockSelected runs execute Python until separately qualified runtime activation binds this offline V1 session",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_selected_modes.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 730,
+      "note": "Offline native V1 session foundation landed for #730; production command ID allocation, Executor::Native activation, host dispatch wiring, and Python retirement remain deferred."
+    },
+    {
+      "id": "history-commands-admission-consent",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "UndoCmd",
+        "RedoCmd",
+        "ClearUndoCmd"
+      ],
+      "bytes": 3720,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/history_commands.rs other_commands::history_commands::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python UndoCmd, RedoCmd, and ClearUndoCmd still handle production Undo/Redo/ClearUndo dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_history_commands.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/history_commands.rs ClearUndo Enter default No -> Yes: clear_undo_enter_default_keeps_history_with_zero_clear_requests and two_independent_sessions_do_not_share_state_or_watermarks RED, restored GREEN"
+        ]
+      },
+      "issue": 731,
+      "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "sphere-preview-inline",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_sphere"
+      ],
+      "bytes": 1147,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/preview_compute_sphere.rs narwhal_pure_core_preview_sphere_v1 via narwhal3d/native_preview.py",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_sphere routes strictly fail-closed to narwhal_pure_core_preview_sphere_v1 through native_preview.sphere; missing/stale library raises NativePreviewError and malformed/nonfinite inputs raise PreviewInputError without Python replay",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_sphere.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_sphere.rs meridian angle step PI * k / 4.0 -> PI * k / 2.0: independent_literal_controls_explicit_and_live_cursor and abi_two_pass_transactional_and_safety_contract RED"
+        ]
+      },
+      "issue": 740,
+      "note": "Inline retirement: deleted the Python radius calculation, +/-45 degree latitude offset loop, and 4-meridian cos/sin direction loop inside preview_sphere; preview_sphere remains as the thin host pick-filtering wrapper calling native_preview.sphere."
+    },
+    {
+      "id": "preview-angle-guide",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_angle"
+      ],
+      "inline": true,
+      "bytes": 1343,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_angle.rs narwhal_pure_core_preview_angle_v1",
+      "status": "retired",
+      "reachable": "none: preview_angle delegates all 0..=4-point and object-only measurement guide stages to pure_core via narwhal3d/native_preview.py::angle with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_angle.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_angle.rs two-pick anchor mutated from *a to *b (pts[-1]): literal_controls_all_stages RED on literal anchor (1,2,3)"
+        ]
+      },
+      "issue": 743,
+      "note": "Inline retirement: deleted Python one/two/three/four-point and two-pick anchor guide branches inside preview_angle; thin host wrapper remains to filter point picks via points_only and call narwhal3d/native_preview.py::angle fail-closed."
+    },
+    {
+      "id": "picture-defining-corner-preview",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_picture"
+      ],
+      "bytes": 743,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_compute_picture.rs narwhal_pure_core_preview_picture_v1",
+      "status": "retired",
+      "reachable": "none: preview_picture delegates defining-corner selection and frame projection/elevation/world reconstruction directly to narwhal_pure_core_preview_picture_v1 via narwhal3d/native_preview.py with fail-closed error handling and no Python math fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_picture.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_picture.rs taking elevation from the second point (w2 instead of w1): literal_control_defining_corners_from_cursor and fixed_second_corner_overrides_cursor fail all corner x=12 assertions RED"
+        ]
+      },
+      "issue": 744,
+      "note": "Inline retirement: deleted the Python opposite-corner selection and per-frame rectangle_polyline/from_world/to_world callback assembly inside preview_picture; thin wrapper remains to pass points_only(args), cursor, and plane frame to narwhal3d/native_preview.py::picture_defining_corners.",
+      "inline": true
     }
   ]
 }

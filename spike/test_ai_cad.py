@@ -44,9 +44,9 @@ class CadTests(unittest.TestCase):
     def test_catalog_discloses_real_execution_blocker(self):
         with workflow.workflow() as (_state, session):
             catalog = session.operation_catalog()
-            self.assertEqual(len(catalog["tools"]), 41)
+            self.assertEqual(len(catalog["tools"]), 42)
             self.assertTrue(any(tool["name"] == "narwhal_groups" for tool in catalog["tools"]))
-            self.assertEqual([tool['name'] for tool in catalog['tools'][-28:]], ['narwhal_plan', 'narwhal_verify', 'narwhal_model', 'narwhal_inspect', 'narwhal_measure', 'narwhal_capture_view', 'narwhal_export', 'narwhal_frame', 'narwhal_select', 'narwhal_curve_samples', 'narwhal_compare_curves', 'narwhal_receipt_timeline', 'narwhal_pinned_read', 'narwhal_recipe_lineage', 'narwhal_surface_net_variation', 'narwhal_reconcile_resume', 'narwhal_draft', 'narwhal_parameter_template', 'narwhal_parameter_answers', 'narwhal_capabilities', 'narwhal_negative_space_design', 'narwhal_revolved_profile_design', 'narwhal_compare_candidates', 'narwhal_curve_detail_page', 'narwhal_clearance_report', 'narwhal_surface_samples', 'narwhal_section_curve_family', 'narwhal_loft_input_report'])
+            self.assertEqual([tool['name'] for tool in catalog['tools'][-29:]], ['narwhal_plan', 'narwhal_verify', 'narwhal_model', 'narwhal_inspect', 'narwhal_measure', 'narwhal_capture_view', 'narwhal_export', 'narwhal_frame', 'narwhal_select', 'narwhal_curve_samples', 'narwhal_compare_curves', 'narwhal_receipt_timeline', 'narwhal_pinned_read', 'narwhal_recipe_lineage', 'narwhal_surface_net_variation', 'narwhal_reconcile_resume', 'narwhal_draft', 'narwhal_parameter_template', 'narwhal_parameter_answers', 'narwhal_capabilities', 'narwhal_negative_space_design', 'narwhal_revolved_profile_design', 'narwhal_compare_candidates', 'narwhal_curve_detail_page', 'narwhal_clearance_report', 'narwhal_surface_samples', 'narwhal_section_curve_family', 'narwhal_loft_input_report', 'narwhal_rail_pipe_design'])
             batch = catalog['operations']['batch_executor']
             self.assertTrue(batch['execution_available'])
             self.assertTrue(batch['mcp_requires_explicit_opt_in_and_local_batch_review'])

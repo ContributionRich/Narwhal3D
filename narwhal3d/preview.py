@@ -684,39 +684,14 @@ def preview_arraypolar(args, cursor, plane):
 
 
 def preview_sphere(args, cursor, plane):
-    """`Sphere`: the equator circle (in the CPlane) sized by the radius.
-
-    `args` is [center, radius]; the radius is a DISTANCE (a float), so it is read
-    from `args`, not `points_only`. While the radius is being picked the circle
-    follows the cursor and the radius line is shown; once picked the settled
-    circle is drawn. A sphere is plane-independent, so the CPlane only decides
-    WHICH great circle we draw -- the natural one is the one in the active plane.
-    """
+    """Display-only Sphere wireframe; host pick filtering, required native packet."""
     pts = points_only(args)
     if not pts:
         return []
-    center = pts[0]
-    if len(args) >= 2 and not _is_point(args[1]):
-        radius = args[1]
-    else:
-        radius = _length(_sub(cursor, center))
-    circle = circle_polyline(plane, center, radius)
-    if not circle:
-        return []
-    # MEASURED (research_preview_14 P05): at the radius prompt a live WIRE sphere -- the
-    # equator through the cursor, latitudes at +-45 degrees (one inner circle at 0.71 r seen
-    # from Top) and four meridian great circles 45 degrees apart (four diameters in Top).
-    x, y, n = tuple(plane.xaxis), tuple(plane.yaxis), tuple(plane.zaxis)
-    out = [circle]
-    s = math.sqrt(0.5)
-    for sign in (1.0, -1.0):
-        c = tuple(center[i] + sign * radius * s * n[i] for i in range(3))
-        out.append(_ring(c, x, y, radius * s))
-    for k in range(4):
-        a = math.pi * k / 4
-        u = tuple(math.cos(a) * x[i] + math.sin(a) * y[i] for i in range(3))
-        out.append(_ring(center, u, n, radius))
-    return out
+    from .native_preview import sphere
+    has_radius = len(args) >= 2 and not _is_point(args[1])
+    return sphere(pts[0], cursor, plane, has_radius,
+                  args[1] if has_radius else 0.0, CIRCLE_SEGMENTS)
 
 
 def preview_cylinder(args, cursor, plane):
@@ -1102,55 +1077,15 @@ def preview_extrudesrf(args, cursor, plane, resolve, cmd=None):
 # ---------------------------------------------------------------------------
 
 def preview_angle(args, cursor, plane):
-    """`Angle`: the two imaginary lines, the unfinished one banded to the cursor.
-
-    MEASURED (commands/angle.htm): "Pick the start of an imaginary angle line.
-    Pick the end. Pick the start of a second. Pick the end." -- four POINT picks
-    (commands.py: AngleCmd.steps), two lines the angle is between. The preview
-    shows the finished first line as soon as it exists, and rubber-bands the
-    line currently being aimed from its START: that is the pick the cursor
-    completes, so the band's moving end is the answer the command is about.
-
-    The TwoObjects mode (two line/surface objects) has no point picks, and
-    `points_only` returns nothing for a list of names -- it previews nothing,
-    which is the honest state: the preview would be the objects themselves,
-    which `segments()` is not handed.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], cursor]]
-    lines = [[pts[0], pts[1]]]              # the finished first line
-    if len(pts) == 4:                       # both lines fixed -- the command is done
-        return lines + [[pts[2], pts[3]]]
-    # rubber band from the START of the line currently being aimed (spec):
-    # after two picks that is pts[0] (the first line's start doubles as the
-    # second line's start), after three it is pts[2] -- never pts[-1], which
-    # after two picks would be the first line's END
-    anchor = pts[0] if len(pts) == 2 else pts[-1]
-    return lines + [[anchor, cursor]]
+    """`Angle`: display-only four-point measurement guide via required pure_core."""
+    from .native_preview import angle
+    return angle(points_only(args), cursor)
 
 
 def preview_picture(args, cursor, plane):
-    """`Picture`: the defining rectangle, from the first corner to the cursor.
-
-    MEASURED (commands/picture.htm): "Select image file. Pick first corner.
-    Pick other corner or type length. The defining rectangle retains the same
-    aspect (length to width) ratio as the image." The first step is TEXT (the
-    file name), so `points_only` skips it and the first point IS the corner.
-
-    Deliberately NOT aliased to `preview_rectangle` even though the shape code
-    is the same: the committed picture does NOT have the picked rectangle's
-    aspect -- `picture.fit_size` grows it until it reaches the corner, so the
-    rectangle as picked is the honest preview of what the corner MEANS, and
-    `Rectangle`'s docstring says something different about its own corners.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
-    opposite = pts[1] if len(pts) >= 2 else cursor
-    return [rectangle_polyline(plane, pts[0], opposite)]
+    """`Picture`: display-only defining rectangle via required Rust packet ABI."""
+    from .native_preview import picture_defining_corners
+    return picture_defining_corners(points_only(args), cursor, plane)
 
 
 def preview_revolve(args, cursor, plane, resolve=None, cmd=None):

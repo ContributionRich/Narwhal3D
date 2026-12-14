@@ -90,6 +90,8 @@ pub fn classify_tool(name: &str) -> Option<ToolEffectClass> {
         // OURS (aidr): tools added to the API12 catalog after #660 was written.
         "narwhal_loft_input_report" => Some(ToolEffectClass::GeometryRead),
         "narwhal_section_curve_family" => Some(ToolEffectClass::DocumentMutation),
+        // misc2: a draft-only compiler, gated with the other batch authors under Inspect.
+        "narwhal_rail_pipe_design" => Some(ToolEffectClass::DocumentMutation),
         "narwhal_surface_samples" => Some(ToolEffectClass::GeometryRead),
         "narwhal_clearance_report" => Some(ToolEffectClass::GeometryRead),
         "narwhal_curve_detail_page" => Some(ToolEffectClass::GeometryRead),

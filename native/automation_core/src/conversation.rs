@@ -984,6 +984,7 @@ impl Conversation {
                                 | "narwhal_frame"
                                 | "narwhal_curve_samples"
                                 | "narwhal_compare_curves"
+                                | "narwhal_rail_pipe_design"
                                 | "narwhal_pinned_read"
                                 | "narwhal_recipe_lineage"
                                 | "narwhal_surface_net_variation"
@@ -1933,6 +1934,10 @@ impl Conversation {
         }
         if call.name == "narwhal_loft_input_report" {
             return Ok(json!({"kind":"loft_input_report","arguments":call.arguments}));
+        }
+        if call.name == "narwhal_rail_pipe_design" {
+            let output = crate::rail_pipe_design::compile_from_args(&call.arguments)?;
+            return Ok(json!({"kind":"rail_pipe_design","output":output}));
         }
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
@@ -3135,6 +3140,9 @@ pub enum Input {
     /// consumes the native normalized selection.
     ValidateContextPackSelection {
         arguments: Value,
+    },
+    CompileRailPipeDesign {
+        request: crate::rail_pipe_design::RailPipeDesignRequest,
     },
     Activity {
         status: String,
@@ -4448,7 +4456,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 41);
+        assert_eq!(tools.len(), 42);
         assert!(
             tools
                 .iter()

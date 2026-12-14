@@ -98,6 +98,10 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/polygon.rs",
     "native/command_core/src/arc.rs",
     "native/command_core/tests/arc.rs",
+    "native/command_core/src/other_commands/selected_modes.rs",
+    "native/command_core/tests/other_commands_selected_modes.rs",
+    "native/command_core/src/other_commands/history_commands.rs",
+    "native/command_core/tests/other_commands_history_commands.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
@@ -526,6 +530,9 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/preview_compute_mesh_record.rs",
             "native/pure_core/src/preview_compute_mesh_tree.rs",
             "native/pure_core/src/preview_compute_trim_loop_display.rs",
+            "native/pure_core/src/preview_compute_sphere.rs",
+            "native/pure_core/src/preview_compute_angle.rs",
+            "native/pure_core/src/preview_compute_picture.rs",
             "native/pure_core/src/primitive_modes.rs",
             "native/pure_core/src/conic_modes.rs",
             "native/pure_core/src/project_ops.rs",
