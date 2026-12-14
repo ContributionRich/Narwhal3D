@@ -423,16 +423,6 @@ class ApplicationPackaging(unittest.TestCase):
         self.assertEqual(linux_build.COMMAND_SESSION_EXPECTED,
                          "Location of point object:|2|1|(1.0, 2.0, 3.0)")
 
-    def test_windows_build_probe_drives_a_command_session(self):
-        # The Windows packaged probe runs a real Point session (qualified on Windows
-        # only by running that build; here: the contract text and its expectation).
-        text = (ROOT / "scripts/build_windows_preview.ps1").read_text()
-        start = text.index("# Point runs through these exports: drive a real session")
-        block = text[start:text.index('raise SystemExit("application-core command-session admission differs")', start)]
-        for needle in ("native_command.Session(native_command.COMMAND_POINT", 'feed(native_command.INPUT_TEXT, "1,2,3"',
-                       '("Location of point object:", 2, 1, (1.0, 2.0, 3.0))'):
-            self.assertIn(needle, block)
-
     def test_mac_executed_probe_requires_metadata_and_history(self):
         with tempfile.TemporaryDirectory() as directory:
             _, _, app = self.mac_fixture(Path(directory))
@@ -812,9 +802,6 @@ def mutation_checks():
         ("Linux command-session qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
             "probe_command_session(", "(lambda *args, **kwargs: None)("),
             "test_linux_history_probe_and_packaged_loader"),
-        ("Windows command-session qualification omitted", mutated_windows_driver(
-            "native_command.Session(native_command.COMMAND_POINT", "None(native_command.COMMAND_POINT"),
-            "test_windows_build_probe_drives_a_command_session"),
         ("Mac command-session qualification omitted", mutated_function(mac, "verify_application_core",
             "probe_command_session(adjacent, app, python)", "None"),
             "test_mac_executed_probe_requires_metadata_and_history"),

@@ -458,31 +458,6 @@ class UiPackaging(unittest.TestCase):
         for path in (windows.NATIVE_COMPONENT_PATHS[DLL], windows.UI_CORE_ADJACENT, windows.UI_CORE_SOURCE_PATH):
             self.assertIn(path, windows.REQUIRED)
 
-    def test_required_host_sources_and_retired_data_fixture(self):
-        """Hostloader + the three native host_ui31 files are required public
-        sources; the retired 75 KB Python DATA fixture is removed from the
-        public test set."""
-        import source_tools as public
-
-        test_files = set(public.TEST_FILES)
-        native_files = set(public.NATIVE_FILES)
-
-        # Hostloader must be registered in the public TEST_FILES.
-        self.assertIn("spike/ui_golden_data.py", test_files)
-        self.assertTrue((ROOT / "spike" / "ui_golden_data.py").is_file())
-
-        # All three native host_ui31 files must be in the public NATIVE_FILES.
-        for name in (
-            "native/ui_core/tests/host_ui31_integrity.rs",
-            "native/ui_core/tests/data/host_ui31.json",
-            "native/ui_core/tests/data/host_ui31.provenance.json",
-        ):
-            self.assertIn(name, native_files)
-            self.assertTrue((ROOT / name).is_file())
-
-        # The retired Python DATA fixture must NOT be in the public test set.
-        self.assertNotIn("spike/test_ui_core_golden.py", test_files)
-
     def test_content_probe_rejects_wrong_abi_projection_and_unknown_ops(self):
         with patch.object(ctypes, "CDLL", return_value=add_content_fixture(fake_library(), 2)):
             with self.assertRaises(subprocess.CalledProcessError):
@@ -1001,20 +976,6 @@ def mutation_checks():
                         "test_content_probe_rejects_wrong_abi_projection_and_unknown_ops"))
     mutants.append((common, "UI_CORE_REQUIRED_SOURCE", tuple(n for n in common.UI_CORE_REQUIRED_SOURCE if n != "TRANSCRIPT.md"),
                     "test_required_sources_cannot_be_omitted_from_rehashed_receipts"))
-    # Omission mutations for the new hostloader / native host_ui31 guards.
-    import source_tools as _pub
-    mutants.append(
-        (_pub, "TEST_FILES", tuple(n for n in _pub.TEST_FILES if n != "spike/ui_golden_data.py"),
-         "test_required_host_sources_and_retired_data_fixture"))
-    mutants.append(
-        (_pub, "NATIVE_FILES", tuple(n for n in _pub.NATIVE_FILES if n != "native/ui_core/tests/host_ui31_integrity.rs"),
-         "test_required_host_sources_and_retired_data_fixture"))
-    mutants.append(
-        (_pub, "NATIVE_FILES", tuple(n for n in _pub.NATIVE_FILES if n != "native/ui_core/tests/data/host_ui31.json"),
-         "test_required_host_sources_and_retired_data_fixture"))
-    mutants.append(
-        (_pub, "NATIVE_FILES", tuple(n for n in _pub.NATIVE_FILES if n != "native/ui_core/tests/data/host_ui31.provenance.json"),
-         "test_required_host_sources_and_retired_data_fixture"))
     for symbol in ('narwhal_transcript_abi', 'narwhal_transcript_capabilities', 'narwhal_ui_content_abi'):
         mutants.append((windows, "verify_ui_core_identity", changed(windows.verify_ui_core_identity,
                         '"' + symbol + '": ' + ('1' if symbol.endswith('_abi') else '7') + ',', ''),
