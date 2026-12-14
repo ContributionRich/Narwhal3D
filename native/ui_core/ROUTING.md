@@ -60,6 +60,16 @@ Why a separate modal ABI and not route ABI 2: route ABI 1 is a stateless, fixed
 list and the guard has handle lifetime. Separate ABIs version independently, and
 the console path stays unchanged.
 
+## Host-integrated: pointer claim order, shell-chrome & pending-menu release (pointer ABI 1, #365)
+
+`narwhal_ui_pointer_abi` (returns `1`) and `narwhal_ui_pointer_plan` extend
+`routing.rs` / `modal_ffi.rs` with stateless ordered pointer-routing plans across
+four phases: `TitleDoubleClick` (0), `ShellChrome` (1), `ModalPointer` (2), and
+`ToolScroll` (3). Python snapshots which chrome/viewport hit rects contain the
+pointer into a 37-bit `PTR_*` bitmask (`shell_input.pointer_bits`), calls
+`shell_input.pointer_plan`, and executes the returned ordered stages (up to 12,
+ending at a terminal stage). A missing export or ABI mismatch fails closed.
+
 ## Known finding (documented, deliberately not fixed)
 
 The console head's Esc (ui.py:9473) returns before

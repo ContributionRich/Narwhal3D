@@ -205,6 +205,8 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_orbit_pivot_abi',
  'narwhal_ui_orbit_pivot_resolve',
  'narwhal_ui_orbit_pivot_step',
+ 'narwhal_ui_pointer_abi',
+ 'narwhal_ui_pointer_plan',
  'narwhal_ui_rebuild_popup_abi',
  'narwhal_ui_rebuild_popup_call',
  'narwhal_ui_rebuild_popup_create',
@@ -326,6 +328,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/selection_gesture_trace.provenance.json",
     "tests/data/layers_panel_golden.json",
     "tests/data/layers_panel_golden.provenance.json",
+    "tests/data/pointer_plan_golden.json",
+    "tests/data/pointer_plan_golden.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -521,6 +525,10 @@ lib.narwhal_ui_layers_panel_abi.argtypes = []
 lib.narwhal_ui_layers_panel_abi.restype = c.c_uint32
 if lib.narwhal_ui_layers_panel_abi() != 1:
     raise RuntimeError("ui-core layers_panel ABI mismatch")
+lib.narwhal_ui_pointer_abi.argtypes = []
+lib.narwhal_ui_pointer_abi.restype = c.c_uint32
+if lib.narwhal_ui_pointer_abi() != 1:
+    raise RuntimeError("ui-core pointer ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:

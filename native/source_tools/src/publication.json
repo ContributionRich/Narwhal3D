@@ -837,6 +837,8 @@
       "native/ui_core/src/rebuild_popup_tests.rs",
       "native/ui_core/tests/data/rebuild_popup_golden.json",
       "native/ui_core/tests/data/rebuild_popup_golden.provenance.json",
+      "native/ui_core/tests/data/pointer_plan_golden.json",
+      "native/ui_core/tests/data/pointer_plan_golden.provenance.json",
       "narwhal3d/native_curve_pass.py",
       "spike/test_ui_curve_pass.py",
       "native/ui_core/src/library_panel.rs",

@@ -141,6 +141,17 @@ uint32_t narwhal_ui_modal_guard(uint64_t handle, uint32_t op, const uint8_t *key
     size_t key_len, const uint8_t *value, size_t value_len, const uint8_t *names,
     size_t names_len, uint32_t flags, uint64_t *out);
 
+/* Pointer plan ABI 1 (#365): stateless ordered pointer-claim plan for title
+ * double-click (phase 0), shell chrome (phase 1), modal pointer cascade (phase 2),
+ * and tool scroll (phase 3). hits is a 37-bit PTR_* mask. Writes count (1..=12)
+ * NarwhalModalStage entries; capacity >= 12. Status: 0 OK, 1 argument/aliasing,
+ * 3 capacity < 12 (nothing written). */
+uint32_t narwhal_ui_pointer_abi(void);
+uint32_t narwhal_ui_pointer_plan(uint32_t phase, const uint8_t *key, size_t key_len,
+    const uint8_t *value, size_t value_len, const uint32_t *unicode,
+    size_t unicode_len, const uint32_t *ascii, size_t ascii_len, uint32_t flags,
+    uint64_t hits, NarwhalModalStage *output, size_t capacity, size_t *count);
+
 /* Glyph ABI 1: stateless bounded batch panel glyph triangle construction.
  * Limits: <= 4096 specs, <= 65536 points, <= 1024 segments, <= 262144 vertices,
  * finite coordinates with |v| <= 1e12, nonnegative r/size/width.

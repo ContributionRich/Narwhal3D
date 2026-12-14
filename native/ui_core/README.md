@@ -230,7 +230,8 @@ Content/menu ownership adds `narwhal_ui_content_abi` and
 Command-line modal routing adds `narwhal_ui_route_abi` and
 `narwhal_ui_route_console` (route ABI1) and the modal owner plan/release guard add
 `narwhal_ui_modal_abi`, `narwhal_ui_modal_plan`, `narwhal_ui_modal_guard` (modal ABI1,
-[ROUTING.md](ROUTING.md)), and batch panel glyph geometry adds
+[ROUTING.md](ROUTING.md)), pointer-claim / shell-chrome / pending-menu routing adds
+`narwhal_ui_pointer_abi`, `narwhal_ui_pointer_plan` (pointer ABI1, `#365`), and batch panel glyph geometry adds
 `narwhal_ui_glyph_abi`, `narwhal_ui_glyph_batch`, `narwhal_ui_glyph_bounds`
 (glyph ABI1), and bounded command-bar layout & immutable revisioned draw/hit-test
 snapshots add `narwhal_ui_cmdbar_abi`, `narwhal_ui_cmdbar_apply`,
@@ -263,7 +264,8 @@ floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
 `narwhal_ui_group_candidates_v1`, `narwhal_ui_trim_excluded_v1` (selection-gesture ABI1,
 `#385`), and Layers panel layout/scroll/filter/interaction add
 `narwhal_ui_layers_panel_abi`, `narwhal_ui_layers_panel_layout`, `narwhal_ui_layers_panel_hit`,
-`narwhal_ui_layers_panel_filter`, `narwhal_ui_layers_panel_interact` (layers-panel ABI1, `#374`): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
+`narwhal_ui_layers_panel_filter`, `narwhal_ui_layers_panel_interact` (layers-panel ABI1, `#374`), and left-press claim order, shell-chrome pointer events and pending-menu release add
+`narwhal_ui_pointer_abi` and its plan export (pointer ABI1, `#365`): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

@@ -154,6 +154,8 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/report_panel_tests.rs",
     "native/ui_core/tests/data/report_panel_golden.json",
     "native/ui_core/tests/data/report_panel_golden.provenance.json",
+    "native/ui_core/tests/data/pointer_plan_golden.json",
+    "native/ui_core/tests/data/pointer_plan_golden.provenance.json",
     "spike/test_ui_curve_pass.py",
     "native/ui_core/src/library_panel.rs",
     "native/ui_core/src/library_panel_ffi.rs",
