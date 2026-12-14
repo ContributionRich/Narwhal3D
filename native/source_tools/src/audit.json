@@ -293,6 +293,7 @@
       "native/automation_core/src/box_action.rs",
       "native/automation_core/src/candidate_diff.rs",
       "native/automation_core/src/capability_manifest.rs",
+      "native/automation_core/src/context_pack.rs",
       "native/automation_core/src/catalog.rs",
       "native/automation_core/src/clarified_parameters.rs",
       "native/automation_core/src/clearance_report.rs",

@@ -96,7 +96,7 @@ fn fixture(name: &str) -> Value {
 #[test]
 fn all_original_abi_calls_have_actual_producer_and_identity_evidence() {
     let cases = fixture("cases.json");
-    assert_eq!(cases.as_array().unwrap().len(), 19);
+    assert_eq!(cases.as_array().unwrap().len(), 20);
     assert_eq!(
         cases
             .as_array()
@@ -104,7 +104,7 @@ fn all_original_abi_calls_have_actual_producer_and_identity_evidence() {
             .iter()
             .map(|c| c["calls"].as_array().unwrap().len())
             .sum::<usize>(),
-        411
+        417
     );
     for c in cases.as_array().unwrap() {
         let got=rpc(json!({"op":"pure_probe","root":root(),"library":library(),"name":c["name"],"expected_identity":c["identity"]})).unwrap();
