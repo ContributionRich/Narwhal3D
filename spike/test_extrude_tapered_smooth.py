@@ -636,6 +636,34 @@ class TestTaperedSmoothProductionReplay(unittest.TestCase):
         self.assertFalse(occt.is_airtight(shell))
         self.assertLess(_seam_continuity(shell)[1], 1e-9)
 
+    def test_bridge_records_smooth_recipe_and_rehydrates_after_3dm_reload(self):
+        sys.path.insert(0, str(ROOT))
+        from narwhal3d import bridge, kernel
+        from narwhal3d.kernel import occt_backend as occt
+
+        pts = [r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0), r3.Point3d(10, 10, 0),
+               r3.Point3d(0, 10, 0), r3.Point3d(0, 0, 0)]
+        profile = r3.PolylineCurve(pts)
+        solid = bridge.extrude_curve(profile, 5.0, direction=(0.0, 0.0, 1.0), solid=True,
+                                     draft_deg=5.0, corners="Smooth")
+        recipe = kernel.recipe_of(solid)
+        self.assertEqual(recipe.get("corners"), "Smooth")
+        live = kernel.master_of(solid) or occt.from_recipe(recipe)
+        self.assertEqual(dict(occt.face_types(live)), {"BSPLINE": 4, "PLANE": 6})
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "smooth.3dm")
+            f3 = r3.File3dm()
+            f3.Objects.AddBrep(solid)
+            f3.Write(path, 8)
+            geoms = [o.Geometry for o in r3.File3dm.Read(path).Objects]
+            kernel.forget_masters()
+            self.assertEqual(bridge.rehydrate_document(geoms), (1, 0))
+            back = kernel.master_of(geoms[0])
+            self.assertIsNotNone(back)
+            self.assertEqual(dict(occt.face_types(back)), {"BSPLINE": 4, "PLANE": 6})
+            self.assertAlmostEqual(occt.volume(back), occt.volume(live), delta=1e-9)
+            self.assertLess(_seam_continuity(back)[1], 1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()
