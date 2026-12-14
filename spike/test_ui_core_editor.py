@@ -40,6 +40,7 @@ np = _load(PKG.__name__ + ".native_popup", "narwhal3d/native_popup.py")
 cb = _load("_ui_smoke_cb", "narwhal3d/native_cmdbar.py")
 cp = _load("_ui_smoke_cp", "narwhal3d/native_completion_layout.py")
 tm = _load("_ui_smoke_tm", "narwhal3d/native_text_layout.py")
+lp = _load(PKG.__name__ + ".native_layers_panel", "narwhal3d/native_layers_panel.py")
 po, pd = patch.object, patch.dict
 
 
@@ -219,7 +220,7 @@ class UiCoreHostAdapterSmokeTests(unittest.TestCase):
         names = {"layer_rename_begin", "layer_rename_editing", "layer_rename_cancel", "layer_rename_key"}
         nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
         eq(len(nodes), len(names))
-        ns = dict(textfield=tf, _layer_edit=None, _tag_redraw_bands=lambda: None)
+        ns = dict(textfield=tf, _layers_panel=lp, _layer_edit=None, _tag_redraw_bands=lambda: None)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "ui.py:layer", "exec"), ns)
         self.assertTrue(ns["layer_rename_begin"]("Original"))
         lf = ns["_layer_edit"]["field"]
