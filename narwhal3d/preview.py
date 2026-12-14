@@ -1106,16 +1106,6 @@ def preview_handlecurve(args, cursor, plane, cmd=None):
     return guides + ([curve] if curve else [])
 
 
-def _quadratic_preview(p0, p1, p2):
-    points = []
-    for index in range(65):
-        t = index / 64.0
-        s = 1.0 - t
-        points.append(tuple(s * s * p0[k] + 2.0 * s * t * p1[k] + t * t * p2[k]
-                            for k in range(3)))
-    return points
-
-
 def preview_catenary(args, cursor, plane, cmd=None):
     """Display-only catenary preview; required Rust owns sag solving and sampling."""
     from .native_preview import catenary
@@ -1227,45 +1217,10 @@ def preview_parabola(args, cursor, plane, cmd=None):
         return []
     if len(points) < 2:
         return [points + [tuple(cursor)]]
-    end = tuple(cursor)
+    from .native_preview import parabola
     construction = getattr(cmd, "_construction", "Focus")
-    if construction == "Vertex":
-        vertex, focus = points[:2]
-        axis = _unit3(_sub(focus, vertex))
-        if axis is None:
-            return [[vertex, focus, end]]
-        a = _length(_sub(focus, vertex))
-    else:
-        focus, direction = points[:2]
-        axis = _unit3(_sub(direction, focus))
-        if axis is None:
-            return [[focus, direction, end]]
-        delta = _sub(end, focus)
-        x = dot(delta, axis)
-        transverse = _sub(delta, tuple(x * axis[k] for k in range(3)))
-        y = _length(transverse)
-        a = (-x + math.sqrt(x * x + y * y)) / 2.0
-        if a <= 1e-12:
-            return [[focus, direction, end]]
-        vertex = tuple(focus[k] - a * axis[k] for k in range(3))
-    delta = _sub(end, vertex)
-    axial = dot(delta, axis)
-    transverse_vector = _sub(delta, tuple(axial * axis[k] for k in range(3)))
-    transverse = _length(transverse_vector)
-    side = _unit3(transverse_vector)
-    if side is None or a <= 1e-12:
-        return [[vertex, end]]
-    axial = transverse * transverse / (4.0 * a)
-    endpoint = tuple(vertex[k] + axial * axis[k] + transverse * side[k]
-                     for k in range(3))
-    u = transverse / (2.0 * a)
-    if bool(getattr(cmd, "opt", {}).get("Half")):
-        control = tuple(vertex[k] + a * u * side[k] for k in range(3))
-        return [_quadratic_preview(vertex, control, endpoint)]
-    other = tuple(vertex[k] + axial * axis[k] - transverse * side[k]
-                  for k in range(3))
-    middle = tuple(vertex[k] - axial * axis[k] for k in range(3))
-    return [_quadratic_preview(other, middle, endpoint)]
+    return parabola(points[0], points[1], tuple(cursor), 64, vertex_first=construction == "Vertex",
+                    half=bool(getattr(cmd, "opt", {}).get("Half")))
 
 
 def preview_conic(args, cursor, plane, cmd=None):
@@ -1338,30 +1293,8 @@ def preview_conic(args, cursor, plane, cmd=None):
         start, apex, end = points[:3]
     else:
         start, end, apex = points[:3]
-    q = tuple(cursor)
-    v0, v1, v2 = _sub(apex, start), _sub(end, start), _sub(q, start)
-    d00, d01, d11 = dot(v0, v0), dot(v0, v1), dot(v1, v1)
-    denominator = d00 * d11 - d01 * d01
-    if abs(denominator) <= 1e-18:
-        return [[start, apex, end]]
-    l1 = (d11 * dot(v2, v0) - d01 * dot(v2, v1)) / denominator
-    l2 = (d00 * dot(v2, v1) - d01 * dot(v2, v0)) / denominator
-    l0 = 1.0 - l1 - l2
-    if min(l0, l1, l2) <= 0.0:
-        return [[start, apex, end]]
-    root0, root2 = math.sqrt(l0), math.sqrt(l2)
-    through_t = root2 / (root0 + root2)
-    base = 2.0 * through_t * (1.0 - through_t)
-    full = (1.0 - through_t) ** 2 / l0
-    weight = l1 * full / base
-    curve = []
-    for index in range(65):
-        t = index / 64.0
-        s = 1.0 - t
-        divisor = s * s + 2.0 * weight * s * t + t * t
-        curve.append(tuple((s * s * start[k] + 2.0 * weight * s * t * apex[k]
-                            + t * t * end[k]) / divisor for k in range(3)))
-    return [[start, apex, end], curve]
+    from .native_preview import conic
+    return conic(start, apex, end, tuple(cursor), 64)
 
 
 def preview_helix(args, cursor, plane, cmd=None):

@@ -5345,6 +5345,39 @@
       },
       "issue": 0,
       "note": "Gate 32 prev2. The display-only arc samplers of Arc (three-point and Center routes) and Parabola's Default stand-in moved to the pure_core preview sampler. A randomized differential of 400,000 cases against the deleted Python bodies matched bit for bit (Linux glibc); a frozen 13-case corpus captured from the originals replays through the C ABI. The host keeps only construction lines that reuse the caller's pick objects. Nonfinite picks are now refused by name instead of drawing NaN. bytes MEASURED as the two definitions at a422ed51."
+    },
+    {
+      "id": "preview-parabola-conic-sampling",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_parabola (geometry body)",
+        "preview_conic (unconstrained weight solve and sampling)",
+        "_quadratic_preview"
+      ],
+      "bytes": 2929,
+      "native_adapter": "narwhal3d/native_preview.py parabola / conic",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs narwhal_pure_core_preview_sample_v1 op 9 (parabola, flags vertex/half) and op 10 (three-point rational conic)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_parabola and the unconstrained preview_conic branch keep only pick extraction and option routing, then call native_preview.parabola / conic, which refuse a missing or stale library and nonfinite input by name",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_arc_frozen.rs",
+          "native/pure_core/tests/data/preview_conics_frozen.tsv",
+          "spike/test_parabola.py",
+          "spike/test_parabola3pt.py",
+          "spike/test_conic.py",
+          "spike/test_conic_modes.py"
+        ],
+        "mutants": [
+          "focus-route vertex offset sign (-x -> x): parabolas_and_conics_match_retired_python_bits_through_c_abi RED",
+          "Half flag inverted: both parabola tests RED",
+          "conic inside test drops l2: parabola_and_conic_shapes_and_refusals RED",
+          "op 9 accepts flags > 3: parabola_and_conic_shapes_and_refusals RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. A 900,000-case randomized differential (parabola Focus/Vertex x Half, conic inside/outside, apex-first both ways) against the deleted Python matched bit for bit on Linux glibc; 25 frozen cases replay through the C ABI. CPython (1-t)**2 is kept as libm pow with an opaque exponent (the x*x mutant is equivalent on the measured inputs). bytes MEASURED as the deleted lines of narwhal3d/preview.py."
     }
   ]
 }

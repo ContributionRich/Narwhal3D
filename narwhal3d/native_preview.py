@@ -218,7 +218,8 @@ def _sample(op, data, segments, flags=0):
     values = array.array("d", data)
     # Buffer sizing is host marshalling, not sampling. Bound before allocating.
     capacity = (15 if op == 6 else (n + 1) * 9 if op == 5 else
-                (n + 1) * 3 + 6 if op == 4 else (n + 2) * 3 if op == 8 else (n + 1) * 3)
+                (n + 1) * 3 + 6 if op == 4 else (n + 2) * 3 if op == 8 else
+                (n + 1) * 3 + 9 if op == 10 else (n + 1) * 3)
     output = array.array("d", bytes(capacity * 8))
     meta = Metadata()
     code = fn(op, (C.c_double * len(values)).from_buffer(values), len(values),
@@ -278,6 +279,17 @@ def arc_about(center, start, cursor, zaxis, segments):
     if not rows:
         return None
     return [] if len(rows[0]) == 2 else rows[0]
+
+
+def parabola(p0, p1, end, segments, *, vertex_first=False, half=False):
+    """Parabola preview rows from (focus, direction) or (vertex, focus) to `end`."""
+    return _sample(9, _point(p0) + _point(p1) + _point(end), segments,
+                   (1 if vertex_first else 0) | (2 if half else 0))
+
+
+def conic(start, apex, end, through, segments):
+    """Control polygon, then the rational conic through `through` when it is inside."""
+    return _sample(10, _point(start) + _point(apex) + _point(end) + _point(through), segments)
 
 
 def picked_ellipse(points, cursor, segments):

@@ -162,8 +162,99 @@ fn arc_about(center: Point, start: Point, cursor: Point, z: Point, n: usize) -> 
         })
         .collect()]
 }
+fn unit(v: Point) -> Option<Point> {
+    let l = py_length(v);
+    (l > 1e-12).then(|| v.map(|c| c / l))
+}
+fn quadratic(p0: Point, p1: Point, p2: Point, n: usize) -> Vec<Point> {
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let s = 1.0 - t;
+            std::array::from_fn(|k| s * s * p0[k] + 2.0 * s * t * p1[k] + t * t * p2[k])
+        })
+        .collect()
+}
+/// Parabola preview from (focus, direction) or, with flags bit 0, (vertex, focus), to
+/// the end point; flags bit 1 draws the half parabola. Arithmetic order is the
+/// retired Python `preview.preview_parabola`.
+fn parabola(p0: Point, p1: Point, end: Point, n: usize, flags: u32) -> Vec<Vec<Point>> {
+    let (vertex, axis, a) = if flags & 1 != 0 {
+        let Some(axis) = unit(sub(p1, p0)) else {
+            return vec![vec![p0, p1, end]];
+        };
+        (p0, axis, py_length(sub(p1, p0)))
+    } else {
+        let Some(axis) = unit(sub(p1, p0)) else {
+            return vec![vec![p0, p1, end]];
+        };
+        let delta = sub(end, p0);
+        let x = dot(delta, axis);
+        let y = py_length(sub(delta, axis.map(|c| x * c)));
+        let a = (-x + (x * x + y * y).sqrt()) / 2.0;
+        if a <= 1e-12 {
+            return vec![vec![p0, p1, end]];
+        }
+        (std::array::from_fn(|k| p0[k] - a * axis[k]), axis, a)
+    };
+    let delta = sub(end, vertex);
+    let axial = dot(delta, axis);
+    let tv = sub(delta, axis.map(|c| axial * c));
+    let transverse = py_length(tv);
+    let Some(side) = unit(tv) else {
+        return vec![vec![vertex, end]];
+    };
+    if a <= 1e-12 {
+        return vec![vec![vertex, end]];
+    }
+    let axial = transverse * transverse / (4.0 * a);
+    let endpoint = std::array::from_fn(|k| vertex[k] + axial * axis[k] + transverse * side[k]);
+    let u = transverse / (2.0 * a);
+    if flags & 2 != 0 {
+        let control = std::array::from_fn(|k| vertex[k] + a * u * side[k]);
+        return vec![quadratic(vertex, control, endpoint, n)];
+    }
+    let other = std::array::from_fn(|k| vertex[k] + axial * axis[k] - transverse * side[k]);
+    let middle = std::array::from_fn(|k| vertex[k] - axial * axis[k]);
+    vec![quadratic(other, middle, endpoint, n)]
+}
+/// Rational quadratic conic start -> end with apex control through the cursor
+/// (barycentric weight solve), after the control polygon. Arithmetic order is the
+/// retired Python `preview.preview_conic` unconstrained branch.
+fn conic(start: Point, apex: Point, end: Point, q: Point, n: usize) -> Vec<Vec<Point>> {
+    let polygon = vec![start, apex, end];
+    let (v0, v1, v2) = (sub(apex, start), sub(end, start), sub(q, start));
+    let (d00, d01, d11) = (dot(v0, v0), dot(v0, v1), dot(v1, v1));
+    let den = d00 * d11 - d01 * d01;
+    if den.abs() <= 1e-18 {
+        return vec![polygon];
+    }
+    let l1 = (d11 * dot(v2, v0) - d01 * dot(v2, v1)) / den;
+    let l2 = (d00 * dot(v2, v1) - d01 * dot(v2, v0)) / den;
+    let l0 = 1.0 - l1 - l2;
+    if l0.min(l1).min(l2) <= 0.0 {
+        return vec![polygon];
+    }
+    let (r0, r2) = (l0.sqrt(), l2.sqrt());
+    let tt = r2 / (r0 + r2);
+    let base = 2.0 * tt * (1.0 - tt);
+    let full = (1.0 - tt).powf(std::hint::black_box(2.0)) / l0;
+    let w = l1 * full / base;
+    let curve = (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let s = 1.0 - t;
+            let div = s * s + 2.0 * w * s * t + t * t;
+            std::array::from_fn(|k| {
+                (s * s * start[k] + 2.0 * w * s * t * apex[k] + t * t * end[k]) / div
+            })
+        })
+        .collect();
+    vec![polygon, curve]
+}
 /// Operations: 1 circle, 2 ring, 3 polygon, 4 picked ellipse, 5 ellipsoid,
-/// 6 rectangle in host callback coordinates, 7 three-point arc, 8 centre arc.
+/// 6 rectangle in host callback coordinates, 7 three-point arc, 8 centre arc,
+/// 9 parabola (flags: vertex construction, half), 10 three-point conic.
 /// `flags` is inscribed/stage count.
 pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>>, i32> {
     let expected = match op {
@@ -174,6 +265,8 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         6 => 6,
         7 => 9,
         8 => 12,
+        9 => 9,
+        10 => 12,
         _ => return Err(-2),
     };
     if d.len() != expected || !d.iter().all(|v| v.is_finite()) {
@@ -182,7 +275,9 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
     if op != 6 && !(1..=MAX_SEGMENTS).contains(&n) {
         return Err(-2);
     }
-    if (matches!(op, 1 | 2 | 6..=8) && flags != 0) || (op == 6 && n != 0) {
+    if ((matches!(op, 1 | 2 | 6..=8 | 10) && flags != 0) || (op == 9 && flags > 3))
+        || (op == 6 && n != 0)
+    {
         return Err(-2);
     }
     let c = point(d, 0);
@@ -293,6 +388,8 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         }
         7 => arc_through(c, point(d, 3), point(d, 6), n),
         8 => arc_about(c, point(d, 3), point(d, 6), point(d, 9), n),
+        9 => parabola(c, point(d, 3), point(d, 6), n, flags),
+        10 => conic(c, point(d, 3), point(d, 6), point(d, 9), n),
         _ => unreachable!(),
     };
     if rows.iter().flatten().flatten().any(|v| !v.is_finite()) {

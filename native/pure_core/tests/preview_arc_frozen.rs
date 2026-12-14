@@ -138,3 +138,66 @@ fn arc_shapes_and_refusals() {
         assert!(out.iter().all(|v| *v == -7.0));
     }
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn parabolas_and_conics_match_retired_python_bits_through_c_abi() {
+    let mut seen = 0;
+    for line in include_str!("data/preview_conics_frozen.tsv").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        let (op, flags): (u32, u32) = (f[0].parse().unwrap(), f[1].parse().unwrap());
+        let d: Vec<f64> = hex_list(f[2]).into_iter().map(f64::from_bits).collect();
+        let lengths: Vec<usize> = f[3].split(',').map(|v| v.parse().unwrap()).collect();
+        let bits = hex_list(f[4]);
+        let (code, meta, out) = run(op, &d, 64, flags, bits.len());
+        assert_eq!(code, 0, "op {op} flags {flags}");
+        assert_eq!(&meta.lengths[..meta.rows], &lengths[..]);
+        let got: Vec<u64> = out[..bits.len()].iter().map(|v| v.to_bits()).collect();
+        assert_eq!(got, bits, "op {op} flags {flags} data {d:?}");
+        seen += 1;
+    }
+    assert_eq!(seen, 25);
+}
+
+#[test]
+fn parabola_and_conic_shapes_and_refusals() {
+    // Vertex (0,0,0), focus (0,1,0): y = x^2 / 4, symmetric about the axis.
+    let (code, meta, out) = run(9, &[0., 0., 0., 0., 1., 0., 2., 1., 0.], 64, 1, 195);
+    assert_eq!((code, meta.rows, meta.lengths[0]), (0, 1, 65));
+    for p in out.chunks_exact(3) {
+        assert!((p[1] - p[0] * p[0] / 4.0).abs() < 1e-12, "{p:?}");
+    }
+    assert_eq!((out[0], out[192]), (-2.0, 2.0));
+    // Half: starts at the vertex.
+    let (_, _, half) = run(9, &[0., 0., 0., 0., 1., 0., 2., 1., 0.], 64, 3, 195);
+    assert_eq!(&half[..3], &[0., 0., 0.]);
+    // Conic through an inside point passes through it; outside: polygon only.
+    let q = [1.0, 0.5, 0.0];
+    let d = [0., 0., 0., 1., 2., 0., 2., 0., 0., q[0], q[1], q[2]];
+    let (code, meta, out) = run(10, &d, 64, 0, 204);
+    assert_eq!(
+        (code, meta.rows, meta.lengths[..2].to_vec()),
+        (0, 2, vec![3, 65])
+    );
+    let best = out[9..]
+        .chunks_exact(3)
+        .map(|p| (p[0] - q[0]).hypot(p[1] - q[1]))
+        .fold(f64::MAX, f64::min);
+    assert!(best < 0.02, "{best}");
+    // Beyond the end-side edge only (l2 < 0 while l0, l1 > 0): polygon only.
+    let mut beyond = d;
+    beyond[9..11].copy_from_slice(&[0.5, 1.5]);
+    let (code, meta, _) = run(10, &beyond, 64, 0, 204);
+    assert_eq!((code, meta.rows), (0, 1));
+    let mut outside = d;
+    outside[10] = 5.0;
+    let (code, meta, _) = run(10, &outside, 64, 0, 204);
+    assert_eq!((code, meta.rows), (0, 1));
+    for (op, flags) in [(9, 4), (10, 1)] {
+        let (code, meta, _) = run(op, &d[..if op == 9 { 9 } else { 12 }], 64, flags, 204);
+        assert_eq!((code, meta), (-2, Metadata::default()));
+    }
+}
