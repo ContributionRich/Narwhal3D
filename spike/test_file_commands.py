@@ -3,6 +3,7 @@
 A scripted file-dialog backend records each interaction so tests can assert both the
 resulting native documents and whether a dialog or command-line prompt was requested.
 """
+import math
 import os
 import runpy
 import shutil
@@ -555,15 +556,23 @@ def run():
               f"exists={os.path.exists(a002)} objs={objects_in(a002)} msg={last()!r}")
         reopened_a002 = _ndoc.load_model(a002)
         _ndoc.commit_masters(reopened_a002)
+        # A Cylinder is a natively analytic rhino3dm brep (ANALYTIC + recipe), not an
+        # OCCT master/proxy pair: measure the reopened document geometry itself, replayed
+        # exactly from its recorded recipe, against the closed form pi r^2 h.
+        from narwhal3d import bridge as _bridge
         exact_objs = [o for o in reopened_a002.file.Objects
-                      if _kernel.representation_of(o.Geometry) == _kernel.ANALYTIC_MASTER]
-        cyl_master = _kernel.master_of(exact_objs[0].Geometry) if exact_objs else None
-        cyl_faces = _occt.face_types(cyl_master) if cyl_master is not None else {}
+                      if _kernel.representation_of(o.Geometry) == _kernel.ANALYTIC
+                      and isinstance(o.Geometry, r3.Brep)]
+        cyl_shape = _bridge._occt_operand(exact_objs[0].Geometry) if exact_objs else None
+        cyl_faces = _occt.face_types(cyl_shape) if cyl_shape is not None else {}
+        cyl_volume = _occt.volume(cyl_shape) if cyl_shape is not None else -1.0
         check(len(exact_objs) == 1
-              and cyl_master is not None
-              and cyl_faces == {"CYLINDER": 1, "PLANE": 2},
-              "reopened A 002.narwhal preserves exact cylinder master ({CYLINDER: 1, PLANE: 2})",
-              f"count={len(exact_objs)} faces={cyl_faces!r}")
+              and len(exact_objs[0].Geometry.Faces) == 3
+              and cyl_faces == {"CYLINDER": 1, "PLANE": 2}
+              and abs(cyl_volume - math.pi * 25.0 * 10.0) < 1e-9 * cyl_volume
+              and _occt.is_airtight(cyl_shape),
+              "reopened A 002.narwhal keeps the exact cylinder ({CYLINDER: 1, PLANE: 2}, vol pi*r^2*h)",
+              f"count={len(exact_objs)} faces={cyl_faces!r} vol={cyl_volume!r}")
         check(app_state.doc_path == a001 and app_state.model.path == a001,
               "IncrementalSave leaves doc_path and model.path at A 001.narwhal",
               f"doc_path={app_state.doc_path!r} model.path={app_state.model.path!r}")

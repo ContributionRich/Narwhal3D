@@ -37,8 +37,10 @@ def _registry():
     return frozenset(commands.COMMANDS)
 
 
-data = _load()
+# The app registers every provider (state.py) before ui.py imports the menu data;
+# load in that order so menu rows see the same registry the live app does.
 registered = _registry()
+data = _load()
 with open(os.path.join(ROOT, "native/command_core/tests/data/command_registry_final.tsv"),
           encoding="utf-8") as catalog_file:
     catalog_keys = [line.split("\t", 1)[0] for line in catalog_file.read().splitlines()
@@ -187,7 +189,7 @@ def _():
         for tab in data.toolbar_data.TABS for record in tab["buttons"]
         if record.get("command")
     }
-    assert len(todos) == 360, len(todos)
+    assert len(todos) == 359, len(todos)
     assert EXPECTED_SERVICE_TODOS <= payloads
     assert toolbar_commands - registered <= payloads
     for menu, label, command in todos:
