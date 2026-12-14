@@ -2838,27 +2838,17 @@ class LineCmd(Command):
         return f"Created {display_name}", True
 
 
-def _registry_revision(ctx, *, after=None):
+def _registry_revision(ctx):
     """The document object-registry revision a native command effect is bound to.
 
     With the native document adapter enabled, pending host changes are captured first
     (the same copy-on-write Undo snapshot `note_change` takes). Otherwise the Undo
     capture right before a native edit would advance the revision past the one the
     effect was bound to, and the adapter's claim would correctly refuse it as stale.
-
-    When `after` is given (resolving a completed host-side creation) and a lightweight
-    test context does not publish an object registry advancing past `after`, return
-    `after + 1` so `command_core` accepts APPLIED while real registry-backed contexts
-    report their actual advanced revision.
     """
-    model = getattr(ctx, "model", None)
-    fn = getattr(model, "object_registry_revision", None)
-    if fn is None:
-        return 0 if after is None else after + 1
     if native_document_adapter.configured():
-        model.snapshot()
-    rev = int(fn()["revision"])
-    return after + 1 if after is not None and rev <= after else rev
+        ctx.model.snapshot()
+    return int(ctx.model.object_registry_revision()["revision"])
 
 
 def _published_revision(ctx):
@@ -2991,7 +2981,7 @@ class PointCmd(_NativeCreationCommand):
             return self._apply_native(ctx, session, reply)
         _, display_name = ctx.add_geometry(bridge.make_point(reply.point), "Point")
         return session.resolve(reply, native_command.APPLIED,
-                               _registry_revision(ctx, after=reply.effect_revision),
+                               _published_revision(ctx),
                                display_name).message
 
     @staticmethod
@@ -4334,7 +4324,7 @@ class BoxCmd(_NativeCreationCommand):
         geom = bridge.make_box(c1, c2, h_pt[0], cplane.CPlane(origin, xaxis, yaxis))
         _, display_name = ctx.add_geometry(geom, "Box")
         return session.resolve(reply, native_command.APPLIED,
-                               _registry_revision(ctx, after=reply.effect_revision),
+                               _published_revision(ctx),
                                display_name).message
 
 
