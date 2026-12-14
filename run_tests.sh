@@ -611,7 +611,7 @@ if command -v cargo >/dev/null 2>&1; then
     run "AI sustained lifecycle" "$PYTHON" spike/test_ai_sustained_lifecycle.py --library "$AUTOMATION_LIBRARY"
     run "AI UI orchestration" "$PYTHON" spike/test_ai_ui_workflow.py --library "$AUTOMATION_LIBRARY"
     # The finished review drivers discover this exact source-qualified target.
-    AI_REVIEW_TARGET="/tmp/narwhal3d-ai-sustained-v4"
+    AI_REVIEW_TARGET="/var/tmp/narwhal3d-ai-sustained-v4"
     run "AI accepted-review native fixture" "$PYTHON" spike/test_ai_accepted_review_native.py --target-dir "$AI_REVIEW_TARGET" --build --self-test
     run "AI accepted-review actual publisher" "$PYTHON" spike/test_ai_v5_publisher.py --target-dir "$AI_REVIEW_TARGET"
     run "AI visible-review presentation + mutations" "$PYTHON" spike/test_ai_v7_presentation.py
@@ -1238,7 +1238,7 @@ for suite in "${BLENDER_SUITES[@]}"; do
     if ((gate_index % 32 == 0)); then
         gate_uses=""
         ((gate_index > 0)) || gate_uses="--uses repo-tmp"
-        gate_group "blender-$((gate_index / 32 + 1))" --after native-products,ui-core,observer $gate_uses
+        gate_group "blender-$((gate_index / 32 + 1))" --after native-products,ui-core,observer,automation-core $gate_uses
     fi
     gate_index=$((gate_index + 1))
     run "$suite" "$BLENDER" -b --factory-startup --python-exit-code 1 --python "$suite"

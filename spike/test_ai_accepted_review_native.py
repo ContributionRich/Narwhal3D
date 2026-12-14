@@ -41,7 +41,9 @@ from unittest.mock import patch
 
 from test_automation_native import ROOT, CRATE, compile_command, checked
 
-TARGET = Path('/tmp/narwhal3d-ai-sustained-v4')
+# Disk-backed, not tmpfs: tmpfs pages are charged to the 1024 MiB build scope and
+# OOM-killed the narwhal-automation test build (MEASURED gate31 preflight).
+TARGET = Path('/var/tmp/narwhal3d-ai-sustained-v4')
 TEST_NAME = 'v4_tests::v4_main_publisher_bridge'
 FIXTURE_ENV = 'NARWHAL_TEST_V4_PUBLISHER_BRIDGE'
 PREFIX = b'NARWHAL_V4_PUBLISHER_JSON:'

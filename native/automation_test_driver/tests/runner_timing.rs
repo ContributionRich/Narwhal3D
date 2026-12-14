@@ -345,8 +345,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and PR #421 / Issue #303 (Rust retirement: Extend curve-end geometry suite).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 // natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
+// Gate31 prep: blender-N groups wait for automation-core (their AI host suites load its
+// debug library) and the AI review cache moves to disk-backed /var/tmp; no suite added.
 const REVIEWED_DISPATCH_SHA: &str =
-    "4bb0dc9c4247b6848fcad1b44406015a5ff36596183827601e5554c118e50e38";
+    "86280800eb73cc63daf8e43f4c19e5832fd1f82aba4a1ed9e131d312aa223dec";
 const REVIEWED_ADDITIONS: [&str; 119] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
@@ -692,7 +694,17 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 28] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 30] = [
+    // Gate31 prep: blender-N groups also wait for automation-core (debug library race).
+    (
+        "gate_group \"blender-$((gate_index / 32 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses",
+        "gate_group \"blender-$((gate_index / 32 + 1))\" --after native-products,ui-core,observer $gate_uses",
+    ),
+    // Gate31 prep: the AI review build cache is disk-backed (tmpfs build was OOM-killed).
+    (
+        "AI_REVIEW_TARGET=\"/var/tmp/narwhal3d-ai-sustained-v4\"",
+        "AI_REVIEW_TARGET=\"/tmp/narwhal3d-ai-sustained-v4\"",
+    ),
     (
         r#"    spike/test_preferences.py
     spike/test_grid_render.py
@@ -1194,8 +1206,8 @@ fn launch_planner_staging_precedes_declared_consumers() {
             "gate_group platform --after packaging",
         ),
         (
-            "--after native-products,ui-core,observer,automation-core $gate_uses",
-            "--after native-products,ui-core,observer $gate_uses",
+            "gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses",
+            "gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer $gate_uses",
         ),
         ("    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1\n", ""),
         (
@@ -1222,8 +1234,11 @@ const HOST_TMPDIR_RUNS: [&str; 3] = [
     r#"run "startup layout via the welcome's X11 route" host_tmpdir spike/startup_layout_gui.sh"#,
 ];
 // Fixed paths that are deliberate cross-run caches or records, never per-run scratch.
-const VAR_TMP_ALLOWED: [&str; 5] = [
+const VAR_TMP_ALLOWED: [&str; 6] = [
     "TEST_TIMINGS_FILE=\"${NARWHAL_TEST_TIMINGS_FILE:-${TMPDIR:-/var/tmp}/",
+    // The deliberately reused AI review build cache; disk-backed so the 1 GiB build scope
+    // is not charged for tmpfs pages (MEASURED: the /tmp build was OOM-killed).
+    "AI_REVIEW_TARGET=\"/var/tmp/narwhal3d-ai-sustained-v4\"",
     "RUN_SCRATCH_BASE=",
     "OBSERVER_WORK=\"${NARWHAL_OBSERVER_WORK:-/var/tmp/nw-document-observer}\"",
     "UI_CORE_TARGET=\"${NARWHAL_UI_CORE_GATE_TARGET:-/var/tmp/nwug/target}\"",
