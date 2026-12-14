@@ -3699,7 +3699,10 @@ def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_r
     joins always remain separate edges in both modes.
     """
     import math
-    from . import native_revolve
+    try:
+        from . import native_revolve
+    except ImportError:  # loaded by file path (spike suites)
+        import native_revolve
 
     tol = math.pi / 180.0 if angle_tolerance_rad is None else float(angle_tolerance_rad)
     if isinstance(curve, r3.PolyCurve):
