@@ -32,7 +32,6 @@ def _load(name, rel):
 _load("narwhal3d.cplane", "narwhal3d/cplane.py")
 _load("narwhal3d.runtime_tools", "narwhal3d/runtime_tools.py")
 td = _load("narwhal3d.tracedraw", "narwhal3d/tracedraw.py")
-vi = _load("narwhal3d.vector_import", "narwhal3d/vector_import.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 
 
@@ -563,42 +562,51 @@ if os.path.isfile(PURE_LIB):
         os.environ["NARWHAL_PURE_CORE"] = prior_pure
     native_pure._reset_for_tests()
 
-print("\n-- optional PDF / Adobe Illustrator converters --")
-try:
-    converters = {tool: vi._need(tool, "optional import test")
-                  for tool in ("inkscape", "pdfinfo", "gs")}
-except vi.VectorImportError as exc:
-    converters = None
-    print(f"  skip  optional converter pack is not installed ({exc})")
-    check(True, "PDF/AI converter tests skip explicitly when the optional pack is absent")
-else:
-    check(all(converters.values()),
-          "production resolver finds every installed optional vector converter")
-    beziers = (((10.0, 20.0), (20.0, 20.0), (30.0, 40.0), (40.0, 40.0)),)
-    pdf = os.path.join(TMP, "drawing.pdf")
-    vector_export.write_pdf(pdf, [vector_export.Stroke(beziers)], 100.0, 80.0)
-    got = ic.read_foreign(pdf, doc())
-    pdf_curve = got.items[0][0] if got.items else None
-    check(len(got.items) == 1 and isinstance(pdf_curve, r3.NurbsCurve)
-          and pdf_curve.Degree == 3 and len(pdf_curve.Points) == 4,
-          f"a PDF cubic painting path imports as one degree-3 NURBS curve "
-          f"({len(got.items)} item(s))")
-    check(pdf_curve is not None
-          and math.dist((pdf_curve.PointAtStart.X, pdf_curve.PointAtStart.Y),
-                        (10.0, 20.0)) < 2e-3
-          and math.dist((pdf_curve.PointAtEnd.X, pdf_curve.PointAtEnd.Y),
-                        (40.0, 40.0)) < 2e-3,
-          "PDF points preserve physical millimetre scale and orientation")
+print("\n-- PDF / Adobe Illustrator (native pdf_import.rs, no converter programs) --")
+# write_pdf rounds to 1e-4 pt (1.8e-5 mm); bit-exactness is pinned in pdf_import_golden.rs.
+beziers = (((10.0, 20.0), (20.0, 20.0), (30.0, 40.0), (40.0, 40.0)),)
+pdf = os.path.join(TMP, "drawing.pdf")
+vector_export.write_pdf(pdf, [vector_export.Stroke(beziers)], 100.0, 80.0)
+got = ic.read_foreign(pdf, doc())
+pdf_curve = got.items[0][0] if got.items else None
+check(len(got.items) == 1 and isinstance(pdf_curve, r3.NurbsCurve)
+      and pdf_curve.Degree == 3 and len(pdf_curve.Points) == 4,
+      f"a PDF cubic painting path imports as one degree-3 NURBS curve "
+      f"({len(got.items)} item(s))")
+check(pdf_curve is not None
+      and math.dist((pdf_curve.PointAtStart.X, pdf_curve.PointAtStart.Y),
+                    (10.0, 20.0)) < 2e-5
+      and math.dist((pdf_curve.PointAtEnd.X, pdf_curve.PointAtEnd.Y),
+                    (40.0, 40.0)) < 2e-5,
+      "PDF points preserve physical millimetre scale and orientation")
+check(any("text objects were not imported" in n for n in got.notes)
+      and any("boundary paths" in n for n in got.notes),
+      "PDF import keeps the text / fill notes")
 
-    modern_ai = os.path.join(TMP, "modern.ai")
-    vector_export.write_ai(modern_ai, [vector_export.Stroke(beziers)], 100.0, 80.0)
-    got_ai = ic.read_foreign(modern_ai, doc("Inches"))
-    ai_curve = got_ai.items[0][0] if got_ai.items else None
-    check(ai_curve is not None and ai_curve.Degree == 3
-          and math.dist((ai_curve.PointAtStart.X, ai_curve.PointAtStart.Y),
-                        (10.0 / 25.4, 20.0 / 25.4)) < 1e-4
-          and any("PDF-compatible AI" in note for note in got_ai.notes),
-          "a PDF-compatible AI follows the vector route and model units")
+modern_ai = os.path.join(TMP, "modern.ai")
+vector_export.write_ai(modern_ai, [vector_export.Stroke(beziers)], 100.0, 80.0)
+got_ai = ic.read_foreign(modern_ai, doc("Inches"))
+ai_curve = got_ai.items[0][0] if got_ai.items else None
+check(ai_curve is not None and ai_curve.Degree == 3
+      and math.dist((ai_curve.PointAtStart.X, ai_curve.PointAtStart.Y),
+                    (10.0 / 25.4, 20.0 / 25.4)) < 1e-6
+      and any("PDF-compatible AI" in note for note in got_ai.notes),
+      "a PDF-compatible AI follows the vector route and model units")
+
+for name, body, words in (
+        ("legacy.ai", b"%!PS-Adobe-3.0 EPSF-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n",
+         "legacy PostScript Illustrator files are not supported yet"),
+        ("locked.pdf", open(pdf, "rb").read().replace(b"/Root", b"/Encrypt << /Filter /Standard >> /Root"),
+         "encrypted PDF files are not supported")):
+    refused = os.path.join(TMP, name)
+    with open(refused, "wb") as fh:
+        fh.write(body)
+    try:
+        ic.read_foreign(refused, doc())
+    except ValueError as exc:
+        check(words in str(exc), f"{name} is refused by name ({exc})")
+    else:
+        check(False, f"{name} must be refused")
 
 # Keep layer insertion and live-panel synchronization covered with an independent SVG.
 layered_model, _layered_message = ic.open_foreign(layered_svg)

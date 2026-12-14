@@ -5370,6 +5370,41 @@
       },
       "issue": 219,
       "note": "Inline retirement: removed Vertical, Angled, FourPoint, Bisector, and plain two-point/BothSides branches from LineCmd._MODE_STEPS (-575 B), LineCmd.on_mode (-184 B), LineCmd._direction (-1262 B), and LineCmd.execute (-250 B); only host curve/surface compatibility branches (Normal, Perpendicular, Tangent, Extension) remain in Python calling native_line_modes."
+    },
+    {
+      "id": "pdf-ai-external-converter-import",
+      "python_file": "narwhal3d/vector_import.py",
+      "symbols": [
+        "VectorImportError",
+        "_need",
+        "_run",
+        "_is_pdf",
+        "_page_count",
+        "_legacy_ai_to_pdf",
+        "_pdf_page_to_svg",
+        "converted_svg_pages"
+      ],
+      "bytes": 5943,
+      "native_adapter": "narwhal3d/native_svg_import.py",
+      "native_replacement": "native/pure_core/src/pdf_import.rs narwhal_pure_core_pdf_import_plan_v1 via narwhal3d/native_svg_import.py plan_pdf_bytes",
+      "status": "retired",
+      "reachable": "none: import_commands._read_pdf_ai calls native_svg_import.plan_pdf_bytes; PDF/PDF-compatible AI are parsed in Rust with no Inkscape, pdfinfo or Ghostscript; legacy PostScript-only AI/EPS and encrypted PDFs are refused by name",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/pdf_import_golden.rs",
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/pdf_import.rs cm concat order swapped: ctm_and_nested_save_restore_compose_in_pdf_order RED",
+          "native/pure_core/src/pdf_import.rs v operator first handle = second operand: lines_curves_and_rectangles_are_exact_operand_coordinates RED",
+          "native/pure_core/src/pdf_import.rs form /Matrix ignored: form_xobjects_apply_their_matrix_and_skip_images_and_text RED",
+          "native/pure_core/src/pdf_import.rs /Encrypt check disabled: encrypted_and_legacy_postscript_are_refused_by_name RED",
+          "native/pure_core/src/pdf_import.rs xref-stream type-2 entries dropped: xref_streams_object_streams_and_flate_with_png_predictor RED",
+          "native/pure_core/src/pdf_import.rs MediaBox origin instead of CropBox: every_page_is_counted_and_stacked_from_its_crop_box RED",
+          "narwhal3d/import_commands.py PDF-compatible AI note dropped: spike/test_import.py RED"
+        ]
+      },
+      "issue": null
     }
   ]
 }

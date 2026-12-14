@@ -26,10 +26,6 @@ class RuntimeToolError(FileNotFoundError):
 
 
 _ALIASES: dict[str, tuple[str, ...]] = {
-    "inkscape": ("inkscape",),
-    "pdfinfo": ("pdfinfo",),
-    "gs": ("gs", "ghostscript"),
-    "ghostscript": ("gs", "ghostscript"),
     "soffice": ("soffice", "libreoffice"),
     "libreoffice": ("soffice", "libreoffice"),
     "tracedraw-cli": ("tracedraw-cli",),
@@ -77,8 +73,6 @@ def _canonical(tool: str) -> str:
     key = tool.lower()
     if key in ("libreoffice", "soffice"):
         return "soffice"
-    if key in ("ghostscript", "gs"):
-        return "gs"
     return key
 
 

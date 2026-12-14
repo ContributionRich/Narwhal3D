@@ -37,9 +37,9 @@ Formats, and how exact each is:
   Rust reader. Other generations and explicitly unsupported v15 object structures use the
   pinned local TraceDraw structured-data fallback; malformed v15 files are refused rather
   than silently passed to another parser. Paths become real degree-3 NURBS curves.
-* **.pdf / .ai** -- converted to SVG painting paths, then through the same exact
+* **.pdf / .ai** -- parsed natively (pdf_import.rs) into the same exact
   cubic-to-NURBS route above. Modern PDF-compatible AI uses the PDF route; legacy
-  PostScript AI is normalized by Ghostscript with `-dSAFER`. Text is omitted unless
+  PostScript-only AI/EPS is refused by name (no Ghostscript). Text is omitted unless
   it was converted to outlines, and fills import as boundary paths; every omission is
   reported. PDF points preserve physical scale (1 pt = 1/72 in). Multiple pages are placed
   vertically; the page-selection dialog is not built yet.
@@ -344,7 +344,12 @@ def _read_svg(path, model, offset=(0.0, 0.0)):
     with open(path, "rb") as fh:
         raw = fh.read()
     unit_scale_mm = _units().UNIT_SCALE_MM[_model_unit(model)]
-    plan = native_svg_import.plan_svg_bytes(raw, unit_scale_mm, offset)
+    return _plan_imported(native_svg_import.plan_svg_bytes(raw, unit_scale_mm, offset))
+
+
+def _plan_imported(plan):
+    """Build exact curves from a native SVG/PDF import plan."""
+    from . import native_svg_import
 
     out = Imported()
     out.page_size = plan.page_size
@@ -397,29 +402,28 @@ def _read_svg(path, model, offset=(0.0, 0.0)):
 
 
 def _read_pdf_ai(path, model):
-    """Import PDF/AI painting paths as real curves, never as a raster image."""
-    from . import vector_import
+    """Import PDF/AI painting paths as real curves, never as a raster image.
 
-    out = Imported()
-    y_offset = 0.0
-    with vector_import.converted_svg_pages(path) as (pages, conversion_notes):
-        for page_number, svg_path in enumerate(pages, start=1):
-            got = _read_svg(svg_path, model, offset=(0.0, y_offset))
-            out.items.extend(got.items)
-            out.layers.update(got.layers)
-            # The SVG unit note is useful once; repeated Poppler pages have the same
-            # point-based unit. Keep page-specific approximation/skip reports.
-            for note in got.notes:
-                if note not in out.notes:
-                    out.notes.append(note)
-            if got.page_size:
-                # OURS: pages are adjacent, bottom-to-top; this keeps placement
-                # deterministic without inventing an inter-page gap.
-                y_offset += got.page_size[1]
-            elif page_number < len(pages):
-                out.notes.append(
-                    f"page {page_number} has no measurable page height; later pages overlap")
-        out.notes.extend(conversion_notes)
+    `native/pure_core/src/pdf_import.rs` parses the file itself -- no external
+    converter program. Pages are placed bottom-to-top, adjacent (OURS)."""
+    from . import native_svg_import
+
+    ext = os.path.splitext(path)[1].lower()
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    unit_scale_mm = _units().UNIT_SCALE_MM[_model_unit(model)]
+    # Refusals (encrypted, legacy PostScript AI, damaged) raise PdfImportError, a ValueError.
+    count, _text, _images, plan = native_svg_import.plan_pdf_bytes(raw, unit_scale_mm)
+    out = _plan_imported(plan)
+    if ext == ".ai":
+        out.notes.append("PDF-compatible AI imported with PDF options")
+    out.notes.append(
+        "text objects were not imported; text converted to curves/outlines is imported")
+    out.notes.append("PDF fills import as their boundary paths; hatch fills are not implemented")
+    out.notes.append("PDF layer hierarchy and bitmap Pictures are not implemented")
+    if count > 1:
+        out.notes.append(
+            f"all {count} pages imported vertically (page-selection dialog not implemented)")
     return out
 
 

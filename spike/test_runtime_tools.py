@@ -21,7 +21,6 @@ pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
 runtime_tools = import_module("narwhal3d.runtime_tools")
-vector_import = import_module("narwhal3d.vector_import")
 
 
 def exe(path: Path) -> Path:
@@ -45,7 +44,7 @@ def main() -> None:
 
         bundled = exe(root / "runtime" / key / "bin" / "pdfinfo")
         path_tool = exe(Path(work) / "path" / "pdfinfo")
-        path_inkscape = exe(Path(work) / "path" / "inkscape")
+        path_trace = exe(Path(work) / "path" / "tracedraw-cli")
         env_tool = exe(env_root / key / "bin" / "pdfinfo")
         alias = exe(root / "runtime" / key / "bin" / "libreoffice")
         check(runtime_tools.resolve_tool("pdfinfo", app_root=root, env={"PATH": str(path_tool.parent)}) == str(bundled),
@@ -132,21 +131,12 @@ def main() -> None:
             raise AssertionError("strict mode accepted malformed inventory")
         check(True, "malformed inventory fails closed without leaking an exception")
         try:
-            runtime_tools.resolve_tool("inkscape", app_root=root, env={"PATH": str(path_inkscape.parent)}, strict_bundled=True)
+            runtime_tools.resolve_tool("tracedraw-cli", app_root=root, env={"PATH": str(path_trace.parent)}, strict_bundled=True)
         except runtime_tools.RuntimeToolError:
             pass
         else:
             raise AssertionError("strict bundled mode must refuse PATH fallback")
 
-        calls = []
-        original = runtime_tools.resolve_tool
-        runtime_tools.resolve_tool = lambda name, **kwargs: calls.append(name) or "/bundle/" + name
-        try:
-            check(vector_import._need("pdfinfo", "PDF import") == "/bundle/pdfinfo",
-                  "vector import must use the runtime resolver")
-        finally:
-            runtime_tools.resolve_tool = original
-        check(calls == ["pdfinfo"], "vector import resolver call")
 
     manifest = json.loads((ROOT / "runtime" / "manifest.json").read_text(encoding="utf-8"))
     check("inventory" not in manifest and "platform" not in manifest
@@ -254,36 +244,7 @@ def main() -> None:
                   "bootstrap check rehashes and rejects a mutated staged archive")
         finally:
             bootstrap_module._root = original_root
-    stage_path = ROOT / "scripts" / "stage_fedora_inkscape.py"
-    stage_spec = importlib_util.spec_from_file_location("fedora_stage_test", stage_path)
-    stage = importlib_util.module_from_spec(stage_spec)
-    stage_spec.loader.exec_module(stage)
-    with tempfile.TemporaryDirectory() as work:
-        wrapper = Path(work) / "inkscape"
-        stage._wrapper(wrapper)
-        body = wrapper.read_text(encoding="utf-8")
-        check(wrapper.is_file() and os.access(wrapper, os.X_OK)
-              and "SYSROOT" in body and "LD_LIBRARY_PATH" in body,
-              "Fedora wrapper scopes executable and libraries to the private sysroot")
-
-    class BadSignature:
-        returncode = 1
-        stdout = "NOT OK"
-        stderr = "bad signature"
-
-    original_run = stage.subprocess.run
-    stage.subprocess.run = lambda *_a, **_k: BadSignature()
-    try:
-        try:
-            stage._verified(Path("untrusted.rpm"))
-        except SystemExit as exc:
-            check("verification failed" in str(exc),
-                  "Fedora staging refuses an RPM whose signature is not valid")
-        else:
-            raise AssertionError("untrusted RPM was accepted")
-    finally:
-        stage.subprocess.run = original_run
-    print("runtime tools: 23/23")
+    print("runtime tools: 19/19")
 
 
 if __name__ == "__main__":
