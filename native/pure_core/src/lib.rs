@@ -88,6 +88,7 @@ pub mod options_coerce;
 pub mod options_ffi;
 pub mod options_owned;
 pub mod options_prompt;
+pub mod pdf_import;
 pub mod pickconstraint;
 pub mod picture_frame;
 pub mod picture_metadata;

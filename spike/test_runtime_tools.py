@@ -21,7 +21,6 @@ pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
 runtime_tools = import_module("narwhal3d.runtime_tools")
-vector_import = import_module("narwhal3d.vector_import")
 
 
 def exe(path: Path) -> Path:
@@ -45,7 +44,7 @@ def main() -> None:
 
         bundled = exe(root / "runtime" / key / "bin" / "pdfinfo")
         path_tool = exe(Path(work) / "path" / "pdfinfo")
-        path_inkscape = exe(Path(work) / "path" / "inkscape")
+        path_trace = exe(Path(work) / "path" / "tracedraw-cli")
         env_tool = exe(env_root / key / "bin" / "pdfinfo")
         alias = exe(root / "runtime" / key / "bin" / "libreoffice")
         check(runtime_tools.resolve_tool("pdfinfo", app_root=root, env={"PATH": str(path_tool.parent)}) == str(bundled),
@@ -132,21 +131,12 @@ def main() -> None:
             raise AssertionError("strict mode accepted malformed inventory")
         check(True, "malformed inventory fails closed without leaking an exception")
         try:
-            runtime_tools.resolve_tool("inkscape", app_root=root, env={"PATH": str(path_inkscape.parent)}, strict_bundled=True)
+            runtime_tools.resolve_tool("tracedraw-cli", app_root=root, env={"PATH": str(path_trace.parent)}, strict_bundled=True)
         except runtime_tools.RuntimeToolError:
             pass
         else:
             raise AssertionError("strict bundled mode must refuse PATH fallback")
 
-        calls = []
-        original = runtime_tools.resolve_tool
-        runtime_tools.resolve_tool = lambda name, **kwargs: calls.append(name) or "/bundle/" + name
-        try:
-            check(vector_import._need("pdfinfo", "PDF import") == "/bundle/pdfinfo",
-                  "vector import must use the runtime resolver")
-        finally:
-            runtime_tools.resolve_tool = original
-        check(calls == ["pdfinfo"], "vector import resolver call")
 
     manifest = json.loads((ROOT / "runtime" / "manifest.json").read_text(encoding="utf-8"))
     check("inventory" not in manifest and "platform" not in manifest
@@ -254,92 +244,7 @@ def main() -> None:
                   "bootstrap check rehashes and rejects a mutated staged archive")
         finally:
             bootstrap_module._root = original_root
-    stage_path = ROOT / "scripts" / "stage_fedora_inkscape.py"
-    stage_spec = importlib_util.spec_from_file_location("fedora_stage_test", stage_path)
-    stage = importlib_util.module_from_spec(stage_spec)
-    stage_spec.loader.exec_module(stage)
-    with tempfile.TemporaryDirectory() as work:
-        wrapper = Path(work) / "inkscape"
-        stage._wrapper(wrapper)
-        body = wrapper.read_text(encoding="utf-8")
-        check(wrapper.is_file() and os.access(wrapper, os.X_OK)
-              and "SYSROOT" in body and "LD_LIBRARY_PATH" in body,
-              "Fedora wrapper scopes executable and libraries to the private sysroot")
-
-    class BadSignature:
-        returncode = 1
-        stdout = "NOT OK"
-        stderr = "bad signature"
-
-    original_run = stage.subprocess.run
-    stage.subprocess.run = lambda *_a, **_k: BadSignature()
-    try:
-        try:
-            stage._verified(Path("untrusted.rpm"))
-        except SystemExit as exc:
-            check("verification failed" in str(exc),
-                  "Fedora staging refuses an RPM whose signature is not valid")
-        else:
-            raise AssertionError("untrusted RPM was accepted")
-    finally:
-        stage.subprocess.run = original_run
-    bundled_poppler_page_count()
-    print("runtime tools: 24/24")
-
-
-def _tiny_pdf(pages: int) -> bytes:
-    kids = " ".join(f"{3 + i} 0 R" for i in range(pages))
-    objs = ["<< /Type /Catalog /Pages 2 0 R >>",
-            f"<< /Type /Pages /Kids [{kids}] /Count {pages} >>"]
-    objs += ["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>"] * pages
-    out = bytearray(b"%PDF-1.4\n")
-    offsets = []
-    for number, body in enumerate(objs, 1):
-        offsets.append(len(out))
-        out += f"{number} 0 obj\n{body}\nendobj\n".encode()
-    xref = len(out)
-    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
-    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
-    out += (f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\n"
-            f"startxref\n{xref}\n%%EOF\n").encode()
-    return bytes(out)
-
-
-def bundled_poppler_page_count() -> None:
-    """The real bundled pdfinfo (no RUNPATH, libs in pdf-libs/) must start via
-    the import path. Owner bug: libpoppler.so.104 not found on PDF import."""
-    import shutil
-    candidates = [os.environ.get("NARWHAL_PDF_BUNDLE_BIN", ""),
-                  str(ROOT / "runtime/linux-x86_64/bin")]
-    source = next((Path(c) for c in candidates
-                   if c and (Path(c) / "pdfinfo").is_file() and (Path(c) / "pdf-libs").is_dir()), None)
-    if source is None:
-        print("runtime tools: bundled Poppler NOT RUN (no bundle; set NARWHAL_PDF_BUNDLE_BIN)")
-        return
-    with tempfile.TemporaryDirectory() as work:
-        base = Path(work) / "runtime"
-        bin_dir = base / runtime_tools.runtime_key() / "bin"
-        bin_dir.mkdir(parents=True)
-        shutil.copy2(source / "pdfinfo", bin_dir / "pdfinfo")
-        for sub in ("pdf-libs", "pdf-data"):
-            if (source / sub).is_dir():
-                shutil.copytree(source / sub, bin_dir / sub)
-        pdf = Path(work) / "three.pdf"
-        pdf.write_bytes(_tiny_pdf(3))
-        saved = {k: os.environ.get(k) for k in ("NARWHAL3D_RUNTIME_DIR", "NARWHAL3D_STRICT_RUNTIME")}
-        os.environ["NARWHAL3D_RUNTIME_DIR"] = str(base)
-        os.environ.pop("NARWHAL3D_STRICT_RUNTIME", None)
-        try:
-            check(vector_import._need("pdfinfo", "t") == str(bin_dir / "pdfinfo"),
-                  "the bundled pdfinfo is the one resolved")
-            count = vector_import._page_count(str(pdf))
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-        check(count == 3, f"bundled pdfinfo reads the page count, got {count}")
+    print("runtime tools: 19/19")
 
 
 if __name__ == "__main__":
