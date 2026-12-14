@@ -33,6 +33,15 @@ def _normal(geom):
     return (n.X / length, n.Y / length, n.Z / length)
 
 
+def _exact_area(geom):
+    """Exact OCCT area of the planar face. A tilted plane is a TRIMMED face, which the
+    untrimmed-NURBS quadrature in `analysis.surface_area` refuses by name (#567)."""
+    mp = analysis.exact_mass(geom, solid=False)
+    if mp is None:
+        raise AssertionError("plane has no exact shape to measure")
+    return mp["area"]
+
+
 class PlaneThroughPtDocument(unittest.TestCase):
     def context(self):
         bpy.data.batch_remove(list(bpy.data.objects))
@@ -73,7 +82,7 @@ class PlaneThroughPtDocument(unittest.TestCase):
         plane_name = message.split()[1]
         geom = ctx.geom_by_name(plane_name)
         self.assert_exact_plane(geom)
-        area = analysis.surface_area(geom)
+        area = _exact_area(geom)
 
         self.assertEqual(ctx.undo.undo_names(), ["PlaneThroughPt"])
         self.assertEqual(ctx.undo_last(), "PlaneThroughPt")
@@ -89,7 +98,7 @@ class PlaneThroughPtDocument(unittest.TestCase):
         planes = [o.Geometry for o in reopened.file.Objects if isinstance(o.Geometry, r3.Brep)]
         self.assertEqual(len(planes), 1)
         self.assert_exact_plane(planes[0])
-        self.assertLess(abs(analysis.surface_area(planes[0]) - area), 1e-9)
+        self.assertLess(abs(_exact_area(planes[0]) - area), 1e-9)
 
     def test_refusal_leaves_document_and_history_unchanged(self):
         ctx, names = self.context()
