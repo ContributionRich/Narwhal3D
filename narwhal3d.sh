@@ -42,13 +42,20 @@ case "$runtime_platform" in
     else
       OCCT_LIBRARY_DIR="${ROOT}/tools/blender-5.2.2-linux-x64/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
     fi
-    # Packaged C/C++ runtime libraries (libstdc++, libgcc_s, zlib, ...): a release
-    # never takes them from the host. Must match linux_release::release_library_path.
+    # Packaged C/C++ runtime libraries (zlib, expat, ... and, in lib/cxx, libstdc++ and
+    # libgcc_s): a release never takes them from the host. The welcome supervisor drops
+    # lib/cxx for the runtime when the host's libstdc++ is newer (drivers may need it).
+    # Must match linux_release::release_library_path.
     BUNDLED_LIBRARY_DIR="${ROOT}/lib"
+    BUNDLED_CXX_DIR="${ROOT}/lib/cxx"
     if [ -d "$OCCT_LIBRARY_DIR" ]; then
       # Deliberately replace, rather than append, inherited host lookup paths.
       LD_LIBRARY_PATH="$OCCT_LIBRARY_DIR"
       [ ! -d "$BUNDLED_LIBRARY_DIR" ] || LD_LIBRARY_PATH="$BUNDLED_LIBRARY_DIR:$LD_LIBRARY_PATH"
+      if [ -d "$BUNDLED_CXX_DIR" ]; then
+        LD_LIBRARY_PATH="$BUNDLED_CXX_DIR:$LD_LIBRARY_PATH"
+        export NARWHAL3D_BUNDLED_CXX_DIR="$BUNDLED_CXX_DIR"
+      fi
       export LD_LIBRARY_PATH
     fi
     ;;

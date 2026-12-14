@@ -15,6 +15,7 @@ pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
 pub mod registry_mutations;
+pub mod runtime_libs;
 mod strict_json;
 pub mod ui_asset_admission;
 pub mod ui_core_probe;

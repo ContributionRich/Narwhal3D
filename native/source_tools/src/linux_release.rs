@@ -46,20 +46,42 @@ pub const OCCT_LIB_RELATIVE: &str =
     "5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs";
 /// Bundle-relative directory for packaged C/C++ runtime libraries that the
 /// Blender runtime and the OCCT wheel would otherwise take from the host
-/// (libstdc++, libgcc_s, libatomic, zlib, expat, libuuid, ncurses).
+/// (`packaging/linux-runtime-libs.lock.json`). The libstdc++/libgcc_s pair sits in
+/// `lib/cxx`, which the welcome supervisor drops when the host's is newer.
 pub const BUNDLED_LIB_RELATIVE: &str = "lib";
+pub const BUNDLED_CXX_RELATIVE: &str = "lib/cxx";
 /// The exact `LD_LIBRARY_PATH` (app-root relative) that `narwhal3d.sh` sets.
 pub fn release_library_path() -> Vec<String> {
     vec![
+        BUNDLED_CXX_RELATIVE.to_string(),
         BUNDLED_LIB_RELATIVE.to_string(),
         format!("{RUNTIME_RELATIVE}/{OCCT_LIB_RELATIVE}"),
     ]
 }
 
+/// ELFs started by a helper with its own, replacing `LD_LIBRARY_PATH`:
+/// narwhal-picture-pdf runs pdfinfo/pdftoppm with `bin/pdf-libs` only.
+pub fn release_helper_paths() -> Vec<crate::bundle_deps::HelperPath> {
+    let pdf_libs = format!("{NATIVE_COMPONENT_RELATIVE}/pdf-libs");
+    ["pdfinfo", "pdftoppm", "pdf-libs"]
+        .iter()
+        .map(|n| {
+            (
+                format!("{NATIVE_COMPONENT_RELATIVE}/{n}"),
+                vec![pdf_libs.clone()],
+            )
+        })
+        .collect()
+}
+
 /// Owner rule 2026-12-14: every non-glibc dependency of every packaged ELF
 /// must resolve inside the package under the launcher's clean environment.
 pub fn verify_bundle_self_contained(app_root: &Path) -> R<Value> {
-    let report = crate::bundle_deps::check_bundle(app_root, &release_library_path())?;
+    let report = crate::bundle_deps::check_bundle_with(
+        app_root,
+        &release_library_path(),
+        &release_helper_paths(),
+    )?;
     let problems = report["problems"].as_array().cloned().unwrap_or_default();
     if !problems.is_empty() {
         let shown: Vec<&str> = problems.iter().take(20).filter_map(Value::as_str).collect();
@@ -179,7 +201,7 @@ pub const REQUIRED_ARTIFACT_IDS: [&str; 6] = [
 ];
 /// Ubuntu 22.04, the oldest standard-support LTS in 2026.
 pub const MAX_HOST_GLIBC: (u32, u32) = (2, 35);
-pub const REQUIRED_NOTICE_PATHS: [&str; 20] = [
+pub const REQUIRED_NOTICE_PATHS: [&str; 21] = [
     "usr/lib/narwhal3d/LICENSE",
     "usr/lib/narwhal3d/THIRD_PARTY_NOTICES",
     "usr/lib/narwhal3d/licenses",
@@ -200,8 +222,9 @@ pub const REQUIRED_NOTICE_PATHS: [&str; 20] = [
     "usr/lib/narwhal3d/licenses/CPython-PSF-License.txt",
     "usr/lib/narwhal3d/licenses/application_core-OPENNURBS.txt",
     "usr/lib/narwhal3d/licenses/PDF-Poppler-NOTICE.txt",
+    "usr/lib/narwhal3d/licenses/Runtime-Libraries-NOTICE.txt",
 ];
-const REQUIRED_PAYLOAD_PATHS: [&str; 39] = [
+const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
     ".DirIcon",
     "AppRun",
     "narwhal3d.desktop",
@@ -218,6 +241,9 @@ const REQUIRED_PAYLOAD_PATHS: [&str; 39] = [
     "usr/lib/narwhal3d/launch/narwhal3d-3dm.xml",
     "usr/lib/narwhal3d/launch/narwhal3d.png",
     "usr/lib/narwhal3d/packaging/linux-x86_64.lock.json",
+    "usr/lib/narwhal3d/packaging/linux-runtime-libs.lock.json",
+    "usr/lib/narwhal3d/lib/cxx/libstdc++.so.6",
+    "usr/lib/narwhal3d/lib/libz.so.1",
     "usr/lib/narwhal3d/packaging/README.md",
     "usr/lib/narwhal3d/packaging/NOTICES.md",
     "usr/lib/narwhal3d/tools/blender-patched/blender",
@@ -1617,14 +1643,19 @@ pub fn verify_appdir(appdir: &Path, expected: &Expected, host: &dyn Host) -> R<(
     let identity = verify_identity(&manifest, expected)?;
     verify_lock_and_markers(appdir, &identity, host)?;
     verify_executables_and_imports(appdir, host)?;
-    verify_bundle_self_contained(&appdir.join(APP_ROOT_RELATIVE))?;
+    let app_root = appdir.join(APP_ROOT_RELATIVE);
+    let libraries =
+        crate::runtime_libs::verify_dir(&app_root, &app_root.join(BUNDLED_LIB_RELATIVE))?;
+    if manifest.get("runtime_libraries") != Some(&libraries) {
+        return Err("packaged runtime libraries differ from the release manifest".into());
+    }
+    verify_bundle_self_contained(&app_root)?;
     verify_exact_save_helper(
         appdir,
         manifest.get("exact_save_helper").unwrap_or(&Value::Null),
         host,
     )?;
     // Rust owns PDF dependency/source/license admission; this is package transport.
-    let app_root = appdir.join(APP_ROOT_RELATIVE);
     let pdf = host.pdf(json!({"action": "verify",
         "root": expected.source_root.to_string_lossy(),
         "directory": app_root.join(NATIVE_COMPONENT_RELATIVE).to_string_lossy(),

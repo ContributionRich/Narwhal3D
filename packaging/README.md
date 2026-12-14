@@ -75,6 +75,7 @@ The native Blender build does not download Python wheels. Before assembly, the t
 - root `AppRun`, `narwhal3d.desktop`, `narwhal3d.png`, and `.DirIcon`;
 - the launcher, `narwhal3d/` package, launch assets, native runtime at `tools/blender-patched`, packaging provenance, and notices under `usr/lib/narwhal3d/`;
 - all nine mandatory native components, including the native `narwhal-welcome` startup window;
+- the C/C++ runtime libraries from `--runtime-libs-dir` (`runtime-libs fetch`) under `usr/lib/narwhal3d/lib`, with libstdc++/libgcc_s in `lib/cxx` (the welcome supervisor uses the host pair instead only when the host's libstdc++ is newer);
 - mandatory `LICENSE`, `THIRD_PARTY_NOTICES`, and the complete `licenses/` directory, including `licenses/AppImage-MIT.txt`.
 
 Before inventory hashing, the assembler renders exactly one `X-AppImage-Version=<release version>` line into the root desktop entry. This prevents appimagetool from appending the field after hashing; the desktop remains part of the manifest and any byte mutation still fails verification.

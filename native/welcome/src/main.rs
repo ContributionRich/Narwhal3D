@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod child_process;
+#[cfg(target_os = "linux")]
+mod cxx_runtime;
 
 #[cfg(target_os = "linux")]
 mod linux_recovery;
@@ -1263,6 +1265,8 @@ fn preflight(config: &LaunchConfig) -> Result<(), String> {
     let script = config.bootstrap.with_file_name("check_native.py");
     let mut command = Command::new(python);
     child_process::configure(&mut command);
+    #[cfg(target_os = "linux")]
+    cxx_runtime::configure(&mut command);
     let output = command
         .args(["-I", "-B"])
         .arg(script)
@@ -1312,6 +1316,8 @@ fn runtime_command(config: &LaunchConfig) -> Command {
         open.as_deref(),
     );
     command.env("NARWHAL3D_WELCOME_REQUEST", &config.request);
+    #[cfg(target_os = "linux")]
+    cxx_runtime::configure(&mut command);
     command
 }
 

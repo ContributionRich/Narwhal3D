@@ -223,19 +223,34 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> R<()> {
 /// directories the bundle's launcher puts on `LD_LIBRARY_PATH`. Returns a
 /// JSON report; `report["problems"]` is empty only for a self-contained bundle.
 pub fn check_bundle(root: &Path, library_path: &[String]) -> R<Value> {
+    check_bundle_with(root, library_path, &[])
+}
+
+/// A helper that starts some packaged ELFs with its OWN `LD_LIBRARY_PATH`
+/// (replacing the launcher's): `(bundle-relative file or directory, dirs)`.
+pub type HelperPath = (String, Vec<String>);
+
+/// [`check_bundle`] with helper-documented library paths for subtrees.
+pub fn check_bundle_with(root: &Path, library_path: &[String], helpers: &[HelperPath]) -> R<Value> {
     let root =
         normalise(&fs::canonicalize(root).map_err(|e| format!("bundle {}: {e}", root.display()))?);
-    let ld_path: Vec<PathBuf> = library_path
+    let dirs = |list: &[String]| -> R<Vec<PathBuf>> {
+        list.iter()
+            .map(|d| {
+                if Path::new(d).is_absolute() {
+                    Err(format!(
+                        "LD_LIBRARY_PATH entry must be bundle-relative: {d}"
+                    ))
+                } else {
+                    Ok(normalise(&root.join(d)))
+                }
+            })
+            .collect()
+    };
+    let ld_path = dirs(library_path)?;
+    let helper_paths: Vec<(String, Vec<PathBuf>)> = helpers
         .iter()
-        .map(|d| {
-            if Path::new(d).is_absolute() {
-                Err(format!(
-                    "LD_LIBRARY_PATH entry must be bundle-relative: {d}"
-                ))
-            } else {
-                Ok(normalise(&root.join(d)))
-            }
-        })
+        .map(|(scope, list)| Ok((scope.clone(), dirs(list)?)))
         .collect::<R<_>>()?;
     let mut files = Vec::new();
     walk(&root, &mut files)?;
@@ -271,7 +286,10 @@ pub fn check_bundle(root: &Path, library_path: &[String]) -> R<Value> {
         if dynamic.runpath.is_empty() {
             search.extend(dynamic.rpath.iter().filter_map(|e| expand(e, &origin)));
         }
-        search.extend(ld_path.iter().cloned());
+        let helper = helper_paths
+            .iter()
+            .find(|(scope, _)| relative == *scope || relative.starts_with(&format!("{scope}/")));
+        search.extend(helper.map_or(&ld_path, |(_, d)| d).iter().cloned());
         search.extend(dynamic.runpath.iter().filter_map(|e| expand(e, &origin)));
         for needed in &dynamic.needed {
             if host_exempt(needed) {
@@ -282,6 +300,11 @@ pub fn check_bundle(root: &Path, library_path: &[String]) -> R<Value> {
                 problems.push(format!(
                     "{relative}: path dependency {needed} is not allowed"
                 ));
+                continue;
+            }
+            // CPython imports sibling extension modules before the ones that
+            // name them, and ld.so reuses an already-loaded soname.
+            if needed.contains(".cpython-") && origin.join(needed).is_file() {
                 continue;
             }
             let found = search.iter().find_map(|dir| {
@@ -325,13 +348,15 @@ pub fn check_bundle(root: &Path, library_path: &[String]) -> R<Value> {
 }
 
 pub const USAGE: &str = "usage: narwhal-source-tools bundle-deps <bundle-root> \
-[--ld-library-path <relative-dir>]... [--json]";
+[--ld-library-path <relative-dir>]... [--helper <relative-scope>=<dir>[:<dir>]]... \
+[--release] [--json]  (--release: the AppImage app root's launcher and helper paths)";
 
 /// CLI entry: exit code 0 only when every dependency is packaged.
 pub fn main(args: &[String]) -> i32 {
     let mut root = None;
     let mut ld = Vec::new();
     let mut as_json = false;
+    let mut helpers: Vec<HelperPath> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -346,6 +371,23 @@ pub fn main(args: &[String]) -> i32 {
                 }
             }
             "--json" => as_json = true,
+            "--release" => {
+                ld.extend(crate::linux_release::release_library_path());
+                helpers.extend(crate::linux_release::release_helper_paths());
+            }
+            "--helper" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.split_once('=')) {
+                    Some((scope, dirs)) => helpers.push((
+                        scope.to_string(),
+                        dirs.split(':').map(str::to_owned).collect(),
+                    )),
+                    None => {
+                        eprintln!("{USAGE}");
+                        return 2;
+                    }
+                }
+            }
             x if !x.starts_with("--") && root.is_none() => root = Some(PathBuf::from(x)),
             _ => {
                 eprintln!("{USAGE}");
@@ -358,7 +400,7 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     };
-    match check_bundle(&root, &ld) {
+    match check_bundle_with(&root, &ld, &helpers) {
         Ok(report) => {
             let problems = report["problems"].as_array().map_or(0, Vec::len);
             if as_json {
@@ -596,7 +638,14 @@ mod tests {
         let launcher =
             fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../narwhal3d.sh"))
                 .unwrap();
-        assert_eq!(release_library_path()[0], BUNDLED_LIB_RELATIVE);
+        assert_eq!(
+            release_library_path()[..2],
+            [BUNDLED_CXX_RELATIVE, BUNDLED_LIB_RELATIVE]
+        );
+        assert!(launcher.contains(&format!(
+            "BUNDLED_CXX_DIR=\"${{ROOT}}/{BUNDLED_CXX_RELATIVE}\""
+        )));
+        assert!(launcher.contains("LD_LIBRARY_PATH=\"$BUNDLED_CXX_DIR:$LD_LIBRARY_PATH\""));
         assert!(launcher.contains(&format!(
             "BUNDLED_LIBRARY_DIR=\"${{ROOT}}/{BUNDLED_LIB_RELATIVE}\""
         )));
@@ -633,5 +682,58 @@ mod tests {
         .unwrap();
         verify_bundle_self_contained(&root).unwrap();
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn helper_library_paths_apply_only_to_their_subtree() {
+        let root = tree(
+            "helper",
+            &[
+                ("bin/pdftoppm", fake_elf(&["libpoppler.so.104"], None, None)),
+                (
+                    "bin/pdf-libs/libpoppler.so.104",
+                    fake_elf(&["libstdc++.so.6"], None, None),
+                ),
+                (
+                    "bin/pdf-libs/libstdc++.so.6",
+                    fake_elf(&["libc.so.6"], None, None),
+                ),
+                ("bin/app", fake_elf(&["libpoppler.so.104"], None, None)),
+            ],
+        );
+        let helpers = vec![
+            ("bin/pdftoppm".to_string(), vec!["bin/pdf-libs".to_string()]),
+            ("bin/pdf-libs".to_string(), vec!["bin/pdf-libs".to_string()]),
+        ];
+        let v = check_bundle_with(&root, &[], &helpers).unwrap();
+        let p: Vec<String> = serde_json::from_value(v["problems"].clone()).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].starts_with("bin/app: libpoppler.so.104"), "{p:?}");
+    }
+
+    #[test]
+    fn python_extension_siblings_resolve_but_other_siblings_do_not() {
+        let root = tree(
+            "pyext",
+            &[
+                (
+                    "mx/PyA.cpython-313-x86_64-linux-gnu.so",
+                    fake_elf(
+                        &["PyB.cpython-313-x86_64-linux-gnu.so", "libsib.so.1"],
+                        None,
+                        None,
+                    ),
+                ),
+                (
+                    "mx/PyB.cpython-313-x86_64-linux-gnu.so",
+                    fake_elf(&["libc.so.6"], None, None),
+                ),
+                ("mx/libsib.so.1", fake_elf(&["libc.so.6"], None, None)),
+            ],
+        );
+        let p = problems(&root, &[]);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("libsib.so.1 is not packaged"), "{p:?}");
     }
 }

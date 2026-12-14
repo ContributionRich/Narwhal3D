@@ -66,6 +66,12 @@ Use: Narwhal's own ONBREP helper (`narwhal3d/kernel/bin/brep_writer-linux-x86_64
 Source: https://github.com/mcneel/opennurbs at revision `eb92af3ba1806b0a34a99aba0d3bda83e3d46083`, built by `scripts/build_brep_writer_source.sh` in the pinned manylinux container. The Windows executable is built by `scripts/build_brep_writer_windows.ps1` at the same pinned openNURBS revision.
 License: the openNURBS license text, including its bundled zlib notice, is in `licenses/openNURBS-LICENSE.txt`. The official openNURBS documentation describes use as unrestricted while the repository `LICENSE` file says "All Rights Reserved"; the project owner decided on 2026-11-02 to redistribute the helper on the basis of the official documentation.
 
+8a. C/C++ runtime libraries (Linux AppImage)
+-------------------------------------------
+Use: libstdc++, libgcc_s, libatomic, zlib, expat, libuuid and ncurses for the bundled runtime, so the release never loads them from the host.
+Source: unmodified conda-forge packages pinned by SHA-256 in `packaging/linux-runtime-libs.lock.json` (https://conda-forge.org).
+License: GCC runtime libraries: GPL-3.0 with the GCC Runtime Library Exception 3.1; zlib: Zlib; expat: MIT; libuuid: BSD-3-Clause; ncurses: X11-style. See `licenses/Runtime-Libraries-NOTICE.txt`.
+
 9. Components not included in the public bundle
 ------------------------------------------------
 
