@@ -4,6 +4,12 @@
 //! Records and verifies compiler identity, CRT identity (`/MD`, `ucrtbase.dll`,
 //! `vcruntime140.dll`), artifact SHA-256 digests, PE32+ x86_64 DLL invariants, and
 //! transactional installed-candidate upgrade and rollback.
+//!
+//! Status: NOT YET QUALIFIED ON WINDOWS. On Linux only the receipt format, SHA-256,
+//! synthetic PE bytes and the filesystem transaction logic are tested. The MSVC build,
+//! real CRT identity, `LoadLibraryExW` admission and NTFS lock release have not been run
+//! on a Windows host. `upgrade_candidate` and `rollback_candidate` are library-only: no
+//! installer or startup path calls them yet.
 
 use crate::admission;
 use crate::pe;
@@ -304,8 +310,9 @@ pub fn verify_and_admit_installed_candidate(
         #[cfg(windows)]
         {
             let packaged = root.join("narwhal3d").join("native").join(&file_name);
-            admission::admit_path(core, &packaged)
-                .map_err(|err| format!("required {} native core unavailable: {err}", core.owner))?;
+            admission::admit_path(core, &packaged).map_err(|err| {
+                format!("required {} native core unavailable: {err}", core.component)
+            })?;
         }
     }
     Ok(())

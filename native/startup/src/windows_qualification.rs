@@ -1,4 +1,7 @@
-//! Real Windows MSVC & NTFS qualification tests for native runtime packaging (#237).
+//! Windows MSVC & NTFS qualification tests for native runtime packaging (#237).
+//!
+//! Status: NOT YET QUALIFIED ON WINDOWS. The `cfg(windows)` parts have never been run on
+//! a Windows host by this project's gates; on Linux only the portable parts execute.
 //!
 //! Exercises:
 //! - Spaces + Unicode installation roots (`Temp Dir 日本語 café`),
