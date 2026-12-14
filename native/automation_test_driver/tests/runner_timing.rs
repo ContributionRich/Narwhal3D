@@ -333,7 +333,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and #299 (Rust retirement of Divide polyline placement arithmetic).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 const REVIEWED_DISPATCH_SHA: &str =
-    "deb01707870d9a2b2189fa56f037a8ef73a4de7d245754adbfab4857a3ae6935";
+    "d1b494216128601a8b79f86db9436270716ad31cc7a4a0485275dfbe166b879f";
 const REVIEWED_ADDITIONS: [&str; 99] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py

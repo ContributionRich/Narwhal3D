@@ -1387,6 +1387,32 @@
       "issue": null
     },
     {
+      "id": "divide-polyline-placement-arithmetic",
+      "python_file": "narwhal3d/divide.py",
+      "symbols": [
+        "_validate",
+        "_cumulative_arc",
+        "_interpolate_arc",
+        "_find_forward_chord",
+        "_arclength"
+      ],
+      "bytes": 3017,
+      "native_adapter": "narwhal3d/divide.py",
+      "native_replacement": "native/pure_core/src/divide.rs divide_polyline (narwhal_pure_core_divide_polyline_v1)",
+      "status": "retired",
+      "reachable": "none: by_count/by_length/by_chord are thin ctypes wrappers over narwhal_pure_core_divide_polyline_v1; a missing or stale library raises by name, no Python arithmetic fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/divide_golden.rs",
+          "spike/test_divide.py"
+        ],
+        "mutants": [
+          "divide_by_count target total*k/n -> total*k/(n+1): divide_golden 3 RED, spike/test_divide.py 1 RED; restored GREEN"
+        ]
+      },
+      "issue": 299
+    },
+    {
       "id": "osnap-uncalled-helpers",
       "python_file": "narwhal3d/osnap.py",
       "symbols": [
