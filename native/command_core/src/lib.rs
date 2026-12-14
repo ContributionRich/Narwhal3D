@@ -40,6 +40,7 @@ pub const INPUT_ENTER: u32 = 1;
 pub const INPUT_CANCEL: u32 = 2;
 pub const INPUT_TEXT: u32 = 3;
 pub const INPUT_POINT: u32 = 4;
+pub const INPUT_TEXT_CURSOR: u32 = 6;
 
 pub const OUTCOME_APPLIED: u32 = 1;
 pub const OUTCOME_FAILED: u32 = 2;
@@ -384,7 +385,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreatePoint(p)
                 | engine::Payload::TranslateObjects(_, p)
                 | engine::Payload::CreateLine(p, _)
-                | engine::Payload::CreateCircle(p, ..) => *p,
+                | engine::Payload::CreateCircle(p, ..)
+                | engine::Payload::CreateBox(p, ..) => *p,
                 engine::Payload::CreatePolygon { center, .. } => *center,
                 engine::Payload::CreatePolygonPolyline { points, .. } => {
                     points.first().copied().unwrap_or([0.0; 3])
@@ -564,7 +566,7 @@ pub unsafe extern "C" fn nc_session_feed(
         return MALFORMED;
     }
     let text = match input.kind {
-        INPUT_TEXT => match borrowed_text(input.text, input.text_len) {
+        INPUT_TEXT | INPUT_TEXT_CURSOR => match borrowed_text(input.text, input.text_len) {
             Ok(text) => Some(text),
             Err(status) => return status,
         },
@@ -576,9 +578,10 @@ pub unsafe extern "C" fn nc_session_feed(
         (INPUT_CANCEL, _) => Input::Cancel,
         (INPUT_TEXT, Some(text)) => Input::Text(text),
         (INPUT_POINT, _) => Input::Point(input.point),
+        (INPUT_TEXT_CURSOR, Some(text)) => Input::TextWithCursor(text, input.point),
         _ => return MALFORMED,
     };
-    if input.kind != INPUT_POINT && input.point != [0.0; 3] {
+    if !matches!(input.kind, INPUT_POINT | INPUT_TEXT_CURSOR) && input.point != [0.0; 3] {
         return MALFORMED;
     }
     let ctx = match context(input.context) {
@@ -672,7 +675,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreatePoint(p)
             | engine::Payload::TranslateObjects(_, p)
             | engine::Payload::CreateLine(p, _)
-            | engine::Payload::CreateCircle(p, ..) => *p,
+            | engine::Payload::CreateCircle(p, ..)
+            | engine::Payload::CreateBox(p, ..) => *p,
             engine::Payload::CreatePolygon { center, .. } => *center,
             engine::Payload::CreatePolygonPolyline { points, .. } => {
                 points.first().copied().unwrap_or([0.0; 3])

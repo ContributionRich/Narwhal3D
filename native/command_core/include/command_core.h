@@ -47,17 +47,20 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end, 3Point, Copy, XAxis/YAxis/ZAxis, Object */
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
+#define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; Diagonal/3Point/Vertical/Center: host */
 #define NC_COMMAND_POLYGON 19u /* #321: Inscribed/Circumscribed, Edge/Flip, Star/Enter-auto; Vertical/AroundCurve unimplemented */
 #define NC_COMMAND_BOOLEAN_UNION 20u        /* #228: one set, DeleteInput=Yes */
 #define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
 #define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
- * 14 Box, 15 Cylinder, 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+ * 15 Cylinder, 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
 #define NC_INPUT_TEXT 3u      /* one typed line, parsed natively (coordinates, numbers, options) */
 #define NC_INPUT_POINT 4u     /* host-resolved WORLD point (a viewport pick); finite */
+/* 5 is reserved/unused. */
+#define NC_INPUT_TEXT_CURSOR 6u /* typed line (empty: Enter) with live WORLD cursor in point[]; finite */
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -103,8 +106,11 @@ extern "C" {
 #define NC_EFFECT_BOOLEAN_UNION 22u
 #define NC_EFFECT_BOOLEAN_DIFFERENCE 23u
 #define NC_EFFECT_BOOLEAN_INTERSECTION 24u
-/* RESERVED effect kinds, never emitted yet: 15 CREATE_BOX, 16 CREATE_CYLINDER, 17 CREATE_ARC,
- * 18 CREATE_ELLIPSE, 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
+/* One exact box (#487): nc_session_effect_points gives {corner1, corner2, {height, 0, 0},
+ * plane.origin, plane.x, plane.y, plane.z}; point[] = corner1. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_BOX 15u
+/* RESERVED effect kinds, never emitted yet: 16 CREATE_CYLINDER, 17 CREATE_ARC, 18 CREATE_ELLIPSE,
+ * 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -113,7 +119,7 @@ extern "C" {
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).
@@ -156,7 +162,7 @@ typedef struct {
     uint32_t version, size;
     uint64_t request, document_revision;
     uint32_t kind, reserved;
-    double point[3];          /* zero unless kind is NC_INPUT_POINT */
+    double point[3];          /* zero unless kind is NC_INPUT_POINT or NC_INPUT_TEXT_CURSOR */
     const uint8_t *text;
     size_t text_len;
     const NcContext *context;

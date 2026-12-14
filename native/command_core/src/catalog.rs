@@ -144,6 +144,7 @@ pub const NATIVE: &[(&str, CommandId)] = &[
     ("booleanunion", CommandId::BooleanUnion),
     ("booleandifference", CommandId::BooleanDifference),
     ("booleanintersection", CommandId::BooleanIntersection),
+    ("box", CommandId::Box),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

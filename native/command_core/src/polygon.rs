@@ -296,7 +296,7 @@ impl PolygonState {
         if let Some(pending) = protocol.pending_option() {
             let text = match input {
                 Input::Enter => "",
-                Input::Text(t) => strip(t),
+                Input::Text(t) | Input::TextWithCursor(t, _) => strip(t),
                 Input::Point(_) => return Err(Error::Unsupported),
                 Input::Cancel => "",
             };
@@ -379,7 +379,7 @@ impl PolygonState {
         // 5. Point / Enter input on step 0 or step 1.
         let step = match input {
             Input::Enter => protocol.feed_text("", ctx),
-            Input::Text(t) => protocol.feed_text(t, ctx),
+            Input::Text(t) | Input::TextWithCursor(t, _) => protocol.feed_text(t, ctx),
             Input::Point(p) => protocol.feed_point(p).ok_or(Error::Unsupported)?,
             Input::Cancel => Step::finish(Some("Polygon cancelled".into())),
         };
@@ -404,7 +404,7 @@ impl PolygonState {
                 Step::execute()
             }
             Input::Enter => self.star_enter_default(center, corner),
-            Input::Text(raw) => {
+            Input::Text(raw) | Input::TextWithCursor(raw, _) => {
                 let text = strip(raw);
                 if text.is_empty() {
                     return self.star_enter_default(center, corner);
