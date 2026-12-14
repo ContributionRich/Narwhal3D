@@ -5350,9 +5350,8 @@
       "id": "preview-parabola-conic-sampling",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
-        "preview_parabola (geometry body)",
-        "preview_conic (unconstrained weight solve and sampling)",
-        "_quadratic_preview"
+        "preview_parabola",
+        "preview_conic"
       ],
       "bytes": 2929,
       "native_adapter": "narwhal3d/native_preview.py parabola / conic",
@@ -5377,14 +5376,13 @@
         ]
       },
       "issue": 0,
-      "note": "Gate 32 prev2. A 900,000-case randomized differential (parabola Focus/Vertex x Half, conic inside/outside, apex-first both ways) against the deleted Python matched bit for bit on Linux glibc; 25 frozen cases replay through the C ABI. CPython (1-t)**2 is kept as libm pow with an opaque exponent (the x*x mutant is equivalent on the measured inputs). bytes MEASURED as the deleted lines of narwhal3d/preview.py."
+      "note": "Gate 32 prev2. A 900,000-case randomized differential (parabola Focus/Vertex x Half, conic inside/outside, apex-first both ways) against the deleted Python matched bit for bit on Linux glibc; 25 frozen cases replay through the C ABI. CPython (1-t)**2 is kept as libm pow with an opaque exponent (the x*x mutant is equivalent on the measured inputs). bytes MEASURED as the deleted lines of narwhal3d/preview.py. Inline in preview_parabola (geometry body) and preview_conic (unconstrained weight solve and sampling); the helper _quadratic_preview was deleted whole and is counted in bytes."
     },
     {
       "id": "preview-extrudecrv-taper",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
-        "_taper_profile",
-        "preview_extrudecrv (tapered branch: height, shift, connectors)"
+        "preview_extrudecrv"
       ],
       "bytes": 2421,
       "native_adapter": "narwhal3d/native_preview.py extrudecrv(draft=, flip=)",
@@ -5408,13 +5406,13 @@
         ]
       },
       "issue": 0,
-      "note": "Gate 32 prev2. The approximation is kept and named (taper_profile_approx, APPROXIMATE in its doc): exact for a circle, the committed top is OCCT MakeDraft. 40,000 randomized multi-profile cases (open/closed/degenerate, drafts +/-, BothSides, FlipAngle) matched the deleted Python bit for bit on Linux glibc; 66 frozen cases replay in Rust. bytes MEASURED as the deleted lines of narwhal3d/preview.py."
+      "note": "Gate 32 prev2. The approximation is kept and named (taper_profile_approx, APPROXIMATE in its doc): exact for a circle, the committed top is OCCT MakeDraft. 40,000 randomized multi-profile cases (open/closed/degenerate, drafts +/-, BothSides, FlipAngle) matched the deleted Python bit for bit on Linux glibc; 66 frozen cases replay in Rust. bytes MEASURED as the deleted lines of narwhal3d/preview.py. Inline in preview_extrudecrv (tapered branch: height, shift, connectors); the helper _taper_profile was deleted whole and is counted in bytes."
     },
     {
       "id": "preview-ellipse-diameter-foci",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
-        "_variant_preview (ellipse Diameter/FromFoci frame and sampling)"
+        "_variant_preview"
       ],
       "bytes": 1119,
       "native_adapter": "narwhal3d/native_preview.py ellipse_variant",
@@ -5437,14 +5435,14 @@
         ]
       },
       "issue": 0,
-      "note": "Gate 32 prev2. 300,000 randomized cases (both flows, coincident picks, points on the focal segment, two CPlane normals) matched the deleted Python bit for bit on Linux glibc; 44 frozen cases replay in Rust. The uu==0 default is an equivalent mutant (u is zero then). bytes MEASURED as the deleted lines."
+      "note": "Gate 32 prev2. 300,000 randomized cases (both flows, coincident picks, points on the focal segment, two CPlane normals) matched the deleted Python bit for bit on Linux glibc; 44 frozen cases replay in Rust. The uu==0 default is an equivalent mutant (u is zero then). bytes MEASURED as the deleted lines. Inline in _variant_preview (ellipse Diameter/FromFoci frame and sampling)."
     },
     {
       "id": "preview-polygon-star-edge",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
-        "_variant_preview (star polygon radii, phase and vertices)",
-        "preview_polygon (edge-defined polygon centre, radius and phase)"
+        "_variant_preview",
+        "preview_polygon"
       ],
       "bytes": 1809,
       "native_adapter": "narwhal3d/native_preview.py star, polygon_edge",
@@ -5468,7 +5466,7 @@
         ]
       },
       "issue": 0,
-      "note": "Gate 32 prev2. The host plane callbacks (from_world / to_world) stay in Python; Rust computes in CPlane-local coordinates. 380,000 randomized cases on random CPlanes (coincident picks, zero radius, both Flip states, 3..40 sides) matched the deleted Python end to end on Linux glibc; 102 frozen cases replay in Rust. direction/(2 tan) vs 0.5 direction/tan is an equivalent mutant for direction = +/-1. bytes MEASURED as the deleted lines."
+      "note": "Gate 32 prev2. The host plane callbacks (from_world / to_world) stay in Python; Rust computes in CPlane-local coordinates. 380,000 randomized cases on random CPlanes (coincident picks, zero radius, both Flip states, 3..40 sides) matched the deleted Python end to end on Linux glibc; 102 frozen cases replay in Rust. direction/(2 tan) vs 0.5 direction/tan is an equivalent mutant for direction = +/-1. bytes MEASURED as the deleted lines. Inline in _variant_preview (star radii, phase, vertices) and preview_polygon (edge centre, radius, phase)."
     }
   ]
 }
