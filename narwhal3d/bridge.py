@@ -4144,7 +4144,7 @@ def _planar_face_encloses_nothing(brep, samples=48, ratio=1e-3):
     section in the rail's plane flips with ~1e-6 changes in the sampled skin (the native
     station frames, #558), so it cannot be the only guard. That skin's signed/unsigned area
     ratio is 0.0, while an honest planar loft is 1.0 and a Uniform loft through unequally
-    spaced sections -- which overshoots and folds back, as Rhino's does -- is 0.64; only the
+    spaced sections -- which overshoots and folds back by design -- is 0.64; only the
     face that encloses nothing is refused. OURS: the 1e-3 ratio threshold and the cell-centre
     finite-difference grid. Curved faces are left to BRepCheck."""
     if len(brep.Faces) != 1:
