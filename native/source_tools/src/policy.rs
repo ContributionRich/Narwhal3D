@@ -25,34 +25,6 @@ fn named<'a>(tree: &'a Value, kind: &str, name: &str) -> Result<&'a Value, Strin
         .find(|n| n["_type"] == kind && n["name"] == name)
         .ok_or_else(|| format!("missing {kind} {name}"))
 }
-fn lit(v: &Value) -> Result<Value, String> {
-    Ok(match v["_type"].as_str().unwrap_or("") {
-        "Constant" => v["value"].clone(),
-        "Tuple" | "List" | "Set" => Value::Array(
-            v["elts"]
-                .as_array()
-                .ok_or("literal items missing")?
-                .iter()
-                .map(lit)
-                .collect::<Result<_, _>>()?,
-        ),
-        _ => return Err("not a reviewed literal".into()),
-    })
-}
-fn assignment(tree: &Value, name: &str) -> Result<Value, String> {
-    let v = tree["body"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|n| {
-            n["_type"] == "Assign"
-                && n["targets"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|t| t["_type"] == "Name" && t["id"] == name))
-        })
-        .ok_or_else(|| format!("assignment {name} missing"))?;
-    lit(&v["value"])
-}
 pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
     let mut p = match name {
         "product_has_no_retired_engine_or_archive_resolver" => {
