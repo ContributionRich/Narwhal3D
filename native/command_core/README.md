@@ -276,6 +276,19 @@ family adds its variant with exactly this value and removes its rows from
 
 The next free values are command 27 and effect kind 29.
 
+## `Rectangle` modes (#320, #556, #564)
+
+All six Rectangle options run natively (`src/rectangle.rs`): the default corners,
+`3Point`, `EdgeMidpoint`, `Vertical`, `Center`, `AroundCurve` and `Rounded`. EdgeMidpoint
+solves its corners with `narwhal_pure_core::primitive_modes::solve_rect_edge_midpoint`.
+AroundCurve takes the frame perpendicular to the curve tangent from
+`narwhal_pure_core::picture_frame::perpendicular_curve_basis`, with the CPlane normal as
+the up hint. The host only resolves the selected curve, snaps the centre pick onto it,
+and feeds `NC_INPUT_CURVE_POINT` (7): `point` is the curve point and `text` is the tangent
+as `"x,y,z"`. Every other session refuses that input kind as MALFORMED.
+`nc_session_rectangle_state` reports the whole step list (`steps`, `step_count`,
+`step_index`), so the host can show every prompt and each step's kind.
+
 ## `BooleanUnion`, `BooleanDifference`, `BooleanIntersection` (#228)
 
 MEASURED from `commands.py` (`_BooleanCmd`, `BooleanUnionCmd`, `BooleanDifferenceCmd`,

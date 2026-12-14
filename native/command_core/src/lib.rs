@@ -44,6 +44,9 @@ pub const INPUT_CANCEL: u32 = 2;
 pub const INPUT_TEXT: u32 = 3;
 pub const INPUT_POINT: u32 = 4;
 pub const INPUT_TEXT_CURSOR: u32 = 6;
+/// Rectangle AroundCurve centre (#564): `point` is the host-snapped WORLD point on the
+/// selected curve and `text` the curve tangent there as `"x,y,z"` (exact decimal floats).
+pub const INPUT_CURVE_POINT: u32 = 7;
 
 pub const OUTCOME_APPLIED: u32 = 1;
 pub const OUTCOME_FAILED: u32 = 2;
@@ -204,6 +207,9 @@ pub struct RectangleStateRecord {
     pub point_count: u32,
     pub scalar: f64,
     pub points: [[f64; 3]; 4],
+    pub step_index: u32,
+    pub step_count: u32,
+    pub steps: [u32; rectangle::RECT_MAX_STEPS],
 }
 
 #[repr(C)]
@@ -588,10 +594,12 @@ pub unsafe extern "C" fn nc_session_feed(
         return MALFORMED;
     }
     let text = match input.kind {
-        INPUT_TEXT | INPUT_TEXT_CURSOR => match borrowed_text(input.text, input.text_len) {
-            Ok(text) => Some(text),
-            Err(status) => return status,
-        },
+        INPUT_TEXT | INPUT_TEXT_CURSOR | INPUT_CURVE_POINT => {
+            match borrowed_text(input.text, input.text_len) {
+                Ok(text) => Some(text),
+                Err(status) => return status,
+            }
+        }
         _ if !input.text.is_null() || input.text_len != 0 => return MALFORMED,
         _ => None,
     };
@@ -601,9 +609,17 @@ pub unsafe extern "C" fn nc_session_feed(
         (INPUT_TEXT, Some(text)) => Input::Text(text),
         (INPUT_POINT, _) => Input::Point(input.point),
         (INPUT_TEXT_CURSOR, Some(text)) => Input::TextWithCursor(text, input.point),
+        (INPUT_CURVE_POINT, Some(text)) => match parse_vector(text) {
+            Some(tangent) => Input::CurvePoint(input.point, tangent),
+            None => return MALFORMED,
+        },
         _ => return MALFORMED,
     };
-    if !matches!(input.kind, INPUT_POINT | INPUT_TEXT_CURSOR) && input.point != [0.0; 3] {
+    if !matches!(
+        input.kind,
+        INPUT_POINT | INPUT_TEXT_CURSOR | INPUT_CURVE_POINT
+    ) && input.point != [0.0; 3]
+    {
         return MALFORMED;
     }
     let ctx = match context(input.context) {
@@ -950,6 +966,19 @@ pub unsafe extern "C" fn nc_session_preview_points(
     })
 }
 
+/// `"x,y,z"` -> three finite floats (the INPUT_CURVE_POINT tangent).
+fn parse_vector(text: &str) -> Option<[f64; 3]> {
+    let mut out = [0.0; 3];
+    let mut parts = text.split(',');
+    for slot in &mut out {
+        *slot = parts.next()?.trim().parse::<f64>().ok()?;
+        if !slot.is_finite() {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some(out)
+}
+
 /// Read-only snapshot of an active/awaiting Rectangle session (#320).
 ///
 /// # Safety
@@ -983,6 +1012,9 @@ pub unsafe extern "C" fn nc_session_rectangle_state(
         record.point_count = snap.point_count;
         record.scalar = snap.scalar;
         record.points = snap.points;
+        record.step_index = snap.step_index;
+        record.step_count = snap.step_count;
+        record.steps = snap.steps;
         OK
     })
 }

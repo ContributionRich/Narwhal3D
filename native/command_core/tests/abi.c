@@ -172,7 +172,7 @@ int main(void) {
     entry.name_capacity = sizeof cname;
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
-    CHECK(nc_catalog_count() == 198);
+    CHECK(nc_catalog_count() == 200);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
@@ -185,9 +185,9 @@ int main(void) {
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.provider == NC_PROVIDER_SOLID);
     CHECK(nc_catalog_resolve((const uint8_t *)"bxo", 3, &entry) == NC_NOT_FOUND);
     /* the module that did not load follows the reported ones */
-    CHECK(nc_catalog_entry(197, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
+    CHECK(nc_catalog_entry(199, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
-    CHECK(nc_catalog_entry(198, &entry) == NC_NOT_FOUND);
+    CHECK(nc_catalog_entry(200, &entry) == NC_NOT_FOUND);
     char options[32], amessage[96];
     NcCatalogAlias alias;
     memset(&alias, 0, sizeof alias);
@@ -602,6 +602,38 @@ int main(void) {
     CHECK(rect_out[1][0] == 10.0 && rect_out[1][1] == 0.0 && rect_out[1][2] == 0.0);
     CHECK(rect_out[2][0] == 10.0 && rect_out[2][1] == 6.0 && rect_out[2][2] == 0.0);
     CHECK(rect_out[3][0] == 0.0 && rect_out[3][1] == 6.0 && rect_out[3][2] == 0.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Rectangle AroundCurve (#564): the whole step list is reported, and the centre is a
+     * host-snapped NC_INPUT_CURVE_POINT (point on the curve, tangent "x,y,z" in text). */
+    r = reply();
+    created = nc_session_create(&recting, &r);
+    CHECK(created.status == NC_OK);
+    const char *around[3] = {"AroundCurve", "ZLine 1", "0,0,1"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 6;
+        input.kind = i == 2 ? NC_INPUT_CURVE_POINT : NC_INPUT_TEXT;
+        if (i == 2) {
+            input.point[2] = 4.0;
+        }
+        input.text = (const uint8_t *)around[i];
+        input.text_len = strlen(around[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+        memset(&rstate, 0, sizeof rstate);
+        rstate.version = NC_ABI_VERSION;
+        rstate.size = sizeof rstate;
+        CHECK(nc_session_rectangle_state(created.session, &rstate) == NC_OK);
+        CHECK(rstate.mode == NC_RECT_MODE_AROUND_CURVE && rstate.step_count == 3);
+        CHECK(rstate.steps[0] == NC_RECT_STEP_CURVE_SELECT && rstate.steps[1] == NC_RECT_STEP_CURVE_CENTER);
+        CHECK(rstate.steps[2] == NC_RECT_STEP_CURVE_CORNER && rstate.step_index == (uint32_t)(i == 0 ? 0 : i));
+    }
+    CHECK(rstate.step == NC_RECT_STEP_CURVE_CORNER && rstate.point_count == 1 && rstate.points[0][2] == 4.0);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 

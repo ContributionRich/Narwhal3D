@@ -57,7 +57,7 @@ extern "C" {
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
  * 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 #define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
-#define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, Rounded in active CPlane; EdgeMidpoint/AroundCurve refused by name */
+#define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -65,6 +65,7 @@ extern "C" {
 #define NC_INPUT_POINT 4u     /* host-resolved WORLD point (a viewport pick); finite */
 /* 5 is reserved/unused. */
 #define NC_INPUT_TEXT_CURSOR 6u /* typed line (empty: Enter) with live WORLD cursor in point[]; finite */
+#define NC_INPUT_CURVE_POINT 7u /* Rectangle AroundCurve centre: snapped WORLD curve point in point[], tangent "x,y,z" in text */
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -144,6 +145,8 @@ extern "C" {
 #define NC_RECT_MODE_CENTER 1u
 #define NC_RECT_MODE_3POINT 2u
 #define NC_RECT_MODE_VERTICAL 3u
+#define NC_RECT_MODE_EDGE_MIDPOINT 4u
+#define NC_RECT_MODE_AROUND_CURVE 5u
 
 #define NC_RECT_STEP_FIRST_CORNER 0u
 #define NC_RECT_STEP_OTHER_OR_LENGTH 1u
@@ -158,12 +161,20 @@ extern "C" {
 #define NC_RECT_STEP_VERT_HEIGHT 10u
 #define NC_RECT_STEP_VERT_SIDE 11u
 #define NC_RECT_STEP_ROUNDED_RADIUS 12u
+#define NC_RECT_STEP_EDGE_MIDPOINT 13u
+#define NC_RECT_STEP_EDGE_END 14u
+#define NC_RECT_STEP_EDGE_OPPOSITE 15u
+#define NC_RECT_STEP_CURVE_SELECT 16u
+#define NC_RECT_STEP_CURVE_CENTER 17u
+#define NC_RECT_STEP_CURVE_CORNER 18u
+#define NC_RECT_MAX_STEPS 8u
 
 #define NC_RECT_FLAG_ROUNDED 1u
 #define NC_RECT_FLAG_STEP_DISTANCE 2u
 #define NC_RECT_FLAG_PERMITS_ORTHO 4u
 #define NC_RECT_FLAG_HAS_TYPED_LENGTH 8u
 #define NC_RECT_FLAG_HAS_VERT_HEIGHT 16u
+#define NC_RECT_FLAG_STEP_OBJECTS 32u /* the current step selects one curve */
 
 typedef struct {
     uint32_t version, size;
@@ -171,6 +182,8 @@ typedef struct {
     uint32_t flags, point_count;
     double scalar;       /* typed length or vertical height, else 0.0 */
     double points[4][3]; /* accepted world points in order (0..point_count) */
+    uint32_t step_index, step_count; /* current step and the number of valid steps[] */
+    uint32_t steps[8];   /* the whole NC_RECT_STEP_* list, so the host shows every prompt */
 } NcRectangleState;
 
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE revision > effect_revision, text = display name.
@@ -216,7 +229,7 @@ typedef struct {
     uint32_t version, size;
     uint64_t request, document_revision;
     uint32_t kind, reserved;
-    double point[3];          /* zero unless kind is NC_INPUT_POINT or NC_INPUT_TEXT_CURSOR */
+    double point[3];          /* zero unless kind is NC_INPUT_POINT, NC_INPUT_TEXT_CURSOR or NC_INPUT_CURVE_POINT */
     const uint8_t *text;
     size_t text_len;
     const NcContext *context;

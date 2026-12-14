@@ -166,20 +166,36 @@ check(st2.step == native_command.RECT_STEP_WIDTH
       and abs(st2.scalar - 10.0) < 1e-12,
       f"after typed length rectangle_state reports WIDTH and scalar=10 ({st2})")
 
-# Refusals: EdgeMidpoint, AroundCurve, zero-area, oversized radius, Cancel
+# EdgeMidpoint (#556) and AroundCurve (#564) are native modes chosen before the first
+# point; after it they are refused by name. Then zero-area, oversized radius, Cancel.
 s = native_command.Session(native_command.COMMAND_RECTANGLE, 1, cplane.WORLD_TOP, "Millimeters")
 try:
     r_em = s.feed(native_command.INPUT_TEXT, "EdgeMidpoint", 1, cplane.WORLD_TOP, "Millimeters")
+    st_em = s.rectangle_state()
     r_ac = s.feed(native_command.INPUT_TEXT, "AroundCurve", 1, cplane.WORLD_TOP, "Millimeters")
+    st_ac = s.rectangle_state()
     r_esc = s.feed(native_command.INPUT_CANCEL, "", 1, cplane.WORLD_TOP, "Millimeters")
 finally:
     s.close()
-check(r_em.transition == native_command.PROMPT and "EdgeMidpoint" in (r_em.message or "")
-      and "not implemented yet" in (r_em.message or ""),
-      f"EdgeMidpoint refused by name ({r_em.message!r})")
-check(r_ac.transition == native_command.PROMPT and "AroundCurve" in (r_ac.message or "")
-      and "not implemented yet" in (r_ac.message or ""),
-      f"AroundCurve refused by name ({r_ac.message!r})")
+check(r_em.transition == native_command.PROMPT and "EdgeMidpoint mode" in (r_em.message or "")
+      and st_em.mode == native_command.RECT_MODE_EDGE_MIDPOINT
+      and st_em.steps == (native_command.RECT_STEP_EDGE_MIDPOINT, native_command.RECT_STEP_EDGE_END,
+                          native_command.RECT_STEP_EDGE_OPPOSITE),
+      f"EdgeMidpoint enters its native mode ({r_em.message!r}, {st_em})")
+check(r_ac.transition == native_command.PROMPT and "AroundCurve mode" in (r_ac.message or "")
+      and st_ac.mode == native_command.RECT_MODE_AROUND_CURVE
+      and bool(st_ac.flags & native_command.RECT_FLAG_STEP_OBJECTS),
+      f"AroundCurve enters its native mode ({r_ac.message!r}, {st_ac})")
+s = native_command.Session(native_command.COMMAND_RECTANGLE, 1, cplane.WORLD_TOP, "Millimeters")
+try:
+    s.feed(native_command.INPUT_TEXT, "0,0,0", 1, cplane.WORLD_TOP, "Millimeters")
+    late = [s.feed(native_command.INPUT_TEXT, opt, 1, cplane.WORLD_TOP, "Millimeters").message
+            for opt in ("EdgeMidpoint", "AroundCurve")]
+finally:
+    s.close()
+check(late == ["Rectangle: EdgeMidpoint is chosen before the first point",
+               "Rectangle: AroundCurve is chosen before the first point"],
+      f"EdgeMidpoint/AroundCurve after the first point refused by name ({late})")
 check(r_esc.transition == native_command.CANCELLED and r_esc.message == "Rectangle cancelled",
       f"Escape cancels cleanly ({r_esc.message!r})")
 

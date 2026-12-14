@@ -5334,6 +5334,9 @@ class RectangleCmd(Command):
     # Python performs only the acknowledged `EFFECT_CREATE_RECTANGLE` host boundary
     # (exact curve creation via `bridge`, Undo boundary, and viewport preview/ortho
     # glue). No Python fallback exists when the native library is unavailable.
+    # EdgeMidpoint (#556) and AroundCurve (#564) run natively too; for AroundCurve the
+    # host performs only the document query (resolve the selected curve, snap the centre
+    # pick onto it, evaluate the tangent) and feeds the session INPUT_CURVE_POINT.
     name = "Rectangle"
     description = ("Draw a rectangle. Pick two opposite corners in the "
                    "construction plane, or a corner, a length and a width.")
@@ -5374,7 +5377,24 @@ class RectangleCmd(Command):
         "Height. Press Enter to use width:",
         "Choose rectangle:",
         ROUNDED_PROMPT,
+        "Midpoint of first edge:",
+        "End of first edge:",
+        "Opposite side:",
+        "Select curve:",
+        "Center of rectangle:",
+        "Corner:",
     )
+    _MODE_NAMES = {
+        native_command.RECT_MODE_CENTER: "Center",
+        native_command.RECT_MODE_3POINT: "3Point",
+        native_command.RECT_MODE_EDGE_MIDPOINT: "EdgeMidpoint",
+        native_command.RECT_MODE_AROUND_CURVE: "AroundCurve",
+    }
+    # Step kinds for the whole native step list (the current one is also in the flags).
+    _DISTANCE_STEPS = frozenset((native_command.RECT_STEP_OTHER_OR_LENGTH,
+                                 native_command.RECT_STEP_WIDTH,
+                                 native_command.RECT_STEP_VERT_HEIGHT,
+                                 native_command.RECT_STEP_ROUNDED_RADIUS))
     _native = None
     _publication = None
 
@@ -5387,6 +5407,9 @@ class RectangleCmd(Command):
         self._mode_name = None
         self._rounded = False
         self._vertical_rect = False
+        self._edge_midpoint = False
+        self._around_curve_rect = False
+        self._around_curve = None
         self._typed_len = None
 
     def _session(self, ctx):
@@ -5409,6 +5432,9 @@ class RectangleCmd(Command):
         self._mode_name = None
         self._rounded = False
         self._vertical_rect = False
+        self._edge_midpoint = False
+        self._around_curve_rect = False
+        self._around_curve = None
         self._typed_len = None
         # COMMANDS holds one RectangleCmd for the whole run: the previous invocation's
         # session is closed (finished) and must not be reused by the next one.
@@ -5423,7 +5449,7 @@ class RectangleCmd(Command):
         return self._native_prompt if self._native is not None else self.steps[0][0]
 
     def active_modes(self):
-        out = {self._mode_name} if self._mode_name in ("Center", "3Point") else set()
+        out = {self._mode_name} if self._mode_name else set()
         if self._rounded:
             out.add("Rounded")
         return out
@@ -5516,11 +5542,10 @@ class RectangleCmd(Command):
         """Project active native Rectangle state into host preview/UI fields (no Python re-parsing)."""
         st = self._native.rectangle_state()
         self._rect_state = st
-        self._mode_name = {
-            native_command.RECT_MODE_CENTER: "Center",
-            native_command.RECT_MODE_3POINT: "3Point",
-        }.get(st.mode)
+        self._mode_name = self._MODE_NAMES.get(st.mode)
         self._vertical_rect = st.mode == native_command.RECT_MODE_VERTICAL
+        self._edge_midpoint = st.mode == native_command.RECT_MODE_EDGE_MIDPOINT
+        self._around_curve_rect = st.mode == native_command.RECT_MODE_AROUND_CURVE
         self._rounded = bool(st.flags & native_command.RECT_FLAG_ROUNDED)
         has_len = bool(st.flags & native_command.RECT_FLAG_HAS_TYPED_LENGTH)
         has_vh = bool(st.flags & native_command.RECT_FLAG_HAS_VERT_HEIGHT)
@@ -5529,18 +5554,73 @@ class RectangleCmd(Command):
         if has_len or has_vh:
             args.append(st.scalar)
         self.args = args
-        label = (self._RECT_STEP_LABELS[st.step]
-                 if st.step < len(self._RECT_STEP_LABELS) else self.FIRST_PROMPT)
-        kind = DISTANCE if (st.flags & native_command.RECT_FLAG_STEP_DISTANCE) else POINT
-        self.steps = [(label, kind)]
-        self.step_index = 0
+        labels = self._RECT_STEP_LABELS
+        self.steps = [(labels[k] if k < len(labels) else self.FIRST_PROMPT,
+                       DISTANCE if k in self._DISTANCE_STEPS
+                       else OBJECTS if k == native_command.RECT_STEP_CURVE_SELECT else POINT)
+                      for k in st.steps]
+        self.step_index = st.step_index
+
+    def _curve_point(self, text, plane, ctx):
+        """AroundCurve centre (host document query only): the pick snapped onto the
+        selected curve and the tangent there, or a refusal string. None: not a point,
+        so the line goes to the native session as text (an option, or its parse error)."""
+        from . import nearest
+        try:
+            pick = parse_point((text or "").strip(), plane, self._last_point())
+        except ValueError:
+            return None
+        curve = self._around_curve
+        try:
+            cp = nearest.closest_point_on_curve(curve, tuple(float(c) for c in pick),
+                                                tolerance=_document_tolerance(ctx))
+        except ValueError as exc:
+            return f"{self.name}: cannot evaluate point on curve ({exc})"
+        if getattr(cp, "ambiguous", False):
+            return f"{self.name}: cannot determine a unique point on the curve from that pick"
+        try:
+            tan = curve.TangentAt(cp.t)
+            tangent = (float(tan.X), float(tan.Y), float(tan.Z))
+        except Exception:  # noqa: BLE001
+            return f"{self.name}: the curve has a degenerate tangent at that point"
+        return tuple(float(c) for c in cp.point), tangent
 
     def _feed(self, text: str, ctx):
         session = self._session(ctx)
         plane = self._active_cplane(ctx)
+        st = self._rect_state
+        step = st.step if st is not None else None
+        if step == native_command.RECT_STEP_CURVE_CENTER and self._around_curve is not None:
+            snapped = self._curve_point(text, plane, ctx)
+            if isinstance(snapped, str):
+                session.close()
+                return snapped, True
+            if snapped is not None:
+                point, tangent = snapped
+                reply = session.feed(native_command.INPUT_CURVE_POINT,
+                                     ",".join(repr(v) for v in tangent),
+                                     _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                                     point=point)
+                return self._after_reply(reply, session, ctx)
         fed = self._apply_cursor_sign(text, plane, ctx)
         reply = session.feed(native_command.INPUT_TEXT, fed, _registry_revision(ctx),
                              plane, coords.MODEL_UNIT)
+        if (step == native_command.RECT_STEP_CURVE_SELECT
+                and reply.transition == native_command.PROMPT):
+            self._native_prompt = reply.prompt
+            self._sync_preview()
+            if self._rect_state.step == native_command.RECT_STEP_CURVE_CENTER:
+                # The session accepted the curve name: resolve it in the document.
+                curve, err = _AroundCurveRectMixin._resolve_around_curve_target(
+                    self, ctx, (text or "").strip())
+                if err is not None:
+                    session.close()
+                    return err, True
+                self._around_curve = curve
+            return reply.message, False
+        return self._after_reply(reply, session, ctx)
+
+    def _after_reply(self, reply, session, ctx):
         self._native_prompt = reply.prompt
         if reply.transition == native_command.PROMPT:
             self._sync_preview()

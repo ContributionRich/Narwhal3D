@@ -10,13 +10,22 @@
 //! - `Center` (centre + corner, axis-aligned in active CPlane at centre's elevation)
 //! - `3Point` (two adjacent corners + point on opposite side, arbitrary orientation)
 //! - `Vertical` (edge start, edge end, height / Enter for width, side pick along CPlane normal)
-//! - `Rounded` (corner arc radius or pass-through point; combines with Default/Center/3Point/Vertical)
-//!
-//! Explicitly refused by name (no document change):
-//! - `EdgeMidpoint`, `AroundCurve` ("Rectangle: the <name> option is not implemented yet").
+//! - `EdgeMidpoint` (#556: first-edge midpoint, an edge end, a point on the opposite side;
+//!   corners solved by `narwhal_pure_core::primitive_modes::solve_rect_edge_midpoint`)
+//! - `AroundCurve` (#564: select a curve, the centre ON the curve, then a corner in the plane
+//!   perpendicular to the curve tangent; the frame is
+//!   `narwhal_pure_core::picture_frame::perpendicular_curve_basis`, the curve-frame code
+//!   the Picture/sweep frames use). The host owns the document query only: it resolves the
+//!   selected curve, snaps the centre pick onto it and feeds `Input::CurvePoint` with the
+//!   exact curve point and tangent.
+//! - `Rounded` (corner arc radius or pass-through point; combines with every shape)
 use crate::engine::{Input, Payload};
 use crate::protocol::{strip, Arg, CPlane, Context, Next, Protocol, Step, StepKind};
 use crate::text;
+use narwhal_pure_core::picture_frame::perpendicular_curve_basis;
+use narwhal_pure_core::primitive_modes::{
+    solve_rect_edge_midpoint, ERR_DEGENERATE, ERR_DEGENERATE_SIDE,
+};
 
 pub const FIRST_PROMPT: &str = "First corner of rectangle:";
 pub const OTHER_PROMPT: &str = "Other corner or length:";
@@ -31,6 +40,10 @@ pub const RECT_FLAG_STEP_DISTANCE: u32 = 2;
 pub const RECT_FLAG_PERMITS_ORTHO: u32 = 4;
 pub const RECT_FLAG_HAS_TYPED_LENGTH: u32 = 8;
 pub const RECT_FLAG_HAS_VERT_HEIGHT: u32 = 16;
+/// The current step selects one object (AroundCurve "Select curve:").
+pub const RECT_FLAG_STEP_OBJECTS: u32 = 32;
+/// Capacity of `RectSnapshot::steps` (the longest family is Vertical + Rounded = 5).
+pub const RECT_MAX_STEPS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -39,6 +52,8 @@ pub enum RectMode {
     Center = 1,
     ThreePoint = 2,
     Vertical = 3,
+    EdgeMidpoint = 4,
+    AroundCurve = 5,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +72,12 @@ pub enum RectStep {
     VertHeight = 10,
     VertSide = 11,
     RoundedRadius = 12,
+    EdgeMid = 13,
+    EdgeEnd = 14,
+    EdgeOpposite = 15,
+    CurveSelect = 16,
+    CurveCenter = 17,
+    CurveCorner = 18,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,6 +88,12 @@ pub struct RectSnapshot {
     pub point_count: u32,
     pub scalar: f64,
     pub points: [[f64; 3]; 4],
+    /// Index of the current step in `steps`.
+    pub step_index: u32,
+    /// Number of valid entries in `steps`.
+    pub step_count: u32,
+    /// The whole step list (`RectStep` values) so the host shows every prompt.
+    pub steps: [u32; RECT_MAX_STEPS],
 }
 
 impl RectStep {
@@ -85,6 +112,12 @@ impl RectStep {
             Self::VertHeight => "Height. Press Enter to use width:",
             Self::VertSide => "Choose rectangle:",
             Self::RoundedRadius => ROUNDED_PROMPT,
+            Self::EdgeMid => "Midpoint of first edge:",
+            Self::EdgeEnd => "End of first edge:",
+            Self::EdgeOpposite => "Opposite side:",
+            Self::CurveSelect => "Select curve:",
+            Self::CurveCenter => "Center of rectangle:",
+            Self::CurveCorner => "Corner:",
         }
     }
 
@@ -93,6 +126,7 @@ impl RectStep {
             Self::OtherOrLength | Self::Width | Self::VertHeight | Self::RoundedRadius => {
                 StepKind::Distance
             }
+            Self::CurveSelect => StepKind::Objects,
             Self::FirstCorner
             | Self::Center
             | Self::CenterCorner
@@ -101,7 +135,12 @@ impl RectStep {
             | Self::ThreeOpposite
             | Self::VertStart
             | Self::VertEnd
-            | Self::VertSide => StepKind::Point,
+            | Self::VertSide
+            | Self::EdgeMid
+            | Self::EdgeEnd
+            | Self::EdgeOpposite
+            | Self::CurveCenter
+            | Self::CurveCorner => StepKind::Point,
         }
     }
 }
@@ -113,6 +152,8 @@ pub struct RectangleState {
     steps: Vec<RectStep>,
     step_index: usize,
     args: Vec<Arg>,
+    /// AroundCurve: the unit-free curve tangent at the accepted centre (host-evaluated).
+    curve_tangent: Option<[f64; 3]>,
 }
 
 impl Default for RectangleState {
@@ -129,6 +170,7 @@ impl RectangleState {
             steps: vec![RectStep::FirstCorner, RectStep::OtherOrLength],
             step_index: 0,
             args: Vec::new(),
+            curve_tangent: None,
         }
     }
 
@@ -145,8 +187,19 @@ impl RectangleState {
         if step.kind() == StepKind::Distance {
             flags |= RECT_FLAG_STEP_DISTANCE;
         }
-        let permits_ortho = matches!(self.mode, RectMode::ThreePoint | RectMode::Vertical)
-            || !matches!(step, RectStep::OtherOrLength | RectStep::CenterCorner);
+        if step.kind() == StepKind::Objects {
+            flags |= RECT_FLAG_STEP_OBJECTS;
+        }
+        // MEASURED `RectangleCmd.permits_ortho`: 3Point's and EdgeMidpoint's second pick is
+        // an EDGE direction and keeps Ortho; the opposite corner ("Other corner", "Corner:")
+        // does not.
+        let permits_ortho = matches!(
+            self.mode,
+            RectMode::ThreePoint | RectMode::Vertical | RectMode::EdgeMidpoint
+        ) || !matches!(
+            step,
+            RectStep::OtherOrLength | RectStep::CenterCorner | RectStep::CurveCorner
+        );
         if permits_ortho {
             flags |= RECT_FLAG_PERMITS_ORTHO;
         }
@@ -170,6 +223,10 @@ impl RectangleState {
                 }
             }
         }
+        let mut steps = [0u32; RECT_MAX_STEPS];
+        for (slot, s) in steps.iter_mut().zip(&self.steps) {
+            *slot = *s as u32;
+        }
         RectSnapshot {
             mode: self.mode as u32,
             step: step as u32,
@@ -177,6 +234,9 @@ impl RectangleState {
             point_count,
             scalar,
             points,
+            step_index: self.step_index.min(self.steps.len()) as u32,
+            step_count: self.steps.len().min(RECT_MAX_STEPS) as u32,
+            steps,
         }
     }
 
@@ -235,6 +295,43 @@ impl RectangleState {
                 }
                 stay(None)
             }
+            "EdgeMidpoint" => {
+                if !self.args.is_empty() {
+                    return stay(Some(
+                        "Rectangle: EdgeMidpoint is chosen before the first point".into(),
+                    ));
+                }
+                self.mode = RectMode::EdgeMidpoint;
+                self.steps = vec![RectStep::EdgeMid, RectStep::EdgeEnd, RectStep::EdgeOpposite];
+                if self.rounded {
+                    self.steps.push(RectStep::RoundedRadius);
+                }
+                stay(Some(
+                    "Rectangle: EdgeMidpoint mode -- pick the midpoint of the first edge, an end of that edge, then a point on the opposite side."
+                        .into(),
+                ))
+            }
+            "AroundCurve" => {
+                if !self.args.is_empty() {
+                    return stay(Some(
+                        "Rectangle: AroundCurve is chosen before the first point".into(),
+                    ));
+                }
+                self.mode = RectMode::AroundCurve;
+                self.steps = vec![
+                    RectStep::CurveSelect,
+                    RectStep::CurveCenter,
+                    RectStep::CurveCorner,
+                ];
+                self.step_index = 0;
+                if self.rounded {
+                    self.steps.push(RectStep::RoundedRadius);
+                }
+                stay(Some(
+                    "Rectangle: AroundCurve mode -- select a curve, pick the center on the curve, then a corner."
+                        .into(),
+                ))
+            }
             "Center" => {
                 self.mode = RectMode::Center;
                 self.steps = vec![RectStep::Center, RectStep::CenterCorner];
@@ -283,6 +380,7 @@ impl RectangleState {
             Input::Cancel => finish(Some("Rectangle cancelled".into())),
             Input::Enter => self.handle_enter(),
             Input::Point(p) => self.handle_point(p, ctx),
+            Input::CurvePoint(p, tangent) => self.handle_curve_point(p, tangent),
             Input::Text(raw) | Input::TextWithCursor(raw, _) => {
                 self.handle_text(protocol, raw, ctx)
             }
@@ -309,11 +407,35 @@ impl RectangleState {
         }
     }
 
+    /// AroundCurve centre: the host-snapped point ON the selected curve and the curve
+    /// tangent there. Accepted only at that step; the frame is validated now so a
+    /// degenerate tangent is refused at the pick (Python refused it at commit).
+    fn handle_curve_point(&mut self, point: [f64; 3], tangent: [f64; 3]) -> Step {
+        if self.current_step() != Some(RectStep::CurveCenter) {
+            return stay(Some(
+                "Rectangle: a curve point is only accepted at the AroundCurve centre".into(),
+            ));
+        }
+        if !tangent.iter().all(|v| v.is_finite()) || normalize(tangent).is_none() {
+            return finish(Some(
+                "Rectangle: the curve has a degenerate tangent at that point".into(),
+            ));
+        }
+        self.curve_tangent = Some(tangent);
+        self.advance(Arg::Point(point))
+    }
+
     fn handle_point(&mut self, point: [f64; 3], ctx: &Context<'_>) -> Step {
         let Some(step) = self.current_step() else {
             return finish(Some("Rectangle cancelled".into()));
         };
         match step {
+            RectStep::CurveSelect => stay(Some(
+                "Rectangle: select a curve (AroundCurve requires a curve)".into(),
+            )),
+            RectStep::CurveCenter => stay(Some(
+                "Rectangle: the AroundCurve centre must be snapped onto the selected curve".into(),
+            )),
             RectStep::Width => {
                 let Some(Arg::Point(c1)) = self.args.first() else {
                     return stay(Some("Rectangle: the width must not be zero".into()));
@@ -388,6 +510,13 @@ impl RectangleState {
                 if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
                     return self.advance(Arg::Number(value));
                 }
+                match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
+                    Ok(p) => self.handle_point(p, ctx),
+                    Err(e) => stay(Some(e)),
+                }
+            }
+            RectStep::CurveSelect => self.advance(Arg::Text(stripped.to_owned())),
+            RectStep::CurveCenter => {
                 match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
                     Ok(p) => self.handle_point(p, ctx),
                     Err(e) => stay(Some(e)),
@@ -490,6 +619,57 @@ impl RectangleState {
                     return Err("3Point rectangle: missing corner points".into());
                 };
                 three_point_corners(*a, *b, *side, cplane)
+            }
+            RectMode::EdgeMidpoint => {
+                let (Some(Arg::Point(m)), Some(Arg::Point(e)), Some(Arg::Point(side))) =
+                    (self.args.first(), self.args.get(1), self.args.get(2))
+                else {
+                    return Err("Rectangle: missing EdgeMidpoint points".into());
+                };
+                // MEASURED `bridge.make_rectangle_edge_midpoint` + `RectangleCmd.execute`:
+                // the solver's refusals surface as "Rectangle: EdgeMidpoint: ...".
+                solve_rect_edge_midpoint(*m, *e, *side, cplane.x, cplane.y).map_err(|rc| match rc {
+                    ERR_DEGENERATE => {
+                        "Rectangle: EdgeMidpoint: the midpoint and edge end must differ".to_owned()
+                    }
+                    ERR_DEGENERATE_SIDE => {
+                        "Rectangle: EdgeMidpoint: the side point lies on the edge line".to_owned()
+                    }
+                    other => format!(
+                        "Rectangle: EdgeMidpoint: the native solver returned error code {other}"
+                    ),
+                })
+            }
+            RectMode::AroundCurve => {
+                let (Some(Arg::Point(centre)), Some(Arg::Point(corner)), Some(tangent)) =
+                    (self.args.get(1), self.args.get(2), self.curve_tangent)
+                else {
+                    return Err("Rectangle: missing AroundCurve curve point or corner".into());
+                };
+                let centre = *centre;
+                // MEASURED `_AroundCurveRectMixin._around_curve_boundary`: the in-plane
+                // basis is the perpendicular curve frame with the CPlane normal as up hint.
+                let [x, y, _] = perpendicular_curve_basis(tangent, cplane.z).ok_or_else(|| {
+                    "Rectangle: the curve has a degenerate tangent at that point".to_owned()
+                })?;
+                let perp = CPlane {
+                    origin: centre,
+                    x,
+                    y,
+                    z: cross(x, y),
+                };
+                let [cu, cv, wc] = perp.from_world(centre);
+                let [ku, kv, _] = perp.from_world(*corner);
+                if (ku - cu).abs() < AREA_TOL || (kv - cv).abs() < AREA_TOL {
+                    return Err(zero_area("the centre and the corner"));
+                }
+                let corner = perp.to_world(ku, kv, wc);
+                let opposite = [
+                    2.0 * centre[0] - corner[0],
+                    2.0 * centre[1] - corner[1],
+                    2.0 * centre[2] - corner[2],
+                ];
+                axis_aligned_corners(corner, opposite, &perp, "the centre and the corner")
             }
             RectMode::Vertical => {
                 let (

@@ -5131,17 +5131,28 @@ fn rectangle_center_3point_vertical_and_rounded_variants() {
 
 #[test]
 fn rectangle_refusals_invalid_retry_and_enter_escape_cancel() {
-    // Unsupported options refuse explicitly by name without changing state.
+    // EdgeMidpoint (#556) and AroundCurve (#564) are implemented modes, chosen before the
+    // first point; after it they refuse by name and keep the step.
     let s = rectangle(0);
-    for opt in ["EdgeMidpoint", "AroundCurve"] {
-        let r = feed(s, &text(if opt == "EdgeMidpoint" { 1 } else { 2 }, 0, opt)).unwrap();
+    for (req, opt) in [(1, "EdgeMidpoint"), (2, "AroundCurve")] {
+        let r = feed(s, &text(req, 0, opt)).unwrap();
         assert_eq!(r.transition, 1);
+        assert!(r.message.starts_with(&format!("Rectangle: {opt} mode -- ")));
+        assert!(!r.message.contains("not implemented"));
+    }
+    nc_session_destroy(s);
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    for (req, opt) in [(2, "EdgeMidpoint"), (3, "AroundCurve")] {
+        let r = feed(s, &text(req, 0, opt)).unwrap();
         assert_eq!(
             r.message,
-            format!("Rectangle: the {opt} option is not implemented yet")
+            format!("Rectangle: {opt} is chosen before the first point")
         );
-        assert_eq!(r.prompt, rect_prompt("First corner of rectangle"));
+        assert_eq!(r.prompt, rect_prompt("Other corner or length"));
     }
+    nc_session_destroy(s);
+    let s = rectangle(0);
     // Invalid input retries at the same step.
     let typo = feed(s, &text(3, 0, "not_a_point")).unwrap();
     assert_eq!(typo.transition, 1);
@@ -5190,6 +5201,295 @@ fn rectangle_refusals_invalid_retry_and_enter_escape_cancel() {
     nc_session_destroy(s);
 }
 
+fn curve_point(request: u64, p: [f64; 3], tangent: &str) -> InputRecord {
+    InputRecord {
+        point: p,
+        text: tangent.as_ptr(),
+        text_len: tangent.len(),
+        ..input(request, 0, INPUT_CURVE_POINT)
+    }
+}
+
+fn rect_effect(s: SessionHandle, request: u64, r: &Seen) -> Vec<[f64; 3]> {
+    assert_eq!((r.transition, r.effect_kind), (2, 28), "{}", r.message);
+    effect_points(s, request, r.effect).unwrap()
+}
+
+#[test]
+fn rectangle_edge_midpoint_world_rotated_rounded_and_refusals() {
+    use narwhal_command_core::rectangle::{RectMode, RectStep, RECT_FLAG_PERMITS_ORTHO};
+    // MEASURED spike/test_primitive_modes.py TestRectPlaneEdgeMidpoint: M=(0,0,0), E=(5,0,0).
+    for (side, y) in [("2,3,0", 3.0), ("2,-3,0", -3.0)] {
+        let s = rectangle(0);
+        let m = feed(s, &text(1, 0, "EdgeMidpoint")).unwrap();
+        assert_eq!(
+            m.message,
+            "Rectangle: EdgeMidpoint mode -- pick the midpoint of the first edge, an end of that edge, then a point on the opposite side."
+        );
+        assert_eq!(m.prompt, rect_prompt("Midpoint of first edge"));
+        let st = rect_state(s).unwrap();
+        assert_eq!(st.mode, RectMode::EdgeMidpoint as u32);
+        assert_eq!(st.step_count, 3);
+        assert_eq!(
+            st.steps[..3],
+            [
+                RectStep::EdgeMid as u32,
+                RectStep::EdgeEnd as u32,
+                RectStep::EdgeOpposite as u32
+            ]
+        );
+        assert_eq!(
+            feed(s, &text(2, 0, "0,0,0")).unwrap().prompt,
+            rect_prompt("End of first edge")
+        );
+        let st = rect_state(s).unwrap();
+        assert_eq!(st.step_index, 1);
+        assert_ne!(
+            st.flags & RECT_FLAG_PERMITS_ORTHO,
+            0,
+            "the edge end keeps Ortho"
+        );
+        assert_eq!(
+            feed(s, &text(3, 0, "5,0,0")).unwrap().prompt,
+            rect_prompt("Opposite side")
+        );
+        let r = feed(s, &text(4, 0, side)).unwrap();
+        let pts = rect_effect(s, 4, &r);
+        assert_eq!(
+            pts,
+            vec![
+                [-5.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [5.0, y, 0.0],
+                [-5.0, y, 0.0]
+            ]
+        );
+        nc_session_destroy(s);
+    }
+
+    // 30-degree rotated CPlane: corners are the CPlane-local rectangle mapped to world.
+    let (sn, cs) = std::f64::consts::FRAC_PI_6.sin_cos();
+    let rot = ContextRecord {
+        origin: [0.0; 3],
+        xaxis: [cs, sn, 0.0],
+        yaxis: [-sn, cs, 0.0],
+        zaxis: [0.0, 0.0, 1.0],
+        ..front("Millimeters", &[])
+    };
+    let s = rectangle(0);
+    for (req, t) in [(1, "EdgeMidpoint"), (2, "0,0,0"), (3, "5,0,0")] {
+        feed(s, &with_context(text(req, 0, t), &rot)).unwrap();
+    }
+    let r = feed(s, &with_context(text(4, 0, "2,3,0"), &rot)).unwrap();
+    let pts = rect_effect(s, 4, &r);
+    let world = |u: f64, v: f64| [u * cs - v * sn, u * sn + v * cs, 0.0];
+    for (got, want) in pts.iter().zip([
+        world(-5.0, 0.0),
+        world(5.0, 0.0),
+        world(5.0, 3.0),
+        world(-5.0, 3.0),
+    ]) {
+        assert!(rect_approx3(*got, want, 1e-12), "{got:?} vs {want:?}");
+    }
+    nc_session_destroy(s);
+
+    // EdgeMidpoint + Rounded: the radius follows the three picks.
+    let s = rectangle(0);
+    for (req, t) in [
+        (1, "EdgeMidpoint"),
+        (2, "Rounded"),
+        (3, "0,0,0"),
+        (4, "5,0,0"),
+        (5, "2,3,0"),
+    ] {
+        assert_eq!(feed(s, &text(req, 0, t)).unwrap().transition, 1, "{t}");
+    }
+    let r = feed(s, &text(6, 0, "0.5")).unwrap();
+    let pts = rect_effect(s, 6, &r);
+    assert_eq!(pts.len(), 5);
+    assert_eq!(pts[4][0], 0.5);
+    let done = resolve(s, &outcome(6, r.effect, 1, OUTCOME_APPLIED, "Rectangle 1")).unwrap();
+    assert_eq!(done.message, "Created Rectangle 1 (corners R0.5)");
+    nc_session_destroy(s);
+
+    // Vertical then EdgeMidpoint: the later shape replaces the earlier one.
+    let s = rectangle(0);
+    for (req, t) in [
+        (1, "Vertical"),
+        (2, "EdgeMidpoint"),
+        (3, "0,0,0"),
+        (4, "5,0,0"),
+    ] {
+        feed(s, &text(req, 0, t)).unwrap();
+    }
+    let r = feed(s, &text(5, 0, "2,3,0")).unwrap();
+    assert_eq!(rect_effect(s, 5, &r)[2], [5.0, 3.0, 0.0]);
+    nc_session_destroy(s);
+
+    // Refusals by name, no effect: zero-length edge, side point on the edge line.
+    for (picks, why) in [
+        (
+            ["1,2,0", "1,2,0", "1,5,0"],
+            "Rectangle: EdgeMidpoint: the midpoint and edge end must differ",
+        ),
+        (
+            ["0,0,0", "5,0,0", "8,0,0"],
+            "Rectangle: EdgeMidpoint: the side point lies on the edge line",
+        ),
+    ] {
+        let s = rectangle(0);
+        feed(s, &text(1, 0, "EdgeMidpoint")).unwrap();
+        feed(s, &text(2, 0, picks[0])).unwrap();
+        feed(s, &text(3, 0, picks[1])).unwrap();
+        let r = feed(s, &text(4, 0, picks[2])).unwrap();
+        assert_eq!((r.transition, r.effect, r.message.as_str()), (4, 0, why));
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn rectangle_around_curve_perpendicular_frame_rounded_and_refusals() {
+    use narwhal_command_core::rectangle::{
+        RectMode, RectStep, RECT_FLAG_PERMITS_ORTHO, RECT_FLAG_STEP_OBJECTS,
+    };
+    let s = rectangle(0);
+    let m = feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    assert_eq!(
+        m.message,
+        "Rectangle: AroundCurve mode -- select a curve, pick the center on the curve, then a corner."
+    );
+    assert_eq!(m.prompt, rect_prompt("Select curve"));
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.mode, RectMode::AroundCurve as u32);
+    assert_ne!(st.flags & RECT_FLAG_STEP_OBJECTS, 0);
+    assert_eq!(
+        st.steps[..st.step_count as usize],
+        [
+            RectStep::CurveSelect as u32,
+            RectStep::CurveCenter as u32,
+            RectStep::CurveCorner as u32
+        ]
+    );
+    // A viewport point is not a curve; a curve point before the centre step is refused.
+    assert!(feed(s, &point(2, 0, [1.0, 2.0, 3.0]))
+        .unwrap()
+        .message
+        .contains("requires a curve"));
+    let early = feed(s, &curve_point(3, [0.0; 3], "0,0,1")).unwrap();
+    assert!(early
+        .message
+        .contains("only accepted at the AroundCurve centre"));
+    let sel = feed(s, &text(4, 0, "ZLine 1")).unwrap();
+    assert_eq!(sel.prompt, rect_prompt("Center of rectangle"));
+    // An unsnapped centre is refused: the host must put it on the curve.
+    let raw = feed(s, &text(5, 0, "0,0,4")).unwrap();
+    assert_eq!(
+        (raw.transition, raw.prompt.clone()),
+        (1, rect_prompt("Center of rectangle"))
+    );
+    assert!(raw.message.contains("snapped onto the selected curve"));
+    let c = feed(s, &curve_point(6, [0.0, 0.0, 4.0], "0.0,0.0,10.0")).unwrap();
+    assert_eq!(c.prompt, rect_prompt("Corner"));
+    let st = rect_state(s).unwrap();
+    assert_eq!(
+        st.flags & RECT_FLAG_PERMITS_ORTHO,
+        0,
+        "the corner does not take Ortho"
+    );
+    // Line along +Z, CPlane normal +Z: the frame falls back to x=(1,0,0), y=(0,1,0) at z=4;
+    // the off-plane corner (3,2,9) is projected into z=4.
+    let r = feed(s, &text(7, 0, "3,2,9")).unwrap();
+    assert_eq!(
+        rect_effect(s, 7, &r),
+        vec![
+            [-3.0, -2.0, 4.0],
+            [3.0, -2.0, 4.0],
+            [3.0, 2.0, 4.0],
+            [-3.0, 2.0, 4.0]
+        ]
+    );
+    let done = resolve(s, &outcome(7, r.effect, 1, OUTCOME_APPLIED, "Rectangle 1")).unwrap();
+    assert_eq!(done.message, "Created Rectangle 1");
+    nc_session_destroy(s);
+
+    // A tilted tangent: every corner lies in the plane perpendicular to it, centred on the
+    // curve point.
+    let p = [7.0, 7.0, 1.0];
+    let t: [f64; 3] = [-1.0, 1.0, 0.5];
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    feed(s, &text(2, 0, "Arc 1")).unwrap();
+    feed(s, &curve_point(3, p, "-1,1,0.5")).unwrap();
+    let r = feed(s, &text(4, 0, "9,9,4")).unwrap();
+    let pts = rect_effect(s, 4, &r);
+    let tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+    let mut centre = [0.0; 3];
+    for q in &pts {
+        let d = (q[0] - p[0]) * t[0] + (q[1] - p[1]) * t[1] + (q[2] - p[2]) * t[2];
+        assert!(
+            (d / tl).abs() < 1e-12,
+            "corner {q:?} off the perpendicular plane"
+        );
+        for k in 0..3 {
+            centre[k] += q[k] / 4.0;
+        }
+    }
+    assert!(rect_approx3(centre, p, 1e-12));
+    nc_session_destroy(s);
+
+    // Rounded + AroundCurve; zero-area corner; degenerate tangent; malformed curve points.
+    let s = rectangle(0);
+    for (req, t) in [(1, "AroundCurve"), (2, "Rounded"), (3, "ZLine 1")] {
+        feed(s, &text(req, 0, t)).unwrap();
+    }
+    feed(s, &curve_point(4, [0.0, 0.0, 4.0], "0,0,1")).unwrap();
+    feed(s, &text(5, 0, "3,2,4")).unwrap();
+    let r = feed(s, &text(6, 0, "0.5")).unwrap();
+    assert_eq!(rect_effect(s, 6, &r).len(), 5);
+    nc_session_destroy(s);
+
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    feed(s, &text(2, 0, "ZLine 1")).unwrap();
+    assert_eq!(
+        feed(s, &curve_point(3, [0.0; 3], "0,0")).err(),
+        Some(MALFORMED)
+    );
+    assert_eq!(
+        feed(s, &curve_point(3, [0.0; 3], "0,0,nan")).err(),
+        Some(MALFORMED)
+    );
+    feed(s, &curve_point(3, [0.0, 0.0, 4.0], "0,0,1")).unwrap();
+    let flat = feed(s, &text(4, 0, "3,0,4")).unwrap();
+    assert_eq!((flat.transition, flat.effect), (4, 0));
+    assert_eq!(
+        flat.message,
+        "Rectangle: the centre and the corner must differ in both directions -- that rectangle would have no area"
+    );
+    nc_session_destroy(s);
+
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    feed(s, &text(2, 0, "ZLine 1")).unwrap();
+    let degenerate = feed(s, &curve_point(3, [0.0; 3], "0,0,0")).unwrap();
+    assert_eq!(
+        (degenerate.transition, degenerate.message.as_str()),
+        (
+            4,
+            "Rectangle: the curve has a degenerate tangent at that point"
+        )
+    );
+    nc_session_destroy(s);
+
+    // Only Rectangle accepts a curve point.
+    let (pt_s, _) = create(0);
+    assert_eq!(
+        feed(pt_s, &curve_point(1, [0.0; 3], "0,0,1")).err(),
+        Some(MALFORMED)
+    );
+    nc_session_destroy(pt_s);
+}
+
 fn rect_state(s: SessionHandle) -> Result<RectangleStateRecord, i32> {
     let mut rec = RectangleStateRecord {
         version: ABI_VERSION,
@@ -5200,6 +5500,9 @@ fn rect_state(s: SessionHandle) -> Result<RectangleStateRecord, i32> {
         point_count: 0,
         scalar: 0.0,
         points: [[0.0; 3]; 4],
+        step_index: u32::MAX,
+        step_count: u32::MAX,
+        steps: [u32::MAX; 8],
     };
     match unsafe { nc_session_rectangle_state(s, &mut rec) } {
         OK => Ok(rec),

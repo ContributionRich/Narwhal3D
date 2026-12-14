@@ -4873,6 +4873,38 @@
       },
       "issue": 320,
       "note": "Superseded RectangleCmd step/option policy, length/width/rounded-corner parsing, and plain rectangle geometry planning moved to native/command_core/src/rectangle.rs. _VerticalRectMixin stays for PlaneCmd (out of scope)."
+    },
+    {
+      "id": "rectangle-edge-midpoint-around-curve-python",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RectangleCmd._feed",
+        "RectangleCmd._curve_point",
+        "RectangleCmd._sync_preview"
+      ],
+      "bytes": 2209,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/rectangle.rs RectMode::EdgeMidpoint / RectMode::AroundCurve (NC_INPUT_CURVE_POINT; narwhal_pure_core solve_rect_edge_midpoint and perpendicular_curve_basis)",
+      "status": "retired",
+      "reachable": "none: RectangleCmd EdgeMidpoint and AroundCurve run in the native Rectangle session; the host only resolves the selected curve, snaps the centre onto it and evaluates its tangent",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_rectangle_plane_around_curve.py",
+          "spike/test_primitive_modes.py",
+          "spike/test_curve_options.py",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_primitive_edge_midpoint_host.py"
+        ],
+        "mutants": [
+          "native/command_core/src/rectangle.rs EdgeMidpoint solve_rect_edge_midpoint(*m, *e, ..) -> (*e, *m, ..): sessions.rs rectangle_edge_midpoint_world_rotated_rounded_and_refusals RED; through the application core spike/test_primitive_modes.py (4 failures) and spike/test_curve_options.py (3 failures) RED",
+          "native/command_core/src/rectangle.rs AroundCurve perpendicular_curve_basis(tangent, cplane.z) -> (cplane.z, tangent): sessions.rs rectangle_around_curve_perpendicular_frame_rounded_and_refusals RED",
+          "narwhal3d/commands.py RectangleCmd._feed feeds the CPlane normal instead of the curve tangent: spike/test_rectangle_plane_around_curve.py 44/47 RED (arc and NURBS normals)"
+        ]
+      },
+      "issue": 320,
+      "note": "Inline retirement: the gate-31 Python RectangleCmd EdgeMidpoint (#556) and AroundCurve (#564) on_mode branches, the _plain_rectangle/execute corner planning for both modes and their Ortho/mode bookkeeping were deleted; the remaining host methods only feed the native session (curve lookup, centre snap and tangent are document queries). _AroundCurveRectMixin and bridge.make_rectangle_edge_midpoint stay for PlaneCmd.",
+      "inline": true
     }
   ]
 }

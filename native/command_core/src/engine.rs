@@ -591,6 +591,9 @@ pub enum Input<'a> {
     Point([f64; 3]),
     /// One typed command-line line (empty for Enter) with the live viewport cursor (WORLD).
     TextWithCursor(&'a str, [f64; 3]),
+    /// A host-resolved WORLD point ON a selected curve and the curve tangent there
+    /// (Rectangle AroundCurve centre, #564). Only Rectangle accepts it.
+    CurvePoint([f64; 3], [f64; 3]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2399,6 +2402,11 @@ impl Session {
             {
                 return Err(Error::Malformed)
             }
+            Input::CurvePoint(p, t)
+                if self.rectangle.is_none() || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
+            {
+                return Err(Error::Malformed)
+            }
             _ => {}
         }
         // OURS: only Box reads the live cursor; every other family sees the typed line.
@@ -2585,6 +2593,8 @@ impl Session {
                 && !next.protocol.has_pending_option()
             {
                 match input {
+                    // Refused before dispatch: only Rectangle accepts a curve point (#564).
+                    Input::CurvePoint(..) => return Err(Error::Malformed),
                     Input::Enter => {
                         return Ok(next.after(
                             request,
@@ -2643,6 +2653,8 @@ impl Session {
                 }
             }
             let (mut step, event) = match input {
+                // Refused before dispatch: only Rectangle accepts a curve point (#564).
+                Input::CurvePoint(..) => return Err(Error::Malformed),
                 Input::Enter => next.protocol.feed_text_with_option_event("", ctx),
                 Input::Text(t) | Input::TextWithCursor(t, _) => {
                     next.protocol.feed_text_with_option_event(t, ctx)
@@ -2700,6 +2712,8 @@ impl Session {
             }
         }
         let mut step = match input {
+            // Refused before dispatch: only Rectangle accepts a curve point (#564).
+            Input::CurvePoint(..) => return Err(Error::Malformed),
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
                 next: Next::Finish,
@@ -2867,6 +2881,8 @@ impl Session {
         }
         if self.mirror_mode == MirrorMode::Object && self.protocol.step_index == 1 {
             return match input {
+                // Refused before dispatch: only Rectangle accepts a curve point (#564).
+                Input::CurvePoint(..) => return Err(Error::Malformed),
                 Input::Point(origin) => {
                     self.mirror_plane = Some((origin, ctx.cplane.z));
                     Ok(Some(Step {
