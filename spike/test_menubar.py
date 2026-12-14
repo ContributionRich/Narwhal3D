@@ -27,11 +27,6 @@ def _load(name, relpath):
     return module
 
 
-resource = _load("narwhal3d.menubar_resource_data",
-                 "narwhal3d/menubar_resource_data.py")
-menu_data = _load("narwhal3d.menu_data", "narwhal3d/menu_data.py")
-menubar = _load("narwhal3d.menubar", "narwhal3d/menubar.py")
-
 # commands.py auto-loads Import and the exact solid providers. State loads the five
 # remaining providers; import them explicitly to inventory the app-equivalent registry
 # without constructing state.AppState or importing the UI.
@@ -49,6 +44,13 @@ for provider in REGISTRY_PROVIDERS:
     importlib.import_module(f"narwhal3d.{provider}")
 
 REGISTERED = frozenset(commands.COMMANDS)
+# Like the app (state.py registers every provider before ui.py imports the menus),
+# build the menu data only after the full registry exists.
+resource = _load("narwhal3d.menubar_resource_data",
+                 "narwhal3d/menubar_resource_data.py")
+menu_data = _load("narwhal3d.menu_data", "narwhal3d/menu_data.py")
+menubar = _load("narwhal3d.menubar", "narwhal3d/menubar.py")
+
 with open(os.path.join(ROOT, "native/command_core/tests/data/command_registry_final.tsv"),
           encoding="utf-8") as catalog_file:
     catalog_keys = [line.split("\t", 1)[0] for line in catalog_file.read().splitlines()
@@ -59,9 +61,9 @@ EXPECTED_MENUS = (
     "Transform", "Analyze", "Render", "Tools", "Window", "Help",
 )
 EXPECTED_RUNNABLE_COUNTS = {
-    "File": 8,
+    "File": 9,
     "Edit": 52,
-    "View": 14,
+    "View": 15,
     "Curve": 48,
     "Surface": 15,
     "SubD": 0,
@@ -76,7 +78,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Help": 2,
 }
 EXPECTED_SERVICE_TODOS = frozenset({
-    "revert", "savesmall", "incrementalsave", "saveastemplate", "insert",
+    "revert", "savesmall", "saveastemplate", "insert",
     "importfromfile", "exportwithorigin", "worksession", "documentnotes",
     "gettingstarted", "inputreference", "onlinedocumentation", "showbugreport",
     "aboutnarwhal3d",
@@ -156,7 +158,7 @@ toolbar_commands = {
     for tab in resource.toolbar_data.TABS for record in tab["buttons"]
     if record.get("command")
 }
-check(len(todos) == 361 and EXPECTED_SERVICE_TODOS <= todo_payloads
+check(len(todos) == 359 and EXPECTED_SERVICE_TODOS <= todo_payloads
       and toolbar_commands - REGISTERED <= todo_payloads,
       "all public toolbar-only commands and service gaps are explicit menu leaves",
       repr({"todos": len(todos),

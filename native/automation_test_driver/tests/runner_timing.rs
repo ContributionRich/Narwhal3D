@@ -330,14 +330,17 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and user_settings (#520) retirement into application_core.
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
+// and ExtrudeCrvTapered Corners=Smooth (#513).
+// and the Plan command GUI suite (spike/test_plan_gui.py, #359).
+// and #299 (Rust retirement of Divide polyline placement arithmetic).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 // and #825 grip visibility and #828 sweep markers Rust UI-core suites (uisnap combined review).
 // fixfwd: + PR #593 PlaneThroughPt suite and actual-document suites for #593, #556 and #555.
 // and #838 CAD boundary-wire patcher suites (gate31-int union).
 // oldgeo: union with PR #534 (spike/test_tangent_circle.py) PR #567 (spike/test_surface_mass.py) and PR #564 (spike/test_rectangle_plane_around_curve.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "27c01ed85ded1819fa49166343e353f7c3ce6342c8abcef71550c298bbe9598d";
-const REVIEWED_ADDITIONS: [&str; 112] = [
+    "ef43ba2f58f20c04012549370c34d6b9955db5d20f2fe236d1c412850a6b8e5e";
+const REVIEWED_ADDITIONS: [&str; 115] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -544,6 +547,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_extrude_options.py
 "#,
+    r#"    spike/test_extrude_tapered_smooth.py
+"#,
     r#"    spike/test_cage_controllers.py
 "#,
     r#"    spike/test_move_face_edge_constraints.py
@@ -664,6 +669,10 @@ fi
     r#"    spike/test_arc_native.py
 "#,
     r#"    spike/test_ellipse_native.py
+"#,
+    r#"    spike/test_divide.py
+"#,
+    r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

@@ -62,6 +62,7 @@ divide	Divide	DivideCmd	commands
 extractwireframe	ExtractWireframe	ExtractWireframeCmd	commands
 select	Select	SelectCmd	commands
 zoom	Zoom	ZoomCmd	commands
+plan	Plan	PlanCmd	commands
 undo	Undo	UndoCmd	commands
 redo	Redo	RedoCmd	commands
 clearundo	ClearUndo	ClearUndoCmd	commands
@@ -191,6 +192,7 @@ truncatedpyramid	TruncatedPyramid	TruncatedPyramidCmd	solid_commands
 srfpt	SrfPt	SrfPtCmd	surface_commands
 cageedit	CageEdit	CageEditCmd	surface_commands
 saveas	SaveAs	SaveAsCmd	file_commands
+incrementalsave	IncrementalSave	IncrementalSaveCmd	file_commands
 new	New	NewCmd	file_commands
 exit	Exit	ExitCmd	file_commands
 checkforupdates	CheckForUpdates	CheckForUpdatesCmd	file_commands

@@ -37,8 +37,10 @@ def _registry():
     return frozenset(commands.COMMANDS)
 
 
-data = _load()
+# The app registers every provider (state.py) before ui.py imports the menu data;
+# load in that order so menu rows see the same registry the live app does.
 registered = _registry()
+data = _load()
 with open(os.path.join(ROOT, "native/command_core/tests/data/command_registry_final.tsv"),
           encoding="utf-8") as catalog_file:
     catalog_keys = [line.split("\t", 1)[0] for line in catalog_file.read().splitlines()
@@ -69,9 +71,9 @@ EXPECTED_MENUS = [
     "Transform", "Analyze", "Render", "Tools", "Window", "Help",
 ]
 EXPECTED_RUNNABLE_COUNTS = {
-    "File": 8,
+    "File": 9,
     "Edit": 52,
-    "View": 14,
+    "View": 15,
     "Curve": 48,
     "Surface": 15,
     "SubD": 0,
@@ -86,9 +88,9 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Help": 2,
 }
 EXPECTED_TODO_COUNTS = {
-    "File": 10,
+    "File": 9,
     "Edit": 37,
-    "View": 60,
+    "View": 59,
     "Curve": 32,
     "Surface": 35,
     "SubD": 34,
@@ -103,7 +105,7 @@ EXPECTED_TODO_COUNTS = {
     "Help": 5,
 }
 EXPECTED_SERVICE_TODOS = {
-    "revert", "savesmall", "incrementalsave", "saveastemplate", "insert",
+    "revert", "savesmall", "saveastemplate", "insert",
     "importfromfile", "exportwithorigin", "worksession", "documentnotes",
     "gettingstarted", "inputreference", "onlinedocumentation", "showbugreport",
     "aboutnarwhal3d",
@@ -187,7 +189,7 @@ def _():
         for tab in data.toolbar_data.TABS for record in tab["buttons"]
         if record.get("command")
     }
-    assert len(todos) == 361, len(todos)
+    assert len(todos) == 359, len(todos)
     assert EXPECTED_SERVICE_TODOS <= payloads
     assert toolbar_commands - registered <= payloads
     for menu, label, command in todos:

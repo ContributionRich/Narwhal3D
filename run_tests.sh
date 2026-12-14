@@ -779,6 +779,7 @@ PURE_SUITES=(
     spike/test_solid_previews.py
     spike/test_primitive_modes.py
     spike/test_t117.py
+    spike/test_divide.py
     spike/test_research13_commands.py
     spike/test_what.py
     spike/test_curve_tools.py
@@ -839,6 +840,7 @@ PURE_SUITES=(
     spike/test_extrude_distance.py
     spike/test_extrude_plan_options.py
     spike/test_extrude_options.py
+    spike/test_extrude_tapered_smooth.py
     spike/test_extrude_preview.py
     spike/test_surfacing_probe.py
     spike/test_surfacing_parallel.py
@@ -1289,6 +1291,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
     run "drawing constraints live" "$PYTHON" spike/test_drawing_behavior_gui.py --launch
     run "Zoom reference-scale actual projection live" "$PYTHON" spike/test_zoom_projection_gui.py --launch
+    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
     run "Curve degree and AI evidence live" "$PYTHON" spike/review_v4/test_curve_degree_gui.py --launch
     run "Polygon direction and constraints live" "$PYTHON" spike/test_polygon_behavior_gui.py --launch
     gate_group gui-display --after gui-heavy --uses gui

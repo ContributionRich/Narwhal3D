@@ -173,7 +173,8 @@
       "preview_compute_rigid_display",
       "preview_compute_mesh_record",
       "preview_compute_mesh_tree",
-      "preview_compute_trim_loop_display"
+      "preview_compute_trim_loop_display",
+      "divide_golden"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -478,7 +479,8 @@
       "native/pure_core/tests/surface_samples_v1.rs",
       "native/pure_core/tests/preview_compute_rigid_display.rs",
       "native/pure_core/tests/preview_compute_mesh_record.rs",
-      "native/pure_core/tests/preview_compute_trim_loop_display.rs"
+      "native/pure_core/tests/preview_compute_trim_loop_display.rs",
+      "native/pure_core/tests/divide_golden.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {

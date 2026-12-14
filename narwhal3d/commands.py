@@ -8204,9 +8204,9 @@ class ExtrudeCrvTaperedCmd(ExtrudeCmd):
     by tracing the path of a curve in a straight line tapering in or out at a specified
     draft angle"; options Direction, DraftAngle, Solid, Corners (Sharp / Round / Smooth),
     DeleteInput, FlipAngle, ToBoundary, SetBasePoint, SplitAtTangents. Shares ExtrudeCrv's
-    code. Exact: OCCT MakeDraft (native `extrusion` recipe replay, recipe_composite.inc). DraftAngle
-    defaults 5 deg (no default is documented anywhere we hold); positive tapers INWARD;
-    Corners=Smooth (G2 blends) is not implemented and says so."""
+    code. Exact: OCCT MakeDraft (Sharp, Round) and exact degree-5 G2 corner blends (Smooth)
+    via native `extrusion` recipe replay (recipe_composite.inc). DraftAngle defaults 5 deg
+    (no default is documented anywhere we hold); positive tapers INWARD."""
     name = "ExtrudeCrvTapered"
     description = "Extrude a curve straight, tapering at a draft angle."
     _sticky_first = 1.0          # MEASURED (P37): "Extrusion distance <1>" on first use
@@ -8219,13 +8219,6 @@ class ExtrudeCrvTaperedCmd(ExtrudeCmd):
         opts.Option("FlipAngle", opts.TOGGLE, default=False,
                     help="Toggles the draft angle direction."),
     )
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Corners" and value == "Smooth":
-            self.opt["Corners"] = "Sharp"
-            return (f"{self.name}: Corners=Smooth (G2 blends) is not implemented yet -- "
-                    f"Sharp and Round are"), False
-        return super().on_option_set(option, value, ctx)
 
     def _draft(self):
         return float(self.opt.get("DraftAngle", 5.0))
@@ -9179,16 +9172,18 @@ class ShellCmd(Command):
 
 class OffsetSrfCmd(Command):
     """`OffsetSrf` -- the command behavior. prompts in the command UI: "Select
-    surfaces or polysurfaces to offset", "Signed offset distance". builds Solid=Yes
+    surfaces or polysurfaces to offset", "Signed offset distance". Builds Solid=Yes
     ("Makes a closed solid from the input and offset surfaces by lofting a ruled surface
     between all of the matching edges") EXACTLY for a single surface -- OCCT
     MakeThickSolidBySimple; "When a plane, torus, sphere, open cylinder, or open cone surface
-    is offset, the resulting surface is exact". Solid=No (the offset surface alone) uses the
-    existing `offset.surface_offset`. `ThroughPoint` (at the flip prompt) asks for a point
-    and offsets by its signed distance from the surface along the normal at the closest
-    point, without changing the sticky Distance. Declared, not built: Corner, FlipAll,
-    Loose, Tolerance, BothSides. Polysurfaces are refused by name. Solid defaults No
-    (the help gives no default), DeleteInput No."""
+    is offset, the resulting surface is exact". Solid=No on a single surface uses
+    `offset.surface_offset`. Joined polysurfaces and closed solids are offset as one
+    analytic OCCT shape via `bridge.offset_polysurface_occt` (`BRepOffset_MakeOffset`,
+    sharp corner mode) with a durable `offset` recipe node so results rebuild after
+    save/reload; proxy-only breps are refused by name. `ThroughPoint` (at the flip prompt)
+    asks for a point and offsets a single surface by its signed distance along the normal
+    at the closest point, without changing the sticky Distance. `FlipAll` flips the offset
+    direction. Declared, not built: Corner=Round, Loose, Tolerance, BothSides."""
     name = "OffsetSrf"
     description = "Offset a surface along its normal; Solid=Yes makes the solid between them."
     # MEASURED (research_all_13 #093): with the surface preselected the prompt is "Select
@@ -9316,9 +9311,22 @@ class OffsetSrfCmd(Command):
         if not isinstance(geom, r3.Brep):
             return f"OffsetSrf: {name!r} is not a surface", True
         if not bridge.is_single_surface(geom):
-            return ("OffsetSrf: offsetting POLYSURFACES is not implemented yet -- a single "
-                    "surface is"), True
-        if self.opt.get("Solid"):
+            try:
+                out = bridge.offset_polysurface_occt(
+                    geom,
+                    distance,
+                    solid=bool(self.opt.get("Solid")),
+                    corner=str(self.opt.get("Corner", "Sharp")),
+                    tolerance=_document_tolerance(ctx),
+                )
+            except ValueError as e:
+                return f"OffsetSrf: {e}", True
+            base = (
+                "Solid"
+                if (self.opt.get("Solid") or getattr(out, "IsSolid", False))
+                else "Polysurface"
+            )
+        elif self.opt.get("Solid"):
             try:
                 out = bridge.offset_surface_solid(geom, distance)
             except ValueError as e:
@@ -22869,6 +22877,55 @@ def _surface_partial(surface, u, v, dom, direction):
     return ((p1.X - p0.X) / dt, (p1.Y - p0.Y) / dt, (p1.Z - p0.Z) / dt)
 
 
+class PlanCmd(Command):
+    """Orient the active viewport straight down the active CPlane Z axis in parallel projection.
+
+    OURS (#359): screen X follows CPlane X, screen Y follows CPlane Y, view target
+    moves to the CPlane origin, projection switches to ``ORTHO``, and the current
+    ``view_distance`` (zoom) is preserved. View-only: no Undo record and no document
+    mutation.
+    """
+    name = "Plan"
+    description = ("Set the active view to a parallel plan view looking straight down "
+                   "the active construction plane.")
+    steps = []
+    records_undo = False
+
+    def execute(self, ctx: NarwhalContext):
+        from . import native_cplane_ops
+
+        try:
+            from . import ui
+        except ImportError:
+            area = None
+        else:
+            area = ui.active_pane_area()
+        if area is None:
+            try:
+                import bpy
+            except ImportError:
+                area = None
+            else:
+                screen = getattr(bpy.context, "screen", None)
+                areas = ([a for a in screen.areas if a.type == "VIEW_3D"]
+                         if screen is not None else [])
+                area = areas[0] if areas else None
+        if area is None:
+            return "No 3D viewport", True
+        sp = area.spaces.active if getattr(area, "spaces", None) else None
+        r3d = getattr(sp, "region_3d", None)
+        if r3d is None:
+            return "No 3D viewport", True
+
+        plane = self._active_cplane(ctx)
+        quat = native_cplane_ops.cplane_plan_quaternion(plane.xaxis, plane.yaxis)
+        r3d.view_rotation = quat
+        r3d.view_location = tuple(float(c) for c in plane.origin)
+        r3d.view_perspective = "ORTHO"
+        area.tag_redraw()
+        return "Plan view aligned to active CPlane", True
+
+
 class CPlaneCmd(Command):
     # the `CPlane` command -- set the origin/orientation of the active
     # viewport's construction plane (the command behavior). the reference CAD application's own words:
@@ -24834,7 +24891,7 @@ def _build_registry():
                 Rotate3DCmd, Scale1DCmd, Scale2DCmd, OrientCmd, Orient3PtCmd,
                 ArrayPolarCmd, MirrorCmd, DistributeCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
                 ProjectCmd, ProjectToCPlaneCmd, ExtendCmd, DivideCmd, ExtractWireframeCmd,
-                SelectCmd, ZoomCmd,
+                SelectCmd, ZoomCmd, PlanCmd,
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,
                 SelAllCmd, SelNoneCmd, InvertCmd,
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,

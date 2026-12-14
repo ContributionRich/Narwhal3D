@@ -147,9 +147,11 @@ RECIPE_KINDS = {
     "split_piece": ("a", "curves", "signature"),
     # One piece of a single-face surface split by exact UV isocurves (`u_params`, `v_params`).
     "split_isocurve_piece": ("a", "u_params", "v_params", "signature"),
-    # Shell (`remove` = 1-based face indices of `a`) and OffsetSrf Solid=Yes.
+    # Shell (`remove` = 1-based face indices of `a`), OffsetSrf Solid=Yes (single surface),
+    # and OffsetSrf on joined polysurfaces/closed solids (`offset`).
     "shell": ("a", "remove", "thickness"),
     "thick_surface": ("a", "distance"),
+    "offset": ("a", "distance"),
     # A closed solid of planar polygon faces -- `vertices` [[x, y, z], ...] and `faces`
     # [[loop, hole, ...], ...], each loop a list of 1-based vertex indices, the outer one
     # wound OUTWARD. What moving a face, edge
