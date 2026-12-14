@@ -1032,6 +1032,7 @@ BLENDER_SUITES=(
     spike/test_group_copy.py
     spike/test_gumball_region_extrude.py
     spike/test_gumball_alt_copy_perf.py
+    spike/test_drag_redraw_scope.py
     spike/test_gumball_align_object_ui.py
     spike/test_extrude_mixed_profiles.py
     spike/test_bug102_live.py
@@ -1065,6 +1066,8 @@ BLENDER_SUITES=(
     spike/test_document_save_repair.py
     spike/test_native_master_store.py
     spike/test_document_save_never_blocked.py
+    spike/test_save_after_open_summary_reuse.py
+    spike/test_save_preview_framing.py
     spike/test_save_queue.py
     spike/test_crash_recovery.py
     spike/test_document_exact_work.py

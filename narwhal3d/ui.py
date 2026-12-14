@@ -1348,6 +1348,20 @@ def redraw_cmdbar():
     _tag_redraw_viewports()
 
 
+def _drag_in_progress():
+    """True while a Gumball or control-point drag is running."""
+    return _gumball_drag is not None or _cp_drag is not None
+
+
+def _redraw_targets(areas):
+    """The areas `_tag_redraw_viewports` repaints: every 3D pane, and the dock bands
+    unless a drag is running."""
+    bands = not _drag_in_progress()
+    return [area for area in areas
+            if area.type == "VIEW_3D"
+            or (bands and area.type == "INFO" and _info_area_is_band(area))]
+
+
 def _tag_redraw_viewports():
     """Repaint every 3D pane and dock band.
 
@@ -1368,10 +1382,12 @@ def _tag_redraw_viewports():
     screen = getattr(bpy.context, "screen", None)
     if screen is None:
         return
-    for area in screen.areas:
-        if (area.type == "VIEW_3D"
-                or (area.type == "INFO" and _info_area_is_band(area))):
-            area.tag_redraw()
+    # MEASURED (a reported 113-object file, four panes): repainting both dock bands on
+    # every mouse event of a Gumball / grip drag cost ~36 of the ~86 ms per event.
+    # Nothing a band shows follows the drag, so the bands wait for the drag to end:
+    # every drag end clears its state and then calls this function again.
+    for area in _redraw_targets(screen.areas):
+        area.tag_redraw()
     # re-assert each LAYER's On/Lock. This belongs here because
     # `rebuild_display` recreates every Blender object and resets its hide flags, so a
     # layer switched off would come back on the moment the user drew anything. Every
@@ -7488,7 +7504,11 @@ _document_object_cache = {"key": None, "exact": None, "folded": None, "builds": 
 
 
 def _document_object_index():
+    # Names -> table objects. An in-place grip edit (`_cp_version`) moves points, not
+    # objects or names, so it must not rebuild this: MEASURED, every grip-drag event
+    # rebuilt it once per pane (~5 ms an event on a 113-object file).
     key = _doc_key()
+    key = key[:-1] if key is not None else None
     cache = _document_object_cache
     if key is not None and cache["key"] == key:
         return cache["exact"], cache["folded"]
@@ -16851,6 +16871,7 @@ def _cp_drag_end():
 
     st = _cp_drag
     _cp_drag = None
+    _tag_redraw_viewports()      # the dock bands waited for the drag to end
     try:
         app_state.ctx.end_undo()
     except Exception:  # noqa: BLE001
@@ -23751,6 +23772,7 @@ def _cancel_gumball_extrude():
     """Discard the display-only drag without entering the exact commit path."""
     global _gumball_drag
     _gumball_drag = None
+    _tag_redraw_viewports()      # the dock bands waited for the drag to end
     app_state.ctx.end_undo()
     clear_preview_cursor()
     clear_active_snap()
@@ -24174,6 +24196,7 @@ def _gumball_end():
 
     st = _gumball_drag
     _gumball_drag = None
+    _tag_redraw_viewports()      # the dock bands waited for the drag to end
     # the drag's ONE document transform, inside its undo record
     _gumball_flush(st)
     # an extrude drag builds its result once, here, inside the undo record

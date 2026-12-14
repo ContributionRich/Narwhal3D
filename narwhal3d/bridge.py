@@ -1385,8 +1385,13 @@ def _display_density(brep) -> int:
 #: Display only: the moved master is still OCCT's exact transform, and the matrix is
 #: applied lazily, so carrying an entry across a move is O(1). The master is held so its
 #: id cannot be reused while the entry exists; bounded LRU.
+#: Bounded by BYTES as well as entries. MEASURED: at 16 entries a 33-solid file evicted
+#: every master before it was drawn again, so each Save's preview re-meshed all of them
+#: (3.6 s -> 1.6 s with the whole document's display meshes retained).
 _DISPLAY_TESS = __import__("collections").OrderedDict()
-DISPLAY_TESS_CACHE_SIZE = 16
+DISPLAY_TESS_CACHE_SIZE = 1024
+DISPLAY_TESS_CACHE_BYTES = 256 * 1024 * 1024
+_DISPLAY_TESS_BYTES = [0]
 #: counts master display meshes built vs reused (tests assert reuse with it)
 DISPLAY_TESS_STATS = {"meshed": 0, "reused": 0}
 
@@ -1400,11 +1405,20 @@ def _remember_display_tessellation(master, verts, tris, edges):
     _store_display_tessellation(master, (master, v, t, e, None))
 
 
+def _entry_bytes(entry):
+    return sum(int(getattr(a, "nbytes", 0)) for a in entry[1:4] if a is not None)
+
+
 def _store_display_tessellation(master, entry):
+    old = _DISPLAY_TESS.pop(id(master), None)
+    if old is not None:
+        _DISPLAY_TESS_BYTES[0] -= _entry_bytes(old)
     _DISPLAY_TESS[id(master)] = entry
-    _DISPLAY_TESS.move_to_end(id(master))
-    while len(_DISPLAY_TESS) > DISPLAY_TESS_CACHE_SIZE:
-        _DISPLAY_TESS.popitem(last=False)
+    _DISPLAY_TESS_BYTES[0] += _entry_bytes(entry)
+    while len(_DISPLAY_TESS) > 1 and (len(_DISPLAY_TESS) > DISPLAY_TESS_CACHE_SIZE
+                                      or _DISPLAY_TESS_BYTES[0] > DISPLAY_TESS_CACHE_BYTES):
+        _key, dropped = _DISPLAY_TESS.popitem(last=False)
+        _DISPLAY_TESS_BYTES[0] -= _entry_bytes(dropped)
 
 
 def _carry_display_tessellation(old_master, new_master, matrix):

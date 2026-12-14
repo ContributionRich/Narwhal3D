@@ -351,10 +351,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-prupd: + native Line UI-state suite.
 // and g32-int: release-package contracts run label renamed (reviewed replacement).
 const REVIEWED_DISPATCH_SHA: &str =
-    "929c1f8bb4a2104010796a2c5ba65a6a0c441df01c8b7edb77a7a91e158ac7d1";
+    "bb6d51b0907e9895bde4e56007aea0b2b8e0518f502f564deb52b1c2b519322a";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
-const REVIEWED_ADDITIONS: [&str; 121] = [
+// g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites.
+const REVIEWED_ADDITIONS: [&str; 123] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -502,6 +503,11 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_gumball_extrude_face.py
 "#,
     r#"    spike/test_gumball_alt_copy_perf.py
+"#,
+    r#"    spike/test_save_after_open_summary_reuse.py
+    spike/test_save_preview_framing.py
+"#,
+    r#"    spike/test_drag_redraw_scope.py
 "#,
     r#"    spike/test_picture_around_curve.py
 "#,
