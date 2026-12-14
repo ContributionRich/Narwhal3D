@@ -1069,7 +1069,10 @@ class Command:
                     f"press Enter when done"), False
 
         names = list(self._pending_multi)
-        typed = [n for n in names if isinstance(n, str)]
+        # A command whose step also takes typed COORDINATES (FitPoints) or that reports
+        # unknown names itself (What) clears `typed_set_is_names` and keeps its own path.
+        typed = ([n for n in names if isinstance(n, str)]
+                 if getattr(self, "typed_set_is_names", True) else [])
         if typed:
             refusal = self._refuse_unknown_names(typed, ctx)
             if refusal is not None:
@@ -1131,9 +1134,15 @@ class Command:
         document to check against).
         """
         finder = getattr(getattr(ctx, "model", None), "object_id_by_name", None)
-        if not callable(finder):
+        geom = getattr(ctx, "geom_by_name", None)
+        if not callable(finder) and not callable(geom):
             return None
-        missing = [n for n in typed if finder(n) is None]
+
+        def known(name):
+            return ((callable(finder) and finder(name) is not None)
+                    or (callable(geom) and geom(name) is not None))
+
+        missing = [n for n in typed if not known(n)]
         if not missing:
             return None
         listed = ", ".join(repr(n) for n in missing)
@@ -3435,6 +3444,7 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
             self._pending_size_value = None
             self.steps = [("Select points to build a circle from:", OBJECTS_MULTI)]
             self._fit_points = True
+            self.typed_set_is_names = False      # typed coordinates are fit points too
             return ("Circle: FitPoints mode "
                     "(selecting a whole curve or surface uses all its control points)"), False
         if name == "Orientation":
@@ -4752,6 +4762,7 @@ class _PrimitiveModesMixin:
             # OURS: Fit sphere (>=4 non-coplanar points) or base circle (>=3
             # non-collinear points) to selected objects' points/vertices.
             steps = [("Select points to fit:", OBJECTS_MULTI)]
+            self.typed_set_is_names = False      # typed coordinates are fit points too
             if self._has_height():
                 steps.append((self._height_prompt, DISTANCE))
                 self._height_step_index = 1
@@ -18572,6 +18583,9 @@ class WhatCmd(Command):
     # properties ( ShowUnits=No ):". ShowUnits is not declared: it was never toggled in
     # the research, so what it changes is unmeasured.
     steps = [("Select objects for displaying detailed object properties:", OBJECTS_MULTI)]
+    # What reads args[0] and reports a missing name in its own report (the contract
+    # held by spike/test_what.py), so it keeps its own typed-name path.
+    typed_set_is_names = False
     # the reference CAD application selects first, then runs the command; the selection satisfies the step
     # and the command runs on the naming Enter (like `Delete`). A typed name still
     # works -- the step is answered by the selection OR a name.
