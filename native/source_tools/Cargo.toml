@@ -17,6 +17,8 @@ base64 = "0.22"
 libloading = "=0.8.9"
 
 flate2 = "1"
+# Windows portable release ZIPs (same pin as packaging/windows/portable).
+zip = { version = "=2.6.1", default-features = false, features = ["deflate-flate2", "flate2"] }
 toml = "1.1"
 serde = "1"
 

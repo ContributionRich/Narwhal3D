@@ -16,6 +16,8 @@ mod strict_json;
 pub mod ui_asset_admission;
 pub mod ui_export_orchestrator;
 pub mod ui_offline_package;
+pub mod windows_assemble;
+pub mod windows_release;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use serde_json::{json, Value};

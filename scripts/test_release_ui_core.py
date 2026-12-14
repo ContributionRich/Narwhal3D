@@ -28,8 +28,6 @@ import build_macos_native as mac_build
 import assemble_linux_release as linux
 import verify_linux_release as linux_verify
 import assemble_macos_release as mac
-import assemble_windows_release as windows_assemble
-import verify_windows_release as windows
 from source_tools import AuditError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -453,10 +451,6 @@ class UiPackaging(unittest.TestCase):
             self.assertIn(SO, module.PACKAGED_ACCELERATORS)
         for relative in ("runtime/linux-x86_64/bin/" + SO, "narwhal3d/native/" + SO):
             self.assertIn("usr/lib/narwhal3d/" + relative, linux_verify.REQUIRED_PATHS)
-        self.assertEqual(windows.NATIVE_COMPONENT_PATHS[DLL], "app/runtime/windows-x86_64/bin/" + DLL)
-        self.assertIn("narwhal3d/native/" + DLL, windows.GENERATED_PACKAGE_FILES)
-        for path in (windows.NATIVE_COMPONENT_PATHS[DLL], windows.UI_CORE_ADJACENT, windows.UI_CORE_SOURCE_PATH):
-            self.assertIn(path, windows.REQUIRED)
 
     def test_required_host_sources_and_retired_data_fixture(self):
         """Hostloader + the three native host_ui31 files are required public
@@ -810,68 +804,6 @@ class UiPackaging(unittest.TestCase):
                  patch.object(common.subprocess, "run", side_effect=execute_probe):
                 self.assertFalse(mac_build.reuse_output(source, output))
 
-    def test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen(self):
-        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"grid_render": 2}, {"popup_paint": 2}, {"sweep_marker": 2}, {"hover_highlight": 2}, {"grip_visibility": 2}, {"preview_pass": 2}, {"picture_ghost": 2}, {"snap_marker": 2}, {"sidebar_layout": 2}, {"library_panel": 2}, {"text_layout": 2}, {"unknown": True}, {"statusbar": 2}, {"viewport_chrome": 2}, {"object_properties": 2}, {"grid_settings": 2}, {"orbit_pivot": 2}, {"rebuild_popup": 2}, {"report_panel": 2}, {"layers_panel": 2}, {"pointer": 2},
-                 {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
-        cases += [{"missing": (name,)} for name in EXPORTS]
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / DLL
-            for options in cases:
-                with self.subTest(options=options):
-                    put(path, pe_fixture(**options))
-                    if options:
-                        with self.assertRaises(windows.VerificationError):
-                            windows.verify_ui_core_identity(path)
-                    else:
-                        self.assertEqual(windows.verify_ui_core_identity(path)["exports"], EXPORTS)
-
-    def test_windows_copies_source_record_and_manifest_branch(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            runtime = put(root / windows.NATIVE_COMPONENT_PATHS[DLL], pe_fixture())
-            adjacent = put(root / windows.UI_CORE_ADJACENT, runtime.read_bytes())
-            source_receipt(runtime.parent, DLL)
-            identity = windows.ui_core_record(root, ROOT)
-            self.assertEqual(identity, dict(IDENTITY, machine="pe32plus-x86-64"))
-            with patch.object(windows, "NATIVE_COMPONENT_PATHS", {DLL: windows.NATIVE_COMPONENT_PATHS[DLL]}), \
-                 patch.object(windows, "verify_application_core_copies"), \
-                 patch.object(windows, "verify_application_core_source"):
-                assembled = windows_assemble.native_records(root, ROOT)[DLL]
-            self.assertEqual(assembled, dict(identity, size=runtime.stat().st_size, sha256=common.digest(runtime)))
-            tree = ast.parse(textwrap.dedent(inspect.getsource(windows.verify_directory)))
-            branch = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
-                          and ast.unparse(n.test) == "filename == 'narwhal_ui_core.dll'")
-            code = compile(ast.Module(body=branch.body, type_ignores=[]), "windows-ui-record", "exec")
-            exec(code, dict(vars(windows), root=root, record=identity))
-            for key in identity:
-                damaged = dict(identity)
-                del damaged[key]
-                with self.assertRaises(windows.VerificationError):
-                    exec(code, dict(vars(windows), root=root, record=damaged))
-            adjacent.write_bytes(b"different")
-            with self.assertRaises(windows.VerificationError):
-                windows.ui_core_record(root, ROOT)
-            adjacent.unlink()
-            with self.assertRaises(windows.VerificationError):
-                windows.ui_core_record(root, ROOT)
-            adjacent.symlink_to(runtime)
-            with self.assertRaises(windows.VerificationError):
-                windows.ui_core_record(root, ROOT)
-
-    def test_windows_source_replacement_preserves_ui_library(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source, package = root / "source", root / "package"
-            for name in windows_assemble.SOURCE_DIRECTORIES:
-                (source / name).mkdir(parents=True)
-            put(source / "narwhal3d/__init__.py")
-            for name in windows_assemble.SOURCE_FILES:
-                put(source / name)
-            put(source / "native/application_core/OPENNURBS_LICENSE")
-            adjacent = put(package / windows.UI_CORE_ADJACENT, pe_fixture())
-            windows_assemble.replace_public_source(package, source)
-            self.assertEqual(adjacent.read_bytes(), pe_fixture())
-
     def test_windows_embedded_driver_before_after_and_packaged_probe(self):
         code = compile(windows_driver(), "windows-ui-source-driver", "exec")
         with tempfile.TemporaryDirectory() as directory:
@@ -913,7 +845,6 @@ class UiPackaging(unittest.TestCase):
             mac_build.main: ('probe_ui_core(bin_dir / "libnarwhal_ui_core.dylib")', '"ui_core": ui_core'),
             mac_build.reuse_output: ('receipt.get("ui_core") != probe_ui_core(',),
             common.main: ('if args.crate == "ui_core":', 'out / "bin" / UI_CORE_SOURCE', '"inputs": before'),
-            windows_assemble.native_records: ('elif name == "narwhal_ui_core.dll":', "verifier.ui_core_record("),
         }
         for function, markers in sources.items():
             source = inspect.getsource(function)
@@ -947,18 +878,11 @@ def mutation_checks():
         (mac_build, "COMPONENTS", {k: v for k, v in mac_build.COMPONENTS.items() if k != "ui_core"}, "test_header_and_mandatory_component_sets"),
         (linux, "PACKAGED_ACCELERATORS", tuple(n for n in linux.PACKAGED_ACCELERATORS if n != SO), "test_linux_actual_copy_block"),
         (linux_verify, "PACKAGED_ACCELERATORS", tuple(n for n in linux_verify.PACKAGED_ACCELERATORS if n != SO), "test_linux_manifest_copies_and_ui_identity"),
-        (windows, "GENERATED_PACKAGE_FILES", windows.GENERATED_PACKAGE_FILES - {"narwhal3d/native/" + DLL}, "test_windows_source_replacement_preserves_ui_library"),
         (common, "probe_ui_core", changed(common.probe_ui_core, "identity != UI_CORE_IDENTITY", "False"), "test_probe_receipt_must_match_executed_identity"),
         (common, "verify_ui_core_source", changed(common.verify_ui_core_source, "actual != expected", "False"), "test_source_receipt_rejects_stale_missing_linked_and_changed_binary"),
         (common, "verify_ui_core_source", changed(common.verify_ui_core_source, " or path.is_symlink()", ""), "test_source_receipt_rejects_stale_missing_linked_and_changed_binary"),
-        (windows, "verify_ui_core_identity", changed(windows.verify_ui_core_identity, '"narwhal_popup_abi": 1', '"narwhal_popup_abi": 2'), "test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen"),
-        (windows, "verify_ui_core_identity", changed(windows.verify_ui_core_identity, 'identity["exports"] != UI_CORE_EXPORTS', "False"), "test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen"),
-        (windows, "verify_ui_core_copies", changed(windows.verify_ui_core_copies, "sha256(runtime) != sha256(adjacent)", "False"), "test_windows_copies_source_record_and_manifest_branch"),
         (mac, "stage_ui_core", lambda *args: None, "test_macos_both_slots_probe_and_component_omission"),
         (mac, "verify_ui_core", changed(mac.verify_ui_core, "sha(library) != sha(adjacent)", "False"), "test_macos_both_slots_probe_and_component_omission"),
-        (windows_assemble, "native_records", changed(windows_assemble.native_records,
-            'record.update(verifier.ui_core_record(\n                package, source_root or Path(__file__).resolve().parents[1]))', 'pass'),
-            "test_windows_copies_source_record_and_manifest_branch"),
         (mac_build, "reuse_output", changed(mac_build.reuse_output,
             'receipt.get("ui_core") != probe_ui_core(output / "bin/libnarwhal_ui_core.dylib")', "False"),
             "test_macos_reuse_requires_source_hashes_and_actual_ui_qualification"),
@@ -1015,10 +939,6 @@ def mutation_checks():
     mutants.append(
         (_pub, "NATIVE_FILES", tuple(n for n in _pub.NATIVE_FILES if n != "native/ui_core/tests/data/host_ui31.provenance.json"),
          "test_required_host_sources_and_retired_data_fixture"))
-    for symbol in ('narwhal_transcript_abi', 'narwhal_transcript_capabilities', 'narwhal_ui_content_abi'):
-        mutants.append((windows, "verify_ui_core_identity", changed(windows.verify_ui_core_identity,
-                        '"' + symbol + '": ' + ('1' if symbol.endswith('_abi') else '7') + ',', ''),
-                        "test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen"))
     driver = windows_driver()
     for old, new in (("if json.loads(snapshot.read_text()) != inputs:", "if False:"),
                      ("probe_ui_core(library)", "pass"),

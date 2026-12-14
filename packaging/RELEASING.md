@@ -68,7 +68,8 @@ updater cannot migrate itself to an EXE-only release.
 - Preserve MSVC runtime/OCCT ABI compatibility. The independent Rust bootstrap may
   use a GNU toolchain because it launches, rather than links, those applications.
 - Existing runtime/ZIP tooling: `scripts/build_windows_preview.ps1`,
-  `scripts/assemble_windows_release.py`, `scripts/verify_windows_release.py`.
+  `scripts/source_tools.sh windows-release assemble|verify` (Rust:
+  `native/source_tools/src/windows_assemble.rs`, `windows_release.rs`).
   `-ResumePackaging` requires verified reusable inputs; `-RebuildRuntime` retains
   compiler objects. The builder's default clean path is not routine maintenance.
 - Bootstrap source: `packaging/windows/portable/`. Build a Windows stub and a host
@@ -76,8 +77,8 @@ updater cannot migrate itself to an EXE-only release.
   subcommand (`packaging/windows/portable/src/portable_exe_orchestration.rs`,
   dispatched from `main.rs`) admits an already verified flat Windows package,
   assembles the EXE and verifies its actual extracted payload with the existing
-  Windows gates; it locates `scripts/verify_windows_release.py` in the source
-  tree or through `NARWHAL3D_VERIFY_WINDOWS_RELEASE`. A tiny fixture is never a
+  Windows gates; it runs the Rust `narwhal-source-tools windows-release verify`, located in the
+  source tree or through `NARWHAL3D_VERIFY_WINDOWS_RELEASE` (an executable). A tiny fixture is never a
   release asset. Invocation, with the host packer executable built from the
   same source: `<portable-exe> release-orchestrate assemble <package> <stub>
   <packer> <output> <version> <source-revision>

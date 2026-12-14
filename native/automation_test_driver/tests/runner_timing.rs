@@ -345,8 +345,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and PR #421 / Issue #303 (Rust retirement: Extend curve-end geometry suite).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
 // natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
+// gate32: Windows release self-check now runs the Rust source_tools port.
 const REVIEWED_DISPATCH_SHA: &str =
-    "4bb0dc9c4247b6848fcad1b44406015a5ff36596183827601e5554c118e50e38";
+    "ec35a9a7c190caa9f975855e24e2ba587eb5b2b5ad5dd9423ce23fff92f3d552";
 const REVIEWED_ADDITIONS: [&str; 119] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
@@ -692,7 +693,14 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 28] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 29] = [
+    // gate32: Windows release assembler/verifier ported to Rust (source_tools windows-release).
+    (
+        r#"run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
+"#,
+        r#"run "packaging: assemble Windows release" "$PYTHON" scripts/assemble_windows_release.py --self-check
+"#,
+    ),
     (
         r#"    spike/test_preferences.py
     spike/test_grid_render.py

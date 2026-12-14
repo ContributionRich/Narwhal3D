@@ -69,9 +69,9 @@ No table regeneration, new dependency versions or license-source edits were made
 - `scripts/build_windows_preview.ps1`
 - `scripts/assemble_linux_release.py`
 - `scripts/assemble_macos_release.py`
-- `scripts/assemble_windows_release.py`
+- `native/source_tools/src/windows_assemble.rs` (formerly `scripts/assemble_windows_release.py`)
 - `scripts/verify_linux_release.py`
-- `scripts/verify_windows_release.py`
+- `native/source_tools/src/windows_release.rs` (formerly `scripts/verify_windows_release.py`)
 - `scripts/test_release_application_core.py` (new focused host tests/mutations)
 - `spike/test_package_completeness.py`
 - `spike/test_windows_release.py` (adjacent-DLL expected set only)
@@ -97,7 +97,7 @@ python3 -B scripts/test_release_automation.py
 python3 -B spike/test_package_completeness.py
 python3 -B scripts/assemble_linux_release.py --self-check
 python3 -B scripts/verify_linux_release.py --self-check
-python3 -B scripts/assemble_windows_release.py --self-check
+scripts/source_tools.sh windows-release self-check
 python3 -B spike/test_windows_release.py
 ```
 

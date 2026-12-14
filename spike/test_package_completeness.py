@@ -19,8 +19,6 @@ def load(name):
 
 
 linux = load("assemble_linux_release")
-windows = load("verify_windows_release")
-windows_assembler = load("assemble_windows_release")
 
 linux_native = {
     "libnarwhal_cdr_core.so", "libnarwhal_geometry_core.so",
@@ -30,42 +28,10 @@ linux_native = {
     "libnarwhal_automation.so", "narwhal-automation", "libnarwhal_application_core.so",
     "libnarwhal_ui_core.so", "narwhal-picture-trace", "narwhal-picture-pdf", "narwhal-library-core",
 }
-windows_native = {
-    "narwhal_cdr_core.dll", "narwhal_geometry_core.dll",
-    "narwhal_platform_core.dll", "narwhal_pure_core.dll",
-    "narwhal_selection_core.dll", "narwhal-converter-supervisor.exe",
-    "narwhal-cdr-multiversion.exe", "narwhal-document-core.exe",
-    "narwhal-welcome.exe", "narwhal_automation.dll", "narwhal_application_core.dll",
-    "narwhal_ui_core.dll", "narwhal-picture-trace.exe", "narwhal-library-core.exe",
-}
 assert set(linux.NATIVE_COMPONENTS) == linux_native
-assert set(windows.NATIVE_COMPONENT_PATHS) == windows_native
-assert set(windows_assembler.SOURCE_DIRECTORIES) == {"narwhal3d", "launch", "licenses"}
-assert set(windows_assembler.SOURCE_FILES) == {
-    "LICENSE", "THIRD_PARTY_NOTICES", "CHANGELOG.md", "STATUS.md",
-}
-assert windows_assembler.EXCLUDED_COMPONENTS == ["optional-converters", "installer-file-associations"]
-assert {
-    "Narwhal3D.exe", "Narwhal3D.cmd", "README-FIRST.txt",
-    "runtime/blender.exe", "runtime/5.2/python/bin/python.exe",
-    "app/launch/bootstrap.py", "app/narwhal3d/__init__.py",
-    "app/licenses/GPL-3.0-or-later.txt", "app/licenses/OCP-Apache-2.0.txt",
-    "app/licenses/OCCT-exception-1.0.txt", "windows-release-manifest.json",
-    "app/licenses/PictureTrace-Rust-Dependencies.txt", "app/licenses/VectorCraft-MIT.txt",
-    "app/licenses/VectorCraft-Apache-2.0.txt", "app/licenses/VectorCraft-NOTICE.txt",
-} <= windows.REQUIRED
 assert {"PictureTrace-Rust-Dependencies.txt", "VectorCraft-MIT.txt", "VectorCraft-Apache-2.0.txt",
         "VectorCraft-NOTICE.txt"} <= set(linux.REQUIRED_LICENSE_FILES)
 assert "Library-Rust-Dependencies.txt" in linux.REQUIRED_LICENSE_FILES
-assert "app/licenses/Library-Rust-Dependencies.txt" in windows.REQUIRED
-assert set(windows.GENERATED_PACKAGE_FILES) == {
-    "narwhal3d/native/narwhal_application_core.dll",
-    "narwhal3d/native/narwhal_ui_core.dll",
-    "narwhal3d/native/narwhal_geometry_core.dll",
-    "narwhal3d/native/narwhal_platform_core.dll",
-    "narwhal3d/native/narwhal_pure_core.dll",
-    "narwhal3d/native/narwhal_selection_core.dll",
-}
 for source, names in {
     "native_document.py": ("narwhal-document-core",),
     "native_document_session.py": ("narwhal_application_core", "narwhal_session_abi"),
@@ -88,7 +54,6 @@ windows_launcher = (ROOT / "packaging/windows/narwhal3d_launcher.c").read_text(e
 assert "narwhal-welcome.exe" in windows_launcher and "launch_program = welcome" in windows_launcher
 linux_source = (ROOT / "scripts/assemble_linux_release.py").read_text(encoding="utf-8")
 linux_verifier = (ROOT / "scripts/verify_linux_release.py").read_text(encoding="utf-8")
-windows_verifier = (ROOT / "scripts/verify_windows_release.py").read_text(encoding="utf-8")
 assert "optional-converters" in linux_source and "optional-converters" in linux_verifier
 assert linux.EXCLUDED_COMPONENTS == ["optional-converters"]
 assert "opennurbs-exact-save-helper" not in linux_verifier
@@ -96,11 +61,5 @@ assert 'manifest.get("excluded_components") != ["optional-converters"]' in linux
 assert linux.EXACT_SAVE_HELPER == "brep_writer-linux-x86_64"
 assert "--exact-save-helper-dir" in linux_source and "def validate_exact_save_helper(" in linux_source
 assert "def verify_exact_save_helper(" in linux_verifier
-for exclusion in windows_assembler.EXCLUDED_COMPONENTS:
-    assert exclusion in windows_verifier
-windows_assembler_source = (ROOT / "scripts/assemble_windows_release.py").read_text(encoding="utf-8")
-assert "--exact-save-helper-dir" in windows_assembler_source and "--document-observer-dir" in windows_assembler_source
-assert 'manifest.get("excluded_components") != ["optional-converters", "installer-file-associations"]' in windows_verifier
-assert '"physical_gpu_real_window": False' in (ROOT / "scripts/assemble_windows_release.py").read_text(encoding="utf-8")
-assert '"code_signed": False' in (ROOT / "scripts/assemble_windows_release.py").read_text(encoding="utf-8")
-print(f"package completeness: Linux {len(linux_native)} native, Windows {len(windows_native)} native, source/launch/licenses/runtime and exclusions complete")
+print(f"package completeness: Linux {len(linux_native)} native, source/launch/licenses/runtime and exclusions complete"
+      " (Windows: native/source_tools windows_release package_completeness_contract)")
