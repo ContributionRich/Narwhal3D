@@ -4896,23 +4896,17 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                           "control points, or mesh vertices.")),
     )
 
-    @staticmethod
-    def _rev(ctx, after=None):
-        model = getattr(ctx, "model", None)
-        if model is not None and hasattr(model, "object_registry_revision"):
-            return _registry_revision(ctx)
-        return 0 if after is None else after + 1
-
     def _session(self, ctx):
         if self._native is None:
             self._native = native_command.Session(
-                native_command.COMMAND_CYLINDER, self._rev(ctx),
+                native_command.COMMAND_CYLINDER, _registry_revision(ctx),
                 self._active_cplane(ctx), coords.MODEL_UNIT)
             store = self._sticky_store()
             self._native.set_cylinder_sticky(store[1], store[2])
             self._native_prompt = self._native.first.prompt
             self._native_base = None
             self._typed = []
+            self.args, self.step_index = [], 0
         return self._native
 
     def begin(self, ctx):
@@ -4927,6 +4921,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             self._native.close()
             self._native = None
             self._native_base = None
+            self.args, self.step_index = [], 0
 
     @property
     def prompt(self) -> str:
@@ -4940,11 +4935,31 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             return None
         return super().axis_constraint(plane, resolve)
 
+    def _project_preview(self, prev, nxt, text, ctx):
+        """Host preview glue only: mirror the base and radius the native session accepted
+        into `self.args` so `preview.preview_cylinder` draws (review r9 finding 2). Rust
+        owns every step transition and value check; nothing here decides one."""
+        if prev.startswith("Base of cylinder") and not nxt.startswith("Base of cylinder"):
+            self.args = [self._native_base]
+        elif prev.startswith(("Radius", "Diameter")) and nxt.startswith("End of cylinder") \
+                and self.args:
+            raw = (text or "").strip()
+            if not raw:
+                value = float(self._sticky_store()[1])
+            else:
+                try:
+                    value = float(parse_number(raw))
+                except ValueError:
+                    value = math.dist(parse_point(raw, self._active_cplane(ctx), self.args[0]),
+                                      self.args[0])
+            self.args.append(value / 2.0 if prev.startswith("Diameter") else value)
+        self.step_index = len(self.args)
+
     def _feed(self, text: str, ctx):
         if self._compat_mode:
             return super()._feed(text, ctx)
         session = self._session(ctx)
-        rev = self._rev(ctx)
+        rev = _registry_revision(ctx)
         prev_prompt = self._native_prompt
         try:
             reply = session.feed(native_command.INPUT_TEXT, text, rev,
@@ -4953,6 +4968,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             # Construction modes and Circumference/Area stay on the compatibility path (#488).
             self.on_cancel()
             self._compat_mode = True
+            self.args, self.step_index = [], 0   # the preview projection below is not state
             for line in self._typed or ():
                 super()._feed(line, ctx)
             return super()._feed(text, ctx)
@@ -4961,6 +4977,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             if (prev_prompt.startswith("Base of cylinder")
                     and not reply.prompt.startswith("Base of cylinder")):
                 self._native_base = parse_point(text, self._active_cplane(ctx), None)
+            self._project_preview(prev_prompt, reply.prompt, text, ctx)
             self._typed.append(text)
             return reply.message, False
         try:
@@ -4973,7 +4990,7 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                                         cplane.CPlane(center, x_axis, y_axis))
             _, display_name = ctx.add_geometry(geom, "Cylinder")
             done = session.resolve(reply, native_command.APPLIED,
-                                   self._rev(ctx, after=rev), display_name)
+                                   _published_revision(ctx), display_name)
             store = self._sticky_store()
             store[1] = abs(dims[0])
             store[2] = abs(dims[1])

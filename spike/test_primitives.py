@@ -335,6 +335,12 @@ box_bb = g.GetBoundingBox() if g is not None else None
 box_hi = (box_bb.Max.X, box_bb.Max.Y, box_bb.Max.Z) if box_bb is not None else None
 check(box_hi is not None and max(abs(a - b) for a, b in zip(box_hi, (3, 5, 5))) < 1e-9,
       f"Enter at the height uses the width: a 3 x 5 base -> height 5 ({msg}; {box_hi})")
+g, m, msg, c = run("cylinder", ["1,2,0", "2", "5"])
+cyl_bb = g.GetBoundingBox() if g is not None else None
+cyl = ((cyl_bb.Min.X, cyl_bb.Min.Y, cyl_bb.Min.Z, cyl_bb.Max.X, cyl_bb.Max.Y, cyl_bb.Max.Z)
+       if cyl_bb is not None else None)
+check(cyl is not None and max(abs(a - b) for a, b in zip(cyl, (-1, 0, 0, 3, 4, 5))) < 1e-9,
+      f"native Cylinder publishes r=2 h=5 at (1,2,0) ({msg}; {cyl})")
 
 print("\n-- Pyramid's typed-radius lock (MEASURED research_preview_14 P02) --")
 ctx = Ctx()

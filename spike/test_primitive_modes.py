@@ -320,6 +320,20 @@ class _IsolatedCommandsEnv:
         return False
 
 
+class _FakeRegistry:
+    """The object-registry surface native commands bind to: the revision advances once per
+    added object, as the real registry does on an observed capture."""
+
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    def snapshot(self):
+        return None
+
+    def object_registry_revision(self):
+        return {"revision": len(self._ctx.added), "owner": 1}
+
+
 class _FakeCtx:
     """Minimal command context tracking added geometries and single-step Undo."""
 
@@ -339,6 +353,7 @@ class _FakeCtx:
                 self._owner._undo_depth = max(0, self._owner._undo_depth - 1)
 
         self.undo = _Undo(self)
+        self.model = _FakeRegistry(self)
 
     def begin_undo(self, label):
         if self._undo_depth == 0:
@@ -631,6 +646,31 @@ class TestPrimitiveModeCommands(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 cmd_fail.feed("5", ctx_fail)
             self.assertIsNone(cmd_fail._native)
+
+    def test_cylinder_native_session_feeds_the_live_preview(self):
+        """Review r9 finding 2: the native Cylinder session's accepted base and radius reach
+        the real preview consumer (`preview.preview_cylinder`), radius and diameter alike."""
+        with _IsolatedCommandsEnv() as env:
+            preview = _load_direct("narwhal3d.preview", "narwhal3d/preview.py")
+            plane = env.cplane.WORLD_TOP
+            for size_lines, radius in ((["3"], 3.0), (["Diameter", "8"], 4.0)):
+                ctx = _FakeCtx(plane=plane)
+                cmd = env.commands.CylinderCmd()
+                cmd.begin(ctx)
+                cmd.feed("1,2,0", ctx)
+                self.assertEqual(cmd.args, [(1.0, 2.0, 0.0)])
+                base_only = preview.preview_cylinder(cmd.args, (4.0, 2.0, 0.0), plane)
+                self.assertEqual(len(base_only), 2, "base circle and radius line")
+                for line in size_lines:
+                    cmd.feed(line, ctx)
+                self.assertTrue(cmd.prompt.startswith("End of cylinder"), cmd.prompt)
+                self.assertEqual(len(cmd.args), 2)
+                self.assertAlmostEqual(cmd.args[1], radius, places=12)
+                wire = preview.preview_cylinder(cmd.args, (1.0, 2.0, 5.0), plane)
+                self.assertGreater(len(wire), 2, "base, top and edges once the radius is set")
+                rim = max(math.dist(p, (1.0, 2.0, 0.0)) for p in wire[0])
+                self.assertAlmostEqual(rim, radius, places=9)
+                cmd.on_cancel()
 
     def test_cylinder_sticky_single_source_of_truth_native_compat_native(self):
         """#488 review: native -> compat (Circumference) -> native Enter must share ONE sticky store."""
