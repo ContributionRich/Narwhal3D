@@ -5378,6 +5378,37 @@
       },
       "issue": 0,
       "note": "Gate 32 prev2. A 900,000-case randomized differential (parabola Focus/Vertex x Half, conic inside/outside, apex-first both ways) against the deleted Python matched bit for bit on Linux glibc; 25 frozen cases replay through the C ABI. CPython (1-t)**2 is kept as libm pow with an opaque exponent (the x*x mutant is equivalent on the measured inputs). bytes MEASURED as the deleted lines of narwhal3d/preview.py."
+    },
+    {
+      "id": "preview-extrudecrv-taper",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "_taper_profile",
+        "preview_extrudecrv (tapered branch: height, shift, connectors)"
+      ],
+      "bytes": 2421,
+      "native_adapter": "narwhal3d/native_preview.py extrudecrv(draft=, flip=)",
+      "native_replacement": "native/pure_core/src/preview_compute_extrudecrv.rs taper_profile_approx via narwhal_pure_core_preview_extrudecrv_v1 (tenth params value = draft degrees, FLAG_FLIP_ANGLE)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_extrudecrv passes the draft and FlipAngle to the one native packet; a missing or stale library and nonfinite input are refused by name",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_extrudecrv.rs",
+          "native/pure_core/tests/data/extrudecrv_taper_frozen.tsv",
+          "spike/test_extrude_preview.py",
+          "spike/test_extrude_tapered_smooth.py",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "naive f64 sum instead of CPython Neumaier sum for the centroid: tapered_top_matches_retired_python_bits RED",
+          "closed profile keeps the duplicate end point in the centroid: both taper tests RED",
+          "FlipAngle ignored: both taper tests RED",
+          "pow(.,0.5) replaced by sqrt: tapered_top_matches_retired_python_bits RED (after the corpus gained 30 seeded random profiles; the first 36-case corpus let it survive)"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. The approximation is kept and named (taper_profile_approx, APPROXIMATE in its doc): exact for a circle, the committed top is OCCT MakeDraft. 40,000 randomized multi-profile cases (open/closed/degenerate, drafts +/-, BothSides, FlipAngle) matched the deleted Python bit for bit on Linux glibc; 66 frozen cases replay in Rust. bytes MEASURED as the deleted lines of narwhal3d/preview.py."
     }
   ]
 }

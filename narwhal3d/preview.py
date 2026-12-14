@@ -801,33 +801,6 @@ def preview_arc(args, cursor, plane, cmd=None):
     return [[pts[0], pts[1], pts[2]]]
 
 
-def _taper_profile(profile, height, draft_deg, flip):
-    """APPROXIMATE (preview only): the top profile of a tapered extrusion.
-
-    Each sample moves toward (positive draft) or away from (FlipAngle) the profile's centroid
-    by |height| * tan(draft). That is exact for a circle -- the committed shape is a cone
-    frustum -- and close for other profiles, whose committed top is a true offset curve built
-    by OCCT MakeDraft. Inward-for-positive matches the native `extrusion` recipe replay (recipe_composite.inc).
-    """
-    inset = abs(height) * math.tan(math.radians(draft_deg))
-    if flip:
-        inset = -inset
-    n = len(profile)
-    closed = n > 2 and _length(_sub(profile[0], profile[-1])) < 1e-9
-    pts = profile[:-1] if closed else profile
-    c = tuple(sum(p[i] for p in pts) / len(pts) for i in range(3))
-    out = []
-    for p in profile:
-        v = _sub(c, p)
-        d = _length(v)
-        if d < 1e-12:
-            out.append(p)
-            continue
-        out.append((p[0] + v[0] / d * inset, p[1] + v[1] / d * inset,
-                    p[2] + v[2] / d * inset))
-    return out
-
-
 def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
     """`ExtrudeCrv`: the profile, a ghost of it at the picked height, and the side edges.
 
@@ -835,7 +808,7 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
     `Direction` (the two picked points replace the profile normal; while they are
     still being picked, only the direction rubber-band is drawn), `BothSides` (the ghost is
     drawn at -h and +h with the side edges spanning both, as the commit does from -direction
-    to +direction), and `ExtrudeCrvTapered`'s DraftAngle / FlipAngle (see `_taper_profile`,
+    to +direction), and `ExtrudeCrvTapered`'s DraftAngle / FlipAngle (pure_core `taper_profile_approx`,
     which is approximate and says so).
 
     Accepting a picked point for the distance is only half of interactive extrusion;
@@ -915,34 +888,9 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
     if start is None:
         start = profiles[0][0]
     draft = cmd._draft() if cmd is not None and hasattr(cmd, "_draft") else None
-    if draft in (None, 0, 0.0):
-        return _native_extrudecrv(
-            profiles, start, direction, cursor, both_sides=both_sides)
-
-    # Tapered preview remains outside the untapered native packet (#750).
-    height = dot(_sub(cursor, start), direction)
-    if abs(height) < 1e-12:
-        return [list(profile) for profile in profiles]
-
-    def shifted(pts, h):
-        return [(p[0] + direction[0] * h, p[1] + direction[1] * h, p[2] + direction[2] * h)
-                for p in pts]
-
-    out = []
-    for profile in profiles:
-        top_base = _taper_profile(
-            profile, height, float(draft), bool(opt.get("FlipAngle")))
-        top = shifted(top_base, height)
-        bottom = shifted(profile, -height) if both_sides else None
-        out.extend([list(profile), top])
-        if bottom is not None:
-            out.append(bottom)
-        # A few side edges rather than one per sample: enough to read as a solid, few enough
-        # not to smother the shape in lines. Apply the same density to every selected profile.
-        step = max(1, len(profile) // 8)
-        for i in range(0, len(profile), step):
-            out.append([bottom[i] if bottom is not None else profile[i], top[i]])
-    return out
+    return _native_extrudecrv(
+        profiles, start, direction, cursor, both_sides=both_sides,
+        draft=0.0 if draft in (None, 0, 0.0) else float(draft), flip=bool(opt.get("FlipAngle")))
 
 
 def preview_extrudesrf(args, cursor, plane, resolve, cmd=None):

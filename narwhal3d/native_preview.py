@@ -591,8 +591,10 @@ MAX_EXTRUDECRV_ROWS = 100_000
 MAX_EXTRUDECRV_VALUES = 3_000_000
 
 
-def extrudecrv(profiles, origin, direction, cursor, *, both_sides=False, dir_pick=None, dir_base=None):
-    """Required native untapered multi-profile ExtrudeCrv preview packet (display only)."""
+def extrudecrv(profiles, origin, direction, cursor, *, both_sides=False, dir_pick=None, dir_base=None,
+               draft=0.0, flip=False):
+    """Required native multi-profile ExtrudeCrv preview packet (display only). A nonzero
+    `draft` (degrees) draws the APPROXIMATE tapered top; `flip` is FlipAngle."""
     _bind("extrudecrv")
     coords, offsets = _wires(profiles)
     flags = 1 if both_sides else 0
@@ -604,11 +606,14 @@ def extrudecrv(profiles, origin, direction, cursor, *, both_sides=False, dir_pic
         flags |= 2
     elif dir_pick is None:
         params = _point(origin) + _point(direction) + _point(cursor)
+        if _scalar(draft) != 0.0:
+            params += (_scalar(draft),)
+            flags |= 8 if flip else 0
     else:
         raise PreviewInputError(f"unsupported extrudecrv dir_pick mode: {dir_pick!r}")
     return _rows("extrudecrv", (_dbuf(coords), len(coords),
                                 (C.c_size_t * len(offsets))(*offsets) if offsets else None, len(offsets),
-                                _dbuf(params), 9, flags),
+                                _dbuf(params), len(params), flags),
                  max_rows=MAX_EXTRUDECRV_ROWS, max_values=MAX_EXTRUDECRV_VALUES,
                  counters=("_native_calls", "_extrudecrv_calls"))
 
