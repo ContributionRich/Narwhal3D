@@ -419,6 +419,28 @@ impl Content {
                     }
                 }
             }
+            if menu == "File" && registered.contains("incrementalsave") {
+                // The frozen File menu predates the IncrementalSave command (#535): its row
+                // still carries the unavailable suffix. Drop it only once the command is
+                // actually registered, so an unbuilt command keeps saying so.
+                let suffix = text(self.menu("TODO_SUFFIX")?)?;
+                for row in &mut rows {
+                    if let Ok(items) = tuple(row) {
+                        if items.len() == 4 && items[0] == "item" && items[3] == "incrementalsave" {
+                            if let Some(label) =
+                                items[1].as_str().and_then(|l| l.strip_suffix(suffix))
+                            {
+                                *row = tup(vec![
+                                    items[0].clone(),
+                                    json!(label),
+                                    items[2].clone(),
+                                    items[3].clone(),
+                                ]);
+                            }
+                        }
+                    }
+                }
+            }
             if menu == "Transform" && registered.contains("distribute") {
                 rows.push(tup(vec![
                     json!("item"),
