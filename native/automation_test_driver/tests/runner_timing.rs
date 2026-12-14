@@ -347,7 +347,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
 const REVIEWED_DISPATCH_SHA: &str =
     "4bb0dc9c4247b6848fcad1b44406015a5ff36596183827601e5554c118e50e38";
-const REVIEWED_ADDITIONS: [&str; 119] = [
+// g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
+const REVIEWED_ADDITIONS: [&str; 120] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -688,6 +689,9 @@ fi
     r#"    spike/test_divide_split_equal_chord.py
 "#,
     r#"    spike/test_flip_dir.py
+"#,
+    r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

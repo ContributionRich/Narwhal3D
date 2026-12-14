@@ -61,8 +61,9 @@ class FakeCtx:
     def add_geometry(self, geom, base_name, layer_index=None):
         self.n += 1
         nm = f"{base_name}_{self.n}"
-        self.model.add_object(geom, nm, 0)
-        return nm, nm
+        oid, _ = self.model.add_object(geom, nm, 0)
+        self.model.register_blender_object(oid, nm)
+        return oid, nm
 
     def active_cplane(self):
         return self.plane
@@ -539,7 +540,10 @@ print("\n-- unbuilt options still say so --")
 # is covered in spike/test_rectangle_plane_around_curve.py. Here: it is no longer refused.
 for key, opt in (("rectangle", "AroundCurve"), ("plane", "AroundCurve")):
     cmd = type(commands.COMMANDS[key])()
-    m, _d = cmd.feed(opt, None)
+    # Rectangle runs in a native session bound to the document revision: give it a context.
+    opt_ctx = FakeCtx(cplane.WORLD_TOP)
+    cmd.begin(opt_ctx)
+    m, _d = cmd.feed(opt, opt_ctx)
     check("not implemented" not in (m or "") and "AroundCurve mode" in (m or ""),
           f"{key} {opt} enters its mode: {m!r}")
 

@@ -18,8 +18,9 @@ COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
 COMMAND_CIRCLE, COMMAND_BOX, COMMAND_CYLINDER, COMMAND_ARC, COMMAND_POLYGON = 13, 14, 15, 16, 19
 COMMAND_ELLIPSE = 17
+COMMAND_RECTANGLE = 26
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
-# Other numbers up to 25, and effect kinds up to 27, are reserved: native/command_core/README.md.
+# Numbers 18 and 23-25 and effect kinds 19 and 25-27 are reserved: native/command_core/README.md.
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
@@ -33,6 +34,16 @@ EFFECT_CREATE_POLYGON, EFFECT_CREATE_POLYGON_POLYLINE = 20, 21
 EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 22, 23, 24
 POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
 REPLY_CLEAR_SELECTION = 1
+EFFECT_CREATE_RECTANGLE = 28
+RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
+(RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
+ RECT_STEP_CENTER, RECT_STEP_CENTER_CORNER,
+ RECT_STEP_3POINT_CORNER1, RECT_STEP_3POINT_CORNER2, RECT_STEP_3POINT_OPPOSITE,
+ RECT_STEP_VERT_START, RECT_STEP_VERT_END, RECT_STEP_VERT_HEIGHT, RECT_STEP_VERT_SIDE,
+ RECT_STEP_ROUNDED_RADIUS) = range(13)
+RECT_FLAG_ROUNDED, RECT_FLAG_STEP_DISTANCE, RECT_FLAG_PERMITS_ORTHO = 1, 2, 4
+RECT_FLAG_HAS_TYPED_LENGTH, RECT_FLAG_HAS_VERT_HEIGHT = 8, 16
+RectangleState = collections.namedtuple("RectangleState", "mode step flags scalar points")
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
@@ -71,6 +82,13 @@ class _PolygonState(ctypes.Structure):
 
 PolygonState = collections.namedtuple(
     "PolygonState", "step_index pending_option num_sides inscribed edge star flip points")
+
+
+class _RectangleState(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("mode", ctypes.c_uint32), ("step", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("point_count", ctypes.c_uint32),
+                ("scalar", ctypes.c_double), ("points", (ctypes.c_double * 3) * 4)]
 
 
 class _Context(ctypes.Structure):
@@ -152,6 +170,8 @@ def _lib():
             lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
             lib.nc_session_preview_points.restype = ctypes.c_int32
+            lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
+            lib.nc_session_rectangle_state.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -311,6 +331,15 @@ class Session:
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""
         return (self._handle.slot, self._handle.generation, effect.request, effect.effect)
+
+    def rectangle_state(self):
+        """Read-only active Rectangle session state for host preview and UI (#320)."""
+        record = _RectangleState(version=ABI, size=ctypes.sizeof(_RectangleState))
+        status = _lib().nc_session_rectangle_state(self._handle, ctypes.byref(record))
+        if status:
+            raise CommandError(f"nc_session_rectangle_state failed ({status})")
+        return RectangleState(record.mode, record.step, record.flags, float(record.scalar),
+                              [tuple(record.points[i]) for i in range(record.point_count)])
 
     def close(self):
         self._finalizer()
