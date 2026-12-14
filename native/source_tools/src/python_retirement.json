@@ -757,24 +757,42 @@
       "id": "osnap-screen-static-scoring-fallback",
       "python_file": "narwhal3d/osnap.py",
       "symbols": [
-        "candidates"
+        "candidates",
+        "best",
+        "intersection_targets",
+        "quadrant_points",
+        "segment_midpoints",
+        "arc_length_midpoint",
+        "_target_mids",
+        "_target_quads"
       ],
-      "bytes": 3147,
+      "bytes": 15313,
       "native_adapter": "narwhal3d/native_selection.py",
       "native_replacement": "native/selection_core/src/lib.rs narwhal_discrete_snap_survivors_f64, narwhal_projected_snap_distances_f64",
-      "status": "twin",
-      "reachable": "best_on_screen: when discrete_batch / project_distance_batch is absent, answers None (ui.snap_at turns non-refusal exceptions into None) or returns malformed rows, the Python candidates() pipeline and the scalar/packed projected-pixel scoring run instead",
+      "status": "retired",
+      "reachable": "none: best_on_screen requires discrete_batch for End/Mid/Cen/Quad/Point/Knot and project_distance_batch for Perp/Tan/Int/Near scoring; a missing hook or one answering None raises SelectionCoreUnavailable, malformed rows raise SelectionCoreFault; ui.snap_at's hooks no longer turn exceptions into None, and the packed project_batch and scalar project() scoring are deleted",
       "evidence": {
         "tests": [
           "spike/test_osnap_native_parity.py",
+          "native/selection_core/tests/data/osnap_screen_capture.json",
           "spike/test_native_selection.py",
+          "spike/test_snap_cache.py",
+          "spike/test_control_point_osnap.py",
+          "spike/test_report121_124.py",
           "native/selection_core/tests/selection26_static.rs",
           "native/selection_core/tests/selection26_random.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "narwhal3d/osnap.py _native_static_rows returns [] when discrete_batch answers None: spike/test_osnap_native_parity.py 'discrete batch answers None' RED",
+          "narwhal3d/osnap.py _choose PERSISTENT tie order negated: frozen matrix digests (all four views) RED",
+          "narwhal3d/osnap.py _native_static_rows binds every row to targets[0]: frozen matrix and Near digests RED",
+          "narwhal3d/osnap.py _scored_rows radius bound dropped: 'distance beyond the radius' fault check RED",
+          "narwhal3d/osnap.py best_on_screen ignores the event mouse: spike/test_report121_124.py test_event_mouse RED",
+          "narwhal3d/ui.py snap_at discrete_batch answers None: spike/test_native_selection.py snap_at routing RED"
+        ]
       },
       "issue": 330,
-      "note": "Ledgered at gate 32 (B2), MEASURED: this live fallback was previously covered only implicitly by osnap-near-scalar naming native_selection.py. bytes are the whole candidates() function (MEASURED 3,147 B at gate 32); it also serves the world-space best(), so only its screen-snap use is a twin."
+      "note": "Retired at gate 32 (osa). Before deletion the Python pipeline's best_on_screen answers (37,080 matrix snaps over four views, 2,432 Near-fallback snaps, 400 Mid point sets) were frozen as SHA-256 digests in osnap_screen_capture.json; the native route reproduces them bit for bit. bytes are MEASURED: osnap.py 55,033 -> 39,720 B (the candidate pipeline, world-space best() and their Mid/Quad/Int helpers); ui.py lost the project_batch hook and the exception-swallowing wrappers (-1,010 B)."
     },
     {
       "id": "osnap-near-scalar",
