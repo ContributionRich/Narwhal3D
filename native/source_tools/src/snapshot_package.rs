@@ -515,7 +515,7 @@ for key in ('wheel_sha256','module_sha256','receipt_sha256','sdk_source','legacy
     changed=dict(selected); changed[key]='wrong'
     with patch.object(loader.Path,'read_text',return_value=json.dumps(changed)):
         refuses(loader)
-for tag in ('windows-x86_64','darwin-arm64'):
+for tag in ('windows-x86_64','linux-aarch64'):
     refuses(loader,tag)
 # Real assertion RED: removing marker correlation must fail the same negative probe.
 source=(root/'narwhal3d/native_document_observer.py').read_text()
@@ -531,7 +531,7 @@ stager=load('snapshot_stager',root/'scripts/stage_document_observer.py')
 assert stager.selected_host('linux-x86_64','stock')==loader._HOSTS['linux-x86_64']
 assert stager.selected_host('linux-x86_64','snapshot')==loader._SNAPSHOT['module_sha256']
 assert stager.selected_host('windows-x86_64','stock')==loader._HOSTS['windows-x86_64']
-for tag,mode in [('windows-x86_64','snapshot'),('darwin-arm64','snapshot'),('linux-x86_64','automatic')]:
+for tag,mode in [('windows-x86_64','snapshot'),('linux-aarch64','snapshot'),('linux-x86_64','automatic')]:
     try: stager.selected_host(tag,mode)
     except ValueError: pass
     else: raise AssertionError('unqualified stager selection accepted')

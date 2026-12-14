@@ -2045,7 +2045,7 @@
       "native_adapter": null,
       "native_replacement": "blender_patches/native_painter/wm_narwhal_painter.cc paints every Draw-list ABI 4 list recorded through native/ui_core/src/draw_list.rs (narwhal_ui_draw_list_*); the runtime module is blender_patches/native_painter/bpy_narwhal_painter.cc",
       "status": "retired",
-      "reachable": "none: on Linux the native painter is the only painter (native_painter.NATIVE); bootstrap's require() refuses a runtime without the painter or a UI core without Draw-list ABI 4 by name. Windows and macOS runtimes are not built with the painter yet, so their host painter is still live and was not retired",
+      "reachable": "none: on Linux the native painter is the only painter (native_painter.NATIVE); bootstrap's require() refuses a runtime without the painter or a UI core without Draw-list ABI 4 by name. The Windows runtime is not built with the painter yet, so its host painter is still live and was not retired",
       "evidence": {
         "tests": [
           "spike/test_native_painter_gui.py",

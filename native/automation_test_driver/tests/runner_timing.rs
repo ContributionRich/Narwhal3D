@@ -349,8 +349,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and B8b: unsupported platform scripts retired (their native build contracts suite removed).
 // and B8c: unsupported platform source-build suite removed.
 // and g32-prupd: + native Line UI-state suite.
+// and g32-int: release-package contracts run label renamed (reviewed replacement).
 const REVIEWED_DISPATCH_SHA: &str =
-    "41f61ce2d732ae8a5033a309cec0cbb10c0c97bd37c692aa9d1861ba5e823960";
+    "929c1f8bb4a2104010796a2c5ba65a6a0c441df01c8b7edb77a7a91e158ac7d1";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 const REVIEWED_ADDITIONS: [&str; 121] = [
@@ -703,7 +704,7 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 34] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 35] = [
     // Gate31 prep: blender-N groups also wait for automation-core (debug library race).
     (
         "gate_group \"blender-$((gate_index / 32 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses",
@@ -1059,6 +1060,11 @@ run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mu
     (
         "        gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses\n",
         "        gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer $gate_uses\n",
+    ),
+    // g32-int: the release-package contracts label names only the supported platforms.
+    (
+        "run \"packaging: release package contracts\" \"$PYTHON\" scripts/test_release_packages.py",
+        "run \"packaging: EXE and DMG contracts\" \"$PYTHON\" scripts/test_release_packages.py",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

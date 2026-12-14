@@ -22,10 +22,11 @@ Production mutants observed RED in Rust, then restored GREEN:
 - `pure_gate_config.json`: drop `spike/test_native_obj.py` from
   `PURE_CORE_PYTESTS` -> `base_*` and `obj_*` RED.
 
-Kept in Python, and why: every case that calls `build_linux_native`,
-`assemble_*_release` or `verify_*_release` (those release scripts are Python
-production code, so a Rust test cannot exercise them), and the AST check of
-`spike/test_import.py`.
+Kept in Python, and why: every case that calls `scripts/build_linux_native.py`
+or `scripts/check_pure_core.py` (still Python production code, so a Rust test
+cannot exercise them), and the AST check of `spike/test_import.py`. Release
+assembly and verification are no longer Python: they moved to
+`native/source_tools` (`linux_release.rs`, `windows_release.rs`) later in gate 32.
 
 Runs in `./run_tests.sh` under "source-tools Rust contracts"
 (`scripts/source_tools.sh test` runs every source_tools integration test), so no
@@ -33,11 +34,12 @@ new run line was needed; the Python run line stays for the retained cases.
 
 ## scripts/test_release_ui_core.py and scripts/test_release_application_core.py
 
-Almost every case in these two suites drives the Python release scripts
-(`build_linux_native`, `assemble_*_release`, `verify_*_release`)
-through fakes, PE fixtures and executed Python probes. Those
-scripts are Python production code, so the cases stay until the scripts
-themselves move to Rust. The two cases that only read Rust-owned policy or a
+The remaining cases in these two suites drive `scripts/build_linux_native.py`
+(including `verify_ui_core_source`) through fakes, PE fixtures and executed
+Python probes. That script is Python production code, so the cases stay until it
+moves to Rust. The release assembly/verification scripts they used to drive were
+deleted later in gate 32; their export and ABI contracts now live in
+`native/source_tools` (`windows_release.rs`, `release_ui_core.json`). The two cases that only read Rust-owned policy or a
 PowerShell contract moved to `native/source_tools/tests/contracts.rs`:
 
 - `ui_core_host_sources_public_and_retired_data_fixture_absent` (from

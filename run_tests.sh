@@ -228,7 +228,7 @@ gate_group packaging --uses heavy
 run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
 run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
 run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
-run "packaging: EXE and DMG contracts" "$PYTHON" scripts/test_release_packages.py
+run "packaging: release package contracts" "$PYTHON" scripts/test_release_packages.py
 run "packaging: native automation coverage" "$PYTHON" scripts/test_release_automation.py
 run "packaging: application-core coverage" "$PYTHON" scripts/test_release_application_core.py
 run "packaging: native-only parser coverage" "$PYTHON" spike/test_pure_core_packaging.py
