@@ -1,5 +1,6 @@
 pub mod app_gate;
 mod audit_cases;
+pub mod bundle_deps;
 pub mod checks;
 pub mod fetch_locked;
 pub mod gate_runner;

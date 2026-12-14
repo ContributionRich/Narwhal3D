@@ -44,6 +44,34 @@ pub const RUNTIME_RELATIVE: &str = "tools/blender-patched";
 pub const NATIVE_COMPONENT_RELATIVE: &str = "runtime/linux-x86_64/bin";
 pub const OCCT_LIB_RELATIVE: &str =
     "5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs";
+/// Bundle-relative directory for packaged C/C++ runtime libraries that the
+/// Blender runtime and the OCCT wheel would otherwise take from the host
+/// (libstdc++, libgcc_s, libatomic, zlib, expat, libuuid, ncurses).
+pub const BUNDLED_LIB_RELATIVE: &str = "lib";
+/// The exact `LD_LIBRARY_PATH` (app-root relative) that `narwhal3d.sh` sets.
+pub fn release_library_path() -> Vec<String> {
+    vec![
+        BUNDLED_LIB_RELATIVE.to_string(),
+        format!("{RUNTIME_RELATIVE}/{OCCT_LIB_RELATIVE}"),
+    ]
+}
+
+/// Owner rule 2026-12-14: every non-glibc dependency of every packaged ELF
+/// must resolve inside the package under the launcher's clean environment.
+pub fn verify_bundle_self_contained(app_root: &Path) -> R<Value> {
+    let report = crate::bundle_deps::check_bundle(app_root, &release_library_path())?;
+    let problems = report["problems"].as_array().cloned().unwrap_or_default();
+    if !problems.is_empty() {
+        let shown: Vec<&str> = problems.iter().take(20).filter_map(Value::as_str).collect();
+        return Err(format!(
+            "package depends on {} unpackaged host librar(y/ies); first: {}",
+            problems.len(),
+            shown.join("; ")
+        ));
+    }
+    Ok(report)
+}
+
 pub const CDR_MULTIVERSION_PROTOCOL: &str =
     "narwhal-cdr-multiversion 1 tracedraw 821ba154 read 16-18 write 17";
 pub const DOCUMENT_CORE_PROTOCOL: &str = "narwhal-document-core 1";
@@ -1589,6 +1617,7 @@ pub fn verify_appdir(appdir: &Path, expected: &Expected, host: &dyn Host) -> R<(
     let identity = verify_identity(&manifest, expected)?;
     verify_lock_and_markers(appdir, &identity, host)?;
     verify_executables_and_imports(appdir, host)?;
+    verify_bundle_self_contained(&appdir.join(APP_ROOT_RELATIVE))?;
     verify_exact_save_helper(
         appdir,
         manifest.get("exact_save_helper").unwrap_or(&Value::Null),

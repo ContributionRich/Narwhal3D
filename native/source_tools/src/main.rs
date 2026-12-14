@@ -36,6 +36,9 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("bundle-deps") {
+        std::process::exit(bundle_deps::main(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("linux-release") {
         std::process::exit(linux_assemble::main(&args[1..]));
     }

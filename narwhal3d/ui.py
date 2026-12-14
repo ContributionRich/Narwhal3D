@@ -7330,7 +7330,7 @@ def set_usage_monitor(on, remember=True):
     st = _bug["state"]
     if on:
         try:
-            head = subprocess_build_label()
+            head = build_label()
             path = monitor.enable(_usage_folder(), build=head, pid=os.getpid(),
                                   window=_window_size_label())
         except OSError as exc:
@@ -7360,13 +7360,59 @@ def set_usage_monitor(on, remember=True):
     return st.monitor_usage
 
 
-def subprocess_build_label():
-    import subprocess
+def build_label():
+    """The build this session runs, read from files only -- never a host program
+    (owner rule 2026-12-14: nothing may depend on host-installed software, so no
+    ``git``). A packaged release reads the version and source revision stamped
+    into its release manifest at assembly; a source checkout reads ``.git/HEAD``."""
+    import json
+    for manifest in (os.path.join(_ROOT, "packaging", "release-manifest.json"),
+                     os.path.join(_ROOT, "windows-release-manifest.json"),
+                     os.path.join(os.path.dirname(_ROOT), "windows-release-manifest.json")):
+        try:
+            with open(manifest, encoding="utf-8") as handle:
+                identity = json.load(handle).get("identity") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        version = identity.get("version") or os.environ.get("NARWHAL3D_VERSION") or "?"
+        revision = str(identity.get("source_revision") or "")[:8]
+        return f"{version} {revision}".strip()
+    head = _checkout_head(os.path.join(_ROOT, ".git"))
+    if head:
+        return f"{head[:8]} (source checkout)"
+    return os.environ.get("NARWHAL3D_VERSION") or "unknown"
+
+
+def _checkout_head(git):
+    """Commit id of a source checkout's HEAD, resolved from files, or ``None``."""
     try:
-        return subprocess.run(["git", "-C", _ROOT, "log", "-1", "--format=%h %s"],
-                              capture_output=True, text=True, timeout=5).stdout.strip() or "unknown"
-    except Exception:  # noqa: BLE001
-        return "unknown"
+        if os.path.isfile(git):  # a worktree: "gitdir: <path>"
+            with open(git, encoding="utf-8") as handle:
+                git = os.path.join(_ROOT, handle.read().split("gitdir:", 1)[1].strip())
+        with open(os.path.join(git, "HEAD"), encoding="utf-8") as handle:
+            head = handle.read().strip()
+        if not head.startswith("ref:"):
+            return head
+        ref = head[4:].strip()
+        common = git
+        try:
+            with open(os.path.join(git, "commondir"), encoding="utf-8") as handle:
+                common = os.path.join(git, handle.read().strip())
+        except OSError:
+            pass
+        for base in (git, common):
+            try:
+                with open(os.path.join(base, ref), encoding="utf-8") as handle:
+                    return handle.read().strip()
+            except OSError:
+                pass
+        with open(os.path.join(common, "packed-refs"), encoding="utf-8") as handle:
+            for line in handle:
+                if line.rstrip().endswith(" " + ref):
+                    return line.split(" ", 1)[0]
+    except (OSError, IndexError):
+        return None
+    return None
 
 
 def _window_size_label():
@@ -7417,12 +7463,7 @@ def _bug_context():
             for a in _view3d_areas())))
     except Exception:  # noqa: BLE001
         pass
-    try:
-        head = subprocess.run(["git", "-C", _ROOT, "log", "-1", "--format=%h %s"],
-                              capture_output=True, text=True, timeout=5).stdout.strip()
-        ctx.append(("Build", head or "unknown"))
-    except Exception:  # noqa: BLE001
-        ctx.append(("Build", "unknown"))
+    ctx.append(("Build", build_label()))
     ctx.append(("Window", f"{bpy.context.window.width} x {bpy.context.window.height}"
                 if bpy.context.window else "?"))
     # Looked up rather than imported here: this function must also run when
