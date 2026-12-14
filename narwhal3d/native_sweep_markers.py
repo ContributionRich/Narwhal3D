@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import ctypes as C
 import hashlib
-import math
 import weakref
 from typing import NamedTuple
 
-from . import native_textfield as _editor
+from . import native_abi as A
 
 ABI_VERSION = 1
 MAX_GUIDES = 65_536
 MAX_LABELS_BYTES = 4 * 1024 * 1024
 MAX_LINE_VERTICES = MAX_GUIDES * 6
-_U64_MAX = (1 << 64) - 1
+_U64_MAX = A.U64_MAX
 
 GUIDE_FLAG_ANCHOR_VALID = 1 << 0
 GUIDE_FLAG_TIP_VALID = 1 << 1
@@ -49,77 +48,18 @@ class StaleSweepMarkerSnapshotError(SweepMarkerNativeError):
     """Raised when hit-testing against a stale or mismatched snapshot revision."""
 
 
-class SweepMarkerRequest(C.Structure):
-    _fields_ = [
-        ("scale", C.c_double),
-        ("pane_id", C.c_uint64),
-        ("command_id", C.c_uint64),
-        ("guides_revision", C.c_uint64),
-        ("view_revision", C.c_uint64),
-    ]
-
-
-class SweepMarkerGuideInput(C.Structure):
-    _fields_ = [
-        ("anchor_x", C.c_double),
-        ("anchor_y", C.c_double),
-        ("tip_x", C.c_double),
-        ("tip_y", C.c_double),
-        ("label_off", C.c_uint32),
-        ("label_len", C.c_uint32),
-        ("flags", C.c_uint32),
-        ("reserved", C.c_uint32),
-    ]
-
-
-class SweepMarkerReply(C.Structure):
-    _fields_ = [
-        ("revision", C.c_uint64),
-        ("marker_count", C.c_uint64),
-        ("line_vertex_count", C.c_uint64),
-        ("labels_byte_len", C.c_uint64),
-    ]
-
-
-class SweepMarkerDrawItem(C.Structure):
-    _fields_ = [
-        ("index", C.c_uint64),
-        ("x", C.c_double),
-        ("y", C.c_double),
-        ("dx", C.c_double),
-        ("dy", C.c_double),
-        ("rect", C.c_double * 4),
-        ("text_x", C.c_double),
-        ("text_y", C.c_double),
-        ("text_size", C.c_double),
-        ("hit_radius", C.c_double),
-        ("label_off", C.c_uint32),
-        ("label_len", C.c_uint32),
-        ("flags", C.c_uint32),
-        ("reserved", C.c_uint32),
-    ]
-
-
-class SweepMarkerHitRequest(C.Structure):
-    _fields_ = [
-        ("snapshot_revision", C.c_uint64),
-        ("pane_id", C.c_uint64),
-        ("command_id", C.c_uint64),
-        ("guides_revision", C.c_uint64),
-        ("view_revision", C.c_uint64),
-        ("pointer_x", C.c_double),
-        ("pointer_y", C.c_double),
-        ("modifiers", C.c_uint32),
-        ("reserved", C.c_uint32),
-    ]
-
-
-class SweepMarkerHitReply(C.Structure):
-    _fields_ = [
-        ("kind", C.c_uint32),
-        ("reserved", C.c_uint32),
-        ("index", C.c_uint64),
-    ]
+_ns = globals()
+SweepMarkerRequest = A.struct("SweepMarkerRequest", "scale:f64 pane_id command_id guides_revision view_revision:u64")
+SweepMarkerGuideInput = A.struct(
+    "SweepMarkerGuideInput", "anchor_x anchor_y tip_x tip_y:f64 label_off label_len flags reserved:u32", _ns)
+SweepMarkerReply = A.struct("SweepMarkerReply", "revision marker_count line_vertex_count labels_byte_len:u64", _ns)
+SweepMarkerDrawItem = A.struct(
+    "SweepMarkerDrawItem", "index:u64 x y dx dy:f64 rect:f64[4] text_x text_y text_size hit_radius:f64 "
+    "label_off label_len flags reserved:u32", _ns)
+SweepMarkerHitRequest = A.struct(
+    "SweepMarkerHitRequest", "snapshot_revision pane_id command_id guides_revision view_revision:u64 "
+    "pointer_x pointer_y:f64 modifiers reserved:u32", _ns)
+SweepMarkerHitReply = A.struct("SweepMarkerHitReply", "kind reserved:u32 index:u64", _ns)
 
 
 class SweepMarkerView(NamedTuple):
@@ -145,28 +85,16 @@ class SweepMarkerSnapshot(NamedTuple):
         return [(m.index, m.x, m.y, m.dx, m.dy, m.label) for m in self.markers]
 
 
-_LIB = None
-
-
 def _check_u64(value: int, name: str) -> int:
-    if type(value) is not int or value < 0 or value > _U64_MAX:
-        raise ValueError(f"{name} must be an int in 0..{_U64_MAX}")
-    return value
+    return A.u64(value, name)
 
 
 def _check_count(value: int, limit: int, name: str) -> int:
-    if type(value) is not int or value < 0 or value > limit:
-        raise ValueError(f"{name} must be an int in 0..{limit}")
-    return value
+    return A.bounded(value, limit, name)
 
 
 def _check_finite(value: float, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a finite number")
-    val = float(value)
-    if not math.isfinite(val):
-        raise ValueError(f"{name} must be finite")
-    return val
+    return A.finite(value, name)
 
 
 def stable_id(value: object) -> int:
@@ -177,52 +105,21 @@ def stable_id(value: object) -> int:
     return int.from_bytes(digest, "little")
 
 
-def _library():
-    global _LIB
-    if _LIB is not None:
-        return _LIB
-    try:
-        lib = _editor.library()
-    except Exception as exc:  # noqa: BLE001
-        raise SweepMarkerNativeError(f"narwhal_ui_core unavailable: {exc}") from exc
-    try:
-        abi_fn = lib.narwhal_ui_sweep_marker_abi
-        abi_fn.argtypes = []
-        abi_fn.restype = C.c_uint32
-        got = abi_fn()
-        if got != ABI_VERSION:
-            raise SweepMarkerNativeError(f"sweep marker ABI mismatch: expected {ABI_VERSION}, got {got}")
-
-        lib.narwhal_ui_sweep_marker_create.argtypes = [C.POINTER(C.c_uint64)]
-        lib.narwhal_ui_sweep_marker_create.restype = C.c_uint32
-
-        lib.narwhal_ui_sweep_marker_destroy.argtypes = [C.c_uint64]
-        lib.narwhal_ui_sweep_marker_destroy.restype = C.c_uint32
-
-        lib.narwhal_ui_sweep_marker_snapshot.argtypes = [
-            C.c_uint64,
-            C.POINTER(SweepMarkerRequest), C.c_size_t,
-            C.POINTER(SweepMarkerGuideInput), C.c_size_t,
-            C.POINTER(C.c_uint8), C.c_size_t,
-            C.POINTER(SweepMarkerReply), C.c_size_t,
-            C.POINTER(SweepMarkerDrawItem), C.c_size_t,
-            C.POINTER(C.c_double), C.c_size_t,
-            C.POINTER(C.c_uint8), C.c_size_t,
-        ]
-        lib.narwhal_ui_sweep_marker_snapshot.restype = C.c_uint32
-
-        lib.narwhal_ui_sweep_marker_hit.argtypes = [
-            C.c_uint64,
-            C.POINTER(SweepMarkerHitRequest), C.c_size_t,
-            C.POINTER(SweepMarkerHitReply), C.c_size_t,
-        ]
-        lib.narwhal_ui_sweep_marker_hit.restype = C.c_uint32
-    except SweepMarkerNativeError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise SweepMarkerNativeError(f"missing sweep marker exports: {exc}") from exc
-    _LIB = lib
-    return lib
+_binding = A.Binding(
+    SweepMarkerNativeError, A.ui_core,
+    {
+        "narwhal_ui_sweep_marker_create": "u32: *u64",
+        "narwhal_ui_sweep_marker_destroy": "u32: u64",
+        "narwhal_ui_sweep_marker_snapshot": "u32: u64 *SweepMarkerRequest usize *SweepMarkerGuideInput "
+        "usize *u8 usize *SweepMarkerReply usize *SweepMarkerDrawItem usize *f64 usize *u8 usize",
+        "narwhal_ui_sweep_marker_hit": "u32: u64 *SweepMarkerHitRequest usize *SweepMarkerHitReply usize",
+    },
+    abi=(("narwhal_ui_sweep_marker_abi", ABI_VERSION),), ns=_ns,
+    unavailable="narwhal_ui_core unavailable: {exc}",
+    missing="missing sweep marker exports: {exc}",
+    mismatch="sweep marker ABI mismatch: expected {want}, got {got}",
+)
+_library = _binding
 
 
 def _destroy_handle(lib, handle: int) -> None:

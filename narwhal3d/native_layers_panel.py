@@ -7,22 +7,8 @@ or ABI mismatches fail closed without any Python fallback.
 from __future__ import annotations
 
 import ctypes as C
-import importlib.util
-from pathlib import Path
-import sys
 
-if __package__:
-    from . import native_textfield as _editor
-else:
-    _name = "_narwhal_native_textfield"
-    if _name not in sys.modules:
-        _spec = importlib.util.spec_from_file_location(
-            _name, Path(__file__).with_name("native_textfield.py")
-        )
-        _mod = importlib.util.module_from_spec(_spec)
-        sys.modules[_name] = _mod
-        _spec.loader.exec_module(_mod)
-    _editor = sys.modules[_name]
+from . import native_abi as A
 
 LAYOUT_OP_LIST = 0
 LAYOUT_OP_LAYERS = 1
@@ -79,127 +65,44 @@ _KEY_KINDS = {
 Rect4 = C.c_double * 4
 
 
-class LayersMetrics(C.Structure):
-    _fields_ = [
-        ("header_h", C.c_double), ("row_h", C.c_double),
-        ("name_col_w", C.c_double), ("narrow_col_w", C.c_double),
-        ("search_h", C.c_double), ("search_pad", C.c_double),
-        ("column_count", C.c_uint32), ("reserved", C.c_uint32),
-    ]
+_ns = globals()
+LayersMetrics = A.struct(
+    "LayersMetrics", "header_h row_h name_col_w narrow_col_w search_h search_pad:f64 "
+    "column_count reserved:u32", _ns)
+LayersCell = A.struct("LayersCell", "index:i64 rect:f64[4]", _ns)
+LayersDivider = A.struct("LayersDivider", "x y0 y1:f64", _ns)
+LayersLayoutRequest = A.struct(
+    "LayersLayoutRequest", "op flags:u32 body:f64[4] offset width:f64 n_rows column_index:i64 "
+    "metrics:LayersMetrics", _ns)
+LayersLayoutReply = A.struct(
+    "LayersLayoutReply", "has_search reserved:u32 search header viewport list cell_rect:f64[4] "
+    "name_col_width col_x0 col_x1 offset max_offset content_extent:f64 total cell_count "
+    "divider_count:u64", _ns)
+LayersHitRequest = A.struct(
+    "LayersHitRequest", "op flags:u32 x y:f64 box_rect:f64[4] metrics:LayersMetrics", _ns)
+LayersHitReply = A.struct("LayersHitReply", "hit reserved:u32 row_index column_index:i64", _ns)
+LayersInteractRequest = A.struct(
+    "LayersInteractRequest", "op flags:u32 row_index column_index row_count column_count:i64 "
+    "key_kind reserved:u32 now last_click_time:f64 last_click_row:i64 double_click_seconds offset "
+    "max_offset direction row_h:f64", _ns)
+LayersInteractReply = A.struct(
+    "LayersInteractReply", "action flags:u32 new_last_click_time:f64 new_last_click_row:i64 "
+    "new_offset:f64", _ns)
 
-
-class LayersCell(C.Structure):
-    _fields_ = [("index", C.c_int64), ("rect", Rect4)]
-
-
-class LayersDivider(C.Structure):
-    _fields_ = [("x", C.c_double), ("y0", C.c_double), ("y1", C.c_double)]
-
-
-class LayersLayoutRequest(C.Structure):
-    _fields_ = [
-        ("op", C.c_uint32), ("flags", C.c_uint32), ("body", Rect4),
-        ("offset", C.c_double), ("width", C.c_double),
-        ("n_rows", C.c_int64), ("column_index", C.c_int64),
-        ("metrics", LayersMetrics),
-    ]
-
-
-class LayersLayoutReply(C.Structure):
-    _fields_ = [
-        ("has_search", C.c_uint32), ("reserved", C.c_uint32),
-        ("search", Rect4), ("header", Rect4), ("viewport", Rect4),
-        ("list", Rect4), ("cell_rect", Rect4), ("name_col_width", C.c_double),
-        ("col_x0", C.c_double), ("col_x1", C.c_double),
-        ("offset", C.c_double), ("max_offset", C.c_double),
-        ("content_extent", C.c_double), ("total", C.c_uint64),
-        ("cell_count", C.c_uint64), ("divider_count", C.c_uint64),
-    ]
-
-
-class LayersHitRequest(C.Structure):
-    _fields_ = [
-        ("op", C.c_uint32), ("flags", C.c_uint32),
-        ("x", C.c_double), ("y", C.c_double),
-        ("box_rect", Rect4), ("metrics", LayersMetrics),
-    ]
-
-
-class LayersHitReply(C.Structure):
-    _fields_ = [
-        ("hit", C.c_uint32), ("reserved", C.c_uint32),
-        ("row_index", C.c_int64), ("column_index", C.c_int64),
-    ]
-
-
-class LayersInteractRequest(C.Structure):
-    _fields_ = [
-        ("op", C.c_uint32), ("flags", C.c_uint32),
-        ("row_index", C.c_int64), ("column_index", C.c_int64),
-        ("row_count", C.c_int64), ("column_count", C.c_int64),
-        ("key_kind", C.c_uint32), ("reserved", C.c_uint32),
-        ("now", C.c_double), ("last_click_time", C.c_double),
-        ("last_click_row", C.c_int64), ("double_click_seconds", C.c_double),
-        ("offset", C.c_double), ("max_offset", C.c_double),
-        ("direction", C.c_double), ("row_h", C.c_double),
-    ]
-
-
-class LayersInteractReply(C.Structure):
-    _fields_ = [
-        ("action", C.c_uint32), ("flags", C.c_uint32),
-        ("new_last_click_time", C.c_double), ("new_last_click_row", C.c_int64),
-        ("new_offset", C.c_double),
-    ]
-
-
-_bound = None
-
-
-def library():
-    """Return the bound `narwhal_ui_core` library or fail closed."""
-    global _bound
-    lib = _editor.library()
-    if _bound is lib:
-        return lib
-    try:
-        abi = lib.narwhal_ui_layers_panel_abi
-        abi.argtypes = []
-        abi.restype = C.c_uint32
-        if int(abi()) != 1:
-            raise RuntimeError("unsupported native Layers panel ABI version")
-        lay = lib.narwhal_ui_layers_panel_layout
-        lay.argtypes = [
-            C.POINTER(LayersLayoutRequest), C.c_size_t, C.POINTER(C.c_int64),
-            C.c_size_t, C.POINTER(LayersCell), C.POINTER(LayersCell),
-            C.c_size_t, C.POINTER(LayersDivider), C.c_size_t,
-            C.POINTER(LayersLayoutReply), C.c_size_t,
-        ]
-        lay.restype = C.c_uint32
-        hit = lib.narwhal_ui_layers_panel_hit
-        hit.argtypes = [
-            C.POINTER(LayersHitRequest), C.c_size_t, C.POINTER(LayersCell),
-            C.c_size_t, C.POINTER(LayersCell), C.c_size_t,
-            C.POINTER(LayersHitReply), C.c_size_t,
-        ]
-        hit.restype = C.c_uint32
-        flt = lib.narwhal_ui_layers_panel_filter
-        flt.argtypes = [
-            C.POINTER(C.c_uint8), C.c_size_t, C.POINTER(C.c_uint8), C.c_size_t,
-            C.POINTER(C.c_uint64), C.c_size_t, C.POINTER(C.c_uint64),
-            C.c_size_t, C.POINTER(C.c_size_t),
-        ]
-        flt.restype = C.c_uint32
-        inter = lib.narwhal_ui_layers_panel_interact
-        inter.argtypes = [
-            C.POINTER(LayersInteractRequest), C.c_size_t,
-            C.POINTER(LayersInteractReply), C.c_size_t,
-        ]
-        inter.restype = C.c_uint32
-    except Exception as exc:
-        raise RuntimeError(f"required native Layers panel ABI 1 unavailable: {exc}") from exc
-    _bound = lib
-    return lib
+library = A.Binding(
+    RuntimeError, A.ui_core,
+    {
+        "narwhal_ui_layers_panel_layout": "u32: *LayersLayoutRequest usize *i64 usize *LayersCell "
+        "*LayersCell usize *LayersDivider usize *LayersLayoutReply usize",
+        "narwhal_ui_layers_panel_hit": "u32: *LayersHitRequest usize *LayersCell usize *LayersCell "
+        "usize *LayersHitReply usize",
+        "narwhal_ui_layers_panel_filter": "u32: *u8 usize *u8 usize *u64 usize *u64 usize *usize",
+        "narwhal_ui_layers_panel_interact": "u32: *LayersInteractRequest usize *LayersInteractReply usize",
+    },
+    abi=(("narwhal_ui_layers_panel_abi", 1),), ns=_ns,
+    missing="required native Layers panel ABI 1 unavailable: {exc}",
+    mismatch="required native Layers panel ABI 1 unavailable: unsupported native Layers panel ABI version",
+)
 
 
 def make_metrics(header_h, row_h, name_col_w, narrow_col_w, search_h, search_pad, count=6):
@@ -335,51 +238,36 @@ def _cells_array(rows):
     return arr, n
 
 
-def hit_row(x, y, rows, metrics):
-    arr, n = _cells_array(rows)
-    req = LayersHitRequest(HIT_OP_ROW, 0, float(x), float(y), Rect4(), metrics)
+def _hit(name, op, flags, x, y, box, metrics, cells=(None, 0), hits=(None, 0)):
+    req = LayersHitRequest(op, flags, float(x), float(y), box, metrics)
     rep = LayersHitReply()
     rc = library().narwhal_ui_layers_panel_hit(
-        C.byref(req), C.sizeof(req), arr, n, None, 0, C.byref(rep), C.sizeof(rep),
+        C.byref(req), C.sizeof(req), *cells, *hits, C.byref(rep), C.sizeof(rep),
     )
     if rc != 0:
-        raise RuntimeError(f"native layers hit_row failed (rc={rc})")
+        raise RuntimeError(f"native layers {name} failed (rc={rc})")
+    return rep
+
+
+def hit_row(x, y, rows, metrics):
+    rep = _hit("hit_row", HIT_OP_ROW, 0, x, y, Rect4(), metrics, _cells_array(rows))
     return int(rep.row_index) if rep.hit else None
 
 
 def hit_column(x, row_box, metrics):
-    req = LayersHitRequest(HIT_OP_COLUMN, 0, float(x), 0.0, _rect4(row_box), metrics)
-    rep = LayersHitReply()
-    rc = library().narwhal_ui_layers_panel_hit(
-        C.byref(req), C.sizeof(req), None, 0, None, 0, C.byref(rep), C.sizeof(rep),
-    )
-    if rc != 0:
-        raise RuntimeError(f"native layers hit_column failed (rc={rc})")
+    rep = _hit("hit_column", HIT_OP_COLUMN, 0, x, 0.0, _rect4(row_box), metrics)
     return int(rep.column_index) if rep.hit else None
 
 
 def hit_row_and_column(x, y, rows, metrics):
-    arr, n = _cells_array(rows)
-    req = LayersHitRequest(HIT_OP_ROW_AND_COLUMN, 0, float(x), float(y), Rect4(), metrics)
-    rep = LayersHitReply()
-    rc = library().narwhal_ui_layers_panel_hit(
-        C.byref(req), C.sizeof(req), arr, n, None, 0, C.byref(rep), C.sizeof(rep),
-    )
-    if rc != 0:
-        raise RuntimeError(f"native layers hit_row_and_column failed (rc={rc})")
+    rep = _hit("hit_row_and_column", HIT_OP_ROW_AND_COLUMN, 0, x, y, Rect4(), metrics,
+               _cells_array(rows))
     return (int(rep.row_index), int(rep.column_index)) if rep.hit else None
 
 
 def layers_scroll_hit(x, y, layout, metrics):
-    c_arr, c_n = _cells_array(layout["cells"])
-    h_arr, h_n = _cells_array(layout["hit_cells"])
-    req = LayersHitRequest(HIT_OP_SCROLL, 0, float(x), float(y), Rect4(), metrics)
-    rep = LayersHitReply()
-    rc = library().narwhal_ui_layers_panel_hit(
-        C.byref(req), C.sizeof(req), c_arr, c_n, h_arr, h_n, C.byref(rep), C.sizeof(rep),
-    )
-    if rc != 0:
-        raise RuntimeError(f"native layers scroll_hit failed (rc={rc})")
+    rep = _hit("scroll_hit", HIT_OP_SCROLL, 0, x, y, Rect4(), metrics,
+               _cells_array(layout["cells"]), _cells_array(layout["hit_cells"]))
     return (int(rep.row_index), int(rep.column_index)) if rep.hit else None
 
 
@@ -387,14 +275,7 @@ def box_at(x, y, box, active):
     if box is None:
         return False
     flags = INTERACT_FLAG_ACTIVE if active else 0
-    req = LayersHitRequest(HIT_OP_BOX, flags, float(x), float(y), _rect4(box), LayersMetrics())
-    rep = LayersHitReply()
-    rc = library().narwhal_ui_layers_panel_hit(
-        C.byref(req), C.sizeof(req), None, 0, None, 0, C.byref(rep), C.sizeof(rep),
-    )
-    if rc != 0:
-        raise RuntimeError(f"native layers box_at failed (rc={rc})")
-    return bool(rep.hit)
+    return bool(_hit("box_at", HIT_OP_BOX, flags, x, y, _rect4(box), LayersMetrics()).hit)
 
 
 def filter_layer_indices(names, query):

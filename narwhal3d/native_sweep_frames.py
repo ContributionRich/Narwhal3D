@@ -10,10 +10,8 @@ from __future__ import annotations
 import array
 import ctypes as C
 import math
-import os
-from pathlib import Path
-import sys
-import threading
+
+from . import native_abi as A
 
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
@@ -23,10 +21,6 @@ _STATUS_OK = 0
 _STATUS_SHORT = 1
 _STYLE_CODES = {"freeform": 0, "roadlike": 1}
 _DP = C.POINTER(C.c_double)
-_SIZEP = C.POINTER(C.c_size_t)
-
-_lock = threading.Lock()
-_cache = None
 _native_calls = 0
 
 
@@ -35,76 +29,30 @@ class NativeSweepFramesUnavailable(RuntimeError):
 
 
 def _library_name() -> str:
-    if sys.platform == "win32":
-        return "narwhal_pure_core.dll"
-    return "libnarwhal_pure_core.so"
+    return A.library_file("narwhal_pure_core")
 
 
-def _signature_from_env():
-    explicit = os.environ.get(_ENV_PATH)
-    if explicit is None:
-        return ("packaged", None)
-    if explicit == "":
-        raise NativeSweepFramesUnavailable(
-            "NARWHAL_PURE_CORE is empty; refusing to fall back to packaged library"
-        )
-    return ("env", explicit)
+_NURBS = "usize *f64 usize *f64 usize u8 u8"
+_binding = A.Binding(
+    NativeSweepFramesUnavailable, A.pure_core(NativeSweepFramesUnavailable, _ENV_PATH),
+    {
+        "narwhal_pure_core_sweep_rail_stations_v1":
+            f"i32: {_NURBS} usize f64 *f64 usize *f64 usize *usize",
+        "narwhal_pure_core_sweep1_frames_v1":
+            f"i32: {_NURBS} u32 u8 *f64 usize f64 *f64 usize *f64 usize *usize",
+        "narwhal_pure_core_sweep2_frames_v1":
+            f"i32: {_NURBS} {_NURBS} *f64 *f64 usize f64 *f64 usize *f64 usize *f64 usize *usize",
+    },
+    abi=(("narwhal_pure_core_abi_version", _ABI_VERSION),),
+    unavailable="required sweep_frames native library missing or stale: {exc}",
+    missing="required sweep_frames native library missing or stale: {exc}",
+    mismatch="sweep_frames native ABI mismatch: {symbol}",
+)
 
 
 def _bindings():
-    global _cache
-    sig = _signature_from_env()
-    if _cache is not None and _cache[0] == sig:
-        return _cache[1]
-    path = (
-        Path(sig[1]).expanduser()
-        if sig[0] == "env"
-        else Path(__file__).resolve().parent / "native" / _library_name()
-    )
-    with _lock:
-        if _cache is not None and _cache[0] == sig:
-            return _cache[1]
-        try:
-            if not path.is_file():
-                raise OSError(f"library not found: {path}")
-            lib = C.CDLL(str(path))
-            ver = lib.narwhal_pure_core_abi_version
-            ver.argtypes, ver.restype = [], C.c_uint32
-            if ver() != _ABI_VERSION:
-                raise NativeSweepFramesUnavailable(f"sweep_frames native ABI mismatch: {path}")
-
-            st_fn = lib.narwhal_pure_core_sweep_rail_stations_v1
-            st_fn.argtypes = [
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                C.c_size_t, C.c_double, _DP, C.c_size_t, _DP, C.c_size_t, _SIZEP,
-            ]
-            st_fn.restype = C.c_int32
-
-            s1_fn = lib.narwhal_pure_core_sweep1_frames_v1
-            s1_fn.argtypes = [
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                C.c_uint32, C.c_ubyte, _DP, C.c_size_t, C.c_double,
-                _DP, C.c_size_t, _DP, C.c_size_t, _SIZEP,
-            ]
-            s1_fn.restype = C.c_int32
-
-            s2_fn = lib.narwhal_pure_core_sweep2_frames_v1
-            s2_fn.argtypes = [
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                _DP, _DP, C.c_size_t, C.c_double,
-                _DP, C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, _SIZEP,
-            ]
-            s2_fn.restype = C.c_int32
-        except NativeSweepFramesUnavailable:
-            raise
-        except (AttributeError, OSError) as exc:
-            raise NativeSweepFramesUnavailable(
-                f"required sweep_frames native library missing or stale: {path}: {exc}"
-            ) from exc
-        fns = (st_fn, s1_fn, s2_fn, lib)
-        _cache = (sig, fns)
-        return fns
+    lib = _binding()
+    return (*_binding.fns, lib)
 
 
 def _doubles(values):
@@ -332,7 +280,6 @@ def sweep2_frames(rail_a, rail_b, section_start, section_end, stations=None, tol
 
 
 def _reset_for_tests():
-    global _cache, _native_calls
-    with _lock:
-        _cache = None
-        _native_calls = 0
+    global _native_calls
+    _binding.reset()
+    _native_calls = 0

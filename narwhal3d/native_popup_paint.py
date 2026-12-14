@@ -8,7 +8,7 @@ math live in Rust (`native/ui_core/src/ui_popup_paint_workspace_snapshot.rs`).
 import ctypes as C
 import math
 
-from . import native_textfield
+from . import native_abi as A
 
 MAX_WORKSPACE_REGIONS = 4096
 MAX_PANELS = 64
@@ -16,7 +16,6 @@ MAX_ROWS = 65536
 MAX_STRINGS_BYTES = 8 * 1024 * 1024
 MAX_ITEMS = 262144
 MAX_TEXT_BYTES = 8 * 1024 * 1024
-_U64_MAX = (1 << 64) - 1
 
 ITEM_KIND_PANEL_BG = 0
 ITEM_KIND_SEPARATOR = 1
@@ -34,142 +33,43 @@ ROW_FLAG_CHECKED = 1 << 5
 
 _Rect4 = C.c_double * 4
 _Vec2 = C.c_double * 2
+_ns = globals()
+_WorkspaceRegion = A.struct("_WorkspaceRegion", "x y width height:f64 is_window reserved:u32")
+_PaintRequest = A.struct(
+    "_PaintRequest", "layout_revision expected_layout_revision window_id:u64 region_bounds:f64[4] "
+    "scale chip_radius:f64 menu_bg border_strong border accent text text_muted text_disabled "
+    "bar_text_strong danger_normal danger_selected:f64[4]")
+_PaintPanel = A.struct(
+    "_PaintPanel", "row_start row_count:u64 selected:i64 rect body up down:f64[4] offset max_scroll:f64 "
+    "title_off title_len flags reserved:u32")
+_PaintRow = A.struct(
+    "_PaintRow", "rect:f64[4] shortcut_width:f64 label_off label_len shortcut_off shortcut_len flags "
+    "reserved:u32")
+_PaintItem = A.struct(
+    "_PaintItem", "kind panel_index:u32 row_index:i64 rect:f64[4] origin:f64[2] font_size radius:f64 "
+    "color border_color:f64[4] text_off text_len:u32")
 
-
-class _WorkspaceRegion(C.Structure):
-    _fields_ = [
-        ('x', C.c_double),
-        ('y', C.c_double),
-        ('width', C.c_double),
-        ('height', C.c_double),
-        ('is_window', C.c_uint32),
-        ('reserved', C.c_uint32),
-    ]
-
-
-class _PaintRequest(C.Structure):
-    _fields_ = [
-        ('layout_revision', C.c_uint64),
-        ('expected_layout_revision', C.c_uint64),
-        ('window_id', C.c_uint64),
-        ('region_bounds', _Rect4),
-        ('scale', C.c_double),
-        ('chip_radius', C.c_double),
-        ('menu_bg', _Rect4),
-        ('border_strong', _Rect4),
-        ('border', _Rect4),
-        ('accent', _Rect4),
-        ('text', _Rect4),
-        ('text_muted', _Rect4),
-        ('text_disabled', _Rect4),
-        ('bar_text_strong', _Rect4),
-        ('danger_normal', _Rect4),
-        ('danger_selected', _Rect4),
-    ]
-
-
-class _PaintPanel(C.Structure):
-    _fields_ = [
-        ('row_start', C.c_uint64),
-        ('row_count', C.c_uint64),
-        ('selected', C.c_int64),
-        ('rect', _Rect4),
-        ('body', _Rect4),
-        ('up', _Rect4),
-        ('down', _Rect4),
-        ('offset', C.c_double),
-        ('max_scroll', C.c_double),
-        ('title_off', C.c_uint32),
-        ('title_len', C.c_uint32),
-        ('flags', C.c_uint32),
-        ('reserved', C.c_uint32),
-    ]
-
-
-class _PaintRow(C.Structure):
-    _fields_ = [
-        ('rect', _Rect4),
-        ('shortcut_width', C.c_double),
-        ('label_off', C.c_uint32),
-        ('label_len', C.c_uint32),
-        ('shortcut_off', C.c_uint32),
-        ('shortcut_len', C.c_uint32),
-        ('flags', C.c_uint32),
-        ('reserved', C.c_uint32),
-    ]
-
-
-class _PaintItem(C.Structure):
-    _fields_ = [
-        ('kind', C.c_uint32),
-        ('panel_index', C.c_uint32),
-        ('row_index', C.c_int64),
-        ('rect', _Rect4),
-        ('origin', _Vec2),
-        ('font_size', C.c_double),
-        ('radius', C.c_double),
-        ('color', _Rect4),
-        ('border_color', _Rect4),
-        ('text_off', C.c_uint32),
-        ('text_len', C.c_uint32),
-    ]
-
-
-_bound = None
+library = A.Binding(
+    RuntimeError, A.ui_core,
+    {
+        "narwhal_ui_popup_rect_intersect": "u32: *f64 *f64 *f64 *u32",
+        "narwhal_ui_popup_region_rect": "u32: *f64 *f64 *f64",
+        "narwhal_ui_workspace_bounds": "u32: *_WorkspaceRegion usize *f64 *u32",
+        "narwhal_ui_popup_paint_snapshot": "u32: *_PaintRequest usize *_PaintPanel usize *_PaintRow "
+        "usize cstr usize *_PaintItem usize *usize cstr usize *usize",
+    },
+    abi=(("narwhal_ui_popup_paint_abi", 1),), ns=_ns,
+    missing="cannot load configured/installed popup paint core: {exc}",
+    mismatch="cannot load configured/installed popup paint core: popup paint ABI mismatch",
+)
 
 
 def _require_u64(value, name):
-    if type(value) is not int or value < 0 or value > _U64_MAX:
-        raise ValueError(f'{name} must be an int in 0..2^64-1')
-    return value
+    return A.u64(value, name)
 
 
 def _require_rect4(rect, name):
-    vals = tuple(float(v) for v in rect)
-    if len(vals) != 4 or not all(math.isfinite(v) for v in vals):
-        raise ValueError(f'{name} must be 4 finite floats')
-    return _Rect4(*vals)
-
-
-def library():
-    global _bound
-    lib = native_textfield.library()
-    if lib is None:
-        raise RuntimeError('required native UI popup paint core is unavailable')
-    if lib is _bound:
-        return lib
-    try:
-        lib.narwhal_ui_popup_paint_abi.argtypes = []
-        lib.narwhal_ui_popup_paint_abi.restype = C.c_uint32
-        if lib.narwhal_ui_popup_paint_abi() != 1:
-            raise RuntimeError('popup paint ABI mismatch')
-        lib.narwhal_ui_popup_rect_intersect.argtypes = [
-            C.POINTER(C.c_double), C.POINTER(C.c_double),
-            C.POINTER(C.c_double), C.POINTER(C.c_uint32),
-        ]
-        lib.narwhal_ui_popup_rect_intersect.restype = C.c_uint32
-        lib.narwhal_ui_popup_region_rect.argtypes = [
-            C.POINTER(C.c_double), C.POINTER(C.c_double), C.POINTER(C.c_double),
-        ]
-        lib.narwhal_ui_popup_region_rect.restype = C.c_uint32
-        lib.narwhal_ui_workspace_bounds.argtypes = [
-            C.POINTER(_WorkspaceRegion), C.c_size_t,
-            C.POINTER(C.c_double), C.POINTER(C.c_uint32),
-        ]
-        lib.narwhal_ui_workspace_bounds.restype = C.c_uint32
-        lib.narwhal_ui_popup_paint_snapshot.argtypes = [
-            C.POINTER(_PaintRequest), C.c_size_t,
-            C.POINTER(_PaintPanel), C.c_size_t,
-            C.POINTER(_PaintRow), C.c_size_t,
-            C.c_char_p, C.c_size_t,
-            C.POINTER(_PaintItem), C.c_size_t, C.POINTER(C.c_size_t),
-            C.c_char_p, C.c_size_t, C.POINTER(C.c_size_t),
-        ]
-        lib.narwhal_ui_popup_paint_snapshot.restype = C.c_uint32
-    except (AttributeError, RuntimeError) as exc:
-        raise RuntimeError('cannot load configured/installed popup paint core') from exc
-    _bound = lib
-    return lib
+    return A.floats(rect, 4, name)
 
 
 def rect_intersect(a, b):
@@ -187,10 +87,7 @@ def rect_intersect(a, b):
 def region_rect(rect, origin):
     lib = library()
     r_buf = _require_rect4(rect, 'rect')
-    o_vals = tuple(float(v) for v in origin)
-    if len(o_vals) != 2 or not all(math.isfinite(v) for v in o_vals):
-        raise ValueError('origin must be 2 finite floats')
-    o_buf = _Vec2(*o_vals)
+    o_buf = A.floats(origin, 2, 'origin')
     out = _Rect4()
     rc = lib.narwhal_ui_popup_region_rect(r_buf, o_buf, out)
     if rc != 0:

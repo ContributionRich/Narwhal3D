@@ -13,13 +13,10 @@ from __future__ import annotations
 
 import array
 import ctypes
-from functools import lru_cache
 import math
-import os
-from pathlib import Path
-import sys
-import threading
 from typing import NamedTuple
+
+from . import native_abi as A
 
 _ABI_VERSION = 1
 _EXTEND_ABI_VERSION = 1
@@ -124,11 +121,6 @@ _ARC_NON_ARC_MESSAGE = (
 
 _DP = ctypes.POINTER(ctypes.c_double)
 _U8P = ctypes.POINTER(ctypes.c_ubyte)
-_U32P = ctypes.POINTER(ctypes.c_uint32)
-_SIZEP = ctypes.POINTER(ctypes.c_size_t)
-
-_lock = threading.Lock()
-_cache = None
 _native_calls = 0
 
 
@@ -136,67 +128,25 @@ class NativeExtendError(RuntimeError):
     """Required native Extend library is missing, stale, or failed ABI checks."""
 
 
-def _library_name():
-    if sys.platform == "win32":
-        return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
-    return "libnarwhal_pure_core.so"
-
-
-@lru_cache(maxsize=4)
-def _binding(path):
-    if path == "":
-        raise NativeExtendError(
-            "NARWHAL_PURE_CORE is set to an empty string; refusing to fall back"
-        )
-    library_path = (
-        Path(path).expanduser()
-        if path
-        else Path(__file__).resolve().parent / "native" / _library_name()
-    )
-    try:
-        lib = ctypes.CDLL(str(library_path))
-        core_abi = lib.narwhal_pure_core_abi_version
-        core_abi.argtypes, core_abi.restype = [], ctypes.c_uint32
-        ext_abi = lib.narwhal_pure_core_curve_extend_abi
-        ext_abi.argtypes, ext_abi.restype = [], ctypes.c_uint32
-        if core_abi() != 1 or ext_abi() != 1:
-            raise NativeExtendError("Required Rust curve-extend ABI is stale; not replayed")
-
-        u8_p = ctypes.POINTER(ctypes.c_uint8)
-        f64_p = ctypes.POINTER(ctypes.c_double)
-
-        fn_plan = lib.narwhal_pure_core_extend_plan_v1
-        fn_plan.argtypes = [ctypes.c_uint8, ctypes.c_uint8, u8_p, u8_p, u8_p]
-        fn_plan.restype = ctypes.c_int32
-
-        fn_line = lib.narwhal_pure_core_extend_line_segment_v1
-        fn_line.argtypes = [f64_p, f64_p, ctypes.c_double, ctypes.c_uint8, f64_p, f64_p]
-        fn_line.restype = ctypes.c_int32
-
-        fn_arc = lib.narwhal_pure_core_extend_arc_angles_v1
-        fn_arc.argtypes = [
-            ctypes.c_double,
-            ctypes.c_double,
-            ctypes.c_double,
-            ctypes.c_double,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            f64_p,
-            f64_p,
-        ]
-        fn_arc.restype = ctypes.c_int32
-
-        return fn_plan, fn_line, fn_arc
-    except (OSError, AttributeError) as error:
-        raise NativeExtendError(
-            "Required Rust curve-extend library unavailable; not replayed"
-        ) from error
+_load = A.pure_core(NativeExtendError, _ENV_PATH)
+_CURVE_REFUSAL = "Required Rust curve-extend library unavailable; not replayed: {exc}"
+_curve = A.Binding(
+    NativeExtendError, _load,
+    {
+        "narwhal_pure_core_extend_plan_v1": "i32: u8 u8 *u8 *u8 *u8",
+        "narwhal_pure_core_extend_line_segment_v1": "i32: *f64 *f64 f64 u8 *f64 *f64",
+        "narwhal_pure_core_extend_arc_angles_v1": "i32: f64 f64 f64 f64 u8 u8 *f64 *f64",
+    },
+    abi=(("narwhal_pure_core_abi_version", 1), ("narwhal_pure_core_curve_extend_abi", 1)),
+    unavailable=_CURVE_REFUSAL, missing=_CURVE_REFUSAL,
+    mismatch="Required Rust curve-extend ABI is stale; not replayed",
+)
+_binding = _curve  # `_binding.cache_clear()` forgets the bound handle (tests)
 
 
 def _fns():
-    return _binding(os.environ.get(_ENV_PATH))
+    _curve()
+    return _curve.fns
 
 
 def _vec3(values):
@@ -280,97 +230,31 @@ def arc_extension_angles(
     return (float(out_lo.value), float(out_hi.value))
 
 
-def _signature_from_env():
-    explicit = os.environ.get(_ENV_PATH)
-    if explicit is None:
-        return ("packaged", None)
-    if explicit == "":
-        raise NativeExtendError(
-            "NARWHAL_PURE_CORE is set to an empty string; "
-            "refusing to fall back to the packaged library"
-        )
-    return ("env", explicit)
+_extend = A.Binding(
+    NativeExtendError, _load,
+    {
+        "narwhal_pure_core_extend_parse_end_v1": "i32: *u8 usize *u32",
+        "narwhal_pure_core_extend_parse_style_v1": "i32: *u8 usize *u32",
+        "narwhal_pure_core_extend_parse_join_v1": "i32: *u8 usize *u32",
+        "narwhal_pure_core_extend_natural_style_v1": "i32: u32 *u32",
+        # end style join length is_closed end_seg_kind | has_whole_polyline verts count |
+        # has_end_tangent point tangent | has_whole_arc has_end_arc radius a0 a1 |
+        # out_action out_join_order out_points cap needed out_arc_domain out_keep_end
+        "narwhal_pure_core_extend_curve_plan_v1": "i32: u32 u32 u32 f64 u8 u32 u8 *f64 usize "
+        "u8 *f64 *f64 u8 u8 f64 f64 f64 *u32 *u32 *f64 usize *usize *f64 *u32",
+        "narwhal_pure_core_extend_check_orient_v1": "i32: *f64 *f64 *f64 f64 *u8",
+    },
+    abi=(("narwhal_pure_core_abi_version", _ABI_VERSION),
+         ("narwhal_pure_core_extend_abi_version", _EXTEND_ABI_VERSION)),
+    unavailable="required Extend native library missing or stale: {exc}",
+    missing="required Extend native library missing or stale: {exc}",
+    mismatch="Extend native ABI version mismatch: {symbol}",
+)
 
 
 def _bindings():
-    global _cache
-    signature = _signature_from_env()
-    if _cache is not None and _cache[0] == signature:
-        return _cache[1]
-    path = (
-        Path(signature[1]).expanduser()
-        if signature[0] == "env"
-        else Path(__file__).resolve().parent / "native" / _library_name()
-    )
-    with _lock:
-        if _cache is not None and _cache[0] == signature:
-            return _cache[1]
-        try:
-            lib = ctypes.CDLL(str(path))
-            core_ver = lib.narwhal_pure_core_abi_version
-            core_ver.argtypes, core_ver.restype = [], ctypes.c_uint32
-            if core_ver() != _ABI_VERSION:
-                raise NativeExtendError(f"Extend native core ABI mismatch: {path}")
-            ext_ver = lib.narwhal_pure_core_extend_abi_version
-            ext_ver.argtypes, ext_ver.restype = [], ctypes.c_uint32
-            if ext_ver() != _EXTEND_ABI_VERSION:
-                raise NativeExtendError(f"Extend native ABI version mismatch: {path}")
-
-            parse_end_fn = lib.narwhal_pure_core_extend_parse_end_v1
-            parse_end_fn.argtypes = [_U8P, ctypes.c_size_t, _U32P]
-            parse_end_fn.restype = ctypes.c_int32
-
-            parse_style_fn = lib.narwhal_pure_core_extend_parse_style_v1
-            parse_style_fn.argtypes = [_U8P, ctypes.c_size_t, _U32P]
-            parse_style_fn.restype = ctypes.c_int32
-
-            parse_join_fn = lib.narwhal_pure_core_extend_parse_join_v1
-            parse_join_fn.argtypes = [_U8P, ctypes.c_size_t, _U32P]
-            parse_join_fn.restype = ctypes.c_int32
-
-            natural_fn = lib.narwhal_pure_core_extend_natural_style_v1
-            natural_fn.argtypes = [ctypes.c_uint32, _U32P]
-            natural_fn.restype = ctypes.c_int32
-
-            plan_fn = lib.narwhal_pure_core_extend_curve_plan_v1
-            plan_fn.argtypes = [
-                ctypes.c_uint32,   # end_code
-                ctypes.c_uint32,   # style_code
-                ctypes.c_uint32,   # join_mode_code
-                ctypes.c_double,   # length
-                ctypes.c_ubyte,    # is_closed
-                ctypes.c_uint32,   # end_seg_kind
-                ctypes.c_ubyte,    # has_whole_polyline
-                _DP,               # poly_verts_ptr
-                ctypes.c_size_t,   # poly_vert_count
-                ctypes.c_ubyte,    # has_end_tangent
-                _DP,               # end_point_ptr
-                _DP,               # end_tangent_ptr
-                ctypes.c_ubyte,    # has_whole_arc
-                ctypes.c_ubyte,    # has_end_arc
-                ctypes.c_double,   # arc_radius
-                ctypes.c_double,   # arc_a0
-                ctypes.c_double,   # arc_a1
-                _U32P,             # out_action
-                _U32P,             # out_join_order
-                _DP,               # out_points
-                ctypes.c_size_t,   # out_points_cap
-                _SIZEP,            # out_points_needed
-                _DP,               # out_arc_domain
-                _U32P,             # out_keep_end
-            ]
-            plan_fn.restype = ctypes.c_int32
-
-            orient_fn = lib.narwhal_pure_core_extend_check_orient_v1
-            orient_fn.argtypes = [_DP, _DP, _DP, ctypes.c_double, _U8P]
-            orient_fn.restype = ctypes.c_int32
-        except (AttributeError, OSError) as exc:
-            raise NativeExtendError(
-                f"required Extend native library missing or stale: {path}: {exc}"
-            ) from exc
-        fns = (parse_end_fn, parse_style_fn, parse_join_fn, natural_fn, plan_fn, orient_fn)
-        _cache = (signature, fns, lib)
-        return fns
+    _extend()
+    return _extend.fns
 
 
 def available():
@@ -647,8 +531,7 @@ def check_orient(keep_pt, orig_pt, rev_pt, tol, what, keep_label):
 
 
 def _reset_for_tests():
-    global _cache, _native_calls
-    with _lock:
-        _cache = None
-        _native_calls = 0
-    _binding.cache_clear()
+    global _native_calls
+    _curve.reset()
+    _extend.reset()
+    _native_calls = 0
