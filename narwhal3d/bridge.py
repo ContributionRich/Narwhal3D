@@ -4123,13 +4123,55 @@ def _refuse_invalid_loft_master(brep):
     k = _kernel()
     master = k.master_of(brep)
     occt = _occt()
-    if master is None or occt is None or occt.is_valid(master):
+    if master is None or occt is None:
+        return
+    if occt.is_valid(master) and not _planar_face_encloses_nothing(brep):
         return
     k.discard_master_binding(k.master_key_of(brep), master)
     _decline("loft: the lofted surface is not a valid face (BRepCheck)")
     raise ValueError("loft refused: the lofted surface is not a valid face -- its sections "
                      "make it overlap or fold through itself; nothing was built")
 
+
+def _planar_face_encloses_nothing(brep, samples=48, ratio=1e-3):
+    """True when a single PLANAR face has (almost) zero NET area: it covers its region once
+    in each orientation, so it bounds nothing that could be made.
+
+    MEASURED: BRepCheck's verdict on the double-covered annulus of a Roadlike sweep with the
+    section in the rail's plane flips with ~1e-6 changes in the sampled skin (the native
+    station frames, #558), so it cannot be the only guard. That skin's signed/unsigned area
+    ratio is 0.0, while an honest planar loft is 1.0 and a Uniform loft through unequally
+    spaced sections -- which overshoots and folds back, as Rhino's does -- is 0.64; only the
+    face that encloses nothing is refused. OURS: the 1e-3 ratio threshold and the cell-centre
+    finite-difference grid. Curved faces are left to BRepCheck."""
+    if len(brep.Faces) != 1:
+        return False
+    face = brep.Faces[0]
+    if not face.IsPlanar(1e-9):
+        return False
+    du, dv = face.Domain(0), face.Domain(1)
+    hu, hv = (du.T1 - du.T0) / samples, (dv.T1 - dv.T0) / samples
+
+    def at(u, v):
+        p = face.PointAt(u, v)
+        return p.X, p.Y, p.Z
+
+    ref, signed, gross = None, 0.0, 0.0
+    for i in range(samples):
+        for j in range(samples):
+            u, v = du.T0 + hu * (i + 0.5), dv.T0 + hv * (j + 0.5)
+            a0, a1, b0, b1 = at(u + hu / 2, v), at(u - hu / 2, v), at(u, v + hv / 2), at(u, v - hv / 2)
+            a = (a0[0] - a1[0], a0[1] - a1[1], a0[2] - a1[2])
+            b = (b0[0] - b1[0], b0[1] - b1[1], b0[2] - b1[2])
+            c = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+            m = math.sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2])
+            if m == 0.0:
+                continue
+            if ref is None:
+                ref = (c[0] / m, c[1] / m, c[2] / m)
+            signed += c[0] * ref[0] + c[1] * ref[1] + c[2] * ref[2]
+            gross += m
+    return gross > 0.0 and abs(signed) < ratio * gross
 
 def make_srf_pt(points):
     """SrfPt -- a surface from three or four corner points (the command behavior:
