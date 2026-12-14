@@ -364,6 +364,40 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
     running command is not in one. Display only."""
     pts = [tuple(a) for a in args if _is_point(a)]
     cur = tuple(cursor)
+    if name == "line":
+        mode = getattr(cmd, "_line_mode", None)
+        both = bool((getattr(cmd, "opt", None) or {}).get("BothSides"))
+        if mode is None:
+            if not pts:
+                return []
+            if both:
+                other = tuple(2.0 * pts[0][k] - cur[k] for k in range(3))
+                return [[other, cur]]
+            return [[pts[0], cur]]
+        if mode in ("Vertical", "Angled", "FourPoint", "Bisector"):
+            if not pts:
+                return []
+            if mode != "Vertical":
+                if len(pts) == 1:
+                    return [[pts[0], cur]]
+                if len(args) == 2:
+                    if mode == "Bisector":
+                        return [[pts[0], pts[1]], [pts[0], cur]]
+                    return [[pts[0], pts[1]]]
+            if mode == "Vertical":
+                axis = (pts[0], tuple(float(c) for c in plane.zaxis))
+            else:
+                axis = getattr(cmd, "_native_axis", None)
+            if axis is None:
+                return []
+            try:
+                from . import native_line_modes
+            except ImportError:
+                import native_line_modes
+            res = native_line_modes.project_end(
+                axis[0], axis[1], cur, is_point=True, both_sides=both)
+            return [] if isinstance(res, str) else [[res[0], res[1]]]
+        return None
     if name == "circle" and getattr(cmd, "_points_mode", None) in ("2Point", "3Point"):
         needed = 1 if cmd._points_mode == "2Point" else 2
         if len(pts) < needed:

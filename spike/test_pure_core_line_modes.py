@@ -94,11 +94,20 @@ try:
     check(near3(orig, (10.0, 0.0, 0.0)) and near3(ext_d, (1.0, 0.0, 0.0)),
           f"solve_extension near end -> (10,0,0), (1,0,0) ({orig}, {ext_d})")
 
-    # project_end: picked point + BothSides + zero length
+    # project_end: picked point + BothSides + zero length + Angled/FourPoint/Bisector directions
     p1, p2 = nlm.project_end((3.0, 4.0, 0.0), (0.0, 0.0, 1.0), (9.0, 8.0, 5.0),
                              is_point=True, both_sides=True)
     check(near3(p1, (3.0, 4.0, -5.0)) and near3(p2, (3.0, 4.0, 5.0)),
           f"project_end picked + BothSides -> (3,4,-5)-(3,4,5) ({p1}, {p2})")
+    p1, p2 = nlm.project_end((1.0, 2.0, 0.0), (0.0, 0.0, 1.0), (7.0, 9.0, -3.0), is_point=True)
+    check(near3(p1, (1, 2, 0)) and near3(p2, (1, 2, -3)), f"project_end Vertical picked end ({p1}, {p2})")
+    p1, p2 = nlm.project_end((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 3.0, is_point=False)
+    check(near3(p1, (0, 0, 0)) and near3(p2, (0, 3, 0)), f"project_end Angled typed length ({p1}, {p2})")
+    p1, p2 = nlm.project_end((1.0, 2.0, 0.0), (1.0, 0.0, 0.0), (7.0, 5.0, 0.0), is_point=True)
+    check(near3(p1, (1, 2, 0)) and near3(p2, (7, 2, 0)), f"project_end FourPoint picked end ({p1}, {p2})")
+    s2 = math.sqrt(0.5)
+    p1, p2 = nlm.project_end((0.0, 0.0, 0.0), (s2, s2, 0.0), (3.0, 3.0, 0.0), is_point=True)
+    check(near3(p1, (0, 0, 0)) and near3(p2, (3, 3, 0)), f"project_end Bisector picked end ({p1}, {p2})")
     check(nlm.project_end((0, 0, 0), (0, 0, 1), 0.0, is_point=False) == "zero",
           "project_end zero length returns 'zero'")
 
@@ -715,23 +724,12 @@ try:
         check(done and not ctx.added and "pick tolerance" in (msg or ""),
               f"LineCmd {label} refuses out-of-tolerance pick: {msg!r}")
 
-    # Vertical, Angled, FourPoint, Bisector routed through Rust project_end
-    ctx, msg, done = _run_cmd(["Vertical", "1,2,0", "7,9,-3"], [])
-    p1, p2 = _ends(ctx.added[0])
-    check(done and near3(p1, (1, 2, 0)) and near3(p2, (1, 2, -3)),
-          f"LineCmd Vertical picked end via Rust project_end ({p1}, {p2})")
-    ctx, msg, done = _run_cmd(["Angled", "0,0,0", "4,0,0", "90", "3"], [])
-    p1, p2 = _ends(ctx.added[0])
-    check(done and near3(p1, (0, 0, 0)) and near3(p2, (0, 3, 0)),
-          f"LineCmd Angled typed length via Rust project_end ({p1}, {p2})")
-    ctx, msg, done = _run_cmd(["FourPoint", "0,0,0", "4,0,0", "1,2,0", "7,5,0"], [])
-    p1, p2 = _ends(ctx.added[0])
-    check(done and near3(p1, (1, 2, 0)) and near3(p2, (7, 2, 0)),
-          f"LineCmd FourPoint picked end via Rust project_end ({p1}, {p2})")
-    ctx, msg, done = _run_cmd(["Bisector", "0,0,0", "2,0,0", "0,2,0", "3,3,0"], [])
-    p1, p2 = _ends(ctx.added[0])
-    check(done and near3(p1, (0, 0, 0)) and near3(p2, (3, 3, 0)),
-          f"LineCmd Bisector picked end via Rust project_end ({p1}, {p2})")
+    # Vertical, Angled, FourPoint, Bisector mode policy retired from Python LineCmd into command_core (#219)
+    check(set(LineCmd._MODE_STEPS) == {"Normal", "Extension"},
+          f"LineCmd._MODE_STEPS keeps only host curve/surface modes ({set(LineCmd._MODE_STEPS)})")
+    for retired in ("on_option_set", "_sync_middle_prompt", "_normal"):
+        check(retired not in LineCmd.__dict__,
+              f"retired Python method LineCmd.{retired} is absent")
 
     # Perpendicular / Tangent -> Point routed through Rust point_to_curve_v1
     ctx, msg, done = _run_cmd(
