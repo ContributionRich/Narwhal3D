@@ -334,9 +334,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and #825 grip visibility and #828 sweep markers Rust UI-core suites (uisnap combined review).
 // fixfwd: + PR #593 PlaneThroughPt suite and actual-document suites for #593, #556 and #555.
 // and #838 CAD boundary-wire patcher suites (gate31-int union).
+// oldgeo: union with PR #534 (spike/test_tangent_circle.py) PR #567 (spike/test_surface_mass.py) and PR #564 (spike/test_rectangle_plane_around_curve.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "707be065e69a6f1844fb7edaf095766801294ea8e446ab6c004e4429bb236e41";
-const REVIEWED_ADDITIONS: [&str; 106] = [
+    "cdb48538e145cb1d845593277c934a423e73ca871c5e2189fc5d52c20598ea85";
+const REVIEWED_ADDITIONS: [&str; 109] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -560,6 +561,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_native_fillet.py
 "#,
+    r#"    spike/test_tangent_circle.py
+"#,
     r#"    run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
 "#,
     r#"    spike/test_fillet_chamfer_options.py
@@ -650,6 +653,10 @@ fi
 "#,
     // PR #555 follow-up: actual-document Fillet/Chamfer ExtendArcsBy=Line Blender suite.
     r#"    spike/test_fillet_extend_arcs_host.py
+"#,
+    r#"    spike/test_surface_mass.py
+"#,
+    r#"    spike/test_rectangle_plane_around_curve.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

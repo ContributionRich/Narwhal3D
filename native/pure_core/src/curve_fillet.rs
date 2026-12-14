@@ -107,7 +107,7 @@ type P3 = [f64; 3];
 // Vector primitives
 // ---------------------------------------------------------------------------
 
-fn finite3(p: P3) -> bool {
+pub(crate) fn finite3(p: P3) -> bool {
     p[0].is_finite() && p[1].is_finite() && p[2].is_finite()
 }
 
@@ -115,7 +115,7 @@ fn add3(a: P3, b: P3) -> P3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn sub3(a: P3, b: P3) -> P3 {
+pub(crate) fn sub3(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -132,11 +132,11 @@ fn lerp3(a: P3, b: P3, u: f64) -> P3 {
     ]
 }
 
-fn dot3(a: P3, b: P3) -> f64 {
+pub(crate) fn dot3(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross3(a: P3, b: P3) -> P3 {
+pub(crate) fn cross3(a: P3, b: P3) -> P3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -144,12 +144,12 @@ fn cross3(a: P3, b: P3) -> P3 {
     ]
 }
 
-fn dist3(a: P3, b: P3) -> f64 {
+pub(crate) fn dist3(a: P3, b: P3) -> f64 {
     let d = sub3(a, b);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-fn unit3(v: P3) -> P3 {
+pub(crate) fn unit3(v: P3) -> P3 {
     let m = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if m < 1e-15 {
         [0.0, 0.0, 0.0]
@@ -158,7 +158,7 @@ fn unit3(v: P3) -> P3 {
     }
 }
 
-fn is_zero3(v: P3) -> bool {
+pub(crate) fn is_zero3(v: P3) -> bool {
     v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0
 }
 
@@ -175,20 +175,20 @@ fn unit2(v: P2) -> P2 {
     }
 }
 
-fn dist2(a: P2, b: P2) -> f64 {
+pub(crate) fn dist2(a: P2, b: P2) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-fn rot90(v: P2) -> P2 {
+pub(crate) fn rot90(v: P2) -> P2 {
     [-v[1], v[0]]
 }
 
-fn proj_pt(p: P3, origin: P3, e1: P3, e2: P3) -> P2 {
+pub(crate) fn proj_pt(p: P3, origin: P3, e1: P3, e2: P3) -> P2 {
     let d = sub3(p, origin);
     [dot3(d, e1), dot3(d, e2)]
 }
 
-fn proj_dir(v: P3, e1: P3, e2: P3) -> P2 {
+pub(crate) fn proj_dir(v: P3, e1: P3, e2: P3) -> P2 {
     [dot3(v, e1), dot3(v, e2)]
 }
 
@@ -202,7 +202,7 @@ fn proj_dir_unit(v: P3, e1: P3, e2: P3) -> Option<P2> {
     }
 }
 
-fn from_plane(xy: P2, origin: P3, e1: P3, e2: P3) -> P3 {
+pub(crate) fn from_plane(xy: P2, origin: P3, e1: P3, e2: P3) -> P3 {
     [
         origin[0] + xy[0] * e1[0] + xy[1] * e2[0],
         origin[1] + xy[0] * e1[1] + xy[1] * e2[1],
@@ -405,13 +405,13 @@ pub enum Primitive3 {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Primitive2 {
+pub(crate) enum Primitive2 {
     Line { p0: P2, p1: P2 },
     Circle { center: P2, radius: f64 },
 }
 
 #[derive(Debug, Clone, Copy)]
-enum OffsetLocus2 {
+pub(crate) enum OffsetLocus2 {
     Line { point: P2, dir: P2 },
     Circle { center: P2, radius: f64 },
 }
@@ -435,7 +435,7 @@ pub struct PrimitiveFilletSolution {
     pub sweep: f64,
 }
 
-fn decode_primitive(kind: u32, data: &[f64]) -> Result<Primitive3, i32> {
+pub(crate) fn decode_primitive(kind: u32, data: &[f64]) -> Result<Primitive3, i32> {
     if data.len() < 18 || data.iter().any(|v| !v.is_finite()) {
         return Err(ERR_INPUT);
     }
@@ -475,7 +475,7 @@ fn decode_primitive(kind: u32, data: &[f64]) -> Result<Primitive3, i32> {
     }
 }
 
-fn common_plane(pa: Primitive3, pb: Primitive3) -> Plane3 {
+pub(crate) fn common_plane(pa: Primitive3, pb: Primitive3) -> Plane3 {
     for p in [pa, pb] {
         match p {
             Primitive3::Circle { plane, .. } | Primitive3::Arc { plane, .. } => return plane,
@@ -502,7 +502,7 @@ fn common_plane(pa: Primitive3, pb: Primitive3) -> Plane3 {
     }
 }
 
-fn to_plane(prim: Primitive3, pl: Plane3) -> Primitive2 {
+pub(crate) fn to_plane(prim: Primitive3, pl: Plane3) -> Primitive2 {
     match prim {
         Primitive3::Line { p0, p1 } => Primitive2::Line {
             p0: proj_pt(p0, pl.origin, pl.x_axis, pl.y_axis),
@@ -517,7 +517,7 @@ fn to_plane(prim: Primitive3, pl: Plane3) -> Primitive2 {
     }
 }
 
-fn offset_loci(prim: Primitive2, r: f64) -> ([Option<OffsetLocus2>; 2], usize) {
+pub(crate) fn offset_loci(prim: Primitive2, r: f64) -> ([Option<OffsetLocus2>; 2], usize) {
     match prim {
         Primitive2::Line { p0, p1 } => {
             let d = unit2(sub2(p1, p0));
@@ -598,7 +598,7 @@ fn circle_circle_2d(c0: P2, r0: f64, c1: P2, r1: f64) -> ([Option<P2>; 2], usize
     ([Some([mx + ox, my + oy]), Some([mx - ox, my - oy])], 2)
 }
 
-fn locus_intersections(ca: OffsetLocus2, cb: OffsetLocus2) -> ([Option<P2>; 2], usize) {
+pub(crate) fn locus_intersections(ca: OffsetLocus2, cb: OffsetLocus2) -> ([Option<P2>; 2], usize) {
     match (ca, cb) {
         (OffsetLocus2::Line { point: ap, dir: ad }, OffsetLocus2::Line { point: bp, dir: bd }) => {
             if let Some(pt) = line_line_2d(ap, ad, bp, bd) {
@@ -625,7 +625,7 @@ fn locus_intersections(ca: OffsetLocus2, cb: OffsetLocus2) -> ([Option<P2>; 2], 
 }
 
 /// Foot of the perpendicular from 2-D centre `c` onto `prim`.
-fn tangent_point(prim: Primitive2, c: P2) -> Option<P2> {
+pub(crate) fn tangent_point(prim: Primitive2, c: P2) -> Option<P2> {
     match prim {
         Primitive2::Line { p0, p1 } => {
             let d = unit2(sub2(p1, p0));
@@ -654,7 +654,7 @@ fn angle_in_span(phi: f64, sa: f64, ea: f64) -> bool {
     rel <= (ea - sa) + 1e-9
 }
 
-fn on_input(prim: Primitive3, pt3: P3) -> bool {
+pub(crate) fn on_input(prim: Primitive3, pt3: P3) -> bool {
     match prim {
         Primitive3::Line { p0, p1 } => {
             let d = sub3(p1, p0);
@@ -2728,12 +2728,12 @@ pub fn validate_adjacent_pair(
 // FFI helpers
 // ---------------------------------------------------------------------------
 
-unsafe fn read_p3(ptr: *const f64) -> Option<P3> {
+pub(crate) unsafe fn read_p3(ptr: *const f64) -> Option<P3> {
     let s = unsafe { checked_slice(ptr, 3) }?;
     Some([s[0], s[1], s[2]])
 }
 
-unsafe fn write_f64_slice(dst: *mut f64, vals: &[f64]) {
+pub(crate) unsafe fn write_f64_slice(dst: *mut f64, vals: &[f64]) {
     unsafe {
         ptr::copy_nonoverlapping(vals.as_ptr(), dst, vals.len());
     }
@@ -2743,7 +2743,7 @@ type NurbsRegions = ((usize, usize), (usize, usize), usize);
 
 /// Validate NURBS pointer spans without dereferencing memory, so callers can check
 /// input/output disjointness (`separate`) strictly before any reads or writes.
-fn nurbs_regions(
+pub(crate) fn nurbs_regions(
     knots_ptr: *const f64,
     knot_count: usize,
     cvs_ptr: *const f64,
@@ -2759,7 +2759,7 @@ fn nurbs_regions(
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn build_nurbs_from_checked<'a>(
+pub(crate) unsafe fn build_nurbs_from_checked<'a>(
     order: usize,
     knots_ptr: *const f64,
     knot_count: usize,

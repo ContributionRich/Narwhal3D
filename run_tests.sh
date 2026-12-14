@@ -810,6 +810,7 @@ PURE_SUITES=(
     spike/test_surface_offset.py
     spike/test_rebuild_surface.py
     spike/test_planar_area.py
+    spike/test_surface_mass.py
     spike/test_surface_grid.py
     spike/test_surface_display_params.py
     spike/test_offset_compact.py
@@ -844,6 +845,7 @@ PURE_SUITES=(
     spike/test_surfacing_step_roundtrip.py
     spike/test_curve_options.py
     spike/test_ellipse_around_curve.py
+    spike/test_rectangle_plane_around_curve.py
     spike/test_circle_modes.py
     spike/test_plane_through_pt.py
     spike/review_v4/test_curve_degree.py
@@ -970,6 +972,7 @@ PURE_SUITES=(
     spike/test_native_rebuild_fit.py
     spike/test_native_arclength.py
     spike/test_native_fillet.py
+    spike/test_tangent_circle.py
     spike/test_rebuild_performance.py
     spike/test_native_tween.py
     spike/test_tracedraw.py

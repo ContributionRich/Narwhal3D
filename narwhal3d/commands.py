@@ -72,9 +72,6 @@ from . import extend
 # The pure Named CPlane model stores `cplane.CPlane` values and has no bpy or
 # rhino3dm dependency.
 from . import named_cplanes
-# the set of names `Isolate` hid, so `Unisolate` can show exactly that
-# set again. Pure, with no bpy or rhino3dm dependency.
-from . import isolate_state
 # SelLast/SelPrev state -- the set of objects the app created and the
 # previous selection set, keyed by model identity. Pure, with no bpy or rhino3dm
 # dependency.
@@ -5075,6 +5072,9 @@ class _VerticalRectMixin:
         if self.args:
             return f"{self.name}: Vertical is chosen before the first point", False
         self._vertical_rect = True
+        self._around_curve_rect = False
+        if hasattr(self, "_three_point"):
+            self._three_point = False
         self.steps = list(self.VERT_STEPS)
         return None, False
 
@@ -5099,7 +5099,125 @@ class _VerticalRectMixin:
         return bridge.make_rectangle_3point(a, b, side, cplane.CPlane(a, e, n))
 
 
-class RectangleCmd(_VerticalRectMixin, Command):
+class _AroundCurveRectMixin:
+    """`Rectangle AroundCurve` / `Plane AroundCurve` (#451).
+
+    Reference help (commands/rectangle.htm): "AroundCurve: Draws a rectangle
+    perpendicular to a curve. Steps: Select a curve and pick the center of the
+    rectangle on the curve." After that the rectangle is sized like Center mode
+    (pick a corner in the perpendicular plane).
+
+    OURS (#451):
+    - Corner prompt is ``"Corner:"`` (matching Center mode).
+    - Picking off the curve snaps to the nearest point on the curve via
+      ``nearest.closest_point_on_curve`` (and refuses by name if ambiguous or
+      the curve has a degenerate tangent).
+    - In-plane orientation is stabilized in Rust via
+      ``picture.around_curve_frame(curve_pt, tangent, up_hint, 1.0, 1.0)``
+      using the active CPlane normal as ``up_hint`` (with deterministic
+      world-axis fallback when the tangent is collinear with ``up_hint``).
+    """
+
+    def _start_around_curve(self):
+        if self.args:
+            return f"{self.name}: AroundCurve is chosen before the first point", False
+        self._around_curve_rect = True
+        self._vertical_rect = False
+        if hasattr(self, "_three_point"):
+            self._three_point = False
+        if hasattr(self, "_edge_midpoint"):
+            self._edge_midpoint = False
+        # OURS (#451): Corner prompt matches Center mode.
+        self.steps = [
+            ("Select curve:", OBJECTS),
+            (f"Center of {self.name.lower()}:", POINT),
+            ("Corner:", POINT),
+        ]
+        self.step_index = 0
+        return (f"{self.name}: AroundCurve mode -- select a curve, pick the "
+                "center on the curve, then a corner."), False
+
+    def _resolve_around_curve_target(self, ctx, curve_ref):
+        if not curve_ref:
+            return None, f"{self.name}: no curve selected"
+        if isinstance(curve_ref, str):
+            getter = getattr(ctx, "geom_by_name", None)
+            if not callable(getter):
+                return None, f"{self.name}: no curve source is available"
+            geom = getter(curve_ref)
+            if geom is None:
+                return None, f"{self.name}: no object named {curve_ref!r}"
+            if not isinstance(geom, r3.Curve):
+                return None, (f"{self.name}: {curve_ref!r} is not a curve "
+                              "(AroundCurve requires a curve)")
+            if not getattr(geom, "IsValid", True):
+                return None, f"{self.name}: {curve_ref!r} is not a valid curve"
+            return geom, None
+        try:
+            geom = curve_inputs.resolve(ctx, curve_ref)
+        except curve_inputs.CurveInputError as exc:
+            return None, f"{self.name}: {exc}"
+        if not isinstance(geom, r3.Curve):
+            return None, (f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a curve "
+                          "(AroundCurve requires a curve)")
+        if not getattr(geom, "IsValid", True):
+            return None, f"{self.name}: {curve_inputs.humanlabel(curve_ref)} is not a valid curve"
+        return geom, None
+
+    def _around_curve_boundary(self, ctx):
+        from . import nearest, picture
+
+        curve_ref, center_pick, corner_pick = self.args[:3]
+        curve, err = self._resolve_around_curve_target(ctx, curve_ref)
+        if err is not None:
+            return err
+        # OURS (#451): snap off-curve picks to the nearest point on the curve.
+        try:
+            cp = nearest.closest_point_on_curve(
+                curve,
+                tuple(float(c) for c in center_pick),
+                tolerance=_document_tolerance(ctx),
+            )
+        except ValueError as exc:
+            return f"{self.name}: cannot evaluate point on curve ({exc})"
+        if getattr(cp, "ambiguous", False):
+            return f"{self.name}: cannot determine a unique point on the curve from that pick"
+        try:
+            tan = curve.TangentAt(cp.t)
+            tangent = (float(tan.X), float(tan.Y), float(tan.Z))
+        except Exception:  # noqa: BLE001
+            return f"{self.name}: the curve has a degenerate tangent at that point"
+        if (not all(math.isfinite(c) for c in tangent)
+                or math.sqrt(sum(c * c for c in tangent)) <= 1e-12):
+            return f"{self.name}: the curve has a degenerate tangent at that point"
+
+        curve_pt = tuple(float(c) for c in cp.point)
+        up_hint = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
+        # OURS (#451): reuse Rust perpendicular curve frame via picture.around_curve_frame
+        # with unit aspect & width so (u, v) is the exact orthonormal in-plane basis.
+        try:
+            _origin, x_axis, y_axis = picture.around_curve_frame(
+                curve_pt, tangent, up_hint, 1.0, 1.0, is_corner_pick=False
+            )
+        except ValueError:
+            return f"{self.name}: the curve has a degenerate tangent at that point"
+
+        perp_plane = cplane.CPlane(curve_pt, x_axis, y_axis)
+        cu, cv, wc = perp_plane.from_world(curve_pt)
+        ku, kv, _wk = perp_plane.from_world(corner_pick)
+        if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
+            return (f"{self.name}: the centre and the corner must differ in both "
+                    "directions -- that rectangle would have no area")
+        corner = perp_plane.to_world(ku, kv, wc)
+        opposite = (
+            2.0 * curve_pt[0] - corner[0],
+            2.0 * curve_pt[1] - corner[1],
+            2.0 * curve_pt[2] - corner[2],
+        )
+        return bridge.make_rectangle(corner, opposite, perp_plane)
+
+
+class RectangleCmd(_AroundCurveRectMixin, _VerticalRectMixin, Command):
     # `Rectangle` -- two OPPOSITE corners (the command behavior,
     # "(Default) Draws the rectangle using two opposite corners."). Built in the
     # active CPlane as a closed polyline, so a rectangle drawn on Front stands up
@@ -5147,6 +5265,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
     def on_mode(self, name, ctx):
         if name == "Vertical":
             return self._start_vertical()
+        if name == "AroundCurve":
+            return self._start_around_curve()
         if name == "Center":
             # (the command behavior): "Center -- Draws the
             # rectangle from the center point and a corner." The result is an
@@ -5156,6 +5276,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # plane) expresses it exactly -- no new geometry needed.
             # Update the step labels so the prompts say "Center:"/"Corner:"
             # (the explicit-refusal policy: a prompt still reading "Corner 1:" is a quiet lie).
+            self._around_curve_rect = False
             self._vertical_rect = False
             self.steps = [("Center:", POINT), ("Corner:", POINT)]
             return ("Rectangle: Center mode -- pick the centre, then a corner.",
@@ -5173,6 +5294,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # Update the step labels so the prompts say "Corner 1:"/"Corner 2:"/
             # "Opposite side:" (the explicit-refusal policy: a prompt that mislabels its step is a
             # quiet lie).
+            self._around_curve_rect = False
             self._vertical_rect = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
                           ("Opposite side:", POINT)]
@@ -5181,6 +5303,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
         if name == "EdgeMidpoint":
             if self.args:
                 return "Rectangle: EdgeMidpoint is chosen before the first point", False
+            self._around_curve_rect = False
             self._vertical_rect = False
             self.steps = [("Midpoint of first edge:", POINT),
                           ("End of first edge:", POINT),
@@ -5197,7 +5320,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
             return ("Rectangle: Rounded -- after the corners, type the corner radius or "
                     "pick a point the corner passes through.", False)
-        # AroundCurve: keep reporting as it did before
+        # any other option: keep reporting as it did before
         # (the explicit-refusal policy -- an unimplemented option must never look implemented).
         return f"Rectangle: the {name} option is not implemented yet", False
 
@@ -5211,14 +5334,15 @@ class RectangleCmd(_VerticalRectMixin, Command):
 
 
     def _apply_option(self, m, ctx):
-        # a later mode (Center / 3Point) REPLACES the steps; keep the radius step last.
-        # Only Center / 3Point choose the SHAPE: `Rounded` (or a refused option) must not
-        # overwrite `self.mode`, which the base sets for every MODE option.
+        # a later mode (Center / 3Point / AroundCurve) REPLACES the steps; keep the radius step last.
+        # Only Center / 3Point / AroundCurve choose the SHAPE: `Rounded` (or a refused option)
+        # must not overwrite `self.mode`, which the base sets for every MODE option.
         prev = self.mode
         out = super()._apply_option(m, ctx)
         if m.status == opts.BRANCH and (
-            m.option.name not in ("Center", "3Point", "EdgeMidpoint")
+            m.option.name not in ("Center", "3Point", "EdgeMidpoint", "AroundCurve")
             or (m.option.name == "EdgeMidpoint" and self.args)
+            or (m.option.name == "AroundCurve" and not getattr(self, "_around_curve_rect", False))
         ):
             self.mode = prev
         if self._rounded and (not self.steps or self.steps[-1][0] != self.ROUNDED_PROMPT):
@@ -5226,17 +5350,18 @@ class RectangleCmd(_VerticalRectMixin, Command):
         return out
 
     def active_modes(self):
-        """The shape (Center / 3Point / EdgeMidpoint -- `self.mode`, which `_apply_option`
-        keeps for those only) and, independently, Rounded."""
-        out = {self.mode} if self.mode in ("Center", "3Point", "EdgeMidpoint") else set()
+        """The shape (Center / 3Point / EdgeMidpoint / AroundCurve -- `self.mode`, which
+        `_apply_option` keeps for those only) and, independently, Rounded."""
+        out = ({self.mode} if self.mode in ("Center", "3Point", "EdgeMidpoint", "AroundCurve")
+               else set())
         if self._rounded:
             out.add("Rounded")
         return out
 
     def _corner_count(self):
         """How many args the shape takes before the Rounded radius."""
-        if self.mode in ("3Point", "EdgeMidpoint") or self._typed_length() is not None:
-            return 3                    # 3Point/EdgeMidpoint points, or corner + length + width
+        if self.mode in ("3Point", "EdgeMidpoint", "AroundCurve") or self._typed_length() is not None:
+            return 3            # 3Point/EdgeMidpoint points, AroundCurve args, or corner + length + width
         return 2
 
     def _current_label(self):
@@ -5256,7 +5381,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
 
     def _typed_length(self):
         """The SIGNED length typed at "Other corner or length", or None (a click)."""
-        if self.mode in ("Center", "3Point", "EdgeMidpoint") or len(self.args) < 2:
+        if self.mode in ("Center", "3Point", "EdgeMidpoint", "AroundCurve") or len(self.args) < 2:
             return None
         other = self.args[1]
         return None if isinstance(other, tuple) else float(other)
@@ -5384,6 +5509,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
 
     def _plain_rectangle(self, ctx):
         """The sharp-cornered rectangle the corner steps define (geometry or refusal)."""
+        if getattr(self, "_around_curve_rect", False):
+            return self._around_curve_boundary(ctx)
         p = self._active_cplane(ctx)
         if self.mode == "Center":
             centre, corner = self.args[:2]
@@ -5431,6 +5558,12 @@ class RectangleCmd(_VerticalRectMixin, Command):
                 return str(e), True
             _, display_name = ctx.add_geometry(geom, "Rectangle")
             return f"Created {display_name} (corners R{radius:g})", True
+        if getattr(self, "_around_curve_rect", False):
+            geom = self._around_curve_boundary(ctx)
+            if isinstance(geom, str):
+                return geom, True
+            _, display_name = ctx.add_geometry(geom, "Rectangle")
+            return f"Created {display_name}", True
         p = self._active_cplane(ctx)
         if self.mode == "Center":
             # args = [centre, corner]. The rectangle is axis-aligned in the
@@ -5482,7 +5615,7 @@ class RectangleCmd(_VerticalRectMixin, Command):
         return f"Created {display_name}", True
 
 
-class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
+class PlaneCmd(_AroundCurveRectMixin, _VerticalRectMixin, _LengthWidthMixin, Command):
     # `Plane` (the command behavior) -- draw a rectangle in the active CPlane
     # and cap it into a PLANAR SURFACE. This is the surface twin of `Rectangle`:
     # same two-opposite-corners pick, same `bridge.make_rectangle` boundary, but the
@@ -5541,7 +5674,7 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
         prev = self.mode
         out = super()._apply_option(m, ctx)
         if m.status == opts.BRANCH and (
-            self.args or m.option.name not in ("3Point", "EdgeMidpoint", "Vertical")
+            self.args or m.option.name not in ("3Point", "EdgeMidpoint", "Vertical", "AroundCurve")
         ):
             self.mode = prev
         return out
@@ -5556,6 +5689,8 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                 self._edge_midpoint = False
                 self._three_point = False
             return self._start_vertical()
+        if name == "AroundCurve":
+            return self._start_around_curve()
         if name == "3Point":
             # OURS: the same three picks as Rectangle 3Point (two adjacent corners, then the
             # opposite side); the result is the planar surface of that rectangle.
@@ -5564,6 +5699,7 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
             self._vertical_rect = False
             self._three_point = True
             self._edge_midpoint = False
+            self._around_curve_rect = False
             self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
                           ("Opposite side:", POINT)]
             return None, False
@@ -5571,6 +5707,7 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
             if self.args:
                 return "Plane: EdgeMidpoint is chosen before the first point", False
             self._vertical_rect = False
+            self._around_curve_rect = False
             self._edge_midpoint = True
             self._three_point = False
             self.steps = [("Midpoint of first edge:", POINT),
@@ -5607,7 +5744,18 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                 return f"Plane: {e}", True
             _, display_name = ctx.add_geometry(geom, "Plane")
             return (f"Created {display_name} "
-                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
+                    f"(planar surface, area {_planar_area(geom)})"), True
+        if getattr(self, "_around_curve_rect", False):
+            boundary = self._around_curve_boundary(ctx)
+            if isinstance(boundary, str):
+                return boundary, True
+            try:
+                geom = bridge.make_planar_srf([boundary])[0]
+            except ValueError as e:
+                return f"Plane: {e}", True
+            _, display_name = ctx.add_geometry(geom, "Plane")
+            return (f"Created {display_name} "
+                    f"(planar surface, area {_planar_area(geom)})"), True
         if getattr(self, "_vertical_rect", False):
             boundary = self._vertical_boundary(ctx)
             if isinstance(boundary, str):
@@ -5618,7 +5766,7 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
                 return f"Plane: {e}", True
             _, display_name = ctx.add_geometry(geom, "Plane")
             return (f"Created {display_name} "
-                    f"(planar surface, area {analysis.surface_area(geom):g})"), True
+                    f"(planar surface, area {_planar_area(geom)})"), True
 
         # args = [corner1, corner2] (two OPPOSITE corners, the default mode).
         p = self._active_cplane(ctx)
@@ -5633,9 +5781,26 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
             return f"Plane: {e}", True
         geom = pieces[0]
         _, display_name = ctx.add_geometry(geom, "Plane")
-        area = analysis.surface_area(geom)
         return (f"Created {display_name} "
-                f"(planar surface, area {area:g})"), True
+                f"(planar surface, area {_planar_area(geom)})"), True
+
+
+def _planar_area(geom) -> str:
+    """Area text for a created planar surface: its exact recipe/master measure.
+
+    `make_planar_srf` returns a trimmed planar face carrying a `planar_face` recipe;
+    `analysis.surface_area` is untrimmed-NURBS quadrature and refuses a trimmed face
+    by name (#567), so the exact OCCT measure is the route, never the proxy.
+    """
+    from . import analysis
+
+    mp = analysis.exact_mass(geom, solid=False)
+    if mp is not None:
+        return f"{mp['area']:g}"
+    try:
+        return f"{analysis.surface_area(geom):g}"
+    except analysis.TrimmedFaceError:
+        return "unavailable (trimmed face without exact shape)"
 
 
 class PlaneThroughPtCmd(Command):
@@ -8568,8 +8733,6 @@ class TweenCurvesCmd(Command):
         if not isinstance(first, r3.Curve) or not isinstance(second, r3.Curve):
             return "TweenCurves: select two curves", True
         method = self.opt.get("MatchMethod", "None")
-        if method == "Refit":
-            return "TweenCurves: MatchMethod=Refit is not implemented yet", True
         number_value = float(self.opt.get("Number", 1))
         number = int(number_value)
         if number != number_value or number < 1:
@@ -8579,6 +8742,8 @@ class TweenCurvesCmd(Command):
                 sample_value=float(self.opt.get("SampleNumber",100));sample_number=int(sample_value)
                 if sample_number!=sample_value:raise ValueError("SampleNumber must be a whole number")
                 curves=tween.sample_point_tweens(first,second,number,sample_number,flip=self._flip)
+            elif method == "Refit":
+                curves = tween.refit_tweens(first, second, number, tolerance=_document_tolerance(ctx), flip=self._flip)
             else:
                 curves = tween.compatible_tweens(first, second, number, flip=self._flip)
         except ValueError as exc:
@@ -15039,17 +15204,16 @@ class IsolateCmd(Command):
         "The Isolate command hides all objects except the currently selected and
         locked objects."
 
-    So the target set is every object in the document that is NOT in the
+    So the target set is every visible object in the document that is NOT in the
     selection and NOT locked. Those are set to `ObjectMode.Hidden`. The set of
-    names hidden is recorded in `isolate_state` (keyed by the model) so that
-    `Unisolate` can show EXACTLY that set again -- the document alone cannot
+    object UUIDs hidden is recorded in the Rust document session (`application_core`)
+    so that `Unisolate` can show EXACTLY that set again -- the document alone cannot
     distinguish Isolate-hidden objects from manually-hidden ones (both carry
     `ObjectMode.Hidden`).
 
-    `Mode` is in `model._SNAPSHOT_ATTRS`, so the hide is undoable via the
-    snapshot the usual way; the isolate bookkeeping (which set) is separate and
-    is NOT undone (undoing the hide does not un-hide the record, which is what
-    lets a second `Unisolate` after a manual `Undo` still restore the right set).
+    `Mode` is in `model._SNAPSHOT_ATTRS`, and the remembered UUID set is snapshotted
+    with the native object registry, so Undo of `Isolate` restores both the pre-isolate
+    Modes and the pre-isolate remembered set (leaving no stale record).
     """
 
     name = "Isolate"
@@ -15079,25 +15243,30 @@ class IsolateCmd(Command):
         if not sel:
             return "Isolate cancelled", True
 
-        keep = set(sel)   # locked objects stay visible
+        # Note: OBJECTS_MULTI / ctx.selected_objects() currently identify selected
+        # objects by display name (host-layer API); locked objects are skipped
+        # directly by Mode without adding their names to `sel`, and the remembered
+        # hidden set is keyed by canonical document UUID.
         to_hide = []
         for fobj in ctx.model.file.Objects:
-            nm = (fobj.Attributes.Name or "")
             if fobj.Attributes.Mode == r3.ObjectMode.Locked:
-                keep.add(nm.lower())          # locked objects stay visible
-            elif nm.lower() not in keep:
-                to_hide.append(nm)
+                continue                      # locked objects stay visible
+            if fobj.Attributes.Mode != r3.ObjectMode.Hidden:
+                nm = (fobj.Attributes.Name or "").lower()
+                if nm not in sel:
+                    to_hide.append(str(fobj.Attributes.Id))
 
         if not to_hide:
             return "Isolate: nothing to hide", True
 
         ctx.note_change(self.name)
-        for nm in to_hide:
-            for fobj in _objects_named(ctx, nm):
+        for oid in to_hide:
+            fobj = ctx.model.file.Objects.FindId(oid)
+            if fobj is not None:
                 fobj.Attributes.Mode = r3.ObjectMode.Hidden
 
-        # Remember the exact set Isolate hid, so Unisolate can restore it.
-        isolate_state.remember(ctx.model, set(to_hide))
+        # Remember the exact UUID set Isolate hid, so Unisolate can restore it.
+        ctx.model.remember_isolated(to_hide)
         return f"Isolated -- hid {len(to_hide)} object(s)", True
 
 
@@ -15110,9 +15279,9 @@ class UnisolateCmd(Command):
         "The Unisolate command shows all objects hidden by the Isolate command."
 
     That is NOT "show all hidden objects" (that is `Show` / `ShowSelected`).
-    It restores EXACTLY the names `Isolate` recorded, from `isolate_state`
-    (keyed by the model). If `Isolate` never ran there is no record, and the
-    command REFUSES by name (the explicit-refusal policy) rather than silently showing everything.
+    It restores EXACTLY the object UUIDs `Isolate` recorded in the Rust document
+    session. If `Isolate` never ran there is no record, and the command REFUSES
+    by name (the explicit-refusal policy) rather than silently showing everything.
     """
 
     name = "Unisolate"
@@ -15121,17 +15290,17 @@ class UnisolateCmd(Command):
     records_undo = True        # a Mode change is a document change
 
     def execute(self, ctx: NarwhalContext):
-        names = isolate_state.pop(ctx.model)
-        if names is None or not names:
+        if not ctx.model.peek_isolated():
             return "Unisolate: Isolate was not run first (nothing to restore)", True
 
         ctx.note_change(self.name)
+        ids = ctx.model.pop_isolated() or ()
         restored = 0
-        for nm in sorted(names):
-            for fobj in _objects_named(ctx, nm):
-                if fobj.Attributes.Mode == r3.ObjectMode.Hidden:
-                    fobj.Attributes.Mode = r3.ObjectMode.Normal
-                    restored += 1
+        for oid in ids:
+            fobj = ctx.model.file.Objects.FindId(oid)
+            if fobj is not None and fobj.Attributes.Mode == r3.ObjectMode.Hidden:
+                fobj.Attributes.Mode = r3.ObjectMode.Normal
+                restored += 1
         # MEASURED (research_all_13 #179): the Show wording.
         return _counted_message("Showing", restored, "hidden object"), True
 
@@ -16134,23 +16303,6 @@ def _measured(label, value, err):
     return f"{label} = {text} (+/- {shown:.0e})"
 
 
-def _grid_measure(geom, fn):
-    """`(value, err)` from the grid integrator for geometry with NO master.
-
-    A brep whose faces are all degree <= 1 is exact at nu=1 (a bilinear patch is fixed
-    by its corners); anything curved is integrated at 64 and 32 and the error is the
-    Richardson estimate 4/3 |f(64) - f(32)| (the grid is second order).
-    """
-    from . import analysis
-
-    if analysis.analysis_density(geom) == 1:
-        v = fn(geom, 1, 1)
-        return v, abs(v) * 1e-12
-    hi = fn(geom, 64, 64)
-    lo = fn(geom, 32, 32)
-    return hi, max(abs(hi - lo) * 4.0 / 3.0, abs(hi) * 1e-12)
-
-
 class LengthCmd(Command):
     """Report lengths for selected curves and curve segments.
 
@@ -16190,11 +16342,21 @@ class LengthCmd(Command):
         return super()._feed_objects_step(text, ctx)
 
     def execute(self, ctx: NarwhalContext):
+        from . import analysis
+
         name = self.args[0]
         geom = ctx.geom_by_name(name)
         if not isinstance(geom, r3.Curve):
             return f"No curve named {name!r}", True
-        return self._format(ctx, [(name, self._curve_length(geom), geom.IsClosed)]), True
+        try:
+            length = self._curve_length(geom)
+        except analysis.CurveLengthError as err:
+            return self._refusal(name, err), True
+        return self._format(ctx, [(name, length, geom.IsClosed)]), True
+
+    @staticmethod
+    def _refusal(label, err):
+        return f"{label}: length cannot be measured exactly ({err.reason})"
 
     # -- measuring ----------------------------------------------------------------------
 
@@ -16220,11 +16382,10 @@ class LengthCmd(Command):
             return None
         if isinstance(geom, r3.PolyCurve):
             try:
-                if 0 <= index < int(geom.SegmentCount):
-                    seg = geom.SegmentCurve(index)
-                    return None if seg is None else LengthCmd._curve_length(seg)
+                seg = geom.SegmentCurve(index) if 0 <= index < int(geom.SegmentCount) else None
             except Exception:  # noqa: BLE001
                 return None
+            return None if seg is None else LengthCmd._curve_length(seg)
         return None
 
     @staticmethod
@@ -16246,10 +16407,17 @@ class LengthCmd(Command):
 
     def _measure_selection(self, ctx):
         """The report for the current selection (segments + curves), or None."""
+        from . import analysis
+
         items, notes, owners = [], [], set()
         for name, kind, index in sorted(self._selected_subobjects(ctx)):
             if kind == "Segment":
-                length = self._segment_length(ctx.geom_by_name(name), index)
+                try:
+                    length = self._segment_length(ctx.geom_by_name(name), index)
+                except analysis.CurveLengthError as err:
+                    notes.append(self._refusal(f"segment {index} of {name}", err))
+                    owners.add(name)
+                    continue
                 if length is None:
                     notes.append(f"segment {index} of {name} no longer exists")
                     continue
@@ -16259,6 +16427,10 @@ class LengthCmd(Command):
                 try:
                     curve = curve_inputs.resolve(ctx, ("edge", name, index))
                     length = self._curve_length(curve)
+                except analysis.CurveLengthError as err:
+                    notes.append(self._refusal(f"edge {index} of {name}", err))
+                    owners.add(name)
+                    continue
                 except (curve_inputs.CurveInputError, ValueError) as error:
                     notes.append(f"edge {index} of {name}: {error}")
                     continue
@@ -16274,7 +16446,12 @@ class LengthCmd(Command):
                 continue
             geom = ctx.geom_by_name(name)
             if isinstance(geom, r3.Curve):
-                items.append((name, self._curve_length(geom), geom.IsClosed))
+                try:
+                    length = self._curve_length(geom)
+                except analysis.CurveLengthError as err:
+                    notes.append(self._refusal(name, err))
+                    continue
+                items.append((name, length, geom.IsClosed))
         if not items:
             return "\n".join(notes) if notes else None
         return "\n".join([self._format(ctx, items)] + notes)
@@ -16386,7 +16563,10 @@ class AreaCmd(Command):
             # reported as the answer (the explicit-refusal policy).
             return (f"{name}: its exact geometry is unavailable, so its area cannot be "
                     f"measured (the display mesh is not the shape)")
-        return _grid_measure(geom, analysis.surface_area)
+        try:
+            return analysis.surface_area_with_error(geom)
+        except analysis.TrimmedFaceError as exc:
+            return f"{name}: {exc}"
 
     def execute(self, ctx: NarwhalContext):
         names = self.args[0] if self.args else []
@@ -16455,7 +16635,10 @@ class VolumeCmd(Command):
             if mp is not None:
                 area = mp["area"]
             else:
-                area, _err = _grid_measure(geom, analysis.surface_area)
+                try:
+                    area, _err = analysis.surface_area_with_error(geom)
+                except analysis.TrimmedFaceError as exc:
+                    return f"{name} is not a closed solid ({exc})", True
             return (f"{name} is not a closed solid "
                     f"(open surface area: {area:.6g})"), True
         mp = analysis.exact_mass(geom, solid=True)
@@ -16464,7 +16647,10 @@ class VolumeCmd(Command):
         if analysis.is_proxy(geom):
             return (f"{name}: its exact geometry is unavailable, so its volume cannot "
                     f"be measured (the display mesh is not the shape)"), True
-        volume, err = _grid_measure(geom, analysis.solid_volume)
+        try:
+            volume, err = analysis.solid_volume_with_error(geom)
+        except analysis.TrimmedFaceError as exc:
+            return f"{name}: {exc}", True
         return _measured("Volume", abs(volume), err), True
 
 

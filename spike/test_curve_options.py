@@ -529,7 +529,8 @@ check(len(v_rot) == 5 and all(near(a, b, 1e-12) for a, b in zip(v_rot, exp_rot))
 
 # ---------------------------------------------------------------- the rest stay honest
 print("\n-- unbuilt options still say so --")
-# Circle/Arc Tangent are covered in spike/test_tangent_circle.py; Circle AroundCurve,
+# Circle/Arc Tangent are covered in native/pure_core/src/tangent_circle.rs and
+# spike/test_tangent_circle.py; Circle AroundCurve,
 # FitPoints, and Orientation are built and checked above (#35) and in spike/test_circle_modes.py.
 # Arc Midpoint and Line Normal are built and checked above.
 # Line Tangent and Polygon Star are now built from their measured flows

@@ -265,6 +265,7 @@
       "spike/test_changedegree_lower.py",
       "spike/test_curve_options.py",
       "spike/test_ellipse_around_curve.py",
+      "spike/test_rectangle_plane_around_curve.py",
       "spike/test_circle_modes.py",
       "spike/test_plane_through_pt.py",
       "spike/test_helix.py",
@@ -464,6 +465,7 @@
       "spike/test_split_isocurve_shrink.py",
       "spike/test_units_custom_and_layer_state_import.py",
       "spike/test_sweep_options.py",
+      "spike/test_tangent_circle.py",
       "spike/test_offset_options.py",
       "spike/test_move_face_edge_constraints.py",
       "spike/test_cut_policy.py",
@@ -677,7 +679,8 @@
       "spike/fixtures/document_schema1_historical.json",
       "spike/test_dxf_approx.py",
       "spike/test_planar_area.py",
-      "native/source_tools/tests/ui_asset_admission.rs"
+      "native/source_tools/tests/ui_asset_admission.rs",
+      "spike/test_surface_mass.py"
     ]
   },
   "NATIVE_FILES": {
@@ -1344,6 +1347,7 @@
       "native/document_mirror/src/tests.rs",
       "native/document_mirror/src/snapshot.rs",
       "native/application_core/src/object_registry.rs",
+      "native/application_core/src/isolate_state.rs",
       "native/application_core/src/object_registry_tests.rs",
       "native/application_core/src/object_witness.rs",
       "native/application_core/src/observation.rs",
@@ -1606,6 +1610,7 @@
       "native/pure_core/src/split_isocurve.rs",
       "native/pure_core/src/units_layer_states.rs",
       "native/pure_core/src/sweep_options.rs",
+      "native/pure_core/src/tangent_circle.rs",
       "native/pure_core/src/offset_corners.rs",
       "native/pure_core/src/solid_constraints.rs",
       "native/pure_core/src/edgepick.rs",
@@ -1728,6 +1733,7 @@
       "native/pure_core/src/picture_metadata.rs",
       "native/pure_core/src/planar_area.rs",
       "native/pure_core/src/preview_compute_plane_loop_projection.rs",
+      "native/pure_core/src/surface_mass.rs",
       "native/pure_core/src/pointdisplay.rs",
       "native/pure_core/src/revolve_options.rs",
       "native/source_tools/fixtures/pure_abi_v1/blobs/00bc2fac3da46ad358ed199d675e433c9cbddda1803bd1d747ad9efcf36599ab",
