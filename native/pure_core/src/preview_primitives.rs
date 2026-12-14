@@ -62,8 +62,109 @@ fn ellipse(
         })
         .collect()
 }
+// CPython float `x % y`: C fmod moved to the divisor's sign.
+fn py_mod(x: f64, y: f64) -> f64 {
+    let m = x % y;
+    if m == 0.0 {
+        0.0_f64.copysign(y)
+    } else if (y < 0.0) != (m < 0.0) {
+        m + y
+    } else {
+        m
+    }
+}
+// CPython `(x) ** 0.5` calls libm pow. A literal 0.5 lets LLVM lower powf to
+// sqrt, which rounds differently, so the exponent is opaque to the optimiser.
+fn py_length(a: Point) -> f64 {
+    dot(a, a).powf(std::hint::black_box(0.5))
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+/// Three-point arc `start -> end` through `through` (n + 1 samples), or no row
+/// when the points are collinear/coincident. Arithmetic order is the retired
+/// Python `preview._arc_polyline`.
+fn arc_through(start: Point, end: Point, through: Point, n: usize) -> Vec<Vec<Point>> {
+    let tau = 2.0 * PI;
+    let (ab, ac) = (sub(end, start), sub(through, start));
+    let normal = cross(ab, ac);
+    let nl = py_length(normal);
+    if nl < 1e-9 {
+        return vec![];
+    }
+    let normal = normal.map(|c| c / nl);
+    let l = py_length(ab);
+    if l < 1e-12 {
+        return vec![];
+    }
+    let u = ab.map(|c| c / l);
+    let v = cross(normal, u);
+    let (cx, cy) = (dot(ac, u), dot(ac, v));
+    if cy.abs() < 1e-9 {
+        return vec![];
+    }
+    let ox = l / 2.0;
+    let oy = (cx * cx + cy * cy - 2.0 * cx * (l / 2.0)) / (2.0 * cy);
+    let o: Point = std::array::from_fn(|i| start[i] + u[i] * ox + v[i] * oy);
+    let r = py_length(sub(start, o));
+    if r < 1e-9 {
+        return vec![];
+    }
+    let angle = |p: Point| {
+        let d = sub(p, o);
+        dot(d, v).atan2(dot(d, u))
+    };
+    let (a0, a1, at) = (angle(start), angle(end), angle(through));
+    let inside = py_mod(at - a0, tau) <= py_mod(a1 - a0, tau) + 1e-9;
+    let step = if inside { 1.0 } else { -1.0 };
+    let mut sweep = py_mod(a1 - a0, tau);
+    if !inside {
+        sweep = py_mod(tau - sweep, tau);
+    }
+    vec![(0..=n)
+        .map(|i| {
+            let a = a0 + step * (i as f64 / n as f64 * sweep);
+            let (c, s) = (a.cos() * r, a.sin() * r);
+            std::array::from_fn(|k| o[k] + u[k] * c + v[k] * s)
+        })
+        .collect()]
+}
+/// Counter-clockwise arc about `center` from `start` to the cursor's angle in
+/// the plane with normal `z`: no row (zero radius), `[center, start]` (zero
+/// sweep), or the arc with max(2, int(n * phi / 2pi) + 1) spans. Arithmetic
+/// order is the retired Python `preview._center_arc_preview`.
+fn arc_about(center: Point, start: Point, cursor: Point, z: Point, n: usize) -> Vec<Vec<Point>> {
+    let tau = 2.0 * PI;
+    let d0 = sub(start, center);
+    let k = dot(d0, z);
+    let d0: Point = std::array::from_fn(|i| d0[i] - k * z[i]);
+    let r = py_length(d0);
+    if r <= 1e-12 {
+        return vec![];
+    }
+    let u = d0.map(|c| c / r);
+    let v = cross(z, u);
+    let de = sub(cursor, center);
+    let phi = py_mod(dot(de, v).atan2(dot(de, u)), tau);
+    if phi <= 1e-9 {
+        return vec![vec![center, start]];
+    }
+    let spans = 2.max((n as f64 * phi / tau) as usize + 1);
+    vec![(0..=spans)
+        .map(|j| {
+            let a = phi * j as f64 / spans as f64;
+            let (c, s) = (a.cos(), a.sin());
+            std::array::from_fn(|i| center[i] + r * (c * u[i] + s * v[i]))
+        })
+        .collect()]
+}
 /// Operations: 1 circle, 2 ring, 3 polygon, 4 picked ellipse, 5 ellipsoid,
-/// 6 rectangle in host callback coordinates. `flags` is inscribed/stage count.
+/// 6 rectangle in host callback coordinates, 7 three-point arc, 8 centre arc.
+/// `flags` is inscribed/stage count.
 pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>>, i32> {
     let expected = match op {
         1 | 2 => 10,
@@ -71,6 +172,8 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         4 => 12,
         5 => 13,
         6 => 6,
+        7 => 9,
+        8 => 12,
         _ => return Err(-2),
     };
     if d.len() != expected || !d.iter().all(|v| v.is_finite()) {
@@ -79,7 +182,7 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
     if op != 6 && !(1..=MAX_SEGMENTS).contains(&n) {
         return Err(-2);
     }
-    if (matches!(op, 1 | 2 | 6) && flags != 0) || (op == 6 && n != 0) {
+    if (matches!(op, 1 | 2 | 6..=8) && flags != 0) || (op == 6 && n != 0) {
         return Err(-2);
     }
     let c = point(d, 0);
@@ -188,6 +291,8 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
                 [c[0], c[1], b[2]],
             ]]
         }
+        7 => arc_through(c, point(d, 3), point(d, 6), n),
+        8 => arc_about(c, point(d, 3), point(d, 6), point(d, 9), n),
         _ => unreachable!(),
     };
     if rows.iter().flatten().flatten().any(|v| !v.is_finite()) {

@@ -751,104 +751,22 @@ def preview_cone(args, cursor, plane):
 
 
 def _arc_polyline(start, end, through, segments=CIRCLE_SEGMENTS):
-    """The arc through three world points, as a list of points (preview math).
-
-    This is pure preview geometry: the committed curve is built by
-    bridge.make_arc via rhino3dm. Here we find the circumcircle of the triangle
-    (start, through, end) and sample the arc from `start` to `end` that passes
-    through `through` -- which is exactly what the reference CAD application's default three-point arc
-    is. Returns [] when the points are degenerate (collinear / coincident), in
-    which case there is no arc to show.
-    """
-    def _cross(a, b):
-        return (a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0])
-
-    ab = _sub(end, start)
-    ac = _sub(through, start)
-    n = _cross(ab, ac)
-    nl = _length(n)
-    if nl < 1e-9:
-        return []                       # collinear: no arc
-    n = (n[0] / nl, n[1] / nl, n[2] / nl)
-    # an in-plane basis, u along start->end, v completing the right-hand frame
-    # (u was once ab / |ab x ac|, which is a unit vector only by coincidence)
-    L = _length(ab)
-    if L < 1e-12:
-        return []
-    u = (ab[0] / L, ab[1] / L, ab[2] / L)
-    v = _cross(n, u)
-    # circumcentre: solve for O in the plane with |O-A|==|O-B|==|O-C|.
-    # O = A + s*u + t*v. From |O-A|^2 == |O-B|^2:  -2*B.A' + |B|^2 ... in 2D
-    # in-plane coords (a=0), b=(L,0), c=(cx,cy): O=(L/2, (cx^2+cy^2-2*cx*L/2)/(2*cy))
-    cx = dot(ac, u)
-    cy = dot(ac, v)
-    if abs(cy) < 1e-9:
-        return []                       # degenerate in-plane
-    ox = L / 2.0
-    oy = (cx * cx + cy * cy - 2.0 * cx * (L / 2.0)) / (2.0 * cy)
-    O = (start[0] + u[0] * ox + v[0] * oy,
-         start[1] + u[1] * ox + v[1] * oy,
-         start[2] + u[2] * ox + v[2] * oy)
-    R = _length(_sub(start, O))
-    if R < 1e-9:
-        return []
-
-    def _angle(p):
-        d = _sub(p, O)
-        return math.atan2(dot(d, v), dot(d, u))
-
-    a0, a1, ac_ = _angle(start), _angle(end), _angle(through)
-
-    def _in_sweep(x, s, e):
-        sweep = (e - s) % (2.0 * math.pi)
-        pos = (x - s) % (2.0 * math.pi)
-        return pos <= sweep + 1e-9
-
-    # choose the sweep from a0 to a1 that contains the through-point's angle
-    if _in_sweep(ac_, a0, a1):
-        a_start, a_end, step_dir = a0, a1, +1
-    else:
-        a_start, a_end, step_dir = a0, a1, -1
-
-    def _at(angle):
-        c, s = math.cos(angle) * R, math.sin(angle) * R
-        return (O[0] + u[0] * c + v[0] * s,
-                O[1] + u[1] * c + v[1] * s,
-                O[2] + u[2] * c + v[2] * s)
-
-    # normalise the sweep to a positive fraction of the circle, then sample it
-    sweep = (a_end - a_start) % (2.0 * math.pi)
-    if step_dir < 0:
-        sweep = 2.0 * math.pi - sweep
-        sweep = sweep % (2.0 * math.pi)
-    pts = []
-    for i in range(segments + 1):
-        t = i / segments * sweep
-        pts.append(_at(a_start + step_dir * t))
-    return pts
+    """The arc from `start` to `end` through `through` (pure_core sampler op 7), or []
+    when the points are collinear/coincident. Display only: the committed curve is
+    bridge.make_arc."""
+    from .native_preview import arc_through
+    return arc_through(start, end, through, segments)
 
 
 def _center_arc_preview(center, start, cursor, plane):
     """The counter-clockwise arc about `center` from `start` to the cursor's angle, in the
-    CPlane (as `ArcCmd._center_arc` builds it), plus the two construction lines."""
-    z = tuple(plane.zaxis)
-    d0 = _sub(start, center)
-    d0 = tuple(d0[i] - dot(d0, z) * z[i] for i in range(3))
-    r = _length(d0)
-    if r <= 1e-12:
+    CPlane (as `ArcCmd._center_arc` builds it), plus the two construction lines. The arc
+    is pure_core sampler op 8; the construction lines keep the host pick objects."""
+    from .native_preview import arc_about
+    arc = arc_about(center, start, cursor, plane.zaxis, CIRCLE_SEGMENTS)
+    if arc is None:
         return []
-    u = tuple(c / r for c in d0)
-    v = _cross3(z, u)
-    de = _sub(cursor, center)
-    phi = math.atan2(dot(de, v), dot(de, u)) % (2 * math.pi)
-    if phi <= 1e-9:
-        return [[center, start]]
-    n = max(2, int(CIRCLE_SEGMENTS * phi / (2 * math.pi)) + 1)
-    arc = [tuple(center[i] + r * (math.cos(phi * k / n) * u[i] + math.sin(phi * k / n) * v[i])
-                 for i in range(3)) for k in range(n + 1)]
-    return [arc, [center, start], [center, tuple(cursor)]]
+    return [arc, [center, start], [center, tuple(cursor)]] if arc else [[center, start]]
 
 
 def preview_arc(args, cursor, plane, cmd=None):

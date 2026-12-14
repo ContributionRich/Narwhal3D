@@ -218,7 +218,7 @@ def _sample(op, data, segments, flags=0):
     values = array.array("d", data)
     # Buffer sizing is host marshalling, not sampling. Bound before allocating.
     capacity = (15 if op == 6 else (n + 1) * 9 if op == 5 else
-                (n + 1) * 3 + 6 if op == 4 else (n + 1) * 3)
+                (n + 1) * 3 + 6 if op == 4 else (n + 2) * 3 if op == 8 else (n + 1) * 3)
     output = array.array("d", bytes(capacity * 8))
     meta = Metadata()
     code = fn(op, (C.c_double * len(values)).from_buffer(values), len(values),
@@ -263,6 +263,21 @@ def rectangle(plane, corner, opposite):
     other = _point(plane.from_world(opposite))
     local = _sample(6, first + other[:2] + first[2:], 0)[0]
     return [plane.to_world(*p) for p in local]
+
+
+def arc_through(start, end, through, segments):
+    """Three-point arc samples, or [] when the points are collinear/coincident."""
+    rows = _sample(7, _point(start) + _point(end) + _point(through), segments)
+    return rows[0] if rows else []
+
+
+def arc_about(center, start, cursor, zaxis, segments):
+    """CCW arc about `center` from `start` to the cursor angle: None (zero radius),
+    [] (zero sweep: draw only the radius line) or the arc samples."""
+    rows = _sample(8, _point(center) + _point(start) + _point(cursor) + _point(zaxis), segments)
+    if not rows:
+        return None
+    return [] if len(rows[0]) == 2 else rows[0]
 
 
 def picked_ellipse(points, cursor, segments):
