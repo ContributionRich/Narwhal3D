@@ -25,6 +25,7 @@ _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
+_Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
 
@@ -681,6 +682,24 @@ int main(void) {
     CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_POLYGON);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
+    /* Mode families (#729/#730): HideSwap hides the visible row, shows the hidden one. */
+    const uint8_t mp_modes[3] = {0, 1, 2};
+    uint8_t mp_new[3] = {9, 9, 9};
+    char mp_message[64];
+    NcModePlanRequest mp;
+    memset(&mp, 0, sizeof mp);
+    mp.version = NC_ABI_VERSION;
+    mp.size = sizeof mp;
+    mp.operation = NC_MODE_PLAN_HIDE_SWAP;
+    mp.phase = NC_MODE_PLAN_BEGIN;
+    mp.modes = mp_modes;
+    mp.count = 3;
+    mp.new_modes = mp_new;
+    mp.message = (uint8_t *)mp_message;
+    mp.message_capacity = sizeof mp_message;
+    CHECK(nc_mode_plan(&mp) == NC_OK && mp.outcome == NC_MODE_PLAN_READY && mp.changed == 2);
+    CHECK(mp_new[0] == 1 && mp_new[1] == 0 && mp_new[2] == 2);
+    CHECK(mp.message_len == 30 && memcmp(mp_message, "Hid 1 object, showed 1 object.", 30) == 0);
     puts("command-core C ABI witness: ok");
     return 0;
 }

@@ -3718,19 +3718,26 @@
         "LockSwapCmd"
       ],
       "bytes": 2987,
-      "native_replacement": "native/command_core/src/other_commands/mode_swaps.rs other_commands::mode_swaps::v1::Session",
-      "status": "twin",
-      "reachable": "production HideSwap and LockSwap still execute _SwapModeCmd.execute in narwhal3d/commands.py; the offline Rust v1::Session foundation is not yet activated in runtime dispatch",
+      "native_replacement": "native/command_core/src/other_commands/mode_plan.rs nc_mode_plan (drives other_commands::mode_swaps::v1::Session)",
+      "status": "retired",
+      "reachable": "none: HideSwap/LockSwap always call native_command.mode_plan; Python only snapshots Mode bytes, writes the planned modes after note_change (one Undo record) and prints the native message; a refused plan raises CommandError by name",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_mode_swaps.rs"
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_mode_swaps.rs",
+          "native/command_core/tests/abi.c",
+          "spike/test_visibility.py"
         ],
         "mutants": [
-          "native/command_core/src/other_commands/mode_swaps.rs target_mode (HideSwap, Locked) => Some(Hidden): hide_swap_abc_identical_names_excludes_locked_and_is_involution and zero_eligible_objects_produces_no_change_and_no_plan RED"
+          "native/command_core/src/other_commands/mode_swaps.rs target_mode (HideSwap, Locked) => Some(Hidden): hide_swap_abc_identical_names_excludes_locked_and_is_involution and zero_eligible_objects_produces_no_change_and_no_plan RED",
+          "native/command_core/src/other_commands/mode_plan.rs swap direction count (new == b -> new != b): hide_swap_swaps_both_directions_and_leaves_locked_alone, lock_swap_swaps_both_directions_and_leaves_hidden_alone, swap_single_direction_counts RED; restored GREEN",
+          "narwhal3d/commands.py _NativeModeCmd write guard (mode != old -> mode == old): spike/test_visibility.py 14 checks RED; restored GREEN"
         ]
       },
       "issue": 729,
-      "note": "Offline Rust v1::Session and PlanV1 planning foundation for HideSwap/LockSwap (#729). Runtime activation, host Undo/reload qualification, and Python retirement are deferred to a follow-up activation PR."
+      "note": "Gate 32 B10 inline retirement: the Python decision bodies of _SwapModeCmd.execute, HideSwapCmd._message and LockSwapCmd._message (and _plural) were deleted; the classes remain as the host boundary. bytes MEASURED at a422ed51. Wording (OURS, unmeasured) moved to Rust unchanged.",
+      "native_adapter": "narwhal3d/native_command.py",
+      "inline": true
     },
     {
       "id": "preview-truncatedcone-frustum-wire",
@@ -4139,7 +4146,7 @@
       "issue": 750,
       "note": "Inline retirement: deleted the untapered ExtrudeCrv Python height/shift/connector and direction-pick packet builder inside preview_extrudecrv; host wrapper remains for curve resolution, bridge.sample_curve_xyz, and the separately scoped tapered preview branch."
     },
-   {
+    {
       "id": "display-loops-plane-basis-projection",
       "python_file": "narwhal3d/tessellate.py",
       "symbols": [
@@ -4164,7 +4171,7 @@
       "note": "Inline retirement: deleted the Python plane-basis normalization/cross-product body and bulk loop projection body from narwhal3d/tessellate.py::plane_basis and project_to_plane; thin calls remain to route callers through narwhal3d/native_tessellate.py, preserving the OURS zero-normal compatibility basis ((1,0,0),(0,1,0)) in Rust.",
       "inline": true
     },
-   {
+    {
       "id": "display-piece-needs",
       "python_file": "narwhal3d/tessellate.py",
       "symbols": [
@@ -4189,7 +4196,7 @@
       "issue": 754,
       "note": "Deleted _turn and the Python numeric bodies of piece_needs and piece_segments_for in narwhal3d/tessellate.py (-3190 bytes); thin delegation wrappers remain for bridge._edge_display_segments and host callers."
     },
-   {
+    {
       "id": "extrusion-display-canonical-frame",
       "python_file": "narwhal3d/bridge.py",
       "symbols": [
@@ -4731,18 +4738,23 @@
         "UnlockSelectedCmd"
       ],
       "bytes": 3227,
-      "native_adapter": null,
-      "native_replacement": "native/command_core/src/other_commands/selected_modes.rs other_commands::selected_modes::v1::Session",
-      "status": "twin",
-      "reachable": "all production ShowSelected and UnlockSelected runs execute Python until separately qualified runtime activation binds this offline V1 session",
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/other_commands/mode_plan.rs nc_mode_plan (drives other_commands::selected_modes::v1::Session and answers its ResolveStateSelection service from the same snapshot)",
+      "status": "retired",
+      "reachable": "none: ShowSelected/UnlockSelected begin and execute always call native_command.mode_plan (BEGIN with the preselection, CONFIRM with the prompt selection); Python only maps names to rows and writes the planned modes",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_selected_modes.rs"
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_selected_modes.rs",
+          "spike/test_visibility.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/command_core/src/other_commands/mode_plan.rs selected patch target MODE_NORMAL -> MODE_LOCKED: 3 Rust tests (confirm_releases_only_the_named_objects_in_state, a_preselection_in_the_state_runs_at_once_only_on_that_object, rows_sharing_a_name_are_decided_from_their_own_mode) and spike/test_visibility.py 4 checks RED; restored GREEN"
+        ]
       },
       "issue": 730,
-      "note": "Offline native V1 session foundation landed for #730; production command ID allocation, Executor::Native activation, host dispatch wiring, and Python retirement remain deferred."
+      "note": "Gate 32 B10 inline retirement: the Python eligibility, preselection admission, no-hidden early exit and message bodies of _SelectedStateCmd/ShowSelectedCmd/UnlockSelectedCmd and _VisibilityCmd._mode_of were deleted. OURS: rows sharing a name are now decided from their own Mode (Python decided by the first object of the name and wrote every object of it).",
+      "inline": true
     },
     {
       "id": "history-commands-admission-consent",

@@ -525,3 +525,29 @@ def select_objects(command, rows, before, groups=(), args=()):
 def selection_report(command, rows, before, wanted, found):
     """The report line for what the command added, or None when it prints nothing."""
     return _selection(_lib().nc_selection_report, command, rows, before, wanted, found)[2]
+
+
+# Mode families (#729/#730), decided in native/command_core/src/other_commands/mode_plan.rs.
+MODE_HIDE_SWAP, MODE_LOCK_SWAP, MODE_SHOW_SELECTED, MODE_UNLOCK_SELECTED = 1, 2, 3, 4
+MODE_BEGIN, MODE_CONFIRM, MODE_READY, MODE_PROMPT = 0, 1, 0, 2
+_P = ctypes.c_void_p
+
+
+class _ModePlan(ctypes.Structure):
+    _fields_ = [(n, t) for n, t in zip(
+        "version size operation phase modes count targets target_count new_modes outcome changed "
+        "message message_capacity message_len".split(),
+        (_U32, _U32, _U32, _U32, _P, _SIZE, _P, _SIZE, _P, _U32, _U32, _P, _SIZE, _SIZE))]
+
+
+def mode_plan(operation, phase, modes, targets=()):
+    """`(outcome, new modes, message)` over `modes` (one Mode int per object row)."""
+    rows, picks = (ctypes.c_uint8 * len(modes))(*modes), (_U32 * len(targets))(*targets)
+    out, text = (ctypes.c_uint8 * len(modes))(), (ctypes.c_uint8 * 256)()
+    record = _ModePlan(ABI, ctypes.sizeof(_ModePlan), operation, phase, ctypes.addressof(rows), len(modes),
+                       ctypes.addressof(picks), len(targets), ctypes.addressof(out), 0, 0,
+                       ctypes.addressof(text), 256, 0)
+    status = _lib().nc_mode_plan(ctypes.byref(record))
+    if status:
+        raise CommandError(f"native mode plan failed ({status})")
+    return record.outcome, list(out), bytes(text[:record.message_len]).decode("utf-8")

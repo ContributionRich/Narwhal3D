@@ -15096,17 +15096,6 @@ class _VisibilityCmd(_NativeEffectCommand, Command):
     def _new(self):
         return self._new_mode
 
-    def _mode_of(self, ctx, name):
-        """The Mode of the first file object named `name` (or None if absent).
-
-        The selected-objects forms  use this to scope the selection to
-        the objects that are actually in the state the command acts on -- the
-        same scoping the all-objects `Show`/`Unlock` apply to the whole document.
-        """
-        for fobj in _objects_named(ctx, name):
-            return fobj.Attributes.Mode
-        return None
-
     def _message(self, names):
         raise NotImplementedError
 
@@ -15264,8 +15253,36 @@ class UnlockCmd(_VisibilityCmd):
         return _counted_message("Unlocking", len(names), "object")
 
 
-class _SelectedStateCmd(_VisibilityCmd):
-    """ShowSelected / UnlockSelected: PROMPT for the objects in `_from_mode`.
+class _NativeModeCmd(Command):
+    """Mode families decided in native/command_core (`nc_mode_plan`, #729/#730).
+
+    Python only reads each object's Mode, maps names to rows, writes the planned modes
+    after `note_change` (one Undo step) and prints the native message. Only `Mode` is
+    written: IDs, geometry, names, layers, groups and the selection are untouched.
+    """
+
+    records_undo = True
+    _operation = None
+
+    def _plan(self, ctx, phase, names=()):
+        rows = list(ctx.model.file.Objects)
+        modes = [int(f.Attributes.Mode) for f in rows]
+        wanted = {(n or "").lower() for n in names}   # rows named at the prompt / preselected
+        picks = [i for i, f in enumerate(rows) if (f.Attributes.Name or "").lower() in wanted]
+        outcome, new, message = native_command.mode_plan(self._operation, phase, modes, picks)
+        if outcome == native_command.MODE_READY:
+            def work():
+                ctx.note_change(self.name)
+                for fobj, old, mode in zip(rows, modes, new):
+                    if mode != old:
+                        fobj.Attributes.Mode = r3.ObjectMode(mode)
+                return message, True
+            return outcome, work
+        return outcome, lambda: (message or None, True)
+
+
+class _SelectedStateCmd(_NativeModeCmd):
+    """ShowSelected / UnlockSelected: PROMPT for the objects in the source state.
 
     MEASURED (research_all_13 notes 070, 161, 182): the reference CAD application opens its selection prompt
     even while a visible/unlocked object is selected -- that selection does not answer
@@ -15278,32 +15295,21 @@ class _SelectedStateCmd(_VisibilityCmd):
     re-pick), so a preselection that DOES hold hidden/locked objects still runs at once.
     """
 
-    _from_mode = None
-    _none_in_document = None
     cancel_on_empty_set = True
     silent_empty_cancel = True
 
-    def _in_state(self, ctx, names):
-        return [n for n in names if self._mode_of(ctx, n) == self._from_mode]
-
     def begin(self, ctx):
-        if self._none_in_document is not None and not any(
-                f.Attributes.Mode == self._from_mode for f in ctx.model.file.Objects):
-            return self._none_in_document, True
         getter = getattr(ctx, "selected_objects", None)
         picked = [o.name for o in (getter() or [])] if callable(getter) else []
-        if self._in_state(ctx, picked):
-            self.args = [picked]
-            self.step_index = len(self.steps)
-            return self._recorded(ctx, lambda: self.execute(ctx))
-        return None, False
+        outcome, work = self._plan(ctx, native_command.MODE_BEGIN, picked)
+        if outcome == native_command.MODE_PROMPT:
+            return None, False
+        self.step_index = len(self.steps)
+        return self._recorded(ctx, work) if outcome == native_command.MODE_READY else work()
 
-    def _targets(self, ctx):
-        if self.args:
-            names = list(self.args[0])
-        else:
-            names = [ob.name for ob in ctx.selected_objects()]
-        return self._in_state(ctx, names), None
+    def execute(self, ctx):
+        names = list(self.args[0]) if self.args else [ob.name for ob in ctx.selected_objects()]
+        return self._plan(ctx, native_command.MODE_CONFIRM, names)[1]()
 
 
 class ShowSelectedCmd(_SelectedStateCmd):
@@ -15317,12 +15323,7 @@ class ShowSelectedCmd(_SelectedStateCmd):
     name = "ShowSelected"
     description = "Show the selected hidden objects."
     steps = [("Select objects to show:", OBJECTS_MULTI)]
-    _new_mode = r3.ObjectMode.Normal
-    _from_mode = r3.ObjectMode.Hidden
-    _none_in_document = NO_HIDDEN_MESSAGE
-
-    def _message(self, names):
-        return f"Showed {len(names)} object{'s' if len(names) != 1 else ''}"
+    _operation = native_command.MODE_SHOW_SELECTED
 
 
 class UnlockSelectedCmd(_SelectedStateCmd):
@@ -15335,68 +15336,24 @@ class UnlockSelectedCmd(_SelectedStateCmd):
     name = "UnlockSelected"
     description = "Unlock the selected locked objects."
     steps = [("Select objects to unlock:", OBJECTS_MULTI)]
-    _new_mode = r3.ObjectMode.Normal
-    _from_mode = r3.ObjectMode.Locked
-
-    def _message(self, names):
-        return f"Unlocked {len(names)} object{'s' if len(names) != 1 else ''}"
+    _operation = native_command.MODE_UNLOCK_SELECTED
 
 
-def _plural(count, noun):
-    return f"{count} {noun}{'s' if count != 1 else ''}"
-
-
-class _SwapModeCmd(Command):
-    """HideSwap / LockSwap: exchange two `Mode` states across the whole document.
-
-    Zero-prompt and document-driven like `Show`/`Unlock`. Every object in `_mode_a`
-    goes to `_mode_b` and every object in `_mode_b` goes to `_mode_a`; objects in any
-    other Mode are left alone. It walks the file objects themselves, not names, so
-    two objects sharing a name are each swapped from their own state. Only `Mode` is
-    written: IDs, geometry, names, layers, groups and the selection are untouched.
-    `Mode` is in the undo snapshot, so the whole swap is one Undo step.
-    """
+class _SwapModeCmd(_NativeModeCmd):
+    """HideSwap / LockSwap: exchange two `Mode` states across the whole document."""
 
     steps = []
-    records_undo = True        # a Mode change is a document change
-    _mode_a = None
-    _mode_b = None
-    _empty_message = None
-
-    def _message(self, to_b, to_a):
-        raise NotImplementedError
 
     def execute(self, ctx):
-        a, b = self._mode_a, self._mode_b
-        to_b = [f for f in ctx.model.file.Objects if f.Attributes.Mode == a]
-        to_a = [f for f in ctx.model.file.Objects if f.Attributes.Mode == b]
-        if not to_b and not to_a:
-            return self._empty_message, True
-        ctx.note_change(self.name)
-        for fobj in to_b:
-            fobj.Attributes.Mode = b
-        for fobj in to_a:
-            fobj.Attributes.Mode = a
-        return self._message(len(to_b), len(to_a)), True
+        return self._plan(ctx, native_command.MODE_BEGIN)[1]()
 
 
 class HideSwapCmd(_SwapModeCmd):
-    """`HideSwap` -- hide every visible object and show every hidden one.
-
-    Locked objects stay Locked: they are neither Normal nor Hidden, so the swap
-    does not see them.
-    """
+    """`HideSwap` -- hide every visible object and show every hidden one (Locked stay)."""
 
     name = "HideSwap"
     description = "Hide the visible objects and show the hidden ones."
-    _mode_a = r3.ObjectMode.Normal
-    _mode_b = r3.ObjectMode.Hidden
-    # OURS: the reference CAD application's wording was not measured.
-    _empty_message = "No visible or hidden objects to swap."
-
-    def _message(self, to_b, to_a):
-        # OURS: wording not measured.
-        return f"Hid {_plural(to_b, 'object')}, showed {_plural(to_a, 'object')}."
+    _operation = native_command.MODE_HIDE_SWAP
 
 
 class LockSwapCmd(_SwapModeCmd):
@@ -15405,20 +15362,12 @@ class LockSwapCmd(_SwapModeCmd):
     Hidden objects stay Hidden. Viewport pickability follows the document: the
     pickers re-read `Mode` through `ui._locked_names_cached` and
     `ui.sync_locked_selectability`, keyed on the document state this recorded
-    command moves, so a newly locked object stops being pickable and a newly
-    unlocked one becomes pickable on the next click without extra work here.
+    command moves.
     """
 
     name = "LockSwap"
     description = "Lock the unlocked objects and unlock the locked ones."
-    _mode_a = r3.ObjectMode.Normal
-    _mode_b = r3.ObjectMode.Locked
-    # OURS: the reference CAD application's wording was not measured.
-    _empty_message = "No unlocked or locked objects to swap."
-
-    def _message(self, to_b, to_a):
-        # OURS: wording not measured.
-        return f"Locked {_plural(to_b, 'object')}, unlocked {_plural(to_a, 'object')}."
+    _operation = native_command.MODE_LOCK_SWAP
 
 
 class IsolateCmd(Command):

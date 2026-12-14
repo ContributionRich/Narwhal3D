@@ -276,6 +276,25 @@ family adds its variant with exactly this value and removes its rows from
 
 The next free values are command 27 and effect kind 29.
 
+## Mode families: `nc_mode_plan` (#729, #730)
+
+`HideSwap`, `LockSwap`, `ShowSelected` and `UnlockSelected` are decided natively by one
+stateless export over a snapshot of object modes (`src/other_commands/mode_plan.rs`). It
+drives the V1 sessions in `other_commands/mode_swaps.rs` and `other_commands/selected_modes.rs`
+and answers the selected forms' resolution service from the same snapshot. The host reads
+each object's Mode, maps names to rows, writes the planned modes after `note_change` (one
+Undo record) and prints the returned message. These commands take no `NC_COMMAND` ID.
+
+| call | result |
+|---|---|
+| swap, BEGIN | READY (both directions at once; the third state and other modes untouched), or NO_CHANGE "No visible or hidden objects to swap." / "No unlocked or locked objects to swap." |
+| ShowSelected BEGIN, nothing hidden | NO_CHANGE "No objects are hidden." (no prompt) |
+| selected BEGIN, a preselected row in the state | READY on those rows only, "Showed n object(s)" / "Unlocked n object(s)" |
+| selected BEGIN, otherwise | PROMPT |
+| selected CONFIRM | READY on the chosen rows in the state, or silent NO_CHANGE |
+
+Rows sharing a display name are each decided from their own Mode (OURS).
+
 ## `Rectangle` modes (#320, #556, #564)
 
 All six Rectangle options run natively (`src/rectangle.rs`): the default corners,

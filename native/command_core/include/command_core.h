@@ -566,6 +566,42 @@ typedef struct {
 int32_t nc_selection_compute(NcSelectionRequest *request);
 int32_t nc_selection_report(NcSelectionRequest *request);
 
+/* Mode families (#729 HideSwap/LockSwap, #730 ShowSelected/UnlockSelected): one
+ * decision over a snapshot of object modes (0 Normal, 1 Hidden, 2 Locked; any other
+ * byte never changes). `targets` are snapshot rows: the preselection at BEGIN, the
+ * prompt's objects at CONFIRM (selected forms only). On NC_OK `outcome` is READY
+ * (`new_modes` holds every row's Mode, `changed` rows differ), NO_CHANGE (no Undo
+ * record; an empty message is silent) or PROMPT (open the selection prompt). On
+ * NC_CAPACITY only message_len is written. NC_MALFORMED writes nothing. */
+#define NC_MODE_PLAN_HIDE_SWAP 1u
+#define NC_MODE_PLAN_LOCK_SWAP 2u
+#define NC_MODE_PLAN_SHOW_SELECTED 3u
+#define NC_MODE_PLAN_UNLOCK_SELECTED 4u
+#define NC_MODE_PLAN_BEGIN 0u
+#define NC_MODE_PLAN_CONFIRM 1u
+#define NC_MODE_PLAN_READY 0u
+#define NC_MODE_PLAN_NO_CHANGE 1u
+#define NC_MODE_PLAN_PROMPT 2u
+
+typedef struct NcModePlanRequest {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t phase;
+    const uint8_t *modes;
+    size_t count;
+    const uint32_t *targets;
+    size_t target_count;
+    uint8_t *new_modes;
+    uint32_t outcome;
+    uint32_t changed;
+    uint8_t *message;
+    size_t message_capacity;
+    size_t message_len;
+} NcModePlanRequest;
+
+int32_t nc_mode_plan(NcModePlanRequest *request);
+
 #ifdef __cplusplus
 }
 #endif
