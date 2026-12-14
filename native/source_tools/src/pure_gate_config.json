@@ -311,6 +311,7 @@
       "native/pure_core/tests/tween_golden.rs",
       "native/pure_core/tests/tween_v1.h",
       "native/pure_core/tests/vector23_api.h",
+      "native/pure_core/tests/pdf_import_golden.rs",
       "native/pure_core/tests/vector23_golden.rs",
       "native/pure_core/tests/fixtures/catenary_numeric_windows_msvc.txt",
       "native/pure_core/tests/fixtures/catenary_host_windows_msvc.txt",
