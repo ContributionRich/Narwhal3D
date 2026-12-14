@@ -69,7 +69,7 @@ EXPECTED_MENUS = [
     "Transform", "Analyze", "Render", "Tools", "Window", "Help",
 ]
 EXPECTED_RUNNABLE_COUNTS = {
-    "File": 8,
+    "File": 9,
     "Edit": 52,
     "View": 15,
     "Curve": 48,
@@ -86,7 +86,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Help": 2,
 }
 EXPECTED_TODO_COUNTS = {
-    "File": 10,
+    "File": 9,
     "Edit": 37,
     "View": 59,
     "Curve": 32,
@@ -103,7 +103,7 @@ EXPECTED_TODO_COUNTS = {
     "Help": 5,
 }
 EXPECTED_SERVICE_TODOS = {
-    "revert", "savesmall", "incrementalsave", "saveastemplate", "insert",
+    "revert", "savesmall", "saveastemplate", "insert",
     "importfromfile", "exportwithorigin", "worksession", "documentnotes",
     "gettingstarted", "inputreference", "onlinedocumentation", "showbugreport",
     "aboutnarwhal3d",

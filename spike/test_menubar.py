@@ -59,7 +59,7 @@ EXPECTED_MENUS = (
     "Transform", "Analyze", "Render", "Tools", "Window", "Help",
 )
 EXPECTED_RUNNABLE_COUNTS = {
-    "File": 8,
+    "File": 9,
     "Edit": 52,
     "View": 15,
     "Curve": 48,
@@ -76,7 +76,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Help": 2,
 }
 EXPECTED_SERVICE_TODOS = frozenset({
-    "revert", "savesmall", "incrementalsave", "saveastemplate", "insert",
+    "revert", "savesmall", "saveastemplate", "insert",
     "importfromfile", "exportwithorigin", "worksession", "documentnotes",
     "gettingstarted", "inputreference", "onlinedocumentation", "showbugreport",
     "aboutnarwhal3d",

@@ -491,6 +491,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/transform_normal.rs",
             "native/pure_core/src/tween.rs",
             "native/pure_core/src/user_text_policy.rs",
+            "native/pure_core/src/incremental_save.rs",
             "native/pure_core/src/vector_export.rs",
             "native/pure_core/src/print2d.rs",
             "native/pure_core/src/preview_compute_srfpt.rs",
