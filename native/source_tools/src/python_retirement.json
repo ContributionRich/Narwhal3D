@@ -3890,6 +3890,31 @@
       },
       "issue": 385,
       "note": "Deleted the four Python gesture-policy twins from narwhal3d/select.py; select.py keeps the WINDOW/CROSSING/REPLACE/ADD/REMOVE vocabulary and apply(). Their MEASURED provenance moved to the Rust doc comments."
+    },
+    {
+      "id": "layers-panel-layout-filter-interaction",
+      "python_file": "narwhal3d/rightpanel.py",
+      "symbols": [
+        "name_column_width",
+        "title_buttons"
+      ],
+      "bytes": 10847,
+      "inline": true,
+      "native_adapter": "narwhal3d/native_layers_panel.py",
+      "native_replacement": "native/ui_core/src/layers_panel.rs narwhal_ui_layers_panel_layout / _hit / _filter / _interact",
+      "status": "retired",
+      "reachable": "none: Layers panel column layout, scroll bounds, hit tests, casefold filter and click/rename/search interaction route through native_layers_panel, which raises when ui_core layers-panel ABI 1 is unavailable",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/layers_panel_tests.rs",
+          "spike/test_rightpanel.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/layers_panel.rs drop the U+1F80 full-casefold row: casefold_matches_full_default_case_folding RED; restored GREEN"
+        ]
+      },
+      "issue": 374,
+      "note": "Deleted the Python layout arithmetic in rightpanel.py (name_column_width, title_buttons bodies) and the inline layer click/scroll/search/filter bodies in ui.py (layer_panel_click, layer_search_focus, layer rename keys); the hosts keep only Blender drawing and document glue."
     }
   ]
 }

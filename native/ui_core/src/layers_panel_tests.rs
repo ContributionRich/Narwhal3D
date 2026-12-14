@@ -101,6 +101,24 @@ fn independent_filter_case_unicode_and_nested_paths() {
     assert_eq!(casefold_str("ς"), "σ");
 }
 
+/// Literal Python `str.casefold()` values (CPython 3.13, Unicode 15.1) for code points a
+/// hand-picked exception list plus `to_lowercase` gets wrong.
+#[test]
+fn casefold_matches_full_default_case_folding() {
+    // Greek iota-subscript expansions: U+1F80 -> U+1F00 U+03B9, U+1FBC -> U+03B1 U+03B9.
+    assert_eq!(casefold_str("\u{1F80}"), "\u{1F00}\u{3B9}");
+    assert_eq!(casefold_str("\u{1FBC}"), "\u{3B1}\u{3B9}");
+    // Combining ypogegrammeni folds to iota.
+    assert_eq!(casefold_str("\u{345}"), "\u{3B9}");
+    // Cherokee folds to the UPPERCASE block, the opposite of to_lowercase.
+    assert_eq!(casefold_str("\u{AB70}"), "\u{13A0}");
+    assert_eq!(casefold_str("\u{13A0}"), "\u{13A0}");
+    assert_eq!(casefold_str("\u{1E9E}"), "ss");
+    let names = ["\u{1F08}\u{345}LAYER", "\u{13A0}x"];
+    assert_eq!(filter_layer_indices(&names, "\u{1F80}layer"), vec![0]);
+    assert_eq!(filter_layer_indices(&names, "\u{AB70}X"), vec![1]);
+}
+
 #[test]
 fn independent_rename_and_search_key_state_machines() {
     // Inactive state ignores all keys.
