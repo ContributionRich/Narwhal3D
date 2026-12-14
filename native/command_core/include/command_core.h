@@ -41,7 +41,7 @@ extern "C" {
 #define NC_COMMAND_SHOW 5u    /* #234: no steps; every Hidden object */
 #define NC_COMMAND_UNLOCK 6u  /* #234: no steps; every Locked object */
 #define NC_COMMAND_MOVE 7u    /* #234: set, from, to; Vertical implemented */
-#define NC_COMMAND_LINE 8u    /* #219: start, end, BothSides; other modes are the host's (NC_UNSUPPORTED) */
+#define NC_COMMAND_LINE 8u    /* #219: start, end, BothSides, Vertical, Angled, FourPoint, Bisector; curve/surface modes are the host's (NC_UNSUPPORTED) */
 #define NC_COMMAND_COPY 9u    /* #224: set, from, repeated to; every option is the host's (NC_UNSUPPORTED) */
 #define NC_COMMAND_ROTATE 10u /* #225: set, centre, angle or two reference points; Copy and UseLastCenter native */
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy, Rigid, Enter factor native */
@@ -136,6 +136,19 @@ extern "C" {
 #define NC_POLYGON_FLAG_EDGE 2u
 #define NC_POLYGON_FLAG_STAR 4u
 #define NC_POLYGON_FLAG_FLIP 8u
+
+#define NC_LINE_MODE_PLAIN 0u
+#define NC_LINE_MODE_VERTICAL 1u
+#define NC_LINE_MODE_ANGLED 2u
+#define NC_LINE_MODE_FOUR_POINT 3u
+#define NC_LINE_MODE_BISECTOR 4u
+
+#define NC_LINE_FLAG_BOTH_SIDES 1u
+#define NC_LINE_FLAG_HAS_AXIS 2u
+
+#define NC_LINE_ARG_NONE 0u
+#define NC_LINE_ARG_POINT 1u
+#define NC_LINE_ARG_NUMBER 2u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
@@ -291,6 +304,21 @@ typedef struct {
     double points[2][3];
 } NcPolygonState;
 
+/* Read-only snapshot of live Line session state for host preview/axis-constraint glue (#219). */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index;
+    uint32_t pending_option;  /* 0 = none; otherwise 1 + option index */
+    uint32_t mode;            /* NC_LINE_MODE_* */
+    uint32_t flags;           /* NC_LINE_FLAG_* */
+    uint32_t arg_count;       /* 0..=4 */
+    uint32_t reserved;
+    uint32_t arg_kinds[4];    /* NC_LINE_ARG_* */
+    double args[4][3];        /* point xyz, or {number, 0, 0} for NC_LINE_ARG_NUMBER */
+    double axis_origin[3];    /* valid when NC_LINE_FLAG_HAS_AXIS is set */
+    double axis_dir[3];       /* valid when NC_LINE_FLAG_HAS_AXIS is set */
+} NcLineState;
+
 /* Caller-owned. Buffers may be NULL only with zero capacity. On NC_OK all output
  * fields are written: effect/effect_kind/effect_revision/point are zero unless
  * transition is NC_TRANSITION_EFFECT. */
@@ -329,6 +357,8 @@ int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
 /* Read-only snapshot of live Polygon session state (#321). NC_UNSUPPORTED for other commands. */
 int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
+/* Read-only snapshot of live Line session state (#219). NC_UNSUPPORTED for other commands. */
+int32_t nc_session_line_state(NcSession session, NcLineState *out);
 /* Set per-session Cylinder sticky (radius, height) defaults supplied by the host
  * (single source of truth while the host compatibility path exists, #488).
  * Values must be finite and positive (else NC_MALFORMED). Returns NC_STALE for

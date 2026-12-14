@@ -776,6 +776,7 @@ PURE_SUITES=(
     spike/test_array_linear_spacing.py
     spike/test_array_polar_partial_fill.py
     spike/test_line_modes.py
+    spike/test_line_native.py
     spike/test_pyramid_preview.py
     spike/test_solid_previews.py
     spike/test_primitive_modes.py

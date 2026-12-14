@@ -5315,6 +5315,61 @@
       },
       "issue": 0,
       "note": "Gate 32 B4 (A4 #2). Inline retirement: the Python bodies of layout, hit_tab, display_panel_layout and display_panel_hit (and the closed box test in ui.properties_details_button_at) were deleted; the names remain as ctypes adapters. bytes MEASURED as those four definitions at 383c7770. Outputs are identical including int/float typing (golden of 10 band and 7 Display layouts)."
+    },
+    {
+      "id": "line-command-modes-policy-methods",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LineCmd.on_option_set",
+        "LineCmd._sync_middle_prompt",
+        "LineCmd._normal"
+      ],
+      "bytes": 608,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/engine.rs Session::line_state / Session::line_with_mode / nc_session_line_state (CommandId::Line)",
+      "status": "retired",
+      "reachable": "none: Plain, BothSides, Vertical, Angled, FourPoint, and Bisector execute unconditionally in native/command_core and publish UI/preview/axis state via nc_session_line_state; Normal, Perpendicular, Tangent, and Extension hand off via NC_UNSUPPORTED to host curve/surface handlers backed by native_line_modes",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_line_native.py",
+          "spike/test_pure_core_line_modes.py"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs Session::line_state omits LINE_FLAG_HAS_AXIS: line_state_tracks_modes_args_and_axis_in_non_world_cplane (left flags=0, right flags=2) and 10 spike/test_line_native.py assertions RED, restored GREEN",
+          "narwhal3d/commands.py _NativeLineCmd._sync_native_state sets self.opt['BothSides'] = False: 3 spike/test_line_native.py BothSides parity assertions across Top/Front/Right RED, restored GREEN"
+        ]
+      },
+      "issue": 219,
+      "note": "Retired LineCmd.on_option_set, LineCmd._sync_middle_prompt, and LineCmd._normal into native/command_core Session::line_state and _NativeLineCmd._sync_native_state."
+    },
+    {
+      "id": "line-command-modes-inline-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LineCmd.on_mode",
+        "LineCmd._direction",
+        "LineCmd.execute"
+      ],
+      "inline": true,
+      "bytes": 2271,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/engine.rs Session::line_state / Session::line_with_mode / nc_session_line_state (CommandId::Line)",
+      "status": "retired",
+      "reachable": "none: Vertical, Angled, FourPoint, Bisector, and plain two-point/BothSides execution live exclusively in native/command_core; Python retains only host curve/surface compatibility branches (Normal, Perpendicular, Tangent, Extension) delegated via NC_UNSUPPORTED",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_line_native.py",
+          "spike/test_pure_core_line_modes.py"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs Session::line_state omits LINE_FLAG_HAS_AXIS: line_state_tracks_modes_args_and_axis_in_non_world_cplane and 10 spike/test_line_native.py assertions RED, restored GREEN",
+          "narwhal3d/commands.py _NativeLineCmd._sync_native_state sets self.opt['BothSides'] = False: 3 spike/test_line_native.py BothSides parity assertions across Top/Front/Right RED, restored GREEN"
+        ]
+      },
+      "issue": 219,
+      "note": "Inline retirement: removed Vertical, Angled, FourPoint, Bisector, and plain two-point/BothSides branches from LineCmd._MODE_STEPS (-575 B), LineCmd.on_mode (-184 B), LineCmd._direction (-1262 B), and LineCmd.execute (-250 B); only host curve/surface compatibility branches (Normal, Perpendicular, Tangent, Extension) remain in Python calling native_line_modes."
     }
   ]
 }

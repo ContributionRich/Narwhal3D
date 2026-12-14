@@ -2476,26 +2476,12 @@ def _curve_near(ctx, point):
 class LineCmd(Command):
     """`Line` -- the command behavior.
 
-    Built: `BothSides` ("Draws the object on both sides of the start point"), `Normal`,
-    `Vertical`, `Angled`, `FourPoint`, `Bisector`, `Perpendicular` (Point, PointOnCurve,
-    2Curves), `Tangent` (Point, PointOnCurve, 2Curves), and `Extension`.
-
-    MEASURED (research_all_13 note 082), all with typed points:
-
-    * prompts `Start of line` / `End of line`; with BothSides the first is `Middle of line`;
-    * Angled -- `Start of base line`, `End of base line`, `Pivot angle`, `End of line`:
-      the line leaves the base START at the pivot angle (in the CPlane, about its normal)
-      and the end pick is PROJECTED onto that direction (base 0->4x, 45 deg in Front,
-      end -> (1,0,1));
-    * FourPoint -- base start/end, `Start of line`, `End of line`: the line starts at
-      point 3 and runs along the base direction for the projection of point 4 (6 long);
-    * Bisector -- `Start of bisector line`, `Start of angle to bisect`, `End of angle to
-      bisect`, `End of line`: along the bisector of the angle, end projected onto it;
-    * a zero-length line re-prompts `End of line` with NO message.
-
-    The help adds "Pick the end of the line or type a length" for Bisector and Vertical,
-    so a typed number at these end prompts is a length (OURS for Angled / FourPoint /
-    Normal / Extension / PointOnCurve).
+    Plain two-point `Line`, `BothSides`, `Vertical`, `Angled`, `FourPoint`, and
+    `Bisector` run natively in `native/command_core` (`NC_COMMAND_LINE` /
+    `nc_session_line_state`), publishing active steps, defining args, `BothSides`,
+    and resolved constraint axes to host preview/UI consumers. Host curve/surface modes
+    (`Normal`, `Perpendicular`, `Tangent`, `Extension`) hand off via `NC_UNSUPPORTED`
+    to the compatibility path below (`native_line_modes`).
     """
 
     name = "Line"
@@ -2507,13 +2493,6 @@ class LineCmd(Command):
         # back to the CPlane perpendicular on straight/inflection points), then accepts a typed
         # length or picked end projected onto that normal.
         "Normal": [("Start of line:", POINT), ("End of line:", DISTANCE)],
-        "Vertical": [("Start of line:", POINT), ("End of line:", DISTANCE)],
-        "Angled": [("Start of base line:", POINT), ("End of base line:", POINT),
-                   ("Pivot angle:", NUMBER), ("End of line:", DISTANCE)],
-        "FourPoint": [("Start of base line:", POINT), ("End of base line:", POINT),
-                      ("Start of line:", POINT), ("End of line:", DISTANCE)],
-        "Bisector": [("Start of bisector line:", POINT), ("Start of angle to bisect:", POINT),
-                     ("End of angle to bisect:", POINT), ("End of line:", DISTANCE)],
         # OURS: Extension picks the curve end closer to the pick and extends along its
         # outward unit tangent by a typed length or projected end pick.
         "Extension": [("Select curve to extend:", POINT), ("End of line:", DISTANCE)],
@@ -2537,6 +2516,131 @@ class LineCmd(Command):
         opts.Option("Tangent", opts.MODE, help="Draws the line tangent from a curve."),
         opts.Option("Extension", opts.MODE, help="Extends a curve with a line."),
     )
+    _native = None
+    _native_prompt = None
+    _typed = None
+    _compat_mode = False
+    _native_axis = None
+
+    def _native_mode_names(self):
+        return {
+            native_command.LINE_MODE_PLAIN: None,
+            native_command.LINE_MODE_VERTICAL: "Vertical",
+            native_command.LINE_MODE_ANGLED: "Angled",
+            native_command.LINE_MODE_FOUR_POINT: "FourPoint",
+            native_command.LINE_MODE_BISECTOR: "Bisector",
+        }
+
+    def _native_mode_steps(self):
+        return {
+            native_command.LINE_MODE_PLAIN: [("Start of line:", POINT), ("End of line:", POINT)],
+            native_command.LINE_MODE_VERTICAL: [("Start of line:", POINT), ("End of line:", DISTANCE)],
+            native_command.LINE_MODE_ANGLED: [("Start of base line:", POINT), ("End of base line:", POINT),
+                                              ("Pivot angle:", NUMBER), ("End of line:", DISTANCE)],
+            native_command.LINE_MODE_FOUR_POINT: [("Start of base line:", POINT), ("End of base line:", POINT),
+                                                  ("Start of line:", POINT), ("End of line:", DISTANCE)],
+            native_command.LINE_MODE_BISECTOR: [("Start of bisector line:", POINT),
+                                                ("Start of angle to bisect:", POINT),
+                                                ("End of angle to bisect:", POINT),
+                                                ("End of line:", DISTANCE)],
+        }
+
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_LINE, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            self._native_prompt = self._native.first.prompt
+            self._typed = []
+            self._compat_mode = False
+            self._sync_native_state()
+        return self._native
+
+    def _sync_native_state(self):
+        st = self._native.line_state()
+        self.step_index = st.step_index
+        self.args = list(st.args)
+        self.pending_option = (
+            self.options[st.pending_option - 1]
+            if 0 < st.pending_option <= len(self.options) else None)
+        self.opt["BothSides"] = st.both_sides
+        mode_name = self._native_mode_names()[st.mode]
+        self._line_mode = mode_name
+        self._vertical = (mode_name == "Vertical")
+        self.mode = mode_name
+        self._active_mode = mode_name
+        self._native_axis = st.axis
+        steps = list(self._native_mode_steps()[st.mode])
+        if st.mode == native_command.LINE_MODE_PLAIN and st.both_sides:
+            steps[0] = ("Middle of line:", POINT)
+        self.steps = steps
+
+    def _reset_compat_state(self):
+        self.args = []
+        self.step_index = 0
+        self.steps = list(type(self).steps)
+        self.options = type(self).options
+        self.opt = opts.defaults(self.options)
+        self.pending_option = None
+        self.mode = None
+        self._active_mode = None
+        self._line_mode = None
+        self._vertical = False
+        self._native_axis = None
+        self._to_curve = None
+        self._curve_submode = None
+
+    @property
+    def prompt(self) -> str:
+        if self._native is not None:
+            return self._native_prompt
+        return super().prompt
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._session(ctx)
+        return None, False
+
+    def _feed(self, text: str, ctx):
+        if self._compat_mode:
+            return super()._feed(text, ctx)
+        session = self._session(ctx)
+        try:
+            reply = session.feed(
+                native_command.INPUT_TEXT, text, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+        except native_command.Unsupported:
+            session.close()
+            self._native = None
+            self._compat_mode = True
+            typed = list(self._typed or ())
+            self._reset_compat_state()
+            for line in typed:
+                super()._feed(line, ctx)
+            return super()._feed(text, ctx)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            self._typed.append(text)
+            self._sync_native_state()
+            return reply.message, False
+        try:
+            if reply.transition != native_command.EFFECT:
+                self._sync_native_state()
+                return reply.message or None, True
+            if reply.effect_kind != native_command.EFFECT_CREATE_LINE:
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+            p1, p2 = session.effect_points(reply)
+            geom = bridge.make_line(p1, p2)
+            _, display_name = ctx.add_geometry(geom, "Line")
+            done = session.resolve(
+                reply, native_command.APPLIED, _published_revision(ctx), display_name)
+            return done.message, True
+        finally:
+            session.close()
+            self._native = None
+            self._native_axis = None
 
     def on_mode(self, name, ctx):
         if name in ("Perpendicular", "Tangent"):
@@ -2576,64 +2680,29 @@ class LineCmd(Command):
                 return f"Line: {name} is chosen before the start point", False
             self.steps = list(self._MODE_STEPS[name])
             self._line_mode = name
-            self._vertical = name == "Vertical"
-            self._sync_middle_prompt()
-            if name == "Vertical":
-                return "Line: Vertical mode -- pick the start, then the end or a length.", False
+            self._vertical = False
             return None, False
         return super().on_mode(name, ctx)
 
-    def on_option_set(self, option, value, ctx):
-        if option.name == "BothSides":
-            self._sync_middle_prompt()
-        return super().on_option_set(option, value, ctx)
-
-    def _sync_middle_prompt(self):
-        # MEASURED: with BothSides the plain line's first prompt is "Middle of line".
-        if getattr(self, "_line_mode", None) is None and not self.args:
-            first = "Middle of line:" if self.opt.get("BothSides") else "Start of line:"
-            self.steps[0] = (first, POINT)
-
-    def _normal(self, ctx):
-        return tuple(float(c) for c in self._active_cplane(ctx).zaxis)
-
     def axis_constraint(self, plane, resolve=None):
         # Vertical: a click answering the end is projected onto the CPlane normal through
-        # the start ('s elevator constraint), not flattened onto the CPlane
-        if not getattr(self, "_vertical", False) or len(self.args) != 1 or plane is None:
-            return None
-        return (self.args[0], tuple(float(c) for c in plane.zaxis))
+        # the start ('s elevator constraint), not flattened onto the CPlane; Angled,
+        # FourPoint, and Bisector constrain to the native line_axis at End of line.
+        if getattr(self, "_vertical", False) and len(self.args) == 1 and plane is not None:
+            return (self.args[0], tuple(float(c) for c in plane.zaxis))
+        if self._native is not None:
+            return self._native_axis
+        return None
+
+    def _distance_base(self):
+        if getattr(self, "_native_axis", None) is not None:
+            return self._native_axis[0]
+        return super()._distance_base()
 
     def _direction(self, ctx):
-        """(origin, unit direction) of the line the END step measures along, or a refusal
-        string. Vertical: the CPlane normal; the others from the inputs so far."""
+        """(origin, unit direction) of the host-compat line modes (`Normal`, `Extension`)."""
         mode = getattr(self, "_line_mode", None)
         a = self.args
-        if mode == "Vertical":
-            return a[0], self._normal(ctx)
-        if mode in ("Angled", "FourPoint"):
-            base = cplane.normalize(_sub3(a[1], a[0]))
-            if base is None:
-                return "the base line has no length"
-            if mode == "FourPoint":
-                return a[2], base
-            n = self._normal(ctx)
-            t = math.radians(float(a[2]))
-            c, s = math.cos(t), math.sin(t)
-            k = cplane.dot(n, base)
-            cross = (n[1] * base[2] - n[2] * base[1], n[2] * base[0] - n[0] * base[2],
-                     n[0] * base[1] - n[1] * base[0])
-            d = tuple(base[i] * c + cross[i] * s + n[i] * k * (1.0 - c) for i in range(3))
-            return a[0], d
-        if mode == "Bisector":
-            u = cplane.normalize(_sub3(a[1], a[0]))
-            v = cplane.normalize(_sub3(a[2], a[0]))
-            if u is None or v is None:
-                return "an arm of the angle has no length"
-            d = cplane.normalize(tuple(u[i] + v[i] for i in range(3)))
-            if d is None:
-                return "a straight (180 degree) angle has no single bisector"  # OURS
-            return a[0], d
         if mode == "Normal":
             return self._resolve_normal(ctx, a[0])
         if mode == "Extension":
@@ -2900,15 +2969,7 @@ class LineCmd(Command):
             geom = bridge.make_line(p1, p2)
             _, display_name = ctx.add_geometry(geom, "Line")
             return f"Created {display_name}", True
-        else:
-            p1, p2 = self.args
-        if math.dist(p1, p2) <= 0.0:
-            return self._reprompt_end()
-        if both_sides:
-            p1 = tuple(2 * p1[i] - p2[i] for i in range(3))
-        geom = bridge.make_line(p1, p2)
-        _, display_name = ctx.add_geometry(geom, "Line")
-        return f"Created {display_name}", True
+        raise native_command.CommandError("Line default flow executes through its native session")
 
 
 def _registry_revision(ctx):
@@ -2919,16 +2980,24 @@ def _registry_revision(ctx):
     capture right before a native edit would advance the revision past the one the
     effect was bound to, and the adapter's claim would correctly refuse it as stale.
     """
+    model = getattr(ctx, "model", None)
+    if model is None:
+        return 0
     if native_document_adapter.configured():
-        ctx.model.snapshot()
-    return int(ctx.model.object_registry_revision()["revision"])
+        model.snapshot()
+    return int(model.object_registry_revision()["revision"])
 
 
 def _published_revision(ctx):
     """The registry revision after a Python-side publication: observe it first, since the
     registry only advances on an observed capture and APPLIED must report the advance."""
-    ctx.model.snapshot()
-    return int(ctx.model.object_registry_revision()["revision"])
+    model = getattr(ctx, "model", None)
+    if model is None:
+        return 0
+    snap = getattr(model, "snapshot", None)
+    if callable(snap):
+        snap()
+    return int(model.object_registry_revision()["revision"])
 
 
 class _NativeCreationCommand(Command):
@@ -10487,14 +10556,13 @@ def _show_native_creations(ctx, made, layer):
 
 
 class _NativeLineCmd(_NativeEffectCommand, LineCmd):
-    """#219 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Line`'s two-point line and BothSides run in
-    native/command_core and its CREATE_LINE effect in native/document_adapter (rhino3dm's
-    AddLine: an exact line curve). Normal, Vertical, Angled, FourPoint, Bisector,
-    Perpendicular, Tangent, and Extension are refused natively before the start point; the
-    line is then handed to the Python `LineCmd` below (replaying the option lines typed so
-    far), never approximated.
-    Not projected in the native mode yet: the rubber-band preview, which reads Python step
-    state -- no preview shows, never a wrong one.
+    """#219: `Line`'s two-point line, `BothSides`, `Vertical`, `Angled`, `FourPoint`, and
+    `Bisector` run unconditionally in `native/command_core` (`nc_session_line_state` drives
+    host steps, args, `BothSides`, and `axis_constraint`). When `NARWHAL_DOCUMENT_ADAPTER`
+    is configured, `CREATE_LINE` executes in `native/document_adapter`; otherwise host
+    glue calls `bridge.make_line` and resolves `APPLIED`. `Normal`, `Perpendicular`,
+    `Tangent`, and `Extension` are refused natively (`NC_UNSUPPORTED`) before the start
+    point and handed to `LineCmd`'s host compatibility path (replaying prior options).
     """
 
     _native_command_id = native_command.COMMAND_LINE
@@ -10505,23 +10573,38 @@ class _NativeLineCmd(_NativeEffectCommand, LineCmd):
     def begin(self, ctx):
         if self._native_enabled():
             self._typed = []
-            return self._native_begin(ctx)
-        return super().begin(ctx)
+            self._compat_mode = False
+            result = self._native_begin(ctx)
+            self._sync_native_state()
+            return result
+        return LineCmd.begin(self, ctx)
 
     def feed(self, text, ctx):
+        if self._compat_mode or not self._native_enabled():
+            return LineCmd.feed(self, text, ctx)
         if self._native is None:
-            return super().feed(text, ctx)
+            self._typed = []
+            self._native_begin(ctx)
+            self._sync_native_state()
         try:
-            result = super().feed(text, ctx)
+            msg, done = _NativeEffectCommand.feed(self, text, ctx)
         except native_command.Unsupported:
             # A mode the host performs: Python takes the line over, state replayed.
             self._native.close()
             self._native = None
-            for line in self._typed:
+            self._compat_mode = True
+            typed = list(self._typed or ())
+            self._reset_compat_state()
+            for line in typed:
                 LineCmd.feed(self, line, ctx)
             return LineCmd.feed(self, text, ctx)
-        self._typed.append(text)
-        return result
+        if done:
+            self._native = None
+            self._native_axis = None
+        else:
+            self._typed.append(text)
+            self._sync_native_state()
+        return msg, done
 
     def _native_execute(self, module, adapter, ctx, session, reply, names):
         self._made = (ctx.next_name("Line"), ctx.model.current_layer_index)

@@ -496,6 +496,7 @@
       "spike/test_transform_normal_options.py",
       "spike/test_array_polar_partial_fill.py",
       "spike/test_line_modes.py",
+      "spike/test_line_native.py",
       "spike/test_what.py",
       "spike/test_curve_tools.py",
       "spike/test_insertknot.py",

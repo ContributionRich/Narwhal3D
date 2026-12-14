@@ -606,6 +606,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_ellipse_around_curve.py",
             "spike/test_rectangle_plane_around_curve.py",
             "spike/test_ellipse_native.py",
+            "spike/test_line_native.py",
             "spike/test_handlecurve.py",
             "spike/test_helix.py",
             "spike/test_hyperbola.py",

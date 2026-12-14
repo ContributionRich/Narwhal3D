@@ -212,6 +212,24 @@ pub struct RectangleStateRecord {
     pub steps: [u32; rectangle::RECT_MAX_STEPS],
 }
 
+/// Read-only snapshot of live `Line` session state for host preview/axis-constraint glue (#219).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LineStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub pending_option: u32,
+    pub mode: u32,
+    pub flags: u32,
+    pub arg_count: u32,
+    pub reserved: u32,
+    pub arg_kinds: [u32; 4],
+    pub args: [[f64; 3]; 4],
+    pub axis_origin: [f64; 3],
+    pub axis_dir: [f64; 3],
+}
+
 #[repr(C)]
 pub struct ReplyRecord {
     pub version: u32,
@@ -895,6 +913,50 @@ pub unsafe extern "C" fn nc_session_polygon_state(
         record.point_count = snap.point_count;
         record.reserved = 0;
         record.points = snap.points;
+        OK
+    })
+}
+
+/// Read-only snapshot of live `Line` session state for host preview/axis-constraint glue (#219).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_line_state(
+    session: SessionHandle,
+    out: *mut LineStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<LineStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.line_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        record.step_index = snap.step_index;
+        record.pending_option = snap.pending_option;
+        record.mode = snap.mode;
+        record.flags = snap.flags;
+        record.arg_count = snap.arg_count;
+        record.reserved = 0;
+        record.arg_kinds = snap.arg_kinds;
+        record.args = snap.args;
+        record.axis_origin = snap.axis_origin;
+        record.axis_dir = snap.axis_dir;
         OK
     })
 }

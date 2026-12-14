@@ -347,7 +347,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 const REVIEWED_DISPATCH_SHA: &str =
     "83573d6b524beeff356435d584a01a67c6b3c833eadf60231c034e9225c3bdda";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
-const REVIEWED_ADDITIONS: [&str; 120] = [
+// g32-prupd: + native Line UI-state suite (#620/#219).
+const REVIEWED_ADDITIONS: [&str; 121] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -691,6 +692,8 @@ fi
 "#,
     r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
+"#,
+    r#"    spike/test_line_native.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
