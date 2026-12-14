@@ -3746,18 +3746,11 @@ def _dispatch_layer_action(row_index, action):
         _sync_layer_to_document(layer)
         msg = f"{layer.name} is {'locked' if want else 'unlocked'}"
     elif action == _layers_panel.ACTION_PICK_COLOR:
-        from . import colordialog
-
-        status, rgb = colordialog.ask_color(
-            f"Layer color: {layer.name}",
-            colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3]),
-        )
-        if status == colordialog.UNAVAILABLE:
-            return ("no colour picker is available (kdialog / zenity) -- the layer "
-                    "colour cannot be chosen here yet")
-        if status != colordialog.OK:
-            return None
-        return set_layer_color(layer, rgb)
+        # In-app picker (Blender's colour wheel), never a host program. Opened on the
+        # click's release, like the layer menu; the document changes only on OK.
+        _defer_menu(lambda n=layer.name: bpy.ops.narwhal.layer_color(
+            'INVOKE_DEFAULT', layer_name=n))
+        return None
     elif action == _layers_panel.ACTION_OPEN_MENU:
         _defer_menu(lambda n=layer.name: show_layer_menu(n))
         return None
@@ -3785,6 +3778,112 @@ def _shaded_rgba(rgb):
     if (r, g, b) == (0, 0, 0):
         return (0.8, 0.8, 0.8, 1.0)
     return (r / 255.0, g / 255.0, b / 255.0, 1.0)
+
+
+class NARWHAL_OT_layer_color(bpy.types.Operator):
+    """Layer colour popup: Blender's own colour picker inside the app."""
+    bl_idname = "narwhal.layer_color"
+    bl_label = "Layer Color"
+    bl_options = {'INTERNAL'}
+
+    layer_name: bpy.props.StringProperty(options={'HIDDEN'})
+    color: bpy.props.FloatVectorProperty(subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0)
+
+    def _layer(self):
+        tree = getattr(app_state, "layers", None)
+        return tree.find(self.layer_name) if tree is not None else None
+
+    def invoke(self, context, event):
+        from . import colordialog
+        layer = self._layer()
+        if layer is None:
+            return {'CANCELLED'}
+        start = colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3])
+        self.color = tuple(c / 255.0 for c in start)
+        return context.window_manager.invoke_props_dialog(self, width=300)
+
+    def draw(self, context):
+        self.layout.label(text=f"Layer color: {self.layer_name}")
+        self.layout.template_color_picker(self, "color", value_slider=True)
+        self.layout.prop(self, "color", text="")
+
+    def execute(self, context):
+        layer = self._layer()
+        if layer is None:
+            return {'CANCELLED'}
+        rgb = tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in self.color)
+        app_state.log(set_layer_color(layer, rgb))
+        apply_layer_state()
+        _tag_redraw_viewports()
+        return {'FINISHED'}
+
+
+class NARWHAL_OT_ask_yes_no_cancel(bpy.types.Operator):
+    """Save-changes question inside the app: Yes / No / Cancel, never a host program.
+
+    MEASURED (Blender 5.2, event simulation): an operator button drawn inside a
+    props dialog runs but leaves the dialog open, so the dialog's own buttons carry
+    the answer -- Enter / OK confirms the choice (Yes unless No is picked), Esc /
+    Cancel cancels, as the desktop question did. The answer reaches the waiting
+    command through ``filedialog.answer`` on the next timer tick."""
+    bl_idname = "narwhal.ask_yes_no_cancel"
+    bl_label = "Narwhal 3D"
+    bl_options = {'INTERNAL'}
+
+    title: bpy.props.StringProperty(options={'HIDDEN'})
+    text: bpy.props.StringProperty(options={'HIDDEN'})
+    answer: bpy.props.EnumProperty(
+        items=(('yes', "Yes", "Save the changes first"),
+               ('no', "No", "Continue without saving")), default='yes')
+
+    def invoke(self, context, event):
+        self.answer = 'yes'
+        return context.window_manager.invoke_props_dialog(
+            self, width=360, title=self.text, confirm_text="OK")
+
+    def draw(self, context):
+        self.layout.row().prop(self, "answer", expand=True)
+
+    def execute(self, context):
+        from . import filedialog
+        _answer_question(self.title, self.text, filedialog.OK, self.answer)
+        return {'FINISHED'}
+
+    def cancel(self, context):
+        from . import filedialog
+        _answer_question(self.title, self.text, filedialog.CANCEL, None)
+
+
+def _answer_question(title, text, status, value):
+    """Deliver the popup's answer after the popup has closed: the waiting command
+    runs again from a timer, never from inside the dialog's own handler."""
+    from . import filedialog
+
+    def deliver():
+        filedialog.answer(title, text, status, value)
+        return None
+    bpy.app.timers.register(deliver, first_interval=0.0)
+
+
+def _open_question(title, text):
+    """``filedialog``'s in-app prompter: open the question in the main window."""
+    from . import filedialog
+
+    def show():
+        try:
+            window = next(iter(bpy.context.window_manager.windows), None)
+            if window is None:
+                raise RuntimeError("no window")
+            area = next((a for a in window.screen.areas if a.type == 'VIEW_3D'),
+                        window.screen.areas[0])
+            with bpy.context.temp_override(window=window, area=area):
+                bpy.ops.narwhal.ask_yes_no_cancel('INVOKE_DEFAULT', title=title, text=text)
+        except Exception as e:  # noqa: BLE001
+            print(f"[narwhal3d] question popup failed: {e!r}")
+            filedialog.answer(title, text, filedialog.UNAVAILABLE)
+        return None
+    bpy.app.timers.register(show, first_interval=0.0)
+    return True
 
 
 def set_layer_color(layer, rgb):
@@ -7165,7 +7264,7 @@ def set_usage_monitor(on, remember=True):
     st = _bug["state"]
     if on:
         try:
-            head = subprocess_build_label()
+            head = build_label()
             path = monitor.enable(_usage_folder(), build=head, pid=os.getpid(),
                                   window=_window_size_label())
         except OSError as exc:
@@ -7195,13 +7294,59 @@ def set_usage_monitor(on, remember=True):
     return st.monitor_usage
 
 
-def subprocess_build_label():
-    import subprocess
+def build_label():
+    """The build this session runs, read from files only -- never a host program
+    (owner rule 2026-12-14: nothing may depend on host-installed software, so no
+    ``git``). A packaged release reads the version and source revision stamped
+    into its release manifest at assembly; a source checkout reads ``.git/HEAD``."""
+    import json
+    for manifest in (os.path.join(_ROOT, "packaging", "release-manifest.json"),
+                     os.path.join(_ROOT, "windows-release-manifest.json"),
+                     os.path.join(os.path.dirname(_ROOT), "windows-release-manifest.json")):
+        try:
+            with open(manifest, encoding="utf-8") as handle:
+                identity = json.load(handle).get("identity") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        version = identity.get("version") or os.environ.get("NARWHAL3D_VERSION") or "?"
+        revision = str(identity.get("source_revision") or "")[:8]
+        return f"{version} {revision}".strip()
+    head = _checkout_head(os.path.join(_ROOT, ".git"))
+    if head:
+        return f"{head[:8]} (source checkout)"
+    return os.environ.get("NARWHAL3D_VERSION") or "unknown"
+
+
+def _checkout_head(git):
+    """Commit id of a source checkout's HEAD, resolved from files, or ``None``."""
     try:
-        return subprocess.run(["git", "-C", _ROOT, "log", "-1", "--format=%h %s"],
-                              capture_output=True, text=True, timeout=5).stdout.strip() or "unknown"
-    except Exception:  # noqa: BLE001
-        return "unknown"
+        if os.path.isfile(git):  # a worktree: "gitdir: <path>"
+            with open(git, encoding="utf-8") as handle:
+                git = os.path.join(_ROOT, handle.read().split("gitdir:", 1)[1].strip())
+        with open(os.path.join(git, "HEAD"), encoding="utf-8") as handle:
+            head = handle.read().strip()
+        if not head.startswith("ref:"):
+            return head
+        ref = head[4:].strip()
+        common = git
+        try:
+            with open(os.path.join(git, "commondir"), encoding="utf-8") as handle:
+                common = os.path.join(git, handle.read().strip())
+        except OSError:
+            pass
+        for base in (git, common):
+            try:
+                with open(os.path.join(base, ref), encoding="utf-8") as handle:
+                    return handle.read().strip()
+            except OSError:
+                pass
+        with open(os.path.join(common, "packed-refs"), encoding="utf-8") as handle:
+            for line in handle:
+                if line.rstrip().endswith(" " + ref):
+                    return line.split(" ", 1)[0]
+    except (OSError, IndexError):
+        return None
+    return None
 
 
 def _window_size_label():
@@ -7252,12 +7397,7 @@ def _bug_context():
             for a in _view3d_areas())))
     except Exception:  # noqa: BLE001
         pass
-    try:
-        head = subprocess.run(["git", "-C", _ROOT, "log", "-1", "--format=%h %s"],
-                              capture_output=True, text=True, timeout=5).stdout.strip()
-        ctx.append(("Build", head or "unknown"))
-    except Exception:  # noqa: BLE001
-        ctx.append(("Build", "unknown"))
+    ctx.append(("Build", build_label()))
     ctx.append(("Window", f"{bpy.context.window.width} x {bpy.context.window.height}"
                 if bpy.context.window else "?"))
     # Looked up rather than imported here: this function must also run when
@@ -24442,6 +24582,8 @@ def _attach_window_chrome():
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    from . import filedialog
+    filedialog.set_prompter(_open_question)
 
     # The MENU BAR is installed here, not in the `_setup` timer, and that is not a
     # style choice: nothing can make Blender's topbar repaint once it has been
@@ -24528,6 +24670,8 @@ def register():
 
 def unregister():
     global _window_chrome_handle
+    from . import filedialog
+    filedialog.set_prompter(None)
     _uninstall_preclose()
     library_panel.close()
     _ai_shutdown()

@@ -350,12 +350,14 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and B8c: unsupported platform source-build suite removed.
 // and g32-prupd: + native Line UI-state suite.
 // and g32-int: release-package contracts run label renamed (reviewed replacement).
+// and g32-pkg: + in-app layer colour popup Blender suite.
+// and g32-bh: + typed object sets Blender suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "bb6d51b0907e9895bde4e56007aea0b2b8e0518f502f564deb52b1c2b519322a";
+    "11536375f0d7c0e0ab3da10765aaad188e9c27e11d54b8cc0fc18af7659e1676";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites.
-const REVIEWED_ADDITIONS: [&str; 123] = [
+const REVIEWED_ADDITIONS: [&str; 125] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -508,6 +510,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     spike/test_save_preview_framing.py
 "#,
     r#"    spike/test_drag_redraw_scope.py
+"#,
+    // g32-bh: BH-0003 typed object sets Blender suite.
+    r#"    spike/test_typed_object_sets.py
 "#,
     r#"    spike/test_picture_around_curve.py
 "#,
@@ -704,6 +709,10 @@ fi
 "#,
     r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
+"#,
+    // g32-pkg: in-app layer colour popup replaces the kdialog/zenity colour picker.
+    r#"run "Layer colour popup (in-app Blender colour picker, no host program)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
 "#,
     r#"    spike/test_line_native.py
 "#,

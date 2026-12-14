@@ -38,13 +38,14 @@ pub const LAUNCH_FILES: [&str; 6] = [
     "narwhal3d-project.xml",
     "narwhal3d.png",
 ];
-pub const PACKAGING_FILES: [&str; 4] = [
+pub const PACKAGING_FILES: [&str; 5] = [
     "linux-x86_64.lock.json",
+    "linux-runtime-libs.lock.json",
     "linux-pdf.lock.json",
     "README.md",
     "NOTICES.md",
 ];
-pub const REQUIRED_LICENSE_FILES: [&str; 16] = [
+pub const REQUIRED_LICENSE_FILES: [&str; 17] = [
     "GPL-3.0-or-later.txt",
     "rhino3dm-MIT.txt",
     "OCP-Apache-2.0.txt",
@@ -61,6 +62,7 @@ pub const REQUIRED_LICENSE_FILES: [&str; 16] = [
     "Library-Rust-Dependencies.txt",
     "CPython-PSF-License.txt",
     "PDF-Poppler-NOTICE.txt",
+    "Runtime-Libraries-NOTICE.txt",
 ];
 const VERSION_TOKEN: &str = "__NARWHAL3D_APPIMAGE_VERSION__";
 pub const APP_RUN: &str = r#"#!/bin/sh
@@ -1121,6 +1123,7 @@ pub struct AssembleArgs {
     pub pdf_renderer_dir: PathBuf,
     pub document_core_artifacts: PathBuf,
     pub exact_save_helper_dir: PathBuf,
+    pub runtime_libs_dir: PathBuf,
     pub appimagetool: PathBuf,
     pub appimage_runtime: PathBuf,
     pub output_dir: PathBuf,
@@ -1219,6 +1222,8 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
         host,
     )?;
     let exact_save_record = validate_exact_save_helper(&exact_save_dir, host)?;
+    let runtime_libs_dir = resolve(&args.runtime_libs_dir);
+    let runtime_libs_record = crate::runtime_libs::verify_dir(&source_root, &runtime_libs_dir)?;
     let observed = source_root
         .join("narwhal3d/native_document_observer.py")
         .is_file();
@@ -1357,6 +1362,11 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             )?;
         }
         copy_tree(&licenses, &app_root.join("licenses"), false)?;
+        copy_tree(
+            &runtime_libs_dir,
+            &app_root.join(BUNDLED_LIB_RELATIVE),
+            false,
+        )?;
         let staged = stage_native_payload(
             &StageInputs {
                 source_root: &source_root,
@@ -1400,6 +1410,7 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             },
             "native_components": native_records,
             "exact_save_helper": exact_save_record,
+            "runtime_libraries": runtime_libs_record,
             "pdf_renderer": pdf_record,
             "excluded_components": EXCLUDED_COMPONENTS,
             "inventory": inventory(&appdir)?,
@@ -1407,6 +1418,7 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
         let text = serde_json::to_string_pretty(&sorted(manifest)).unwrap() + "\n";
         fs::write(appdir.join(MANIFEST_RELATIVE), text).map_err(|e| e.to_string())?;
         validate_appdir_paths(&appdir)?;
+        verify_bundle_self_contained(&app_root)?;
         normalize_mtimes(&appdir, args.source_date_epoch)?;
         invoke_appimagetool(
             &appimagetool,
@@ -1580,12 +1592,12 @@ fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> R<&'a str> {
 }
 
 const USAGE: &str = "usage: linux-release verify <AppDir|AppImage> --expected-version V --expected-source-revision R [--expected-source-date-epoch N] [--source-root DIR]
-       linux-release assemble --version V --source-revision R --source-date-epoch N [--source-root DIR] --sdk-source stock --sdk-build DIR --runtime-dir DIR --native-components-dir DIR --pdf-renderer-dir DIR --document-core-artifacts DIR --exact-save-helper-dir DIR --appimagetool FILE --appimage-runtime FILE --output-dir DIR
+       linux-release assemble --version V --source-revision R --source-date-epoch N [--source-root DIR] --sdk-source stock --sdk-build DIR --runtime-dir DIR --native-components-dir DIR --pdf-renderer-dir DIR --document-core-artifacts DIR --exact-save-helper-dir DIR --runtime-libs-dir DIR --appimagetool FILE --appimage-runtime FILE --output-dir DIR
        linux-release self-check
        linux-release ui-core-probe <library>
        linux-release patch-provenance <source-root>";
 
-const ASSEMBLE_FLAGS: [&str; 14] = [
+const ASSEMBLE_FLAGS: [&str; 15] = [
     "--version",
     "--source-revision",
     "--source-date-epoch",
@@ -1597,6 +1609,7 @@ const ASSEMBLE_FLAGS: [&str; 14] = [
     "--pdf-renderer-dir",
     "--document-core-artifacts",
     "--exact-save-helper-dir",
+    "--runtime-libs-dir",
     "--appimagetool",
     "--appimage-runtime",
     "--output-dir",
@@ -1642,6 +1655,7 @@ pub fn parse_assemble(rest: &[String]) -> R<AssembleArgs> {
         pdf_renderer_dir: path("--pdf-renderer-dir"),
         document_core_artifacts: path("--document-core-artifacts"),
         exact_save_helper_dir: path("--exact-save-helper-dir"),
+        runtime_libs_dir: path("--runtime-libs-dir"),
         appimagetool: path("--appimagetool"),
         appimage_runtime: path("--appimage-runtime"),
         output_dir: path("--output-dir"),

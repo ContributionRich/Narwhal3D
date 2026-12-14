@@ -438,7 +438,7 @@ class ExportCmd(commands.Command):
             if status == filedialog.UNAVAILABLE:
                 self.args = self.args[:1]
                 self.step_index = 1
-                return ("No file dialog is available (kdialog / zenity) -- type the "
+                return ("No file dialog is available (desktop portal) -- type the "
                         "file name (" + " ".join(FORMATS) + ")."), False
         ok, msg = export_objects(model, objs, target,
                                  tolerance=self.opt.get("Tolerance") or None,

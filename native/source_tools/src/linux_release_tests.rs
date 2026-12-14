@@ -24,8 +24,24 @@ fn put(path: &Path, data: &[u8]) -> PathBuf {
     fs::write(path, data).unwrap();
     path.to_path_buf()
 }
+/// Executable shell script at `path`, written by a child `cp` so THIS process never
+/// holds a writable descriptor on it. MEASURED: writing it directly, a concurrent
+/// test's fork inherits that descriptor until its exec, and executing the script
+/// then fails with ETXTBSY ("Text file busy") -- 456/4800 runs across 16 threads,
+/// 0/4800 written through a child. That was the intermittent failure of
+/// `picture_tracer_must_actually_trace` and the command-session probe test.
 fn script(path: &Path, body: &str) -> PathBuf {
-    put(path, format!("#!/bin/sh\n{body}").as_bytes());
+    let source = put(
+        &path.with_extension("script-source"),
+        format!("#!/bin/sh\n{body}").as_bytes(),
+    );
+    let _ = fs::remove_file(path);
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(copied.success(), "cp {} failed", path.display());
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     path.to_path_buf()
 }
@@ -1284,6 +1300,7 @@ fn snapshot_sdk_is_refused_before_any_side_effect() {
         pdf_renderer_dir: dir.0.join("pdf"),
         document_core_artifacts: dir.0.join("doc"),
         exact_save_helper_dir: dir.0.join("exact"),
+        runtime_libs_dir: dir.0.join("libs"),
         appimagetool: dir.0.join("tool"),
         appimage_runtime: dir.0.join("rt"),
         output_dir: dir.0.join("out"),
@@ -1320,6 +1337,7 @@ impl AssembleArgs {
             pdf_renderer_dir: self.pdf_renderer_dir.clone(),
             document_core_artifacts: self.document_core_artifacts.clone(),
             exact_save_helper_dir: self.exact_save_helper_dir.clone(),
+            runtime_libs_dir: self.runtime_libs_dir.clone(),
             appimagetool: self.appimagetool.clone(),
             appimage_runtime: self.appimage_runtime.clone(),
             output_dir: self.output_dir.clone(),

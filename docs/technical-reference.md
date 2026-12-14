@@ -111,6 +111,10 @@ scripts/source_tools.sh fetch-locked \
   --cache-dir ~/.cache/narwhal3d/artifacts \
   appimagetool appimage-runtime
 
+# Packaged C/C++ runtime libraries (conda-forge, pinned and hashed in
+# packaging/linux-runtime-libs.lock.json); the release never uses the host's.
+scripts/source_tools.sh runtime-libs fetch --output artifacts/runtime-libs
+
 REVISION=$(git rev-parse HEAD)
 EPOCH=$(git show -s --format=%ct HEAD)
 
@@ -126,6 +130,7 @@ scripts/source_tools.sh linux-release assemble \
   --pdf-renderer-dir artifacts/pdf-renderer \
   --document-core-artifacts artifacts/document-core \
   --exact-save-helper-dir artifacts/exact-save \
+  --runtime-libs-dir artifacts/runtime-libs \
   --appimagetool ~/.cache/narwhal3d/artifacts/appimagetool-x86_64.AppImage \
   --appimage-runtime ~/.cache/narwhal3d/artifacts/runtime-x86_64 \
   --output-dir dist
@@ -137,7 +142,10 @@ scripts/source_tools.sh linux-release verify \
   --expected-source-date-epoch "$EPOCH"
 ```
 
-Assembly fails closed unless the native binary identity, patch hashes, source commit, Python dependencies, notices, paths, and symlinks all pass. It emits the AppImage, a SHA-256 sidecar, and a retained AppDir for diagnostics.
+Assembly and verification also run `narwhal-source-tools bundle-deps --release`: every
+dependency of every packaged ELF must resolve inside the package under the launcher's
+library path (glibc and the user's display/GPU/audio session libraries excepted, each
+named in `native/source_tools/src/bundle_deps.rs`). Assembly fails closed unless the native binary identity, patch hashes, source commit, Python dependencies, notices, paths, and symlinks all pass. It emits the AppImage, a SHA-256 sidecar, and a retained AppDir for diagnostics.
 
 ## AI assistant and MCP
 
