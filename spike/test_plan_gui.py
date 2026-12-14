@@ -159,7 +159,9 @@ def run():
     check(st.ctx.undo.can_undo and st.ctx.undo.can_redo, 'Undo and Redo seeded')
 
     persp = ui._pane_by_label('Perspective')
-    others = [a for a in ui._view3d_areas() if a is not persp]
+    # bpy hands out a fresh wrapper per access: compare areas by pointer, not identity.
+    others = [a for a in ui._view3d_areas()
+              if persp is None or a.as_pointer() != persp.as_pointer()]
     check(persp is not None and len(others) == 3, 'four viewports available')
     ui.set_active_pane(persp)
     rv = persp.spaces.active.region_3d
