@@ -76,6 +76,9 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.
 export NARWHAL3D_DATA_DIR="$RUN_SCRATCH/owner-isolation/data"
 export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
 export NARWHAL_RUN_TESTS_ISOLATED=1
+if command -v cargo >/dev/null 2>&1; then
+    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
+fi
 mkdir -p "$NARWHAL3D_DATA_DIR" "$NARWHAL3D_LOG_DIR"
 
 cd "$ROOT"

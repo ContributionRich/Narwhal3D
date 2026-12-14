@@ -209,7 +209,8 @@ class HarnessTests(unittest.TestCase):
                     'native/document_adapter/build.sh', 'native/document_adapter/mutate.sh',
                     'native/document_mirror/mutate.sh', 'native/document_mirror/mutate_hooks.sh',
                     'native/document_mirror/mutate_shadow.sh',
-                    'rhino3dm_patches/build_rhino3dm.sh', 'rhino3dm_patches/mutate.sh'):
+                    'rhino3dm_patches/build_rhino3dm.sh', 'rhino3dm_patches/mutate.sh',
+                    'native/automation_core/target/debug/narwhal-automation'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.runtime_fixture, path)
@@ -220,6 +221,7 @@ class HarnessTests(unittest.TestCase):
         self.staged = self.root / 'artifacts/automation/linux-x86_64/narwhal-automation'
         self.staged.parent.mkdir(parents=True)
         self.staged.write_text('preserve the staged product server')
+        self.staged.chmod(0o755)  # a staged product server is executable
         # The runner's own Cargo job default (2) is under test, so the caller's
         # CARGO_BUILD_JOBS must not leak into the fixture environment.
         self.env = {k: v for k, v in os.environ.items()
@@ -416,7 +418,8 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(row['env']['PYTHONPATH'].split(os.pathsep)[0], sdk)
             self.assertEqual(row['env']['NARWHAL_MIRROR_TEST_SDK'], sdk)
             self.assertEqual(row['env']['NARWHAL_MIRROR_TEST_ROOT'], str(scratch / 'mirror-app'))
-        self.assertEqual(self.staged.read_text(), 'preserve the staged product server')
+        # #834: the runner stages the launch planner it just built over the product copy.
+        self.assertEqual(self.staged.read_bytes(), self.runtime_fixture.read_bytes())
         source = (self.root / 'run_tests.sh').read_text()
         self.assertIn('timeout --kill-after=5s 180s cargo', source)
         self.assertIn('timeout --kill-after=5s 60s "$PYTHON"', source)
