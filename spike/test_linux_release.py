@@ -115,8 +115,8 @@ check("launcher exports every native library boundary",
       all(name in launcher for name in (
           "NARWHAL_PURE_CORE", "NARWHAL_SELECTION_CORE", "NARWHAL_CDR_CORE",
           "NARWHAL_GEOMETRY_CORE", "NARWHAL_PLATFORM_CORE")))
-check("launcher selects Linux .so and preserves macOS .dylib behavior",
-      "native_suffix=.so" in launcher and "native_suffix=.dylib" in launcher
+check("launcher selects Linux .so and Windows .dll native libraries",
+      "native_suffix=.so" in launcher and "native_suffix=.dll" in launcher
       and "native_prefix=lib" in launcher)
 rendered_app_run = assemble.render_app_run("0.4.6")
 check("AppImage launcher carries exact updater version and package path",

@@ -45,7 +45,6 @@ def _binding():
     if _cache is not None and _cache[0] == key:
         return _cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -197,7 +196,7 @@ def _coil_binding():
     if _coil_cache is not None and _coil_cache[0] == key:
         return _coil_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so")
+            "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
         if _coil_cache is not None and _coil_cache[0] == key:
@@ -389,7 +388,6 @@ def _exact_admission_binding():
     if _exact_admission_cache is not None and _exact_admission_cache[0] == key:
         return _exact_admission_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -611,7 +609,6 @@ def _array_binding():
     if _array_cache is not None and _array_cache[0] == key:
         return _array_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -713,7 +710,6 @@ def _extrudesrf_binding():
     if _extrudesrf_cache is not None and _extrudesrf_cache[0] == key:
         return _extrudesrf_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -847,7 +843,6 @@ def _tcone_binding():
     if _tcone_cache is not None and _tcone_cache[0] == key:
         return _tcone_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -934,7 +929,6 @@ def _curve_packet_binding():
     if _curve_packet_cache is not None and _curve_packet_cache[0] == key:
         return _curve_packet_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1025,7 +1019,6 @@ def _pyramid_binding():
     if _pyramid_cache is not None and _pyramid_cache[0] == key:
         return _pyramid_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1120,7 +1113,6 @@ def _tube_binding():
     if _tube_cache is not None and _tube_cache[0] == key:
         return _tube_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1205,7 +1197,6 @@ def _srfpt_binding():
     if _srfpt_cache is not None and _srfpt_cache[0] == key:
         return _srfpt_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1274,7 +1265,6 @@ def _torus_binding():
     if _torus_cache is not None and _torus_cache[0] == key:
         return _torus_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1371,7 +1361,6 @@ def _cone_binding():
     if _cone_cache is not None and _cone_cache[0] == key:
         return _cone_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1471,7 +1460,6 @@ def _arraypolar_binding():
     if _arraypolar_cache is not None and _arraypolar_cache[0] == key:
         return _arraypolar_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1584,7 +1572,6 @@ def _revolve_binding():
     if _revolve_cache is not None and _revolve_cache[0] == key:
         return _revolve_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1694,7 +1681,6 @@ def _rotate3d_binding():
     if _rotate3d_cache is not None and _rotate3d_cache[0] == key:
         return _rotate3d_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1789,7 +1775,6 @@ def _catenary_binding():
     if _catenary_cache is not None and _catenary_cache[0] == key:
         return _catenary_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1876,7 +1861,6 @@ def _polyhedron_winding_binding():
     if _polyhedron_winding_cache is not None and _polyhedron_winding_cache[0] == key:
         return _polyhedron_winding_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -1975,7 +1959,6 @@ def _affine_bindings():
     if _affine_cache is not None and _affine_cache[0] == key:
         return _affine_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -2086,7 +2069,6 @@ def _extrudecrv_binding():
     if _extrudecrv_cache is not None and _extrudecrv_cache[0] == key:
         return _extrudecrv_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -2211,7 +2193,6 @@ def _extrusion_binding():
     if _extrusion_cache is not None and _extrusion_cache[0] == key:
         return _extrusion_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = (Path(key).expanduser() if key != "<packaged>"
             else Path(__file__).resolve().parent / "native" / name)
@@ -2357,7 +2338,6 @@ def _rigid_display_binding():
     if _rigid_cache is not None and _rigid_cache[0] == key:
         return _rigid_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -2530,7 +2510,6 @@ def _mesh_record_binding():
     if _mesh_record_cache is not None and _mesh_record_cache[0] == key:
         return _mesh_record_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -2728,7 +2707,6 @@ def _mesh_tree_binding():
     if _mesh_tree_cache is not None and _mesh_tree_cache[0] == key:
         return _mesh_tree_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -2948,7 +2926,6 @@ def _trim_loop_binding():
     if _trim_loop_cache is not None and _trim_loop_cache[0] == key:
         return _trim_loop_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -3048,7 +3025,6 @@ def _sphere_binding():
     if _sphere_cache is not None and _sphere_cache[0] == key:
         return _sphere_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -3142,7 +3118,6 @@ def _angle_binding():
     if _angle_cache is not None and _angle_cache[0] == key:
         return _angle_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:
@@ -3228,7 +3203,6 @@ def _picture_binding():
     if _picture_cache is not None and _picture_cache[0] == key:
         return _picture_cache[1]
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = Path(key).expanduser() if key != "<packaged>" else Path(__file__).resolve().parent / "native" / name
     with _lock:

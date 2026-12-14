@@ -529,7 +529,7 @@ def _runtime_command(script: str, root: Path) -> tuple[str, ...]:
     # The validator needs OCCT/openNURBS, not a Blender UI/process. Stay within
     # this runtime's bundled Python; never select an arbitrary PATH interpreter.
     prefix = Path(sys.prefix).resolve()
-    if sys.platform != 'darwin' and prefix.name.lower() == 'python':
+    if prefix.name.lower() == 'python':
         names = ('bin/python.exe', 'python.exe') if sys.platform == 'win32' else (f'bin/python{sys.version_info.major}.{sys.version_info.minor}',)
         bundled = next((prefix / name for name in names if (prefix / name).is_file()), None)
         if bundled is not None:
@@ -538,7 +538,6 @@ def _runtime_command(script: str, root: Path) -> tuple[str, ...]:
         project = Path(__file__).resolve().parents[1]
         candidates = (
             project.parent / "runtime" / "blender.exe",
-            project.parent / "runtime" / "Blender.app" / "Contents" / "MacOS" / "Blender",
             project / "tools" / "blender-patched" / "blender",
             project / "tools" / "blender-5.2.2-linux-x64" / "blender",
         )

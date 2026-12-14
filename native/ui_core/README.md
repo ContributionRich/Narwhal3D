@@ -67,7 +67,7 @@ Clipboard, font measurement, drawing and event handling are outside this core.
 
 - Development override: `NARWHAL_UI_CORE_LIBRARY=/absolute/path/to/library`.
 - Default: beside `native_textfield.py`, under `native/`, with platform name
-  `libnarwhal_ui_core.so`, `libnarwhal_ui_core.dylib` or `narwhal_ui_core.dll`.
+  `libnarwhal_ui_core.so` or `narwhal_ui_core.dll`.
 - Source-development discovery also checks `artifacts/ui-core/<platform>/` when
   the adjacent default slot is absent; it is another native slot, not a fallback engine.
 - Missing default/configured library, bad ABI or missing required export: explicit error.
@@ -295,5 +295,5 @@ This is not per-frame numeric shell transport. Numeric shell changes and unrelat
 source tooling are not active. Interleaved NVIDIA frame-time ranges overlapped
 (original mean 8.802 ms, candidate 8.956 ms); no startup speedup or broad performance
 parity is claimed. Safety admission remains required. Linux host and portable
-qualification are separate; no new actual Windows/MSVC or macOS qualification is
+qualification are separate; no new actual Windows/MSVC qualification is
 implied by source/package contract checks.

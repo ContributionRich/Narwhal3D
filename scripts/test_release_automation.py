@@ -193,11 +193,10 @@ class AutomationPackaging(unittest.TestCase):
                          "app/runtime/windows-x86_64/bin/narwhal_automation.dll")
         self.assertNotIn("narwhal-automation.exe", windows.NATIVE_COMPONENT_PATHS)
 
-    def test_installed_libraries_resolve_on_all_three_platforms(self):
+    def test_installed_libraries_resolve_on_both_platforms(self):
         load = resolver()
         for platform, machine, system, arch, name in (
             ("linux", "x86_64", "linux", "x86_64", "libnarwhal_automation.so"),
-            ("darwin", "arm64", "macos", "arm64", "libnarwhal_automation.dylib"),
             ("win32", "AMD64", "windows", "x86_64", "narwhal_automation.dll"),
         ):
             expected = ROOT / "runtime" / f"{system}-{arch}" / "bin" / name

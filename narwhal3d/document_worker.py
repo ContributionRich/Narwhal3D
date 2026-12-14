@@ -177,23 +177,6 @@ def _compatible_recipe_types(shape, recipe_shape, recipe, proxy, document_form):
     return document_proxy.matches_master(proxy, recipe_shape)
 
 
-def _seal_macos_worker():
-    if sys.platform != "darwin":
-        return
-    # Python only bridges the Blender entrypoint; Rust installs the native policy.
-    import ctypes
-    policy = ROOT / "runtime" / "macos-arm64" / "bin" / "libnarwhal_worker_policy.dylib"
-    try:
-        library = ctypes.CDLL(str(policy))
-        seal = library.narwhal_seal_document_worker
-        seal.argtypes = []
-        seal.restype = ctypes.c_int
-        if seal() != 0:
-            raise RuntimeError("native worker launch/sealing contract was not established")
-    except (OSError, AttributeError, RuntimeError) as exc:
-        fail(f"macOS document-worker containment failed: {exc}")
-
-
 _runtime_images = []
 
 
@@ -227,7 +210,6 @@ def _match_parent_runtime_images():
 
 
 def main():
-    _seal_macos_worker()
     _match_parent_runtime_images()
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     if len(args) != 1:

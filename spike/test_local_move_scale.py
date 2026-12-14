@@ -8,7 +8,7 @@ import rhino3dm as r3
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if not os.environ.get("NARWHAL_GEOMETRY_CORE"):
-    for library in ("libnarwhal_geometry_core.so", "libnarwhal_geometry_core.dylib",
+    for library in ("libnarwhal_geometry_core.so",
                     "narwhal_geometry_core.dll"):
         candidate = os.path.join(
             ROOT, "native", "geometry_core", "target", "release", library)

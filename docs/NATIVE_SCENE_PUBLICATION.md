@@ -179,7 +179,7 @@ the BMesh as before.
   `REQUIRE_VERTICES` `NH_SCENE_EMPTY`; off the main thread `NH_BUSY`.
 * **Export**: the patch adds `nh_scene_*` to the executable's symbol map and links
   `nh_scene_publish_mesh` with `--undefined` + `--export-dynamic-symbol` (Linux; nothing
-  inside the executable calls it). Windows and macOS exports are not done yet.
+  inside the executable calls it). Windows exports are not done yet.
 * **Opt-in**: `NARWHAL3D_NATIVE_SCENE_PUBLISH=1` routes every display mesh through the
   runtime: `_make_display_object` (all geometry, including worker-prepared displays and
   texture frames), `_definition_bmesh`/`_make_instance_display` (block definitions),

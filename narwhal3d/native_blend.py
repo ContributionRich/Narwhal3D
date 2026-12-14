@@ -4,7 +4,7 @@ Every supported blend order (all 25 `(k0, k1)` pairs, each end at most G4) is
 solved by the pure-core library's
 `narwhal_pure_core_blend_bezier_points`: the SAME forward / backward Bezier
 end-derivative algebra the retired Python reference used, repeated bit for bit
-(measured on Linux/glibc; the Windows and macOS runtimes are unmeasured). It is
+(measured on Linux/glibc; the Windows runtimes are unmeasured). It is
 a pure numeric accelerator: it never touches openNURBS, never samples / meshes /
 approximates, and changes no document geometry -- it only solves for the
 control points from already-extracted finite endpoint derivative values.
@@ -71,8 +71,6 @@ class NativeBlendError(RuntimeError):
 def _library_name():
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
     return "libnarwhal_pure_core.so"
 
 

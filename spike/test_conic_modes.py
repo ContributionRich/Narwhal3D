@@ -70,7 +70,7 @@ def _ensure_native_dll_env():
     lib_name = (
         "narwhal_pure_core.dll"
         if sys.platform == "win32"
-        else ("libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so")
+        else ("libnarwhal_pure_core.so")
     )
     candidates = [
         os.path.join(ROOT, "narwhal3d", "native", lib_name),

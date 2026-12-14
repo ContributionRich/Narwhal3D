@@ -50,7 +50,6 @@ def _ensure_library():
     if os.environ.get("NARWHAL_PURE_CORE"):
         return
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     for cand in (
         os.path.join(ROOT, "narwhal3d", "native", name),

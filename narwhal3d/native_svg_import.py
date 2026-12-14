@@ -66,7 +66,6 @@ def _binding():
         return _cache[1]
     lib_name = (
         "narwhal_pure_core.dll" if sys.platform == "win32" else
-        "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
         "libnarwhal_pure_core.so"
     )
     path = (Path(explicit).expanduser() if explicit is not None

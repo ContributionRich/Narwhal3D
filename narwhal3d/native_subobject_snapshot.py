@@ -41,13 +41,11 @@ from typing import Any, Optional, Sequence, Tuple
 LIBRARY_NAMES = (
     "narwhal_ui_core.dll",
     "libnarwhal_ui_core.so",
-    "libnarwhal_ui_core.dylib",
 )
 
 _LIBRARY_BY_PLATFORM = {
     "win32": "narwhal_ui_core.dll",
     "linux": "libnarwhal_ui_core.so",
-    "darwin": "libnarwhal_ui_core.dylib",
 }
 #: Actual filename for this platform, or ``None`` on an unsupported platform.
 LIBRARY_NAME: str | None = _LIBRARY_BY_PLATFORM.get(sys.platform)
@@ -69,7 +67,7 @@ class StaleLibraryError(NativeUnavailableError):
 
 def _artifacts_dir() -> Path:
     """``artifacts/ui-core/<system>-<machine>`` (house layout, cf. native_ui_theme)."""
-    system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+    system = {"win32": "windows"}.get(sys.platform, sys.platform)
     raw_machine = platform.machine().lower()
     machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(raw_machine, raw_machine)
     repo_root = Path(__file__).resolve().parents[1]

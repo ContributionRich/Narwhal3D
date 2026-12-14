@@ -13,7 +13,6 @@ runtime_platform="$(uname -s 2>/dev/null || printf unknown)"
 runtime_arch="$(uname -m 2>/dev/null || printf unknown)"
 case "$runtime_platform" in
   Linux*) runtime_platform=linux ;;
-  Darwin*) runtime_platform=macos ;;
   MINGW*|MSYS*|CYGWIN*) runtime_platform=windows ;;
   *) runtime_platform="$(printf '%s' "$runtime_platform" | tr '[:upper:]' '[:lower:]')" ;;
 esac
@@ -24,20 +23,13 @@ esac
 case "${runtime_platform}-${runtime_arch}" in
   linux-x86_64) native_target=x86_64-unknown-linux-gnu ;;
   linux-arm64) native_target=aarch64-unknown-linux-gnu ;;
-  macos-x86_64) native_target=x86_64-apple-darwin ;;
-  macos-arm64) native_target=aarch64-apple-darwin ;;
   windows-x86_64) native_target=x86_64-pc-windows-msvc ;;
   *) native_target= ;;
 esac
 
 # Prefer the patched application runtime when it is available, then the stock bundle.
-if [ "$runtime_platform" = macos ]; then
-  BLENDER="${ROOT}/tools/blender-patched/Blender.app/Contents/MacOS/Blender"
-  [ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/Blender.app/Contents/MacOS/Blender"
-else
-  BLENDER="${ROOT}/tools/blender-patched/blender"
-  [ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/blender-5.2.2-linux-x64/blender"
-fi
+BLENDER="${ROOT}/tools/blender-patched/blender"
+[ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/blender-5.2.2-linux-x64/blender"
 
 LOCAL_RUNTIME_BIN="$ROOT/runtime/${runtime_platform}-${runtime_arch}/bin"
 case "$runtime_platform" in
@@ -55,11 +47,6 @@ case "$runtime_platform" in
       LD_LIBRARY_PATH="$OCCT_LIBRARY_DIR"
       export LD_LIBRARY_PATH
     fi
-    ;;
-  macos)
-    native_prefix=lib
-    native_suffix=.dylib
-    document_core_name=narwhal-document-core
     ;;
   windows)
     native_prefix=

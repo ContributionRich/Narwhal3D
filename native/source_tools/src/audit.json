@@ -2,7 +2,6 @@
   "REQUIRED": {
     "$set": [
       ".gitignore",
-      "Build-Narwhal3D-macOS.command",
       "CHANGELOG.md",
       "CODE_OF_CONDUCT.md",
       "COMPATIBILITY.md",
@@ -147,7 +146,6 @@
       "docs/gaps.md",
       "docs/github-project.md",
       "docs/images/bugreport.png",
-      "docs/macos-build.md",
       "docs/readme-command-loft.gif",
       "docs/reviews/2026-10-31-native-only.md",
       "docs/reviews/2026-10-31-ui-regressions.md",
@@ -802,7 +800,6 @@
       "scripts/build_windows_host_bridge.ps1",
       "scripts/build_document_core.py",
       "scripts/build_linux_native.py",
-      "scripts/build_macos_source.sh",
       "scripts/build_selection_core.py",
       "scripts/build_ui_bundle.py",
       "scripts/build_windows_preview.ps1",
@@ -963,7 +960,6 @@
       "spike/test_line_samples.py",
       "spike/local_brep_move_oracle.py",
       "spike/test_local_brep_move_oracle.py",
-      "spike/test_macos_source.py",
       "spike/test_mcp_visual_consent.py",
       "spike/test_measure.py",
       "spike/test_move_regression_07.py",
@@ -2711,12 +2707,10 @@
   },
   "REQUIRED_EXECUTABLES": {
     "$set": [
-      "Build-Narwhal3D-macOS.command",
       "narwhal3d.sh",
       "run_tests.sh",
       "scripts/bootstrap_dev_linux.sh",
       "scripts/build_blender_linux.sh",
-      "scripts/build_macos_source.sh",
       "scripts/build_readme_demo.sh",
       "scripts/setup_dev_native.sh",
       "uishot.sh",

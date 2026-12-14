@@ -472,9 +472,9 @@ fails against the earlier abandon-only implementation.
 
 - **Linux:** the actual host is qualified. The full gate and the Blender pilot run
   against the gate-built application-core artifact.
-- **Windows and macOS:** the export lists and build-stage probes are updated, and the
-  synthetic PE/manifest tests pass. That is NOT platform qualification: no Windows or
-  macOS build has run with this change. Releasing for those platforms needs a native
+- **Windows:** the export lists and build-stage probes are updated, and the
+  synthetic PE/manifest tests pass. That is NOT platform qualification: no Windows
+  build has run with this change. Releasing for those platforms needs a native
   build plus a run of the pilot there.
 - **Fail-closed startup:** `native_command` refuses a library without `nc_abi_version() ==
   1` and all `nc_*` exports. `Point` then raises a `CommandError` naming the missing

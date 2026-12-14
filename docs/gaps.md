@@ -185,7 +185,7 @@ Viewport layout/state-machine work is deferred until it has dedicated integratio
 | Area | Status | Remaining work |
 |---|---|---|
 | `.narwhal` project | Initial v1 | Exact masters, metadata, checksums and atomic Save/Open are built in; compression, embedded external picture assets and forward migration tooling remain |
-| `.3dm` interchange | Partial | Read/Open/Import/Export remain; the Linux and Windows packages bundle the exact multi-face helper; the macOS package does not yet, and broader metadata policy remains |
+| `.3dm` interchange | Partial | Read/Open/Import/Export remain; the Linux and Windows packages bundle the exact multi-face helper; broader metadata policy remains |
 | STEP | Partial | Curves, wires, shells, surfaces, assemblies, colors/layers, broader round trips |
 | DXF | Partial | Blocks, text, bulges, styles, richer entities, surfaces/solids, options |
 | SVG/PDF/AI | Partial | Page selection, fill/text policy, portable converter availability |
@@ -195,7 +195,7 @@ Viewport layout/state-machine work is deferred until it has dedicated integratio
 
 ## Platform and packaging
 
-Current release targets: Linux x86_64 AppImage and Windows x86_64 portable EXE, both 0.4.12. The Windows EXE is an unsigned portable preview, accepted in a Windows 11 virtual machine with a software OpenGL driver rather than on a physical GPU. macOS has an experimental macOS 14+ native-architecture source-build recipe; no Mac build has been made or accepted for this line (the 0.4.8 Apple Silicon DMG remains on its release page).
+Current release targets: Linux x86_64 AppImage and Windows x86_64 portable EXE, both 0.4.12. The Windows EXE is an unsigned portable preview, accepted in a Windows 11 virtual machine with a software OpenGL driver rather than on a physical GPU.
 
 Missing:
 
@@ -204,7 +204,7 @@ Missing:
 - X11/Wayland and broader GPU matrix;
 - SBOM, signatures, provenance attestations, and release channels;
 - Windows signed installer/portable build;
-- macOS GUI/GPU and manufacturing round-trip acceptance, architecture policy, platform services, signed/notarized application, and universal packaging decision;
+
 - shared platform services for paths, file associations, browser/folder opening, clipboard, themes, scaling, and diagnostics;
 - eventual native integration removing add-on-style startup.
 

@@ -137,14 +137,6 @@ def _loaded_library_paths():
                             raise RuntimeError("loaded runtime library was replaced: " + path)
                     paths.add(path)
         return paths
-    if sys.platform == "darwin":
-        loader = ctypes.CDLL(None)
-        count = loader._dyld_image_count
-        count.restype = ctypes.c_uint32
-        name = loader._dyld_get_image_name
-        name.argtypes = [ctypes.c_uint32]
-        name.restype = ctypes.c_char_p
-        return {os.fsdecode(name(i)) for i in range(count()) if name(i)}
     if sys.platform == "win32":
         from ctypes import wintypes
         process = ctypes.WinDLL("kernel32", use_last_error=True)

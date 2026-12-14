@@ -124,8 +124,8 @@ explicit stock source/cache and verifies installed baseline bytes; snapshot
 release assembly remains refused pending independent qualification. It does
 not install a wheel or qualify the patched runtime.
 
-The snapshot source contract is Linux x86_64 / CPython 3.13 only. Windows and
-macOS locks remain stock and **are not qualified for the snapshot SDK**. Future
+The snapshot source contract is Linux x86_64 / CPython 3.13 only. Windows
+locks remain stock and **are not qualified for the snapshot SDK**. Future
 ports need native builds, independently reviewed wheel/module/source receipts,
 export and ABI qualification; a Linux pin must never be copied into their locks.
 Observer/adapter host pin changes and authority-transfer qualification remain
