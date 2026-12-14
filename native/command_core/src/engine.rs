@@ -17,6 +17,7 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::ellipse;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
     Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec,
@@ -49,6 +50,7 @@ pub enum CommandId {
     Box = 14,
     Cylinder = 15,
     Arc = 16,
+    Ellipse = 17,
 }
 
 impl CommandId {
@@ -74,6 +76,7 @@ impl CommandId {
             14 => Some(Self::Box),
             15 => Some(Self::Cylinder),
             16 => Some(Self::Arc),
+            17 => Some(Self::Ellipse),
             _ => None,
         }
     }
@@ -383,6 +386,7 @@ impl CommandId {
             // area. Construction modes and Circumference/Area stay on the host compatibility
             // path (`Unsupported`).
             Self::Cylinder => cylinder_descriptor(false),
+            Self::Ellipse => ellipse::descriptor(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -572,7 +576,6 @@ pub enum Transition {
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
 pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
-    (17, "Ellipse"),
     (18, "ExtrudeCrv"),
     (23, "Loft"),
     (24, "FilletEdge"),
@@ -581,7 +584,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
-    (18, "CreateEllipse"),
     (19, "ExtrudeCrv"),
     (25, "CreateLoft"),
     (26, "FilletEdges"),
@@ -653,6 +655,10 @@ pub enum EffectKind {
     /// One exact rational arc (#322): `nc_session_effect_points` gives `[start, on_arc, end]`
     /// in world coordinates; the reply/claim `point` is `start`.
     CreateArc = 17,
+    /// One exact rational ellipse (#323): `nc_session_effect_points` gives
+    /// `[center, axis1, axis2]` (or `[center, axis1, axis2, focus1, focus2]` when
+    /// `FromFoci` + `MarkFoci=Yes`); the reply/claim `point` is `center`.
+    CreateEllipse = 18,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -715,6 +721,8 @@ pub enum Payload {
         operands: Vec<String>,
         delete_input: bool,
     },
+    /// Exact world-space ellipse (center, axis1, axis2) and optional focus markers.
+    CreateEllipse(ellipse::EllipseGeometry),
     Execute(Vec<Arg>),
 }
 
@@ -754,6 +762,7 @@ impl Effect {
             Payload::CreateBox(..) => EffectKind::CreateBox,
             Payload::CreateCylinder(..) => EffectKind::CreateCylinder,
             Payload::CreateArc(..) => EffectKind::CreateArc,
+            Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -924,6 +933,8 @@ pub struct Session {
     cylinder_diameter: bool,
     /// Active `Arc` native construction flow (#322).
     arc_flow: crate::arc::ArcFlow,
+    /// Active construction mode for `Ellipse` (#323).
+    ellipse_mode: ellipse::Mode,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1024,6 +1035,7 @@ impl Session {
             cylinder_sticky: (1.0, 5.0),
             cylinder_diameter: false,
             arc_flow: crate::arc::ArcFlow::Center,
+            ellipse_mode: ellipse::Mode::Default,
         };
         session.after(0, step)
     }
@@ -1223,6 +1235,30 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::Ellipse) => {
+                        let mark_foci = matches!(
+                            self.protocol.option_value("MarkFoci"),
+                            Some(Value::Bool(true))
+                        );
+                        match ellipse::build(
+                            self.ellipse_mode,
+                            &self.protocol.args,
+                            &self.cplane,
+                            mark_foci,
+                        ) {
+                            Ok(geom) => Payload::CreateEllipse(geom),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::Box) => match self.box_payload() {
                         Ok(payload) => payload,
                         Err(reason) => {
@@ -1388,6 +1424,9 @@ impl Session {
         }
         if self.command == Some(CommandId::Arc) {
             return crate::arc::step_prompt(self.arc_flow, self.protocol.step_index);
+        }
+        if self.command == Some(CommandId::Ellipse) {
+            return ellipse::step_prompt(self.ellipse_mode, self.protocol.step_index);
         }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
@@ -2299,6 +2338,23 @@ impl Session {
             let step = next.polygon.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Ellipse) {
+            if let Input::Text(t) = input {
+                if let Some(mode_name) = self.protocol.peek_mode(t, ctx) {
+                    let (new_mode, message) =
+                        ellipse::handle_mode(mode_name, !self.protocol.args.is_empty())?;
+                    if let Some(m) = new_mode {
+                        next.ellipse_mode = m;
+                    }
+                    let step = Step {
+                        message,
+                        next: Next::Continue,
+                        clear_selection: false,
+                    };
+                    return Ok(next.after(request, step));
+                }
+            }
+        }
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
                 if let Some(option) = self.protocol.peek_option(t, ctx) {
@@ -2614,6 +2670,12 @@ impl Session {
                 step = reprompt;
             }
         }
+        if self.command == Some(CommandId::Ellipse)
+            && step.next == Next::Continue
+            && next.protocol.args.len() >= ellipse::step_count(next.ellipse_mode)
+        {
+            step.next = Next::Execute;
+        }
         Ok(next.after(request, step))
     }
 
@@ -2912,6 +2974,10 @@ impl Session {
                 vec![center, x, y, [radius, height, 0.0]]
             }
             Payload::CreateArc(start, on_arc, end) => vec![start, on_arc, end],
+            Payload::CreateEllipse(geom) => match geom.foci {
+                Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
+                None => vec![geom.center, geom.axis1, geom.axis2],
+            },
             _ => Vec::new(),
         })
     }
@@ -2965,6 +3031,7 @@ impl Session {
                 | EffectKind::CreateBox
                 | EffectKind::CreateCylinder
                 | EffectKind::CreateArc
+                | EffectKind::CreateEllipse
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text } if pending.kind().is_boolean() => {
@@ -3112,6 +3179,16 @@ impl Session {
                         sides, star: false, ..
                     } => {
                         format!("Created {text} ({sides} sides, by edge)")
+                    }
+                    Payload::CreateEllipse(geom) => {
+                        // MEASURED `EllipseCmd.execute`: f"Created {display_name} (a={la:g}, b={lb:g})".
+                        let la = text::dist(geom.center, geom.axis1);
+                        let lb = text::dist(geom.center, geom.axis2);
+                        format!(
+                            "Created {text} (a={}, b={})",
+                            text::format_g(la),
+                            text::format_g(lb)
+                        )
                     }
                     _ if creates => format!("Created {text}"),
                     _ => text.to_owned(),

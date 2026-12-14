@@ -55,7 +55,8 @@ extern "C" {
 #define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
 #define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
- * 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+ * 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+#define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -117,7 +118,11 @@ extern "C" {
 /* One exact rational arc (#322): nc_session_effect_points gives {start, on_arc, end} in
  * world coordinates; point[] = start. APPLIED as CREATE_POINT. */
 #define NC_EFFECT_CREATE_ARC 17u
-/* RESERVED effect kinds, never emitted yet: 18 CREATE_ELLIPSE,
+/* One exact rational ellipse (#323): nc_session_effect_points gives {centre, axis1, axis2}
+ * (or {centre, axis1, axis2, focus1, focus2} when FromFoci + MarkFoci=Yes); point[] = centre.
+ * APPLIED as CREATE_POINT; the message adds " (a=<%g>, b=<%g>)". */
+#define NC_EFFECT_CREATE_ELLIPSE 18u
+/* RESERVED effect kinds, never emitted yet:
  * 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
@@ -127,7 +132,7 @@ extern "C" {
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).

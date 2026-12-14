@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
+pub mod ellipse;
 pub mod engine;
 pub mod other_commands;
 pub mod polygon;
@@ -419,6 +420,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                     f64::from(u8::from(*delete_input)),
                     f64::from(u8::from(*delete_cutters)),
                 ],
+                engine::Payload::CreateEllipse(geom) => geom.center,
                 _ => [0.0; 3],
             };
         }
@@ -711,6 +713,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
                 f64::from(u8::from(*delete_input)),
                 f64::from(u8::from(*delete_cutters)),
             ],
+            engine::Payload::CreateEllipse(geom) => geom.center,
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
