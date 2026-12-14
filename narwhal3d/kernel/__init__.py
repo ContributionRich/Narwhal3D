@@ -458,11 +458,13 @@ class _NativeMasterStore:
         self._check(self._rollback_take_v1(self._c.byref(token)), 'rollback take')
         return token.value
 
-    def rollback_restore(self, token, keys=b'', objects=b'', whole=False):
+    def rollback_restore(self, token, keys=b'', whole=False):
+        """`whole`: False (named keys), True (every entry and binding) or 2 (every
+        live object binding only, natively -- no host object list)."""
         c = self._c
         restored, changed = c.c_uint64(), c.c_uint64()
         self._check(self._rollback_restore_v1(token, int(whole), keys or None, len(keys),
-                                              objects or None, len(objects) // 16,
+                                              None, 0,
                                               c.byref(restored), c.byref(changed)),
                     'rollback restore')
         return restored.value, changed.value
@@ -682,10 +684,9 @@ class MasterRollback:
         data = '\n'.join(keys).encode('ascii')
         return master_store().rollback_restore(self.token, keys=data)[0] if data else 0
 
-    def restore_objects(self, object_ids):
-        """Return each object to its captured binding (or unbound if it had none)."""
-        data = b''.join(_object_bytes(o) for o in object_ids)
-        return master_store().rollback_restore(self.token, objects=data)[1]
+    def restore_bindings(self):
+        """Return every live object binding to this scope's capture natively."""
+        return master_store().rollback_restore(self.token, whole=2)[1]
 
     def release(self):
         """Close this scope (idempotent once closed by an enclosing scope)."""
@@ -703,24 +704,29 @@ def master_rollback():
     return MasterRollback()
 
 
-def master_store_restore(snapshot, geometries, objects=None):
+def master_store_restore(snapshot, geometries):
     """Before a document restore: reinstate the exact masters its proxies name.
 
     `snapshot` is the master route of a history record's payload (Undo/Redo), or a
-    command's :class:`MasterRollback` for a failed-command rollback. `objects`, when given, names every document object
-    the restore may touch (the record's and the live document's): each returns natively
-    to the master handle it was bound to in the record, or is unbound if it was absent.
-    Returns how many entries were reinstated.
+    command's :class:`MasterRollback` for a failed-command rollback. Returns how many
+    entries were reinstated.
     """
     keys = []
     for geom in geometries:
         key = master_key_of(geom)
         if key:
             keys.append(key)
-    restored = snapshot.restore(keys)
-    if objects is not None:
-        snapshot.restore_objects(objects)
-    return restored
+    return snapshot.restore(keys)
+
+
+def restore_bindings(snapshot):
+    """Undo/Redo: return every live object binding to the record's capture natively
+    (application_core's capture-owned delta; the active domain is the live bindings,
+    never a host list). Refuses by name when `snapshot` has no native delta route."""
+    route = getattr(snapshot, 'restore_bindings', None)
+    if route is None:
+        raise KernelError('binding_restore_delta_route_unavailable')
+    return route()
 
 
 # ------------------------------------------------------------- object identity (ABI2)

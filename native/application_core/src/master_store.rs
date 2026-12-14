@@ -98,7 +98,14 @@ pub(crate) struct PinnedBinding {
     pub(crate) sha256: [u8; 32],
     pub(crate) wrapper: Arc<str>,
     pub(crate) recipe: Option<Arc<str>>,
+    /// The exact captured entry itself, so applying the delta reinstates the very
+    /// `Arc` the capture holds (never an equal copy).
+    pub(crate) entry: Arc<Entry>,
 }
+
+/// The live bindings a delta was prepared against: shared, so any later change to
+/// them copies on write and is detected as STALE by pointer identity.
+pub(crate) type BindingBasis = Arc<Objects>;
 
 impl Capture {
     /// Read-only view of every captured binding with its exact entry pinned,
@@ -119,6 +126,7 @@ impl Capture {
                 sha256: entry.sha256,
                 wrapper: entry.wrapper.clone(),
                 recipe: entry.recipe.clone(),
+                entry: entry.clone(),
             });
         }
         pins.sort_by_key(|pin| pin.object);
@@ -533,6 +541,43 @@ impl Store {
         Ok((restored, changed))
     }
 
+    /// Roll every LIVE object binding back to open scope `token`'s capture (A1
+    /// slice 3b): each captured binding's exact entry is reinstated, then the
+    /// bindings become the captured ones -- objects bound since are unbound. The
+    /// active domain is the live table itself, never a host list. Returns how many
+    /// bindings changed.
+    pub(crate) fn rollback_bindings(&mut self, token: u64) -> Result<u64, i32> {
+        if !self.rollbacks.contains(&token) {
+            return Err(if self.snapshots.contains_key(&token) {
+                ROLLBACK_SCOPE
+            } else {
+                ABSENT
+            });
+        }
+        let captured = self.snapshots.get(&token).ok_or(ABSENT)?.clone();
+        let pins = captured.binding_restore_delta_view()?;
+        let mut chosen: Vec<(Arc<str>, Arc<Entry>)> = Vec::new();
+        for pin in &pins {
+            self.consider(&mut chosen, &pin.key, &pin.entry)?;
+        }
+        self.reinstate(chosen)?;
+        if Arc::ptr_eq(&self.objects, &captured.objects) {
+            return Ok(0);
+        }
+        let changed = self
+            .objects
+            .iter()
+            .filter(|(id, b)| captured.objects.get(*id) != Some(*b))
+            .count()
+            + captured
+                .objects
+                .keys()
+                .filter(|id| !self.objects.contains_key(*id))
+                .count();
+        self.objects = captured.objects.clone();
+        Ok(changed as u64)
+    }
+
     pub(crate) fn open_rollbacks(&self) -> u64 {
         self.rollbacks.len() as u64
     }
@@ -664,6 +709,66 @@ impl Store {
     ) -> Result<Vec<PinnedBinding>, i32> {
         let capture = self.snapshots.get(&handle).ok_or(ABSENT)?;
         capture.binding_restore_delta_view()
+    }
+
+    /// The live bound objects (sorted) and the shared basis they were read from:
+    /// the native active domain of a live binding-restore delta (#631 slice 3b).
+    pub(crate) fn live_binding_domain(&self) -> (Vec<ObjectId>, BindingBasis) {
+        let mut ids: Vec<ObjectId> = self.objects.keys().copied().collect();
+        ids.sort_unstable();
+        (ids, self.objects.clone())
+    }
+
+    /// Apply a prepared binding-restore delta to the LIVE bindings: unbind every
+    /// removal, reinstate every pinned entry and bind its object to it. Refuses
+    /// STALE when the live bindings changed since `basis` was read (the removal set
+    /// would no longer be exact). Validated as a whole before anything changes.
+    /// Returns how many bindings changed.
+    pub(crate) fn apply_binding_delta(
+        &mut self,
+        basis: &BindingBasis,
+        removals: &[ObjectId],
+        pins: &[PinnedBinding],
+    ) -> Result<u64, i32> {
+        if !Arc::ptr_eq(&self.objects, basis) {
+            return Err(crate::binding_restore_delta::STALE);
+        }
+        let mut chosen: Vec<(Arc<str>, Arc<Entry>)> = Vec::new();
+        let mut plan: Vec<(ObjectId, Option<Binding>)> = Vec::new();
+        for id in removals {
+            if self.objects.contains_key(id) {
+                plan.push((*id, None));
+            }
+        }
+        for pin in pins {
+            self.consider(&mut chosen, &pin.key, &pin.entry)?;
+            let want = Binding {
+                key: pin.key.clone(),
+                generation: pin.generation,
+            };
+            if self.objects.get(&pin.object) != Some(&want) {
+                plan.push((pin.object, Some(want)));
+            }
+        }
+        let grown = plan
+            .iter()
+            .filter(|(id, want)| want.is_some() && !self.objects.contains_key(id))
+            .count();
+        if self.objects.len() + grown > MAX_ENTRIES {
+            return Err(LIMIT);
+        }
+        self.reinstate(chosen)?;
+        let count = plan.len() as u64;
+        if !plan.is_empty() {
+            let objects = Arc::make_mut(&mut self.objects);
+            for (id, want) in plan {
+                match want {
+                    Some(binding) => objects.insert(id, binding),
+                    None => objects.remove(&id),
+                };
+            }
+        }
+        Ok(count)
     }
 
     pub(crate) fn stats(&self) -> (u64, u64, u64) {
@@ -1164,8 +1269,9 @@ pub unsafe extern "C" fn narwhal_master_rollback_take_v1(token: *mut u64) -> i32
     }
 }
 
-/// Roll back to open scope `token` (see `Store::rollback_restore`). `whole` != 0:
-/// every captured entry and binding (keys/objects empty). Otherwise `keys` is a
+/// Roll back to open scope `token` (see `Store::rollback_restore`). `whole` == 1:
+/// every captured entry and binding (keys/objects empty). `whole` == 2: every live
+/// object binding only (`Store::rollback_bindings`; keys/objects empty). Otherwise `keys` is a
 /// `\n`-separated master-key list and `objects` holds `16 * count` UUID bytes.
 ///
 /// # Safety
@@ -1181,7 +1287,7 @@ pub unsafe extern "C" fn narwhal_master_rollback_restore_v1(
     restored: *mut u64,
     changed: *mut u64,
 ) -> i32 {
-    if restored.is_null() || changed.is_null() || whole > 1 {
+    if restored.is_null() || changed.is_null() || whole > 2 {
         return INVALID;
     }
     let Some(len) = count.checked_mul(16) else {
@@ -1193,7 +1299,15 @@ pub unsafe extern "C" fn narwhal_master_rollback_restore_v1(
     }) else {
         return INVALID;
     };
-    match with_store(|s| s.rollback_restore(token, whole == 1, keys, objects)) {
+    let result = if whole == 2 {
+        if !keys.is_empty() || !objects.is_empty() {
+            return INVALID;
+        }
+        with_store(|s| s.rollback_bindings(token).map(|c| (0, c)))
+    } else {
+        with_store(|s| s.rollback_restore(token, whole == 1, keys, objects))
+    };
+    match result {
         Ok((r, c)) => {
             // SAFETY: caller provided one exclusive u64 each.
             unsafe {

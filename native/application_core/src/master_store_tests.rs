@@ -446,3 +446,25 @@ fn only_the_binding_owner_derives_bindings_and_ids_parse_exactly() {
         assert_eq!(object_id_of(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn rollback_bindings_returns_every_live_binding_natively() {
+    // A1 slice 3b: no host object list -- the live table is the active domain.
+    let (mut store, g) = store_with("m-a", b"exact-a");
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let token = store.rollback_take().unwrap();
+    // The command rebinds A to a new master, binds B, and m-a is collected.
+    let (g2, _) = store.put(b"m-b", b"b", b"T").unwrap();
+    store.bind_object(&A, b"m-b", g2).unwrap();
+    store.bind_object(&B, b"m-b", g2).unwrap();
+    store.drop_key(b"m-a", g).unwrap();
+    assert_eq!(store.rollback_bindings(token).unwrap(), 2);
+    assert_eq!(store.object_master(&A).unwrap().1, g);
+    assert_eq!(store.read(b"m-a", 0, g).unwrap(), b"exact-a");
+    assert_eq!(store.object_master(&B), Err(ABSENT));
+    assert_eq!(store.rollback_bindings(token).unwrap(), 0, "idempotent");
+    // A history capture is not a rollback scope; an unknown token is absent.
+    let snap = store.snapshot().unwrap();
+    assert_eq!(store.rollback_bindings(snap), Err(ROLLBACK_SCOPE));
+    assert_eq!(store.rollback_bindings(snap + 999), Err(ABSENT));
+}

@@ -194,7 +194,7 @@ class Binding:
         rollback = None
         applying = False
         bindings = sys.modules[model.__module__]._BINDINGS
-        prior_bindings = (bindings['owner'], set(bindings['ever']))
+        prior_owner = bindings['owner']
         try:
             kernel = sys.modules.get("narwhal3d.kernel")
             if getattr(kernel, "_STORE", None) is not None:
@@ -240,7 +240,7 @@ class Binding:
                 ticket.abort()
             if rollback is not None:
                 rollback.restore()
-            bindings['owner'], bindings['ever'] = prior_bindings
+            bindings['owner'] = prior_owner
             raise
         finally:
             if rollback is not None:

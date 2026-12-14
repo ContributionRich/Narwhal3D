@@ -57,9 +57,8 @@ def _loaded_kernel():
 # Publication points: table Add/Delete (immediate, so a new master is pinned at once),
 # each snapshot (the whole document, before its record captures the bindings), native
 # adapter edits (their own `index` publication), Undo/Redo (`restore`: the record's
-# native capture, exactly) and a claim. `ever` is every UUID published in this process,
-# the set a restore returns to its recorded bindings.
-_BINDINGS = {"owner": None, "ever": set()}
+# native capture, exactly, through application_core's capture-owned delta) and a claim.
+_BINDINGS = {"owner": None}
 
 
 def _binding_kernel(model, claim=False, *, publish=True):
@@ -92,10 +91,8 @@ def _publish_masters(model, ids=None):
     if ids is None:
         data = registry.observer.index(model.file)
         registry.native.publish_masters((), data, complete=True)
-        _BINDINGS["ever"].update(str(o.Attributes.Id) for o in model.file.Objects)
     else:
         registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))
-        _BINDINGS["ever"].update(ids)
 
 
 def _table_published(table, oid):
@@ -1813,7 +1810,6 @@ class NarwhalModel:
     def _publish_snapshot_masters(self, data):
         if _binding_kernel(self, publish=False) is not None:
             self._object_registry.native.publish_masters((), data, complete=True)
-            _BINDINGS['ever'].update(str(o.Attributes.Id) for o in self.file.Objects)
 
     def rollback_scope(self):
         """A failed command's native rollback scope over the exact masters
@@ -1991,10 +1987,10 @@ class NarwhalModel:
             self.last_restore = {"removed": removed, "added": added}
         binding = _binding_kernel(self) if masters is not None else None
         if binding is not None:
-            # Each object returns natively to the master handle it was bound to in the
-            # record, or unbound if it had none. `ever` names every UUID this process
-            # bound, so nothing the record or the replaced document bound is missed.
-            binding.master_store_restore(masters, (), objects=_BINDINGS["ever"])
+            # Every live binding returns natively to the record's capture: application_core
+            # prepares the capture-owned delta against the live bindings (no host object
+            # list), applies it once and releases it. Refused by name, never approximated.
+            binding.restore_bindings(masters)
         self._blender_names.clear()
         self._blender_names.update((str(k), v) for k, v in snap_names.items() if v)
         # the document IS `snap` now: the next snapshot shares every entry with it
