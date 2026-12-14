@@ -352,12 +352,14 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-int: release-package contracts run label renamed (reviewed replacement).
 // and g32-pkg: + in-app layer colour popup Blender suite.
 // and g32-bh: + typed object sets Blender suite.
+// and g32-perf2: + native_master_ref recipes suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "11536375f0d7c0e0ab3da10765aaad188e9c27e11d54b8cc0fc18af7659e1676";
+    "b8e19ba5ec20120a1d20129acb0ccbb8a0062f634a37df99344c4ab6779c71fa";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
-// g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites.
-const REVIEWED_ADDITIONS: [&str; 125] = [
+// g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
+// and native_master_ref recipes with every older save.
+const REVIEWED_ADDITIONS: [&str; 126] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -513,6 +515,10 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     // g32-bh: BH-0003 typed object sets Blender suite.
     r#"    spike/test_typed_object_sets.py
+"#,
+    r#"run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
+    --python spike/test_native_master_ref.py
 "#,
     r#"    spike/test_picture_around_curve.py
 "#,

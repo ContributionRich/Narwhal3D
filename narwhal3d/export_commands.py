@@ -66,6 +66,7 @@ def _app():
 
 def _export_3dm(model, objs, path):
     import rhino3dm as r3
+    from . import kernel
 
     out = r3.File3dm()
     try:
@@ -77,6 +78,7 @@ def _export_3dm(model, objs, path):
         out.Layers.Add(model.file.Layers[i])
     for obj in objs:
         geom = obj.Geometry.Duplicate()
+        kernel.embed_recipe(geom)      # the file leaves this process: carry exact bytes
         out.Objects.Add(geom, obj.Attributes)
     tmp = f"{path}.saving-{os.getpid()}.tmp"
     if not out.Write(tmp, 8):
