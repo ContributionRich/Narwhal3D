@@ -46,11 +46,16 @@ def main() -> None:
         path_tool = exe(Path(work) / "path" / "pdfinfo")
         path_trace = exe(Path(work) / "path" / "tracedraw-cli")
         env_tool = exe(env_root / key / "bin" / "pdfinfo")
-        alias = exe(root / "runtime" / key / "bin" / "libreoffice")
         check(runtime_tools.resolve_tool("pdfinfo", app_root=root, env={"PATH": str(path_tool.parent)}) == str(bundled),
               "app-local bundle must beat PATH")
-        check(runtime_tools.resolve_tool("soffice", app_root=root, env={"PATH": ""}) == str(alias),
-              "soffice must resolve the libreoffice alias")
+        exe(Path(work) / "path" / "soffice")
+        for name in ("tracedraw-cli", "soffice"):
+            try:
+                runtime_tools.resolve_tool(name, app_root=root, env={"PATH": str(path_trace.parent)})
+            except runtime_tools.RuntimeToolError as exc:
+                check("host PATH is never used" in str(exc), "refusal names the packaging rule")
+            else:
+                raise AssertionError(f"{name} resolved from the host PATH")
         check(runtime_tools.resolve_tool("pdfinfo", app_root=root, env={"NARWHAL3D_RUNTIME_DIR": str(env_root), "PATH": ""}) == str(env_tool),
               "explicit runtime override must win")
         check(runtime_tools.runtime_key(platform="Linux", arch="amd64") == key,
@@ -142,6 +147,8 @@ def main() -> None:
     check("inventory" not in manifest and "platform" not in manifest
           and "/home/" not in json.dumps(manifest),
           "source manifest is immutable and contains no machine-specific inventory")
+    check(sorted(manifest["tools"]) == ["tracedraw-cli"],
+          "the runtime manifest declares only tools something uses")
     trace = manifest["tools"]["tracedraw-cli"]
     check(trace["revision"] == "821ba1545e3d3f75843fe7d3f912214800929821"
           and trace["sha256"] == "08e74a27fa7b5a7350e718fd0660e6926212cf36d29203caab21eaeb130af20c"

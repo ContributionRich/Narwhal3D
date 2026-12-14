@@ -20,8 +20,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-TOOLS = ("soffice", "tracedraw-cli")
-ALIASES = {"soffice": "soffice", "libreoffice": "soffice"}
+TOOLS = ("tracedraw-cli",)
+ALIASES: dict[str, str] = {}
 
 
 def _root() -> Path:

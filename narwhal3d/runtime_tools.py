@@ -6,8 +6,9 @@ The runtime layout is intentionally platform-neutral::
     tools/runtime/<platform>-<arch>/bin/<tool>   # development checkout
 
 ``NARWHAL3D_RUNTIME_DIR`` may point at another runtime root.  It is checked first,
-then the app-local bundle, then the development bundle, and finally PATH unless
-``strict_bundled`` is requested.
+then the app-local bundle, then the development bundle. The host ``PATH`` is never
+searched (owner rule 2026-12-14: every external tool must be packaged).
+``strict_bundled`` additionally requires the generated inventory to verify.
 """
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ import hashlib
 import json
 import os
 import platform as _platform
-import shutil
 import sys
 from pathlib import Path
 from typing import Iterable
@@ -26,8 +26,6 @@ class RuntimeToolError(FileNotFoundError):
 
 
 _ALIASES: dict[str, tuple[str, ...]] = {
-    "soffice": ("soffice", "libreoffice"),
-    "libreoffice": ("soffice", "libreoffice"),
     "tracedraw-cli": ("tracedraw-cli",),
 }
 
@@ -71,8 +69,6 @@ def _sha256(path: Path) -> str:
 
 def _canonical(tool: str) -> str:
     key = tool.lower()
-    if key in ("libreoffice", "soffice"):
-        return "soffice"
     return key
 
 
@@ -147,7 +143,7 @@ def resolve_tool(
     """Resolve *tool* to a validated executable path.
 
     The optional ``env`` argument makes lookup deterministic in tests.  Strict
-    mode refuses PATH, which is required for reproducible/import-safe packaging.
+    mode also requires the generated inventory to match the source manifest.
     """
     environ = os.environ if env is None else env
     root = Path(app_root) if app_root is not None else Path(__file__).resolve().parents[1]
@@ -169,16 +165,10 @@ def resolve_tool(
                 if _is_executable_file(exe):
                     if not strict_bundled or _strict_verified(base, key, tool, exe):
                         return str(exe)
-    if not strict_bundled:
-        path_value = environ.get("PATH")
-        for name in _names(tool):
-            candidate = shutil.which(name, path=path_value)
-            if candidate and _is_executable_file(Path(candidate)):
-                return candidate
-    mode = "bundled runtime" if strict_bundled else "bundled runtime or PATH"
+    mode = "verified bundled runtime" if strict_bundled else "bundled runtime"
     raise RuntimeToolError(
         f"converter {tool!r} was not found in the {mode}; tried "
         + ", ".join(attempted)
-        + (" (PATH disabled by strict mode)" if strict_bundled else "")
+        + " (the host PATH is never used)"
     )
 
