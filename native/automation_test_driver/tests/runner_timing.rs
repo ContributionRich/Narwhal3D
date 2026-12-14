@@ -336,8 +336,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and Issue #458 (Divide Split=Yes + EqualChordLength suite: spike/test_divide_split_equal_chord.py).
 // and PR #421 / Issue #303 (Rust retirement: Extend curve-end geometry suite).
 // Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
+// natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
 const REVIEWED_DISPATCH_SHA: &str =
-    "deb01707870d9a2b2189fa56f037a8ef73a4de7d245754adbfab4857a3ae6935";
+    "dd482730ef3c303f65ce7c1843df6772fb390fb362cfc018c16f53f1f5f7c7ae";
 const REVIEWED_ADDITIONS: [&str; 102] = [
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
