@@ -234,13 +234,38 @@ else:
     msg, done = cmd.feed("", ctx)
     check(done and msg == "Rectangle cancelled" and len(ctx.model.file.Objects) == 0,
           "cancelled Rectangle leaves document unchanged")
+    # COMMANDS keeps one instance per command: a second invocation must get a fresh session.
+    cmd.begin(ctx)
+    cmd.feed("0,0,0", ctx)
+    msg, done = cmd.feed("", ctx)
+    check(done and msg == "Rectangle cancelled", "reused RectangleCmd instance starts a fresh session")
 
     # Rounded Rectangle on Front CPlane: 1 Undo record, exact rational arcs, save/reload exact
     ctx.active_cplane = lambda: cplane.WORLD_FRONT
     cmd = commands.RectangleCmd()
     cmd.begin(ctx)
-    for line in ("Rounded", "0,0,0", "10,6,0", "2"):
-        msg, done = cmd.feed(line, ctx)
+    applied = []
+    _resolve = native_command.Session.resolve
+
+    def _recording_resolve(self, reply, outcome, revision, text):
+        if outcome == native_command.APPLIED:
+            applied.append((reply.effect_revision, revision,
+                            int(ctx.model.object_registry_revision()["revision"])))
+        return _resolve(self, reply, outcome, revision, text)
+
+    native_command.Session.resolve = _recording_resolve
+    try:
+        for line in ("Rounded", "0,0,0", "10,6,0", "2"):
+            msg, done = cmd.feed(line, ctx)
+    finally:
+        native_command.Session.resolve = _resolve
+    # APPLIED must carry the revision observed AFTER the Python-side publication
+    # (`_published_revision`, as in #607/#608), never the pre-publication one.
+    ctx.model.snapshot()
+    observed = int(ctx.model.object_registry_revision()["revision"])
+    check(len(applied) == 1 and applied[0][1] == applied[0][2] == observed
+          and applied[0][1] > applied[0][0],
+          f"APPLIED reports the published registry revision {applied} (observed {observed})")
     check(done and "corners R2" in (msg or "") and len(ctx.model.file.Objects) == 1,
           f"host RectangleCmd Rounded created 1 object ({msg!r})")
     check(len(ctx.undo._undo) == 1, f"created exactly 1 Undo record ({len(ctx.undo._undo)})")
@@ -262,10 +287,16 @@ else:
     finally:
         os.unlink(tmp_path)
 
-    ctx.undo.undo(ctx)
-    check(len(ctx.model.file.Objects) == 0, "Undo removes Rectangle cleanly")
-    ctx.undo.redo(ctx)
-    check(len(ctx.model.file.Objects) == 1, "Redo restores Rectangle cleanly")
+    # The host Undo contract is `NarwhalContext.undo_last()`: it restores the record's
+    # "before" snapshot. `ctx.undo.undo(...)` only moves the history cursor and restores
+    # nothing without a `restore` callback, which made this assertion fail (review r8).
+    check(ctx.undo_last() == "Rectangle" and len(ctx.model.file.Objects) == 0,
+          "Undo removes Rectangle cleanly")
+    check(ctx.redo_last() == "Rectangle" and len(ctx.model.file.Objects) == 1,
+          "Redo restores Rectangle cleanly")
+    rgeom = ctx.model.file.Objects[0].Geometry
+    check(isinstance(rgeom, r3.PolyCurve) and rgeom.IsClosed,
+          "Redo restores the exact closed PolyCurve")
 
 print(f"\n{checks - len(failures)}/{checks} passed")
 if failures:

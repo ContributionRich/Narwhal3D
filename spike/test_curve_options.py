@@ -494,7 +494,10 @@ print("\n-- unbuilt options still say so --")
 # (research_preview_14 R10; covered in spike/test_research13_commands.py).
 for key, opt in (("rectangle", "EdgeMidpoint"),):
     cmd = type(commands.COMMANDS[key])()
-    m, _d = cmd.feed(opt, None)
+    # Rectangle runs in a native session bound to the document revision: give it a context.
+    opt_ctx = FakeCtx(cplane.WORLD_TOP)
+    cmd.begin(opt_ctx)
+    m, _d = cmd.feed(opt, opt_ctx)
     check("not implemented yet" in (m or ""), f"{key} {opt}: {m!r}")
 
 # Circle variants must preview the SAME geometry as the exact commit solver.

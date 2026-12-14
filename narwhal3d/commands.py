@@ -5216,6 +5216,11 @@ class RectangleCmd(Command):
         self._rounded = False
         self._vertical_rect = False
         self._typed_len = None
+        # COMMANDS holds one RectangleCmd for the whole run: the previous invocation's
+        # session is closed (finished) and must not be reused by the next one.
+        if self._native is not None:
+            self._native.close()
+            self._native = None
         self._session(ctx)
         return None, False
 
@@ -5367,7 +5372,7 @@ class RectangleCmd(Command):
                 "created": selection_state.snapshot_created(ctx.model),
             }
         _, display_name = ctx.add_geometry(geom, "Rectangle")
-        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
+        done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
                                display_name)
         session.close()
         return done.message, True

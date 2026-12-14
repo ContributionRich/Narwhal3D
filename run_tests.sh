@@ -457,6 +457,8 @@ gate_group desktop --after ui-core,observer,adapter-build --uses gui
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
 run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
+run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
 run "native document adapter host proof (create, delete, modes, move, copy, rotate, scale, mirror; one Undo record)" \
     env NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_adapter_host.py
@@ -836,7 +838,6 @@ PURE_SUITES=(
     spike/test_surfacing_preparation.py
     spike/test_surfacing_step_roundtrip.py
     spike/test_curve_options.py
-    spike/test_rectangle_command_core.py
     spike/test_ellipse_around_curve.py
     spike/test_ellipse_native.py
     spike/test_circle_modes.py
