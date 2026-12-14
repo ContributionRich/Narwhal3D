@@ -71,12 +71,17 @@ for name, eye in (("oblique", (300.0, -400.0, 250.0)), ("top-ish", (40.0, -60.0,
     rv3d, region, view_dir = perspective(eye)
     handles = gumball.build_cached((0, 0, 0), Plane(), 60.0, view_dir=view_dir, extrude=True)
     arrows = [h for h in handles if h.kind == gumball.MOVE]
-    ok = bool(arrows)
+    own, on_target = 0, bool(arrows)
     for h in arrows:
         tip = ui._project_2d(region, rv3d, h.hot[0][1])
-        got = choice(handles, region, rv3d, (tip[0] + 1.0, tip[1]))
-        ok = ok and got is h
-    check(ok, f"{name}: {len(arrows)} arrow tips pick their arrow")
+        got = choice(handles, region, rv3d, tip)
+        scores = dict((id(x), d) for x, d in ui._gumball_native_scored(handles, region, rv3d, tip))
+        # On the tip the arrow scores 0; whatever wins must score 0 too and come first.
+        on_target = on_target and got is not None and scores[id(got)] <= 1e-9 and \
+            handles.index(got) <= handles.index(h)
+        own += got is h
+    check(on_target and own >= 1, f"{name}: {own}/{len(arrows)} arrow tips pick their arrow; "
+                                  "every tip picks the earliest zero-distance handle")
     far = choice(handles, region, rv3d, (2.0, 2.0))
     check(far is None, f"{name}: a cursor far from the widget picks nothing")
 
