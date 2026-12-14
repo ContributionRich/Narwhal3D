@@ -524,14 +524,18 @@ try:
         st.feed_line(text)
     check(st.active_command._native is None and st.active_command._compat_mode,
           "Normal handed to the Python Line compatibility path", st.history[-1])
-    for text in ("w0.1,0.2,0.3", "2"):
+    # Normal resolves the nearest visible curve within pick tolerance: here Line5, the
+    # straight FourPoint fixture (1,2,0)-(7,2,0), so the normal is the in-CPlane
+    # perpendicular (+Y) at (4,2,0); BothSides mirrors it. A pick with nothing in
+    # tolerance is refused by name, never given a CPlane-Z fallback. MEASURED.
+    for text in ("w4,2,0", "2"):
         st.feed_line(text)
     normal_line = obj("Line7")
     check(normal_line is not None and type(normal_line.Geometry).__name__ == "NurbsCurve"
           and math.dist((normal_line.Geometry.PointAtStart.X, normal_line.Geometry.PointAtStart.Y,
-                         normal_line.Geometry.PointAtStart.Z), (0.1, 0.2, -1.7)) < 1e-9
+                         normal_line.Geometry.PointAtStart.Z), (4.0, 0.0, 0.0)) < 1e-9
           and math.dist((normal_line.Geometry.PointAtEnd.X, normal_line.Geometry.PointAtEnd.Y,
-                         normal_line.Geometry.PointAtEnd.Z), (0.1, 0.2, 2.3)) < 1e-9
+                         normal_line.Geometry.PointAtEnd.Z), (4.0, 4.0, 0.0)) < 1e-9
           and monitored.applied == applied, "the Python Line Normal finished with BothSides replayed", st.history[-1])
 
     # ------------------------------------------------------------ Copy (#224)
