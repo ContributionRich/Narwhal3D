@@ -12286,33 +12286,55 @@ class _BooleanCmd(Command):
         return (f"Created {payload}" if ok else payload), True
 
     def _apply_boolean_effect(self, ctx, session, reply):
+        """Compute, refuse or publish, then acknowledge -- with one Undo record at most.
+
+        An operand refusal, a kernel failure and an EMPTY result are all named FAILED
+        outcomes decided before any input is consumed or any Undo opened. If publication
+        or the APPLIED acknowledgement raises after the document changed, the baseline is
+        restored and no Undo record is left open.
+        """
         names = session.effect_names(reply)
         target_count = int(reply.point[0])
         delete_input, delete_cutters = bool(reply.point[1]), bool(reply.point[2])
+        results, delete, refusal = self._compute_boolean(ctx, reply.effect_kind, names, target_count, delete_input, delete_cutters)
+        if refusal is None and not results:
+            refusal = f"{self.name}: the result is empty -- inputs retained"
+        if refusal is not None:
+            return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, refusal).message
         undo = getattr(ctx, "undo", None)
         owns = undo is not None and not undo.recording
         if owns:
             ctx.begin_undo(self.name)
-        results, delete, refusal = self._compute_boolean(ctx, reply.effect_kind, names, target_count, delete_input, delete_cutters)
-        if refusal is not None:
-            done = session.resolve(reply, native_command.FAILED_OUTCOME, self._bool_rev(ctx), refusal)
-            if owns:
-                undo.abandon()
+        record = getattr(undo, "_open", None)
+        captured = bool(getattr(undo, "captured", False))
+        baseline = ctx.model.snapshot()
+        rollback = ctx.model.rollback_scope()
+        keep = False
+        try:
+            ok, payload = self._publish_results(ctx, results, delete, names)
+            if not ok:
+                # _publish_scoped removed its own outputs and retained every input.
+                keep = record is not None and record.before is not None
+                return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, payload).message
+            done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx), payload)
+            keep = True
             return done.message
-        ok, payload = self._publish_results(ctx, results, delete, names)
-        if ok:
-            done = session.resolve(reply, native_command.APPLIED, self._bool_rev(ctx), payload)
-            if owns:
-                ctx.end_undo()
-            return done.message
-        done = session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, payload)
-        if owns:
-            record = getattr(undo, "_open", None)
-            if record is not None and record.before is not None:
-                ctx.end_undo()
-            else:
-                undo.abandon()
-        return done.message
+        except BaseException:
+            keep = False
+            if record is not None and undo._open is record:
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline, rollback)
+                if not captured:
+                    record.before = None
+            raise
+        finally:
+            try:
+                if owns and undo.recording:
+                    ctx.end_undo() if keep else undo.abandon()
+            finally:
+                if rollback is not None:
+                    rollback.release()
 
     def _compute_boolean(self, ctx, effect_kind, names, target_count, delete_input, delete_cutters):
         if effect_kind == native_command.EFFECT_BOOLEAN_DIFFERENCE:
@@ -12371,6 +12393,10 @@ class _BooleanCmd(Command):
 
     def _publish_results(self, ctx, results, delete_names, operand_names):
         from . import kernel
+        if not results:
+            # An empty result is a named refusal, never an empty success: nothing is
+            # published and no input is consumed.
+            return False, f"{self.name}: the result is empty -- inputs retained"
         with kernel.master_rollback() as rollback:   # the baseline's exact masters
             return self._publish_scoped(ctx, results, delete_names, operand_names, rollback)
 
