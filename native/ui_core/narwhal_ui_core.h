@@ -1162,6 +1162,35 @@ uint32_t narwhal_ui_gumball_shade(
     const double *tris, const double *colors, uint64_t count,
     const NarwhalGumballShadeView *view, double *out_positions, double *out_colors,
     uint64_t *out_count);
+/* Right Dock ABI 1 (A4 #2): band/tab boxes, Display panel boxes and first-box hit
+ * tests (half-open, or closed for the Properties Details button). Status: 0 OK,
+ * 1 ERR_ARG (null/non-finite/invalid input, no output written). */
+typedef struct NarwhalRightDockLayoutInput {
+    double width, height, title_h, strip_w, pitch;
+    uint32_t tab_count, reserved;
+} NarwhalRightDockLayoutInput;
+typedef struct NarwhalRightDockLayout {
+    double title[4], strip[4], body[4];
+    uint32_t tab_count, reserved;
+    double tabs[16][4];
+} NarwhalRightDockLayout;
+typedef struct NarwhalDisplayLayoutInput {
+    double body[4], pad, label_h, row_h, gap;
+    uint32_t viewport_count, mode_count;
+} NarwhalDisplayLayoutInput;
+typedef struct NarwhalDisplayLayout {
+    double labels[3][4], scope[2][4];
+    uint32_t scope_count, mode_count, viewport_count, reserved;
+} NarwhalDisplayLayout;
+uint32_t narwhal_ui_right_dock_abi(void);
+uint32_t narwhal_ui_right_dock_layout(
+    const NarwhalRightDockLayoutInput *input, NarwhalRightDockLayout *out);
+uint32_t narwhal_ui_right_dock_hit(
+    double x, double y, const double *boxes, uint64_t count, uint32_t closed,
+    int64_t *out_index);
+uint32_t narwhal_ui_display_panel_layout(
+    const NarwhalDisplayLayoutInput *input, NarwhalDisplayLayout *out,
+    double *modes, double *viewports);
 /* Popup Paint & Workspace Bounds ABI 1 (#829): region-local clipped popup
  * decoration snapshots, rectangle intersection/translation, and read-only
  * workspace WINDOW region union. Buffers must be valid, aligned, and pairwise

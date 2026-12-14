@@ -91,6 +91,7 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_curve_pass_call',
  'narwhal_ui_curve_pass_create',
  'narwhal_ui_curve_pass_destroy',
+ 'narwhal_ui_display_panel_layout',
  'narwhal_ui_draw_list_abi',
  'narwhal_ui_draw_list_begin',
  'narwhal_ui_draw_list_blend',
@@ -174,6 +175,9 @@ UI_CORE_EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_report_panel_interact_v1',
  'narwhal_ui_report_panel_layout_v1',
  'narwhal_ui_report_panel_text_op_v1',
+ 'narwhal_ui_right_dock_abi',
+ 'narwhal_ui_right_dock_hit',
+ 'narwhal_ui_right_dock_layout',
  'narwhal_ui_route_abi',
  'narwhal_ui_route_console',
  'narwhal_ui_scale_compute',
@@ -240,9 +244,12 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/ui_hover_highlight_snapshot.rs', 'tests/ui_hover_highlight_snapshot.rs',
     'src/ui_sweep_marker_draw_hit.rs',
     'src/ui_gumball_widget.rs',
+    'src/ui_right_dock.rs',
     'tests/ui_sweep_marker_draw_hit.rs',
     'tests/ui_gumball_widget.rs',
+    'tests/ui_right_dock.rs',
     'tests/data/gumball_widget_golden.json',
+    'tests/data/right_dock_golden.json',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
     'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
@@ -533,6 +540,10 @@ lib.narwhal_ui_gumball_widget_abi.argtypes = []
 lib.narwhal_ui_gumball_widget_abi.restype = c.c_uint32
 if lib.narwhal_ui_gumball_widget_abi() != 1:
     raise RuntimeError("ui-core gumball_widget ABI mismatch")
+lib.narwhal_ui_right_dock_abi.argtypes = []
+lib.narwhal_ui_right_dock_abi.restype = c.c_uint32
+if lib.narwhal_ui_right_dock_abi() != 1:
+    raise RuntimeError("ui-core right_dock ABI mismatch")
 lib.narwhal_ui_layers_panel_abi.argtypes = []
 lib.narwhal_ui_layers_panel_abi.restype = c.c_uint32
 if lib.narwhal_ui_layers_panel_abi() != 1:

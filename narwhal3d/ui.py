@@ -7911,7 +7911,7 @@ def properties_details_button_at(x, y):
     if rightpanel.TABS[_right_tab].name != "Properties":
         return False
     b = _props_details["btn"]
-    return b is not None and b[0] <= x <= b[2] and b[1] <= y <= b[3]
+    return b is not None and rightpanel.box_hit(x, y, [b], closed=True) == 0
 
 
 def _draw_properties_panel(region, box):

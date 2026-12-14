@@ -106,6 +106,7 @@ pub mod ui_hover_highlight_snapshot;
 pub mod ui_picture_ghost;
 pub mod ui_popup_paint_workspace_snapshot;
 pub mod ui_preview_pass_consumer;
+pub mod ui_right_dock;
 pub mod ui_snap_marker;
 pub mod ui_subobject_preview_snapshot;
 pub mod ui_sweep_marker_draw_hit;
